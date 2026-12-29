@@ -9,6 +9,7 @@ import test, { after } from "node:test";
 import { inspect } from "node:util";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAppListSchema, githubWorkflowAppVaultSchema } from "@cairn/contract";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
+import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
 import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes } from "../src/github-app.ts";
 import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
@@ -28,7 +29,7 @@ const CLIENT_ID = "Iv1.client";
 const ACCOUNT = 4242;
 const APP_PAGE = `${GITHUB_WEB_ORIGIN}/apps/made-up`;
 
-const conversion = (owner = ACCOUNT) => ({ id: 77, name: "Tidewaiter trig-point ab12", client_id: CLIENT_ID, pem, owner: { id: owner }, webhook_secret: WEBHOOK_SECRET, client_secret: CLIENT_SECRET, html_url: APP_PAGE });
+const conversion = (owner = ACCOUNT) => ({ id: 77, name: `${PRODUCT_NAME} trig-point ab12`, client_id: CLIENT_ID, pem, owner: { id: owner }, webhook_secret: WEBHOOK_SECRET, client_secret: CLIENT_SECRET, html_url: APP_PAGE });
 
 /** The fields of an answer that these tests read. */
 type Body = { error?: string; action?: string; manifest?: unknown; app?: unknown; unreadable?: string[]; apps?: { appId?: number; kind?: string }[]; statuses?: { status: string }[] };
@@ -127,7 +128,7 @@ void test("GitHub app begin answers GitHub's address and a private form with eve
   const action = new URL(answer.body.action as string);
   assert.equal(action.origin + action.pathname, `${GITHUB_WEB_ORIGIN}/organizations/trig-point/settings/apps/new`);
   const manifest = answer.body.manifest as Record<string, unknown>;
-  assert.match(manifest.name as string, /^Tidewaiter trig-point [a-z0-9]{4}$/u);
+  assert.match(manifest.name as string, new RegExp(`^${PRODUCT_NAME} trig-point [a-z0-9]{4}$`, "u"));
   assert.deepEqual({ ...manifest, name: "" }, {
     name: "", url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, public: false, redirect_url: `${ALLOWED_ORIGIN}/settings`, default_events: [], hook_attributes: { url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, active: false },
     default_permissions: { checks: "write", statuses: "write", metadata: "read", pull_requests: "read", contents: "read", actions: "read" },
@@ -151,8 +152,8 @@ void test("GitHub app begin without a kind is refused", () => using({}, async ({
 
 void test("GitHub app finish saves only the app's number, name, client id and key in its vault", () => using({}, async ({ begin, finish, saved }) => {
   const answer = await finish(await begin());
-  assert.deepEqual(answer.body, { app: { kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" } });
-  assert.deepEqual(JSON.parse(saved.state.value!), [{ kind: "checks", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", privateKey: pem }]);
+  assert.deepEqual(answer.body, { app: { kind: "checks", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point" } });
+  assert.deepEqual(JSON.parse(saved.state.value!), [{ kind: "checks", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point", accountId: ACCOUNT, clientId: "Iv1.client", privateKey: pem }]);
 }));
 
 void test("GitHub app finish refuses a wrong, old or used mark and another page's address", () => using({}, async ({ begin, finish, clock, exchanges }) => {
@@ -426,7 +427,7 @@ void test("a planted key, code and short-lived key appear in no answer, log or e
 void test("GitHub app begin asks for the workflow-push app's three rights and one callback, over https only", () => using({}, async ({ send, workflow, workflowProbe, probe }) => {
   const body = { operation: "begin", kind: "workflow-push", owner: "Trig-Point" };
   const manifest = (await send(body)).body.manifest as Record<string, unknown>;
-  assert.match(manifest.name as string, /^Tidewaiter push trig-point [a-z0-9]{4}$/u);
+  assert.match(manifest.name as string, new RegExp(`^${PRODUCT_NAME} push trig-point [a-z0-9]{4}$`, "u"));
   assert.deepEqual({ ...manifest, name: "" }, {
     name: "", url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, public: false, redirect_url: `${ALLOWED_ORIGIN}/settings`, default_events: [], hook_attributes: { url: `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}`, active: false },
     default_permissions: { contents: "write", workflows: "write", metadata: "read" },
@@ -439,8 +440,8 @@ void test("GitHub app begin asks for the workflow-push app's three rights and on
 void test("one account holds both kinds, each in its own vault, and each kind only once", () => using({}, async ({ begin, finish, send, github, saved, workflow }) => {
   await finish(await begin());
   const answer = await finish(await begin("Trig-Point", "workflow-push"));
-  assert.deepEqual(answer.body, { app: { kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point" } });
-  assert.deepEqual(JSON.parse(workflow.state.value!), [{ kind: "workflow-push", appId: 77, name: "Tidewaiter trig-point ab12", owner: "trig-point", accountId: ACCOUNT, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, pageUrl: APP_PAGE }]);
+  assert.deepEqual(answer.body, { app: { kind: "workflow-push", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point" } });
+  assert.deepEqual(JSON.parse(workflow.state.value!), [{ kind: "workflow-push", appId: 77, name: `${PRODUCT_NAME} trig-point ab12`, owner: "trig-point", accountId: ACCOUNT, clientId: CLIENT_ID, clientSecret: CLIENT_SECRET, pageUrl: APP_PAGE }]);
   assert.equal((JSON.parse(saved.state.value!) as unknown[]).length, 1);
   assert.equal((await send({ operation: "begin", kind: "workflow-push", owner: "trig-point" })).status, 409);
   const before = github.calls.length;

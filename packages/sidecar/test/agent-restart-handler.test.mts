@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { BulkMoveStore } from "../src/bulk-moves.ts";
+import { BulkMoves, BulkMoveStore } from "../src/bulk-moves.ts";
 import test from "node:test";
 
 import type { AgentRestartMessage, AgentRestartResultMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
 import type { AgentStartActionPayload, AgentSwitchActionPayload, ManagedRoute, RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { SavedSwitchPort, SwitchPromptStep, SwitchStep } from "../src/restart/saved-switch.ts";
 
-import { type AuthorityCaller } from "../src/connector-uplink/machine-authority.ts";
+import { MachineAuthorityRegistry, type AuthorityCaller } from "../src/connector-uplink/machine-authority.ts";
 import type {
   AgentLaunchRecord,
   KillTargetRecord,
@@ -275,6 +275,7 @@ function world(options: Readonly<{
   admitRestart?: RestartHandlerOptions["admitRestart"];
   expectedRouteFor?: RestartHandlerOptions["expectedRouteFor"];
   onDiagnostic?: (error: unknown) => void;
+  storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
   feed.apply(options.snapshot ?? agent());
@@ -301,6 +302,7 @@ function world(options: Readonly<{
     ...(options.paidKeyRefusalFor === undefined ? {} : { paidKeyRefusalFor: options.paidKeyRefusalFor }),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
+    ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     ...WAITS,
     schedule: timers.schedule,
@@ -607,6 +609,68 @@ void test("a Claude click saves a switch and never types or relaunches", async (
   assert.deepEqual(target.port.calls.map((call) => call.write), ["switch"]);
 });
 
+/** A machine whose fence was just raised, as taking control of an agent does, behind the real admission. */
+function fencedWorld(context: { after: (cleanup: () => void) => void }) {
+  const database = new DatabaseSync(":memory:");
+  context.after(() => database.close());
+  const authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => true });
+  const leg = {};
+  const acknowledge = () => authority.fenceAcknowledged(NODE_ID, leg, { type: "connector.fence.ack",
+    fence: authority.inspect(NODE_ID).fence, legId: "leg", daemonGeneration: 1 });
+  authority.controlAdmitted(NODE_ID, leg);
+  acknowledge();
+  const leases = new LeaseRegistry({ ttlMs: 20_000, onListenerError: () => undefined, schedule: () => () => undefined });
+  authority.observeLeases(leases);
+  const deadline = new ManualTimers();
+  const moves = new BulkMoves(new BulkMoveStore(database), authority, () => null, 1000);
+  const target = world({ leases, snapshot: claudeAgent({ live_permission_mode: "bypass" }),
+    ...moves.restartAdmission({ deadlineMs: 5_000, timer: deadline.schedule, clock: () => 0 }) });
+  const click = () => target.handler.handle(restartMessage({ permissionMode: "default" }), OPERATOR, "operator", operatorCurrent);
+  return { ...target, authority, leg, acknowledge, deadline, click, raise: () => authority.credentialGenerationChanged([NODE_ID]) };
+}
+
+void test("a switch sent before the machine acknowledged the new fence waits for it and runs once", async (context) => {
+  const target = fencedWorld(context);
+  target.raise();
+  const clicked = target.click();
+  assert.equal(resultOf(await target.click()).outcome, "in-progress");
+  assert.deepEqual(target.port.writes(), []);
+  target.acknowledge();
+  // The fake machine refuses every save in its own words, so hearing them proves the switch reached it.
+  assert.equal(errorOf(await clicked).message, target.port.switchWords);
+  assert.deepEqual(switchSteps(target.port), ["save"]);
+});
+
+void test("a switch on an acknowledged fence arms no wait", async (context) => {
+  const target = fencedWorld(context);
+  const clicked = target.click();
+  assert.deepEqual(target.deadline.armedDelays(), []);
+  assert.equal(errorOf(await clicked).message, target.port.switchWords);
+});
+
+void test("a switch that waited for the fence is refused, with nothing written, when the wait ends badly", async (context) => {
+  type Fenced = ReturnType<typeof fencedWorld>;
+  const endings: Readonly<Record<string, (target: Fenced) => void>> = {
+    "no acknowledgement in time": (target) => target.deadline.fireAll(),
+    "the connection ends": (target) => {
+      target.authority.legGone(NODE_ID, target.leg);
+      target.deadline.fireAll();
+    },
+    "control is lost meanwhile": (target) => {
+      target.leases.release({ nodeId: NODE_ID, sessionId: SESSION_ID }, OPERATOR, 1, "release-1");
+      target.acknowledge();
+    },
+  };
+  for (const [ending, end] of Object.entries(endings)) {
+    const target = fencedWorld(context);
+    target.raise();
+    const clicked = target.click();
+    end(target);
+    assert.equal(errorOf(await clicked).message, "Source admission unavailable", ending);
+    assert.deepEqual(target.port.writes(), [], ending);
+  }
+});
+
 void test("a switch takes over an agent another browser holds and is saved once", async () => {
   const target = world({ claimLease: false });
   target.leases.claim({ nodeId: NODE_ID, sessionId: SESSION_ID }, "other-browser", "claim-other");
@@ -639,7 +703,69 @@ void test("a second browser's click during a switch takes no control, and the fi
     });
   assert.equal(resultOf(second).outcome, "in-progress");
   assert.equal(target.leases.authorizeSessionMutation(key, OPERATOR, 1).ok, true);
+  // Admission is awaited, so the second answer can come before the first switch reads the conversation.
+  await until(() => release !== undefined, "the first switch reading the conversation");
   release("held");
   await first;
   assert.equal(switchSteps(target.port).length, 1);
+});
+
+const orchestratorSet = () => ({ cairnRef: "orchestrator" as const });
+const savedPayloads = (port: FakePort) => port.calls.flatMap((call) => call.write === "switch" && call.payload.step === "save" ? [call.payload] : []);
+
+async function clicked(target: ReturnType<typeof world>, overrides: Partial<AgentRestartMessage>) {
+  const reply = await target.handler.handle(restartMessage(overrides), OPERATOR, "operator", operatorCurrent);
+  return { reply, saved: savedPayloads(target.port).map(({ agentRole, forRole, permissionMode }) => ({ agentRole, forRole, permissionMode })) };
+}
+
+void test("a switch of either kind carries the role that is set now, and one with unread roles goes on without it", async () => {
+  for (const [snapshot, storedRoleFor, agentRole] of [
+    [claudeAgent({ live_permission_mode: "default" }), orchestratorSet, "orchestrator"],
+    [agent(), orchestratorSet, "orchestrator"],
+    [agent(), () => ({ cairnRef: null, sessionRef: null }), null],
+    [claudeAgent({ live_permission_mode: "default" }), () => "unreadable" as const, undefined],
+  ] as const) {
+    const { saved } = await clicked(world({ snapshot, storedRoleFor }), { permissionMode: "bypass" });
+    assert.deepEqual(saved, [{ agentRole, forRole: undefined, permissionMode: "bypass" }]);
+  }
+});
+
+void test("a restart for the role leaves the mode to the machine, and goes out where the row lists none", async () => {
+  for (const snapshot of [claudeAgent({ live_permission_mode: "auto", started_role: "lane" }), claudeAgent(), agent({ started_role: "lane" })]) {
+    // The host's own checks would refuse this mode: the machine is what reads it.
+    const { saved } = await clicked(world({ snapshot, storedRoleFor: orchestratorSet, bypass: "not-allowed" }),
+      { forRole: true, permissionMode: "bypass" });
+    assert.deepEqual(saved, [{ agentRole: "orchestrator", forRole: true, permissionMode: "bypass" }]);
+  }
+});
+
+void test("a restart for the role is refused without a new set role or readable roles", async () => {
+  const claude = claudeAgent({ live_permission_mode: "default", started_role: "lane" });
+  for (const [options, answer] of [
+    [{ snapshot: claude, storedRoleFor: () => ({ cairnRef: "lane" as const }) }, "same-mode"],
+    [{ snapshot: claude, storedRoleFor: () => ({ cairnRef: null, sessionRef: null }) }, "same-mode"],
+    [{ snapshot: claude, storedRoleFor: () => "unreadable" as const }, "Saved roles unreadable"],
+  ] as const) {
+    const target = world(options);
+    const { reply } = await clicked(target, { forRole: true, permissionMode: "default" });
+    assert.equal(reply.type === "agent.restart.result" ? reply.outcome : errorOf(reply).message, answer);
+    assert.deepEqual(target.port.writes(), [], answer);
+  }
+});
+
+void test("a second browser's first click takes control, waits for the new fence and switches once", async (context) => {
+  const target = fencedWorld(context);
+  // The first browser's typing is still unanswered, which is what makes the take-over raise the fence.
+  target.authority.bindDispatcher({ resolveMutations: () => undefined, unresolvedMutations: () => [{ requestId: "typed", action: "pane.input", fence: 1,
+    leaseAuthority: { keys: [{ sessionId: SESSION_ID, holder: { ownerId: OPERATOR, epoch: 1 } }] } }] } as never);
+  const clicked = target.handler.handle(restartMessage({ permissionMode: "default" }), "other-browser", "operator", operatorCurrent, undefined,
+    (key) => {
+      const grant = target.leases.claim(key, "other-browser", "restart-1", { takeover: true });
+      assert.ok(grant.type === "lease.granted");
+      return { epoch: grant.epoch };
+    });
+  assert.deepEqual(target.port.writes(), []);
+  target.acknowledge();
+  assert.equal(errorOf(await clicked).message, target.port.switchWords);
+  assert.deepEqual(switchSteps(target.port), ["save"]);
 });

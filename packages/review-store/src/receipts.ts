@@ -1,11 +1,14 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { approachRecorded, type ApproachRecord, type PanelRunRecord } from "@cairn/contract/review-history-tools";
+import { approachRecorded, type ApproachRecord, type FindingsRecord, type PanelRunRecord, type RepairRecord, type RiskWrongInput } from "@cairn/contract/review-history-tools";
 import type { PanelRunWriteResult } from "./panel-runs.ts";
+import type { RepairWriteResult } from "./repair-checks.ts";
 import type { ApproachWriteResult } from "./approach-checks.ts";
 import { ReviewHistoryError } from "./history-path.ts";
+import type { recordWrongCallWithin } from "./risk/answers.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import type { ReviewRecordResult } from "./types.ts";
+import type { RunFindingsResult } from "./run-findings.ts";
 import { isDispositionAction, isDispositionSeverity } from "./write-disposition.ts";
 import type { ClusterDispositionInput, ClusterDispositionResult, StoredClusterDisposition } from "./write-disposition.ts";
 import type { LegacyReactivationResult } from "./write-legacy.ts";
@@ -21,14 +24,18 @@ export type ReceiptedReviewOperation =
   | { readonly operation: "cluster-disposition"; readonly input: ClusterDispositionInput; readonly timestamp: string }
   | { readonly operation: "approach-check"; readonly input: ApproachRecord; readonly timestamp: string }
   | { readonly operation: "panel-run"; readonly input: PanelRunRecord; readonly timestamp: string }
-  | { readonly operation: "legacy-reactivate"; readonly targetBatchId: number; readonly timestamp: string };
+  | { readonly operation: "repair-check"; readonly input: RepairRecord; readonly timestamp: string }
+  | { readonly operation: "run-findings"; readonly input: FindingsRecord; readonly timestamp: string }
+  | { readonly operation: "legacy-reactivate"; readonly targetBatchId: number; readonly timestamp: string }
+  | { readonly operation: "risk-wrong"; readonly input: RiskWrongInput; readonly timestamp: string };
 
 export type ReceiptedReviewResult = ReviewRecordResult | ClusterDispositionResult | LegacyReactivationResult | ApproachWriteResult
-  | PanelRunWriteResult
+  | PanelRunWriteResult | RepairWriteResult | RunFindingsResult
+  | ReturnType<typeof recordWrongCallWithin>
   | { readonly ok: false; readonly code: "OPERATION_CONFLICT" };
 
-/** A panel run is keyed by its own table, so it takes no receipt. */
-type Operation = Exclude<ReceiptedReviewOperation["operation"], "panel-run">;
+/** A panel run and a repair check are keyed by their own tables, so they take no receipt here. */
+type Operation = Exclude<ReceiptedReviewOperation["operation"], "panel-run" | "repair-check">;
 type Success = Extract<ReceiptedReviewResult, { ok: true }>;
 
 const receiptTable = "review_operation_receipt";
@@ -110,6 +117,10 @@ function isSuccess(operation: Operation, result: unknown): result is Success {
         disposition(result.disposition) && result.repo === result.disposition.repo && result.clusterKey === result.disposition.clusterKey;
     case "approach-check":
       return approachRecorded.safeParse(result).success;
+    case "run-findings":
+      return (result.status === "recorded" || result.status === "already_recorded") && typeof result.roundKey === "string" && record(result.round);
+    case "risk-wrong":
+      return (result.status === "recorded" || result.status === "taken-back") && integer(result.number, 1);
     case "legacy-reactivate":
       return result.status === "reactivated" && integer(result.fromBatchId, 1) && integer(result.activeBatchId, 1);
   }

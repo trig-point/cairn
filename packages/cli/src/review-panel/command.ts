@@ -26,14 +26,27 @@ import { APPROACH_USAGE, parseApproachOptions, prepareApproach, readApproachBrie
 import { sampleCalibrationHost } from "./calibration-host.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, seatReceipt, sharedStep } from "./round-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "./options.ts";
-import { deliverPanelRuns, draftPanelRun, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
-import type { PanelSend } from "../review-request.ts";
+import { deliverPanelRuns, draftPanelRun, nameRecordCommand, panelStopCode, savePanelRun, storeSavedRun } from "./stored-run.ts";
+import { recordFindings } from "./record-findings.ts";
+import type { HistoryAsk, PanelSend } from "../review-request.ts";
 import { preparationGateFor, seatGateFor } from "./windows-gate.ts";
 import { ensureReviewRunDirectory, finishReviewRunManifest, resolveReviewRunsRoot, writeReviewRunManifest,
   type ReviewRunManifest, type ReviewRunTerminalStatus } from "./run-state.ts";
 
 type PanelOptions = Exclude<ReturnType<typeof parseReviewPanelOptions>, "help">;
-type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string });
+/** What a round needs before it is admitted, and the round itself. */
+interface PreparedStart {
+  key: string;
+  fingerprint: () => string | Promise<string>;
+  verifyReplay?: ((result: ReviewRequestResult) => unknown) | undefined;
+  store?: ((result: ReviewRequestResult) => Promise<string | undefined>) | undefined;
+  /** For a result that counts only once it is stored: stores it and returns what to print. */
+  storeFirst?: ((result: ReviewRequestResult) => Promise<ReviewRequestResult>) | undefined;
+  patchRefusal?: ((signal: AbortSignal) => ReturnType<typeof patchRefusal>) | undefined;
+  run: (admission: ReviewAdmission, abort: AbortController, budget: AbortSignal, unverifiedDrain: () => void, deadline: number) => Promise<PanelRun>;
+}
+interface RepairRound { mode: "repair"; requestId: string; timeoutMs: number; start: PreparedStart }
+type StartOptions = (PanelOptions & { mode?: undefined }) | (ApproachOptions & { briefHash: string }) | RepairRound;
 type Seat = PanelOptions["seats"][number];
 type Billing = PanelEnvelope["billing"];
 type PanelLaunchResult = SignedInReviewResult & Pick<PanelSeatResult, "idleStalls"> & { readonly discarded?: SeatOutcome };
@@ -65,7 +78,7 @@ function readRoute(kind: SeatProviderRoute["kind"], baseUrl: string | undefined,
   }
 }
 
-function reviewGit(repo: string, supervised?: Parameters<typeof checkoutGit>[5]):
+export function reviewGit(repo: string, supervised?: Parameters<typeof checkoutGit>[5]):
   ((...args: string[]) => Promise<string>) & { command?: string; configured: (...args: string[]) => Promise<string> } {
   const run = (env: NodeJS.ProcessEnv, command: string, deadline: number) => (...args: string[]) =>
     checkoutGit(repo, deadline, ["-c", "core.fsmonitor=false", ...args], env, command, supervised);
@@ -227,10 +240,13 @@ function prepareRun(options: PanelOptions, runId: string, artifactRoot?: string)
   return { manifest, runDir, sidecarDir };
 }
 
-type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
+export type ReviewExecution = { openAdmission?: () => Promise<ReviewAdmission>; calibration?: string; signal?: AbortSignal;
   artifactRoot?: string; commits?: Commits; profile?: string;
   /** Sends a saved pull request run; the installed route unless given. */
   sendPanelRun?: PanelSend;
+  /** Asks the host whether it has a run, and sends the decisions about one. */
+  isRunStored?: (runId: string, signal: AbortSignal) => Promise<boolean>;
+  askHistory?: HistoryAsk;
   /** Called before the saved run is sent, for a caller that prints its own result. */
   beforeDelivery?: (exitCode: number) => void;
   /** Stores an approach check and returns why it could not. */
@@ -390,12 +406,13 @@ async function emitAndStore(result: ReviewRequestResult, output: (text: string) 
   const exitCode = emit(result, output);
   const problem = await store?.(result).catch((error: unknown) => error instanceof Error ? error.message : String(error));
   if (problem === undefined) return exitCode;
-  process.stderr.write(`cairn review-panel: Approach check not stored: ${problem}\nRepeat the same request to store it; no seat runs again.\n`);
+  process.stderr.write(`cairn review-panel: Check not stored: ${problem}\nRepeat the same request to store it; no seat runs again.\n`);
   return exitCode || 1;
 }
 
 async function prepareStart(options: StartOptions, prompt: string, billing: Billing["requested"] | undefined,
-  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig) {
+  routes: ApiRoutes, execution: ReviewExecution, config: ReviewConfig): Promise<PreparedStart> {
+  if (options.mode === "repair") return options.start;
   if (options.mode === "approach") {
     const root = execution.artifactRoot ?? resolveReviewRunsRoot();
     const approach = await prepareApproach(options, routes, options.briefHash, root, readSeatLogin(options.seats, config));
@@ -502,9 +519,9 @@ async function finishPanelRun(run: PanelRun, pinned: boolean, publish: (result: 
   return { result, unwritten };
 }
 
-async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
+export async function runPanel(options: StartOptions, prompt: string, output: (text: string) => void,
   execution: ReviewExecution): Promise<number> {
-  const billing = options.mode === "approach" ? undefined : requestedBilling();
+  const billing = options.mode === undefined ? requestedBilling() : undefined;
   const runId = options.requestId;
   const abort = new AbortController();
   // A process signal passes its name; a caller's abort passes an event.
@@ -522,6 +539,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     const config = readReviewConfig();
     admission.panelSlots = reviewPanelSlots(config);
     const start = await prepareStart(options, prompt, billing, providerRoutes(), execution, config);
+    const settle = async (result: ReviewRequestResult) => await emitAndStore(await start.storeFirst?.(result) ?? result, output, start.store);
     if (execution.profile && execution.profile !== start.key) throw new Error("Calibration roster or routing changed");
     if (execution.calibration !== undefined) await admission.reserve(runId, start.key, abort.signal, execution.calibration);
     else {
@@ -536,7 +554,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
       if (recorded) {
         start.verifyReplay?.(recorded);
         process.stderr.write(`Returned recorded run ${runId}; a new run needs a new --request-id\n`);
-        return await emitAndStore(recorded, output, start.store);
+        return await settle(recorded);
       }
     }
     held = true;
@@ -549,7 +567,7 @@ async function runPanel(options: StartOptions, prompt: string, output: (text: st
     const { result, unwritten } = await finishPanelRun(run, options.mode === undefined && options.expectedHead !== undefined,
       result => activeAdmission.finish(runId, drained, execution.calibration === undefined ? result : undefined));
     if (run.stored) saveStoredRun(run.stored, result, unwritten);
-    return await emitAndStore(result, output, start.store);
+    return await settle(result);
   } finally {
     try { if (held) await admission?.finish(runId, drained); }
     finally {
@@ -844,14 +862,27 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
   }
 }
 
+async function runPullRequestPanel(options: StartOptions & { promptFile: string }, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
+  const exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution);
+  // Only after the result is out, this command's or its caller's.
+  if (execution.artifactRoot === undefined) {
+    execution.beforeDelivery?.(exitCode);
+    const kept = await deliverPanelRuns(options.requestId, execution.sendPanelRun);
+    await nameRecordCommand(options.requestId, kept, execution.isRunStored);
+  }
+  return exitCode;
+}
+
 export async function runReviewPanelCommand(args: string[], output: (text: string) => void = text => process.stdout.write(`${text}\n`),
   execution: ReviewExecution = {}): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 2;
   try {
     const approach = args[0] === "--mode" || args[0]?.startsWith("--mode=");
-    const options = args[0] === "store" ? "store" : args[0] === "activate" ? "activate" : approach ? parseApproachOptions(args, execution.artifactRoot === undefined) : parseReviewPanelOptions(args);
+    const verb = (["store", "record", "activate"] as const).find(name => name === args[0]);
+    const options = verb ?? (approach ? parseApproachOptions(args, execution.artifactRoot === undefined) : parseReviewPanelOptions(args));
     if (options === "store") exitCode = await storeSavedRun(args.slice(1), output, execution.sendPanelRun);
+    else if (options === "record") exitCode = await recordFindings(args.slice(1), output, execution.sendPanelRun, execution.askHistory);
     else if (options === "activate") exitCode = await activateReviewAdmission(args.slice(1), output);
     else if (options === "help") {
       output(approach ? APPROACH_USAGE : REVIEW_PANEL_USAGE);
@@ -860,12 +891,7 @@ export async function runReviewPanelCommand(args: string[], output: (text: strin
       const brief = readApproachBrief(options.promptFile);
       exitCode = await runPanel({ ...options, briefHash: brief.digest }, brief.prompt, output, execution);
     } else {
-      exitCode = await runPanel(options, readPrompt(options.promptFile), output, execution);
-      // Only after the result is out, this command's or its caller's.
-      if (execution.artifactRoot === undefined) {
-        execution.beforeDelivery?.(exitCode);
-        await deliverPanelRuns(options.requestId, execution.sendPanelRun);
-      }
+      exitCode = await runPullRequestPanel(options, output, execution);
     }
   } catch (error: unknown) {
     process.stderr.write(`cairn review-panel: ${error instanceof Error ? error.message : "Review panel failed"}\n`);

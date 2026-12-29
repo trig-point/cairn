@@ -52,6 +52,7 @@ export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-opera
 export {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  DIRECT_START_KINDS,
   SETUP_AGENT_KINDS,
   SUPPORTED_AGENT_KINDS,
   agentCliExecutableFor,
@@ -59,6 +60,7 @@ export {
   agentKindReportForPeer,
   herdrAgentKindFor,
   herdrSessionSourceFor,
+  isDirectStartKind,
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
 export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
@@ -190,10 +192,12 @@ export { AGENT_REPORT_MODEL_PATTERN } from "./agent-report-values.ts";
 export { CORPUS_PATH, corpusDocumentHref } from "./corpus-link.ts";
 export { CANCEL_OUTCOMES, MAX_WAITING_SENDS, type CancelOutcome } from "./message-table.ts";
 export { OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, RAIL_GROUPS_CAPABILITY, RAIL_GROUP_NAME_MAX_LENGTH, TRACKED_WORK_SLICES_CAPABILITY } from "./message-table.ts";
+export { ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } from "./operator-ask.ts";
+export { DEFAULT_LOW_DISK_LIMIT, DISK_NAMES, DISK_NOT_READ, diskSpaceText, judgeDisk, type DiskSpace, type LowDiskLimit, type MachineDisks } from "./machine-disk.ts";
 export { CANNOT_RUN_COMMANDS, checkOffered, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateCheck, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
-export { CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
+export { CAIRN_PROGRAMS, cairnCommandWords, CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
   AGENT_EFFORT_LEVELS,
   AGENT_EFFORT_LEVELS_BY_KIND,
@@ -204,8 +208,11 @@ export {
 } from "./agent-effort.ts";
 export type { AgentEffortLevel } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
+export { BALANCER_PAGES, type BalancerMachines } from "./balancer-pages.ts";
+export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
+export * from "./fleet/usage-summary.ts";
 export * from "./launchd-missing.ts";
 export * from "./local-sign-in.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
@@ -216,11 +223,16 @@ export { isLinearKey, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH, LINEAR_
 export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
 export { GITHUB_APPS_PATH, GITHUB_APP_STATUS_PATH, GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, GITHUB_APPS_MAX, githubAppChangeSchema, githubAppVaultSchema, githubWorkflowAppVaultSchema, githubAppListSchema, githubAppBeginSchema, githubAppSavedSchema, githubAppStatusListSchema, githubAccountSchema, githubAppConversionSchema, githubAppDetailSchema, githubAppPageSchema, githubWorkflowAppConversionSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema, type GitHubAppChange, type GitHubApp, type GitHubAppVaultRow, type GitHubWorkflowAppVaultRow, type GitHubAppStatus } from "./github-app.ts";
 export { VAULT_DIRECTORIES } from "./vault-directories.ts";
+export { STUCK_STARTS_SECTION_ID } from "./settings-sections.ts";
 export { DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, claudeSignInUrl, claudeSignInCode, providerSignInEnded, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema, requestProviderAccounts, type ProviderAccount, type ProviderAccountsRequest, type ProviderAccountsWrite, type ProviderAccountsSignIn, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "./provider-accounts.ts";
 export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
 export { otherProvidersKey, PAID_KEY_PREFIX, PAID_MODEL_PREFIX, paidKeyName, paidModel, unpaidModel, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, PROVIDER_KEYS_REASON_TEXT, providerKey, providerKeysRequestSchema, providerKeysResultSchema, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable } from "./provider-keys.ts";
 export { ONE_SHOT_NEEDS_PARENT, oneShotRefusal } from "./one-shot.ts";
+export {
+  ORCHESTRATOR_NOT_SET,
+  orchestratorStartRefusal,
+} from "./orchestrator-start.ts";
 export { RECENT_FOLDERS_LIMIT, recentFolderKey, requestRecentLaneHistory, type RecentLaneHistory, RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, type RecentClosedLane } from "./recent-lanes.ts";
 export {
   LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,
@@ -244,6 +256,7 @@ export * from "./workflow-change.ts";
 export * from "./pull-request-agent.ts";
 export * from "./workflow-change-send.ts";
 export * from "./design-decision.ts";
+export * from "./receipt.ts";
 export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
 export {

@@ -1,3 +1,4 @@
+import type { operatorStartRole } from "../director-role.ts";
 import type { MonotonicClock } from "@cairn/herdr-client";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type {
@@ -39,7 +40,7 @@ import type {
   AgentRestartMessage,
   GlossaryDefineMessage,
 } from "@cairn/contract";
-import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, roleForAgentName } from "@cairn/contract";
+import { isGroupLeader, isSetupCheckAgentName, oneShotRefusal, orchestratorStartRefusal, roleForAgentName, isDirectStartKind, } from "@cairn/contract";
 import {
   leaseRejectedSchema,
   LEASE_RENEW_CAPABILITY,
@@ -157,6 +158,8 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   spawnHandler?: SpawnHandler;
   readSpawnProfile?: ReadSpawnProfile;
   lacksTeam?: (teamKey: string) => Promise<boolean>;
+  /** Saves the role the operator chose for one start. */
+  startRole?: () => ReturnType<typeof operatorStartRole>;
   killHandler?: SessionKillHandler;
   startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease" | "startEnded">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
@@ -265,6 +268,7 @@ export class FeedLeaseRouterController {
   private readonly spawnHandler: SpawnHandler | undefined;
   private readonly readSpawnProfile: ReadSpawnProfile | undefined;
   private readonly lacksTeam: ((teamKey: string) => Promise<boolean>) | undefined;
+  private readonly startRole: (() => ReturnType<typeof operatorStartRole>) | undefined;
   private readonly killHandler: SessionKillHandler | undefined;
   private readonly startRelease: FeedLeaseRouterControllerOptions["startRelease"];
   private readonly listStuckStarts: FeedLeaseRouterControllerOptions["listStuckStarts"];
@@ -323,6 +327,7 @@ export class FeedLeaseRouterController {
     this.spawnHandler = options.spawnHandler;
     this.readSpawnProfile = options.readSpawnProfile;
     this.lacksTeam = options.lacksTeam;
+    this.startRole = options.startRole;
     this.killHandler = options.killHandler;
     this.startRelease = options.startRelease;
     this.listStuckStarts = options.listStuckStarts;
@@ -401,8 +406,10 @@ export class FeedLeaseRouterController {
       "director.inbox.request": directorInbox,
       "workflow-change.request": { kind: "unsupported" },
       "design-decision.request": { kind: "unsupported" },
+      "receipt-check.request": { kind: "unsupported" },
       "pull-request-agent.request": { kind: "unsupported" },
       "agent.command.request": { kind: "unsupported" },
+      "agent.message.request": { kind: "unsupported" },
       "agent.restarts.request": { kind: "unsupported" },
       "lane.copies.request": { kind: "unsupported" },
       "director.startup-asks.request": { kind: "unsupported" },
@@ -639,7 +646,8 @@ export class FeedLeaseRouterController {
     if (revoked?.aborted === true) {
       this.releaseLaneLeases(context);
     } else {
-      revoked?.addEventListener("abort", () => this.releaseLaneLeases(context), { once: true });
+      // One sign-in outlives many page connections, so a closed one stops listening.
+      revoked?.addEventListener("abort", () => this.releaseLaneLeases(context), { once: true, signal: this.connectionSignal(context) });
     }
   }
 
@@ -1481,12 +1489,10 @@ export class FeedLeaseRouterController {
       return { type: "error", requestId: message.requestId, code: "unauthorized", message: "Setup requires the authenticated host" };
     }
     if (!setup && !this.hasMutationCredential(context)) return operatorRequired(message.requestId);
-    const unclosable = message.oneShot === true
-      ? oneShotRefusal({ kind: message.kind, name: message.name, hasParent: message.parentAgentId !== null }) : undefined;
-    if (unclosable !== undefined) {
-      return { type: "error", requestId: message.requestId, code: "validation-failed", message: unclosable,
-        fieldPath: oneShotRefusalField(message) };
-    }
+    const unclosable = unclosableOneShot(message);
+    if (unclosable !== undefined) return unclosable;
+    const { refusal, role: chosenRole } = this.chosenRole(message, context, setup);
+    if (refusal !== undefined) return refusal;
     if (setup) this.setupTargets.set(context, null);
     const profileException = spawnProfileException(start, setup);
     const read = profileException === undefined ? this.readSpawnProfile : undefined;
@@ -1496,6 +1502,7 @@ export class FeedLeaseRouterController {
       source: startSource(context, setup, ticket),
       ...(principal === undefined ? {} : { admissionOwner: principal }),
       ...(message.oneShot === true ? { oneShot: true } : {}),
+      ...orchestratorRequest(chosenRole),
       ...this.spawnTicket(message),
       ...(profileException === undefined ? {} : { profileException }),
       ...(isAutomationConnection(context) ? { fromLane: true as const } : {}),
@@ -1512,7 +1519,15 @@ export class FeedLeaseRouterController {
       ? await this.spawnHandler!.handleManagedMessage(start, requester, progress, undefined, principal !== undefined, onRefusal)
       : await this.spawnHandler!.handleClientMessage(legacySpawnReservation(start, context), requester, progress);
     if (setup && response.type === "agent.spawned") this.setupTargets.set(context, response);
-    return response;
+    return chosenRole?.answered(response) ?? response;
+  }
+
+  /** The role to save for a start that asks to be an orchestrator, or why it may not. */
+  private chosenRole(message: AgentSpawnMessage | AgentSpawnManagedMessage, context: RouterHandlerContext,
+    setup: boolean): Readonly<{ refusal?: ErrorMessage | undefined; role?: ReturnType<typeof operatorStartRole> | undefined }> {
+    if (message.orchestrator !== true) return {};
+    const refusal = orchestratorOrigin(message, context, setup);
+    return refusal === undefined ? { role: this.startRole?.() } : { refusal };
   }
 
   private sendSpawnReply(context: RouterHandlerContext, requestId: string, reply: ServerMessage): void {
@@ -2257,7 +2272,8 @@ function oneShotRefusalField({ kind, name }: Readonly<{ kind: string | undefined
 
 function spawnProfileException(message: AgentSpawnMessage | AgentSpawnManagedMessage, setup: boolean): SpawnRequester["profileException"] {
   if (setup) return "setup";
-  if (message.type === "agent.spawn" && message.kind === "gemini") return "gemini";
+  // Neither kind takes a profile.
+  if (isDirectStartKind(message.kind)) return message.kind;
   if (message.resumeSessionId !== undefined) return "resume";
   // Fresh direct Codex uses the target's own configuration after a profile is published.
   if (message.type === "agent.spawn" && message.kind === "codex") return "unmanaged";
@@ -2287,6 +2303,28 @@ function legacyLeaseNotification(requestId: string | undefined): { requestId?: s
 
 function isAutomationConnection(context: RouterHandlerContext): boolean {
   return context.laneNodeId !== undefined || context.automationExpiresAt !== undefined;
+}
+
+const orchestratorRequest = (role: ReturnType<typeof operatorStartRole> | undefined): Pick<SpawnRequester, "orchestrator" | "onCairnAgentId" | "onStarted"> =>
+  role === undefined ? {} : { orchestrator: true, onCairnAgentId: role.minted, onStarted: role.started };
+
+/** Why this one-shot start could never be closed, as the reply that refuses it. */
+function unclosableOneShot(message: AgentSpawnMessage | AgentSpawnManagedMessage): ErrorMessage | undefined {
+  const why = message.oneShot === true
+    ? oneShotRefusal({ kind: message.kind, name: message.name, hasParent: message.parentAgentId !== null }) : undefined;
+  return why === undefined ? undefined
+    : { type: "error", requestId: message.requestId, code: "validation-failed", message: why, fieldPath: oneShotRefusalField(message) };
+}
+
+/** The one place that says who may start an orchestrator, and with which start. */
+function orchestratorOrigin(message: AgentSpawnMessage | AgentSpawnManagedMessage, context: RouterHandlerContext,
+  setup: boolean): ErrorMessage | undefined {
+  const { requestId } = message;
+  if (setup || isAutomationConnection(context) || !isLiveOperator(context)) {
+    return { type: "error", requestId, code: "unauthorized", message: "Only your own page can start an orchestrator" };
+  }
+  const never = orchestratorStartRefusal({ kind: message.kind, resumed: message.resumeSessionId !== undefined, oneShot: message.oneShot === true });
+  return never === undefined ? undefined : { type: "error", requestId, code: "validation-failed", message: never, fieldPath: "orchestrator" };
 }
 
 export function operatorRequired(requestId: string): ErrorMessage {

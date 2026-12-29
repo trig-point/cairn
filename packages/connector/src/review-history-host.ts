@@ -6,7 +6,7 @@ import {
   CORPUS_RELAY_LOCAL_VERSION, encodeReviewHistoryFrame, requiresJudgeWriter, REVIEW_HISTORY_ATTEMPT_MS, reviewHistoryDeliveryFailure, reviewHistoryOperationId,
   type CorpusReadLocalReply, type CorpusReadLocalRequest, type ReviewHistoryResult, type ReviewHistoryServeOperation,
 } from "@cairn/contract/fleet";
-import type { CanonicalDocumentRead, openReviewHistory, ReviewToolStore } from "@cairn/review-store";
+import type { CanonicalDocumentRead, openReviewHistory, ReceiptedReviewResult, ReviewToolStore } from "@cairn/review-store";
 import type { CorpusReaderPort } from "./corpus/reader.ts";
 import { createReviewRisk, type ReviewRiskOptions } from "./review-risk.ts";
 import type { ReviewHistoryRoute } from "./uplink/review-history.ts";
@@ -76,12 +76,13 @@ function serveRiskRead(input: unknown, service: Awaited<ReturnType<typeof create
   return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify(service.ask(parsed.data), null, 2) }] } };
 }
 
+type BuiltRound = Extract<ReceiptedReviewResult, { round: unknown }>["round"];
+
 // The record's reply never waits for this and never fails because of it.
-function startRiskAnswer(input: unknown, result: ReviewHistoryResult, service: () => ReturnType<typeof createReviewRisk>,
+function startRiskAnswer(round: BuiltRound | undefined, result: ReviewHistoryResult, service: () => ReturnType<typeof createReviewRisk>,
   report: ReviewRiskOptions["report"]): void {
-  const round = roundInput.safeParse(input);
-  if (!round.success || result.outcome !== "tool-result" || result.result.isError === true) return;
-  void service().then((risk) => risk.recorded(round.data)).catch((cause: unknown) => report("Risk answer was not started", cause));
+  if (round === undefined || result.outcome !== "tool-result" || result.result.isError === true) return;
+  void service().then((risk) => risk.recorded(round)).catch((cause: unknown) => report("Risk answer was not started", cause));
 }
 
 function checkedPreview(result: ReviewHistoryResult, { requestId, operation, largeReply }:
@@ -185,9 +186,12 @@ export function createReviewHistoryHost(
     }
   };
   const noteRecorded = (store: typeof import("@cairn/review-store"), operation: ReviewHistoryServeOperation,
-    result: ReviewHistoryResult) => {
-    if (operation.name !== "review_record" || riskAccess === undefined) return;
-    startRiskAnswer(operation.arguments, result, () => riskService(store, riskAccess), riskAccess.report);
+    result: ReviewHistoryResult, built: BuiltRound | undefined) => {
+    if (riskAccess === undefined) return;
+    if (operation.name === "review_report" && result.outcome === "tool-result" && result.result.isError !== true) {
+      void riskService(store, riskAccess).then((risk) => risk.retryUnread()).catch((cause: unknown) => riskAccess.report("Risk answers were not retried", cause));
+    }
+    startRiskAnswer(operation.name === "review_record" ? roundInput.safeParse(operation.arguments).data : built, result, () => riskService(store, riskAccess), riskAccess.report);
   };
   return {
     dataHostNodeId,
@@ -252,6 +256,7 @@ export function createReviewHistoryHost(
           : write(writer => writer.writeJudge(callerNodeId, operation));
         return { outcome: "judge-result", result };
       };
+      let built: BuiltRound | undefined;
       const run = () => (dispatch ?? store.dispatchReviewHistoryTool)(operation, {
         readRound: (roundKey) => read((reader) => reader.readRound(roundKey)),
         queryRounds: (filters, now, onCutOff) => read((reader) => reader.queryRounds(filters, now, onCutOff)),
@@ -264,12 +269,15 @@ export function createReviewHistoryHost(
         queryScorecard: (filters) => read((reader) => reader.queryScorecard(filters)),
         queryReport: (date, now) => read((reader) => reader.queryReport(date, now)),
         queryPanelRuns: (asked) => read((reader) => reader.queryPanelRuns(asked)),
+        startRepair: (asked) => read((reader) => reader.startRepair(asked)),
         queryLastReviews: (input) => read((reader) => reader.queryLastReviews(input)),
         changeRepositoryLink: (change) => write(writer => writer.changeRepositoryLink(change)),
         write(request) {
           const operationId = reviewHistoryOperationId(operation);
           if (operationId === undefined) throw new Error("Review history write requires an operation ID");
-          return write(writer => writer.writeWithReceipt({ callerNodeId, operationId }, request));
+          const answer = write(writer => writer.writeWithReceipt({ callerNodeId, operationId }, request));
+          if ("round" in answer) built = answer.round;
+          return answer;
         },
       });
       try {
@@ -289,7 +297,7 @@ export function createReviewHistoryHost(
           return checkedPreview(result, { requestId, operation, largeReply }, deadline);
         }
         const result = run();
-        noteRecorded(store, operation, result);
+        noteRecorded(store, operation, result, built);
         return preflightFailed ? reviewHistoryDeliveryFailure(false) : result;
       } catch (cause) {
         if (preflightFailed) return reviewHistoryDeliveryFailure(false);

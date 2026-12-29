@@ -8,7 +8,7 @@ import { activeReviewRoundClause, judgeClaimAge, labelPrNumbers, selectRepo } fr
 import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
-import { canonicalReviewSeatId } from "./round/payload.ts";
+import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
 import { countHead } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
@@ -27,6 +27,7 @@ export type RoundDetail = Readonly<{
 export type ReportRound = {
   key: string;
   bot: boolean;
+  label: string;
   repo: string;
   commit: string;
   pr: number | null;
@@ -91,6 +92,7 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
     return {
       key: row.round_key,
       bot: row.correlation_id.startsWith(sweepLabel),
+      label: row.correlation_id,
       repo: display.get(row.repo) ?? row.repo,
       commit: row.target_ref,
       pr: prNumber(row.pr, row.correlation_id),
@@ -110,8 +112,6 @@ type StoredPayload = {
   findings?: { foundBy: string; corroboratedBy?: string[]; assessment?: string }[];
 };
 
-/** Starts the seat ID of the caller's own review, which is no panel seat. */
-const callerSeat = "caller:";
 const neonSeat = "neon-agy";
 // Terra votes only where its company is alone, so only a round that marks it counts it.
 const markedVoteSeat = "codex-gpt-6.1-terra";
@@ -192,7 +192,8 @@ function addDetails(database: DatabaseSync, rounds: readonly ReportRound[], time
 export function readReportRounds(database: DatabaseSync, detailed: (at: number) => boolean, now: string,
   clock: typeof hostJudgeClock): ReportRound[] {
   const times = seatTimes(database);
-  const rounds = readRounds(database, times).sort((left, right) => left.at - right.at);
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
+  const rounds = readRounds(database, times).map(completeCorrection(database, times, display)).sort((left, right) => left.at - right.at);
   addDetails(database, rounds.filter((round) => detailed(round.at)), times, now, clock);
   return rounds;
 }
@@ -264,6 +265,13 @@ function readAskedRounds(database: DatabaseSync, pullRequests: ReviewsInput["pul
     const [stored] = spellings.get(repository) ?? [];
     return { repository, number, own: stored === undefined ? null : byPullRequest.get(keyOf(display.get(stored), number)) ?? [] };
   }) };
+}
+
+/** Every round that no later record replaced, spelled, numbered and dated as the other readers have it, in the order they started. */
+export function readChangeRounds(database: DatabaseSync): ReportRound[] {
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
+  const times = seatTimes(database);
+  return readRounds(database, times).map(completeCorrection(database, times, display)).sort(inOrder);
 }
 
 /** What the seats of each asked pull request took over all its rounds, and the rounds since `since` that name none. The judge is left out: the store has no counts for it. */

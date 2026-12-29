@@ -12,8 +12,9 @@ import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRound
 import { queryReviewRecurrence } from "./query-recurrence.ts";
 import { queryLastApproachChecks } from "./approach-checks.ts";
 import { queryPanelRuns } from "./panel-runs.ts";
-import type { PanelRunRead } from "@cairn/contract/review-history-tools";
-import { earliestRoundTime, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
+import { readRepair, startRepair } from "./repair-checks.ts";
+import type { PanelRunRead, RepairAnswer, RepairReady, RepairStart } from "@cairn/contract/review-history-tools";
+import { earliestRoundTime, readRiskAnswers, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
 import { queryLastRounds, queryReviewTokens } from "./report-rounds.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { queryReviewReport } from "./review-report-markdown.ts";
@@ -137,7 +138,8 @@ export interface ReviewToolReads {
   queryJudgeRoutingCounts(roundKey: string): ReturnType<typeof queryJudgeRoutingCounts>;
   queryScorecard(filters: ScorecardFilters): ReviewScorecard;
   queryReport(date: string, now: string): ReturnType<typeof queryReviewReport>;
-  queryPanelRuns(asked: PanelRunRead): ReturnType<typeof queryPanelRuns>;
+  queryPanelRuns(asked: PanelRunRead): ReturnType<typeof queryPanelRuns> & { repair?: RepairAnswer };
+  startRepair(asked: RepairStart): RepairAnswer | RepairReady;
   queryLastReviews(input: ReviewsInput): SourceSnapshot<"reviews"> & { tokens?: SourceSnapshot<"review-tokens"> };
 }
 
@@ -247,6 +249,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
   readLegacyPreviewBaseline(): ReturnType<typeof readLegacyPreviewBaseline>;
   readRiskAnswer(key: RiskAnswerKey): StoredRiskAnswer | undefined;
   earliestRoundTime(commit: string): string | undefined;
+  readRiskAnswers(): StoredRiskAnswer[];
 } {
   let database: DatabaseSync | undefined;
   try {
@@ -272,12 +275,15 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       queryReconciledScorecard: (filters = {}) => readWithin(opened, () => queryReconciledScorecard(opened, filters, revisionFive)),
       queryScorecard: (filters) => readWithin(opened, () => queryScorecard(opened, filters, revisionFive)),
       queryReport: (date, now) => readWithin(opened, () => queryReviewReport(opened, date, now, options.judgeClock)),
-      queryPanelRuns: (asked) => readWithin(opened, () => queryPanelRuns(opened, asked, options.requiredCompanies)),
+      queryPanelRuns: (asked) => readWithin(opened, () => ({ ...queryPanelRuns(opened, asked, options.requiredCompanies),
+        ...("commit" in asked && { repair: readRepair(opened, asked, options.requiredCompanies) }) })),
+      startRepair: (asked) => readWithin(opened, () => startRepair(opened, asked, options.requiredCompanies)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => ({
         pullRequests: queryLastRounds(opened, pullRequests, options.requiredCompanies), tickets: queryLastApproachChecks(opened, tickets), links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
         ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
       readTransaction,
       readRiskAnswer: (key) => readWithin(opened, () => readRiskAnswerWithin(opened, key)),
+      readRiskAnswers: () => readWithin(opened, () => readRiskAnswers(opened)),
       earliestRoundTime: (commit) => readWithin(opened, () => earliestRoundTime(opened, commit)),
       close: () => {
         if (!opened.isOpen) return;

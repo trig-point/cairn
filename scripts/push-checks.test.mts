@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -194,4 +194,92 @@ void test("pnpm install switches the hook on, leaves another hooks path alone an
   enablePushHook(directory, (line) => said.push(line));
   assert.equal(hooksPath(), "mine");
   assert.equal(said.length, 2);
+});
+
+function installed(context: TestContext) {
+  const { work, git } = repository(context);
+  const said: string[] = [];
+  const install = () => enablePushHook(work, (line) => said.push(line));
+  const linked = join(dirname(work), "linked");
+  git("worktree", "add", "--quiet", "-b", "linked", linked);
+  const effective = () => git("-C", linked, "config", "--get", "core.hooksPath").trim();
+  const config = () => readFileSync(join(work, ".git/config"), "utf8");
+  return { work, linked, git, said, install, effective, config, file: join(work, ".git/cairn-push-hook.gitconfig") };
+}
+
+void test("after the install a full path written into the shared config changes nothing for a worktree", (context) => {
+  const { work, linked, git, said, install, effective, config } = installed(context);
+  install();
+  for (const tree of [work, linked]) {
+    git("config", "core.hooksPath", join(tree, ".githooks"));
+    assert.equal(effective(), ".githooks");
+    install();
+    assert.doesNotMatch(config(), /hooksPath = .*work|hooksPath = .*linked/u);
+  }
+  assert.equal(said.length, 2);
+  assert.match(said[0] ?? "", /full path; it is \.githooks again/u);
+});
+
+void test("a foreign hooks path wins after the next install, and a file that is not ours stays", (context) => {
+  const { git, said, install, effective, file } = installed(context);
+  install();
+  git("config", "core.hooksPath", "mine");
+  install();
+  assert.equal(effective(), "mine");
+  assert.equal(existsSync(file), false);
+  writeFileSync(file, "# somebody else's\n");
+  install();
+  assert.equal(readFileSync(file, "utf8"), "# somebody else's\n");
+  assert.deepEqual(said, Array(2).fill("Push checks are off: core.hooksPath is already set to something else."));
+});
+
+void test("a second install adds nothing, and an include that no longer wins is put right", (context) => {
+  const { work, git, said, install, effective, config, file } = installed(context);
+  install();
+  const once = config();
+  utimesSync(file, 0, 0);
+  install();
+  assert.equal(config(), once);
+  assert.equal(statSync(file).mtimeMs, 0);
+  const include = "[include]\n\tpath = cairn-push-hook.gitconfig\n";
+  writeFileSync(join(work, ".git/config"), include + once.replace(include, "").replace("hooksPath = .githooks", `hooksPath = ${join(work, ".githooks").replaceAll("\\", "/")}`));
+  install();
+  git("config", "core.hooksPath", join(work, ".githooks"));
+  assert.equal(effective(), ".githooks");
+  assert.equal(git("config", "--get-all", "include.path"), "cairn-push-hook.gitconfig\n");
+  assert.equal(said.length, 1);
+});
+
+void test("a failure in Git during the install only prints one line", (context) => {
+  const { work, said, install } = installed(context);
+  writeFileSync(join(work, ".git/config.lock"), "");
+  assert.doesNotThrow(install);
+  assert.equal(said.length, 1);
+  assert.match(said[0] ?? "", /^Push checks are off: .*could not lock config file/u);
+});
+
+void test("a global hooks folder wins over a full path written into the shared config", (context) => {
+  const { work, git, said, install, effective } = installed(context);
+  const before = process.env.GIT_CONFIG_GLOBAL;
+  context.after(() => {
+    if (before === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+    else process.env.GIT_CONFIG_GLOBAL = before;
+  });
+  install();
+  process.env.GIT_CONFIG_GLOBAL = join(dirname(work), "global.gitconfig");
+  writeFileSync(process.env.GIT_CONFIG_GLOBAL, "[core]\n\thooksPath = theirs\n");
+  git("config", "core.hooksPath", join(work, ".githooks"));
+  install();
+  assert.equal(effective(), "theirs");
+  assert.deepEqual(said, ["Push checks are off: core.hooksPath is already set to something else."]);
+});
+
+void test("an include section above core is reported as one a new worktree can get past", (context) => {
+  const { work, git, said, install, effective, config } = installed(context);
+  git("config", "--unset", "core.hooksPath");
+  writeFileSync(join(work, ".git/config"), `[include]\n\tpath = theirs.gitconfig\n${config()}`);
+  install();
+  assert.equal(effective(), ".githooks");
+  assert.equal(said.length, 1);
+  assert.match(said[0] ?? "", /a new worktree/u);
 });

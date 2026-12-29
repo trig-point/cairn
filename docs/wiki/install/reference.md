@@ -11,7 +11,7 @@ accepts, and what it prints. The install pages link here for details.
 
 - `install` puts Cairn on the machine. On the host it also makes the [corpus](corpus.md). It turns on reviews too, and says why if it can't. A new host also gets its own review database, `cairn/reviews.db` in the `.cache` folder under `~`. A database or review setting that is already there stays as it is.
 - `connect` sets up [Cloudflare](cloudflare.md) and waits for the host's tunnel. Only the host has this part.
-- `agents` adds Cairn's MCP server to Claude Code and Codex if you chose them for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to each agent yourself on every machine before you run the final check.
+- `agents` adds Cairn's MCP server to Claude Code, Codex and Gemini if you chose them for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to each agent yourself on every machine before you run the final check.
 - `check` is the [final check](final-check.md). Plain `cairn setup` never runs it. You run it on the host once every member has joined.
 
 ## Gateway sign-in
@@ -264,7 +264,8 @@ itself in one case: the host announces that the gateways have moved to another m
 then switches to that machine without a rerun. If it can't, it keeps its old gateway, and the host's page shows an operator
 ask, `<machine> didn't follow the gateways to <gateway machine>`, with the reason. A missing certificate shows up only after
 10 minutes. The ask clears once the member has switched, or once the host announces what the member already uses. The old and
-the new gateway machine change only with their own install, so a move raises no ask for them.
+the new gateway machine change only with their own install, so a move raises no ask that they didn't follow. A move in progress
+raises no ask for them at all. Once it is done, a gateway still running on the old one does.
 
 To add an agent kind, rerun the host install with every kind you want in
 `--model-gateway-kinds`, not just the new one, along with the same gateway machine and relay
@@ -799,7 +800,8 @@ It removes the PATH entries it added, keeps agent CLI folders, and restores reco
 Git credential helpers only if they haven't changed. It names protected files or edits it
 can't check and leaves them alone.
 
-On macOS, uninstall removes the `cairn-corpus` registration setup added to Claude Code or Codex.
+On macOS, uninstall removes the `cairn-corpus` registration setup added to Claude Code, Codex or Gemini.
+The Antigravity app reads the same file as `agy`, so it has these tools too while they are registered.
 If the herdr binary is still the one Cairn signed, uninstall restores the original copy.
 For older GitHub-backed corpus installs, uninstall also removes recorded sync and
 snapshot jobs and their state. It removes a deploy key only if setup created
@@ -819,6 +821,11 @@ The output names each item it leaves and tells you how to remove it:
   any `herdr.pre-sign` copy whose ownership Cairn can't establish stay.
 - Supplied tunnel credentials and custom folders stay after Cairn removes its own files.
 - Windows folders whose access was restricted by install stay; uninstall can't restore their prior rules.
+- On a Windows host with the update tool, its tasks `Cairn-deploy-runner` and `Cairn-deploy-resume` and its folder
+  `%USERPROFILE%\.local\cairn-deploy-runner` stay. Uninstall doesn't name them. Without Cairn neither task changes
+  anything: the first one starts only for an update, and the second one looks at each sign-in for an unfinished restore
+  and ends. The folder holds the copies saved before updates, keys included. Remove each task with
+  `Unregister-ScheduledTask -TaskName <name>`, then delete the folder.
 - On older GitHub-backed corpus installs, a member's snapshot key stays if it belongs to another machine.
 - The GitHub tokens and Linear keys themselves stay valid until you revoke them at GitHub and Linear.
   Cairn's webhook in Linear and its GitHub apps on GitHub stay too; delete them there.
