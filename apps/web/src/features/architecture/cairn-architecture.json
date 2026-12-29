@@ -582,7 +582,7 @@
       "name": "Spawn",
       "technology": "TypeScript",
       "description": "Starts an agent on any machine: workspace, readiness check, agent start.",
-      "details": "This starts an agent for a browser request. It checks the machine and working directory, refuses one a gateway has no account for, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty, and says what failed. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
+      "details": "For a browser start it checks the machine and working directory, refuses one a gateway has no account for, refuses Muse bypass before creating a pane where it cannot show the mode, picks a machine if asked for any, gets a fresh ticket start its own Git worktree, creates a workspace, waits for the shell, starts the agent and waits for the feed to show it. A failed step closes the new pane only if empty,. An agent not ready after 2 minutes (5 if still writing) gets one operator ask, withdrawn once ready or gone. A ready, idle lane whose brief was not delivered earns its parent one notice.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -646,7 +646,7 @@
       "name": "Host herdr reader",
       "technology": "@cairn/herdr-client",
       "description": "Reads the host machine's panes and agents directly, for the feed and input checks.",
-      "details": "This is the sidecar's own read-only link to the host machine's herdr. It connects to herdr's local socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. It never changes a pane. Paid-key panes are marked from the connector's files.",
+      "details": "This is the sidecar's own read-only link to the host machine's herdr. It connects to herdr's local socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. On a Mac it reads the process on a Muse launch terminal to tell when that launch has ended. Paid-key panes are marked from the connector's files.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -821,7 +821,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, closes panes. Delivery checks occupant, setting and screen (confirmed, held, unconfirmed). Runs plain terminals and approved commands; named-terminal writes fail if changed. Before ending Claude or Gemini for a switch, checks resume, records the end; pane stays. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcript reads, listings, gateway keys (not during a move). Lists, makes or removes a lane worktree. Takes back waiting sends, cancels actions.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, closes panes. Delivery checks occupant, setting and screen (confirmed, held, unconfirmed). Runs plain terminals and approved commands; named-terminal writes fail if changed. Before ending Claude or Gemini for a switch, checks resume, records the end; pane stays. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcript reads, listings and gateway keys. Lists, makes or removes a lane worktree. Refuses a Muse bypass start or resume before calling Herdr if it cannot read the conversation.",
       "parent": "connector",
       "pointers": [
         {

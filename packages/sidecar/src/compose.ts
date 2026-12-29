@@ -616,6 +616,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
     return new LocalMetadataFeedSource({ source: daemonSource, diagnostics: options.diagnostics, ...sessionStatus, ...paneReaders, activeRuns });
   }
   const rosterPath = resolveDispatchRosterPath(options.config.fleet.dispatchRosterPath);
+  const museProcesses = museProcessReader(options.config, options.daemonClient, options.diagnostics);
   return new LocalMetadataFeedSource({
     source: daemonSource,
     diagnostics: options.diagnostics,
@@ -624,9 +625,8 @@ function createLocalMetadataFeedSource(options: Readonly<{
     activeRuns,
     rosterPath,
     connectorFeed: options.connectorFeed,
-    // The connector reads Muse conversations on a Mac only (connector bin.ts).
-    museRead: process.platform === "darwin",
-    museProcesses: museProcessReader(options.config, options.daemonClient, options.diagnostics),
+    museRead: museProcesses !== undefined,
+    museProcesses,
     ...(options.config.connector === undefined ? {} : { connectorStateRoot: options.config.connector.paths.stateRoot }),
     // The same path and session the local connector's binder reads (connector bin.ts).
     identities: {

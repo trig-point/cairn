@@ -1033,12 +1033,12 @@ void test("a Muse bypass launch keeps its mark until something shows that launch
     // A reading made under the conversation before /new still proves the process.
     afterNew: mark(muse(MUSE_NEXT), [read], LAUNCH_PROCESS),
     notYetRead: mark(muse(MUSE_NEXT), [read]),
-  }, { firstRow: "bypass", listed: "bypass", afterNew: "bypass", notYetRead: "bypass" });
+    noProcessYet: mark(muse(MUSE_NEXT), [launch]),
+  }, { firstRow: "bypass", listed: "bypass", afterNew: "bypass", notYetRead: "bypass", noProcessYet: "bypass" });
   assert.deepEqual({
     otherProcess: mark(muse(MUSE_SESSION), [read], other),
     otherKind: mark({ ...muse(), agent: "claude" }, [launch]),
     laterLaunch: mark(muse(), [launch, later]),
-    noProcessOtherConversation: mark(muse(MUSE_NEXT), [launch]),
     notReadHere: mark(muse(), [launch], undefined, false),
-  }, { otherProcess: undefined, otherKind: undefined, laterLaunch: undefined, noProcessOtherConversation: undefined, notReadHere: undefined });
+  }, { otherProcess: undefined, otherKind: undefined, laterLaunch: undefined, notReadHere: undefined });
 });

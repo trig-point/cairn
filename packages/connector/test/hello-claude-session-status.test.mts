@@ -8,6 +8,7 @@ import {
 } from "@cairn/contract/fleet";
 
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
+import { LivePermissionModeReader } from "../src/live-permission-mode.ts";
 import { FleetConnector } from "../src/index.ts";
 import { fakeObservations } from "./support/fake-observation.mts";
 import { fakeSocket } from "./support/fake-socket.mts";
@@ -15,7 +16,7 @@ import { fakeSocket } from "./support/fake-socket.mts";
 const NODE_ID = "connector-node";
 const SESSION_ID = "88da7fb0-deae-48f4-b825-84330a299c75";
 
-function connectorWith(reader: ClaudeSessionStatusReader | undefined): Readonly<{
+function connectorWith(reader: ClaudeSessionStatusReader | undefined, livePermissionMode?: LivePermissionModeReader): Readonly<{
   sent: string[];
   emit: (event: RawFeedEvent) => void;
   stop: () => void;
@@ -52,7 +53,9 @@ function connectorWith(reader: ClaudeSessionStatusReader | undefined): Readonly<
     reconnectMaxDelayMs: 60_000,
     socketFactory: () => socket,
     observationFactory: fakeObservations().factory,
-    daemonClient: { request: async () => await Promise.reject(new Error("no daemon in this test")) },
+    ...(livePermissionMode === undefined
+      ? { daemonClient: { request: async () => await Promise.reject(new Error("no daemon in this test")) } }
+      : { livePermissionMode }),
     ...(reader === undefined ? {} : { claudeSessionStatus: reader }),
   });
   connector.start();
@@ -122,6 +125,19 @@ void test("a complete list leaves the connector stamped with the agent's session
     const event = parseRawFeedEvent(last.event);
     assert.ok(event.event === "agent.list");
     assert.equal(event.agents[0]?.claude_session_status, "shell");
+  } finally {
+    harness.stop();
+  }
+});
+
+void test("a connector with a Muse reader advertises it without action capabilities", () => {
+  const reader = new LivePermissionModeReader({ codex: undefined, readClaude: async () => ({}),
+    readMuse: async () => "bypass", onDiagnostic: () => undefined });
+  const harness = connectorWith(undefined, reader);
+  try {
+    const hello = helloOf(harness.sent);
+    assert.equal(hello.capabilities, undefined);
+    assert.equal(hello.museRead, true);
   } finally {
     harness.stop();
   }

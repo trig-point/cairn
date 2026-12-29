@@ -427,15 +427,33 @@ void test("a Muse row carries the mode its conversation last recorded", async (c
   assert.equal(await museRowMode(livePermissionMode), undefined, "no permission record is no reading");
   await appendFile(file, museMode("unrestricted", "allow_all"));
   assert.equal(await museRowMode(livePermissionMode), "bypass");
-  await appendFile(file, museMode("unrestricted", "on_request"));
-  assert.equal(await museRowMode(livePermissionMode), "default", "bypass needs both");
-  await appendFile(file, museMode("managed", "allow_all"));
+  await appendFile(file, museMode("managed", "on_request"));
   assert.equal(await museRowMode(livePermissionMode), "default", "bypass needs both");
   await appendFile(file, museMode("unrestricted", "allow_all") + museMode(undefined, "allow_all"));
   assert.equal(await museRowMode(livePermissionMode), undefined, "a damaged record is no reading, and no older one stands in");
   const unread = museReaders(home, false).livePermissionMode;
   await appendFile(file, museMode("unrestricted", "allow_all"));
   assert.deepEqual([unread.readsMuse, await museRowMode(unread)], [false, undefined]);
+});
+
+void test("a broken complete Muse line clears the older mode", async (context) => {
+  const { home, file } = await museFolder(context);
+  const { livePermissionMode } = museReaders(home, true);
+  await writeFile(file, museMode("unrestricted", "allow_all"));
+  assert.equal(await museRowMode(livePermissionMode), "bypass");
+  await appendFile(file, "{broken}\n");
+  assert.equal(await museRowMode(livePermissionMode), undefined);
+});
+
+void test("unknown Muse permission values give no live mode", async (context) => {
+  const { home, file } = await museFolder(context);
+  const { livePermissionMode } = museReaders(home, true);
+  await writeFile(file, museMode("unrestricted", "allow_all"));
+  assert.equal(await museRowMode(livePermissionMode), "bypass");
+  await appendFile(file, museMode("unknown", "allow_all"));
+  assert.equal(await museRowMode(livePermissionMode), undefined);
+  await appendFile(file, museMode("managed", "unknown"));
+  assert.equal(await museRowMode(livePermissionMode), undefined);
 });
 
 void test("a Muse mode the time limit cut off is no reading, not the one read before", async (context) => {

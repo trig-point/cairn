@@ -2294,6 +2294,7 @@ export class FleetConnector {
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
       ...this.updateNeedsPasswordHello(),
+      ...museReadHello(this.options),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined
@@ -2357,7 +2358,6 @@ export class FleetConnector {
       ...this.sessionTokensHello(),
       ...this.commandProofHello(),
       ...bypass,
-      ...museReadHello(this.options),
       ...resume,
       ...launchModels,
       ...launchStatus,

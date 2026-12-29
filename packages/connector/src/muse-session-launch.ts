@@ -146,8 +146,7 @@ async function readOlder(scan: Scan, filePath: string, museHome: string, session
     if (scan.cursor === undefined) scan.end = page.followCursor.offset;
     for (const record of page.records) {
       if (record.startOffset < scan.floor) return true;
-      const parsed = parseRecord(record.raw);
-      if (parsed !== undefined && scan.fold.take(parsed)) return true;
+      if (scan.fold.take(parseRecord(record.raw))) return true;
     }
     if (page.reachedStart) return true;
     scan.cursor = page.beforeCursor;
@@ -174,7 +173,7 @@ function newerOver(older: MuseSessionReading, newer: MuseSessionReading): MuseSe
  * A record from before `sinceMs` is already in the launch's own values and is passed over.
  */
 export function museLaunchFold(sinceMs?: number, seeks: MuseSought = "launch"): Readonly<{
-  take(line: Record<string, unknown>): boolean;
+  take(line: Record<string, unknown> | undefined): boolean;
   launch(): MuseSessionReading;
 }> {
   let mode: MuseRecordedMode | undefined;
@@ -185,6 +184,11 @@ export function museLaunchFold(sinceMs?: number, seeks: MuseSought = "launch"): 
   let effortSettled = false;
   return {
     take(line) {
+      if (line === undefined) {
+        if (seeks !== "mode") return false;
+        mode = "unread";
+        return true;
+      }
       for (const record of recordsIn(line)) {
         // `recorded_at` is in microseconds.
         if (sinceMs !== undefined && typeof record.recorded_at === "number" && record.recorded_at / 1000 < sinceMs) continue;
@@ -216,8 +220,9 @@ export function museLaunchFold(sinceMs?: number, seeks: MuseSought = "launch"): 
 function recordedMode(snapshot: Record<string, unknown> | undefined): MuseRecordedMode {
   const files = recordOf(snapshot?.filesystem)?.mode;
   const approval = snapshot?.approval;
-  if (typeof files !== "string" || typeof approval !== "string") return "unread";
-  return files === "unrestricted" && approval === "allow_all" ? "bypass" : "default";
+  if (files === "unrestricted" && approval === "allow_all") return "bypass";
+  if (files === "managed" && approval === "on_request") return "default";
+  return "unread";
 }
 
 /** One line's records newest first: the line itself, then a retained frame's children in reverse. */

@@ -181,12 +181,9 @@ function museLaunchMarks(agent: RawAgentSnapshot, records: readonly AgentIdentit
   }
   if (latest?.agentKind !== "muse" || latest.permissionMode !== "bypass" || supportedAgentKindFor(agent.agent) !== "muse") return false;
   const launched = latest.launchProcess;
-  if (launched !== undefined) {
-    const process = readings(agent.terminal_id)?.process;
-    return process === undefined || process.pid === launched.pid && process.startedAtMs === launched.startedAtMs;
-  }
-  const listed = listedTuple(agent);
-  return listed === undefined || tupleKey(listed) === tupleKey(latest.tuple);
+  if (launched === undefined) return true;
+  const process = readings(agent.terminal_id)?.process;
+  return process === undefined || process.pid === launched.pid && process.startedAtMs === launched.startedAtMs;
 }
 
 /** The records whose launch terminal this agent is in, while it is still that launch. */
