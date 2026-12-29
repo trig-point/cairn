@@ -29,7 +29,7 @@ import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
-import { SlashCommandReader } from "./slash-commands.ts";
+import { museSkillCommands, SlashCommandReader, type ReadMuseSkills } from "./slash-commands.ts";
 import { describeStartupError } from "./startup-error.ts";
 import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
@@ -91,7 +91,7 @@ import { readMachineCredential } from "./uplink/credential.ts";
 import { withoutMuseKeys } from "./child-environment.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
-import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
+import { codexCatalogRunner, museSkillsRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
 import { laneAuthMode, laneLoginContextMatches, LaneCredentialReadings } from "./lane-credentials.ts";
 import { HarnessProbe, harnessHomes, routeSourcesFrom, startHarnessReport } from "./harness-versions.ts";
 import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } from "./pane-harness.ts";
@@ -153,6 +153,14 @@ import {
   restartConnector,
   stopUnsupervisedConnector,
 } from "./restart.ts";
+
+function museSkillsReader(options: CodexCatalogRunnerOptions): ReadMuseSkills {
+  const run = museSkillsRunner(options);
+  return async () => {
+    const listed = await run();
+    return listed.kind === "output" ? museSkillCommands(listed.stdout) : undefined;
+  };
+}
 
 export class ConnectorStartupError extends Error {
   public constructor(message: string) {
@@ -679,6 +687,7 @@ export async function buildConnector(
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
+    readMuseSkills: museSkillsReader({ ...probeOptions, cwd: homedir() }),
     onDiagnostic,
   });
   await slashCommands.refresh();

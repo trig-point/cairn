@@ -288,6 +288,12 @@ function agyCatalogRunner(options: CodexCatalogRunnerOptions): RunCodexCatalog {
   return async () => catalogRunOf(await run());
 }
 
+/** Muse's own skill list, under the catalog's deadline and output cap. */
+export function museSkillsRunner(options: CodexCatalogRunnerOptions): RunCodexCatalog {
+  const run = nativeAgentCommandRunner("muse", ["skills", "list", "--source", "all", "--json"], options, { sharedDeadline: true });
+  return async () => catalogRunOf(await run());
+}
+
 function parseAgyCatalog(stdout: string): readonly string[] | undefined {
   const models = new Set<string>();
   for (const line of stdout.replace(/^\uFEFF/u, "").split(/\r?\n/u)) {
