@@ -1008,7 +1008,7 @@ export async function buildConnector(
         setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
         clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
       },
-      ...(processReader === undefined ? {} : { processReader }),
+      processReader,
       onDiagnostic,
     }),
     dispatchRoster: new DispatchRosterReader({
