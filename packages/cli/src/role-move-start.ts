@@ -12,6 +12,7 @@ import {
   ROLE_MOVE_START_COMMAND, roleMoveId, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps, tryTakeRunLock,
   type RoleMoveStepRegistry, type ServiceManager, type ServiceTarget,
 } from "@cairn/host-service";
+import { withReleaseLink, type ReleaseLinkPaths } from "./definition-root.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
 export const FIRST_PLAN_WAIT_MILLISECONDS = 30_000;
@@ -34,7 +35,7 @@ export type RoleMoveStartContext = Output & Readonly<{
   clock?: RetryClock;
   waitTimeoutMilliseconds?: number;
   pollIntervalMilliseconds?: number;
-  releaseLink?: string;
+  releaseLink?: ReleaseLinkPaths;
 }>;
 
 const secondsText = (milliseconds: number): string => {
@@ -102,13 +103,12 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
 
     const target: ServiceTarget = roleMoveServiceTarget(platform, request.serviceName ?? ROLE_MOVE_SERVICE_NAME);
     const logPath = platform === "win32" ? win32.join(paths.logDirectory, "role-move.log") : join(paths.logDirectory, "role-move.log");
-    const spec = roleMoveServiceSpec({
+    const spec = withReleaseLink(roleMoveServiceSpec({
       target, nodeProgram, cliPath, role: request.role, targetMachine: request.targetMachine, number,
       homeDirectory: paths.home, logPath,
       ...(environment.XDG_CONFIG_HOME === undefined ? {} : { configHome: environment.XDG_CONFIG_HOME }),
       ...(environment.XDG_STATE_HOME === undefined ? {} : { stateHome: environment.XDG_STATE_HOME }),
-      ...(releaseLink === undefined ? {} : { releaseLink }),
-    });
+    }), releaseLink);
 
     let registered: Awaited<ReturnType<ServiceManager["register"]>>;
     try {

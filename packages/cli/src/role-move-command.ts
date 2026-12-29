@@ -1,5 +1,5 @@
 import { realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import { parseArgs } from "node:util";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
@@ -14,6 +14,8 @@ import {
   type RoleMoveStepRegistry, type ServiceManager,
 } from "@cairn/host-service";
 import { emitCommandRun } from "./command-telemetry.ts";
+import { definitionRoot, type ReleaseLinkPaths } from "./definition-root.ts";
+import { ReleaseLinkError, type ReleaseLinkFileSystem } from "./release-link.ts";
 import { startRoleMove } from "./role-move-start.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
@@ -22,6 +24,8 @@ export const ROLE_MOVE_USAGE = "  cairn role-move <status|end [--give-up <move>]
 type Context = Output & Readonly<{
   environment: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  repositoryRoot?: string;
+  releaseLinkFs?: ReleaseLinkFileSystem;
   nodeProgram?: string;
   cliPath?: string;
   agentsDirectory?: string;
@@ -62,8 +66,37 @@ function serviceManagerFor(context: Context): ServiceManager {
   if (context.manager !== undefined) return context.manager;
   const platform = context.platform ?? process.platform;
   const paths = resolveHostInstallPaths(context.environment, "");
-  if (platform === "win32") return createWindowsTaskServiceManager({ launcherDirectory: join(paths.cairnState, "launchers") });
+  if (platform === "win32") return createWindowsTaskServiceManager({ launcherDirectory: win32.join(paths.cairnState, "launchers") });
   return createLaunchdServiceManager({ agentsDirectory: context.agentsDirectory ?? join(paths.home, "Library", "LaunchAgents") });
+}
+
+/** Resolves the CLI entry and optional Windows `releases\current` link, matching host services. */
+function resolveMoveEntry(context: Context): Readonly<{ cliPath: string; releaseLink?: ReleaseLinkPaths }> | Readonly<{ error: string }> {
+  const platform = context.platform ?? process.platform;
+  if (context.repositoryRoot !== undefined) {
+    let resolved: ReturnType<typeof definitionRoot>;
+    try {
+      resolved = definitionRoot(
+        { platform, repositoryRoot: context.repositoryRoot, environment: context.environment },
+        context.releaseLinkFs,
+      );
+    } catch (error) {
+      if (error instanceof ReleaseLinkError) return { error: error.message };
+      throw error;
+    }
+    const defaultCli = platform === "win32"
+      ? win32.join(resolved.root, "packages", "cli", "dist", "bin.js")
+      : join(resolved.root, "packages", "cli", "dist", "bin.js");
+    if (resolved.link === undefined) return { cliPath: context.cliPath ?? defaultCli };
+    const releasePrefix = `${resolved.link.release.toLowerCase()}\\`;
+    const cliPath = context.cliPath === undefined ? defaultCli
+      : context.cliPath.toLowerCase().startsWith(releasePrefix)
+        ? `${resolved.link.current}${context.cliPath.slice(resolved.link.release.length)}`
+        : context.cliPath;
+    return { cliPath, releaseLink: resolved.link };
+  }
+  const cliPath = context.cliPath ?? (process.argv[1] === undefined ? "" : realpathSync(process.argv[1]));
+  return cliPath === "" ? { error: "Can't tell which cairn entry point is running." } : { cliPath };
 }
 
 async function runStart(args: readonly string[], context: Context): Promise<number> {
@@ -88,16 +121,17 @@ async function runStart(args: readonly string[], context: Context): Promise<numb
     context.warn(`Moving ${role} is not available yet.`);
     return 1;
   }
-  const cliPath = context.cliPath ?? (process.argv[1] === undefined ? "" : realpathSync(process.argv[1]));
-  if (cliPath === "") {
-    context.warn("Can't tell which cairn entry point is running.");
+  const entry = resolveMoveEntry(context);
+  if ("error" in entry) {
+    context.warn(entry.error);
     return 1;
   }
   return startRoleMove(
     { role, targetMachine, ...(values["service-name"] === undefined ? {} : { serviceName: values["service-name"] }) },
     {
       environment: context.environment, platform: context.platform ?? process.platform,
-      nodeProgram: context.nodeProgram ?? process.execPath, cliPath,
+      nodeProgram: context.nodeProgram ?? process.execPath, cliPath: entry.cliPath,
+      ...(entry.releaseLink === undefined ? {} : { releaseLink: entry.releaseLink }),
       manager: serviceManagerFor(context), steps,
       ...(context.writeOperations === undefined ? {} : { writeOperations: context.writeOperations }),
       ...(context.clock === undefined ? {} : { clock: context.clock }),
@@ -128,9 +162,9 @@ async function runWorker(args: readonly string[], context: Context): Promise<num
   }
   const platform = context.platform ?? process.platform;
   const target = roleMoveServiceTarget(platform, values["service-name"] ?? ROLE_MOVE_SERVICE_NAME);
-  let selfRemoving = false;
-  const onSigterm = () => { if (selfRemoving) process.exit(0); };
-  process.on("SIGTERM", onSigterm);
+  // Install the exit-0 SIGTERM handler only during self-removal so SIGTERM ends a step normally.
+  let sigtermInstalled = false;
+  const onSigterm = () => { process.exit(0); };
   try {
     const result = await runRoleMove({
       request: { role, targetMachine, number }, target, manager: serviceManagerFor(context),
@@ -138,11 +172,16 @@ async function runWorker(args: readonly string[], context: Context): Promise<num
       ...(context.writeOperations === undefined ? {} : { operations: context.writeOperations }),
       ...(context.clock === undefined ? {} : { clock: context.clock }),
       report: context.print,
-      onSelfRemoveStart: () => { selfRemoving = true; },
+      onSelfRemoveStart: () => {
+        if (!sigtermInstalled) {
+          sigtermInstalled = true;
+          process.on("SIGTERM", onSigterm);
+        }
+      },
     });
     return result.outcome === "failed" ? 1 : 0;
   } finally {
-    process.removeListener("SIGTERM", onSigterm);
+    if (sigtermInstalled) process.removeListener("SIGTERM", onSigterm);
   }
 }
 
@@ -176,12 +215,19 @@ async function showMove(context: Context): Promise<number> {
     return 1;
   }
   const openRun = reading.kind === "run" && reading.run.end === null ? reading.run : undefined;
-  const serviceAbsent = openRun !== undefined && await isMoveServiceAbsent(context);
-  const silent = openRun !== undefined && await whoIsAtWork(context, now()) === undefined;
-  if (openRun !== undefined && (serviceAbsent || (silent && !isStuck(openRun)))) print(`${openRun.id} is open, no program behind it.`);
+  const activity = openRun === undefined ? await readLockActivity(environment) : await moveActivity(context, now());
+  if (activity.kind === "unreadable") {
+    warn(`Can't tell whether the move program is running: can't read ${activity.path}: ${activity.cause}`);
+    for (const line of reading.kind === "none" ? [] : describe(reading.run)) print(line);
+    return 1;
+  }
+  const idle = activity.kind === "idle";
+  if (openRun !== undefined && idle && (activity.serviceAbsent || !isStuck(openRun))) {
+    print(`${openRun.id} is open, no program behind it.`);
+  }
   for (const line of reading.kind === "none" ? [] : describe(reading.run)) print(line);
   if (reading.kind === "none" || reading.run.end !== null) for (const line of await withoutProgram(environment, reading.kind === "none")) print(line);
-  if (openRun !== undefined && (isStuck(openRun) || serviceAbsent || silent)) {
+  if (openRun !== undefined && (isStuck(openRun) || idle)) {
     for (const line of await wayOut(openRun, environment)) print(line);
   }
   return 0;
@@ -295,15 +341,39 @@ async function whyItMustStay(context: Context, now: number): Promise<string | un
   return whoIsAtWork(context, now);
 }
 
+type LockActivity =
+  | Readonly<{ kind: "free" }>
+  | Readonly<{ kind: "busy"; reason: string }>
+  | Readonly<{ kind: "unreadable"; path: string; cause: string }>;
+
+type MoveActivity =
+  | Readonly<{ kind: "idle"; serviceAbsent: boolean }>
+  | Exclude<LockActivity, Readonly<{ kind: "free" }>>;
+
+async function readLockActivity(environment: ConfigEnvironment): Promise<LockActivity> {
+  const lockPath = resolveRoleMoveLockPath(environment);
+  try {
+    const holder = await readRunLockHolder(lockPath);
+    return holder === undefined ? { kind: "free" } : { kind: "busy", reason: `${holder.command} is running.` };
+  } catch (error) {
+    return { kind: "unreadable", path: lockPath, cause: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+async function moveActivity(context: Context, now: number): Promise<MoveActivity> {
+  const lock = await readLockActivity(context.environment);
+  if (lock.kind !== "free") return lock;
+  if (await isMoveServiceAbsent(context)) return { kind: "idle", serviceAbsent: true };
+  const seenAt = await programRunSeenAt(ROLE_MOVE_RUN, context.environment);
+  if (seenAt === undefined || Math.abs(now - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS) {
+    return { kind: "idle", serviceAbsent: false };
+  }
+  return { kind: "busy", reason: `the move program was at work in the last ${String(PROGRAM_RUN_SILENT_AFTER_MILLISECONDS / 1_000)} seconds.` };
+}
+
 async function whoIsAtWork(context: Context, now: number): Promise<string | undefined> {
-  const { environment } = context;
-  const holder = await readRunLockHolder(resolveRoleMoveLockPath(environment)).catch((error: unknown) => {
-    if (error instanceof Error) return undefined;
-    throw error;
-  });
-  if (holder !== undefined) return `Can't end it: ${holder.command} is running.`;
-  if (await isMoveServiceAbsent(context)) return undefined;
-  const seenAt = await programRunSeenAt(ROLE_MOVE_RUN, environment);
-  if (seenAt === undefined || Math.abs(now - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS) return undefined;
-  return `Can't end it: the move program was at work in the last ${String(PROGRAM_RUN_SILENT_AFTER_MILLISECONDS / 1_000)} seconds.`;
+  const activity = await moveActivity(context, now);
+  if (activity.kind === "busy") return `Can't end it: ${activity.reason}`;
+  if (activity.kind === "unreadable") return `Can't end it: can't read the move lock ${activity.path}: ${activity.cause}`;
+  return undefined;
 }

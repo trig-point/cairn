@@ -356,8 +356,8 @@ function runRoleMoveCli(args: readonly string[]): Promise<number> {
   return runRoleMoveCommand(args, {
     environment: process.env,
     platform: process.platform,
+    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)),
     nodeProgram: process.execPath,
-    ...(process.argv[1] === undefined ? {} : { cliPath: realpathSync(process.argv[1]) }),
     print: line => { process.stdout.write(`${line}\n`); },
     warn: line => { process.stderr.write(`${line}\n`); },
   });

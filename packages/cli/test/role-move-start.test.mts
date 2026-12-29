@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { existsSync } from "node:fs";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { writeHostMove } from "@cairn/contract/host-move";
@@ -12,10 +12,11 @@ import type { MovePlan } from "@cairn/contract/host-move-view";
 import { recordFirstHost } from "@cairn/contract/host-record";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import {
-  localRecordCopy, resolveRoleMoveLockPath, ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_SERVICE_NAME,
-  tryTakeRunLock, type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry,
-  type ServiceInspection, type ServiceManager, type ServiceResult, type ServiceSpec,
+  createLaunchdServiceManager, createWindowsTaskServiceManager, localRecordCopy, resolveRoleMoveLockPath,
+  ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_SERVICE_NAME, roleMoveSteps, tryTakeRunLock, type RoleMoveParts, type RoleMoveRequest,
+  type RoleMoveStepRegistry, type ServiceInspection, type ServiceManager, type ServiceResult, type ServiceSpec,
 } from "@cairn/host-service";
+import { pruneAfterUpgrade, pruneReleases, releasesToKeep, type ReleaseLinkFileSystem } from "../src/release-link.ts";
 import { runRoleMoveCommand } from "../src/role-move-command.ts";
 
 const AT = "2027-01-15T18:30:00.000Z";
@@ -222,4 +223,231 @@ void test("two starts at once: the second gets busy and touches nothing", async 
   } finally {
     held.lock.release();
   }
+});
+
+void test("role-move run leaves SIGTERM at default during a step so a mid-step stop ends and the next run goes on", async (context) => {
+  const { environment, manager } = await setup(context);
+  await recordFirstHost("old", environment);
+  const before = process.listenerCount("SIGTERM");
+  let stepDone = false;
+  let stepRuns = 0;
+  let sigtermCountInStep = -1;
+  let sigtermCountInRemoveSelf = -1;
+  let selfRemoved = 0;
+  const steps: RoleMoveStepRegistry = {
+    gateways: (request) => {
+      const copy = localRecordCopy("old", environment);
+      return {
+        copies: { host: copy, old: copy, new: copy },
+        reference: { role: request.role, number: request.number },
+        entry: () => Promise.resolve({
+          role: request.role, number: request.number, machine: request.targetMachine, previousMachine: "old",
+          at: AT, by: "operator", how: "button",
+        }),
+        prepare: [],
+        isOldRunning: () => Promise.resolve(false),
+        startOldAgain: () => Promise.resolve(),
+        move: [],
+        start: [{
+          name: "transfer",
+          isDone: () => Promise.resolve(stepDone),
+          run: () => {
+            stepRuns += 1;
+            sigtermCountInStep = process.listenerCount("SIGTERM");
+            if (stepRuns === 1) return Promise.reject(new Error("interrupted mid-step"));
+            stepDone = true;
+            return Promise.resolve();
+          },
+          undo: () => Promise.resolve(),
+        }],
+        isOldGivenUp: () => Promise.resolve(true),
+        forgetPlan: () => Promise.resolve(),
+        report: () => undefined,
+      };
+    },
+  };
+  const stepNames = roleMoveSteps(await steps.gateways!({ role: "gateways", targetMachine: "gw-2", number: 1 }, { environment, report: () => undefined })).map(({ name }) => name);
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: stepNames }, environment);
+  const withRemoveSelf: ServiceManager = {
+    ...manager,
+    removeSelf: () => {
+      selfRemoved += 1;
+      sigtermCountInRemoveSelf = process.listenerCount("SIGTERM");
+      return Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" });
+    },
+  };
+  const runOnce = () => runRoleMoveCommand(["run", "--role", "gateways", "--to", "gw-2", "--number", "1"], {
+    environment, platform: "darwin", manager: withRemoveSelf, steps, print: () => undefined, warn: () => undefined,
+  });
+
+  // First run enters the transfer step past noWayBack: SIGTERM stays at default (no handler added).
+  assert.equal(await runOnce(), 0);
+  assert.equal(sigtermCountInStep, before, "no SIGTERM handler may be installed while a step runs");
+  assert.equal(selfRemoved, 0, "still open after mid-step stop");
+  assert.equal(process.listenerCount("SIGTERM"), before);
+  const mid = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(mid.kind === "run" && mid.run.end, null);
+
+  // Second run resumes from the journal, finishes, and installs the SIGTERM handler only during self-removal.
+  assert.equal(await runOnce(), 0);
+  assert.equal(sigtermCountInStep, before);
+  assert.equal(selfRemoved, 1);
+  assert.equal(sigtermCountInRemoveSelf, before + 1);
+  assert.equal(process.listenerCount("SIGTERM"), before, "SIGTERM handler cleaned up after self-removal");
+  const ended = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(ended.kind === "run" && ended.run.end, "completed");
+});
+
+void test("an update with a new release while a move waits: Windows starts from the new release via releaseLink, macOS keeps the old release", async (context) => {
+  const R1 = `cairn-${"1".repeat(40)}`;
+  const R2 = `cairn-${"2".repeat(40)}`;
+  const R3 = `cairn-${"3".repeat(40)}`;
+
+  // Windows host in link mode: start writes releases\current + releaseLink so after updates prune R1, next run uses R3.
+  {
+    const { environment, registeredSpecs, manager } = await setup(context);
+    const localAppData = "C:\\Cairn\\Local";
+    const releases = `${localAppData}\\Cairn\\tools\\releases`;
+    const current = `${releases}\\current`;
+    const r1 = `${releases}\\${R1}`;
+    const r2 = `${releases}\\${R2}`;
+    const r3 = `${releases}\\${R3}`;
+    const dirs = new Set([localAppData, releases, r1, r2, r3].map((p) => p.toLowerCase()));
+    let linkTarget = r1;
+    const norm = (path: string) => win32.resolve(path).toLowerCase();
+    const stat = (isLink: boolean) => ({ isSymbolicLink: () => isLink, isDirectory: () => !isLink }) as unknown as ReturnType<ReleaseLinkFileSystem["lstat"]>;
+    const releaseLinkFs: ReleaseLinkFileSystem = {
+      lstat: (path) => {
+        const key = norm(path);
+        if (key === norm(current)) return stat(true);
+        return dirs.has(key) ? stat(false) : undefined;
+      },
+      realpath: (path) => norm(path) === norm(current) ? linkTarget : path,
+      readdir: (path) => norm(path) === norm(releases) ? [R1, R2, R3].filter((name) => dirs.has(norm(`${releases}\\${name}`))) : [],
+      junction: () => undefined,
+      rename: () => undefined,
+      unlink: () => undefined,
+      removeTree: (path) => { dirs.delete(norm(path)); },
+      readText: () => "",
+    };
+    const winEnv = { ...environment, LOCALAPPDATA: localAppData };
+    let now = 0;
+    const clock: RetryClock = {
+      now: () => now,
+      wait: async (ms) => {
+        now += ms;
+        await writeHostMove({ plan: makePlan("host", "new-host"), seenAt: AT }, winEnv);
+      },
+    };
+    const code = await runRoleMoveCommand(["start", "--role", "host", "--to", "new-host"], {
+      environment: winEnv, platform: "win32", repositoryRoot: r1, releaseLinkFs,
+      nodeProgram: "C:\\Cairn\\tools\\node\\node.exe", manager, steps: dummySteps(winEnv),
+      clock, waitTimeoutMilliseconds: 5_000, pollIntervalMilliseconds: 100,
+      print: () => undefined, warn: () => undefined,
+    });
+    assert.equal(code, 0);
+    assert.equal(registeredSpecs.length, 1);
+    const spec = registeredSpecs[0]!;
+    assert.equal(spec.arguments[0], `${current}\\packages\\cli\\dist\\bin.js`);
+    assert.equal(spec.releaseLink, current);
+    const replies = [
+      `cairn-task-result:${JSON.stringify({ status: "missing", taskPresent: false })}\n`,
+      `cairn-task-result:${JSON.stringify({ status: "rendered", definition: "scheduler fields" })}\n`,
+    ];
+    let call = 0;
+    const rendered = await createWindowsTaskServiceManager({
+      platform: "win32",
+      launcherDirectory: "C:\\Cairn\\state\\launchers",
+      runTool: () => Promise.resolve({ exitCode: 0, stdout: replies[call++] ?? "", stderr: "" }),
+    }).render({
+      ...spec, workingDirectory: "C:\\Cairn\\home", environment: { HOME: "C:\\Cairn\\home" }, logPath: "C:\\Cairn\\state\\logs\\role-move.log",
+    });
+    assert.equal(rendered.status, "rendered", JSON.stringify(rendered));
+    const launcher = rendered.definitions.find((def) => def.path.endsWith(".ps1"));
+    assert.ok(launcher !== undefined && launcher.text.includes(`$releaseLink = '${current}'`));
+
+    // Host updates flip current R1 -> R2 -> R3 and prune R1; current resolves the next move tick to R3.
+    linkTarget = r3;
+    const decision = releasesToKeep(releases, {
+      linkTarget: r3, rollbackTarget: { read: "ok", value: r2 }, launcherPin: { read: "ok", value: r3 },
+      startedReleases: { read: "ok", value: [r3] }, previousReleases: { read: "ok", value: [r2] },
+      flipHistory: [{ from: r1, to: r2, at: "2027-01-15T18:00:00.000Z" }, { from: r2, to: r3, at: "2027-01-15T18:10:00.000Z" }],
+      oldestLiveStart: { kind: "none" },
+    });
+    const pruned = pruneReleases(releases, decision, releaseLinkFs);
+    assert.deepEqual(pruned.removed, [R1]);
+    assert.equal(dirs.has(norm(r1)), false, "old release R1 was pruned");
+    assert.equal(releaseLinkFs.realpath(spec.releaseLink), r3, "next run starts from new release R3");
+  }
+
+  // macOS host: LaunchAgent plist names R1, so pruneAfterUpgrade keeps R1 while the move waits.
+  {
+    const { root, environment, manager, setOnRegister } = await setup(context);
+    const tools = join(root, "tools");
+    const releases = join(tools, "releases");
+    const bin = join(root, "bin");
+    const agents = join(root, "Library", "LaunchAgents");
+    await Promise.all([join(releases, R1), join(releases, R2), join(releases, R3), bin, agents].map((dir) => mkdir(dir, { recursive: true })));
+    const launchd = createLaunchdServiceManager({ platform: "darwin", userId: 501, agentsDirectory: agents });
+    setOnRegister(async (spec) => {
+      const rendered = await launchd.render(spec);
+      assert.equal(rendered.status, "rendered", JSON.stringify(rendered));
+      for (const def of rendered.definitions) await writeFile(def.path, def.text, "utf8");
+      return { outcome: "registered", name: ROLE_MOVE_SERVICE_NAME, definitionPath: rendered.definitions[0]!.path, path: "/usr/bin" };
+    });
+    let now = 0;
+    const clock: RetryClock = {
+      now: () => now,
+      wait: async (ms) => {
+        now += ms;
+        await writeHostMove({ plan: makePlan("host", "new-host"), seenAt: AT }, environment);
+      },
+    };
+    const code = await runRoleMoveCommand(["start", "--role", "host", "--to", "new-host"], {
+      environment, platform: "darwin", repositoryRoot: join(releases, R1),
+      nodeProgram: "/opt/node/bin/node", manager, steps: dummySteps(environment),
+      clock, waitTimeoutMilliseconds: 5_000, pollIntervalMilliseconds: 100,
+      print: () => undefined, warn: () => undefined,
+    });
+    assert.equal(code, 0);
+    const warnings = await pruneAfterUpgrade({
+      platform: "darwin", environment, home: root, tools, bin,
+      checkout: join(releases, R3), previous: join(releases, R2),
+      launcher: { writtenAt: Date.now(), names: [R2] },
+      listProcesses: () => Promise.resolve("1 Tue Jan 15 18:00:00 2027 /usr/bin/true\n"),
+    });
+    assert.deepEqual(warnings, []);
+    assert.equal(existsSync(join(releases, R1)), true, "old release R1 stays on disk while cairn.role-move.plist names it");
+  }
+});
+
+void test("an unreadable move lock is never free: end refuses naming the lock file and status says it can't tell", async (context) => {
+  const { environment, lines, warnings, manager, setServicePresent } = await setup(context);
+  setServicePresent(false);
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["prepare", "wait-for-yes"] }, environment);
+  const lockPath = resolveRoleMoveLockPath(environment);
+  const holderPath = `${lockPath}.holder.json`;
+  await writeFile(holderPath, "{", "utf8");
+
+  assert.equal(await runRoleMoveCommand(["end"], {
+    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
+  }), 1);
+  assert.ok(warnings.some((line) => line.includes("Can't end it:") && line.includes(lockPath)), warnings.join("\n"));
+  assert.equal(existsSync(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), true, "journal stays when lock is unreadable");
+
+  lines.length = 0;
+  warnings.length = 0;
+  assert.equal(await runRoleMoveCommand(["status"], {
+    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
+  }), 1);
+  assert.ok(warnings.some((line) => line.includes("Can't tell whether the move program is running") && line.includes(lockPath)), warnings.join("\n"));
+  assert.equal(lines.some((line) => line.includes("no program behind it") || line.includes("cairn role-move end")), false, lines.join("\n"));
+
+  await rm(holderPath);
+  lines.length = 0;
+  warnings.length = 0;
+  assert.equal(await runRoleMoveCommand(["end"], {
+    environment, platform: "darwin", manager, print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
+  }), 0);
+  assert.equal(lines.at(-1), "Ended.");
 });
