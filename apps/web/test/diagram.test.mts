@@ -259,6 +259,7 @@ void test("the notice page carries each bundled license, its source and its noti
   const read = async (path: string) => JSON.parse(await readFile(new URL(path, import.meta.url), "utf8")) as { version: string; dependencies: Record<string, string>; repository: { url: string } };
   const [web, elk] = [await read("../package.json"), await read("../node_modules/elkjs/package.json")];
   assert.equal(elk.version, web.dependencies.elkjs);
+  assert.ok(notice.includes("<p>The web app's diagrams include the software below.</p>"), "the static page names no product");
   const shipped = await readFile(new URL("../node_modules/elkjs/lib/elk-api.js", import.meta.url), "utf8");
   const headers = [...shipped.matchAll(/\/\*{20,}\n(?<body>[\s\S]*?)\*{20,}\//gu)].map((match) => (match.groups?.body ?? "").split("\n").map((line) => line.replace(/^ \*[ ]?/u, "").trimEnd()));
   assert.ok(headers.length > 0, "elk-api.js carries no license header");

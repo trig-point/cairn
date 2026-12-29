@@ -10,6 +10,7 @@ import {
   type RefinementDefinition,
   type WireMessageTable,
 } from "../src/message-table.ts";
+import { renderGuideTerms } from "./guide-terms.mts";
 
 const packageDirectory = fileURLToPath(new URL("..", import.meta.url));
 const generatedDirectory = join(packageDirectory, "src", "generated");
@@ -509,6 +510,7 @@ export function renderGeneratedFiles(messageTable: WireMessageTable = wireMessag
     ["types.ts", renderTypes(messageTable)],
     ["validators.ts", renderValidators(messageTable)],
     ["index.ts", renderGeneratedIndex()],
+    ["guide-terms.ts", renderGuideTerms()],
   ]);
 }
 
