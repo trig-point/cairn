@@ -557,14 +557,15 @@ void test("tracked_work_pull_request_read returns the same fresh reading as pr-r
 	// Caller abort during the 4s too-soon pause stops any second request from being sent.
 	const pauseSidecar = await host(context, () => tooSoon);
 	const pauseHome = await machine(context, pauseSidecar.port, {});
-	const waitStarted = Promise.withResolvers<void>();
+	let markWaitStarted: () => void = () => undefined;
+	const waitStarted = new Promise<void>(resolve => { markWaitStarted = resolve; });
 	const abortServer = new McpServer({name: "abort-test", version: "1"});
 	registerDirectorTools(createToolRegistrar(abortServer, {}), {
 		environment: pauseHome.options.environment,
 		clock: {
 			now: () => 0,
 			wait: (_milliseconds, signal) => {
-				waitStarted.resolve();
+				markWaitStarted();
 				return new Promise(resolve => {
 					if (signal?.aborted === true) { resolve(); return; }
 					signal?.addEventListener("abort", () => resolve(), {once: true});
@@ -579,7 +580,7 @@ void test("tracked_work_pull_request_read returns the same fresh reading as pr-r
 	context.after(() => abortClient.close());
 	const abortController = new AbortController();
 	const pending = abortClient.callTool(PULL_READ, undefined, {signal: abortController.signal}).catch(error => error as Error);
-	await waitStarted.promise;
+	await waitStarted;
 	abortController.abort();
 	await pending;
 	await new Promise<void>(resolve => setImmediate(resolve));

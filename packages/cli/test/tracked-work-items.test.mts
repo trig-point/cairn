@@ -299,7 +299,7 @@ void test("tracked-work pr-read translates quota limits without retrying, stops 
   // Abort during the 4s pause after too-soon sends no second request.
   const secret = randomBytes(32).toString("base64url");
   const pausePlane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane",
-    trackedWorkReplies: (message: ClientMessage) => [{ type: "error", requestId: message.requestId, code: "too-soon", message: "Busy" } as ServerMessage] });
+    trackedWorkReplies: (message: ClientMessage) => [{ type: "error", requestId: message.requestId, code: "too-soon", message: "Busy" }] });
   context.after(pausePlane.close);
   const pauseMember = await member(context, pausePlane.endpoint.url, secret);
   const pauseOut: string[] = [];

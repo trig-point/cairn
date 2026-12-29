@@ -777,10 +777,11 @@ async function readMayStart(options: DirectorToolOptions, key: string) {
 async function readPullRequest(options: DirectorToolOptions, repository: string, number: number, callerSignal?: AbortSignal) {
 	const normalized = repository.toLowerCase();
 	const answerWith = (read: PullRequestReadAnswer) => line(JSON.stringify(pullRequestReadPayload(normalized, number, read)));
-	if (callerSignal?.aborted === true) return answerWith(pullRequestNotRead("No answer in time"));
+	const cancelled = () => callerSignal?.aborted === true;
+	if (cancelled()) return answerWith(pullRequestNotRead("No answer in time"));
 	const link = await connectHost(options, MAX_REPLY_BYTES, PULL_REQUEST_READ_DEADLINE_MS, callerSignal);
 	if (typeof link === "string") {
-		return answerWith(callerSignal?.aborted === true ? pullRequestNotRead("No answer in time") : pullRequestNotRead(pullRequestConnectReason(link)));
+		return answerWith(cancelled() ? pullRequestNotRead("No answer in time") : pullRequestNotRead(pullRequestConnectReason(link)));
 	}
 	try {
 		return answerWith(await askPullRequestRead(
