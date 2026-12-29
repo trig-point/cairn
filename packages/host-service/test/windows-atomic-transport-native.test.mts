@@ -43,6 +43,10 @@ void test("Cairn keeps its inherited permissions and the launcher creates privat
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
   const base = realpathSync.native(scratch);
   const outcome = await runScript(undefined, "installer-folder-fixture", `
+trap {
+  [Console]::Error.WriteLine($_.InvocationInfo.PositionMessage + [Environment]::NewLine + $_.Exception.ToString())
+  exit 1
+}
 $base = ${quote(base)}
 $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl = [Security.AccessControl.DirectorySecurity]::new()
@@ -53,7 +57,9 @@ $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'Fu
 $cairn = Join-Path $base 'Cairn'
 [void][IO.Directory]::CreateDirectory($cairn)
 $before = [IO.Directory]::GetAccessControl($cairn)
-if ($before.AreAccessRulesProtected -or @($before.Access | Where-Object IsInherited).Count -eq 0) {
+$descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($before.Sddl)
+$inherited = [int][Security.AccessControl.AceFlags]::Inherited
+if ($before.AreAccessRulesProtected -or @($descriptor.DiscretionaryAcl | Where-Object { ([int]$_.AceFlags -band $inherited) -ne 0 }).Count -eq 0) {
   throw 'Cairn fixture must be unprotected and have inherited entries'
 }
 
@@ -64,17 +70,21 @@ function VerifyPrivate([string]$path) {
     throw "Expected a private directory: $path"
   }
   $entry = $descriptor.DiscretionaryAcl[0]
-  if ($entry.SecurityIdentifier -ne $user -or $entry.AccessMask -ne [int][Security.AccessControl.FileSystemRights]::FullControl -or
-      $entry.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or
-      ($entry.AceFlags -band [Security.AccessControl.AceFlags]'Inherited,InheritOnly') -ne 0) {
+  $fullControl = [int][Security.AccessControl.FileSystemRights]::FullControl
+  $accessAllowed = [int][Security.AccessControl.AceType]::AccessAllowed
+  $excludedFlags = $inherited -bor [int][Security.AccessControl.AceFlags]::InheritOnly
+  if ($entry.SecurityIdentifier -ne $user -or $entry.AccessMask -ne $fullControl -or
+      [int]$entry.AceType -ne $accessAllowed -or ([int]$entry.AceFlags -band $excludedFlags) -ne 0) {
     throw "Expected one effective FullControl entry for the current user: $path"
   }
 }
 
 [void][Reflection.Assembly]::LoadFile(${quote(IMAGE)})
 $binding = [Reflection.BindingFlags]'Instance,NonPublic'
-$components = [string[]]@()
-$lease = [Activator]::CreateInstance([CairnAtomicFiles.DirectoryLease], $binding, $null, [object[]]@($base, $components, '${randomUUID()}'), $null)
+function OpenFixture([string]$path, [string]$leaf, [string[]]$components = @()) {
+  return [Activator]::CreateInstance([CairnAtomicFiles.DirectoryLease], $binding, $null, [object[]]@($path, $components, $leaf), $null)
+}
+$lease = OpenFixture $base '${randomUUID()}'
 try {
   $lease.Check()
   VerifyPrivate $lease.ParentPath
