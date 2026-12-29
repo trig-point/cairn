@@ -4105,3 +4105,34 @@ void test("Muse Ember confirms its bare model ID with contributor mode on and st
     assert.equal(refused.reason, "CLI did not confirm the requested model", wrong);
   }
 });
+
+void test("Muse allows in-memory write_todos results without tallying them and still refuses side-effect intents or other tools", () => {
+  const runStream = (toolFree: boolean | readonly string[], extra: readonly (readonly [string, object])[]) => {
+    const capture = captureSeatOutput("muse", "muse-ember-1.1", "", toolFree);
+    for (const [payload_type, payload] of [
+      ["run.model.configured", { model_id: "muse-ember-1.1" }],
+      ["task.lifecycle.side_effect_intent", { event: { operation: "model.meta.response" } }],
+      ...extra,
+      ["task.lifecycle.status", { event: { details: { phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model: "muse-ember-1.1", stream: { last_wire_event_type: "response.completed" } } }] } } }],
+      ["run.terminal.completed", { terminal: "completed", reason: null, text: "Checked the committed changes thoroughly and found no defects in the implementation.\nVERDICT: SHIP" }],
+    ] as const) capture.record(JSON.stringify({ payload_type, payload }));
+    return capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+  };
+  const todoResult = ["tool.result", { call_id: "call_todo_1", correlation_facts: { outcome: "success", tool_name: "write_todos" }, text: "Updated todos" }] as const;
+  const withView = runStream(["read_file", "search"], [todoResult]);
+  assert.equal(withView.status, "reviewed", JSON.stringify(withView));
+  assert.deepEqual(withView.toolCalls, {});
+  for (const withoutView of [true, []] as const) {
+    const result = runStream(withoutView, [todoResult]);
+    assert.equal(result.status, "reviewed", JSON.stringify(result));
+    assert.equal(result.toolCalls, undefined);
+  }
+  const intent = runStream(["read_file", "search"], [["task.lifecycle.side_effect_intent", { event: { operation: "tool:write_todos" } }]]);
+  assert.equal(intent.status, "unavailable");
+  assert.equal(intent.reason, "CLI tool configuration is unqualified: operation tool:write_todos");
+  for (const disallowed of ["write_file", "web_search"] as const) {
+    const refused = runStream(["read_file", "search"], [["tool.result", { call_id: `call_${disallowed}`, correlation_facts: { outcome: "success", tool_name: disallowed }, text: "blocked" }]]);
+    assert.equal(refused.status, "unavailable", disallowed);
+    assert.match(refused.reason, /^CLI tool configuration is unqualified:/u, disallowed);
+  }
+});

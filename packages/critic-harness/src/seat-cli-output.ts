@@ -203,8 +203,10 @@ function codexToolUse(event: Json, tools: readonly string[]): string | undefined
 }
 
 const museModelOperation = "model.meta.response";
+// Muse's own in-memory checklist runs no side effect, analogous to quietCodexItems todo_list.
+const quietMuseTools: readonly string[] = ["write_todos"];
 
-/** Disqualifies any tool outside the seat's allowed list; an empty list refuses every tool. */
+/** Disqualifies any tool outside the seat's allowed list; an empty list refuses every tool except quiet in-memory ones. */
 function museToolUse(kind: unknown, payload: Json, allowed: readonly string[]): string | undefined {
   const operation = record(payload.event)?.operation;
   const permitted = (name: unknown) => typeof name === "string" && allowed.includes(name);
@@ -217,7 +219,8 @@ function museToolUse(kind: unknown, payload: Json, allowed: readonly string[]): 
   }
   if (kind !== "tool.result") return undefined;
   const toolName = record(payload.correlation_facts)?.tool_name;
-  return permitted(toolName) ? undefined : (typeof toolName === "string" && toolName ? surprise("tool", toolName) : "tool result");
+  if (permitted(toolName) || (typeof toolName === "string" && quietMuseTools.includes(toolName))) return undefined;
+  return typeof toolName === "string" && toolName ? surprise("tool", toolName) : "tool result";
 }
 
 function museProviderFacets(kind: unknown, payload: Json): Json[] {
@@ -258,7 +261,7 @@ function createToolTally() {
       if (event.payload_type === "tool.result") {
         const payload = record(event.payload);
         const toolName = record(payload?.correlation_facts)?.tool_name;
-        if (typeof toolName === "string") count(payload?.call_id, toolName);
+        if (typeof toolName === "string" && !quietMuseTools.includes(toolName)) count(payload?.call_id, toolName);
       }
     },
     /** A seat that was offered tools records its counts, zero calls included. */
