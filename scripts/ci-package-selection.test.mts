@@ -190,3 +190,62 @@ void test("queue routing refuses missing comparisons and changes that must merge
     assert.throws(() => assertQueueDiff(process.cwd(), base, [path], policy), /direct merge/u, path);
   }
 });
+
+void test("only sets of explicitly eligible paths may share a merge bundle", () => {
+  const base = "1".repeat(40);
+  const pull = { eventName: "pull_request" };
+  const settings = JSON.parse(readFileSync("ci/merge-queue.json", "utf8")) as object;
+  const policy = () => JSON.stringify({ ...settings, quickPullRequests: true });
+  const eligible = [
+    "apps/web/vite.config.ts", "packages/cli/tsconfig.build.json", "packages/journeys/support/pr-fixtures.mts",
+    "packages/cli/src/main.ts", "README.md", "docs/guide.txt", "openspec/proposal.txt", "site/index.html",
+    "scripts/lane-allowlist.json", "scripts/powershell-choke-point-allowances.json",
+    "scripts/no-swallowed-error-allowances.json", "scripts/test-shape-allowances.json", "scripts/windows-hide-allowances.json",
+  ];
+  assert.equal(selectCiForm(pull, "on", eligible, policy), "quick");
+  assert.doesNotThrow(() => assertQueueDiff(process.cwd(), base, eligible, policy));
+  for (const path of [
+    ".github/workflows/ci.yml",
+    ".mergify.yml",
+    "ci/merge-queue.json",
+    "scripts/queue-result.mts",
+    "scripts/setup-command-allowances.json",
+    "scripts/powershell-start-allowances.json",
+    "scripts/check-eslint-baseline.mts",
+    ".gitleaksignore",
+    "package.json",
+    "pnpm-lock.yaml",
+    "new-root-file.json",
+    "notes/packages/cli/src/main.ts",
+    "README.md.json",
+    "README.md\n",
+    "scripts/lane-allowlist.json\n",
+    "packages/cli/src/command-telemetry.ts",
+    "packages/contract/src/config-values.ts",
+  ]) {
+    assert.equal(selectCiForm(pull, "on", [path], policy), "full", path);
+    assert.throws(() => assertQueueDiff(process.cwd(), base, [path], policy), /direct merge/u, path);
+  }
+  const mixed = ["packages/cli/src/main.ts", "new-root-file.json"];
+  assert.equal(selectCiForm(pull, "on", mixed, policy), "full");
+  assert.throws(() => assertQueueDiff(process.cwd(), base, mixed, policy), /direct merge/u);
+});
+
+void test("a merge bundle rejects missing, invalid or overbroad path policies", () => {
+  const paths = ["packages/cli/src/main.ts"];
+  const base = "1".repeat(40);
+  const pull = { eventName: "pull_request" };
+  const missing = () => { throw new Error("policy missing"); };
+  assert.equal(selectCiForm(pull, "on", paths, missing), "full");
+  assert.throws(() => assertQueueDiff(process.cwd(), base, paths, missing), /policy missing/u);
+  for (const mergeTogether of [undefined, [], [""], ["("], ["(", ")"], ["packages/", 1]]) {
+    const policy = () => JSON.stringify({ quickPullRequests: true, mergeTogether });
+    assert.equal(selectCiForm(pull, "on", paths, policy), "full");
+    assert.throws(() => assertQueueDiff(process.cwd(), base, paths, policy), /mergeTogether|regular expression/iu);
+  }
+  for (const path of [".github/workflows/ci.yml", ".mergify.yml", "ci/merge-queue.json", "package.json"]) {
+    const policy = () => JSON.stringify({ quickPullRequests: true, mergeTogether: [path] });
+    assert.equal(selectCiForm(pull, "on", paths, policy), "full");
+    assert.throws(() => assertQueueDiff(process.cwd(), base, paths, policy), /mergeTogether.*protected/u, path);
+  }
+});

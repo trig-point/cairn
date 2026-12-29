@@ -1,16 +1,21 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
+import { posix, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { preProcessFile } from "typescript";
 import { parse } from "yaml";
 import { emitHelperRun } from "../../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "../main-module.mts";
-import { MERGE_QUEUE_SETTINGS_PATH, parseMergeQueueSettings } from "../ci-package-selection.mts";
-
-import { checkQueueJudgeInputs, queueJudgeInputs } from "./lib/queue-inputs.mts";
+import { canShareBundle, MERGE_QUEUE_SETTINGS_PATH, parseMergeQueueSettings } from "../ci-package-selection.mts";
+import { QUICK_RESULT_JOB } from "../ci-result.mts";
 
 export const MERGIFY_CONFIG_PATH = ".mergify.yml";
+const QUEUE_JUDGES = [
+  "scripts/ci-package-selection.mts", "scripts/ci-result.mts", "scripts/queue-result.mts",
+  "scripts/guardrails/ci-layout.mts", "scripts/guardrails/mergify-config.mts",
+];
 
 export function checkMergifyConfig(source: string, settingsSource = readFileSync(MERGE_QUEUE_SETTINGS_PATH, "utf8")): number {
   const settings = parseMergeQueueSettings(settingsSource);
@@ -34,15 +39,14 @@ export function checkMergifyConfig(source: string, settingsSource = readFileSync
     throw new Error("Mergify must squash from the main queue without automatic queueing");
   }
   const required = ["check-success = ci-result", "check-success = guardrails"];
-  const admission = ["base = main", "check-success = guardrails", { or: ["check-success = ci-result", "check-success = ci-result-quick"] }];
+  const admission = ["base = main", "check-success = guardrails", { or: ["check-success = ci-result", "check-success = " + QUICK_RESULT_JOB] }];
   if (!Array.isArray(main.queue_conditions) || !isDeepStrictEqual(main.queue_conditions.slice(0, admission.length), admission)
     || !Array.isArray(main.merge_conditions) || !isDeepStrictEqual(main.merge_conditions.toSorted(), [...required, "check-success = queue-result"])) {
     throw new Error("Mergify must require a full or quick result and guardrails to queue, then require full CI on the bundle");
   }
-  const alternatives = settings.mergeAlone.map(prefix => prefix.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
-  const exclusion = `-files ~= ^(?:${alternatives.join("|")})`;
+  const exclusion = `-files ~= ^(?!(?:${settings.mergeTogether.join("|")}))`;
   if (!isDeepStrictEqual(main.queue_conditions.slice(admission.length), [exclusion])) {
-    throw new Error("Mergify queue exclusions must match mergeAlone in the merge queue settings");
+    throw new Error("Mergify queue exclusions must match mergeTogether in the merge queue settings");
   }
   const timeout = typeof main.checks_timeout === "string" ? /^([1-9]\d*) minutes$/u.exec(main.checks_timeout) : null;
   const minutes = Number(timeout?.[1]);
@@ -50,13 +54,30 @@ export function checkMergifyConfig(source: string, settingsSource = readFileSync
   return minutes;
 }
 
+export function checkQueueJudgeImports(settingsSource: string, read: (path: string) => string): void {
+  const settings = parseMergeQueueSettings(settingsSource);
+  const inputs = new Set(QUEUE_JUDGES);
+  for (const path of inputs) {
+    for (const { fileName } of preProcessFile(read(path), true, true).importedFiles) {
+      if (!fileName.startsWith("./") && !fileName.startsWith("../")) continue;
+      const target = posix.join(posix.dirname(path), fileName);
+      if (target === ".." || target.startsWith("../")) throw new Error("A queue judge imports outside the repository: " + target);
+      inputs.add(target);
+    }
+  }
+  const allowed = [...inputs].filter(path => canShareBundle([path], settings));
+  if (allowed.length) throw new Error("Queue judge inputs must merge alone: " + allowed.sort().join(", "));
+}
+
 function checkWorkingConfig(): void {
   if (existsSync(MERGIFY_CONFIG_PATH)) {
     const settings = readFileSync(MERGE_QUEUE_SETTINGS_PATH, "utf8");
     checkMergifyConfig(readFileSync(MERGIFY_CONFIG_PATH, "utf8"), settings);
-    const trustedRoot = fileURLToPath(new URL("../../", import.meta.url));
-    const paths = new Set([...queueJudgeInputs(trustedRoot), ...queueJudgeInputs(process.cwd())]);
-    checkQueueJudgeInputs([...paths].sort(), settings);
+    // Check main's imports as well as the proposed ones, so an edit cannot hide a judge dependency.
+    const trusted = fileURLToPath(new URL("../../", import.meta.url));
+    for (const root of new Set([trusted, process.cwd()])) {
+      checkQueueJudgeImports(settings, path => readFileSync(resolve(root, path), "utf8"));
+    }
     process.stdout.write("Mergify queue configuration passed\n");
     return;
   }

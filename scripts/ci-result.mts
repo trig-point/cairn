@@ -50,7 +50,7 @@ const QUEUE_NEEDS = new Set(["route", "ci-result", "quick-tests", "windows", "ma
 const OTHER_DEFERRED: readonly [job: string, reason: string, selected?: string][] = [
   ["windows", "windows_reason", "windows"], ["macos", "macos_reason", "macos"], ["storybook", "storybook_reason"], ["coverage", "coverage_reason"],
 ];
-const DEFERRED_JOBS = [...LINUX_RESULTS, ...OTHER_DEFERRED];
+export const DEFERRED_JOBS = [...LINUX_RESULTS, ...OTHER_DEFERRED];
 export const QUICK_RESULT_JOB = "ci-result-quick";
 export const QUICK_TESTS_JOB = "quick-tests";
 

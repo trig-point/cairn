@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parse, stringify } from "yaml";
-import { checkMergifyConfig } from "./mergify-config.mts";
-import { checkQueueJudgeInputs, queueJudgeInputs } from "./lib/queue-inputs.mts";
+import { checkMergifyConfig, checkQueueJudgeImports } from "./mergify-config.mts";
 
 void test("Mergify queues only by restricted command and requires the third result only on bundles", () => {
   const source = readFileSync(".mergify.yml", "utf8");
   assert.doesNotThrow(() => checkMergifyConfig(source));
+  assert.throws(() => checkMergifyConfig(source.replace("^(?!(?:", "^(?:(?:")), /exclusions must match mergeTogether/u);
   const config = parse(source) as { queue_rules: Record<string, unknown>[]; merge_queue: { max_parallel_checks: number } };
   const queue = config.queue_rules[0]!;
   for (const [changed, message] of [
@@ -23,21 +23,18 @@ void test("Mergify queues only by restricted command and requires the third resu
   ] as const) assert.throws(() => checkMergifyConfig(stringify(changed)), message);
 });
 
-
-void test("mergeAlone covers the workflow judge scripts and their repository imports", () => {
+void test("the merge queue policy excludes direct and transitive imports of its judges", () => {
   const settings = readFileSync("ci/merge-queue.json", "utf8");
-  const list = JSON.parse(settings) as { quickPullRequests: boolean; mergeAlone: string[] };
-  const discovered = queueJudgeInputs(process.cwd());
-  assert.doesNotThrow(() => checkQueueJudgeInputs(discovered, settings));
-  const fixes = [
-    "scripts/story-test-selection.mts", "scripts/test-file-progress.mts", "scripts/run-script-tests.mts", "scripts/heavy.mts",
-    "scripts/run-guardrails.mts", "test-support/test-run-temp.mts", "apps/web/test/support/run-web-test-suite.mts",
-    "packages/movement/src/command-launch.mts", "packages/host-service/src/windows-child-environment.ts",
-    "packages/cli/src/command-telemetry.ts", "packages/contract/src/config-values.ts",
-  ];
-  for (const path of fixes) {
-    assert.ok(discovered.includes(path), `did not discover ${path}`);
-    const reduced = JSON.stringify({ ...list, mergeAlone: list.mergeAlone.filter(prefix => !path.startsWith(prefix)) });
-    assert.throws(() => checkQueueJudgeInputs(discovered, reduced), error => error instanceof Error && error.message.split("\n").includes(path), path);
+  const read = (path: string) => readFileSync(path, "utf8");
+  assert.doesNotThrow(() => checkQueueJudgeImports(settings, read));
+  for (const input of ["packages/cli/src/command-telemetry.ts", "packages/contract/src/config-values.ts"]) {
+    const policy = JSON.parse(settings) as { quickPullRequests: boolean; mergeTogether: string[] };
+    policy.mergeTogether.push(input);
+    assert.throws(() => checkQueueJudgeImports(JSON.stringify(policy), read), { message: /must merge alone/u }, input);
   }
+  const transitive = "packages/cli/src/queue-fixture.ts";
+  assert.throws(() => checkQueueJudgeImports(settings, path => {
+    if (path === "packages/cli/src/command-telemetry.ts") return 'export { value } from "./queue-fixture.ts";';
+    return path === transitive ? "export const value = 1;" : read(path);
+  }), { message: "Queue judge inputs must merge alone: " + transitive });
 });

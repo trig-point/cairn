@@ -18,20 +18,28 @@ export function ciEvent(environment = process.env): CiEvent {
   return { eventName: environment.GITHUB_EVENT_NAME, ref: environment.GITHUB_REF, headRef: environment.GITHUB_HEAD_REF };
 }
 
-export type MergeQueueSettings = { quickPullRequests: boolean; mergeAlone: string[] };
+type MergeQueueSettings = { quickPullRequests: boolean; mergeTogether: string[] };
+const PROTECTED_QUEUE_PATHS = [".github/workflows/ci.yml", ".mergify.yml", MERGE_QUEUE_SETTINGS_PATH, "package.json"];
 
 export function parseMergeQueueSettings(source: string): MergeQueueSettings {
   const settings: unknown = JSON.parse(source);
   if (typeof settings !== "object" || settings === null || !("quickPullRequests" in settings) || typeof settings.quickPullRequests !== "boolean"
-    || !("mergeAlone" in settings) || !Array.isArray(settings.mergeAlone) || settings.mergeAlone.length === 0
-    || !settings.mergeAlone.every((path: unknown): path is string => typeof path === "string" && path.length > 0)) {
-    throw new Error("Merge queue settings require quickPullRequests and nonempty mergeAlone path prefixes");
+    || !("mergeTogether" in settings) || !Array.isArray(settings.mergeTogether) || settings.mergeTogether.length === 0
+    || !settings.mergeTogether.every((pattern: unknown): pattern is string => typeof pattern === "string" && pattern.length > 0)) {
+    throw new Error("Merge queue settings require quickPullRequests and nonempty mergeTogether patterns");
   }
-  return { quickPullRequests: settings.quickPullRequests, mergeAlone: settings.mergeAlone };
+  for (const pattern of settings.mergeTogether) {
+    const matcher = new RegExp("^(?:" + pattern + ")");
+    if (PROTECTED_QUEUE_PATHS.some(path => matcher.test(path))) {
+      throw new Error("A mergeTogether pattern matches a protected queue path: " + pattern);
+    }
+  }
+  return { quickPullRequests: settings.quickPullRequests, mergeTogether: settings.mergeTogether };
 }
 
-function directMergeChange(paths: string[], settings: MergeQueueSettings): boolean {
-  return paths.some(path => settings.mergeAlone.some(prefix => path.startsWith(prefix)));
+export function canShareBundle(paths: string[], settings: MergeQueueSettings): boolean {
+  const matcher = new RegExp("^(?:" + settings.mergeTogether.join("|") + ")");
+  return paths.every(path => matcher.test(path));
 }
 
 export function selectCiForm(event: CiEvent, variable: string | undefined, paths: string[] | null, readSettings: () => string): CiForm {
@@ -41,9 +49,9 @@ export function selectCiForm(event: CiEvent, variable: string | undefined, paths
   if (variable !== "on" || paths === null || paths.length === 0) return "full";
   try {
     const settings = parseMergeQueueSettings(readSettings());
-    return settings.quickPullRequests && !directMergeChange(paths, settings) ? "quick" : "full";
+    return settings.quickPullRequests && canShareBundle(paths, settings) ? "quick" : "full";
   } catch (error) {
-    const detail = error instanceof SyntaxError ? "invalid JSON" : String(error);
+    const detail = error instanceof SyntaxError ? "invalid JSON or path pattern" : String(error);
     process.stderr.write(`Quick CI setting unavailable, using full CI: ${detail}\n`);
     return "full";
   }
@@ -61,7 +69,9 @@ export function assertQueueDiff(root: string, base: string | undefined, paths: s
   readPolicy = (sha: string) => readQueueSettingsAt(root, sha),
 ): void {
   if (!base || !paths?.length) throw new Error("Queue CI needs a nonempty diff against main");
-  if (directMergeChange(paths, parseMergeQueueSettings(readPolicy(base)))) throw new Error("Changes to CI or merge queue configuration require a full PR run and a direct merge");
+  if (!canShareBundle(paths, parseMergeQueueSettings(readPolicy(base)))) {
+    throw new Error("Changes outside mergeTogether require a full PR run and a direct merge");
+  }
 }
 
 export const IGNORED_ROOT_DATA_FILES = ["scripts/lane-allowlist.json"];
