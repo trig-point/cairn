@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, basename } from "node:path";
+import { join, basename, dirname } from "node:path";
 import test, { type TestContext } from "node:test";
+import { buildInstallConfig, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { LOCAL_OPERATOR_NAME } from "@cairn/contract";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import {
   aidbUpdate, aidbWrite, bindPublishPolicy, PUBLISH_POLICY_FILENAME, readBoundPublishPolicy, readDirectPublishAdmission, type PublishPrivacy,
@@ -12,9 +14,11 @@ import {
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { createWindowsConfigWriteOperations, quote, runScript, securePrivateDirectory } from "@cairn/host-service";
 import { withSharedPowerShell } from "@cairn/host-service/windows-powershell";
+import { createCorpusApprovalWriter } from "../src/corpus/approval-writer.ts";
 import { CanonicalCorpusApproval, rootIdentity } from "../src/corpus/publish-approval.ts";
 import { windowsPublishPrivacy } from "../src/corpus/windows-publish-privacy.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurablyExclusive } from "../src/durable-write.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 import { makePrivateFixtureDirectory, profileScratchParent } from "./support/native-private-fixture.mts";
 
 const unsupported = process.platform === "win32";
@@ -371,6 +375,45 @@ void test("two folders at one path whose file numbers differ only in the last di
 
 // One suite so the cases share a single PowerShell session.
 void test("Windows approval policy", { skip: windowsOnly }, (suite) => withSharedPowerShell(async () => {
+  await suite.test("the installed Windows approval writer reads and saves with real rights checks", async (context) => {
+    const home = await makePrivateFixtureDirectory("cairn-approval-installed-", profileScratchParent());
+    context.after(() => rm(home, { recursive: true, force: true }));
+    const environment = { HOME: home, USERPROFILE: home };
+    const nodeId = "approval-fixture";
+    const paths = resolveHostInstallPaths(environment, nodeId);
+    await mkdir(paths.authoringRoot, { recursive: true });
+    await mkdir(dirname(paths.publisherConfigPath), { recursive: true });
+    await securePrivateDirectory(dirname(paths.publisherConfigPath));
+    await writeFile(paths.publisherConfigPath, JSON.stringify({
+      corpusHome: paths.corpusHome, canonical: { host: shortHostname(), authoringRoot: paths.authoringRoot },
+      fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+    }));
+    const install = buildInstallConfig({ role: "host", nodeId, environment, browserOrigin: "http://localhost:8787", tunnelName: "fixture" });
+    await mkdir(dirname(paths.configPath), { recursive: true });
+    await writeFile(paths.configPath, JSON.stringify({ ...install, corpus: { canonicalNodeId: nodeId, authoringRoot: paths.authoringRoot } }));
+    const writer = createCorpusApprovalWriter({ environment, stillAllowed: admitted, logPrefix: "[test]",
+      windowsRightsSignal: () => AbortSignal.timeout(CONNECTOR_TEST_HANG_CEILING_MILLISECONDS) });
+    const payload = { accessIdentity: LOCAL_OPERATOR_NAME };
+    const reading = await writer.read(payload, admitted);
+    assert.equal(reading.outcome, "state");
+    assert.equal(reading.approvalRequired, true);
+    const request = { ...payload, rootId: reading.rootId, saveId: randomUUID(), approvalRequired: false };
+    const policyDirectory = dirname(paths.publisherConfigPath);
+    const denied = { ...request, saveId: randomUUID() };
+    const intent = join(policyDirectory, `approval-${denied.saveId}.intent.json`);
+    const expired = new Error("Operator sign-in ended");
+    const check = () => {
+      if (existsSync(intent)) throw expired;
+    };
+    assert.deepEqual(await writer.save(denied, check, admitted), { outcome: "refused" });
+    await lstat(intent);
+    await assert.rejects(lstat(join(policyDirectory, PUBLISH_POLICY_FILENAME)), { code: "ENOENT" });
+    const saved = { outcome: "state", rootId: reading.rootId, approvalRequired: false };
+    assert.deepEqual(await writer.save(request, admitted, admitted), saved);
+    assert.deepEqual(await writer.read(payload, admitted), saved);
+    assert.equal((await readAudit(dirname(paths.publisherConfigPath), request.saveId)).accessIdentity, LOCAL_OPERATOR_NAME);
+  });
+
   await suite.test("a private Windows policy saves first and changed values with both audit files", async (context) => {
     const { policyDirectory, service, request, stored } = await windowsFixture(context);
     for (const approvalRequired of [false, true]) {

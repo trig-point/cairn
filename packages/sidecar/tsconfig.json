@@ -8,6 +8,7 @@
       "@cairn/host-service/access-assertion": ["../host-service/src/access-assertion.ts"],
       "@cairn/connector": ["../connector/src/index.ts"],
       "@cairn/connector/yo-adapter": ["../connector/src/yo-adapter/setup.ts"],
+      "@cairn/connector/corpus-approval": ["../connector/src/corpus/approval-writer.ts"],
       "@cairn/herdr-client": ["../herdr-client/src/index.ts"],
       "@cairn/contract": ["../contract/src/index.ts"],
       "@cairn/contract/config": ["../contract/src/config.ts"],
