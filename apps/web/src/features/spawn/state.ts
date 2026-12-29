@@ -30,7 +30,7 @@ import {
   type MachineFeed,
 } from "../../shared/fleet/model.ts";
 import { machineSupportsSpawn } from "./capabilities.ts";
-import { kindAcceptsEffort } from "./launchOptions.ts";
+import { bypassKindRefusal, kindAcceptsEffort } from "./launchOptions.ts";
 
 /** start-unconfirmed: the machine took the spawn, and the agent never appeared within the wait. */
 export type SpawnStatus = "pending" | "confirm" | "reusable" | "acknowledged" | "start-unconfirmed" | "failed" | "unknown";
@@ -376,7 +376,7 @@ export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
     ...emptySpawnDraft,
     machine: template.machine ?? "", name: name || "lane", kind,
     workingDirectory: template.folder ?? "", model: template.model ?? "", effort, numberTakenName: true,
-    ...(template.bypass === true ? { bypass: true } : {}),
+    ...(template.bypass === true && bypassKindRefusal(kind) === undefined ? { bypass: true } : {}),
     ...(template.orchestrator === true ? { orchestrator: true } : {}),
   };
 }
@@ -414,6 +414,18 @@ export function isPaidKeyKind(kind: string): kind is PaidKeyKind {
   return kind === "claude" || kind === "codex";
 }
 
+function draftForKind(currentDraft: SpawnDraft, nextKind: string): SpawnDraft {
+  // A level the new harness does not accept would be refused at the connector, so it is
+  // dropped here rather than left in a picker that no longer offers it.
+  const keepsEffort = currentDraft.effort === ""
+    || kindAcceptsEffort(nextKind, currentDraft.effort);
+  // A model belongs to the kind it was picked for.
+  const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
+  const next = { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
+  // A ticked box the new type refuses would be shut and still block Start.
+  return bypassKindRefusal(nextKind) === undefined ? next : draftWithoutBypass(next);
+}
+
 export function updateSpawnDraft(
   currentDraft: SpawnDraft,
   fieldName: SpawnDraftField,
@@ -433,16 +445,8 @@ export function updateSpawnDraft(
     }
     case "name":
       return { ...currentDraft, name: fieldValue ?? "", ...(currentDraft.numberTakenName === true ? { numberTakenName: false } : {}) };
-    case "kind": {
-      const nextKind = fieldValue ?? "";
-      // A level the new harness does not accept would be refused at the connector, so it is
-      // dropped here rather than left in a picker that no longer offers it.
-      const keepsEffort = currentDraft.effort === ""
-        || kindAcceptsEffort(nextKind, currentDraft.effort);
-      // A model belongs to the kind it was picked for.
-      const model = currentDraft.kind === "" || currentDraft.kind === nextKind ? currentDraft.model : "";
-      return { ...draftWithoutPaidKey(draftWithoutResume(currentDraft)), kind: nextKind, model, effort: keepsEffort ? currentDraft.effort : "" };
-    }
+    case "kind":
+      return draftForKind(currentDraft, fieldValue ?? "");
     case "ticket":
       return { ...currentDraft, ticket: fieldValue ?? "" };
     case "model":
@@ -589,7 +593,7 @@ export function agentSpawnMessage(
     ...(draft.ticket === undefined ? {} : { ticket: draft.ticket }),
     ...(!isPaidKeyKind(draft.kind) || draft.paidKey === undefined ? {} : { paidKey: draft.paidKey }),
   };
-  if (draft.kind === "gemini" && draft.machine !== "") {
+  if ((draft.kind === "gemini" || draft.kind === "muse") && draft.machine !== "") {
     return { type: "agent.spawn", nodeId: draft.machine, ...shared };
   }
   const placement = { version: "1", startId, ...(confirmation === undefined ? {} : { confirmation }) } as const;
