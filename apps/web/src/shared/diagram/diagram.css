@@ -28,6 +28,15 @@
   visibility: hidden;
 }
 
+/* Clipped to nothing, so the cards being measured never add to the page's scroll size. */
+.diagram-measure {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  visibility: hidden;
+}
+
 .diagram-card {
   height: 100%;
   overflow: hidden;

@@ -690,7 +690,7 @@ void test("a number above the projects reads in one line, with its reasons and o
     [{ ...none, state: "none-merged" }, "none merged", base],
     [{ ...none, state: "not-read", incomplete: true }, "not read", `${base}. Some reads are missing or old`],
   ];
-  for (const [openToMerge, value, rest] of cases) assert.deepEqual(boardNumberLines({ openToMerge }, (time) => time), [{ line: `Opening to merge: ${value}`, detail: rest }]);
+  for (const [openToMerge, value, rest] of cases) assert.deepEqual(boardNumberLines({ openToMerge }, (time) => time), [{ line: `Opening to merge: ${value}`, detail: rest, ...(value === "not read" ? { notRead: true } : {}) }]);
   assert.deepEqual([boardNumberLines({}, String), boardNumberLines(undefined, String)], [[], []]);
 });
 
@@ -712,7 +712,7 @@ void test("the review tokens read in one line with what is left out and not coun
     [{ ...counts, state: "measured", newInput: value(999_950, true), cachedInput: value(999, true), output: value(0, true) }, ", median: at least 1M new, 999 cached, 0 out (41 of 46, incomplete)"],
     [{ ...counts, state: "too-few" }, ": too few to tell (41 of 46, incomplete)"], [{ ...counts, state: "none-merged" }, ": none merged"], [{ ...counts, state: "not-read" }, ": not read"],
   ];
-  for (const [reviewTokens, words] of lines) assert.deepEqual(boardNumberLines({ reviewTokens }, (time) => time), [{ line: `Review tokens${words}`, detail: base }]);
+  for (const [reviewTokens, words] of lines) assert.deepEqual(boardNumberLines({ reviewTokens }, (time) => time), [{ line: `Review tokens${words}`, detail: base, ...(words === ": not read" ? { notRead: true } : {}) }]);
   const row: ReviewTokenRow = { repository: "owner/repo", number: 7, mergedAt: null, rounds: 2, counted: 8, uncounted: 0, withoutPool: 1, newInput: 1_500, cachedInput: 20, output: 3, gap: null };
   const rows: [Partial<ReviewTokenRow>, string][] = [
     [{}, "at least 1.5k new, 20 cached, 3 out (8 of 8 seat runs)"], [{ uncounted: 1, withoutPool: 0 }, "at least 1.5k new, at least 20 cached, at least 3 out (8 of 9 seat runs)"],
@@ -805,5 +805,5 @@ void test("CAI-6971: the director wait and reviewed at merge lines say what was 
     [{ reviewedAtMerge: { ...zero, incomplete: true } }, "Reviewed at merge: none seen (incomplete)", `${merged}. Commit not known: 0. Result not recorded: 0. Some reads are missing or old`],
     [{ reviewedAtMerge: { state: "not-read", ...gaps } }, "Reviewed at merge: not read", merged],
   ];
-  for (const [numbers, line, detail] of cases) assert.deepEqual(boardNumberLines(numbers, (time) => time), [{ line, detail }]);
+  for (const [numbers, line, detail] of cases) assert.deepEqual(boardNumberLines(numbers, (time) => time), [{ line, detail, ...(line.endsWith(": not read") ? { notRead: true } : {}) }]);
 });
