@@ -120,7 +120,7 @@ export interface RecordedConnection {
  * every other request with whatever `reply` builds from the frame.
  */
 export async function fakeSidecar(
-	reply: (frame: Record<string, unknown>) => Record<string, unknown> | Record<string, unknown>[] | undefined,
+	reply: (frame: Record<string, unknown>, socket: WebSocket) => Record<string, unknown> | Record<string, unknown>[] | undefined,
 	options: {
 		readonly acknowledgeHello?: boolean;
 		/** Stated in hello.ack; omitted when unset, as the write tests' sidecar always did. */
@@ -193,7 +193,7 @@ export async function fakeSidecar(
 				socket.close(options.closeOnRequest);
 				return;
 			}
-			const answer = reply(frame);
+			const answer = reply(frame, socket);
 			for (const one of answer === undefined ? [] : [answer].flat()) socket.send(JSON.stringify({...one, requestId: frame.requestId}));
 		});
 	});

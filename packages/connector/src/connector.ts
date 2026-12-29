@@ -67,7 +67,7 @@ import type { LivePermissionModeReader } from "./live-permission-mode.ts";
 import type { SessionSettingsReader } from "./session-settings.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { ShutdownBudget, SHUTDOWN_KEY_DRAIN_MS } from "./shutdown.ts";
-import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
+import { agentKindReportForPeer, REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, type AgentCliPresence, type CodexModelEfforts, type CorpusPublicationSample, type LaunchEnvironment, type LaunchModels, type LaunchRoutes, isSecretSafeLink } from "@cairn/contract";
 import { refusingSignIn } from "./uplink/google-accounts.ts";
 import type { AgentParentLink, ConnectorCorpusServeFrame, ConnectorCorpusWriteReplyFrame, CorpusReadLocalRequest, CorpusReadLocalReply, CorpusReadResult, CorpusRelayLocalReply, CorpusRelayLocalRequest, DaemonFeedSource, FeedUnsubscribe, RawFeedEvent } from "@cairn/contract/fleet";
 import {
@@ -411,6 +411,7 @@ export type FleetConnectorOptions = Readonly<{
   corpusMcpFlags?: ActionExecutorOptions["corpusMcpFlags"];
   /** Starts catalog refresh at hello without delaying the handshake. */
   launchModels?: () => LaunchModels;
+  codexModelEfforts?: () => CodexModelEfforts | undefined;
   /** Reads the current Gemini catalog for negotiated heartbeats without refreshing it. */
   readLaunchModels?: () => LaunchModels;
   stopLaunchModels?: () => void;
@@ -560,8 +561,13 @@ function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOpt
     codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId) };
 }
 
-function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "laneHiddenSkills"> {
+function museReadHello(options: FleetConnectorOptions): { museRead?: true } {
+  return options.livePermissionMode?.readsMuse === true ? { museRead: true } : {};
+}
+
+function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "museRead" | "laneHiddenSkills"> {
   return {
+    museRead: options.livePermissionMode?.readsMuse === true,
     ...(options.allowBypass === undefined ? {} : { allowBypass: options.allowBypass }),
     ...(options.laneHiddenSkills === undefined ? {} : { laneHiddenSkills: options.laneHiddenSkills }),
   };
@@ -2308,9 +2314,10 @@ export class FleetConnector {
     }
   }
 
-  private helloLaunchModels(): { launchModels?: LaunchModels } {
+  private helloLaunchModels(): { launchModels?: LaunchModels; codexModelEfforts?: CodexModelEfforts } {
     const legacy = agentKindReportForPeer(this.options.launchModels?.(), false);
-    return legacy === undefined ? {} : { launchModels: legacy };
+    const codexModelEfforts = this.options.codexModelEfforts?.();
+    return { ...(legacy === undefined ? {} : { launchModels: legacy }), ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }) };
   }
 
   private advertisedGeminiHello(control: boolean): { geminiKind?: true } {
@@ -2355,6 +2362,7 @@ export class FleetConnector {
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
       ...this.updateNeedsPasswordHello(),
+      ...museReadHello(this.options),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined

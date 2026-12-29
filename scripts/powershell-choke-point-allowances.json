@@ -1891,14 +1891,6 @@
       "arguments": "data",
       "reason": "processTablePowerShell: hands out a PowerShell value"
     },
-    "packages/connector/src/process-table.ts#readPosixProcessStartedAtMs": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "readPosixProcessStartedAtMs: a parameter reaches a PowerShell launch"
-    },
     "packages/connector/src/process-table.ts#readProcessTable": {
       "value": [
         ""
@@ -3053,17 +3045,20 @@
     "packages/connector/src/model-gateway/balancer-keys.ts#BalancerKeyAdmin": {
       "reason": "BalancerKeyAdmin starts PowerShell inside and hands callers data only"
     },
-    "packages/connector/src/model-gateway/index.ts#ModelGateway": {
-      "reason": "ModelGateway starts PowerShell inside and hands callers data only"
-    },
     "packages/connector/src/model-gateway/index.ts#launchArgsWith": {
       "reason": "launchArgsWith starts PowerShell inside and hands callers data only"
     },
     "packages/connector/src/model-gateway/index.ts#launchRoutesWith": {
       "reason": "launchRoutesWith starts PowerShell inside and hands callers data only"
     },
+    "packages/connector/src/model-gateway/index.ts#ModelGateway": {
+      "reason": "ModelGateway starts PowerShell inside and hands callers data only"
+    },
     "packages/connector/src/process-table.ts#parsePosixProcessTable": {
       "reason": "parsePosixProcessTable starts PowerShell inside and hands callers data only"
+    },
+    "packages/connector/src/process-table.ts#readPosixProcessStartedAtMs": {
+      "reason": "readPosixProcessStartedAtMs starts PowerShell inside and hands callers data only"
     },
     "packages/host-service/src/pane-check.ts#createPaneCheck": {
       "reason": "createPaneCheck starts PowerShell inside and hands callers data only"
@@ -3083,6 +3078,9 @@
     "packages/host-service/src/windows-powershell.ts#nativeArgumentProblem": {
       "reason": "nativeArgumentProblem checks one launch argument and returns a refusal message; it starts nothing"
     },
+    "packages/host-service/src/windows-powershell.ts#readableError": {
+      "reason": "readableError does not hand callers a PowerShell launcher"
+    },
     "packages/host-service/src/windows-powershell.ts#readScriptResult": {
       "reason": "readScriptResult parses the output of a run that already finished; it starts nothing"
     },
@@ -3091,9 +3089,6 @@
     },
     "packages/host-service/src/windows-powershell.ts#readWindowsCliVersion": {
       "reason": "runs a bounded exact Windows CLI version and returns reading data"
-    },
-    "packages/host-service/src/windows-powershell.ts#readableError": {
-      "reason": "readableError does not hand callers a PowerShell launcher"
     },
     "packages/host-service/src/windows-powershell.ts#windowsUserData": {
       "reason": "windowsUserData runs a fixed DPAPI conversion and returns data only"
@@ -3172,7 +3167,6 @@
     "packages/connector/src/index.ts#PublicationJobReader": "packages/connector/src/corpus/publication-job.ts#PublicationJobReader",
     "packages/connector/src/index.ts#readAgentVersion": "packages/connector/src/launch-models.ts#readAgentVersion",
     "packages/connector/src/index.ts#readGitHubTokenKind": "packages/connector/src/github-token-kind.ts#readGitHubTokenKind",
-    "packages/connector/src/index.ts#readPosixProcessStartedAtMs": "packages/connector/src/process-table.ts#readPosixProcessStartedAtMs",
     "packages/connector/src/index.ts#readWindowsProcessStartedAtMs": "packages/connector/src/windows-process-end.ts#readWindowsProcessStartedAtMs",
     "packages/connector/src/index.ts#requestLocalReviewHistory": "packages/connector/src/local-review-history.ts#requestLocalReviewHistory",
     "packages/connector/src/index.ts#startLocalReviewHistoryListener": "packages/connector/src/local-review-history.ts#startLocalReviewHistoryListener",
@@ -3385,8 +3379,8 @@
       "reason": "createWindowsConfigWriteOperations in writeKeptFolder; inspectNativeFile in isPrivate; isPrivate in readKeptFolder (2); keepingOf in decideKeeping (2); readKeptFolder in decideKeeping; readKeptFolder in writeKeptFolder; securePrivateDirectory in writeKeptFolder; writeKeptFolder in save"
     },
     "packages/cli/src/lane-direct-runtime.ts": {
-      "count": 6,
-      "reason": "createCodexAppServer in startCodexThreadServer; createWindowsAgentCliResolver in resolveExecutable; powershellPrivacy in prepareStart; readPosixProcessStartedAtMs in startedAtMs; readWindowsProcessStartedAtMs in startedAtMs; resolveExecutable in prepareStart"
+      "count": 5,
+      "reason": "createCodexAppServer in startCodexThreadServer; createWindowsAgentCliResolver in resolveExecutable; powershellPrivacy in prepareStart; readWindowsProcessStartedAtMs in startedAtMs; resolveExecutable in prepareStart"
     },
     "packages/cli/src/lane-direct.ts": {
       "count": 2,
@@ -3729,8 +3723,8 @@
       "reason": "codexAppServerFromConfig in createCodexAppServer"
     },
     "packages/connector/src/bin.ts": {
-      "count": 61,
-      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalApprovalOptions in buildConnector; canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; createWindowsAgentCliResolver in windowsAgyResolver (2); FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; prepareMemberClaudeResume in buildConnector; prepareMemberClaudeResume in launch; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readPosixProcessStartedAtMs in posix; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in windows; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; windowsAgyResolver in buildConnector; windowsPublishPrivacy in canonicalApprovalOptions; withSharedPowerShell in module scope"
+      "count": 60,
+      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalApprovalOptions in buildConnector; canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; createWindowsAgentCliResolver in windowsAgyResolver (2); FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; prepareMemberClaudeResume in buildConnector; prepareMemberClaudeResume in launch; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in windows; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; windowsAgyResolver in buildConnector; windowsPublishPrivacy in canonicalApprovalOptions; withSharedPowerShell in module scope"
     },
     "packages/connector/src/claude-profile-launch.ts": {
       "count": 2,
@@ -3745,8 +3739,8 @@
       "reason": "appServer in publishMigration; appServer in qualifyCandidate; appServer in verifyCodexProfile; CodexAppServer in appServer; verifyCodexProfile in manageCodexProfile (2); verifyCodexProfile in reconcileCodexHookRuntime"
     },
     "packages/connector/src/connector.ts": {
-      "count": 29,
-      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in geminiBack; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in startResume; ActionExecutor in stop; readPosixProcessStartedAtMs in agyBirth; readProcessTable in readPosixPaneTable; readWindowsAgyProcesses in agyProcesses; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
+      "count": 28,
+      "reason": "ActionExecutor in constructor (4); ActionExecutor in createGeminiDetector; ActionExecutor in geminiBack; ActionExecutor in helloFrame (6); ActionExecutor in prepare; ActionExecutor in promptAttachmentsField; ActionExecutor in readLaunchProof; ActionExecutor in receiveAction (3); ActionExecutor in resumeReady; ActionExecutor in stampIdentities; ActionExecutor in startResume; ActionExecutor in stop; readProcessTable in readPosixPaneTable; readWindowsAgyProcesses in agyProcesses; readWindowsCommandLines in commandLines; readWindowsProcessStartedAtMs in agyBirth; readWindowsProcessTable in readPaneShellTable; shellPrompt in shellPrompt"
     },
     "packages/connector/src/corpus/publication-collector.ts": {
       "count": 3,
@@ -3829,8 +3823,8 @@
       "reason": "createWindowsConfigWriteOperations in writePrivateFile; readFilePrivacy in fileIsPrivate; readFilePrivacy in filePrivacy; readWindowsFileDescriptor in readFilePrivacy; runScript in makePrivateDirectory"
     },
     "packages/connector/src/process-table.ts": {
-      "count": 22,
-      "reason": "a PowerShell string in module scope; a PowerShell string in processTablePowerShell (2); a PowerShell string in runProcessTableCommand; processTablePowerShell in runProcessTableCommand (2); runProcessTableCommand in readPosixProcessStartedAtMs; runProcessTableCommand in readProcessTable; WINDOWS_PROCESS_TABLE_COMMAND in commandFailure (3); WINDOWS_PROCESS_TABLE_COMMAND in parsePosixProcessTable (2); WINDOWS_PROCESS_TABLE_COMMAND in readProcessTable (9)"
+      "count": 21,
+      "reason": "a PowerShell string in module scope; a PowerShell string in processTablePowerShell (2); a PowerShell string in runProcessTableCommand; processTablePowerShell in runProcessTableCommand (2); runProcessTableCommand in readProcessTable; WINDOWS_PROCESS_TABLE_COMMAND in commandFailure (3); WINDOWS_PROCESS_TABLE_COMMAND in parsePosixProcessTable (2); WINDOWS_PROCESS_TABLE_COMMAND in readProcessTable (9)"
     },
     "packages/connector/src/restart.ts": {
       "count": 29,
