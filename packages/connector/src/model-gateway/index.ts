@@ -1,5 +1,5 @@
 import type { GatewayRecordGate } from "./record-gate.ts";
-import { isNativeGeminiRoute, MODEL_BALANCER_IDS, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason, type ManagedRoutes } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_ROUTE_LABEL, isNativeGeminiRoute, MODEL_BALANCER_IDS, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason, type ManagedRoutes } from "@cairn/contract/fleet";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -421,8 +421,10 @@ function managedRoutesWith(table: LaunchRouteTable, gateway: ModelGateway | unde
   }
   const muse = gateway?.route.report("muse").route === "configured" ? gateway.route.managedRoute("muse") : undefined;
   if (muse !== undefined) routes.muse = { ...muse, label: "Muse gateway" };
-  const gemini = table.managedSelection("gemini")?.route;
-  if (isNativeGeminiRoute(gemini)) routes.gemini = gemini;
+  const served = gateway?.route.report("gemini").route === "configured" ? gateway.route.managedRoute("gemini") : undefined;
+  const native = table.managedSelection("gemini")?.route;
+  if (served !== undefined) routes.gemini = { revision: served.revision, label: GEMINI_GATEWAY_ROUTE_LABEL };
+  else if (isNativeGeminiRoute(native)) routes.gemini = native;
   return routes;
 }
 

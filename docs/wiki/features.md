@@ -221,12 +221,14 @@ When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses t
 reply target if Herdr confirms that the command runs in it. The command says whether the answer
 will be typed in.
 
-At the start of a session, Cairn's MCP server tells an agent when to ask you something, and to read
-the plan guide when you want something new built. `cairn guide` lists the guides for agents, and
+At the start of a session, Cairn's MCP server tells an agent when to ask you something, to read
+the plan guide when you want something new built, and to read the review guide before it reviews a
+change. `cairn guide` lists the guides for agents, and
 `cairn guide ask` prints the one about asking. `cairn guide plan` prints the one that takes an agent
 from something you want built to a plan and tickets in your Linear; a Gemini agent reads it with
 this command, because Gemini does not have Cairn's tools yet. The guide files tickets without a
 priority. Once Cairn has read them, its notice about ready tickets doesn't name them.
+`cairn guide review` prints the one about [reviews](reviews.md).
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
@@ -494,8 +496,8 @@ The checkout has to contain the pushed head, with no open merge conflict in a wo
 A change can hold 20 files and 256 KiB of text. Symlinks, submodules, changed file modes and text
 that isn't UTF-8 are refused.
 
-**Workflow changes** in the web app's menu lists the waiting changes. It works at the public address,
-with your sign-in. A change's page shows the commit message, each file against the branch and the
+**Workflow changes** in the web app's menu lists the waiting changes. It works at the public address
+with your sign-in, and on a host without Cloudflare after `cairn open`, where it can't send yet. A change's page shows the commit message, each file against the branch and the
 default branch, and the other differences under the workflow and action folders. Hidden characters
 are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
 host can send.
@@ -539,9 +541,13 @@ template keeps it. An agent whose name ends in `-orch` starts as an orchestrator
   templates, and `cairn lane start --template <id>` uses one.
 - Above the directory list, the folder picker lists up to five recent folders for the selected machine. Choose a recent folder to fill the working directory and check the path. Typing in the picker hides recent folders.
 - **Recently closed** lists closed lanes. Select one to load it into the form and reopen
-  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal.
+  it. `cairn lane recent` and `cairn lane reopen <name> --brief <file>` do the same from a terminal. Claude, Codex and Gemini conversations that ran while the host was running can appear after they end.
+  The host keeps up to 200 ended agents per machine for 30 days.
 - The **resume** list picks a past conversation in the chosen folder instead of
   `New conversation`. The form then reads `Resuming session <id>`, with **Clear**.
+- A Muse resume needs the gateway. On Linux and Windows, Cairn cannot tell that a Muse conversation
+  is open: Muse says `that session is already open in another window` in the new pane. `cairn lane
+  reopen` does not take Muse lanes.
 - On Windows, a Gemini conversation does not resume while an agy runs in its folder: the start reads
   `May be open in <agent>.` Cairn sees only its own terminals, so close an agy you started in a window
   of your own before you resume a conversation of that folder.
@@ -590,12 +596,27 @@ never edits your main checkout. It lies under `paths.spawnRoot` on that machine,
 copy shows its folder, agent, ticket, branch and why it is still there:
 
 - `Its agent runs.`
-- `No agent runs there.`, then whether it holds changes or commits, holds no work, or its folder is away.
+- `No agent runs there.`, then what would be lost if the copy went away, or that its folder is away.
+  Changed, untracked and ignored files count. If an agent started in the copy, Cairn skips ignored
+  files in rebuildable folders such as `node_modules`, `dist`, `build` and `coverage` when the commit
+  contains no files there. It also skips ignored `.DS_Store` and `Thumbs.db` files in those copies.
+  - `It holds another checkout or repository.`
+  - `Merged, nothing would be lost.`: a pull request made after the copy was merged into its base
+    branch and holds its commits.
+  - `It holds commits that exist nowhere else.`: no other branch, tag, remote ref or merged pull
+    request holds them.
+  - `No merged pull request holds it.`
+  - `Merged, but it holds commits that exist nowhere else.`
+  - `Merge not read.`: the merge check could not finish, for example when GitHub had more results
+    for the branch than Cairn read.
 - `Half made: its start did not finish making it.`
 - `The copy is gone; its empty folder is left:`, then the folder. Do not start an agent there. When a
   removal was just refused, the line reads `its empty folder is still open in a program:`: close that
   program, and the folder can be deleted.
 - `Cannot tell`, when the machine could not read the terminals or a folder, or not in time.
+
+The list may fetch a merged pull request's head into the main checkout to check its commits. Cairn
+then removes the temporary ref.
 
 An agent that left while its terminal's shell stays open can still read as running.
 

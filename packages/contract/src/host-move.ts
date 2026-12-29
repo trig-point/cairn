@@ -5,7 +5,7 @@ import type { ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically } from "./config-writer.ts";
 import { machineRoleSchema, recordNumberSchema } from "./fleet/role-number.ts";
 import { movePlanSchema, type MovePlan } from "./host-move-view.ts";
-import { hostRecordEntrySchema, type HostRecordEntry, readHostFile, readRunningMove, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
+import { hostRecordEntrySchema, type HostRecordEntry, keyFingerprintSchema, readHostFile, readRunningMove, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
 import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, ROLE_MOVE_RUN } from "./program-run.ts";
 
 /** The move program keeps the plan here from preparation on, and uses `seenAt` to show it is still waiting for the yes. */
@@ -60,17 +60,27 @@ export function movePlanDigest(plan: MovePlan): string {
 /** Where a machine of a move asks the host for the program's question, with its machine credential alone. */
 export const MOVE_RECORD_PATH = "/connector/move/v1/record";
 export const MOVE_ANSWER_WITHIN_MILLISECONDS = 90_000;
+/** Where the two machines of an open move meet on the host, each with its machine credential and the receiver's key. */
+export const MOVE_PIPE_PATH = "/connector/move/v1/pipe";
+/** The largest message the pipe takes; a larger one ends it. */
+export const MOVE_PIPE_MESSAGE_BYTES = 64 * 1024;
+/** Carries the receiver's key. The tunnel writes addresses into its log, so the key stays out of the address. */
+export const MOVE_PIPE_KEY_HEADER = "x-cairn-move-key";
 
 const questionNumberSchema = z.int().positive();
 const saveSchema = z.strictObject({ role: machineRoleSchema, number: recordNumberSchema }).nullable();
 const entriesSchema = z.array(hostRecordEntrySchema);
-const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: z.string().min(1).max(1_000).optional() };
+const answered = { question: questionNumberSchema, entries: entriesSchema.optional(), failed: z.string().min(1).max(1_000).optional(),
+  /** Fingerprint of the key the machine made because `makeKey` asked for one. */
+  receiverKey: keyFingerprintSchema.optional() };
+/** Asks the new machine for a new key pair, which it keeps in memory only. */
+const makeKey = z.literal(true).optional();
 const isOneAnswer = ({ entries, failed }: { entries?: unknown; failed?: unknown }) => (entries === undefined) !== (failed === undefined);
 
 /** What the host sends: nothing to do, or one question. With `save` it carries the host's entries to follow. */
 export const moveQuestionMessageSchema = z.union([
   z.strictObject({ question: z.null() }),
-  z.strictObject({ question: questionNumberSchema, save: saveSchema, entries: entriesSchema.optional() }),
+  z.strictObject({ question: questionNumberSchema, save: saveSchema, entries: entriesSchema.optional(), makeKey }),
 ]);
 /** What the machine sends back: its own entries after the question, or why it has none. */
 export const moveAnswerMessageSchema = z.strictObject(answered).refine(isOneAnswer, "either entries or a failure");
@@ -78,7 +88,7 @@ export type MoveQuestionMessage = z.infer<typeof moveQuestionMessageSchema>;
 
 /** A save keeps the entries the program wants saved: a machine that is told first is ahead of the host's own record. */
 const questionSchema = z.strictObject({ version: z.literal(1), question: questionNumberSchema, machine: z.string().min(1),
-  save: saveSchema.unwrap().extend({ entries: entriesSchema }).nullable() });
+  save: saveSchema.unwrap().extend({ entries: entriesSchema }).nullable(), makeKey });
 const answerSchema = z.strictObject({ version: z.literal(1), machine: z.string().min(1), ...answered }).refine(isOneAnswer, "either entries or a failure");
 export type MoveQuestion = Omit<z.infer<typeof questionSchema>, "version">;
 export type MoveAnswer = Omit<z.infer<typeof answerSchema>, "version">;

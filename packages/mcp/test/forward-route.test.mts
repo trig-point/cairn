@@ -25,7 +25,7 @@ void test("a machine that is not canonical relays through its connector's socket
 	const route = await resolveWriteRoute({XDG_CONFIG_HOME: home.XDG_CONFIG_HOME});
 	assert.deepEqual(route, {
 		route: "forward",
-		target: {socketPath: resolveCorpusRelaySocketPath("/connector-state"), canonicalNodeId: "mac", replyTimeoutMilliseconds: 22_000},
+		target: {socketPath: resolveCorpusRelaySocketPath("/connector-state"), nodeId: "gpu-box", canonicalNodeId: "mac", replyTimeoutMilliseconds: 22_000},
 	});
 });
 

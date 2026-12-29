@@ -3,7 +3,9 @@ import { DatabaseSync } from "node:sqlite";
 import { BulkMoves, BulkMoveStore } from "../src/bulk-moves.ts";
 import test from "node:test";
 
-import type { AgentRestartMessage, AgentRestartResultMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
+import { AGENT_MODEL_RESTART_OUTCOMES } from "@cairn/contract";
+import type { AgentModelRestartMessage, AgentRestartMessage, AgentRestartResultMessage, ErrorMessage, ServerMessage } from "@cairn/contract";
+import { AGENT_SWITCH_REFUSALS } from "@cairn/contract/fleet";
 import type { AgentStartActionPayload, AgentSwitchActionPayload, ManagedRoute, RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { SavedSwitchPort, SwitchPromptStep, SwitchStep } from "../src/restart/saved-switch.ts";
 
@@ -156,6 +158,8 @@ class FakePort implements RestartPort, SavedSwitchPort {
     = { pid: 140, startedAtMs: 1_000, conversation: "own-login", permissionMode: "default" };
 
   /** As on a machine: a start that was taken runs a new process in the mode it named. */
+  readPaidModel?: NonNullable<RestartPort["readPaidModel"]>;
+
   public readProcess(): Promise<typeof this.process | undefined> {
     const started = this.calls.findLast((call) => call.write === "start");
     return Promise.resolve(started?.write !== "start" ? this.process
@@ -267,6 +271,7 @@ function world(options: Readonly<{
   accountRefusalFor?: RestartHandlerOptions["accountRefusalFor"];
   gatewayStartRefusal?: RestartHandlerOptions["gatewayStartRefusal"];
   paidKeyRefusalFor?: RestartHandlerOptions["paidKeyRefusalFor"];
+  readPaidModel?: NonNullable<RestartPort["readPaidModel"]>;
   held?: ConversationHeld;
   launchRecord?: AgentLaunchRecord;
   claimLease?: boolean;
@@ -275,11 +280,14 @@ function world(options: Readonly<{
   admitRestart?: RestartHandlerOptions["admitRestart"];
   expectedRouteFor?: RestartHandlerOptions["expectedRouteFor"];
   onDiagnostic?: (error: unknown) => void;
+  forgetLaunchModel?: RestartHandlerOptions["forgetLaunchModel"];
+  inAgentOrder?: RestartHandlerOptions["inAgentOrder"];
   storedRoleFor?: RestartHandlerOptions["storedRoleFor"];
 }> = {}) {
   const feed = new FakeFeed();
   feed.apply(options.snapshot ?? agent());
   const port = new FakePort();
+  if (options.readPaidModel !== undefined) port.readPaidModel = options.readPaidModel;
   port.held = options.held ?? "held";
   port.status = () => feed.records.get(TERMINAL)?.snapshot.agent_status;
   if ((options.snapshot?.live_permission_mode ?? options.snapshot?.permission_mode) === "bypass") port.process.permissionMode = "bypass";
@@ -302,6 +310,8 @@ function world(options: Readonly<{
     ...(options.paidKeyRefusalFor === undefined ? {} : { paidKeyRefusalFor: options.paidKeyRefusalFor }),
     ...(options.admitRestart === undefined ? {} : { admitRestart: options.admitRestart }),
     ...(options.onDiagnostic === undefined ? {} : { onDiagnostic: options.onDiagnostic }),
+    ...(options.forgetLaunchModel === undefined ? {} : { forgetLaunchModel: options.forgetLaunchModel }),
+    ...(options.inAgentOrder === undefined ? {} : { inAgentOrder: options.inAgentOrder }),
     ...(options.storedRoleFor === undefined ? {} : { storedRoleFor: options.storedRoleFor }),
     // FeedConsumer deletes a launch record when it publishes the agent's departure.
     ...WAITS,
@@ -367,6 +377,73 @@ void test("a switch of a paid row needs the live operator, before anything is st
 });
 
 
+
+const modelMessage = { type: "agent.model.restart", requestId: "restart-1", nodeId: NODE_ID, agentId: TERMINAL,
+  occurrenceId: "occurrence-1", epoch: 1, model: "gemini-4-neon", effort: "high" } as const satisfies AgentModelRestartMessage;
+
+/** A machine that answers the save and the end; a refusal is its own fixed words. */
+function switching(port: FakePort, refuses: Readonly<{ step?: "save" | "end"; words?: string }> = {}): void {
+  port.switchStep = (_nodeId, _caller, payload) => {
+    port.calls.push({ write: "switch", payload });
+    return Promise.resolve(payload.step === refuses.step ? { kind: "refused", code: "busy", words: refuses.words! }
+      : { kind: "done", switch: { id: payload.switchId, permissionMode: "default", state: "waiting" } });
+  };
+}
+
+void test("a model switch saves the pair, ends the agent at once and types nothing", async () => {
+  for (const status of ["idle", "working"] as const) {
+    const forgotten: string[] = [];
+    const target = world({ snapshot: agent({ agent_status: status }), forgetLaunchModel: (_nodeId, paneId) => forgotten.push(paneId) });
+    switching(target.port);
+    const reply = await target.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent);
+    assert.partialDeepStrictEqual(reply, { type: "agent.model.restart.result", outcome: "switching", model: "gemini-4-neon", effort: "high" });
+    assert.deepEqual(target.port.writes().map((call) => call.write === "switch" ? call.payload.step : call.write), ["save", "save", "end"]);
+    const [save] = target.port.writes();
+    assert.ok(save?.write === "switch" && save.payload.step === "save");
+    assert.deepEqual([save.payload.launch, save.payload.permissionMode], [{ to: { model: "gemini-4-neon", effort: "high" } }, undefined]);
+    assert.deepEqual(forgotten, [PANE]);
+  }
+});
+
+void test("what the machine refuses a model switch for reaches the page as its own outcome, and nothing is left saved", async () => {
+  const table = [
+    ["save", AGENT_SWITCH_REFUSALS.busy, "working"],
+    ["save", AGENT_SWITCH_REFUSALS.draft, "draft"],
+    ["save", AGENT_SWITCH_REFUSALS.backgroundTask, "background-task"],
+    ["save", AGENT_SWITCH_REFUSALS.queued, "queued"],
+    ["save", AGENT_SWITCH_REFUSALS.question, "question"],
+    ["save", AGENT_SWITCH_REFUSALS.open, "in-progress"],
+    ["save", AGENT_SWITCH_REFUSALS.sameModel, "same-pair"],
+    ["save", AGENT_SWITCH_REFUSALS.modeUnread, "mode-unread"],
+    ["end", AGENT_SWITCH_REFUSALS.modelNotServed, "model-not-served"],
+    ["end", AGENT_SWITCH_REFUSALS.busy, "working"],
+    ["end", AGENT_SWITCH_REFUSALS.input, "screen-unread"],
+    ["end", AGENT_SWITCH_REFUSALS.modelsUnread, "models-unread"],
+    ["end", AGENT_SWITCH_REFUSALS.modelNotPassed, "model-not-passed"],
+    ["save", AGENT_SWITCH_REFUSALS.modelNotPassed, "model-not-passed"],
+    ["save", AGENT_SWITCH_REFUSALS.bypass, "bypass-not-allowed"],
+  ] as const;
+  // Totality: every outcome is a machine's words above, or one the host decides by itself.
+  const hostOwn = ["switching", "no-conversation", "conversation-unreadable", "conversation-saved-twice", "no-name", "unsupported"];
+  assert.deepEqual([...new Set([...table.map(([, , outcome]) => outcome), ...hostOwn])].sort(), [...AGENT_MODEL_RESTART_OUTCOMES].sort());
+  for (const [step, words, outcome] of table) {
+    const forgotten: string[] = [];
+    const target = world({ forgetLaunchModel: (_nodeId, paneId) => forgotten.push(paneId) });
+    switching(target.port, { step, words });
+    const reply = await target.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent);
+    assert.partialDeepStrictEqual(reply, { type: "agent.model.restart.result", outcome }, words);
+    assert.deepEqual(switchSteps(target.port), step === "save" ? ["save"] : ["save", "save", "end", "cancel"], words);
+    assert.deepEqual(forgotten, [], words);
+  }
+});
+
+void test("a model switch is the operator's own, and only a Gemini agent's", async () => {
+  const lane = world();
+  assert.equal(errorOf(await lane.handler.handle(modelMessage, OPERATOR, "automation", operatorCurrent)).code, "operator-session-required");
+  const claude = world({ snapshot: claudeAgent() });
+  assert.partialDeepStrictEqual(await claude.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent), { outcome: "unsupported" });
+  assert.deepEqual([...lane.port.calls, ...claude.port.calls], []);
+});
 
 void test("a Gemini click where the agent's mode cannot be read says that, and writes nothing", async () => {
   const target = world();
@@ -730,6 +807,34 @@ void test("a switch of either kind carries the role that is set now, and one wit
   }
 });
 
+void test("a model switch starts with the role that is set now, as no restart for the role", async () => {
+  const target = world({ snapshot: agent({ started_role: "lane" }), storedRoleFor: orchestratorSet });
+  switching(target.port);
+  await target.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent);
+  assert.deepEqual(savedPayloads(target.port).map(({ agentRole, forRole }) => [agentRole, forRole]),
+    [["orchestrator", undefined], ["orchestrator", undefined]]);
+});
+
+void test("a model switch's end waits its turn behind input already on its way", async () => {
+  let release = (): void => undefined;
+  const earlier = new Promise<void>((resolve) => { release = resolve; });
+  let queued = (): void => undefined;
+  const waiting = new Promise<void>((resolve) => { queued = resolve; });
+  const target = world({ inAgentOrder: async (_nodeId, _sessionId, _occurrenceId, operation) => {
+    queued();
+    await earlier;
+    return await operation();
+  } });
+  switching(target.port);
+  const reply = target.handler.handle(modelMessage, OPERATOR, "operator", operatorCurrent);
+  const first = await Promise.race([waiting.then(() => "queued"), reply.then(() => "replied")]);
+  release();
+  assert.equal(first, "queued");
+  assert.deepEqual(switchSteps(target.port), ["save", "save"]);
+  await reply;
+  assert.deepEqual(switchSteps(target.port), ["save", "save", "end"]);
+});
+
 void test("a restart for the role leaves the mode to the machine, and goes out where the row lists none", async () => {
   for (const snapshot of [claudeAgent({ live_permission_mode: "auto", started_role: "lane" }), claudeAgent(), agent({ started_role: "lane" })]) {
     // The host's own checks would refuse this mode: the machine is what reads it.
@@ -768,4 +873,33 @@ void test("a second browser's first click takes control, waits for the new fence
   target.acknowledge();
   assert.equal(errorOf(await clicked).message, target.port.switchWords);
   assert.deepEqual(switchSteps(target.port), ["save"]);
+});
+
+void test("a Codex agent restarts for its role only, and its permissions can't be switched", async () => {
+  const codex = agent({ agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: SESSION_ID }, started_role: "lane" });
+  const refused = world({ snapshot: codex, storedRoleFor: orchestratorSet });
+  assert.equal(resultOf((await clicked(refused, { permissionMode: "bypass" })).reply).outcome, "unsupported");
+  assert.deepEqual(refused.port.writes(), []);
+  const target = world({ snapshot: codex, storedRoleFor: orchestratorSet });
+  const { saved } = await clicked(target, { forRole: true, permissionMode: "default" });
+  assert.deepEqual(saved[0], { agentRole: "orchestrator", forRole: true, permissionMode: "default" });
+});
+
+void test("a paid Codex restart asks for its session model without consulting Claude accounts", async () => {
+  const asked: unknown[] = [];
+  const target = world({
+    snapshot: agent({ agent: "codex", agent_session: { agent: "codex", source: "herdr:codex", kind: "id", value: SESSION_ID },
+      started_role: "lane", paid_key: "work" }),
+    storedRoleFor: orchestratorSet,
+    paidKeyRefusalFor: () => Promise.resolve("Paid key work is not in Settings."),
+    readPaidModel: (nodeId, payload) => {
+      asked.push([nodeId, payload]);
+      return Promise.resolve({ answer: "served", route: { label: "Paid route", revision: "e".repeat(64) } });
+    },
+  });
+  const message = restartMessage({ forRole: true, permissionMode: "default" });
+  const reply = await target.handler.handle(message, OPERATOR, "operator", operatorCurrent, () => true);
+  assert.equal(savedPayloads(target.port).length, 1, JSON.stringify(reply));
+  assert.ok(asked.length >= 2);
+  assert.deepEqual(asked, asked.map(() => [NODE_ID, { name: "work", sessionId: SESSION_ID }]));
 });

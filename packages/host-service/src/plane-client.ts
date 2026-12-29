@@ -43,13 +43,13 @@ function errnoCause(error: unknown): ConnectCause | undefined {
   return typeof code === "string" && Object.hasOwn(osConstants.errno, code) ? { errno: code } : undefined;
 }
 
-export async function loadLanePlaneEndpoint(environment: NodeJS.ProcessEnv, signal: AbortSignal, maxPayload: number): Promise<PlaneEndpoint> {
+export async function loadLanePlaneEndpoint(environment: NodeJS.ProcessEnv, signal: AbortSignal, maxPayload: number, target = LANE_UPLINK_PATH): Promise<PlaneEndpoint> {
   const configPath = resolveConfigFilePath(environment);
   if (!(await stat(configPath)).isFile()) throw new Error("Cairn config must be a regular file");
   const { connector } = await loadConfig({ environment, configPath, onWarning: () => undefined });
   const uplink = connector?.uplink;
   if (uplink === undefined) throw new Error("Connector uplink is missing");
-  const url = new URL(LANE_UPLINK_PATH, uplink.url);
+  const url = new URL(target, uplink.url);
   const loopback = isLoopbackBind(url.hostname.replace(/^\[|\]$/gu, ""));
   if (url.username || url.password || (url.protocol !== "wss:" && !(url.protocol === "ws:" && loopback))) {
     throw new Error("Connector uplink requires TLS outside loopback");

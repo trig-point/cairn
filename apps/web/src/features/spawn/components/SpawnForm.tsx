@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { DIRECT_START_KINDS, ORCHESTRATOR_NOT_SET, oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
+import { ORCHESTRATOR_NOT_SET, oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
@@ -401,19 +401,9 @@ function machineSelectionError(selectedMachineOption: SpawnMachineOption | undef
 
 function AgentKindPresenceNotice({
   selectedMachineOption,
-  automatic,
-  machineOptions,
 }: {
   selectedMachineOption: SpawnMachineOption | undefined;
-  automatic: boolean;
-  machineOptions: readonly SpawnMachineOption[];
 }): React.JSX.Element | null {
-  if (automatic) {
-    const named = DIRECT_START_KINDS.filter((kind) => machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes(kind)));
-    return named.length > 0
-      ? <span className="text-step--1 text-ink-3" role="status">{`Choose a machine for ${named.join(" or ")}.`}</span>
-      : null;
-  }
   if (selectedMachineOption?.feed?.feed !== "live" || availableAgentKinds(selectedMachineOption.feed).length > 0) return null;
   return <span role="status">{selectedMachineOption.feed.agentCliPresence === undefined
     ? "Agent CLI availability is not reported." : "No agent CLI is installed."}</span>;
@@ -570,7 +560,8 @@ function spawnSubmitDetails(record: SpawnRecord | undefined): { label: string; r
 }
 
 function withModelEffort(draft: SpawnDraft, feed: Pick<MachineFeed, "launchModels"> | undefined): SpawnDraft {
-  return usesGeminiModelEffort(draft.kind, draft.model.trim(), feed) ? { ...draft, effort: "" } : draft;
+  return draft.kind === "gemini" && draft.effort !== "" && !effortOptionsForKind(draft.kind, draft.model.trim(), feed).some(effort => effort === draft.effort)
+    ? { ...draft, effort: "" } : draft;
 }
 
 /** A key may be typed in small letters; the host takes capitals only. */
@@ -640,7 +631,7 @@ function prepareTemplateStart(
 ): SpawnDraft | string {
   const machineOption = machineOptions.find((option) => option.machine === templateDraft.machine);
   const kinds = templateDraft.machine === ""
-    ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false))
+    ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed))
     : availableAgentKinds(machineOption?.feed);
   const kindAvailable = kinds.some((kind) => kind === templateDraft.kind);
   const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed, templateDraft.kind));
@@ -872,7 +863,7 @@ export function SpawnForm({
   const bypass = bypassAvailability(selectedMachineOption?.feed, draft.kind);
   const openSessions = useMemo(() => openSessionsOn(snapshot, draft.machine), [snapshot, draft.machine]);
   const agentKinds = automatic
-    ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false)))]
+    ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed)))]
     : availableAgentKinds(selectedMachineOption?.feed);
   const selectedAgentKind = agentKinds.find((kind) => kind === draft.kind) ?? "";
   const kindAvailable = selectedAgentKind.length > 0;
@@ -920,7 +911,7 @@ export function SpawnForm({
   };
 
   const handleSelectRecentLane = (lane: RecentClosedLane): void => {
-    if (formLocked || lane.kind === "muse") return;
+    if (formLocked) return;
     skipStoredDraftWriteRef.current = false;
     setDraft((currentDraft) => withTicket(draftFromRecentLane(lane), currentDraft.ticket));
     setLocalError(null);
@@ -1045,7 +1036,7 @@ export function SpawnForm({
               <option key={agentKind} value={agentKind}>{agentKind}</option>
             ))}
           </select>
-          <AgentKindPresenceNotice selectedMachineOption={selectedMachineOption} automatic={automatic} machineOptions={machineOptions} />
+          <AgentKindPresenceNotice selectedMachineOption={selectedMachineOption} />
           {fieldError(pendingRecord, "kind") === null ? null : (
             <span className="text-step--1 text-caution" role="alert">{fieldError(pendingRecord, "kind")}</span>
           )}

@@ -1,6 +1,7 @@
 export { MAX_LANE_EVIDENCE_BYTES, parseLaneCalibrationSample, type LaneCalibrationObservation, type LaneCalibrationReceipt, type LaneCalibrationSample } from "./fleet/lane-calibration.ts";
 export { GITHUB_ACCESS_SECTION_ID, githubOwnerSchema, localGitHubTokenRequestSchema, githubTokenResultSchema,
   type GitHubTokenRequestFrame, type GitHubTokenResult } from "./github-access.ts";
+export { mergedPullRequestSchema, type MergedPullRequest, type MergedPullRequestsReplyFrame, type MergedPullRequestsRequestFrame, type MergedPullRequestsResult } from "./merged-pull-requests.ts";
 export {
   REVIEW_ACTIVITY_FRESHNESS_MS,
   reviewCapacitySampleForWire,
@@ -166,6 +167,8 @@ export {
   type AgentPaidModelReadActionPayload,
   type AgentPaidModelReadResult,
   type AgentCommandProof,
+  type AgentCompactProof,
+  handoffConfirmationLine,
   type AgentSessionsListActionResult,
   type AgentSessionsTokensActionResult,
   MAX_SESSION_TOKENS_SESSIONS,
@@ -411,7 +414,7 @@ export {
   knowledgeRecordReceiptSchema, knowledgeRecordRefusalSchema, type KnowledgeRecordInput, type KnowledgeRecordReceipt,
 } from "./knowledge-record.ts";
 export { AGENT_SWITCH_REFUSALS } from "./agent-switch.ts";
-export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason } from "./agent-switch.ts";
+export type { AgentSwitch, AgentSwitchActionPayload, AgentSwitchActionResult, AgentSwitchReason, ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export { managedRouteSchema } from "./fleet/spawn-relay.ts";
 export {
   PROMPT_DELIVERY_DEADLINE_MILLISECONDS,

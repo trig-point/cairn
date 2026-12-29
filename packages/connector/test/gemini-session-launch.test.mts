@@ -6,6 +6,8 @@ import test from "node:test";
 
 import {
   parseGeminiModelAndEffort,
+  readGeminiNewestAnswer,
+  sameGeminiPair,
   readGeminiSessionLaunch,
   readGeminiSessionVersion,
   readGeminiSettingsLaunch,
@@ -50,4 +52,31 @@ void test("gemini session and settings readers parse display labels, transcript 
   } finally {
     await rm(geminiHome, { recursive: true, force: true });
   }
+});
+
+void test("a model and an effort are compared as one pair, however agy spells it", () => {
+  for (const [one, other, same] of [
+    [{ model: "gemini-4-neon-high", effort: null }, { model: "gemini-4-neon", effort: "high" }, true],
+    [{ model: "gemini-4-neon", effort: "high" }, { model: "gemini-4-neon", effort: "low" }, false],
+    [{ model: "gemini-4-neon", effort: null }, { model: "gemini-4-neon", effort: "high" }, false],
+    [{ model: "gemini-3.8-flash", effort: null }, { model: "gemini-3.8-flash", effort: null }, true],
+    [{ model: "gemini-3.8-flash", effort: null }, { model: "gemini-4-neon", effort: null }, false],
+  ] as const) assert.equal(sameGeminiPair(one, other), same, JSON.stringify([one, other]));
+});
+
+void test("the newest answer's model is read with its time, and without a time there is none", async (context) => {
+  const geminiHome = await mkdtemp(join(tmpdir(), "cairn-gemini-answer-"));
+  context.after(async () => await rm(geminiHome, { recursive: true, force: true }));
+  const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
+  const logs = join(geminiHome, "brain", sessionId, ".system_generated", "logs");
+  await mkdir(logs, { recursive: true });
+  const write = async (...records: readonly object[]) => await writeFile(join(logs, "transcript.jsonl"),
+    records.map((record) => JSON.stringify({ type: "PLANNER_RESPONSE", ...record })).join("\n"));
+  const read = async () => await readGeminiNewestAnswer({ sessionId }, { geminiHome });
+  assert.equal(await read(), undefined);
+  await write({ model: "gemini-4-neon-low", created_at: "2026-12-01T10:00:00Z" },
+    { model: "gemini-4-neon-high", created_at: "2026-12-01T11:00:00Z" });
+  assert.deepEqual(await read(), { pair: { model: "gemini-4-neon", effort: "high" }, atMs: Date.parse("2026-12-01T11:00:00Z") });
+  await write({ model: "gemini-4-neon-high" });
+  assert.equal(await read(), undefined);
 });

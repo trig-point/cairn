@@ -1148,7 +1148,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     scrollbackRef.current?.scrollToLive();
   }, []);
 
-  const signInExpiry = useOptionalAuth()?.signInExpiry;
+  const { signInExpiry, localSignIn, checkSignIn } = useOptionalAuth() ?? {};
   const sidecarSocket = useSidecarSocket({
     url,
     onAuthenticated: handleSocketAuthenticated,
@@ -1157,6 +1157,8 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     onOpen: () => reportConnectionFailure(null),
     onReconnectAttempt: setSocketAttempts,
     signInExpiry,
+    localSignIn,
+    checkSignIn,
     ...(enabled === undefined && machineReady === undefined
       ? {}
       : { enabled: enabled !== false && machineReady !== false }),
@@ -1164,7 +1166,7 @@ export function useTerminalPane(options: UseTerminalPaneOptions): UseTerminalPan
     ...(reconnectDelayMs === undefined ? {} : { reconnectDelayMs }),
     ...(maxReconnectAttempts === undefined ? {} : { maxReconnectAttempts }),
     ...(token === undefined ? {} : { token }),
-    ...(credentialless === undefined ? {} : { credentialless }),
+    credentialless: credentialless === true || localSignIn !== undefined,
   });
   socketSendRef.current = sidecarSocket.send;
   socketCloseForReconnectRef.current = sidecarSocket.closeForReconnect;
