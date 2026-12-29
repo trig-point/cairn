@@ -159,6 +159,13 @@ or with `cairn lane start --resume`. A resume takes the role set for the agent. 
 agy agent's permissions applies it too.
 An agent whose starting role Cairn does not know shows no note.
 
+When a running agent gets the saved role **Orchestrator** (from **Set role**, `cairn director role set`
+or `director_role_set`, or by being the one running agent with no saved role named as a project's
+orchestrator on Tracked work), Cairn types one line into it with its role, name, machine and how to
+read the `orchestrator` guide. If that notice does not arrive, choosing **Orchestrator** again sends
+it again; naming a project after an agent with a saved **Lane** role keeps **Lane** and reports the
+role missing.
+
 Your choice wins. A role you set in **Set role**, **Lane** included, cannot be changed by the director.
 **Use name** removes your choice, so the director may set the role again. A role the director set says
 so in **Set role**, with the time, and you change it there.

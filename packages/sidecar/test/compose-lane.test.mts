@@ -16,6 +16,7 @@ import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APPROVE_REVIEW_ROUND, DEFAULT_LANE_MODEL_SETTINGS, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { roleGuideLine } from "@cairn/contract/guides";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
 import { TerminalRecord } from "../src/terminal-record.ts";
@@ -2929,4 +2930,24 @@ void test("CAI-7412: a host that can't read who belongs to the fleet says so ins
   const browser = await openBrowser({ sidecar, register: (release: () => void) => { releases.push(release); } } as unknown as World);
   assert.deepEqual(await exchange(browser, { type: "gateway.move.agents.request", requestId: "unread" }),
     { type: "gateway.move.agents.result", requestId: "unread", result: { kind: "fleet-not-read" } });
+});
+
+void test("composed host delivers one orchestrator guide notice through ReportPrompts when a running agent becomes orchestrator", async (context) => {
+  const world = await startWorld(context, {}, { boundPrompt: true });
+  const lane = await openLane(world);
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "role-notice-feed" }));
+  world.control.send(agentList("idle", []));
+  await waitFor(() => lane.messages.some(message => message.type === "agent.state" && message.sessionId === SESSION_ID), "the running agent row");
+  const sessionRef = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const saved = await exchange(browser, { type: "agent.roles.request", requestId: "set-orch", operation: { action: "set", ref: sessionRef, role: "orchestrator" } });
+  assert.equal(saved?.type, "agent.roles.snapshot");
+  const prompts = () => world.actionRequests.filter(frame => frame.action === "agent.prompt");
+  await waitFor(() => prompts().length === 1, "the orchestrator guide notice prompt");
+  assert.partialDeepStrictEqual(prompts()[0], { nodeId: LANE_NODE_ID, payload: { paneId: PANE_ID } });
+  const expectedLine = roleGuideLine("orchestrator", { name: "lane-target", nodeId: LANE_NODE_ID })!;
+  assert.equal(prompts()[0]!.payload.text.split("\n").slice(1).join("\n"), expectedLine);
+  const repeated = await exchange(browser, { type: "agent.roles.request", requestId: "set-orch-again", operation: { action: "set", ref: sessionRef, role: "orchestrator" } });
+  assert.equal(repeated?.type, "agent.roles.snapshot");
+  assert.equal(prompts().length, 1);
 });

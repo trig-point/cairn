@@ -9,6 +9,7 @@ import {
   type FleetResolvableAgent, type PromptSender, type PromptSenderHeader, type PromptSenderRef, type PromptSenderVia,
   type SentId, type SentImage, sentImageId, type ToolsReconnectNotice, type TranscriptPageMessage, type TranscriptReadMessage,
 } from "@cairn/contract";
+import { roleGuide, roleGuideLine } from "@cairn/contract/guides";
 import { NUMBERS_WINDOW_DAYS, type DirectorWait } from "@cairn/contract/tracked-work-page";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { toolsReconnectedItemId } from "@cairn/connector";
@@ -17,6 +18,7 @@ import { isLiveOperator } from "./access/index.ts";
 import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
 import type { DirectorDesignation } from "./operator-asks.ts";
+import type { ReportPrompts } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { medianOf } from "./tracked-work-review-tokens.ts";
 import type { DeliveryClaim, DeliveryRecord, KeptDelivery, SentImageRow } from "./sent-images.ts";
@@ -328,15 +330,38 @@ export class SenderIdentityStore {
     return ref === undefined ? "lane" : this.roleForRef(ref) ?? "lane";
   }
 
+  public effectiveStoredRole(refs: readonly AgentRoleRef[]): AgentRole | undefined {
+    for (const ref of refs) {
+      const role = this.roleForRef(ref);
+      if (role !== undefined) return role;
+    }
+    return undefined;
+  }
+
   /** The operator's write. A director's role under the agent's other ref goes with it. */
   public setRole(ref: AgentRoleRef, role: AgentRole, otherRef?: AgentRoleRef): AgentRoleEntry {
+    return this.setRoleWithPrevious(ref, role, otherRef).entry;
+  }
+
+  /** Saves the operator's role and reads the previous and resulting fleet roles in the same transaction. */
+  public setRoleWithPrevious(ref: AgentRoleRef, role: AgentRole, otherRef?: AgentRoleRef): Readonly<{
+    entry: AgentRoleEntry;
+    refs: readonly [AgentRoleRef, ...AgentRoleRef[]];
+    previousRole: AgentRole | undefined;
+    effectiveRole: AgentRole | undefined;
+  }> {
     const updatedAt = new Date(this.#nowMs()).toISOString();
+    const refs = fleetOrderRefs(ref, otherRef);
     const db = this.#store();
+    let previousRole: AgentRole | undefined;
+    let effectiveRole: AgentRole | undefined;
     inTransaction(db, () => {
+      previousRole = this.effectiveStoredRole(refs);
       this.#upsertRole(ref, role, updatedAt, null);
       if (otherRef !== undefined) this.#dropDirectorRole(otherRef);
+      effectiveRole = this.effectiveStoredRole(refs);
     });
-    return { ref, role, updatedAt };
+    return { entry: { ref, role, updatedAt }, refs, previousRole, effectiveRole };
   }
 
   public clearRole(ref: AgentRoleRef, otherRef?: AgentRoleRef): boolean {
@@ -372,16 +397,49 @@ export class SenderIdentityStore {
    * False, and nothing written, when the operator set a role under any of them.
    */
   public setDirectorRole(refs: readonly [AgentRoleRef, ...AgentRoleRef[]], director: RoleSetter): boolean {
+    return this.setDirectorRoleWithPrevious(refs, director).written;
+  }
+
+  /** Like `setDirectorRole`, also returning the fleet role read inside the same transaction before writing. */
+  public setDirectorRoleWithPrevious(refs: readonly [AgentRoleRef, ...AgentRoleRef[]], director: RoleSetter): Readonly<{
+    written: boolean;
+    previousRole: AgentRole | undefined;
+  }> {
     const db = this.#store();
     let written = false;
+    let previousRole: AgentRole | undefined;
     inTransaction(db, () => {
       if (refs.some(ref => this.#roleWriter(ref) === "operator")) return;
+      previousRole = this.effectiveStoredRole(refs);
       const updatedAt = new Date(this.#nowMs()).toISOString();
       for (const ref of refs.slice(1)) this.#dropDirectorRole(ref);
       this.#upsertRole(refs[0], "orchestrator", updatedAt, JSON.stringify({ ...director, at: updatedAt }));
       written = true;
     });
-    return written;
+    return { written, previousRole };
+  }
+
+  /** Saves Orchestrator only when no role is stored under any of `refs`, reading the old role in the same transaction. */
+  public setOrchestratorRoleIfUnset(
+    refs: readonly [AgentRoleRef, ...AgentRoleRef[]],
+    director?: RoleSetter,
+  ): Readonly<{ outcome: "saved"; previousRole: undefined } | { outcome: "existing"; role: AgentRole }> {
+    const db = this.#store();
+    let result: Readonly<{ outcome: "saved"; previousRole: undefined } | { outcome: "existing"; role: AgentRole }> = {
+      outcome: "saved",
+      previousRole: undefined,
+    };
+    inTransaction(db, () => {
+      const existing = this.effectiveStoredRole(refs);
+      if (existing !== undefined) {
+        result = { outcome: "existing", role: existing };
+        return;
+      }
+      const updatedAt = new Date(this.#nowMs()).toISOString();
+      const setBy = director === undefined ? null : JSON.stringify({ ...director, at: updatedAt });
+      this.#upsertRole(refs[0], "orchestrator", updatedAt, setBy);
+    });
+    return result;
   }
 
   /** Removes only the director's rows, and says what it found when there was none. */
@@ -857,9 +915,134 @@ export function resumeRolesLookup(store: SenderIdentityStore, diagnostics: (mess
   };
 }
 
+/** Orders refs as the fleet reads them: Cairn ID first, then session. */
+export function fleetOrderRefs(ref: AgentRoleRef, otherRef?: AgentRoleRef): readonly [AgentRoleRef, ...AgentRoleRef[]] {
+  if (otherRef === undefined) return [ref];
+  return otherRef.kind === "cairn" && ref.kind !== "cairn" ? [otherRef, ref] : [ref, otherRef];
+}
+
+export type RoleChangeEvent = Readonly<{
+  refs: readonly [AgentRoleRef, ...AgentRoleRef[]];
+  previousRole: AgentRole | undefined;
+  effectiveRole: AgentRole | undefined;
+  explicitChoice: boolean;
+  agent?: AttributedAgentStateMessage | undefined;
+}>;
+
+export type RoleGuideNotifier = Readonly<{ onRoleChanged(event: RoleChangeEvent): void }>;
+
+const MAX_UNDELIVERED_NOTICES = 1_024;
+
+function resolveRunningAgent(
+  roster: readonly AttributedAgentStateMessage[],
+  refs: readonly AgentRoleRef[],
+): AttributedAgentStateMessage | undefined {
+  for (const ref of refs) {
+    const resolved = resolveSenderOnNode(roster, ref.node, ref);
+    if (resolved !== undefined) return resolved.entry;
+  }
+  return undefined;
+}
+
+/**
+ * Sends one role-guide notice when a saved role moves to a guided role, and retries on a later
+ * explicit pick of that role if the previous notice did not arrive.
+ */
+export function createRoleGuideNotifier(options: Readonly<{
+  identities: Pick<SenderIdentityStore, "effectiveStoredRole">;
+  roster: () => readonly AttributedAgentStateMessage[];
+  reports: Pick<ReportPrompts, "submitNotice">;
+  diagnostics: (message: string) => void;
+}>): RoleGuideNotifier {
+  const undelivered = new Set<string>();
+  const markUndelivered = (keys: readonly string[]): void => {
+    for (const key of keys) {
+      undelivered.delete(key);
+      undelivered.add(key);
+      while (undelivered.size > MAX_UNDELIVERED_NOTICES) {
+        const oldest = undelivered.values().next().value;
+        if (oldest === undefined) break;
+        undelivered.delete(oldest);
+      }
+    }
+  };
+  const clearUndelivered = (keys: readonly string[]): void => {
+    for (const key of keys) undelivered.delete(key);
+  };
+  return {
+    onRoleChanged(event) {
+      try {
+        const keys = event.refs.map(refKeyOf);
+        const guide = roleGuide(event.effectiveRole);
+        if (guide === undefined || event.effectiveRole === undefined) {
+          clearUndelivered(keys);
+          return;
+        }
+        const targetRole = event.effectiveRole;
+        const changed = event.previousRole !== targetRole;
+        const retryAfterFailure = event.explicitChoice && keys.some(key => undelivered.has(key));
+        if (!changed && !retryAfterFailure) return;
+        clearUndelivered(keys);
+        const resolved = event.agent ?? resolveRunningAgent(options.roster(), event.refs);
+        if (resolved === undefined) {
+          markUndelivered(keys);
+          options.diagnostics(`Role guide notice for ${targetRole} on ${event.refs[0].node} not sent: agent is not running.`);
+          return;
+        }
+        if (resolved.message.sessionId === null) {
+          markUndelivered(keys);
+          options.diagnostics(`Role guide notice for ${targetRole} on ${resolved.nodeId} not sent: agent has no session yet.`);
+          return;
+        }
+        const text = roleGuideLine(targetRole, { name: realAgentName(resolved.message), nodeId: resolved.nodeId });
+        if (text === undefined) return;
+        const agentLabel = realAgentName(resolved.message) ?? resolved.message.paneId;
+        const stillHasRole = (): boolean => {
+          try {
+            return options.identities.effectiveStoredRole(event.refs) === targetRole;
+          } catch (error: unknown) {
+            const detail = error instanceof Error ? error.message : String(error);
+            options.diagnostics(`Role guide notice could not re-read role for ${agentLabel} on ${resolved.nodeId}: ${detail}`);
+            return true;
+          }
+        };
+        let delivered = false;
+        options.reports.submitNotice(
+          { nodeId: resolved.nodeId, sessionId: resolved.message.sessionId, occurrenceId: resolved.message.occurrenceId },
+          text,
+          {
+            wanted: stillHasRole,
+            written: () => {
+              delivered = true;
+              clearUndelivered(keys);
+            },
+            settled: (outcome) => {
+              if (outcome === "written" || delivered) {
+                clearUndelivered(keys);
+                return;
+              }
+              if (!stillHasRole()) {
+                clearUndelivered(keys);
+                return;
+              }
+              markUndelivered(keys);
+              const detail = outcome === "possibly-written" ? "delivery could not be confirmed" : "notice was not written";
+              options.diagnostics(`Role guide notice for ${targetRole} (${agentLabel} on ${resolved.nodeId}) did not arrive: ${detail}.`);
+            },
+          },
+        );
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error);
+        options.diagnostics(`Role guide notice failed: ${detail}`);
+      }
+    },
+  };
+}
+
 /** Handles operator-only `agent.roles.request` reads and writes (cairn-single-user). */
 export function createAgentRolesDisposition(store: SenderIdentityStore,
-  roster: () => readonly AttributedAgentStateMessage[] = () => []) {
+  roster: () => readonly AttributedAgentStateMessage[] = () => [],
+  onRoleChanged?: (event: RoleChangeEvent) => void) {
   const subscribers = new Set<RouterHandlerContext>();
   const publish = (snapshot: AgentRolesSnapshotMessage, except?: RouterHandlerContext): void => {
     for (const subscriber of subscribers) {
@@ -874,9 +1057,17 @@ export function createAgentRolesDisposition(store: SenderIdentityStore,
         return;
       }
       let entries: AgentRoleEntry[];
+      let roleChange: RoleChangeEvent | undefined;
       try {
-        if (operation.action === "set") store.setRole(operation.ref, operation.role, store.alternateRef(operation.ref, roster()));
-        else if (operation.action === "clear") store.clearRole(operation.ref, store.alternateRef(operation.ref, roster()));
+        if (operation.action === "set") {
+          const otherRef = store.alternateRef(operation.ref, roster());
+          const saved = store.setRoleWithPrevious(operation.ref, operation.role, otherRef);
+          roleChange = { refs: saved.refs, previousRole: saved.previousRole, effectiveRole: saved.effectiveRole, explicitChoice: true };
+        } else if (operation.action === "clear") {
+          const otherRef = store.alternateRef(operation.ref, roster());
+          store.clearRole(operation.ref, otherRef);
+          roleChange = { refs: fleetOrderRefs(operation.ref, otherRef), previousRole: undefined, effectiveRole: undefined, explicitChoice: false };
+        }
         entries = store.listRoles();
       } catch {
         context.send({ type: "error", requestId, code: "internal", message: "Agent roles unavailable" });
@@ -886,6 +1077,7 @@ export function createAgentRolesDisposition(store: SenderIdentityStore,
       const snapshot: AgentRolesSnapshotMessage = { type: "agent.roles.snapshot", entries };
       context.send({ ...snapshot, requestId });
       if (operation.action !== "list") publish(snapshot, context);
+      if (roleChange !== undefined) onRoleChanged?.(roleChange);
     },
   };
   /** Tells open pages of a role written outside their own requests. */

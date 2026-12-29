@@ -2010,6 +2010,7 @@ export const trackedWorkOrchestratorSavedSchema = zod.object({
   "type": zod.literal("tracked-work.orchestrator.saved"),
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "itemId": zod.string().min(1),
+  "roleMissing": zod.literal(true).optional(),
 }).strip();
 export const trackedWorkLiftedStopsGetSchema = zod.object({
   "type": zod.literal("tracked-work.lifted-stops.get"),
@@ -2209,6 +2210,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
     "kind": zod.literal("orchestrator-set"),
     "itemId": zod.string().min(1),
     "state": zod.enum(["running", "ambiguous", "unknown", "not-running"]),
+    "roleMissing": zod.literal(true).optional(),
   }).strict(), zod.object({
     "kind": zod.literal("orchestrator-cleared"),
     "itemId": zod.string().min(1),

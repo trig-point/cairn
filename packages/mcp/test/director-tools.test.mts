@@ -231,6 +231,7 @@ void test("each call sends the pane ID and the contract's operation over the lan
 		[ADD, {action: "add", url: ADDRESS}, {kind: "initiative-added", initiativeId: "initiative-1"}, "Added initiative initiative-1; Linear is not read yet."],
 		[ADD, {action: "add", url: ADDRESS}, {kind: "initiative-already-tracked", initiativeId: "initiative-1"}, "Initiative already on the board as initiative-1."],
 		[setTo("lead"), {action: "set-orchestrator", itemId: "item-1", name: "lead"}, {kind: "orchestrator-set", itemId: "item-1", state: "not-running"}, "Orchestrator set; no agent with that name is running."],
+		[setTo("lead"), {action: "set-orchestrator", itemId: "item-1", name: "lead"}, {kind: "orchestrator-set", itemId: "item-1", state: "running", roleMissing: true}, "Orchestrator set; an agent with that name is running, but its Orchestrator role is missing."],
 		[setTo(null), {action: "set-orchestrator", itemId: "item-1", name: null}, {kind: "orchestrator-cleared", itemId: "item-1"}, "Orchestrator cleared."],
 		[{name: "tracked_work_board_setting_read", arguments: {}}, {action: "board-setting"}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
 		[{name: "tracked_work_board_setting_change", arguments: {projects: ["item-1"], limit: 2, operatorFromRound: 3}}, {action: "set-board-setting", projects: ["item-1"], limit: 2, operatorFromRound: 3}, {kind: "board-setting", setting: SETTING}, JSON.stringify(SETTING)],
