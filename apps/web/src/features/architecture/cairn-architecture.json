@@ -379,9 +379,9 @@
     {
       "id": "host-update",
       "kind": "program",
-      "name": "Windows host update runner",
-      "technology": "Node.js, Windows Task Scheduler",
-      "description": "Updates the host and restarts the old release if the update stops before it passes its checks.",
+      "name": "Host update runner",
+      "technology": "Node.js, Task Scheduler",
+      "description": "Updates the Windows host and rolls back on failure.",
       "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress in the update journal outside the releases and stores. Once the journal ends it disables the minute task.",
       "parent": "cairn",
       "pointers": [
