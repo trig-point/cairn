@@ -1,3 +1,4 @@
+import { GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -6,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import fc from "fast-check";
 import { parseConnectorFrame, type AgentPaidModelReadResult } from "@cairn/contract/fleet";
-import { createPaidKeyRefusal } from "../src/gateway-accounts.ts";
+import { createPaidKeyRefusal, type PaidKeyRefusal } from "../src/gateway-accounts.ts";
 import type { AgentSpawnManagedMessage, AgentSpawnMessage, AgentStateMessage } from "@cairn/contract";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { LaneReservations } from "../src/spawn/reservations.ts";
@@ -70,8 +71,8 @@ void test("managed candidates match the launch prerequisites on each node", asyn
       const eligible = (variant === "valid" || variant === "root") ? nodes.filter(node => Object.values(states[node]).every(Boolean)) : [];
       assert.equal(response.type, "agent.spawn.placement");
       assert.equal(response.offer?.nodeId, eligible.at(-1));
-      // Test contract corrected because: CAI-5662 enables unmanaged gemini relay starts, so managed placement refuses gemini with gemini-unqualified like muse.
-      if (variant === "gemini") assert.equal(response.message, "gemini-unqualified");
+      // Test contract corrected because: CAI-7316 places a managed gemini start on a gateway and reads each other machine's reason.
+      if (variant === "gemini") assert.match(response.message ?? "", /^No eligible machine\. /u);
       assert.deepEqual(probes, variant === "valid" || variant === "root"
         ? nodes.filter(node => states[node].runtime && states[node].route && states[node].clear)
           .map(node => [node, variant === "root" ? "." : "project"]) : []);
@@ -1314,7 +1315,7 @@ void test("a paid start carries the key's name to the connector, and only for th
     const handler = new SpawnHandler({ machines: new FixedMachineDirectory(true), port,
       // A paid start must not depend on there being a subscription.
       accountRefusalFor: () => message.kind === "claude" ? "No Claude account on the gateway. Add one in Settings." : undefined,
-      paidKeyRefusalFor: (nodeId, name) => { asked.push(`${nodeId} ${name}`); return Promise.resolve(refusal); },
+      paidKeyRefusalFor: (nodeId, name) => { asked.push(`${nodeId} ${name}`); return Promise.resolve(refusal === undefined ? undefined : { message: refusal, scope: "start" as const }); },
       directoryResolver: { resolve: (_nodeId, path) => Promise.resolve({ absolutePath: path }) },
       allowedKinds: ["codex", "claude"], startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [] });
     const reply = await handler.handleClientMessage(message, requester);
@@ -1340,39 +1341,164 @@ void test("a paid start carries the key's name to the connector, and only for th
 void test("a paid start Cairn places says why no machine took it", async () => {
   const route = { label: "Cairn gateway", revision: "a".repeat(64) };
   const unusable = "Launch route unavailable (unreadable)";
-  const rows = [
+  const missingFolder = "The working directory is invalid: invalid. Nothing was created.";
+  const rows: ReadonlyArray<{ why: string; requester?: Partial<SpawnRequester>; kind?: string; refusal?: string; reading?: string; second?: string; routeChanged?: true }> = [
     { why: "Only the operator can start on a paid key.", requester: { fromLane: true, operator: false } },
     { why: "Choose a model for a paid key.", kind: "codex" },
-    { why: "A pinned profile cannot use a paid key.", requester: { profile: "work" } },
-    { why: "This machine has no gateway for a paid key.", refusal: "This machine has no gateway for a paid key." },
-    { why: unusable, reading: unusable },
-    // A second machine that fails for another cause: its paid refusal wins, and a folder leaves the usual answer.
+    { why: "A pinned profile cannot use a paid key.", requester: { profile: { harness: "claude", identity: { hostId: "machine-a", epoch: "51a3b319-dded-49aa-b61e-47eca196ffcc", revision: route.revision } } } },
+    { why: "No eligible machine. machine-a: This machine has no gateway for a paid key.", refusal: "This machine has no gateway for a paid key." },
+    { why: `No eligible machine. machine-a: ${unusable}`, reading: unusable },
     { why: "Paid key work is not in Settings.", refusal: "This machine has no gateway for a paid key.", second: "Paid key work is not in Settings." },
-    { why: "No eligible machine", refusal: "This machine has no gateway for a paid key.", second: "folder" },
-    { why: "No eligible machine", reading: unusable, second: "folder" },
+    { why: `No eligible machine. machine-a: This machine has no gateway for a paid key.; machine-b: ${missingFolder}`, refusal: "This machine has no gateway for a paid key.", second: "folder" },
+    { why: `No eligible machine. machine-a: ${unusable}; machine-b: ${missingFolder}`, reading: unusable, second: "folder" },
+    { why: `No eligible machine. machine-a: The claude launch route on machine machine-a is unusable: unreadable; machine-b: ${missingFolder}`, routeChanged: true, second: "folder" },
   ];
-  for (const { why, requester = {}, kind = "claude", refusal, reading, second } of rows) {
+  for (const { why, requester = {}, kind = "claude", refusal, reading, second, routeChanged } of rows) {
     const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind };
     const nodes = second === undefined ? [nodeId] : [nodeId, "machine-b"];
     const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2, "machine-b": 2 }, loadAllowsStart: () => true },
       () => ({ nodes: Object.fromEntries(nodes.map(node => [node, { slotOccupancy: 0, launchCredits: [] }])) }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    let routeUnusable = false;
     const handler = new SpawnHandler({ accountRefusalFor: () => undefined,
-      paidKeyRefusalFor: (node) => Promise.resolve(node === nodeId ? refusal : second === "folder" ? undefined : second),
+      paidKeyRefusalFor: routeChanged ? createPaidKeyRefusal({
+        launchRoutesFor: node => node === nodeId && routeUnusable ? { claude: { route: "unusable", reason: "unreadable" } } : { claude: { route: "configured", label: GATEWAY_ROUTE_LABEL } },
+        listAccounts: () => Promise.resolve({ status: "available", observedAt: "2026-12-25T00:00:00.000Z",
+          accounts: [{ handle: "a".repeat(43), accountState: "off", displayLabel: "paid-work", paidKey: { switchedOn: true } }] }),
+      }) : (node) => {
+        const message = node === nodeId ? refusal : second === "folder" ? undefined : second;
+        const result: PaidKeyRefusal | undefined = message === undefined ? undefined
+          : { message, scope: node === nodeId ? "machine" : "start" };
+        return Promise.resolve(result);
+      },
       machines: { isConnected: () => true }, port: new FakeSpawnPort(), reservations: pool, allowedKinds: ["claude", "codex"],
       startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
       ...(reading === undefined ? {} : { launchRouteFor: () => ({ route: "unusable" as const, reason: "unreadable" as const }) }),
       placement: { nodes: () => nodes, read: (node) => node === nodeId && reading !== undefined ? reading : { leg: route, daemonGeneration: 1, runtime: "1.0.0", route } },
-      directoryResolver: { resolve: (request) => request.nodeId !== nodeId && second === "folder"
-        ? Promise.reject(new Error("no such folder")) : Promise.resolve({ absolutePath: "/workspace/project" }) },
+      directoryResolver: { resolve: (target) => target !== nodeId && second === "folder"
+        ? Promise.resolve({ reason: "invalid" }) : Promise.resolve({ absolutePath: "/workspace/project" }) },
     });
     try {
       const anywhere = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", paidKey: "work", workingDirectory: ".",
         placement: { mode: "automatic", version: "1", startId: "44a3b319-dded-49aa-b61e-47eca196ffcc" } },
-        { ownerId: "operator", admissionOwner: "operator", operator: true, ...requester });
+        { ownerId: "operator", admissionOwner: "operator", operator: true, ...requester,
+          ...(routeChanged ? { ticketRefusal: () => { routeUnusable = true; return Promise.resolve(undefined); } } : {}) });
       assert.partialDeepStrictEqual(anywhere, { status: "reusable", message: why }, why);
     } finally { pool.close(); }
   }
 });
+
+void test("an automatic start no machine can take names each reason once with its machines", async () => {
+  const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "muse" };
+  void nodeId;
+  const reasons = new Map([["machine-a", "Muse is not installed on this machine"],
+    ["machine-b", "Muse is not installed on this machine"], ["machine-c", "Launch route unavailable (route-missing)"]]);
+  const pool = LaneReservations.open(":memory:", { ceilings: {}, loadAllowsStart: () => true },
+    () => ({ nodes: {} }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => reasons.keys(), read: node => reasons.get(node)! } });
+  try {
+    const response = await handler.handleManagedMessage({ ...fields, type: "agent.spawn.managed", workingDirectory: ".",
+      placement: { mode: "automatic", version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcc" } },
+    { ownerId: "operator", admissionOwner: "operator" });
+    assert.partialDeepStrictEqual(response, { status: "reusable",
+      message: "No eligible machine. machine-a, machine-b: Muse is not installed on this machine; machine-c: Launch route unavailable (route-missing)" });
+  } finally { pool.close(); }
+});
+
+void test("automatic Muse bypass placement reports missing marks and picks a machine with one", async () => {
+  const nodes = ["machine-a", "machine-b"];
+  const route = { label: "Muse gateway", revision: "a".repeat(64) };
+  const rechecked = new Set<string>();
+  const readOnce = new Set<string>();
+  let supportedNode: string | undefined;
+  const pool = LaneReservations.open(":memory:", { ceilings: { "machine-a": 2, "machine-b": 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { "machine-a": { slotOccupancy: 0, launchCredits: [] }, "machine-b": { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    bypassFor: () => "allowed", museReadFor: node => node === supportedNode || !rechecked.has(node),
+    directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => nodes, read: node => {
+      if (readOnce.has(node)) rechecked.add(node);
+      readOnce.add(node);
+      return { leg: route, daemonGeneration: 1, runtime: "1.0.0", route };
+    } } });
+  const message: AgentSpawnManagedMessage = {
+    type: "agent.spawn.managed", requestId: SPAWN_MESSAGE.requestId, name: SPAWN_MESSAGE.name, kind: "muse",
+    parentAgentId: null, workingDirectory: ".", permissionMode: "bypass",
+    placement: { mode: "automatic", version: "1", startId: "54a3b319-dded-49aa-b61e-47eca196ffcd" },
+  };
+  const requester = { ownerId: "operator", admissionOwner: "operator", profileException: "muse", profile: null } as const;
+  try {
+    const refused = await handler.handleManagedMessage(message, requester);
+    assert.partialDeepStrictEqual(refused, { status: "reusable",
+      message: "No eligible machine. machine-a: Muse can't run in bypass on machine-a yet: Cairn can't show its Bypass mark there.; "
+        + "machine-b: Muse can't run in bypass on machine-b yet: Cairn can't show its Bypass mark there." });
+    supportedNode = "machine-b";
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester),
+      { status: "confirm", offer: { nodeId: supportedNode } });
+  } finally { pool.close(); }
+});
+
+void test("automatic placement reports the other machine's reason beside a directory or capacity refusal", async () => {
+  const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "gemini" };
+  const otherNode = "machine-b";
+  const loadedNode = "machine-c";
+  const route = { label: "Gemini gateway", revision: "a".repeat(64) };
+  const noGateway = "This machine offers no Gemini gateway now";
+  const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 1, [loadedNode]: 1 }, loadAllowsStart: target => target !== loadedNode },
+    () => ({ nodes: { [nodeId]: { slotOccupancy: 1, launchCredits: [] }, [loadedNode]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  let missingDirectory = true;
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: new FakeSpawnPort(),
+    reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000,
+    directoryResolver: { resolve: () => Promise.resolve(missingDirectory ? { reason: "missing" } : { absolutePath: "/workspace/project" }) },
+    placement: { nodes: () => missingDirectory ? [nodeId, otherNode] : [nodeId, loadedNode, otherNode], read: node => node === otherNode ? noGateway : { leg: route, daemonGeneration: 1, runtime: "1.0.0", route } } });
+  const message: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", workingDirectory: ".",
+    placement: { mode: "automatic", version: "1", startId: "51a3b319-dded-49aa-b61e-47eca196ffcc" } };
+  const requester = { ownerId: "operator", admissionOwner: "operator", profileException: "gemini", profile: null } as const;
+  try {
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester), { status: "reusable",
+      message: `No eligible machine. ${nodeId}: The working directory is invalid: missing. Nothing was created.; ${otherNode}: ${noGateway}` });
+    missingDirectory = false;
+    assert.partialDeepStrictEqual(await handler.handleManagedMessage(message, requester), { status: "reusable",
+      message: `Lane capacity unavailable. ${nodeId}: Machine at lane capacity; ${loadedNode}: Machine load too high; ${otherNode}: ${noGateway}` });
+  } finally { pool.close(); }
+});
+
+for (const [kind, label] of [["gemini", "Gemini gateway"], ["muse", "Muse gateway"]] as const) {
+  void test(`a confirmed managed ${kind} start reaches the machine with its gateway route`, async () => {
+    const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind };
+    const pool = LaneReservations.open(":memory:", { ceilings: { [nodeId]: 2 }, loadAllowsStart: () => true },
+      () => ({ nodes: { [nodeId]: { slotOccupancy: 0, launchCredits: [] } } }) as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+    const dispatchedRoutes: Array<SpawnRequester["expectedRoute"]> = [];
+    const port = new class extends FakeSpawnPort {
+      public override startAgent(...args: Parameters<FakeSpawnPort["startAgent"]>): Promise<StartedAgent> {
+        dispatchedRoutes.push(args[3]?.expectedRoute);
+        return super.startAgent(...args);
+      }
+    }();
+    const route = { label, revision: "a".repeat(64) };
+    const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port,
+      reservations: pool, startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
+      placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
+      directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },
+    });
+    // The profile exception is what the relay and the page's socket give these kinds.
+    const requester = { ownerId: "operator", admissionOwner: "operator", profileException: kind, profile: null } as const;
+    const placement = { mode: "explicit", nodeId, version: "1", startId: "64a3b319-dded-49aa-b61e-47eca196ffcc" } as const;
+    const message: AgentSpawnManagedMessage = { ...fields, type: "agent.spawn.managed", placement };
+    try {
+      const preview = await handler.handleManagedMessage(message, requester);
+      assert.equal(preview.type, "agent.spawn.placement");
+      assert.deepEqual(preview.offer?.route, route);
+      await handler.handleManagedMessage({ ...message, placement: { ...placement, confirmation: preview.offer } }, requester);
+      assert.equal(port.startOptions.length, 1);
+      assert.partialDeepStrictEqual(port.startOptions[0], { kind });
+      assert.deepEqual(dispatchedRoutes, [{ kind, route }]);
+    } finally { pool.close(); }
+  });
+}
 
 void test("a managed paid start is checked on the chosen machine and keeps its key through the confirmation", async () => {
   const { nodeId, ...fields } = { ...SPAWN_MESSAGE, kind: "claude" };
@@ -1385,7 +1511,7 @@ void test("a managed paid start is checked on the chosen machine and keeps its k
   let subscription: string | undefined;
   const handler = new SpawnHandler({ accountRefusalFor: () => subscription,
     machines: new FixedMachineDirectory(true), port, reservations: pool, allowedKinds: ["claude"],
-    paidKeyRefusalFor: (target, name) => { asked.push(`${target} ${name}`); return Promise.resolve(refusal); },
+    paidKeyRefusalFor: (target, name) => { asked.push(`${target} ${name}`); return Promise.resolve(refusal === undefined ? undefined : { message: refusal, scope: "start" as const }); },
     startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, agentArgs: [],
     placement: { nodes: () => [nodeId], read: () => ({ leg: route, daemonGeneration: 1, runtime: "1.0.0", route }) },
     directoryResolver: { resolve: () => Promise.resolve({ absolutePath: "/workspace/project" }) },

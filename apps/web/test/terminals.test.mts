@@ -434,8 +434,7 @@ void test("Kill confines input until it is dismissed or confirmed", async () => 
     const cancel = dialog.getByRole("button", { name: "Cancel" });
     const confirm = dialog.getByRole("button", { name: "Confirm" });
     const focused = (button: typeof kill) => button.evaluate((element) => element === document.activeElement);
-    const composer = page.locator('[data-walk="agent-composer"]');
-    const box = await composer.boundingBox();
+    const box = await page.locator(".xterm-screen").boundingBox();
     assert.ok(box);
 
     await kill.click();
@@ -447,21 +446,27 @@ void test("Kill confines input until it is dismissed or confirmed", async () => 
 
     await dialog.focus();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    assert.equal(await focused(composer), false);
     const terminal = page.locator(".xterm-helper-textarea");
     await terminal.focus();
     assert.equal(await focused(terminal), false);
     await page.keyboard.type("blocked");
     await page.keyboard.press("Enter");
     assert.equal(await dialog.isVisible(), true);
-    assert.equal(await composer.inputValue(), "");
     assert.deepEqual(await sentOf(page, "agent.keys"), []);
     assert.deepEqual(await sentOf(page, "agent.paste"), []);
 
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });
     await page.waitForFunction(() => document.activeElement?.matches('[data-walk="agent-kill"]'));
+    await page.getByRole("tab", { name: /^Chat/u }).click();
+    const composer = page.locator('[data-walk="agent-composer"]');
+    const composerBox = await composer.boundingBox();
+    assert.ok(composerBox);
     await kill.click();
+    await page.mouse.click(composerBox.x + composerBox.width / 2, composerBox.y + composerBox.height / 2);
+    assert.equal(await focused(composer), false);
+    await page.keyboard.type("blocked");
+    assert.equal(await composer.inputValue(), "");
     await cancel.click();
     await dialog.waitFor({ state: "hidden" });
     await page.waitForFunction(() => document.activeElement?.matches('[data-walk="agent-kill"]'));
@@ -589,6 +594,7 @@ void test("an open working agent keeps its screen and draft while its machine is
   await stop.click();
   const keysBefore = await sentOf(page, "agent.keys");
   assert.equal(keysBefore.length, 1);
+  await page.getByRole("tab", { name: "Chat" }).click();
   await draft.fill("/");
   const picker = page.locator("#agent-slash-picker");
   await picker.waitFor();
@@ -604,6 +610,7 @@ void test("an open working agent keeps its screen and draft while its machine is
   assert.equal(await failure.count(), 0);
   assert.equal(await page.getByText("Machine feed unreachable", { exact: true }).count(), 0);
   assert.equal(await page.locator("[data-terminal-state-line]").count(), 0);
+  await page.getByRole("tab", { name: "Terminal" }).click();
   assert.equal(await screen.isVisible(), true);
   assert.equal(await draft.inputValue(), "/");
   assert.equal(await draft.isDisabled(), true);
@@ -611,8 +618,10 @@ void test("an open working agent keeps its screen and draft while its machine is
   assert.equal(await page.getByRole("button", { name: /^(kill|stop agent)$/iu }).count(), 0);
   await page.locator(".xterm-helper-textarea").press("A");
   assert.deepEqual(await sentOf(page, "agent.keys"), keysBefore);
+  await page.getByRole("tab", { name: "Chat" }).click();
   const send = page.getByRole("button", { name: "Send", exact: true });
   assert.equal(await send.isDisabled(), true);
+  await page.getByRole("tab", { name: "Terminal" }).click();
   await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: false }));
   const waiting = page.getByText("Waiting for the machine's agent list.", { exact: true }).first();
   await waiting.or(stop).waitFor();
@@ -626,6 +635,7 @@ void test("an open working agent keeps its screen and draft while its machine is
   assert.equal(await stop.isEnabled(), true);
   await stop.click();
   await nthSent(page, "agent.keys", 2);
+  await page.getByRole("tab", { name: "Chat" }).click();
   await send.click();
   assert.equal((await nthSent(page, "agent.prompt", 1)).type, "agent.prompt");
   await page.close();
@@ -664,4 +674,210 @@ void test("a complete list without the agent shows Agent not found", async () =>
   await page.evaluate(() => window.terminalPage.agentFleet({ rosterComplete: true }, false));
   await page.getByRole("region", { name: "Agent not found" }).waitFor();
   await page.close();
+});
+
+void test("the terminal view has no message box and one Stop at the top, and a change of view keeps the draft and the terminal's size", async () => {
+  const page = await mountTerminalPage({ guardedStop: true }, { path: qualifiedAgent, agentKind: "claude" });
+  try {
+    await page.evaluate(() => window.terminalPage.ask(null));
+    const box = page.getByRole("combobox", { name: "Message to the agent" });
+    const stop = page.getByRole("button", { name: "stop agent", exact: true });
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await box.fill("Look.");
+    const stopInBox = () => stop.evaluate((button) => button.closest("[data-composer-slot]") !== null);
+    assert.deepEqual([await stop.count(), await stopInBox()], [1, true], "the chat keeps its Stop in the box");
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const { requestId, paneId, geometry } = await nthSent(page, "pane.attach", 1);
+    await emit(page, { type: "pane.snapshot", requestId, paneId, epoch: 1, sequence: 0, truncated: false, full: true,
+      epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+    await page.getByText("ready").first().waitFor();
+    await nthSent(page, "pane.resize", 1);
+    const terminal = await page.locator(".xterm").elementHandle();
+    assert.equal(await box.count(), 0);
+    assert.deepEqual([await stop.count(), await stopInBox()], [1, false]);
+    // A size goes out only after the terminal's resize delay, so the test steps that clock.
+    await page.clock.install();
+    const terminalSettles = async (): Promise<void> => {
+      // Answers after the page's own size observers have run for the new layout.
+      await terminal!.evaluate((element) => new Promise<void>((resolve) => {
+        new ResizeObserver((_entries, observer) => { observer.disconnect(); resolve(); }).observe(element);
+      }));
+      await page.clock.runFor(1_000);
+    };
+    const lastSize = async () => (await sentOf(page, "pane.resize")).at(-1)!.geometry;
+    const size = await lastSize();
+    const sizes = (await sentOf(page, "pane.resize")).length;
+    await page.getByRole("tab", { name: "Chat" }).click();
+    await terminalSettles();
+    assert.deepEqual(await lastSize(), size, "the chat view sends no smaller size");
+    assert.equal(await box.inputValue(), "Look.");
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    await terminalSettles();
+    assert.deepEqual(await lastSize(), size, "the terminal view sends no other size");
+    assert.equal((await sentOf(page, "pane.resize")).length, sizes, "no size is sent for a change of view");
+    assert.equal(await terminal!.evaluate((element) => element === document.querySelector(".xterm")), true);
+    await stop.click();
+    assert.equal((await nthSent(page, "agent.keys", 1)).type, "agent.keys");
+  } finally {
+    await page.close();
+  }
+});
+
+void test("at phone width an open or collapsed header shows one Stop in either view, and its coming adds no height", async (context) => {
+  const page = await mountTerminalPage({ guardedStop: true }, { path: qualifiedAgent, agentKind: "claude", touch: true });
+  try {
+    const stop = page.getByRole("button", { name: "stop agent", exact: true });
+    const header = async () => (await page.locator("[data-agent-top-bar]").boundingBox())!.height;
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    const idle = await header();
+    const withoutStop = await page.locator("[data-agent-top-bar]").evaluate((bar) => {
+      const button = bar.querySelector<HTMLButtonElement>('[data-walk="agent-stop"]');
+      if (button === null) throw new Error("Missing reserved Stop button");
+      const display = button.style.display;
+      button.style.display = "none";
+      try {
+        return bar.getBoundingClientRect().height;
+      } finally {
+        button.style.display = display;
+      }
+    });
+    assert.equal(idle, withoutStop, "reserving Stop adds no height to the open terminal header");
+    await page.getByRole("button", { name: "Collapse agent header" }).click();
+    assert.equal(await header(), 28, "the collapsed terminal header stays short while idle");
+    await page.getByRole("button", { name: "Expand agent header" }).click();
+    await page.evaluate(() => window.terminalPage.ask(null));
+    await stop.waitFor();
+    const working = await header();
+    context.diagnostic(`390 px header height with Stop hidden: ${String(idle)} px, visible: ${String(working)} px`);
+    assert.equal(working, idle, "Stop takes a place that was already there");
+    const target = (await stop.boundingBox())!;
+    assert.deepEqual([target.width, target.height], [44, 44]);
+    for (const view of ["Terminal", "Chat"]) {
+      await page.getByRole("tab", { name: view }).click();
+      assert.equal(await stop.count(), 1, view + ", header open");
+      await page.getByRole("button", { name: "Collapse agent header" }).click();
+      assert.equal(await page.evaluate(() => localStorage.getItem("cairn.agent.headerCollapsed")), "true");
+      assert.equal(await header(), 28, view + ", collapsed header height");
+      assert.equal(await stop.count(), 1, view + ", header collapsed");
+      if (view === "Terminal") assert.equal((await stop.boundingBox())!.width, 44);
+      await page.getByRole("button", { name: "Expand agent header" }).click();
+    }
+    await page.getByRole("tab", { name: "Terminal" }).click();
+    await page.evaluate(() => window.terminalPage.agentRows({ "session-invoice-retry": { paneSize: "unavailable" } }));
+    await page.locator("[data-agent-notices]").getByText("Not available on the host", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("checkbox", { name: "Fixed size" }).isVisible(), true);
+    assert.equal(await page.locator("[data-agent-controls]").getByText("Not available on the host", { exact: true }).count(), 0);
+    await page.evaluate(() => window.terminalPage.agentFleet({ actionCapabilities: [] }));
+    await page.addStyleTag({ content: '[data-agent-top-bar] [data-view-tab] { font-family: Courier, monospace; font-size: 18px !important; }' });
+    const unavailableChat = page.getByRole("tab", { name: "Chat · unavailable" });
+    await unavailableChat.waitFor();
+    const fixedSize = page.locator("label").filter({ has: page.getByRole("checkbox", { name: "Fixed size" }) });
+    const lastTab = (await page.getByRole("tab", { name: "Terminal" }).boundingBox())!;
+    const fixed = (await fixedSize.boundingBox())!;
+    const stopBounds = (await page.locator('[data-agent-controls] [data-walk="agent-stop"]').boundingBox())!;
+    assert.ok(lastTab.x + lastTab.width <= fixed.x + 1, "the wide Terminal label stays within the tabs");
+    assert.ok(fixed.x + fixed.width <= stopBounds.x + 1, "Fixed size does not run underneath Stop");
+  } finally {
+    await page.close();
+  }
+});
+
+void test("returning to the terminal with a saved input line keeps the pane geometry", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent, agentKind: "claude", touch: true });
+  try {
+    const terminalTab = page.getByRole("tab", { name: "Terminal" });
+    const chatTab = page.getByRole("tab", { name: /^Chat/u });
+    await terminalTab.click();
+    const first = await nthSent(page, "pane.attach", 1);
+    const snapshot = async (attach: typeof first, geometry: unknown): Promise<void> => {
+      await emit(page, { type: "pane.snapshot", requestId: attach.requestId, paneId: attach.paneId, epoch: 1,
+        sequence: 0, truncated: false, full: true, epochReason: "resubscribe", geometry, data: Buffer.from("ready").toString("base64") });
+      await page.locator('[data-terminal-state="attached"]').waitFor();
+    };
+    await snapshot(first, first.geometry);
+    const fitted = await nthSent(page, "pane.resize", 1);
+    await chatTab.click();
+    await page.getByRole("combobox", { name: "Message to the agent" }).fill("Look.");
+    await page.getByRole("button", { name: "Send", exact: true }).click();
+    const prompt = await nthSent(page, "agent.prompt", 1);
+    await page.evaluate((requestId) => window.terminalPage.holdPromptOverInputLine(requestId), prompt.requestId);
+    await page.locator("[data-input-line]").waitFor();
+    await terminalTab.click();
+    await page.evaluate(() => window.terminalPage.agentRows({}, "/"));
+    await page.locator("[data-terminal-region]").waitFor({ state: "detached" });
+    await page.evaluate((path) => window.terminalPage.agentRows({}, path), qualifiedAgent);
+    await page.locator("[data-terminal-region] [data-input-line]").waitFor();
+    const reopened = await nthSent(page, "pane.attach", 2);
+    const before = (await sentOf(page, "pane.resize")).length;
+    await page.clock.install();
+    await snapshot(reopened, fitted.geometry);
+    await page.locator(".xterm").evaluate((element) => new Promise<void>((resolve) => {
+      new ResizeObserver((_entries, observer) => { observer.disconnect(); resolve(); }).observe(element);
+    }));
+    await page.clock.runFor(1_000);
+    const requests = (await sentOf(page, "pane.resize")).slice(before);
+    assert.ok(requests.length <= 1, "only the usual initial resize may be sent on a fresh attach");
+    for (const request of requests) assert.deepEqual(request.geometry, fitted.geometry);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a paused agent keeps its last status when the roster goes away", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent });
+  try {
+    const status = page.locator("[data-agent-status]");
+    await page.evaluate(() => window.terminalPage.agentRows({
+      "session-invoice-retry": { role: "orchestrator", parentId: null, parentRef: undefined, assignment: "working", background: true },
+    }));
+    await page.locator('[data-agent-status="working"]').waitFor();
+    await page.evaluate(() => window.terminalPage.agentFleet({ feed: "unreachable" }, false));
+    await page.getByText("orbit is not connected", { exact: true }).first().waitFor();
+    assert.equal(await status.getAttribute("data-agent-status"), "working");
+  } finally {
+    await page.close();
+  }
+});
+
+void test("a sessionless page header says stale when its agent's feed stops", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent });
+  try {
+    await page.evaluate(() => window.terminalPage.agentRows({
+      "session-invoice-retry": { sessionId: null, liveness: "starting", assignment: "waiting", feed: "dropped" },
+    }, "/agents/on/orbit/invoice-retry?occurrence=occurrence-invoice-retry"));
+    const header = page.locator("header").filter({ hasText: /starting agent|stale/u }).first();
+    await header.waitFor();
+    assert.equal(await header.locator('[data-agent-status="stale"]').count(), 1);
+  } finally {
+    await page.close();
+  }
+});
+
+void test("the agent status popover separates the word and age from its reason", async () => {
+  const page = await mountTerminalPage(undefined, { path: qualifiedAgent });
+  try {
+    const cases = [
+      { fields: { assignment: "unknown", inputUnknownReason: "screen-unreadable" }, word: "input unknown",
+        lines: ["input unknown, 4m", "The screen could not be read."] },
+      { fields: { assignment: "working", background: true }, word: "background",
+        lines: ["background, 4m", "turn ended, a background shell is still running"] },
+      { fields: { assignment: "waiting", activeRun: { label: "web tests", elapsedSeconds: 720 } }, word: "waiting on run",
+        lines: ["waiting on run, 12m", "web tests"] },
+      { fields: { assignment: "waiting", activeRun: undefined }, word: "idle", lines: ["idle, 4m"] },
+    ];
+    for (const { fields, word, lines } of cases) {
+      await page.evaluate((reading) => window.terminalPage.agentRows({
+        "session-invoice-retry": { liveness: "idle", quietSeconds: 240, ...reading },
+      }), fields);
+      const status = page.locator(`[data-agent-status="${word}"]`);
+      await page.locator("[data-agent-readings] button").filter({ has: status }).click();
+      const popover = page.getByRole("dialog", { name: "Agent status" });
+      await popover.waitFor();
+      assert.deepEqual(await popover.locator("p").allTextContents(), lines);
+      await page.keyboard.press("Escape");
+      await popover.waitFor({ state: "hidden" });
+    }
+  } finally {
+    await page.close();
+  }
 });

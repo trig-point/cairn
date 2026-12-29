@@ -49,13 +49,13 @@ async function reviewedOnto(git: Git, reviewed: string, base: string): Promise<{
 }
 
 /** What the author changed since the review, excluding the target branch's own work. */
-export async function readRepairDifference(openGit: () => Git, repo: string, pr: number, head: string,
+export async function readRepairDifference(openGit: () => Git, repo: string, remote: string, pr: number, head: string,
   { reviewed, mergeBase, targetBranch }: RepairReady): Promise<RepairDifference> {
-  const target = `refs/remotes/origin/${targetBranch}`;
+  const target = `refs/remotes/${remote}/${targetBranch}`;
   const pull = `refs/cairn/repair/${pr}`;
   const run = (...args: string[]) => runFile(openGit().command ?? "git", ["-C", repo, ...args],
     { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" }, timeout: FETCH_LIMIT_MILLISECONDS, maxBuffer: FILE_LIST_BYTES, windowsHide: true });
-  const fetch = (...refs: string[]) => run("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", ...refs);
+  const fetch = (...refs: string[]) => run("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, ...refs);
   await fetch(`+refs/heads/${targetBranch}:${target}`, `+refs/pull/${pr}/head:${pull}`);
   await openGit()("cat-file", "-e", reviewed).catch(async (error: unknown) => {
     // 1 says the commit isn't here; any other failure is git's own.

@@ -16,7 +16,7 @@ import type { AgentIdentityRecord, AgentIdentityStoreRead, CancelSwitchOutcome, 
 import { listedTuple } from "./agent-identity-binder.ts";
 import { foregroundShellVerdict } from "./environment-probe.ts";
 import type { HerdrRun, MissingAgent, RestartReason } from "./herdr-run.ts";
-import { argvNamesSession } from "./launch-readback.ts";
+import { argvNamesSession, harnessArgv } from "./launch-readback.ts";
 import { LocalResumeRefusal, type LocalResume, withoutClosingSeparator } from "./local-resume.ts";
 import type { HerdrRestoreGate } from "./model-gateway/herdr-restore-gate.ts";
 import { windowsShellState } from "./process-capture.ts";
@@ -579,6 +579,7 @@ export class RestartSweep {
             // A starting agy holds no lock yet, so one whose arguments name the conversation is waited for.
             return argvNamesSession("gemini", info, record.tuple.value) ? undefined : false;
           }
+          if (record.agentKind === "codex") return codexResumes(info, record.tuple.value);
           if (argvNamesSession("claude", info, record.tuple.value)) return true;
           const named = await options.claudeSessions();
           return foregroundPids(info).some((pid) => named.get(pid) === record.tuple.value);
@@ -911,6 +912,12 @@ function resumeCommand(record: AgentIdentityRecord, records: readonly AgentIdent
     || pane?.cwd !== attached.cwd || heldElsewhere(record, records, pane, lists, run) !== undefined) return undefined;
   return shellCommandLine(platform, ["cairn", "lane", "resume", lastName, "--kind", kind, "--pane", pane.paneId,
     "--terminal", pane.terminalId, "--cwd", attached.cwd, "--session", tuple.value]);
+}
+
+/** Whether the pane's Codex was started on this session; its global flags may stand before the command. */
+function codexResumes(info: unknown, sessionId: string): boolean | undefined {
+  const argv = harnessArgv(info);
+  return argv?.some((word, index) => word === sessionId && argv[index - 1] === "resume");
 }
 
 /** The Windows shell's pid, while it alone is in front. */

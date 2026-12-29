@@ -1,5 +1,5 @@
 import { corpusLinkNotReadyMessage, corpusNoHostMessage } from "@cairn/contract";
-import { type GitHubTokenRequestFrame, type GitHubTokenResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
+import { type GitHubTokenRequestFrame, type GitHubTokenResult, type MergedPullRequestsRequestFrame, type MergedPullRequestsResult, type LaneAttemptsRequestFrame, type LaneAttemptsResult } from "@cairn/contract/fleet";
 import type { SignInPairReply, SignInPairRequest } from "@cairn/contract/fleet";
 import { isQuizWrite, isTopicNaming, KNOWLEDGE_RECORD_UPGRADE_REQUIRED, singleUseObservationBase, singleUseObservationId } from "@cairn/contract/fleet";
 import type { RegistrySnapshot } from "@cairn/contract/fleet-revocation";
@@ -35,6 +35,7 @@ import {
   type AgentCliPresence,
   type LaunchEnvironment,
   type LaunchModels,
+  type CodexModelEfforts,
   type LaunchRoutes,
   type SupportedAgentKind,
 } from "@cairn/contract";
@@ -429,6 +430,7 @@ type AdmittedLeg = {
   promptAttachments: boolean;
   guardedStop: boolean;
   clearLine: boolean;
+  museRead: boolean;
   sessionCommands: boolean;
   /** True when this connector's hello said it stamps Claude agents with their session status. */
   claudeSessionStatus: boolean;
@@ -440,6 +442,7 @@ type AdmittedLeg = {
   /** True when the hello offered resume; a connector without it would start a new conversation. */
   resume: boolean;
   launchModels: LaunchModels | undefined;
+  codexModelEfforts?: CodexModelEfforts | undefined;
   agentCliPresence: AgentCliPresence | undefined;
   /** From the hello, then refreshed by every heartbeat that carries a readable value. */
   launchRoutes: LaunchRoutes | undefined;
@@ -919,6 +922,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.githubAccess = read;
     this.githubCredentialGeneration = generation;
   }
+  private mergedPullRequests: ((repository: string, branches: readonly string[]) => Promise<MergedPullRequestsResult>) | undefined;
+  public useMergedPullRequests(read: (repository: string, branches: readonly string[]) => Promise<MergedPullRequestsResult>): void {
+    this.mergedPullRequests = read;
+  }
   private corpusRelay: CorpusRelayPort | undefined;
   private corpusReads: CorpusReadRouter | undefined;
   private readonly agentProfiles: FleetAgentProfiles | undefined;
@@ -1196,6 +1203,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg.bypass;
   }
 
+  /** False while no connector is attached or its hello did not say it reads Muse conversations. */
+  public museReadFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.museRead === true;
+  }
+
   /** False while no connector is attached or its hello did not offer resume. */
   public resumeFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.resume === true;
@@ -1243,6 +1255,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg?.launchModels;
   }
 
+  public codexModelEffortsFor(nodeId: string): CodexModelEfforts | undefined {
+    return this.connections.get(nodeId)?.leg?.codexModelEfforts;
+  }
+
   public agentCliPresenceFor(nodeId: string): AgentCliPresence | undefined {
     return this.connections.get(nodeId)?.leg?.agentCliPresence;
   }
@@ -1278,12 +1294,17 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.lastHarness.get(nodeId);
   }
 
-  public controlHarnessVersion(nodeId: string, kind: "claude" | "codex" | "muse"): string | undefined {
+  public controlHarnessVersion(nodeId: string, kind: SupportedAgentKind): string | undefined {
     const leg = this.connections.get(nodeId)?.leg;
     if (leg === undefined || leg.agentCliPresence?.[kind] === "missing") return undefined;
     const report = leg.harness;
-    const runtime = kind === "claude" ? report?.claudeCode : report?.[kind];
-    return runtime?.status === "read" ? runtime.value.version : undefined;
+    const runtime = report?.[kind === "claude" ? "claudeCode" : kind === "gemini" ? "agy" : kind];
+    if (runtime?.status === "read") return runtime.value.version;
+    if (kind === "gemini" && leg.agentCliPresence?.gemini === "present" && runtime?.source === "pane") {
+      const service = runtime.alternates?.find(copy => copy.origin !== "pane" && copy.version.status === "read");
+      if (service?.version.status === "read") return service.version.value.version;
+    }
+    return undefined;
   }
 
   /**
@@ -1613,6 +1634,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       promptAttachments: false,
       guardedStop: false,
       clearLine: false,
+      museRead: false,
       sessionCommands: false,
       claudeSessionStatus: false,
       capturesProcessesOnClose: false,
@@ -1705,6 +1727,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.promptAttachments = frame.promptAttachments === true;
     leg.guardedStop = frame.guardedStop === true;
     leg.clearLine = frame.clearLine === true;
+    leg.museRead = frame.museRead === true;
     leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.some((action) => action === "agent.prompt");
     leg.claudeSessionStatus = frame.claudeSessionStatus === "read";
     leg.capturesProcessesOnClose = frame.capturesProcessesOnClose === true;
@@ -1713,6 +1736,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.bypass = frame.bypass;
     leg.resume = frame.resume === true;
     leg.launchModels = agentKindReportForPeer(frame.launchModels, leg.geminiKind === true);
+    leg.codexModelEfforts = frame.codexModelEfforts;
     leg.agentCliPresence = agentKindReportForPeer(frame.agentCliPresence, leg.geminiKind === true);
     leg.launchRoutes = agentKindReportForPeer(frame.launchRoutes, leg.geminiKind === true);
     leg.managedRoutes = frame.managedRoutes;
@@ -2052,6 +2076,18 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
   }
 
+  private async replyWithMergedPullRequests(leg: AdmittedLeg, frame: MergedPullRequestsRequestFrame): Promise<void> {
+    const current = () => !leg.closed && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg
+      && this.githubCredentialGeneration?.(leg.nodeId) === leg.credentialGeneration;
+    const unread = { kind: "unread" } as const;
+    const result = !current() || this.mergedPullRequests === undefined ? unread
+      : await this.mergedPullRequests(frame.repository, frame.branches).catch((error: unknown): MergedPullRequestsResult => {
+        this.onDiagnostic(`Merged pull requests could not be read for ${frame.repository}: ${error instanceof Error ? error.message : String(error)}`);
+        return unread;
+      });
+    this.sendOn(leg, { type: "connector.merged-pulls.reply", requestId: frame.requestId, result: current() ? result : unread });
+  }
+
   private handleSelfRevoke(leg: AdmittedLeg, frame: ConnectorRevokeSelfRequestFrame): void {
     const { requestId } = frame;
     const started = performance.now();
@@ -2120,6 +2156,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       case PROVIDER_USAGE_FRAME: this.takeProviderUsage(leg, frame.envelope); return true;
       case "connector.heartbeat": this.takeHeartbeat(leg.nodeId, leg, frame); return true;
       case "connector.github-token.request": void this.replyWithGitHubToken(leg, frame); return true;
+      case "connector.merged-pulls.request": void this.replyWithMergedPullRequests(leg, frame); return true;
       case "connector.lane-attempts.read": this.replyWithLaneAttempts(leg, frame); return true;
       default: return false;
     }
@@ -2705,6 +2742,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         || replaced.leg.promptAttachments !== leg.promptAttachments
         || replaced.leg.guardedStop !== leg.guardedStop
         || replaced.leg.clearLine !== leg.clearLine
+        || replaced.leg.museRead !== leg.museRead
         || replaced.leg.sessionCommands !== leg.sessionCommands
         || replaced.leg.bypass !== leg.bypass
         || replaced.leg.slashCommands?.revision !== leg.slashCommands?.revision

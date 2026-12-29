@@ -1,5 +1,5 @@
 import type { SetupAgent } from "./setup-agent-types.ts";
-import { createAgentCliResolver, systemPowerShell, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type LoginShellOutput, type LoginShellStep, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
+import { createAgentCliResolver, systemPowerShell, withServiceCommandPolicy, serviceCommandPolicy, serviceCommandIdentity, WINDOWS_FILE_DESCRIPTOR_OPERATION, WINDOWS_FILE_DESCRIPTOR_LIMIT_MS, serviceCommandReading, runWindowsServiceTool, WINDOWS_AGENT_LOOKUP_TIMEOUT_MILLISECONDS, windowsAgentPowerShell, withWindowsAgentPath, type AgentCliResolution, type LoginShellOutput, type LoginShellStep, type ServiceCommandPolicy, type ToolRunner } from "@cairn/host-service";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
 import { hasCode } from "./setup-tool-platform.ts";
 import type { SetupToolContext } from "./setup-tool-spec.ts";
@@ -17,6 +17,11 @@ export function createSetupCommandRunner(context: SetupToolContext): ToolRunner 
     signal === undefined ? context : { ...context, signal: AbortSignal.any([context.signal, signal]) }, program, argumentsList, undefined, input);
 }
 
+function fileDescriptorCommandOptions() {
+  return serviceCommandIdentity()[0] === WINDOWS_FILE_DESCRIPTOR_OPERATION
+    ? { limitMs: WINDOWS_FILE_DESCRIPTOR_LIMIT_MS, log: "failure" as const } : {};
+}
+
 async function captureServiceCommand(context: SetupToolContext, program: string, argumentsList: readonly string[], environment = { ...process.env, ...context.environment }, input?: string) {
   if (context.platform === "win32" && environment.PATH !== undefined) environment = withWindowsAgentPath(environment, environment.PATH);
   // macOS sudo validates the timestamp from the caller's terminal.
@@ -24,7 +29,7 @@ async function captureServiceCommand(context: SetupToolContext, program: string,
   // Script runners hand over the bare name, which the logged runner would find through PATH.
   try { return await captureLoggedToolProcess({ ...context, platform: process.platform }, program === "powershell.exe" ? systemPowerShell() : program, argumentsList, environment,
     { ...(input === undefined ? { closeStdin: process.platform === "win32" } : { input }), ...sudoTerminal,
-      identity: serviceCommandIdentity(), reading: serviceCommandReading }); }
+      identity: serviceCommandIdentity(), ...fileDescriptorCommandOptions(), reading: serviceCommandReading }); }
   catch (error) {
     if (!hasCode(error, "ENOENT")) throw error;
     return { exitCode: 127, stdout: "", stderr: "Tool not found" };
@@ -83,7 +88,7 @@ export function withLoggedServiceCommands<Value>(context: SetupToolContext, work
   return withServiceCommandPolicy({
     environment: context.environment,
     capture: (program, args, environment, input) => captureServiceCommand(context, program, args, environment, input),
-    session: async (argumentsList, run) => (await runOutsideCommand(context, { tool: "powershell.exe", arguments: argumentsList, kind: "local" },
+    session: async (argumentsList, run) => (await runOutsideCommand(context, { tool: "powershell.exe", arguments: argumentsList, kind: "local", ...fileDescriptorCommandOptions() },
       async (signal, record) => {
         const value = await run(signal);
         const failure = value !== null && typeof value === "object" && "failure" in value ? value.failure as { message?: string } : undefined;

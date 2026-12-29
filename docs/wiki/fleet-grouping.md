@@ -32,7 +32,7 @@ cairn lane start <name> [--template <id>] [--machine <node>] [--kind claude|code
 
 `agy` is another name for `gemini`. `--template` fills the machine, kind, folder, model and effort
 from a saved template, and flags you pass override it. `--bypass` starts the agent with
-permissions bypassed (Muse can't). A lane stays open after its report. `--one-shot` marks a lane
+permissions bypassed (Muse only on a Mac). A lane stays open after its report. `--one-shot` marks a lane
 started for one job: Cairn closes it once its turn has ended and its DONE report has reached its
 parent, and tells the parent the command that reopens it. Later input only cancels the pending close: a later DONE closes it. A
 question or a missing report keeps it open. It needs a parent, and Muse lanes, managed lanes and orchestrators (by name) cannot be one-shot. In the web app, check **Close after its report** in the start form and choose a parent; the lane's row then shows `1×`. `--resume` continues a Claude Code, Codex or Gemini session, and `--parent-machine`
@@ -126,8 +126,8 @@ stay still doesn't fit, the line continues in a second row. Only a name ever end
 time that has no room is left out whole. A director's line counts every lane below it, and on a closed
 director a count ahead of `lanes:` is about orchestrators below that ask, are blocked or stale, or
 need you to read an unknown state. A card without
-lanes shows its own word and age there. The hover of an agent link elsewhere in the app says
-`N lanes working` instead.
+lanes shows its own word and age there. The Fleet page and the hover of an agent link elsewhere in
+the app give an orchestrator the same word, and put `N lanes working` beside it while it is at rest.
 
 `Stuck starting` stands there when the orchestrator itself is stuck. `paid` (a paid key, or a paid
 conversation that isn't on its key) and `shared` (the same conversation as another row) lead the
@@ -151,8 +151,8 @@ every browser sees the same ones. When the host can't save groups, **New group**
 its tooltip says why.
 
 The Fleet page shows the same groups, in the rail's order of groups and members, with the agents in
-no group after them. It shows a group's agents even when the group is closed in the rail. Make,
-rename and move groups in the rail.
+no group after them. On the wide Fleet page, a group with no agents says `No agents`. The Fleet page
+shows a group's agents even when the group is closed in the rail. Make, rename and move groups in the rail.
 
 An orchestrator that starts again under the same name on the same machine keeps its place in the group.
 

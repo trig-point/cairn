@@ -140,14 +140,26 @@ function tokenRuns(payload: StoredPayload, selected: readonly string[], judges: 
 const selectedSeats = (payload: StoredPayload): string[] =>
   (payload.selectedSeatIds ?? (payload.census ?? []).map((entry) => entry.seatId)).map(canonicalReviewSeatId);
 
+/** The seat whose model changed under one ID; the report keeps its models apart. */
+const renewedSeat = "glm-gw";
+
+/** The seat's name in the report. A failed answer names its model only in the reason, and some name none. */
+function reportName(seat: string, census: StoredPayload["census"]): string {
+  if (seat !== renewedSeat) return seat;
+  const { observedModel, reason } = census?.find((entry) => canonicalReviewSeatId(entry.seatId) === seat)?.outcome ?? {};
+  const named = typeof observedModel === "string" ? observedModel : /\bmodel (\S*glm-[\w.-]*\w)/iu.exec(String(reason))?.[1];
+  return `${seat} (${named ?? "model not recorded"})`;
+}
+
 function detail(payload: StoredPayload, judge: Judge, timeMs: number | null, judges: readonly Run[]): RoundDetail {
   const selected = selectedSeats(payload);
+  const named = (seat: string) => reportName(seat, payload.census);
   return {
-    selected,
-    runs: tokenRuns(payload, selected, judges),
-    seats: new Map((payload.census ?? []).map((entry) => [canonicalReviewSeatId(entry.seatId), reportSeat(canonicalReviewSeatId(entry.seatId), entry, payload.neonVotes === true)])),
+    selected: selected.map(named),
+    runs: tokenRuns(payload, selected, judges).map((run) => ({ ...run, seat: named(run.seat) })),
+    seats: new Map((payload.census ?? []).map((entry) => [named(canonicalReviewSeatId(entry.seatId)), reportSeat(canonicalReviewSeatId(entry.seatId), entry, payload.neonVotes === true)])),
     findings: (payload.findings ?? []).map((finding) => ({
-      seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map(canonicalReviewSeatId)),
+      seats: new Set([finding.foundBy, ...finding.corroboratedBy ?? []].map((seat) => named(canonicalReviewSeatId(seat)))),
       assessment: finding.assessment ?? "unadjudicated",
     })),
     timeMs,

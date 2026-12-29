@@ -21,13 +21,13 @@ before(async () => {
   ({ AskReply: renderReply, DirectorRow: renderDirector } = page as { AskReply: typeof AskReply; DirectorRow: typeof DirectorRow });
 });
 
-function draft(reply = "", options = ["Proceed", "Hold"]) {
+function draft(reply = "", options = ["Proceed", "Hold"], decision?: string) {
   const submissions: Array<{ reply: string; option?: string | undefined }> = [];
   let updatedAt = "2026-11-24T20:50:00.000Z";
   let selectedOption: Parameters<typeof AskReply>[0]["selectedOption"];
   function render() {
     const form = renderReply({
-      ask: { options, updatedAt }, reply, setReply: () => undefined, disabled: false,
+      ask: { options, updatedAt, decision }, reply, setReply: () => undefined, disabled: false,
       selectedOption, setSelectedOption: value => { selectedOption = value; },
       submit: (reply, option) => { submissions.push({ reply, option }); },
     }) as ReactElement<{
@@ -51,6 +51,15 @@ function draft(reply = "", options = ["Proceed", "Hold"]) {
     send: () => { render().form.props.onSubmit({ preventDefault: () => undefined }); },
   };
 }
+
+void test("a design decision question sends only with one of its options chosen", () => {
+  const answer = draft("Because of the log", ["Keep it", "Change it"], "65c6e1a2-3b4c-4d5e-8f90-123456789abc");
+  assert.equal(answer.disabled(), true);
+  answer.send();
+  answer.select(1);
+  answer.send();
+  assert.deepEqual(answer.answers, ["Change it: Because of the log"]);
+});
 
 void test("sends a selected option on Send", () => {
   const answer = draft();

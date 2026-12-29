@@ -22,7 +22,8 @@ import {
   type Scheduler,
 } from "./git.ts";
 import type { KnownHostsSource, VisibilityClassifier } from "./github.ts";
-import { gitShellKeyLoads, judgeWindowsKey, readWindowsKeyDescriptor, type KeyLoad } from "./key-acl.ts";
+import { gitShellKeyLoads, judgeWindowsKey, type KeyLoad } from "./key-acl.ts";
+import { readWindowsFileDescriptor } from "@cairn/host-service";
 import { jobPathIn, KNOWN_HOSTS_FILE_NAME, readJob, renderJob, type BackupJob } from "./job-file.ts";
 import { inspectRemoteBranch } from "./publish.ts";
 import type { NodeIdentity } from "./worker.ts";
@@ -155,7 +156,7 @@ async function checkKey(keyPath: string, dependencies: InitDependencies): Promis
 
 // Windows has no mode bits to read, so the key's DACL and an open for read are the gate, and loading it proves the empty passphrase.
 async function checkWindowsKey(keyPath: string, dependencies: InitDependencies): Promise<string | undefined> {
-  const reading = await (dependencies.readKeyDescriptor ?? readWindowsKeyDescriptor)(keyPath);
+  const reading = await (dependencies.readKeyDescriptor ?? readWindowsFileDescriptor)(keyPath);
   return judgeWindowsKey(keyPath, reading, dependencies.keyLoads ?? gitShellKeyLoads(dependencies.environment));
 }
 

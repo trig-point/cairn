@@ -94,7 +94,10 @@ const fleetWideClientMessageTypes: ReadonlySet<string> = new Set([
   "receipt-check.request",
   "pull-request-agent.request",
   "director.startup-asks.request",
+  "tracked-work.lifted-stops.get",
+  "tracked-work.lifted-stops.result",
   "director.gateway.request", // The gateway machine is set in config.
+  "lane-model-settings.request",
   "gateway.pause.request", // One answer for the whole fleet.
   "gateway.move.agents.request", // The lists cover every machine.
   "director.role.request", // The target machine is inside the operation.
@@ -1133,13 +1136,19 @@ void test("every refused switch step has its fixed words", () => {
     conversationUnavailable: "Conversation unavailable",
     conversationUnreadable: "Conversation unreadable",
     profile: "Claude profile unavailable",
+    codexProfile: "Codex profile is pinned",
     routeChanged: "Sign-in route changed",
     signIn: "Sign-in unavailable",
     paidChanged: "Paid key changed",
     paidUnreadable: "Paid key unreadable",
     launchUnreadable: "Could not recognize Claude in this pane",
     github: "GitHub worktree unavailable",
-    trust: "Claude workspace trust unconfirmed", geminiTrust: "Gemini workspace trust unconfirmed",
+    trust: "Claude workspace trust unconfirmed",
+    codexTrust: "Codex workspace trust unconfirmed",
+    codexHooksUnread: "Codex hook trust unread",
+    codexHooksReview: "Codex hooks need review",
+    codexLaunchUnreadable: "Could not recognize Codex in this pane",
+    geminiTrust: "Gemini workspace trust unconfirmed",
     busy: "Agent is busy", question: "A question is waiting", geminiElsewhere: "Another Gemini agent runs here",
     draft: "Input box is not empty",
     input: "Input box unreadable",

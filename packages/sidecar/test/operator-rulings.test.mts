@@ -72,7 +72,8 @@ void test("opens a private WAL store with stable identity and durable host prove
     assert.equal(added.revision, 1);
     const reopened = resultKind(open().list(true, later), "list");
     assert.equal(reopened.storeId, empty.storeId);
-    assert.deepEqual(reopened.entries, [{ entry, origin: added.origin }]);
+    assert.deepEqual(reopened.entries, [{ entry, origin: added.origin,
+      receipts: { raw: { result: "not-checked" }, confirmed: { result: "not-checked" }, earlier: [] } }]);
     assert.equal(db.prepare("SELECT owner FROM rulings").get()?.owner, "alice");
   } finally {
     db.close();
@@ -391,4 +392,212 @@ void test("keeps the page position when earlier entries expire between reads", a
     storeId: first.storeId, revision: first.revision, offset: first.nextOffset,
   }), "list");
   assert.deepEqual(rest.entries.map(record => record.entry), entries.slice(50));
+});
+
+const MESSAGE = "5107de0a5286403ceab58c3f143e1296";
+// Built at run time, so no key stands in the file.
+const KEY = ["ghp", "a".repeat(36)].join("_");
+const source = { kind: "message", id: MESSAGE, machine: "jetragon" } as const;
+const confirmationSource = { ...source, id: "25".repeat(16) };
+const confirmationMessage = "I need more time";
+const unchecked = { result: "not-checked" } as const;
+const found = { result: "found", how: "said" } as const;
+
+async function sourced(context: TestContext, message = "yes, keep it") {
+  const { openOperatorRulings } = await import("../src/operator-rulings.ts");
+  const { checkReceipt } = await import("../src/receipt-check.ts");
+  const directory = mkdtempSync(join(tmpdir(), "ruling-sources-"));
+  let text = message;
+  const options = { database: () => undefined, onError: () => undefined,
+    identities: { keptWords: (asked: string) => {
+      const kept = asked === MESSAGE ? text : asked === confirmationSource.id ? confirmationMessage : undefined;
+      return kept === undefined ? undefined
+        : { text: kept, source: "sent" as const, recordedAt: 0, sender: { kind: "operator", via: "web" } as const };
+    } } };
+  const path = join(directory, "state");
+  const stores: Array<ReturnType<typeof openOperatorRulings>> = [];
+  const open = (check: Parameters<typeof openOperatorRulings>[1]) => {
+    const opened = openOperatorRulings(path, check);
+    stores.push(opened);
+    return opened;
+  };
+  const store = open((receipt, words) => checkReceipt(options, receipt, words));
+  // Windows cannot delete the folder while any store is open.
+  context.after(() => {
+    for (const opened of stores) opened.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return { store, open, path: path + ".operator-rulings", says: (next: string) => { text = next; } };
+}
+
+const both = { rawSource: source, confirmedSource: source };
+const retired = (words: string) => ({ words, at: later, session: "session" });
+
+void test("a source is stored beside its text with the host's result, for add, retire, scope and clear", async context => {
+  const { store } = await sourced(context);
+  const added = resultKind(store.mutate({ action: "add", entry: ruling("found"), rawSource: source, confirmedSource: confirmationSource }, creator), "entry");
+  const absent = { result: "not-in-words" };
+  assert.deepEqual(added.receipts, { raw: found, confirmed: absent, earlier: [] });
+  const listedAdd = resultKind(store.list(true, later, undefined, true), "list").entries[0]?.receipts;
+  assert.deepEqual(listedAdd, {
+    raw: { ...found, text: "yes, keep it" }, confirmed: { ...absent, text: confirmationMessage }, earlier: [],
+  });
+  assert.equal(added.notes, undefined);
+  const scoped = { ...ruling("found", { scope: ["crew"] }), raw: added.entry.raw };
+  const confirmed = { ...scoped.confirmed, words: "keep it" };
+  const moved = resultKind(store.mutate({ action: "scope", id: "found", scope: ["crew"], confirmed, source }, closer), "entry");
+  assert.deepEqual(moved.receipts, { raw: found, confirmed: found, earlier: [absent] });
+  const ended = resultKind(store.mutate({ action: "retire", id: "found", retired: retired("keep it"), source }, closer), "entry");
+  assert.deepEqual(ended.receipts?.ended, found);
+  const temporary = ruling("temporary", { kind: "temporary", until });
+  store.mutate({ action: "add", entry: temporary }, creator);
+  const cleared = resultKind(store.mutate(
+    { action: "clear", id: "temporary", setAt: now, clearedAt: later, words: "keep it", source }, closer), "entry");
+  assert.deepEqual(cleared.receipts?.ended, found);
+  const listed = resultKind(store.list(true, later, undefined, true), "list");
+  assert.deepEqual(listed.entries.map(({ receipts }) => receipts?.ended), [
+    { ...found, text: "yes, keep it" }, { ...found, text: "yes, keep it", words: "keep it" },
+  ]);
+  const bare = resultKind(store.list(true, later), "list");
+  assert.equal(JSON.stringify(bare.entries.map(({ receipts }) => receipts)).includes("keep it"), false);
+});
+
+void test("wrong words, a refused source and no source at all never stop a ruling", async context => {
+  const { store } = await sourced(context, "something else");
+  const wrong = resultKind(store.mutate({ action: "add", entry: ruling("wrong"), ...both }, creator), "entry");
+  assert.deepEqual(wrong.receipts?.raw, { result: "not-in-words" });
+  const unknown = { ...source, id: "0".repeat(32) };
+  const refused = resultKind(store.mutate({ action: "add", entry: ruling("unknown"), rawSource: unknown }, creator), "entry");
+  assert.deepEqual(refused.receipts, { raw: unchecked, confirmed: unchecked, earlier: [] });
+  assert.equal(refused.notes?.length, 1);
+  assert.match(refused.notes[0], /^The words behind the rule: not checked\. The host knows no message/u);
+  const bare = resultKind(store.mutate({ action: "retire", id: "wrong", retired: retired("done") }, closer), "entry");
+  assert.deepEqual(bare.receipts?.ended, unchecked);
+  assert.equal(bare.notes, undefined);
+});
+
+void test("an unavailable message or question store leaves one note and saves the ruling", async context => {
+  const { open } = await sourced(context);
+  const { checkReceipt } = await import("../src/receipt-check.ts");
+  const store = open((receipt, words) => checkReceipt({
+    database: () => undefined, onError: () => undefined,
+    identities: { keptWords: () => { throw new Error("private store failure"); } },
+  }, receipt, words));
+  const questionSource = { kind: "ask", id: "00000000-0000-4000-8000-000000000001" } as const;
+  for (const [id, rawSource] of [["message", source], ["question", questionSource]] as const) {
+    const saved = resultKind(store.mutate({ action: "add", entry: ruling(id), rawSource }, creator), "entry");
+    assert.deepEqual(saved.notes, ["The words behind the rule: not checked. The host could not read the source"], id);
+  }
+  const listed = resultKind(store.list(true, later), "list");
+  assert.deepEqual(listed.entries.map(({ entry, receipts }) => [entry.id, receipts?.raw]).sort(), [
+    ["message", unchecked], ["question", unchecked],
+  ]);
+});
+
+void test("a legacy scope change with a source has no confirmation note", async context => {
+  const { store } = await sourced(context);
+  const entry = legacy("legacy");
+  resultKind(store.mutate({ action: "import", entries: [entry] }, creator), "import");
+  const updated = resultKind(store.mutate({ action: "scope", id: entry.id, scope: ["crew"], source }, closer), "entry");
+  assert.deepEqual(updated.entry.scope, ["crew"]);
+  assert.equal(updated.notes, undefined);
+});
+
+void test("a key in a clear's words or in the reason for no message ID is neither stored nor repeated", async context => {
+  const { store, path } = await sourced(context);
+  store.mutate({ action: "add", entry: ruling("keyed", { kind: "temporary", until }) }, creator);
+  const reason = { kind: "none", reason: `pasted ${KEY}`, conversation: "terminal" } as const;
+  const results = [
+    store.mutate({ action: "add", entry: ruling("reason"), rawSource: reason }, creator),
+    store.mutate({ action: "clear", id: "keyed", setAt: now, clearedAt: later, words: `drop ${KEY}`, source }, closer),
+  ].map(result => resultKind(result, "entry"));
+  assert.equal(JSON.stringify(results).includes(KEY), false);
+  const db = new DatabaseSync(path);
+  try {
+    assert.equal(JSON.stringify(db.prepare("SELECT * FROM rulings").all()).includes(KEY), false);
+  } finally {
+    db.close();
+  }
+});
+
+void test("a clear whose words hold a key says once that they are not stored", async context => {
+  const { store } = await sourced(context);
+  for (const [id, given] of [["plain", {}], ["sourced", { source }]] as const) {
+    store.mutate({ action: "add", entry: ruling(id, { kind: "temporary", until }) }, creator);
+    const cleared = resultKind(store.mutate(
+      { action: "clear", id, setAt: now, clearedAt: later, words: `drop ${KEY}`, ...given }, closer), "entry");
+    assert.equal(cleared.notes?.length, 1, id);
+    assert.match(cleared.notes[0], /^The words that end it: .*hold a key/u, id);
+    assert.equal(JSON.stringify(cleared).includes(KEY), false, id);
+  }
+});
+
+void test("a repeated request changes neither the entry nor its receipts", async context => {
+  const { store, says } = await sourced(context);
+  const add = { action: "add", entry: ruling("again") } as const;
+  const first = resultKind(store.mutate({ ...add, ...both }, creator), "entry");
+  const note = ["Nothing changed. This source was not checked, the stored result stays"];
+  const repeat = (request: Parameters<typeof store.mutate>[0], saved: typeof first, notes?: string[]) => {
+    const result = resultKind(store.mutate(request, closer), "entry");
+    assert.deepEqual(result, { ...saved, changed: false, ...(notes === undefined ? {} : { notes }) });
+  };
+  says("something else");
+  repeat(add, first);
+  repeat({ ...add, rawSource: source }, first, note);
+  repeat({ ...add, confirmedSource: source }, first, note);
+  repeat({ ...add, ...both }, first, note);
+  says("yes, keep it");
+
+  const temporary = ruling("temporary", { kind: "temporary", until });
+  store.mutate({ action: "add", entry: temporary }, creator);
+  const confirmed = ruling("again", { scope: ["crew"] }).confirmed;
+  const edits = [
+    { action: "scope", id: "again", scope: ["crew"], confirmed },
+    { action: "retire", id: "again", retired: retired("keep it") },
+    { action: "clear", id: temporary.id, setAt: now, clearedAt: later, clearedReason: "done", words: "keep it" },
+  ] satisfies Array<Parameters<typeof store.mutate>[0]>;
+  for (const operation of edits) {
+    const saved = resultKind(store.mutate({ ...operation, source }, closer), "entry");
+    assert.equal(saved.changed, true);
+    says("something else");
+    repeat(operation, saved);
+    repeat({ ...operation, source }, saved, note);
+    says("yes, keep it");
+  }
+});
+
+void test("a row from an earlier version reads not checked, and a scope change keeps each receipt in its place", async context => {
+  const { store, open, path } = await sourced(context);
+  const entry = { ...ruling("old", { scope: ["two"] }), earlierScopes: [
+    { confirmed: ruling("old").confirmed }, { scope: ["one"], confirmed: ruling("old", { scope: ["one"] }).confirmed },
+  ] };
+  store.mutate({ action: "import", entries: [entry] }, creator);
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("ALTER TABLE rulings DROP COLUMN receipts");
+  } finally {
+    db.close();
+  }
+  const upgraded = open(() => found);
+  const before = resultKind(upgraded.list(true, later), "list").entries[0]!;
+  assert.deepEqual(before.receipts, { raw: unchecked, confirmed: unchecked, earlier: [unchecked, unchecked] });
+  const confirmed = ruling("old", { scope: ["three"] }).confirmed;
+  const moved = resultKind(upgraded.mutate({ action: "scope", id: "old", scope: ["three"], confirmed, source }, closer), "entry");
+  assert.deepEqual(moved.receipts, { raw: unchecked, confirmed: found, earlier: [unchecked, unchecked, unchecked] });
+  const again = ruling("old", { scope: ["four"] }).confirmed;
+  const twice = resultKind(upgraded.mutate({ action: "scope", id: "old", scope: ["four"], confirmed: again }, closer), "entry");
+  assert.deepEqual(twice.receipts, { raw: unchecked, confirmed: unchecked, earlier: [unchecked, unchecked, unchecked, found] });
+});
+
+void test("texts too long for one reply are left out of the last rulings, which say so", async context => {
+  const { store, says } = await sourced(context);
+  says(`yes, keep it ${"é".repeat(19_000)}`);
+  for (let index = 0; index < 45; index++) store.mutate({ action: "add", entry: ruling(`long-${index}`), ...both }, creator);
+  const listed = resultKind(store.list(false, later, undefined, true), "list");
+  assert.equal(listed.entries[0]?.textsLeftOut, undefined);
+  assert.ok(listed.entries[0]?.receipts?.raw.text?.endsWith("é"));
+  const last = listed.entries.at(-1)!;
+  assert.equal(last.textsLeftOut, true);
+  assert.deepEqual(last.receipts, { raw: found, confirmed: found, earlier: [] });
+  assert.ok(Buffer.byteLength(JSON.stringify(listed)) < 4 * 1024 * 1024);
 });

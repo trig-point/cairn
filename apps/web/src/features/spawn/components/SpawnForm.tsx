@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { DIRECT_START_KINDS, ORCHESTRATOR_NOT_SET, oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
+import { ORCHESTRATOR_NOT_SET, oneShotRefusal, type RecentClosedLane, type RecentLaneHistory, type SavedLaneTemplate } from "@cairn/contract";
 import { isLaneTicketKey } from "@cairn/contract/fleet";
 
 import { applyAgentNameInput, committedAgentName } from "../../../shared/agentNameInput.ts";
@@ -12,6 +12,7 @@ import {
 import {
   clearStoredSpawnDraft,
   draftFromRecentLane,
+  draftWithoutResume,
   resumesAtSessionSettings,
   draftFromTemplate,
   orchestratorRefusal,
@@ -36,7 +37,7 @@ import {
   type SpawnRecord,
 } from "../state.js";
 import { bypassAvailability, spawnSubmitStep, type BypassAvailability } from "../bypass.ts";
-import { availableAgentKinds, effortOptionsForKind, knownModelsForKind, usesGeminiModelEffort } from "../launchOptions.ts";
+import { availableAgentKinds, effortOptionsForKind, followsModelCatalog, knownModelsForKind, reachableFeeds, usesGeminiModelEffort, withModelEffort } from "../launchOptions.ts";
 import { launchRouteView, offeredLaunchRoute, type LaunchRouteView, type RouteLine } from "../launchRoute.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { WorkingDirectoryPicker } from "./WorkingDirectoryPicker.tsx";
@@ -301,17 +302,22 @@ function OneShotField({ checked, refusal, isPending, error, onChange }: Readonly
   );
 }
 
-export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onChange }: Readonly<{
+export function ModelAndEffortFields({ kind, draft, machineFeed, effortFeeds, disabled, onChange }: Readonly<{
   kind: string;
   draft: Pick<SpawnDraft, "model" | "effort" | "resumeSessionId">;
   machineFeed: MachineFeed | undefined;
+  /** Given on Automatic, where more than one machine may take the start. */
+  effortFeeds?: readonly MachineFeed[];
   disabled: boolean;
   onChange: (fieldName: "model" | "effort", value: string) => void;
 }>): React.JSX.Element {
   const model = draft.model.trim();
-  const effortOptions = effortOptionsForKind(kind, model, machineFeed);
+  const feeds = effortFeeds ?? machineFeed;
+  const effortOptions = effortOptionsForKind(kind, model, feeds, draft.resumeSessionId !== undefined);
   const usesModelEffort = usesGeminiModelEffort(kind, model, machineFeed);
-  const unsetLabel = draft.resumeSessionId !== undefined && resumesAtSessionSettings(kind) ? "Use session setting" : "the harness default";
+  const resuming = draft.resumeSessionId !== undefined && resumesAtSessionSettings(kind);
+  const unsetLabel = resuming ? "Use session setting" : "the harness default";
+  const effortLeftToAgent = followsModelCatalog(kind, model, feeds, draft.resumeSessionId !== undefined);
   return (
     <>
       <label className="grid grid-cols-[minmax(0,1fr)] gap-2 text-step--1 text-ink-2" htmlFor="spawn-model">
@@ -339,11 +345,11 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, disabled, onCha
           data-walk="spawn-effort"
           id="spawn-effort"
           className="border border-border-strong bg-bg px-3 py-2 text-ink outline-accent"
-          value={usesModelEffort ? "" : draft.effort}
+          value={(effortOptions as readonly string[]).includes(draft.effort) ? draft.effort : ""}
           onChange={(changeEvent) => onChange("effort", changeEvent.currentTarget.value)}
           disabled={disabled || effortOptions.length === 0}
         >
-          <option value="">{usesModelEffort ? "set by model" : effortOptions.length === 0 ? "choose a type first" : unsetLabel}</option>
+          <option value="">{usesModelEffort ? "set by model" : effortLeftToAgent ? "Agent decides" : effortOptions.length === 0 ? "choose a type first" : unsetLabel}</option>
           {effortOptions.map((effortLevel) => (
             <option key={effortLevel} value={effortLevel}>{effortLevel}</option>
           ))}
@@ -401,19 +407,9 @@ function machineSelectionError(selectedMachineOption: SpawnMachineOption | undef
 
 function AgentKindPresenceNotice({
   selectedMachineOption,
-  automatic,
-  machineOptions,
 }: {
   selectedMachineOption: SpawnMachineOption | undefined;
-  automatic: boolean;
-  machineOptions: readonly SpawnMachineOption[];
 }): React.JSX.Element | null {
-  if (automatic) {
-    const named = DIRECT_START_KINDS.filter((kind) => machineOptions.some(({ disabled, feed }) => !disabled && availableAgentKinds(feed).includes(kind)));
-    return named.length > 0
-      ? <span className="text-step--1 text-ink-3" role="status">{`Choose a machine for ${named.join(" or ")}.`}</span>
-      : null;
-  }
   if (selectedMachineOption?.feed?.feed !== "live" || availableAgentKinds(selectedMachineOption.feed).length > 0) return null;
   return <span role="status">{selectedMachineOption.feed.agentCliPresence === undefined
     ? "Agent CLI availability is not reported." : "No agent CLI is installed."}</span>;
@@ -515,22 +511,37 @@ function LaunchRouteNotice({ view }: { view: LaunchRouteView | null }): React.JS
   );
 }
 
-function PlacementActions({ record, snapshot, onSubmit, onDiscard }: {
+/**
+ * Exported for the confirmation test, which loads it through Vite, where Knip cannot see it.
+ * @public
+ */
+export function PlacementActions({ record, snapshot, onSubmit, onDiscard }: {
   readonly record: SpawnRecord;
   readonly snapshot: FleetSnapshot;
   readonly onSubmit: SpawnFormProps["onSubmit"];
   readonly onDiscard: SpawnFormProps["onDiscard"];
 }): React.JSX.Element {
   const offer = record.status === "confirm" ? record.offer : undefined;
+  const offered = offer === undefined ? undefined : snapshot.feeds.find((feed) => feed.machine === offer.nodeId);
+  const reusable = record.status === "reusable";
+  const effortFeeds = reusable && record.kind === "codex"
+    ? reachableFeeds(record.machine, listSpawnMachineOptions(snapshot), record.kind)
+    : offered;
+  const sends = record.kind === "codex" && (offer !== undefined || reusable)
+    ? withModelEffort(record, effortFeeds)
+    : record;
+  const machine = offer?.nodeId ?? record.machine;
+  const machineName = machine === "" ? "An eligible machine" : snapshot.feeds.find((feed) => feed.machine === machine)?.machineName ?? machine;
   return (
     <div className="grid gap-2 justify-items-start">
       {offer === undefined ? null : (
-        <>
-          <p className="m-0 text-step--1" role="status">Confirm the route on {snapshot.feeds.find((feed) => feed.machine === offer.nodeId)?.machineName ?? offer.nodeId}.</p>
-          <LaunchRouteNotice view={offeredLaunchRoute(offer, snapshot.feeds.find((feed) => feed.machine === offer.nodeId))} />
-        </>
+        <p className="m-0 text-step--1" role="status">Confirm the route on {machineName}.</p>
       )}
-      <button className="button-primary" type="button" onClick={() => onSubmit?.(record, record.requestId)}>
+      {sends.effort === record.effort ? null : (
+        <p className="m-0 text-step--1" role="status">{`${machineName} does not offer effort ${record.effort}. The agent decides.`}</p>
+      )}
+      {offer === undefined ? null : <LaunchRouteNotice view={offeredLaunchRoute(offer, offered)} />}
+      <button className="button-primary" type="button" onClick={() => onSubmit?.(sends, record.requestId)}>
         {offer === undefined ? "Retry start" : "Confirm and start"}
       </button>
       {offer !== undefined || record.status === "reusable" ? (
@@ -567,11 +578,6 @@ function spawnSubmitDetails(record: SpawnRecord | undefined): { label: string; r
     case "failed": return { label: "Retry start", retryArgs: [record.requestId] };
     default: return { label: "spawn agent", retryArgs: [] };
   }
-}
-
-function withModelEffort(draft: SpawnDraft, feed: Pick<MachineFeed, "launchModels"> | undefined): SpawnDraft {
-  return draft.kind === "gemini" && draft.effort !== "" && !effortOptionsForKind(draft.kind, draft.model.trim(), feed).some(effort => effort === draft.effort)
-    ? { ...draft, effort: "" } : draft;
 }
 
 /** A key may be typed in small letters; the host takes capitals only. */
@@ -617,12 +623,12 @@ function prepareSpawnDraft(
     ?? launchRouteView(normalized.kind, machine?.feed, normalized.resumeSessionId)?.refusal ?? null;
   if (refusal !== null) return refusal;
   // An orchestrator's start sends no parent, so the one kept for a lane is not looked up.
-  if (startsOrchestrator(normalized)) return withModelEffort(normalized, machine?.feed);
+  if (startsOrchestrator(normalized)) return normalized;
   const resolvedParent = resolveSpawnParentNode(normalized, snapshot);
   if (resolvedParent.kind === "ambiguous") {
     return `Parent agent ${resolvedParent.parentAgentId} is live on multiple machines (${resolvedParent.machines.join(", ")}). Choose one from the list.`;
   }
-  return withModelEffort(resolvedParent.draft, machine?.feed);
+  return resolvedParent.draft;
 }
 
 /** A saved setup or recent lane holds no ticket, so the typed one goes with it. */
@@ -641,10 +647,10 @@ function prepareTemplateStart(
 ): SpawnDraft | string {
   const machineOption = machineOptions.find((option) => option.machine === templateDraft.machine);
   const kinds = templateDraft.machine === ""
-    ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false))
+    ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed))
     : availableAgentKinds(machineOption?.feed);
   const kindAvailable = kinds.some((kind) => kind === templateDraft.kind);
-  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed, templateDraft.kind));
+  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed));
   if (typeof prepared === "string" || templateDraft.machine === "") return prepared;
   return missingSpawnCapability(machineOption?.feed) ?? missingDirectoryCapability(machineOption?.feed) ?? prepared;
 }
@@ -662,7 +668,8 @@ export function templateHandlers({ formLocked, draft, snapshot, machineOptions, 
 }>): Readonly<{ start: (template: SavedLaneTemplate) => void; save: ((id: string) => void) | undefined }> {
   const start = (template: SavedLaneTemplate): void => {
     if (formLocked) return;
-    const templateDraft = withTicket(draftFromTemplate(template), draft.ticket);
+    const filled = withTicket(draftFromTemplate(template), draft.ticket);
+    const templateDraft = withModelEffort(filled, reachableFeeds(filled.machine, machineOptions, filled.kind));
     const prepared = prepareTemplateStart(templateDraft, snapshot, machineOptions);
     showDraft(templateDraft);
     setLocalError(typeof prepared === "string" ? prepared : null);
@@ -672,8 +679,8 @@ export function templateHandlers({ formLocked, draft, snapshot, machineOptions, 
     else onSubmit?.(prepared);
   };
   const save = onSaveTemplate === undefined ? undefined : (id: string): void => {
-    const feed = machineOptions.find((option) => option.machine === draft.machine)?.feed;
-    const template = templateFromDraft(id, withModelEffort(draft, feed));
+    // A template never resumes, so it is checked as a new start.
+    const template = templateFromDraft(id, withModelEffort(draftWithoutResume(draft), reachableFeeds(draft.machine, machineOptions, draft.kind)));
     setLocalError(template === undefined ? "Choose a type and working directory before saving." : null);
     if (template !== undefined) onSaveTemplate(template);
   };
@@ -870,10 +877,10 @@ export function SpawnForm({
   const spawnUnavailableReason = automatic ? null : missingSpawnCapability(selectedMachineOption?.feed) ?? directoryUnavailableReason;
   const canBrowseDirectories = selectedMachineOption?.feed?.feed === "live"
     && machineSupportsDirectoryListing(selectedMachineOption.feed);
-  const bypass = bypassAvailability(selectedMachineOption?.feed, draft.kind);
+  const bypass = bypassAvailability(selectedMachineOption?.feed);
   const openSessions = useMemo(() => openSessionsOn(snapshot, draft.machine), [snapshot, draft.machine]);
   const agentKinds = automatic
-    ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed, false)))]
+    ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed)))]
     : availableAgentKinds(selectedMachineOption?.feed);
   const selectedAgentKind = agentKinds.find((kind) => kind === draft.kind) ?? "";
   const kindAvailable = selectedAgentKind.length > 0;
@@ -953,7 +960,8 @@ export function SpawnForm({
   const handleSubmit = (submitEvent: FormEvent<HTMLFormElement>): void => {
     submitEvent.preventDefault();
     if (formLocked || readingSavedChoice) return;
-    const prepared = prepareSpawnDraft(sends, snapshot, selectedMachineOption, kindAvailable, bypass);
+    const checked = withModelEffort(sends, reachableFeeds(sends.machine, machineOptions, sends.kind));
+    const prepared = prepareSpawnDraft(checked, snapshot, selectedMachineOption, kindAvailable, bypass);
     if (typeof prepared === "string") {
       setLocalError(prepared);
       return;
@@ -973,7 +981,7 @@ export function SpawnForm({
       return;
     }
     if (bypassToConfirm !== null && spawnSubmitStep(bypassToConfirm, true) === "send") {
-      onSubmit?.(withModelEffort(bypassToConfirm, machineFeed), ...retryArgs);
+      onSubmit?.(withModelEffort(bypassToConfirm, reachableFeeds(bypassToConfirm.machine, machineOptions, bypassToConfirm.kind)), ...retryArgs);
     }
     setBypassToConfirm(null);
   };
@@ -1046,7 +1054,7 @@ export function SpawnForm({
               <option key={agentKind} value={agentKind}>{agentKind}</option>
             ))}
           </select>
-          <AgentKindPresenceNotice selectedMachineOption={selectedMachineOption} automatic={automatic} machineOptions={machineOptions} />
+          <AgentKindPresenceNotice selectedMachineOption={selectedMachineOption} />
           {fieldError(pendingRecord, "kind") === null ? null : (
             <span className="text-step--1 text-caution" role="alert">{fieldError(pendingRecord, "kind")}</span>
           )}
@@ -1054,7 +1062,7 @@ export function SpawnForm({
 
         {pendingRecord?.status === "confirm" ? null : <LaunchRouteNotice view={routeView} />}
 
-        <ModelAndEffortFields kind={selectedAgentKind} draft={draft} machineFeed={selectedMachineOption?.feed} disabled={isPending} onChange={updateDraft} />
+        <ModelAndEffortFields kind={selectedAgentKind} draft={draft} machineFeed={selectedMachineOption?.feed} effortFeeds={reachableFeeds(draft.machine, machineOptions, draft.kind)} disabled={isPending} onChange={updateDraft} />
 
         <WorkingDirectoryPicker
           key={draft.machine}

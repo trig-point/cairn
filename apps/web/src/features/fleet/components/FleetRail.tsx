@@ -1,7 +1,6 @@
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
 import { permissionLabel } from "../../../shared/fleet/permissionMode.ts";
-import { waitingOnRun } from "@cairn/contract";
 import { cloneElement, Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -52,8 +51,7 @@ import {
 } from "../../../shared/fleet/selection.js";
 import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
 import { markedRole, ROLE_MARKS } from "../../../shared/fleet/roleMarks.ts";
-import { asksAbove, laneLineParts, ownWord, railWord, type LinePart } from "../railCardWords.ts";
-import type { StatusWord } from "../../../shared/fleet/statusWord.ts";
+import { agentWord, asksAbove, laneLineParts, unsaidText, type AgentWord, type LinePart } from "../railCardWords.ts";
 import { RailFittedLine, RailLaneLine } from "./RailFittedLine.tsx";
 import type {
   AgentGroup,
@@ -172,20 +170,19 @@ function renderStuckRow(
   );
 }
 
-/** Why a screen is unread is a hover on the word, so a screen reader gets it as text. */
-function renderUnreadReason(row: AgentRow, status: StatusWord): React.JSX.Element | null {
-  return row.assignment === "unknown" && row.feed === "live"
-    ? <span className="fleet-rail__hidden-text">{`: ${status.title}`}</span>
-    : null;
+/** What the word's hover adds, such as why a screen is unread, so a screen reader gets it as text. */
+function renderUnsaid(status: AgentWord): React.JSX.Element | null {
+  const unsaid = unsaidText(status);
+  return unsaid === null ? null : <span className="fleet-rail__hidden-text">{`: ${unsaid}`}</span>;
 }
 
-function renderStatus(row: AgentRow, status: StatusWord = railWord(row)): React.JSX.Element {
-  const run = waitingOnRun(status.word === "waiting on run", row.activeRun);
+function renderStatus(row: AgentRow, status: AgentWord = agentWord(row, false)): React.JSX.Element {
+  const { run } = status;
   if (run !== undefined) {
-    const text = run.elapsedSeconds === null ? run.label : `${run.label}, ${formatQuietAge(run.elapsedSeconds)}`;
+    const text = [run.label, run.age].filter(Boolean).join(", ");
     return (
       <span className="fleet-rail__row-status">
-        <span className={`state status--${status.tone}`} title={`waiting on run: ${text}`}>waiting on run</span>
+        <span className={`state status--${status.tone}`} title={status.title}>{status.word}</span>
         <span data-drop={1}> · <span className="num quieter">{text}</span></span>
       </span>
     );
@@ -194,7 +191,7 @@ function renderStatus(row: AgentRow, status: StatusWord = railWord(row)): React.
   return (
     <span className="fleet-rail__row-status">
       <span className={`state status--${status.tone}`} title={status.title}>{status.word}</span>
-      {renderUnreadReason(row, status)}
+      {renderUnsaid(status)}
       {/* A time with no room leaves whole, never cut to dots. */}
       {detail === null ? null : <span data-drop={1}> · {detail}</span>}
     </span>
@@ -358,7 +355,7 @@ interface CardReading {
   readonly hover: ReturnType<typeof rowHover>;
   /** Null for a group with no orchestrator of its own, a stub included. */
   readonly orchestrator: AgentRow | null;
-  readonly own: StatusWord | null;
+  readonly own: AgentWord | null;
   readonly permission: string | null;
   readonly lanes: readonly AgentRow[];
   /** The orchestrators a closed card hides that ask or are blocked. */
@@ -371,14 +368,14 @@ function showsCounts({ lanes, waiting }: CardReading): boolean {
 }
 
 /** An orchestrator's own word as a dot in the gap. `spare` stays hidden while the word has room. */
-function renderCardDot(row: AgentRow, word: StatusWord, spare: boolean): React.JSX.Element {
+function renderCardDot(word: AgentWord, spare: boolean): React.JSX.Element {
   return (
     <span className={`fleet-rail__card-dot status--${word.tone}${spare ? " fleet-rail__card-dot--spare" : ""}`}
       title={word.title} aria-hidden={spare ? "true" : undefined}>
       <span className="fleet-rail__state-dot" aria-hidden="true" />
       {spare ? null : (
         <span className="fleet-rail__hidden-text">
-          {word.word === "unknown" || (row.assignment === "unknown" && row.feed === "live") ? word.title : word.word}
+          {word.title === word.word ? word.word : [word.word, unsaidText(word)].filter(Boolean).join(": ")}
         </span>
       )}
     </span>
@@ -396,14 +393,14 @@ function renderCardHead(card: CardReading): React.JSX.Element {
       {renderRowName(label, context.band, "name", hover.title)}
       {/* After the name, so that they are read after it; both stand in the gap before the name. */}
       {role === undefined ? null : <RoleMark role={role} hiddenClassName="fleet-rail__hidden-text" />}
-      {word === null || orchestrator === null ? null : renderCardDot(orchestrator, word, full)}
+      {word === null || orchestrator === null ? null : renderCardDot(word, full)}
       {behavior.isNavigable ? null : (
         <span aria-hidden="true" className="fleet-rail__group-disclosure">
           {isExpanded ? "⌄" : "›"}
         </span>
       )}
       {word !== null && orchestrator !== null && full ? (
-        <span data-drop="2" className={`state status--${word.tone}`} title={word.title}>{word.word}{renderUnreadReason(orchestrator, word)}</span>
+        <span data-drop="2" className={`state status--${word.tone}`} title={word.title}>{word.word}{renderUnsaid(word)}</span>
       ) : null}
       {orchestrator !== null && full ? renderBypassMark(orchestrator) : null}
     </RailFittedLine>
@@ -411,7 +408,7 @@ function renderCardHead(card: CardReading): React.JSX.Element {
 }
 
 /** The second line of a card with no lanes: the orchestrator's marks and its own state. */
-function renderOwnState(orchestrator: AgentRow, own: StatusWord, permission: string | null, context: RailRenderContext): React.JSX.Element {
+function renderOwnState(orchestrator: AgentRow, own: AgentWord, permission: string | null, context: RailRenderContext): React.JSX.Element {
   return (
     <>
       {renderMarks(orchestrator, context)}
@@ -501,7 +498,7 @@ function renderGroupRow(
     .filter(Boolean)
     .join(" ");
   const orchestrator = group.orchestrator === null || group.orchestrator.isParentStub === true ? null : group.orchestrator;
-  const own = orchestrator === null ? null : ownWord(orchestrator);
+  const own = orchestrator === null ? null : agentWord(orchestrator, true);
   const permission = orchestrator === null ? null : permissionLabel(orchestrator);
   const named = rowHover(group.orchestrator, groupLabel, context, groupRowBehavior.preSessionOpens);
   // The symbol is in the gap, outside the button's own hover, so the hover says the word too.

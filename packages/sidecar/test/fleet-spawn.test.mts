@@ -14,7 +14,7 @@ import { FeedConsumer } from "../src/feed/index.ts";
 import { readFleetOccupancy } from "../src/feed/lane-counts.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { FeedLeaseRouterController, type RouterHandlerContext } from "../src/router/index.ts";
-import { GATEWAY_UNREACHABLE_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "../src/spawn/start-refusal-codes.ts";
+import { GATEWAY_UNREACHABLE_FAILURE, GEMINI_MODEL_MISMATCH_FAILURE, GEMINI_REFUSED_FAILURE, GEMINI_UNCONFIRMED_FAILURE } from "../src/spawn/start-refusal-codes.ts";
 import {
   SpawnAdapterFailure,
   SpawnHandler,
@@ -2253,3 +2253,270 @@ for (const [title, mode, refusedTeam] of [
     }
   });
 }
+
+void test("a Gemini model mismatch refuses the start with both models, closes only when ended, and replays after a restart", async () => {
+  const makeHarness = () => {
+    const harness = spawnHarness(SPAWN_NODE_ID, {
+      protocolFor: () => CONNECTOR_PROTOCOL_VERSION_MIN,
+      managedRouteFor: () => ({ label: "Gemini gateway", revision: "fixture" }),
+      geminiRouteFor: () => ({ route: "configured", label: "Gemini gateway" }),
+    });
+    for (const capabilities of [harness.capabilities, harness.offered]) capabilities.add("agent.start.attempt");
+    return harness;
+  };
+  const makeHandler = (harness: ReturnType<typeof spawnHarness>) => new SpawnHandler({
+    accountRefusalFor: () => undefined,
+    machines: { isConnected: () => true },
+    port: harness.port,
+    directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+    parentRoster: () => [{
+      nodeId: SPAWN_NODE_ID, agentId: "parent-agent", name: "parent-orch", parentAgentId: null, role: "orchestrator",
+    }],
+    startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+  });
+  const geminiRequester = {
+    ...SPAWN_REQUESTER,
+    profile: null,
+    profileException: "gemini" as const,
+    expectedRoute: { kind: "gemini" as const, route: { label: "Gemini gateway", revision: "fixture" } },
+  };
+
+  for (const agentEnded of [true, false]) {
+    const harness = makeHarness();
+    harness.dispatcher.queue("agent.start", {
+      outcome: "refused",
+      reason: {
+        code: "gemini-model-mismatch",
+        requestedModel: "gemini-3.1-flash-lite-preview",
+        actualModel: "Gemini 4 Neon (High)",
+        agentEnded,
+      },
+    });
+    const response = await makeHandler(harness).handleClientMessage(
+      { ...spawnMessage(), kind: "gemini", parentAgentId: null, model: "gemini-3.1-flash-lite-preview" },
+      geminiRequester,
+    );
+    assert.equal(response.type, "error", JSON.stringify(response));
+    assert.equal(response.daemonCode, agentEnded ? GEMINI_MODEL_MISMATCH_FAILURE : undefined, JSON.stringify(response));
+    assert.match(response.message, /Gemini 4 Neon \(High\)/u);
+    assert.match(response.message, /gemini-3\.1-flash-lite-preview/u);
+    assert.equal(harness.dispatcher.actions.includes("pane.close"), agentEnded);
+    if (!agentEnded) {
+      assert.equal(response.message, "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane.");
+    }
+  }
+
+  // Host reservation: model-mismatch with agentEnded false holds the slot even with no live list; agentEnded true releases and replays the mismatch reason.
+  const heldPool = LaneReservations.open(":memory:", { ceilings: { [SPAWN_NODE_ID]: 1 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [SPAWN_NODE_ID]: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  try {
+    const route = { label: "Gemini gateway", revision: "fixture" };
+    const heldHarness = makeHarness();
+    let settledEnded = false;
+    heldHarness.dispatcher.queue("agent.start", {
+      outcome: "refused",
+      reason: { code: "gemini-model-mismatch", requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false },
+    });
+    const heldHandler = new SpawnHandler({
+      accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: heldHarness.port, reservations: heldPool,
+      readStartAttempt: (_node, id) => Promise.resolve({
+        outcome: {
+          kind: "bound", start: "consumed",
+          pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
+          receipt: { result: { paneId: "pane-1", agentId: "terminal-1", sessionId: null } },
+          settlement: { kind: "model-mismatch", attemptId: id, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: settledEnded },
+        },
+        isCurrent: () => true,
+      }),
+      directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+      placement: { nodes: () => [SPAWN_NODE_ID], read: () => ({ leg: heldHarness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+      startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    });
+    const startId = "14a3b319-dded-49aa-b61e-47eca196ffcc";
+    const baseManaged = {
+      type: "agent.spawn.managed" as const, requestId: "req-hold-1", name: "worker-cai-7857", kind: "gemini" as const,
+      workingDirectory: WORKING_DIRECTORY, parentAgentId: null, model: "gemini-3.1-flash-lite-preview",
+      placement: { version: "1" as const, mode: "explicit" as const, nodeId: SPAWN_NODE_ID, startId },
+    };
+    const managedRequester = { ...geminiRequester, admissionOwner: "browser:operator" };
+    const preview = await heldHandler.handleManagedMessage(baseManaged, managedRequester);
+    assert.ok(preview.type === "agent.spawn.placement" && preview.offer, JSON.stringify(preview));
+    const confirmed = { ...baseManaged, placement: { ...baseManaged.placement, confirmation: preview.offer } };
+    const unproved = await heldHandler.handleManagedMessage(confirmed, managedRequester);
+    assert.partialDeepStrictEqual(unproved, { type: "agent.spawn.placement", status: "consumed" });
+    // Trigger recovery while agentEnded is false: slot must stay held even with no live list.
+    await heldHandler.handleManagedMessage({ ...baseManaged, requestId: "req-hold-1b" }, managedRequester);
+    const secondPreview = await heldHandler.handleManagedMessage({
+      ...baseManaged, requestId: "req-hold-2", name: "worker-two-cai-7857",
+      placement: { version: "1", mode: "explicit", nodeId: SPAWN_NODE_ID, startId: "24a3b319-dded-49aa-b61e-47eca196ffcc" },
+    }, managedRequester);
+    assert.partialDeepStrictEqual(secondPreview, { type: "agent.spawn.placement", status: "reusable", message: "Machine at lane capacity" });
+    // Once the agent is proved gone (agentEnded true), replay returns the mismatch reason with ended: true and frees the slot.
+    settledEnded = true;
+    const replayed = await heldHandler.handleManagedMessage({ ...baseManaged, requestId: "req-hold-3" }, managedRequester);
+    assert.partialDeepStrictEqual(replayed, {
+      type: "agent.spawn.placement", status: "replay",
+      message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview.",
+      ended: true,
+    });
+    const freedPreview = await heldHandler.handleManagedMessage({
+      ...baseManaged, requestId: "req-hold-4", name: "worker-two-cai-7857",
+      placement: { version: "1", mode: "explicit", nodeId: SPAWN_NODE_ID, startId: "34a3b319-dded-49aa-b61e-47eca196ffcc" },
+    }, managedRequester);
+    assert.ok(freedPreview.type === "agent.spawn.placement" && freedPreview.status === "confirm", JSON.stringify(freedPreview));
+  } finally {
+    heldPool.close();
+  }
+
+  // Unended mismatch saves the mismatch line on the reservation so a repeat names both models and pane, and a closed pane frees the slot through checkPaneGone.
+  const gonePool = LaneReservations.open(":memory:", { ceilings: { [SPAWN_NODE_ID]: 1 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [SPAWN_NODE_ID]: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  try {
+    const route = { label: "Gemini gateway", revision: "fixture" };
+    const goneHarness = makeHarness();
+    let paneClosed = false;
+    goneHarness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "connector restarted" });
+    const goneHandler = new SpawnHandler({
+      accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: goneHarness.port, reservations: gonePool,
+      readStartAttempt: async (_node, id) => {
+        const baseProof = {
+          outcome: {
+            kind: "bound" as const, start: "consumed" as const,
+            pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
+            receipt: { result: { paneId: "pane-1", agentId: "terminal-1", sessionId: null } },
+            foreground: { kind: "gemini" as const, name: "worker-gone-cai-7857", sequence: 1 },
+            settlement: { kind: "model-mismatch" as const, attemptId: id, requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: false },
+          },
+          isCurrent: () => true,
+        };
+        goneHarness.dispatcher.queue("terminal.list", {
+          outcome: "ok",
+          result: { panes: [{ paneId: "pane-1", state: paneClosed ? "gone" : "open" }] },
+        });
+        return await goneHarness.port.checkPaneGone({
+          phase: "start",
+          request: { nodeId: SPAWN_NODE_ID },
+          binding: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
+        }, baseProof);
+      },
+      directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+      placement: { nodes: () => [SPAWN_NODE_ID], read: () => ({ leg: goneHarness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+      startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    });
+    const managedRequester = { ...geminiRequester, admissionOwner: "browser:operator" };
+    const baseGone = {
+      type: "agent.spawn.managed" as const, requestId: "req-gone-1", name: "worker-gone-cai-7857", kind: "gemini" as const,
+      workingDirectory: WORKING_DIRECTORY, parentAgentId: null, model: "gemini-3.1-flash-lite-preview",
+      placement: { version: "1" as const, mode: "explicit" as const, nodeId: SPAWN_NODE_ID, startId: "44a3b319-dded-49aa-b61e-47eca196ffcc" },
+    };
+    const preview = await goneHandler.handleManagedMessage(baseGone, managedRequester);
+    assert.ok(preview.type === "agent.spawn.placement" && preview.offer);
+    await goneHandler.handleManagedMessage({ ...baseGone, placement: { ...baseGone.placement, confirmation: preview.offer } }, managedRequester);
+    // Repeat while still running: host sees the mismatch settlement, saves its line on the row, and names both models + pane instead of "unconfirmed".
+    const repeatWhileHeld = await goneHandler.handleManagedMessage({ ...baseGone, requestId: "req-gone-2" }, managedRequester);
+    assert.partialDeepStrictEqual(repeatWhileHeld, {
+      type: "agent.spawn.placement",
+      status: "replay",
+      reason: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane.",
+    });
+    const heldReply = await goneHandler.handleManagedMessage({
+      ...baseGone, requestId: "req-gone-3", name: "worker-next-cai-7857",
+      placement: { version: "1", mode: "explicit", nodeId: SPAWN_NODE_ID, startId: "54a3b319-dded-49aa-b61e-47eca196ffcc" },
+    }, managedRequester);
+    assert.partialDeepStrictEqual(heldReply, { type: "agent.spawn.placement", status: "reusable", message: "Machine at lane capacity" });
+    paneClosed = true;
+    await goneHandler.handleManagedMessage({ ...baseGone, requestId: "req-gone-4" }, managedRequester);
+    const freedReply = await goneHandler.handleManagedMessage({
+      ...baseGone, requestId: "req-gone-5", name: "worker-next-cai-7857",
+      placement: { version: "1", mode: "explicit", nodeId: SPAWN_NODE_ID, startId: "64a3b319-dded-49aa-b61e-47eca196ffcc" },
+    }, managedRequester);
+    assert.ok(freedReply.type === "agent.spawn.placement" && freedReply.status === "confirm", JSON.stringify(freedReply));
+  } finally {
+    gonePool.close();
+  }
+
+  // modelUnchecked in the saved start receipt survives recovery into AgentSpawnedMessage.
+  const uncheckedPool = LaneReservations.open(":memory:", { ceilings: { [SPAWN_NODE_ID]: 2 }, loadAllowsStart: () => true },
+    () => ({ nodes: { [SPAWN_NODE_ID]: { slotOccupancy: 0, launchCredits: [] } } }) as unknown as ReturnType<Parameters<typeof LaneReservations.open>[2]>);
+  try {
+    const route = { label: "Gemini gateway", revision: "fixture" };
+    const uncheckedHarness = makeHarness();
+    uncheckedHarness.dispatcher.queue("agent.start", { outcome: "unknown", cause: "connector restarted" });
+    const liveAgent = {
+      type: "agent.state" as const, nodeId: SPAWN_NODE_ID, agentId: "terminal-1", paneId: "pane-1",
+      occurrenceId: "occ-unchecked-1", agentName: "worker-unchecked-cai-7857", agentKind: "gemini" as const,
+      sessionId: "sess-unchecked-1", state: "idle" as const, inputReady: true, updatedAt: new Date().toISOString(),
+      sequence: 2,
+    };
+    const uncheckedHandler = new SpawnHandler({
+      accountRefusalFor: () => undefined, machines: { isConnected: () => true }, port: uncheckedHarness.port, reservations: uncheckedPool,
+      readStartAttempt: (_node, id) => Promise.resolve({
+        outcome: {
+          kind: "bound", start: "consumed",
+          pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
+          receipt: { result: { paneId: "pane-1", agentId: "terminal-1", sessionId: "sess-unchecked-1", modelUnchecked: true } },
+          settlement: { kind: "ready", attemptId: id, process: "running", sequence: 2, name: "worker-unchecked-cai-7857" },
+        },
+        isCurrent: () => true,
+      }),
+      directoryResolver: PASS_THROUGH_DIRECTORY_RESOLVER,
+      placement: { nodes: () => [SPAWN_NODE_ID], read: () => ({ leg: uncheckedHarness.currentLeg(), daemonGeneration: 1, runtime: "1.0.0", route }) },
+      startTimeoutMs: 5_000, readinessTimeoutMs: 1_000, daemonCallTimeoutMs: 1_000,
+    });
+    const managedRequester = { ...geminiRequester, admissionOwner: "browser:operator" };
+    const baseUnchecked = {
+      type: "agent.spawn.managed" as const, requestId: "req-unch-1", name: "worker-unchecked-cai-7857", kind: "gemini" as const,
+      workingDirectory: WORKING_DIRECTORY, parentAgentId: null, model: "gemini-3.1-flash-lite-preview",
+      placement: { version: "1" as const, mode: "explicit" as const, nodeId: SPAWN_NODE_ID, startId: "74a3b319-dded-49aa-b61e-47eca196ffcc" },
+    };
+    const preview = await uncheckedHandler.handleManagedMessage(baseUnchecked, managedRequester);
+    assert.ok(preview.type === "agent.spawn.placement" && preview.offer);
+    await uncheckedHandler.handleManagedMessage({ ...baseUnchecked, placement: { ...baseUnchecked.placement, confirmation: preview.offer } }, managedRequester);
+    uncheckedPool.observe(SPAWN_NODE_ID, {
+      position: { sessionId: "obs-1", sequence: 2 },
+      agents: [liveAgent],
+      sessionWorkspaces: new Map([["pane-1", "workspace-1"]]),
+      readyRows: new Map([["pane-1", {
+        kind: "gemini", name: "worker-unchecked-cai-7857", sequence: 2,
+        terminalId: "terminal-1", workspaceId: "workspace-1", sessionId: "sess-unchecked-1",
+      }]]),
+    });
+    const recoveredReply = await uncheckedHandler.handleManagedMessage({ ...baseUnchecked, requestId: "req-unch-2" }, managedRequester);
+    assert.partialDeepStrictEqual(recoveredReply, {
+      type: "agent.spawn.placement",
+      status: "replay",
+      result: { paneId: "pane-1", modelUnchecked: true },
+    });
+  } finally {
+    uncheckedPool.close();
+  }
+
+  // Connector restart between agent.start and its reply recovers the recorded mismatch refusal, never "started".
+  const restarted = makeHarness();
+  restarted.dispatcher.queue("agent.start", { outcome: "unknown", cause: "connector restarted" });
+  restarted.dispatcher.queue("agent.start.attempt", {
+    outcome: "ok",
+    result: {
+      kind: "bound", start: "consumed",
+      pane: { workspaceId: "workspace-1", paneId: "pane-1", terminalId: "terminal-1" },
+      receipt: { result: { paneId: "pane-1", agentId: "terminal-1", sessionId: null } },
+      settlement: {
+        kind: "model-mismatch", attemptId: "attempt-1",
+        requestedModel: "gemini-3.1-flash-lite-preview", actualModel: "Gemini 4 Neon (High)", agentEnded: true,
+      },
+    },
+  });
+  const reservation: LaneReservation = {
+    id: "attempt-1", dispatched: () => true, beforeCreate: () => undefined, createNotSent: () => undefined,
+    bind: () => undefined, beforeStart: () => undefined, delivered: () => undefined,
+    canClose: () => true, closed: () => undefined, finish: () => undefined, failure: () => undefined,
+  };
+  const recovered = await makeHandler(restarted).handleClientMessage(
+    { ...spawnMessage(), kind: "gemini", parentAgentId: null, model: "gemini-3.1-flash-lite-preview" },
+    { ...geminiRequester, reservation },
+  );
+  assert.equal(recovered.type, "error");
+  assert.equal(recovered.daemonCode, GEMINI_MODEL_MISMATCH_FAILURE);
+  assert.match(recovered.message, /Gemini 4 Neon \(High\)/u);
+  assert.match(recovered.message, /gemini-3\.1-flash-lite-preview/u);
+});
