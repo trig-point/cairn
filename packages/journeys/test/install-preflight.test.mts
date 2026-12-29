@@ -132,12 +132,12 @@ $taskCases = foreach ($case in 'missing-folder', 'single-task', 'second-pause', 
     default { @{ 'Windows Defender Cache Maintenance' = $true; 'Windows Defender Cleanup' = $true } }
   }
   if ($case -eq 'backup-without-list') {
-    $script:keys[$maintenancePath] = @{ MaintenanceDisabled = 0 }
     $script:keys[$backupPath] = @{
       $runId = (@{
         UsoSvc = @{ mode = 'Disabled'; status = 'Stopped' }
         wuauserv = @{ mode = 'Disabled'; status = 'Stopped' }
         store = $null
+        maintenance = $null
         quick = $false
         full = $false
       } | ConvertTo-Json -Compress)
@@ -235,15 +235,9 @@ $waits = foreach ($case in @{ name = 'late'; reads = 'off', 'throws' }, @{ name 
       taskRowPause: "FAIL: Defender scheduled tasks: the saved settings have no defenderTasks",
       taskRowRestore: "FAIL: Defender scheduled tasks: the saved settings have no defenderTasks",
       rows: [WINDOWS_MAINTENANCE_ROWS, WINDOWS_MAINTENANCE_ROWS],
-      pauseFailures: [
-        "FAIL: Automatic maintenance disabled: the saved settings have no maintenance",
-        "FAIL: Defender scheduled tasks: the saved settings have no defenderTasks",
-      ],
-      restoreFailures: [
-        "FAIL: Automatic maintenance disabled: the saved settings have no maintenance",
-        "FAIL: Defender scheduled tasks: the saved settings have no defenderTasks",
-      ],
-      maintenanceValue: 0, taskCallCount: 0, backupRemoved: false,
+      pauseFailures: ["FAIL: Defender scheduled tasks: the saved settings have no defenderTasks"],
+      restoreFailures: ["FAIL: Defender scheduled tasks: the saved settings have no defenderTasks"],
+      maintenanceValue: null, taskCallCount: 0, backupRemoved: false,
     },
   ]);
   assert.deepEqual(report.waits, [
