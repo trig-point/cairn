@@ -4079,3 +4079,29 @@ void test("Muse accepts read-only workspace search tool with a view and still re
     assert.match(blockedOutcome.reason, /^CLI tool configuration is unqualified:/u, disallowed);
   }
 });
+
+void test("Muse Ember confirms its bare model ID with contributor mode on and still refuses mismatches", () => {
+  const runEmber = (observedModel: string, contributorMode: boolean) => {
+    const capture = captureSeatOutput("muse", "muse-ember-1.1", "", [], contributorMode);
+    for (const [payload_type, payload] of [
+      ["run.model.configured", { model_id: "muse-ember-1.1" }],
+      ["task.lifecycle.side_effect_intent", { event: { operation: "model.meta.response" } }],
+      ["task.lifecycle.status", { event: { details: { phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model: observedModel, stream: { last_wire_event_type: "response.completed" } } }] } } }],
+      ["run.terminal.completed", { terminal: "completed", reason: null, text: "Checked the committed changes thoroughly and found no defects in the implementation.\nVERDICT: SHIP" }],
+    ] as const) capture.record(JSON.stringify({ payload_type, payload }));
+    return capture.finish({ code: 0, diagnostic: "", droppedRow: false });
+  };
+  const on = runEmber("muse-ember-1.1", true);
+  assert.equal(on.status, "reviewed", JSON.stringify(on));
+  assert.equal(on.observedModel, "muse-ember-1.1");
+  assert.equal(on.contributorMode, true);
+  const off = runEmber("muse-ember-1.1", false);
+  assert.equal(off.status, "reviewed", JSON.stringify(off));
+  assert.equal(off.observedModel, "muse-ember-1.1");
+  assert.equal(off.contributorMode, false);
+  for (const wrong of ["muse-ember-1.1-contributor", "muse-wonder-1.0"] as const) {
+    const refused = runEmber(wrong, true);
+    assert.equal(refused.status, "config_error", wrong);
+    assert.equal(refused.reason, "CLI did not confirm the requested model", wrong);
+  }
+});

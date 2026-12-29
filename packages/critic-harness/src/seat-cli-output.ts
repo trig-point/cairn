@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
-import type { ReviewPool, SeatOutcome, SeatUsage } from "@cairn/contract/review-panel";
+import { museEmberReviewSeatId, type ReviewPool, type SeatOutcome, type SeatUsage } from "@cairn/contract/review-panel";
 import { seatFailureReason, type CliSeatCapture } from "./seat-cli-process.ts";
 import { committedServerName, committedToolPrefix, isAccountGuard, permittedClaudePlugins } from "./seat-cli-profile.ts";
 import { readPathKey } from "./seat-snapshot.ts";
@@ -359,7 +359,8 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
   toolFree: boolean | readonly string[] = false, contributorMode = false,
   onCodexStreamReset?: (marker: { usage: SeatUsage | null }) => void,
   onFileRead?: (path: string) => void, viewRoot?: string): CliSeatCapture {
-  const expectedMuseModel = contributorMode ? `${model}-contributor` : model;
+  // Muse Ember reports its bare model ID even with contributor mode on; earlier Muse models append -contributor.
+  const expectedMuseModel = contributorMode && model !== museEmberReviewSeatId ? `${model}-contributor` : model;
   const tools = Array.isArray(toolFree) ? toolFree : [];
   const tally = createToolTally();
   const trackRead = onFileRead && createReadTracker(onFileRead, viewRoot);
