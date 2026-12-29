@@ -243,7 +243,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the designated host, writes pass a secret scan, then await approval or go live. Agents read guides, record design decisions, look up PR owners and submit workflow changes (except on Mac hosts). Agents read lane model settings from the host or a saved copy. The named director saves them. Non-lanes get Tracked Work, role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
+      "details": "Setup registers it. The connector passes it to Codex lanes. The host reads the corpus. Members use their connector and sidecar except for aidb_conventions. On the designated host, writes pass a secret scan, then await approval or go live. Agents read guides, record or pivot design decisions, look up PR owners and submit workflow changes (except on Mac hosts). Agents read lane model settings from the host or a saved copy. The named director saves them. Non-lanes get Tracked Work, role, crew and endpoint changes (pane checked off Mac hosts), repo renames, CLI repair checks and ready tickets.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -818,7 +818,7 @@
       "name": "Uplink",
       "technology": "ws client",
       "description": "Dials the sidecar with the machine credential and keeps the link alive.",
-      "details": "WebSocket pings detect dead links behind a proxy. Heartbeats carry load, gateway health and which agents get Cairn's tools. They also ask how a move ended if the local record still shows it open. When usage reporting is enabled, the uplink publishes balancer account limits every minute. Admins use it to manage codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Google sign-in, and Gemini and paid keys. It reads Google account and Gemini key request counts on demand, reports refused connections and reconnects after a close.",
+      "details": "Pings keep the WebSocket live behind a proxy. Heartbeats carry load, gateway health and agent tools, and ask how a locally open move ended. Usage reporting publishes balancer limits every minute. Settings manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. On request, the uplink reads Google and Gemini key counts and asks the balancer for Google limits. An unfinished limits request blocks further ones until the container restarts or google-limits.json is removed. Refused dials report why; closes redial.",
       "parent": "connector",
       "pointers": [
         {
@@ -2157,6 +2157,10 @@
         {
           "path": "packages/connector/src/uplink/gateway-endpoints.ts",
           "symbol": "export function createGatewayEndpoints("
+        },
+        {
+          "path": "packages/connector/src/uplink/google-limits.ts",
+          "symbol": "export function createGoogleLimits("
         }
       ]
     },
@@ -2460,7 +2464,7 @@
       "from": "cli",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "cairn decision: records and lists design decisions",
+      "label": "cairn decision: records, lists and pivots design decisions",
       "pointers": [
         {
           "path": "packages/cli/src/decision-command.ts",

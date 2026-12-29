@@ -3,7 +3,8 @@ import {
   ASK_TEXT_MAX_CHARS, comparedQuote, PROMPT_SENDER_ID_PATTERN, quoteHasGap, quoteStandsIn, RECEIPT_LIST_CHARS,
   type DesignDecisionReceipt, type ReceiptCheck, type ReceiptCheckRequestMessage, type ReceiptCheckResultMessage, type ReceiptSource,
 } from "@cairn/contract";
-import { readDesignDecisionsInForce, saveReceiptCheck, type CheckedDesignDecision } from "./design-decision-store.ts";
+import { answeredCheck } from "./answer-words.ts";
+import { checkedWords, readDesignDecisionsInForce, saveReceiptCheck, type CheckedDesignDecision } from "./design-decision-store.ts";
 import { isCurrentLane } from "./operator-asks.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { holdsKey, type KeptWords, type SenderIdentityStore } from "./sender-identity.ts";
@@ -18,7 +19,7 @@ export type ReceiptCheckOptions = Readonly<{
 }>;
 
 type StoredAnswer = Readonly<{
-  title: string; body: string; status: string; answer?: string; answeredOption?: string | null;
+  title: string; body: string; status: string; answer?: string; answeredOption?: string | null; answeredAt?: string;
 }>;
 
 function wordsProblem(words: string): string | undefined {
@@ -51,28 +52,14 @@ function messageCheck(identities: ReceiptCheckOptions["identities"], id: string,
   return quoteStandsIn(words, text) ? { result: "found", how: "said", ...shown(text) } : { result: "not-in-words", ...shown(text) };
 }
 
-/** The page sends the clicked option and the typed part as "option: typed". */
-function typedPart(answer: string, option: string): string {
-  if (answer === option) return "";
-  return answer.startsWith(`${option}: `) ? answer.slice(option.length + 2) : answer;
-}
-
-function answerResult(words: string, answer: string, option: string | null | undefined): ReceiptCheck {
-  if (option === undefined) return quoteStandsIn(words, answer) ? { result: "found", how: "not-known" } : { result: "not-in-words" };
-  if (quoteStandsIn(words, option === null ? answer : typedPart(answer, option))) return { result: "found", how: "said" };
-  // A quote of the whole answer holds words that were only clicked.
-  const chosen = option !== null && (quoteStandsIn(words, option) || quoteStandsIn(words, answer));
-  return chosen ? { result: "found", how: "chosen" } : { result: "not-in-words" };
-}
-
 function askCheck(db: DatabaseSync, id: string, words: string): ReceiptAnswer | ReceiptRefusal {
   const row = db.prepare("SELECT record FROM asks WHERE id = ?").get(id.toLowerCase());
   if (row === undefined) return { refused: "The host knows no question with that ID" };
   const { title, body, status, answer, answeredOption } = JSON.parse(String(row.record)) as StoredAnswer;
   if (status !== "answered" || answer === undefined) return { refused: "That question has no answer" };
   const question = `${title}\n\n${body}`;
-  if (holdsKey(answer) || holdsKey(question)) return { result: "unreadable", reason: "key" };
-  return { ...answerResult(words, answer, answeredOption), ...shown(answer), question };
+  const check = answeredCheck(words, { question, answer, option: answeredOption });
+  return check.reason === "key" ? check : { ...check, ...shown(answer), question };
 }
 
 /** Answers at once, from the host's own stores. A store that cannot be read gives "not checked". */
@@ -90,6 +77,25 @@ export function checkReceipt(options: ReceiptCheckOptions, receipt: DesignDecisi
   }
 }
 
+/** When the host recorded the receipt's message or answer (epoch ms), or undefined when none is known. */
+export function receiptToldAt(options: ReceiptCheckOptions, receipt: DesignDecisionReceipt): number | undefined {
+  if (receipt.kind === "none") return undefined;
+  try {
+    if (receipt.kind === "message") {
+      const time = PROMPT_SENDER_ID_PATTERN.test(receipt.id) ? options.identities.keptWords(receipt.id)?.recordedAt : undefined;
+      return typeof time === "number" && Number.isFinite(time) ? time : undefined;
+    }
+    const row = options.database()?.prepare("SELECT record FROM asks WHERE id = ?").get(receipt.id.toLowerCase());
+    if (row === undefined) return undefined;
+    const { status, answeredAt } = JSON.parse(String(row.record)) as StoredAnswer;
+    const time = status === "answered" && typeof answeredAt === "string" ? Date.parse(answeredAt) : Number.NaN;
+    return Number.isNaN(time) ? undefined : time;
+  } catch (error) {
+    options.onError(error);
+    return undefined;
+  }
+}
+
 const canChange = ({ result, reason }: ReceiptCheck) => result === "not-checked" || reason === "before-version";
 
 /** Reads again each result that can still change, and gives back the entries. A source that is gone leaves the result. */
@@ -101,7 +107,7 @@ export function recheckReceipts(options: ReceiptCheckOptions): ReturnType<typeof
   try {
     const db = options.database();
     for (const { entry, check } of inForce.decisions.filter((decision) => canChange(decision.check))) {
-      const next = checkReceipt(options, entry.receipt, entry.words);
+      const next = checkReceipt(options, entry.receipt, checkedWords(entry));
       // A read that failed says nothing, so what was stored stays.
       if (db === undefined || "refused" in next || next.result === "not-checked" || (next.result === check.result && next.reason === check.reason)) continue;
       saveReceiptCheck(db, entry.id, next, (options.now ?? (() => new Date()))());
@@ -133,7 +139,7 @@ export function sourceTexts(answer: ReturnType<typeof checkReceipt>): ReceiptSou
 
 /** The entry with the whole message beside it, read from its row; no second copy is kept. */
 export function withSource(options: ReceiptCheckOptions, decision: CheckedDesignDecision): CheckedDesignDecision & { check: CheckedDesignDecision["check"] & ReceiptSource } {
-  const source = sourceTexts(checkReceipt(options, decision.entry.receipt, decision.entry.words));
+  const source = sourceTexts(checkReceipt(options, decision.entry.receipt, checkedWords(decision.entry)));
   if (source === undefined) return decision;
   return { ...decision, check: { ...decision.check, ...source } };
 }

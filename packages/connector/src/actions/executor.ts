@@ -2071,7 +2071,7 @@ export class ActionExecutor {
     if (port === undefined) return { status: "unavailable", reason: "not-in-gateway" };
     if (this.gatewaysClosed?.() === true) return { status: "unavailable", reason: "container-stopped" };
     if (request.op === "list") return await port.list(signal);
-    if (request.op === "usage") return await accounts.gemini!.usage(signal);
+    if (request.op === "usage") return await accounts.gemini!.usage(signal, request.limits);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
