@@ -1476,7 +1476,7 @@ void test("a confirmed brief is saved for its own claimed start only, and a fail
 
 type SlotPhase = "create" | "start" | "live";
 type SlotEvidence = Readonly<{
-  sessions?: readonly (string | null)[]; pane?: "absent" | "listed"; stale?: true; deferred?: true; restarting?: true; onboarding?: true;
+  sessions?: readonly (string | null)[]; pane?: "absent" | "listed"; stale?: true; deferred?: true; onboarding?: true;
   proof?: (attemptId: string) => RecoveredAttempt;
 }>;
 const current = () => true;
@@ -1508,7 +1508,6 @@ const slotRule: readonly [SlotPhase, string, SlotEvidence, "held" | "freed"][] =
   ["live", "only another known session", { sessions: ["other"] }, "freed"],
   ["live", "another and the same session", { sessions: ["other", "session"] }, "held"],
   ["live", "a deferred terminal", { pane: "absent", deferred: true }, "held"],
-  ["live", "a restart under way", { pane: "absent", restarting: true }, "held"],
   ["live", "another session on an onboarding claim", { sessions: ["other"], onboarding: true }, "held"],
   ["live", "an absent pane on an onboarding claim", { pane: "absent", onboarding: true }, "freed"],
 ];
@@ -1525,7 +1524,6 @@ async function slotOutcome(phase: SlotPhase, evidence: SlotEvidence): Promise<"h
     if (phase !== "create") hold.beforeStart({ cairnAgentId: "identity" });
     hold.finish();
     if (phase === "live") observe(pool, 1, true);
-    if (evidence.restarting) pool.holdRestart(nodeId, agent.occurrenceId);
     if (evidence.proof !== undefined) await pool.recover(() => Promise.resolve(evidence.proof!(hold.id)));
     else {
       const agents = (evidence.sessions ?? []).map((sessionId, index) =>
@@ -2101,4 +2099,36 @@ void test("a list from a machine that cannot tell leaves the lane held", async (
   // As after a host restart: a list from a machine that has never said which switches are open.
   rig.pool.observe(nodeId, { position: { sessionId: "feed-later", sequence: 1 }, agents: [], panes: new Set(), deferred: undefined });
   assert.equal(rig.readFields("req-switch").phase, "live");
+});
+
+void test("an attempt counts as earlier work only once it went live before the start, never the start's own", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const claimed = pool.claim(request, { ...caller, ticket: "CAI-1" });
+    assert.ok(claimed !== undefined && "reserve" in claimed);
+    const hold = claimed.reserve();
+    hold.beforeCreate();
+    hold.bind(binding);
+    hold.beforeStart({ cairnAgentId: agent.cairnAgentId });
+    const ask = (attemptId: string | undefined, beforeMs = Number.MAX_SAFE_INTEGER, keys = ["CAI-1"]) => pool.workedOn({ startId: "s", attemptId, keys, beforeMs });
+    assert.equal(ask(undefined), "unread");
+    hold.finish();
+    observe(pool, 1, true);
+    assert.deepEqual([ask(undefined), ask(hold.id), ask(undefined, 0), ask(undefined, undefined, ["CAI-2"])], ["yes", "no", "no", "no"]);
+  } finally { pool.close(); }
+});
+
+void test("a replied attempt that never read as live can't say when it came up", () => {
+  const pool = LaneReservations.open(":memory:", policy, () => reading(undefined, 0));
+  try {
+    const claimed = pool.claim(request, { ...caller, ticket: "CAI-1" });
+    assert.ok(claimed !== undefined && "reserve" in claimed);
+    const hold = claimed.reserve();
+    hold.beforeCreate();
+    hold.bind(binding);
+    hold.beforeStart({ cairnAgentId: agent.cairnAgentId });
+    hold.finish({ type: "agent.spawned", requestId: request.requestId, nodeId, name: "lane", agentId: binding.terminalId,
+      paneId: binding.paneId, sessionId: "session", occurrenceId: "occurrence", parentAgentId: null });
+    assert.equal(pool.workedOn({ startId: "s", attemptId: undefined, keys: ["CAI-1"], beforeMs: Number.MAX_SAFE_INTEGER }), "unread");
+  } finally { pool.close(); }
 });

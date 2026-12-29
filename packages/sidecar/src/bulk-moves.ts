@@ -3,9 +3,9 @@ import type { DatabaseSync } from "node:sqlite";
 import type { BulkMoveHoldResult, UplinkRefusalCode } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
 import { performance } from "node:perf_hooks";
+import { withCurrentFenceReadiness, type FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import type { AuthorityCaller, MachineAuthorityRegistry, ManagedStart } from "./connector-uplink/machine-authority.ts";
-import type { LeaseRegistry } from "./lease/index.ts";
-import { RestartHolds, type RestartEffect, type RestartPhase } from "./restart/holds.ts";
+import { RestartHolds } from "./restart/holds.ts";
 
 type SourceHold = "held" | "clear" | "unknown";
 
@@ -137,13 +137,13 @@ export class BulkMoveStore {
 }
 
 export function managedStartRefusal(nodeId: string, store: BulkMoveStore | undefined, connectorHold: string | null | undefined,
-  start?: ManagedStart, effect?: RestartEffect): UplinkRefusalCode | undefined {
+  start?: ManagedStart): UplinkRefusalCode | undefined {
   if (typeof connectorHold === "string") return "source-held";
   try {
     if (store?.active(nodeId) !== undefined) return "source-held";
-    // A switch holds only its own pane and conversation, against every start but its relaunch.
+    // A switch holds its own pane and conversation against every start.
     if (start?.action === "agent.start"
-      && store?.restarts.refusesStart(nodeId, start.paneId, start.resumeSessionId, effect) === true) return "source-held";
+      && store?.restarts.holds(nodeId, start.paneId, start.resumeSessionId) === true) return "source-held";
     return undefined;
   } catch { return "internal"; }
 }
@@ -171,21 +171,28 @@ export class BulkMoves {
     return store === undefined ? undefined : new BulkMoves(store, authority, connectorHold, deadlineMs);
   }
 
-  public restartAdmission(leases: Pick<LeaseRegistry, "releasedOnDeparture">) {
-    return { admitRestart: (nodeId: string, target: { paneId: string; sessionId: string }, caller: AuthorityCaller) => {
-      const { leg, acknowledgedFence } = this.authority.controlReadiness(nodeId);
-      const { remoteGeneration } = this.authority.inspect(nodeId);
-      if (leg === undefined || acknowledgedFence === undefined || remoteGeneration === undefined) return undefined;
-      const canWrite = () => this.store.active(nodeId) === undefined && typeof this.connectorHold(nodeId) !== "string"
-        && this.authority.controlReadiness(nodeId).leg === leg && this.authority.inspect(nodeId).remoteGeneration === remoteGeneration;
-      const allows = (phase: RestartPhase, dispatching = false) => {
-        if (dispatching && this.connectorHold(nodeId) !== null) return false;
+  public restartAdmission({ deadlineMs, clock = () => performance.now(), timer = (callback, delayMs) => {
+    const handle = setTimeout(callback, delayMs);
+    return () => clearTimeout(handle);
+  } }: Readonly<{ deadlineMs: number; timer?: FenceReadinessTimer | undefined; clock?: (() => number) | undefined }>) {
+    return { admitRestart: async (nodeId: string, target: { paneId: string; sessionId: string }, caller: AuthorityCaller) => {
+      const { leg } = this.authority.controlReadiness(nodeId);
+      // Synchronous, so every check describes the moment the pane is held.
+      const admit = () => {
+        const { leg: current, acknowledgedFence } = this.authority.controlReadiness(nodeId);
+        const { remoteGeneration } = this.authority.inspect(nodeId);
+        if (leg === undefined || current !== leg || acknowledgedFence === undefined || remoteGeneration === undefined) return undefined;
+        const canWrite = () => this.store.active(nodeId) === undefined && typeof this.connectorHold(nodeId) !== "string"
+          && this.authority.controlReadiness(nodeId).leg === leg && this.authority.inspect(nodeId).remoteGeneration === remoteGeneration;
         const holder = this.authority.holderOf(nodeId, target.sessionId);
-        return (holder?.ownerId === caller.ownerId && holder.epoch === caller.epoch)
-          || (phase === "relaunch" && holder === undefined && leases.releasedOnDeparture(caller.sessionKey, caller.epoch));
+        return this.connectorHold(nodeId) === null && canWrite() && holder?.ownerId === caller.ownerId && holder.epoch === caller.epoch
+          ? this.store.restarts.start(nodeId, target, canWrite) : undefined;
       };
-      return this.connectorHold(nodeId) === null && canWrite() && allows("wrap-up")
-        ? this.store.restarts.start(nodeId, target, canWrite, { caller, allows }) : undefined;
+      // Control just granted has raised the fence, which the machine may not have acknowledged yet.
+      return await withCurrentFenceReadiness<ReturnType<typeof admit>>({ authority: this.authority, nodeId,
+        deadline: Deadline.after(deadlineMs, clock), timer, runReady: admit,
+        onTimedOut: () => undefined,
+        onWaitRejected: (error) => { throw error; } });
     } };
   }
 

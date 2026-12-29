@@ -1,7 +1,9 @@
 import { readdirSync } from "node:fs";
 import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER_PREFIX } from "./cairn-folders.ts";
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
+import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
+import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
 
 /** Everything on a host that an update can change. A way back after a failed update decides about each of these. */
 
@@ -72,6 +74,8 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "terminals", root: "fleet", path: ".terminals.sqlite", kind: "sqlite", after: "stays" },
   { name: "webhooks", root: "fleet", path: ".webhooks", kind: "sqlite", after: "stays" },
   { name: "images", root: "fleet", path: ".sent-images", kind: "folder", after: "stays", linked: true },
+  // A saved count would let tries already made be made again.
+  { name: "api-error-retries", root: "fleet", path: ".api-error-retries.json", kind: "file", after: "kept" },
   { name: "review-line", root: "fleet", path: ".review-line.json", kind: "file", after: "stays" },
   { name: "architecture", root: "fleet", path: ".architecture.json", kind: "file", after: "stays" },
   { name: "machine-reports", root: "fleet", path: ".machine-reports.json", kind: "file", after: "stays" },
@@ -79,11 +83,12 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "gateway-instance", root: "fleet", path: ".gateway-instance.json", kind: "file", after: again },
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
-  { name: "github-access", root: "state", path: "github-access", kind: "folder", after: "stays", keys: true },
+  { name: "local-sign-ins", root: "state", path: LOCAL_SIGN_IN_FILE_NAME, kind: "file", after: "stays" },
+  { name: "github-access", root: "state", path: GITHUB_ACCESS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-apps", root: "state", path: GITHUB_APPS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-workflow-push", root: "state", path: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
-  { name: "linear-connections", root: "state", path: "linear-connections", kind: "folder", after: "stays", keys: true },
-  { name: "linear-webhooks", root: "state", path: "linear-webhooks", kind: "folder", after: "stays", keys: true },
+  { name: "linear-connections", root: "state", path: LINEAR_CONNECTIONS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
+  { name: "linear-webhooks", root: "state", path: LINEAR_WEBHOOKS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "install-admission", root: "state", path: "install-admission", kind: "folder", after: admission },
   { name: "lane-templates", root: "config", path: "lane-templates.json", kind: "file", after: "stays" },
   { name: "machine-name", root: "config", path: "machine-name.json", kind: "file", after: "stays" },
@@ -127,6 +132,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string }>[] = [
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"] }),
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
+  ...leftAlone("One question of a move and its answer, gone once it is read.", { state: ["move-question.json", "move-answer.json"] }),
   ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),
   ...leftAlone("It keeps this machine's gateways closed.", { state: ["gateway-fault.json"] }),
   ...leftAlone("The corpus is the person's own content, with its keys and its backup.", {

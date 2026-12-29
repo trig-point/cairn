@@ -1,4 +1,4 @@
-import type { AgentPermissionMode } from "@cairn/contract";
+import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
 import { RESTART_STOP_WAIT_MS, RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import {
   createContext,
@@ -17,6 +17,7 @@ import { beginSwitch,
   restartDetail,
   awaitsRow,
   restartInFlight,
+  holdsForSwitch,
   restartNotice,
   claimAfterSwitch,
   RestartStateStore,
@@ -26,7 +27,7 @@ import { beginSwitch,
 export interface RestartTransportContextValue {
   readonly store: RestartStateStore;
   /** False when the frame could not be sent; the store already records why. */
-  readonly sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode) => boolean;
+  readonly sendRestart: (target: RestartTarget, epoch: number, permissionMode: AgentPermissionMode, forRole?: true) => boolean;
   /** False while the page is not connected. */
   readonly restartAvailable: () => boolean;
 }
@@ -51,13 +52,15 @@ function advanceSwitch(
   if (record.status !== "claiming" || lease === undefined) {
     return;
   }
-  const step = renameLeaseStep(leaseTransport.store.get(lease), record.claimSent === true);
+  const step = renameLeaseStep(leaseTransport.store.get(lease), record.claimSent === true,
+    leaseTransport.takeoverAvailable?.() === true);
   switch (step.kind) {
     case "send":
       restartTransport.sendRestart(
         { nodeId: record.nodeId, agentId: record.agentId, occurrenceId: record.occurrenceId },
         step.epoch,
         record.permissionMode,
+        record.forRole === undefined ? undefined : true,
       );
       return;
     case "claim":
@@ -142,7 +145,7 @@ export interface AgentRestartControl {
   readonly notice: string | null;
   readonly detail: string | undefined;
   readonly busy: boolean;
-  readonly submit: (permissionMode: AgentPermissionMode) => void;
+  readonly submit: (permissionMode: AgentPermissionMode, forRole?: AgentRole) => void;
   readonly reset: () => void;
 }
 
@@ -163,6 +166,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const agentName = subject?.name ?? "";
   const agentSwitch = subject?.agentSwitch;
   const away = subject?.away;
+  const startedRole = subject?.startedRole;
   const bypass = subject?.bypass ?? false;
   const target = useMemo((): RestartTarget | undefined => (
     machine === undefined || agentId === undefined || occurrenceId === undefined
@@ -180,30 +184,23 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
   const record = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   // The row remounts on the relaunch, so what to claim back lives in the store, not in this hook.
   useEffect(() => {
-    if (machine === undefined || agentId === undefined || record?.status !== "restarted") {
-      return;
-    }
-    const key = store.takeLeaseToReclaim({ nodeId: machine, agentId }, { occurrenceId, sessionId });
-    if (key !== undefined) claimAfterSwitch(leaseTransport, key);
-  }, [agentId, leaseTransport, machine, occurrenceId, record?.status, sessionId, store]);
-  useEffect(() => {
     if (machine === undefined || agentId === undefined || record === undefined || (record.status !== "switching" && !awaitsRow(record))) {
       return;
     }
-    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass });
+    const key = store.settleSwitch({ nodeId: machine, agentId }, { sessionId, agentSwitch, away, bypass, startedRole });
     if (key !== undefined) claimAfterSwitch(leaseTransport, key);
-  }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record, sessionId, store]);
+  }, [agentId, agentSwitch, away, bypass, leaseTransport, machine, record, sessionId, startedRole, store]);
 
-  const submit = useCallback((permissionMode: AgentPermissionMode): void => {
+  const submit = useCallback((permissionMode: AgentPermissionMode, forRole?: AgentRole): void => {
     if (subject === undefined || target === undefined || leaseKey === undefined) {
       return;
     }
     if (!restartTransport.restartAvailable()) {
-      store.begin(target, permissionMode, agentKind, agentName);
+      store.begin(target, permissionMode, agentKind, agentName, undefined, forRole);
       store.fail(target, "not-connected");
       return;
     }
-    beginSwitch(store, target, permissionMode, subject, leaseKey);
+    beginSwitch(store, target, permissionMode, subject, leaseKey, forRole);
   }, [agentKind, agentName, leaseKey, restartTransport, store, subject, target]);
 
   const reset = useCallback((): void => {
@@ -216,7 +213,7 @@ export function useAgentRestart(subject: RestartSubject | undefined): AgentResta
     record,
     notice: restartNotice(record),
     detail: restartDetail(record),
-    busy: restartInFlight(record) || record?.status === "switching",
+    busy: restartInFlight(record) || holdsForSwitch(record),
     submit,
     reset,
   };

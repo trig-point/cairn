@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
-import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile, chmod } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile, chmod } from "node:fs/promises";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import { startGitHubGitRelay } from "../src/github-git-relay.ts";
 import { fetchBase, type FetchBase } from "../src/lane-copies/fetch-base.ts";
 import { copyGit, runGit } from "../src/lane-copies/git.ts";
 import { LaneCopies } from "../src/lane-copies/lane-copies.ts";
+import { describeCopies } from "../src/lane-copies/list.ts";
 import { LaneCopyStore, type LaneCopy } from "../src/lane-copies/store.ts";
 
 const environment = { ...process.env, GIT_CONFIG_GLOBAL: join(tmpdir(), "cairn-no-such-gitconfig"), GIT_CONFIG_NOSYSTEM: "1" };
@@ -40,6 +41,21 @@ async function fixture(context: { after(run: () => Promise<void>): void }) {
   return { base, main, commit, store, copies };
 }
 
+/** As on Windows with a program in the folder: Git takes everything in it, and the folder itself stays. */
+function heldFolder(store: LaneCopyStore, main: string, root: string, reported: unknown[] = []) {
+  const real = copyGit("git", environment);
+  return new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: process.platform === "win32",
+    fetchBase: () => Promise.reject(new Error("unused")), report: (_line, error) => reported.push(error),
+    git: async (cwd, args, options) => {
+      const answer = await real(cwd, args, options);
+      if (args[0] !== "worktree" || args[1] !== "remove") return answer;
+      await mkdir(root);
+      throw new Error("the folder is open");
+    } });
+}
+
+const unreported = (line: string) => assert.fail(line);
+
 const request1 = (folder: string, attemptId = "attempt-1") => ({ attemptId, lane: "lane-abc-12", ticket: "ABC-12", folder });
 const running = () => new AbortController().signal;
 const free = () => Promise.resolve(undefined);
@@ -64,8 +80,8 @@ void describe("a lane's own copy", () => {
     assert.equal(git(main, "for-each-ref", "refs/cairn-copies"), "");
     assert.deepEqual(await made(copies(), join(main, "sub")), copy);
     const second = await made(copies(), main, "attempt-2");
-    assert.deepEqual(copies().others(copy), [second.startFolder]);
-    assert.deepEqual(copies().others(second), [copy.startFolder]);
+    assert.deepEqual(await copies().others(copy, running(), unreported), [second.startFolder]);
+    assert.deepEqual(await copies().others(second, running(), unreported), [copy.startFolder]);
     await copies().remove("attempt-2", free, running());
     assert.deepEqual(store.list(), [copy]);
   });
@@ -100,6 +116,113 @@ void describe("a lane's own copy", () => {
     assert.equal(await kept(root => Promise.resolve(git(root, "commit", "-qm", "two", "--allow-empty")), "committed"), "kept");
     assert.equal(await kept(() => Promise.resolve(), "launched", true), "kept");
     assert.ok(commit);
+  });
+
+  void test("is listed with why it is there, and a push line that works from the main checkout once no agent runs in it", async context => {
+    const { base, main, store, copies } = await fixture(context);
+    assert.deepEqual([await copies().list([], running()), existsSync(join(base, "copies.sqlite"))], [[], false]);
+    const first = await made(copies(), main);
+    const second = await made(copies(), main, "attempt-2");
+    await copies().remove("attempt-2", free, running());
+    assert.deepEqual(store.list().map(copy => copy.root), [first.root]);
+    assert.notEqual(second.root, first.root);
+    const line = async (panes: Parameters<LaneCopies["list"]>[0]) => (await copies().list(panes, running()))[0]!;
+    const ended = await line([]);
+    assert.deepEqual([ended.folder, ended.agent, ended.ticket, ended.branch, ended.why],
+      [first.root, "lane-abc-12", "ABC-12", first.branch, "No agent runs there. It holds no work."]);
+    const quoted = process.platform === "win32" ? `'${main}'` : `'${main.replaceAll("'", "'\\''")}'`;
+    assert.equal(ended.push, `git -C ${quoted} push origin ${first.branch}`);
+    assert.equal((await line([{ folders: [join(first.root, "sub")], agent: false }])).why,
+      "No agent runs there. It holds no work. A terminal is still open there.");
+    git(first.root, "commit", "-qm", "two", "--allow-empty");
+    assert.equal((await line([])).why, "No agent runs there. It holds changes or files.");
+    const unread = await line(undefined);
+    assert.deepEqual([unread.why, unread.push], ["Cannot tell whether its agent runs.", undefined]);
+    store.write({ ...first, phase: "adding" });
+    const half = await line([]);
+    assert.deepEqual([half.why, half.push], ["Half made: its start did not finish making it.", undefined]);
+    store.write({ ...first, phase: "adding", kept: "Git could not take it away." });
+    assert.equal((await line([])).why, "Half made: its start did not finish making it. Kept: Git could not take it away.");
+    store.write({ ...first, kept: "Git could not take it away." });
+    assert.match((await line([])).why, / Kept: Git could not take it away\.$/u);
+    await rename(first.root, join(base, "gone"));
+    assert.match((await line([])).why, /Its folder is away\./u);
+  });
+
+  void test("is looked into without locks and not at all while its agent runs, and a slow one costs its own line only", async context => {
+    const { main, copies } = await fixture(context);
+    const busy = await made(copies(), main);
+    const slow = await made(copies(), main, "attempt-2");
+    const quick = await made(copies(), main, "attempt-3");
+    const calls: { cwd: string; args: readonly string[] }[] = [];
+    const real = copyGit("git", environment);
+    const limits = [] as AbortController[];
+    const listed = await describeCopies([busy, slow, quick], (cwd, args, options) => {
+      calls.push({ cwd, args });
+      if (cwd !== slow.root) return real(cwd, args, options);
+      // The slow folder never answers: only its own limit ends the wait.
+      for (const limit of limits) {
+        limit.abort();
+        if (options?.signal?.aborted === true) break;
+      }
+      return new Promise<string>(() => undefined);
+    }, { panes: [{ folders: [busy.root], agent: true }], signal: running(), windows: false,
+      limit: () => { const limit = new AbortController(); limits.push(limit); return limit.signal; } });
+    assert.deepEqual(listed.map(copy => copy.why), ["Its agent runs.",
+      "No agent runs there. Cannot tell what it holds: reading it took too long.", "No agent runs there. It holds no work."]);
+    assert.equal(listed[0]!.push, undefined);
+    assert.equal(calls.some(call => call.cwd === busy.root), false);
+    assert.ok(calls.every(call => call.args[0] === "--no-optional-locks"));
+  });
+
+  void test("are read at most four at a time, each limit starting with its own read, and none after the time for all of them", async context => {
+    const { main, copies } = await fixture(context);
+    const one = await made(copies(), main);
+    const all = Array.from({ length: 6 }, () => one);
+    const until = new AbortController();
+    let limits = 0;
+    const started: number[] = [];
+    const reading = describeCopies(all, () => {
+      started.push(limits);
+      // Nothing answers, so only the time for all of them ends the reads.
+      if (started.length === 4) setImmediate(() => { until.abort(); });
+      return new Promise<string>(() => undefined);
+    }, { panes: [], signal: running(), windows: false, until: until.signal, limit: () => { limits += 1; return new AbortController().signal; } });
+    assert.deepEqual((await reading).map(copy => copy.why), all.map(() => "No agent runs there. Cannot tell what it holds: reading it took too long."));
+    assert.deepEqual(started, [4, 4, 4, 4]);
+    assert.equal(limits, 6);
+  });
+
+  void test("says no agent runs only when every agent's folder is resolved, and a deleted folder is no doubt", async context => {
+    const { base, main, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const link = join(base, "link");
+    await symlink(copy.root, link, "junction");
+    const why = async (panes: NonNullable<Parameters<LaneCopies["list"]>[0]>) => (await copies().list(panes, running()))[0]!.why;
+    assert.equal(await why([{ folders: [link], agent: true }]), "Its agent runs.");
+    const reported: string[] = [];
+    const gone = [{ folders: [join(base, "nowhere")], agent: false }, { folders: [join(base, "removed")], agent: true }];
+    const [deleted] = await copies().list(gone, running(), { report: line => reported.push(line) });
+    assert.deepEqual([deleted!.why, reported], ["No agent runs there. It holds no work.", []]);
+    // A name with a zero byte fails to resolve on every system, with a code other than ENOENT.
+    const broken = join(base, "bad\0folder");
+    assert.equal(await why([{ folders: [broken], agent: true }]), "Cannot tell whether its agent runs.");
+    assert.equal(await why([{ folders: [broken], agent: false }]), "No agent runs there. It holds no work.");
+    assert.equal(await why([{ folders: [], agent: true }]), "Cannot tell whether its agent runs.");
+  });
+
+  void test("offers to push the branch that is checked out in it, and none for a detached commit", async context => {
+    const { main, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const push = async () => (await copies().list([], running()))[0]!.push;
+    git(copy.root, "switch", "-q", "-c", "own-branch");
+    assert.match((await push())!, / push origin own-branch$/u);
+    git(copy.root, "switch", "-q", "--detach");
+    assert.equal(await push(), undefined);
+  });
+
+  void test("is an empty list only for a record that is not there, never for one that cannot be looked at", () => {
+    assert.throws(() => new LaneCopyStore(join(tmpdir(), "cairn\0copies.sqlite")).list(), { code: "ERR_INVALID_ARG_VALUE" });
   });
 
   void test("half made is taken away and made new, unless it holds a file", async context => {
@@ -278,6 +401,78 @@ void describe("a lane's own copy", () => {
     await assert.rejects(one.remove("attempt-1", free, limit.signal), /Could not take the copy away/u);
     assert.ok(existsSync(copy.root));
     assert.deepEqual(await one.remove("attempt-1", free, running()), { removed: true });
+  });
+
+  void test("emptied but not deleted is offered nowhere, says so, and goes with the next removal", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const other = await made(copies(), main, "attempt-2");
+    const reported: unknown[] = [];
+    const held = heldFolder(store, main, copy.root, reported);
+    const line = "The copy is gone; its empty folder is still open in a program:";
+    assert.deepEqual(await held.remove("attempt-1", free, running()), { removed: false, kept: line, root: copy.root });
+    assert.deepEqual(reported.map(String), ["Error: the folder is open"]);
+    assert.deepEqual(await copies().others(other, running(), unreported), []);
+    const listed = (await copies().list([{ folders: [copy.root], agent: false }], running()))[0]!;
+    assert.deepEqual([listed.why, listed.push], [`The copy is gone; its empty folder is left: ${copy.root}`, undefined]);
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
+    assert.equal(existsSync(copy.root), false);
+    assert.equal(git(main, "branch", "--list", copy.branch), "");
+    assert.equal(store.read("attempt-1")!.phase, "removed");
+  });
+
+  void test("emptied but not deleted stays once anything is put in it", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
+    await writeFile(join(copy.root, "note"), "x");
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: false, kept: "Its folder is no longer a checkout.", root: copy.root });
+    assert.equal(await readFile(join(copy.root, "note"), "utf8"), "x");
+    assert.equal((await copies().list([], running()))[0]!.why, "No agent runs there. Its folder is no longer a checkout. Kept: Its folder is no longer a checkout.");
+  });
+
+  void test("emptied down to empty folders is cleared by the next removal", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
+    await mkdir(join(copy.root, "packages", "one"), { recursive: true });
+    assert.deepEqual(await copies().remove("attempt-1", free, running()), { removed: true });
+    assert.equal(existsSync(copy.root), false);
+    assert.equal(git(main, "branch", "--list", copy.branch), "");
+  });
+
+  void test("emptied stays for a file or a junction deep inside", async context => {
+    const { main, store, copies } = await fixture(context);
+    for (const [attemptId, put] of [
+      ["file", (folder: string) => writeFile(join(folder, "note"), "x")],
+      ["junction", (folder: string) => symlink(main, join(folder, "link"), "junction")],
+    ] as const) {
+      const copy = await made(copies(), main, attemptId);
+      await heldFolder(store, main, copy.root).remove(attemptId, free, running());
+      const deep = join(copy.root, "packages", "one");
+      await mkdir(deep, { recursive: true });
+      await put(deep);
+      assert.deepEqual(await copies().remove(attemptId, free, running()), { removed: false, kept: "Its folder is no longer a checkout.", root: copy.root }, attemptId);
+    }
+  });
+
+  void test("half made and emptied is listed as gone, not as half made", async context => {
+    const { main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    store.write({ ...copy, phase: "adding" });
+    await heldFolder(store, main, copy.root).remove("attempt-1", free, running());
+    assert.equal((await copies().list([], running()))[0]!.why, `The copy is gone; its empty folder is left: ${copy.root}`);
+  });
+
+  void test("that cannot be checked stays named beside the other copies of its ticket", async context => {
+    const { base, main, store, copies } = await fixture(context);
+    const copy = await made(copies(), main);
+    const second = await made(copies(), main, "attempt-2");
+    const third = await made(copies(), main, "attempt-3");
+    store.write({ ...second, mainCheckout: join(base, "away") });
+    const reported: string[] = [];
+    assert.deepEqual(await copies().others(copy, running(), line => reported.push(line)), [second.startFolder, third.startFolder]);
+    assert.deepEqual(reported, [`Could not check another copy: ${second.root}`]);
   });
 
   void test("leaves a branch and a folder that were already there", async context => {

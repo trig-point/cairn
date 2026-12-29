@@ -1,12 +1,13 @@
 import { useCallback, useMemo, useState } from "react";
 
-import { isOpenSwitch, RailRowMenu, restartCosts, SwitchNote, type RailRowMenuItem } from "../../features/fleet/index.ts";
+import { RailRowMenu, restartCosts, SwitchNote, type RailRowMenuItem } from "../../features/fleet/index.ts";
 import { RESTART_MENU_LABELS, restartSubjectOf, useAgentRestart, type AgentRestartControl } from "../../features/restart/index.ts";
 import { machineOffersRename } from "../../features/rename/index.ts";
 import { AgentNameHeading } from "../../features/rename/index.tsx";
 import { RenameField } from "../../features/rename/components/RenameField.tsx";
 import { ParentPicker } from "../../features/parent/index.tsx";
 import { parentAssignmentItem } from "../../features/parent/index.ts";
+import { canRestartForRole, restartItem } from "./restartItem.ts";
 import { useRoleMenu } from "./roleMenu.ts";
 import { roleAwaitsRestart, roleRestartHint } from "../../shared/fleet/agent-roles.ts";
 import { realAgentName, type AgentRow, type MachineFeed } from "../../shared/fleet/model.js";
@@ -18,41 +19,10 @@ function rowCanRename(row: AgentRow, machineFeed: MachineFeed | undefined): bool
     && machineOffersRename(machineFeed);
 }
 
-function rowCanRestart(row: AgentRow): boolean {
-  return row.occurrenceId !== undefined
-    && row.isParentStub !== true
-    && row.feed === "live"
-    && row.sessionId !== null
-    && (row.agentKind === "claude" || row.agentKind === "gemini");
-}
-
-function restartItem(
-  row: AgentRow,
-  machineFeed: MachineFeed | undefined,
-  restart: AgentRestartControl,
-  choose: (bypass: boolean) => void,
-): RailRowMenuItem {
-  const toBypass = (row.livePermissionMode ?? row.permissionMode) !== "bypass";
-  if (row.geminiRoute === "gateway") {
-    return { label: "Fixed on a gateway lane", onSelect: () => undefined, disabled: true };
-  }
-  const blockedBy = !rowCanRestart(row)
-    ? "Not available for this agent"
-    : restart.busy || isOpenSwitch(row.agentSwitch)
-      ? "Restarting"
-      : toBypass && machineFeed?.bypass !== "allowed"
-        ? "Bypass not allowed on this machine"
-        : undefined;
-  return {
-    label: toBypass ? RESTART_MENU_LABELS.bypass : RESTART_MENU_LABELS.default,
-    onSelect: () => choose(toBypass),
-    disabled: blockedBy !== undefined,
-    ...(blockedBy === undefined ? {} : { title: blockedBy }),
-  };
-}
+type RestartChoice = "bypass" | "default" | "role";
 
 function RestartConfirm({ mode, costs, onConfirm, onCancel }: Readonly<{
-  mode: "bypass" | "default";
+  mode: RestartChoice;
   costs: readonly string[];
   onConfirm: () => void;
   onCancel: () => void;
@@ -61,16 +31,16 @@ function RestartConfirm({ mode, costs, onConfirm, onCancel }: Readonly<{
     <div
       className="fleet-rail__row fleet-rail__restart-confirm"
       role="group"
-      aria-label={RESTART_MENU_LABELS[mode]}
+      aria-label={mode === "role" ? "Restart to apply" : RESTART_MENU_LABELS[mode]}
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           onCancel();
         }
       }}
     >
-      <span className="fleet-rail__restart-question">{`Restart with ${mode} permissions?`}</span>
+      <span className="fleet-rail__restart-question">{mode === "role" ? "Restart with the new role?" : `Restart with ${mode} permissions?`}</span>
       {costs.map((cost) => <span key={cost} className="fleet-rail__restart-cost">{cost}</span>)}
-      <button type="button" className="fleet-rail__restart-button" onClick={onConfirm}>Switch</button>
+      <button type="button" className="fleet-rail__restart-button" onClick={onConfirm}>{mode === "role" ? "Restart" : "Switch"}</button>
       <button type="button" className="fleet-rail__restart-button" onClick={onCancel} autoFocus>Cancel</button>
     </div>
   );
@@ -90,6 +60,15 @@ function RestartNote({ restart }: Readonly<{ restart: AgentRestartControl }>): R
   );
 }
 
+/** A button where a click can restart the agent; a Codex one cannot yet. */
+function RoleNote({ row, onRestart }: Readonly<{ row: AgentRow; onRestart: (() => void) | undefined }>): React.JSX.Element | null {
+  if (!roleAwaitsRestart(row)) return null;
+  return onRestart === undefined
+    ? <span className="fleet-rail__restart-note" title={roleRestartHint(row)}>Restart to apply</span>
+    : <button type="button" className="fleet-rail__restart-note fleet-rail__restart-note--action" title={roleRestartHint(row)}
+      onClick={onRestart}>Restart to apply</button>;
+}
+
 function RailRowShell({
   row,
   rowElement,
@@ -105,13 +84,14 @@ function RailRowShell({
 }): React.JSX.Element {
   const [editing, setEditing] = useState(false);
   const [assigning, setAssigning] = useState(false);
-  const [restartMode, setRestartMode] = useState<"bypass" | "default" | null>(null);
+  const [restartMode, setRestartMode] = useState<RestartChoice | null>(null);
   const stopEditing = useCallback(() => setEditing(false), []);
   const machineFeed = machineFeeds.find((feed) => feed.machine === row.machine);
   const canRename = rowCanRename(row, machineFeed);
   const restartSubject = useMemo(() => restartSubjectOf(row), [row]);
   const restart = useAgentRestart(restartSubject);
-  const role = useRoleMenu(row, agents);
+  const askRoleRestart = row.role !== undefined && canRestartForRole(row, restart) ? () => setRestartMode("role") : undefined;
+  const role = useRoleMenu(row, agents, askRoleRestart);
   // A lease claim raises the machine's fence, which withdraws its write capabilities until the
   // connector acknowledges; an open field must outlast that blink or it loses what was typed.
   if (editing) {
@@ -128,7 +108,8 @@ function RailRowShell({
         costs={restartCosts(row)}
         onConfirm={() => {
           setRestartMode(null);
-          restart.submit(restartMode);
+          if (restartMode === "role") restart.submit(restartSubject.bypass ? "bypass" : "default", row.role);
+          else restart.submit(restartMode);
         }}
         onCancel={() => setRestartMode(null)}
       />
@@ -152,7 +133,7 @@ function RailRowShell({
       </RailRowMenu>
       <RestartNote restart={restart} />
       <SwitchNote row={row} />
-      {roleAwaitsRestart(row) ? <span className="fleet-rail__restart-note" title={roleRestartHint(row)}>Restart to apply</span> : null}
+      <RoleNote row={row} onRestart={askRoleRestart} />
       {role.notice === null ? null : (
         <button type="button" className="fleet-rail__restart-note" onClick={role.dismiss}>{role.notice}</button>
       )}

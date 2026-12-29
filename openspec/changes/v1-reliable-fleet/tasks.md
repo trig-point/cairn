@@ -57,9 +57,10 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
 - [ ] 6.2 CAI-7388: agents on the host read and search through the host's own process, so that each agent's tool server stays under 200 MB
 - [ ] 6.3 CAI-7414: after a write, the topic suggestions come from that process too, so that an agent's tool server never loads the search model
 - [x] 6.4 CAI-7640: the machines' reads and searches share one reading process on the host
-- [x] 6.5 CAI-7710: a read waits while that process starts, and a process that grew too large is replaced
-- [ ] 6.6 CAI-7711: a long search no longer stops other reads, and an agent reads its own write at once
-- [ ] 6.7 CAI-7712: checks and status name the real fault when that process or a connector is down
+- [x] 6.5 CAI-7710: a read waits while that process starts, and one that grew too large is replaced
+- [x] 6.6 CAI-7711: a long search no longer stops other reads, and an agent reads its own write at once
+- [ ] 6.7 CAI-7712: checks and status say what is really wrong when that process or the connector is down
+- [ ] 6.8 CAI-7796: a bridge search over the whole corpus finishes, and its result is there when an agent asks again
 
 ## 7. Tests safe on a live machine
 
@@ -108,12 +109,13 @@ Each task is one pull request and one Linear ticket in the project "Cairn 1.0: R
     { "task": "5.14", "ticket": "CAI-6266", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": null },
     { "task": "5.15", "ticket": "CAI-6426", "noPr": "OPS", "dependsOn": [], "complexity": null, "gate": null },
     { "task": "6.1", "ticket": "CAI-6299", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
-    { "task": "6.2", "ticket": "CAI-7388", "noPr": null, "dependsOn": ["6.4", "6.5", "6.6", "6.7"], "complexity": "judgment", "gate": null },
+    { "task": "6.2", "ticket": "CAI-7388", "noPr": null, "dependsOn": ["6.6", "6.7"], "complexity": "judgment", "gate": null },
     { "task": "6.3", "ticket": "CAI-7414", "noPr": null, "dependsOn": ["6.2"], "complexity": "judgment", "gate": null },
     { "task": "6.4", "ticket": "CAI-7640", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null },
     { "task": "6.5", "ticket": "CAI-7710", "noPr": null, "dependsOn": ["6.4"], "complexity": "judgment", "gate": null },
     { "task": "6.6", "ticket": "CAI-7711", "noPr": null, "dependsOn": ["6.5"], "complexity": "judgment", "gate": null },
-    { "task": "6.7", "ticket": "CAI-7712", "noPr": null, "dependsOn": ["6.5"], "complexity": "judgment", "gate": null },
+    { "task": "6.7", "ticket": "CAI-7712", "noPr": null, "dependsOn": ["6.6"], "complexity": "judgment", "gate": null },
+    { "task": "6.8", "ticket": "CAI-7796", "noPr": null, "dependsOn": ["6.7"], "complexity": "judgment", "gate": null },
     { "task": "7.1", "ticket": "CAI-6311", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": null }
   ]
 }

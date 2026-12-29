@@ -385,8 +385,8 @@ void test("the chosen kind's paid keys come from its own list in Settings, and a
       page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
       await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
       await page.route("**/settings/provider-accounts", (route) => route.fulfill({ json: { status: "available", observedAt: "2026-10-07T12:00:00.000Z",
-        accounts: [{ handle: "h".repeat(43), accountState: "active", displayLabel: "key: from-claude", fiveHour: { status: "unavailable" },
-          weekly: { status: "unavailable" }, paidKey: { switchedOn: false } }] } }));
+        accounts: [{ handle: "h".repeat(43), accountState: "active", displayLabel: "key: from-claude",
+          paidKey: { switchedOn: false } }] } }));
       await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "paid", names: ["from-openai"] } }));
       await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
       await page.evaluate(async ({ origin, kind }) => {
@@ -427,3 +427,37 @@ void test("the chosen kind's paid keys come from its own list in Settings, and a
     await browser.close();
   }
 });
+
+for (const from of ["picked in the list", "recently closed"] as const) {
+  void test(`a Gemini resume ${from} can be started on a machine that lists conversations`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+      await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+      await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+      await page.evaluate(async ({ origin, capability, listing, from }) => {
+        const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as FormHarness;
+        const { args } = harness.Filled;
+        const sessionId = listing.entries[0]!.sessionId;
+        const base = { ...args.initialDraft, kind: "gemini", model: "", effort: "" };
+        const lane = { machine: base.machine, name: base.name, kind: "gemini", workingDirectory: base.workingDirectory, model: null, effort: null, sessionId };
+        const { draftFromRecentLane } = await import(`${origin}/src/features/spawn/state.ts`) as { draftFromRecentLane: (row: unknown) => typeof base };
+        const initialDraft = from === "recently closed" ? draftFromRecentLane(lane) : { ...base, resumeSessionId: sessionId };
+        const store = new harness.PastConversationsStore();
+        store.begin("sessions-1", initialDraft.machine, "gemini", initialDraft.workingDirectory);
+        store.receive({ ...listing, kind: "gemini", nodeId: initialDraft.machine, workingDirectory: initialDraft.workingDirectory });
+        const snapshot = { ...args.snapshot, feeds: args.snapshot.feeds.map((feed) => ({ ...feed, actionCapabilities: [...feed.actionCapabilities ?? [], capability],
+          agentCliPresence: { ...feed.agentCliPresence, gemini: "present" } })) };
+        const container = document.createElement("div");
+        document.body.append(container);
+        harness.act(() => harness.createRoot(container).render(harness.createElement(harness.DirectoryProvider,
+          { value: { store: new harness.DirectoryListingStore(), listDirectory: () => null, pastConversationsStore: store },
+            children: harness.createElement(harness.SpawnForm, { ...args, snapshot, initialDraft }) })));
+      }, { origin: sharedWebTestServerUrl(), capability: SESSION_LIST_ACTION_CAPABILITY, listing: listed(), from });
+      assert.equal(await page.getByRole("button", { name: "spawn agent" }).isEnabled(), true);
+    } finally {
+      await browser.close();
+    }
+  });
+}

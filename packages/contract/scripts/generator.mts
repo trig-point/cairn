@@ -10,6 +10,7 @@ import {
   type RefinementDefinition,
   type WireMessageTable,
 } from "../src/message-table.ts";
+import { renderGuideTerms } from "./guide-terms.mts";
 
 const packageDirectory = fileURLToPath(new URL("..", import.meta.url));
 const generatedDirectory = join(packageDirectory, "src", "generated");
@@ -60,6 +61,15 @@ function renderPropertyName(fieldName: string): string {
     : JSON.stringify(fieldName);
 }
 
+// One name per line, so two branches that each add one do not edit the same line.
+function renderNameLines(names: string[]): string {
+  return names.map((name) => `  ${name},`).join("\n");
+}
+
+function renderUnionType(name: string, members: string[]): string {
+  return `export type ${name} =\n${members.map((member) => `  | ${member}`).join("\n")};`;
+}
+
 function schemaImports(messageTable: WireMessageTable, name: "type" | "schema"): string[] {
   const imports = new Map<string, Set<string>>();
   function visit(fields: FieldTable): void {
@@ -81,7 +91,7 @@ function schemaImports(messageTable: WireMessageTable, name: "type" | "schema"):
   }
   const keyword = name === "type" ? "import type" : "import";
   return [...imports].map(([modulePath, symbols]) =>
-    `${keyword} { ${[...symbols].join(", ")} } from ${JSON.stringify(modulePath)};`);
+    `${keyword} {\n${renderNameLines([...symbols])}\n} from ${JSON.stringify(modulePath)};`);
 }
 
 function renderType(fieldDefinition: FieldDefinition, indentLevel: number): string {
@@ -160,8 +170,8 @@ function renderTypes(messageTable: WireMessageTable): string {
   return [
     ...schemaImports(messageTable, "type"),
     ...messageDeclarations,
-    `export type ClientMessage = ${clientTypeNames.join(" | ")};`,
-    `export type ServerMessage = ${serverTypeNames.join(" | ")};`,
+    renderUnionType("ClientMessage", clientTypeNames),
+    renderUnionType("ServerMessage", serverTypeNames),
     "export type WireMessage = ClientMessage | ServerMessage;",
     "export type ClientMessageType = ClientMessage[\"type\"];",
     "export type ServerMessageType = ServerMessage[\"type\"];",
@@ -442,7 +452,7 @@ function renderValidators(messageTable: WireMessageTable): string {
   return [
     'import { z as zod } from "zod";',
     ...schemaImports(messageTable, "schema"),
-    `import type { ${[
+    `import type {\n${renderNameLines([
       ...messageTypeNames,
       "ClientMessage",
       "ClientMessageType",
@@ -450,7 +460,7 @@ function renderValidators(messageTable: WireMessageTable): string {
       "ServerMessageType",
       "WireMessage",
       "WireMessageType",
-    ].join(", ")} } from "./types.ts";`,
+    ])}\n} from "./types.ts";`,
     "",
     ...schemaDeclarations,
     "",
@@ -458,12 +468,12 @@ function renderValidators(messageTable: WireMessageTable): string {
     ...schemaMapEntries,
     "} as const;",
     "",
-    `export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminatedUnion("type", [${clientSchemas.join(", ")}]) as zod.ZodType<ClientMessage>;`,
-    `export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminatedUnion("type", [${serverSchemas.join(", ")}]) as zod.ZodType<ServerMessage>;`,
-    `export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnion("type", [${[
+    `export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminatedUnion("type", [\n${renderNameLines(clientSchemas)}\n]) as zod.ZodType<ClientMessage>;`,
+    `export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminatedUnion("type", [\n${renderNameLines(serverSchemas)}\n]) as zod.ZodType<ServerMessage>;`,
+    `export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnion("type", [\n${renderNameLines([
       ...clientSchemas,
       ...serverSchemas,
-    ].join(", ")}]) as zod.ZodType<WireMessage>;`,
+    ])}\n]) as zod.ZodType<WireMessage>;`,
     "",
     ...renderTypeConformanceAssertions(messageEntries),
     "",
@@ -500,6 +510,7 @@ export function renderGeneratedFiles(messageTable: WireMessageTable = wireMessag
     ["types.ts", renderTypes(messageTable)],
     ["validators.ts", renderValidators(messageTable)],
     ["index.ts", renderGeneratedIndex()],
+    ["guide-terms.ts", renderGuideTerms()],
   ]);
 }
 

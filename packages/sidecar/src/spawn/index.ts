@@ -149,8 +149,12 @@ export type SpawnRequester = Readonly<{
   /** A managed start's ID, the same over a repeat. It names the start's copy, never its launch. */
   placementStartId?: string;
   ownerId: string; requestId?: string; isCurrent?: () => boolean;
-  /** The director's new orchestrator gets that role's environment and tools, whatever its name. */
+  /** A new orchestrator gets that role's environment and tools, whatever its name. */
   orchestrator?: true;
+  /** Told the new agent's Cairn ID before its start is sent, so a late or unseen start keeps its role. */
+  onCairnAgentId?: (nodeId: string, cairnAgentId: string) => void;
+  /** Told once, by the start that ran; a repeated request never reaches it. */
+  onStarted?: (spawned: AgentSpawnedMessage) => void;
   startOnly?: Readonly<{ remainingMs?: (() => number) | undefined; diagnose(paneId: string, budget?: number): Promise<SpawnStartupReason> }>;
   /** True when this start's pane shows an expired Codex sign-in above a returned shell prompt. */
   codexSignInExpired?: (nodeId: string, paneId: string) => Promise<boolean>;
@@ -181,6 +185,8 @@ export type SpawnRequester = Readonly<{
   source?: StartSource;
   /** A managed lane's ticket, kept out of the admission payload so a replay compares only the launch. */
   ticket?: string;
+  /** Why this ticket may not start; asked only for a start the host does not already hold. */
+  ticketRefusal?: () => Promise<string | undefined>;
   oneShot?: boolean;
   readApprovedProfile?: () => Promise<AgentProfileIdentity | null | "unavailable">;
   onPaneCreated?: (pane: CreatedPane) => void;
@@ -191,6 +197,19 @@ export type SpawnRequester = Readonly<{
   /** Called when an agent start may have reached the machine; without it, none was sent. */
   onStartMaybeSent?: () => void;
 }>;
+
+/** Saved with the start, so that an answer recovered later still says why there is no copy. */
+function withCopyLine(requester: SpawnRequester, copy: OwnCopy): SpawnRequester {
+  if (copy.kind !== "none" || copy.line === undefined || requester.replyFields === undefined) return requester;
+  return { ...requester, replyFields: { ...requester.replyFields, ownCopyLine: copy.line } };
+}
+
+/** A refusal about the ticket stays an error, so that the form says it at the field. */
+function refusedPlacement(selection: Readonly<{ message: string; code: ErrorMessage["code"] | undefined; error?: ErrorMessage }>,
+  requestId: string, response: PlacementResponse, onRefusal: ((code: ErrorMessage["code"]) => void) | undefined): ServerMessage {
+  if (selection.code !== undefined) onRefusal?.(selection.code);
+  return selection.error?.fieldPath === "ticket" ? { ...selection.error, requestId } : response("reusable", { message: selection.message });
+}
 
 export class SpawnProfileFailure extends Error {
   public readonly code: ProfileSpawnRefusal;
@@ -1006,10 +1025,7 @@ export class SpawnHandler {
       }
       if (requester.isCurrent?.() === false) return response("reusable", { message: "Source disconnected" });
       const selection = this.selectPlacement(selected.placement, eligible, pool, placementPort);
-      if ("message" in selection) {
-        if (selection.code !== undefined) onRefusal?.(selection.code);
-        return response("reusable", { message: selection.message });
-      }
+      if ("message" in selection) return refusedPlacement(selection, requestId, response, onRefusal);
       const { candidate, route } = selection;
       nodeId = candidate.message.nodeId;
       const offer = placementOffer(nodeId, placement.startId, selected, route);
@@ -1157,7 +1173,7 @@ export class SpawnHandler {
     const nodeId = placement.mode === "explicit" ? placement.nodeId : pool.bestNode(ready.map(entry => entry.candidate.message.nodeId));
     const refusal = placement.mode === "explicit" ? checked[0] : ready.length === 0 ? this.#fleetRefusal(checked) : undefined;
     if (typeof refusal === "string") return { message: refusal, code: undefined };
-    if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code };
+    if (refusal !== undefined && "code" in refusal) return { message: refusal.message, code: refusal.code, error: refusal };
     const selection = ready.find(entry => entry.candidate.message.nodeId === nodeId);
     if (selection !== undefined && placement.mode === "explicit" && pool.hasCapacityPolicy) pool.checkCapacity(placement.nodeId, 1);
     return selection ?? {
@@ -1170,7 +1186,7 @@ export class SpawnHandler {
   /** What to say when no machine can take an automatic start; a machine's own reason speaks only when all gave one. */
   #fleetRefusal(checked: readonly unknown[]): ErrorMessage | undefined {
     const refusals = checked.filter((entry): entry is ErrorMessage => typeof entry === "object" && entry !== null && "code" in entry);
-    const shared = refusals.find(entry => entry.fieldPath === "parentAgentId" || isNoAccountRefusal(entry.message)
+    const shared = refusals.find(entry => entry.fieldPath === "parentAgentId" || entry.fieldPath === "ticket" || isNoAccountRefusal(entry.message)
       || this.#paidRefusals.get(entry) === "start");
     const everyMachines = refusals.length === checked.length && refusals.every(entry => this.#paidRefusals.get(entry) === "machine");
     return shared ?? (everyMachines ? refusals[0] : undefined);
@@ -1268,7 +1284,7 @@ export class SpawnHandler {
     // After a copy the start gets what the answer's time leaves, so its reason still arrives.
     // Read before the terminal opens, so that opening it counts against the same time.
     const startBy = copy.kind === "copy" ? this.#clock() + Math.min(this.#startTimeoutMs, Math.max(1, left())) : undefined;
-    const result = await this.spawnInPane(message, parentResolution, spawnRequester, folder, progress, startBy, onPane);
+    const result = await this.spawnInPane(message, parentResolution, withCopyLine(spawnRequester, copy), folder, progress, startBy, onPane);
     return await this.withOwnCopy(result, copy, ask, copyId, left, startId);
   }
 
@@ -1444,13 +1460,15 @@ export class SpawnHandler {
     if (pending !== undefined) {
       return pending;
     }
-    return this.handleStartOutcome(
+    const settled = await this.handleStartOutcome(
       message,
       createdPane,
       spawnRequester,
       parentResolution,
       startOutcome,
     );
+    if (settled.type === "agent.spawned") spawnRequester.onStarted?.(settled);
+    return settled;
   }
 
   // The usual failure handling still decides what happens to the pane. Only the code and the words change.
@@ -1688,7 +1706,21 @@ export class SpawnHandler {
     return requester.startOnly === undefined ? this.#agentArgs : [];
   }
 
-  private async preflightSpawn(
+  // Not async: without a ticket to ask about, the launch checks start in the caller's own turn.
+  private preflightSpawn(message: AgentSpawnMessage, requester: SpawnRequester, placed = false): ReturnType<SpawnHandler["preflightLaunch"]> {
+    return requester.ticketRefusal === undefined ? this.preflightLaunch(message, requester, placed)
+      : this.preflightTicketed(message, requester, requester.ticketRefusal, placed);
+  }
+
+  /** Refuses a ticket for its team before the launch checks; a managed start has read the machine's route by then. */
+  private async preflightTicketed(message: AgentSpawnMessage, requester: SpawnRequester, ticketRefusal: () => Promise<string | undefined>,
+    placed: boolean): ReturnType<SpawnHandler["preflightLaunch"]> {
+    const refused = await ticketRefusal();
+    if (refused === undefined) return await this.preflightLaunch(message, requester, placed);
+    return { kind: "error", response: this.preSendError(message, "validation-failed", refused, "ticket") };
+  }
+
+  private async preflightLaunch(
     message: AgentSpawnMessage,
     requester: SpawnRequester,
     placed = false,
@@ -1907,6 +1939,8 @@ export class SpawnHandler {
     delivery?: SpawnDelivery,
   ): Promise<StartOutcome> {
     let dispatch: string | undefined;
+    const cairnAgentId = requester.startOnly === undefined ? this.#mintCairnAgentId() : undefined;
+    if (cairnAgentId !== undefined) requester.onCairnAgentId?.(message.nodeId, cairnAgentId);
     const startPromise = this.#port.startAgent(message.nodeId, createdPane, {
       name: message.name,
       kind: message.kind,
@@ -1918,7 +1952,7 @@ export class SpawnHandler {
       ...this.startPlacement(message, parentResolution, requester),
       deadlineMs: spawnDeadline,
       workingDirectory: resolvedWorkingDirectory,
-      ...(requester.startOnly === undefined ? { cairnAgentId: this.#mintCairnAgentId() } : {}),
+      ...(cairnAgentId === undefined ? {} : { cairnAgentId }),
       ...(message.resumeSessionId === undefined ? {} : { resumeSessionId: message.resumeSessionId }),
       ...(requester.fromLane === true ? { relayed: true as const } : {}),
       ...(message.paidKey === undefined ? {} : { paidKey: message.paidKey }),
@@ -2413,7 +2447,7 @@ export class SpawnHandler {
       nodeId: message.nodeId,
       agentId: identity.agentId,
       ...(identity.agentKind === undefined ? {} : { agentKind: identity.agentKind }),
-      ...(identity.role === undefined ? {} : { role: identity.role }),
+      ...(identity.role === undefined || message.orchestrator === true ? {} : { role: identity.role }),
       harness: identity.agentKind ?? message.kind,
       startedState: identity.startedState,
       sessionId: identity.sessionId,
@@ -2453,7 +2487,8 @@ export class SpawnHandler {
     const { agentName, harness, model, effort } = this.launchFor(message);
     return {
       name: agentName, harness, model: model ?? UNRECORDED_LAUNCH_VALUE,
-      effort: effort ?? UNRECORDED_LAUNCH_VALUE, role: roleForAgentName(agentName),
+      effort: effort ?? UNRECORDED_LAUNCH_VALUE,
+      role: message.orchestrator === true ? "orchestrator" : roleForAgentName(agentName),
       parentAgentId: parent.kind === "standalone" ? null : parent.parentAgentId,
       ...(parent.kind === "standalone" ? {} : {
         parentRef: fleetParentRefToWire({ kind: "name", node: parent.parentNode, name: parent.parentName }),

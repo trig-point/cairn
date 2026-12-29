@@ -1,13 +1,14 @@
+import { MUSE_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { createElement, type ComponentType } from "react";
 import test, { before } from "node:test";
 
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { parseServerMessage } from "@cairn/contract";
+import { parseClientMessage, parseServerMessage } from "@cairn/contract";
 
 import { launchRouteView, offeredLaunchRoute, type LaunchRouteView } from "../src/features/spawn/launchRoute.ts";
-import { emptySpawnDraft, listSpawnMachineOptions, updateSpawnDraft } from "../src/features/spawn/state.ts";
+import { agentSpawnMessage, emptySpawnDraft, listSpawnMachineOptions, readStoredSpawnDraft, updateSpawnDraft, writeSpawnDraft, type SpawnDraft } from "../src/features/spawn/state.ts";
 import type { SpawnFormProps } from "../src/features/spawn/components/SpawnForm.tsx";
 import { reduceFleetMessage, type FleetFeedMessage } from "../src/shared/fleet/liveMapper.ts";
 import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
@@ -87,12 +88,21 @@ for (const present of ["claude", "codex"]) void test(`spawn offers only the repo
   assert.equal(submitDisabled(renderForm(snapshot, missing)), true);
 });
 
-void test("spawn picker offers raw gemini only on an explicit machine and never under Automatic or with muse", () => {
+void test("spawn picker offers gemini and muse only on an explicit machine, never under Automatic", () => {
   const snapshot = snapshotWith({ agentCliPresence: { codex: "present", muse: "present", gemini: "present" } });
   const explicit = renderForm(snapshot, "gemini", "mac");
   assert.match(explicit, /<option[^>]*value="gemini"[^>]*>gemini<\/option>/u);
-  assert.doesNotMatch(explicit, /value="muse"/u);
-  assert.doesNotMatch(renderForm(snapshot, "gemini", ""), /value="gemini"/u);
+  assert.match(explicit, /<option[^>]*value="muse"[^>]*>muse<\/option>/u);
+  assert.doesNotMatch(renderForm(snapshot, "gemini", ""), /value="(?:gemini|muse)"/u);
+});
+
+void test("muse without a gateway route says why and cannot start", () => {
+  const snapshot = snapshotWith({ agentCliPresence: { muse: "present" }, launchRoutes: { muse: { route: "none" } } });
+  const view = launchRouteView("muse", macFeed(snapshot));
+  assert.equal(view?.routeState, "unusable");
+  assert.equal(view?.refusal, MUSE_GATEWAY_REFUSALS["route-missing"]);
+  assert.deepEqual(lineValues(view), { route: `Unusable: ${MUSE_GATEWAY_REFUSALS["route-missing"]}`, billing: "None", apiKey: undefined });
+  assert.equal(submitDisabled(renderForm(snapshot, "muse")), true);
 });
 
 void test("Automatic machine shows the gemini note only when a live machine reports gemini present", () => {
@@ -101,6 +111,8 @@ void test("Automatic machine shows the gemini note only when a live machine repo
   assert.doesNotMatch(renderForm(withGemini, "", "mac"), /Choose a machine for gemini\./u);
   const withoutGemini = snapshotWith({ agentCliPresence: { claude: "present", codex: "present" } });
   assert.doesNotMatch(renderForm(withoutGemini, "", ""), /Choose a machine for gemini\./u);
+  assert.match(renderForm(snapshotWith({ agentCliPresence: { muse: "present" } }), "", ""), /Choose a machine for muse\./u);
+  assert.match(renderForm(snapshotWith({ agentCliPresence: { gemini: "present", muse: "present" } }), "", ""), /Choose a machine for gemini or muse\./u);
   const offline = reduceFleetMessage(withGemini, parseServerMessage({
     type: "agent.feed.status", nodeId: "mac", status: "feed-unavailable", reason: "offline", unavailable: "offline",
   }) as FleetFeedMessage, OBSERVED_AT);
@@ -287,6 +299,61 @@ void test("a Gemini route's refusal key reads as its sentence", () => {
 
   assert.equal(view("kinds-unreadable")?.route.value, "Unusable: Gateway agent kinds are unreadable.");
   assert.equal(view("kinds-unreadable")?.refusal, "Gateway agent kinds are unreadable.");
+});
+
+void test("a start with a ticket sends it in capitals in both message types, and refuses a wrong one before sending", async () => {
+  const [formModule] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as [typeof import("../src/features/spawn/components/SpawnForm.tsx")];
+  const snapshot = snapshotWith({ agentCliPresence: { codex: "present" } });
+  const sent: SpawnDraft[] = [];
+  const errors: (string | null)[] = [];
+  const startWith = (ticket: string | undefined): void => formModule.templateHandlers({
+    formLocked: false, draft: { ...emptySpawnDraft, ...(ticket === undefined ? {} : { ticket }) }, snapshot,
+    machineOptions: listSpawnMachineOptions(snapshot), onSubmit: (draft) => { sent.push(draft); }, onSaveTemplate: undefined,
+    setLocalError: (error) => { errors.push(error); }, showDraft: () => undefined, confirmBypass: () => undefined,
+  }).start({ id: "lane", machine: "mac", kind: "codex", folder: "/workspace" });
+
+  startWith(" cai-7561 ");
+  startWith(undefined);
+  startWith("  ");
+  startWith("7561");
+  assert.deepEqual(sent.map((draft) => draft.ticket), ["CAI-7561", undefined, undefined]);
+  assert.deepEqual(errors, [null, null, null, "Not a ticket key, such as ABC-123."]);
+
+  const [ticketed, plain] = sent as [SpawnDraft, SpawnDraft];
+  for (const draft of [ticketed, { ...ticketed, kind: "gemini" }]) {
+    const message = parseClientMessage(agentSpawnMessage(draft, "request-ticket"));
+    assert.equal(message.type === "agent.spawn" || message.type === "agent.spawn.managed" ? message.ticket : null, "CAI-7561");
+  }
+  assert.equal("ticket" in agentSpawnMessage(plain, "request-plain"), false);
+});
+
+void test("the ticket survives a change of machine and is never kept over a reload", () => {
+  const stored = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => { stored.set(key, value); },
+    removeItem: (key: string) => { stored.delete(key); },
+  };
+  const typed = updateSpawnDraft({ ...emptySpawnDraft, name: "lane" }, "ticket", "CAI-7561");
+  assert.equal(updateSpawnDraft(typed, "machine", "m5").ticket, "CAI-7561");
+  writeSpawnDraft(typed, storage);
+  assert.equal([...stored.values()].join("").includes("CAI-7561"), false);
+  assert.equal(readStoredSpawnDraft(storage).name, "lane");
+});
+
+void test("a start without a copy keeps the page with its reason, and Open agent is the only next step", () => {
+  const line = "No own copy: not a main checkout.";
+  const snapshot = snapshotWith({ agentCliPresence: { codex: "present" } });
+  const record = { ...emptySpawnDraft, machine: "mac", kind: "codex", name: "lane", workingDirectory: "/workspace", requestId: "request-stays",
+    sentAt: OBSERVED_AT, status: "acknowledged", stage: "sent", spawnedAgent: { ownCopyLine: line, nodeId: "mac", agentId: "a", occurrenceId: "o" } };
+  const markup = renderToStaticMarkup(createElement(spawnFormModule.SpawnForm, {
+    snapshot, pendingRecord: record as unknown as NonNullable<SpawnFormProps["pendingRecord"]>, onOpenAgent: () => undefined,
+  }));
+  assert.ok(markup.includes(line));
+  assert.match(markup, />Open agent<\/button>/u);
+  assert.equal(markup.includes('data-walk="spawn-submit"'), false);
+  assert.match(markup, /<fieldset[^>]*disabled=""/u);
+  assert.equal(markup.includes("Reset form"), false);
 });
 
 void test("a Muse route reads as the gateway, and its refusal in Muse's words", () => {

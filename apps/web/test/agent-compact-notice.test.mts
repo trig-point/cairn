@@ -56,6 +56,27 @@ void test("New conversation sends /clear only after its confirmation", async () 
   }
 });
 
+void test("picking a model sends it for this session and shows why it was refused", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+    const story = await page.evaluateHandle(async (origin) => {
+      const harness = await import(`${origin}/test/agent-compact-notice-harness.mts`) as typeof import("./agent-compact-notice-harness.mts");
+      return harness.mountCompactNotice();
+    }, sharedWebTestServerUrl());
+    await page.getByRole("combobox", { name: "Model" }).selectOption("opus");
+    assert.deepEqual(await story.evaluate((mounted) => mounted.sent()), ["/session-model opus"]);
+    await page.getByText("Changing model", { exact: true }).waitFor();
+    await story.evaluate((mounted) => mounted.refuse("Not in the model menu"));
+    await page.getByText("Not in the model menu", { exact: true }).waitFor();
+  } finally {
+    await browser.close();
+  }
+});
+
 /** The header's commands on an idle Claude agent, with a clock the test can step. */
 async function withCommands(body: (parts: {
   page: Page; story: JSHandle<CompactNoticeStory>; button: Locator; dialog: Locator; start: Locator; cancel: Locator; rowFocused: () => Promise<unknown>;

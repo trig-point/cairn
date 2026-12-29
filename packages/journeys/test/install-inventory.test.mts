@@ -41,32 +41,35 @@ void test("owned-files-unchanged names a changed or missing planted file and pas
     `Planted file missing: ${join(home, "install-check-corpus-123-1/_inbox/draft.md")}`, `Profile line 2 missing or changed: ${profile}`]);
 });
 
-void test("a leftover under the second name is found and named, and a name inside a longer word is not", async () => {
-  const listing = (task: string, service: string, command: string) => JSON.stringify({ tasks: [{ path: "\\", name: task }], services: [service], processes: [{ pid: 40, ppid: 4, command }] });
-  const tool = "C:\\Local\\Tidewaiter\\tools\\herdr.exe", cleaner = "cmd.exe /d /c tidewaiter-uninstall-1234.cmd";
-  assert.deepEqual(windowsRunning(listing("tidewaiter-connector", "TidewaiterRelay", tool), "C:\\Local", [9]),
-    ["Tidewaiter task still registered: \\tidewaiter-connector", "Tidewaiter Windows service still present: TidewaiterRelay", `Tidewaiter process still running: 40 ${tool}`]);
-  assert.deepEqual(windowsRunning(listing("unrelated", "Spooler", cleaner), "C:\\Local", [9]), [`Tidewaiter process still running: 40 ${cleaner}`]);
-  for (const name of ["cairn", "tidewaiter"]) assert.deepEqual(windowsRunning(listing(`my${name}er`, `my${name}er`, `C:\\Local\\my${name}er\\app.exe`), "C:\\Local", [9]), []);
+void test("a leftover under a later name is found and named, and a name inside a longer word is not", async () => {
+  for (const later of ["tidewaiter", "harborwall"]) {
+    const Later = `${later[0]!.toUpperCase()}${later.slice(1)}`;
+    const listing = (task: string, service: string, command: string) => JSON.stringify({ tasks: [{ path: "\\", name: task }], services: [service], processes: [{ pid: 40, ppid: 4, command }] });
+    const tool = `C:\\Local\\${Later}\\tools\\herdr.exe`, cleaner = `cmd.exe /d /c ${later}-uninstall-1234.cmd`;
+    assert.deepEqual(windowsRunning(listing(`${later}-connector`, `${Later}Relay`, tool), "C:\\Local", [9]),
+      [`${Later} task still registered: \\${later}-connector`, `${Later} Windows service still present: ${Later}Relay`, `${Later} process still running: 40 ${tool}`]);
+    assert.deepEqual(windowsRunning(listing("unrelated", "Spooler", cleaner), "C:\\Local", [9]), [`${Later} process still running: 40 ${cleaner}`]);
+    for (const name of ["cairn", later]) assert.deepEqual(windowsRunning(listing(`my${name}er`, `my${name}er`, `C:\\Local\\my${name}er\\app.exe`), "C:\\Local", [9]), []);
 
-  for (const name of ["cairn", "tidewaiter"]) assert.deepEqual(windowsRunning(listing("unrelated", "Spooler", `cmd.exe /d /c my${name}-uninstall-1.cmd`), "C:\\Local", [9]), []);
+    for (const name of ["cairn", later]) assert.deepEqual(windowsRunning(listing("unrelated", "Spooler", `cmd.exe /d /c my${name}-uninstall-1.cmd`), "C:\\Local", [9]), []);
 
-  const mac = (program: string) => Promise.resolve(program.endsWith("launchctl") ? "PID\tStatus\tLabel\n-\t0\ttidewaiter.herdr\n-\t0\tcom.example.mytidewaiterer\n"
-    : "  7 1 /srv/replica/.local/share/tidewaiter/tools/herdr server\n  8 1 /srv/replica/.local/bin/tidewaiter status\n  9 1 /srv/replica/.local/bin/tidewaiterd\n  10 1 /srv/replica/.local/bin/cairnfield\n");
-  assert.deepEqual(await macRunning("/srv/replica", mac), ["Tidewaiter service still loaded: tidewaiter.herdr",
-    "Tidewaiter process still running: 7 /srv/replica/.local/share/tidewaiter/tools/herdr server", "Tidewaiter process still running: 8 /srv/replica/.local/bin/tidewaiter status"]);
+    const mac = (program: string) => Promise.resolve(program.endsWith("launchctl") ? `PID\tStatus\tLabel\n-\t0\t${later}.herdr\n-\t0\tcom.example.my${later}er\n`
+      : `  7 1 /srv/replica/.local/share/${later}/tools/herdr server\n  8 1 /srv/replica/.local/bin/${later} status\n  9 1 /srv/replica/.local/bin/${later}d\n  10 1 /srv/replica/.local/bin/cairnfield\n`);
+    assert.deepEqual(await macRunning("/srv/replica", mac), [`${Later} service still loaded: ${later}.herdr`,
+      `${Later} process still running: 7 /srv/replica/.local/share/${later}/tools/herdr server`, `${Later} process still running: 8 /srv/replica/.local/bin/${later} status`]);
 
-  const record = (service: string) => `keychain: "synthetic.keychain-db"\nversion: 512\nclass: "genp"\nattributes:\n    "svce"<blob>="${service}"\n`;
-  assert.match(keychainInventory(record("tidewaiter-test"))[0]!, /^tidewaiter-test:/u);
-  assert.deepEqual(["mytidewaiterer", "Cairngorm", "mycairn", "mytidewaiter"].flatMap(service => keychainInventory(record(service))), []);
-  assert.match(keychainInventory(record("AidbTidewaiter"))[0]!, /^AidbTidewaiter:/u);
-  for (const user of ["cairn", "tidewaiter"]) assert.deepEqual(keychainInventory(record("other-service").replace("synthetic.keychain-db", `/Users/${user}/Library/Keychains/login.keychain-db`)), []);
+    const record = (service: string) => `keychain: "synthetic.keychain-db"\nversion: 512\nclass: "genp"\nattributes:\n    "svce"<blob>="${service}"\n`;
+    assert.match(keychainInventory(record(`${later}-test`))[0]!, new RegExp(`^${later}-test:`, "u"));
+    assert.deepEqual([`my${later}er`, "Cairngorm", "mycairn", `my${later}`].flatMap(service => keychainInventory(record(service))), []);
+    assert.match(keychainInventory(record(`Aidb${Later}`))[0]!, new RegExp(`^Aidb${Later}:`, "u"));
+    for (const user of ["cairn", later]) assert.deepEqual(keychainInventory(record("other-service").replace("synthetic.keychain-db", `/Users/${user}/Library/Keychains/login.keychain-db`)), []);
 
-  const key = cairnKeyPaths("/state", "/home", "node").find(path => path.endsWith("tidewaiter-node-corpus"));
-  assert.equal(key, join("/state", "tidewaiter", "keys", "tidewaiter-node-corpus"));
-  assert.deepEqual(unnamedKeys([key], [], ""), [`Tidewaiter key left and not named: ${key}`]);
-  const namesake = cairnKeyPaths("/state", "/home", "tidewaiter-01")[0]!;
-  assert.deepEqual(unnamedKeys([namesake], [], ""), [`Cairn key left and not named: ${namesake}`]);
+    const key = cairnKeyPaths("/state", "/home", "node").find(path => path.endsWith(`${later}-node-corpus`));
+    assert.equal(key, join("/state", later, "keys", `${later}-node-corpus`));
+    assert.deepEqual(unnamedKeys([key], [], ""), [`${Later} key left and not named: ${key}`]);
+    const namesake = cairnKeyPaths("/state", "/home", `${later}-01`)[0]!;
+    assert.deepEqual(unnamedKeys([namesake], [], ""), [`Cairn key left and not named: ${namesake}`]);
+  }
 });
 
 void test("native inventories reject malformed output and retain Cairn records", () => {

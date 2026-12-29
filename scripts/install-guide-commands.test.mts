@@ -3,7 +3,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import GithubSlugger from "github-slugger";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { renderGuideTerms } from "../packages/contract/scripts/guide-terms.mts";
+import { CAIRN_COMMAND_GROUPS, CAIRN_COMMANDS, CAIRN_GUIDE_TERMS, CAIRN_ITSELF } from "../packages/contract/src/command-help.ts";
 
 type MarkdownNode = Readonly<{
   type: string;
@@ -53,14 +56,17 @@ function guideCommandFindings(markdown: string, pinned: string, goingBack = fals
     if (/^(?:install|uninstall|revoke|admit|setup)\s+--/u.test(command)) {
       findings.push({ line, command, reason: "a Cairn command starts with cairn" });
     }
-    // Going back runs the old release's own install; the launcher runs the release that is installed now.
-    const oldRelease = goingBack && command.startsWith("& $node packages\\cli\\dist\\bin.js install ");
-    if (!oldRelease && /packages[/\\]cli[/\\]dist[/\\]bin\.js/u.test(command)) {
+    // After an update that died, the installed cairn can still be the old release's, which may not know the restore.
+    const newRelease = goingBack && command === '& $node "$new\\packages\\cli\\dist\\bin.js" host-state restore $backup';
+    if (goingBack && !newRelease && /host-state restore/u.test(command)) {
+      findings.push({ line, command, reason: "going back restores with the new release's own command" });
+    }
+    if (!newRelease && /packages[/\\]cli[/\\]dist[/\\]bin\.js/u.test(command)) {
       findings.push({ line, command, reason: "the CLI runs through the cairn launcher" });
     }
-    // Without the flag, restoring replaces what was written after the backup, without a word.
-    if (goingBack && /tracked-work restore/u.test(command) && !command.includes("--if-unchanged")) {
-      findings.push({ line, command, reason: "going back restores only with --if-unchanged" });
+    // It restores one part of the backup and, without a flag, replaces what was written since without a word.
+    if (goingBack && /tracked-work restore/u.test(command)) {
+      findings.push({ line, command, reason: "going back restores with host-state restore" });
     }
     for (const match of command.matchAll(/node-v(\d+\.\d+\.\d+)/gu)) {
       if (match[1] !== pinned) findings.push({ line, command, reason: `the bootstrap's Node is ${pinned}, not ${match[1]}` });
@@ -82,4 +88,19 @@ void test("every command the install guide shows runs on a machine whose only No
   }
   assert.ok(commands > 100, `the guide parsed to only ${commands} code lines`);
   assert.deepEqual(findings, []);
+});
+
+// This file is the only test a docs-only pull request runs, so what docs/wiki can break is checked here.
+void test("the generated guide words match the guide", () => {
+  assert.equal(readFileSync(join(repositoryRoot, "packages/contract/src/generated/guide-terms.ts"), "utf8"), renderGuideTerms());
+});
+
+void test("every help row names a guide page and heading that exist", () => {
+  for (const [does, page] of [CAIRN_ITSELF, ...CAIRN_COMMANDS.values(), ...CAIRN_COMMAND_GROUPS.values(), ...CAIRN_GUIDE_TERMS.values()]) {
+    const [file, anchor] = page.split("#");
+    const slugger = new GithubSlugger();
+    const headings = [...readFileSync(join(repositoryRoot, "docs/wiki", file!), "utf8").matchAll(/^#{1,6} +(.+)$/gmu)]
+      .map(([, heading]) => slugger.slug(heading!.replace(/\[([^\]]*)\]\([^)]*\)/gu, "$1").replaceAll("`", "")));
+    assert.ok(anchor === undefined || headings.includes(anchor), `${does} -> ${page}`);
+  }
 });

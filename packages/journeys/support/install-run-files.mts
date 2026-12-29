@@ -88,6 +88,8 @@ export async function prepareRunAnswers(source: string, directory: string, answe
 
 /** The private CLI journey log a run's harness writes and its host keeps; one name so both sides agree. */
 export const journeyLogName = (runId: string, attempt: string) => `journey-${runId}-${attempt}.log`;
+/** Separate from the journey's log, which a failed journey must create itself. */
+export const machineCheckLogName = (runId: string, attempt: string) => `machine-check-${runId}-${attempt}.log`;
 /** The plane's pane read fails on these runs, so the harness asks the run's herdr directly; this goes only to a private log. An aborted `signal` stops every herdr call, and what finished before it is still returned. */
 export async function herdrCapture(tools: string, env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string> {
   const herdr = await installedHerdr(tools).catch(() => undefined);

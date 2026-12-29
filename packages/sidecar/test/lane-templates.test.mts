@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { LANE_TEMPLATES_PATH, laneTemplatesResponseSchema } from "@cairn/contract";
+import { LANE_TEMPLATES_PATH, laneTemplatesResponseSchema, parseLaneTemplatesText, toSavedLaneTemplates } from "@cairn/contract";
 import { ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
 void test("lane templates HTTP route enforces operator auth, refuses other methods, handles missing file as empty, serves valid templates, and rejects malformed files", async (context) => {
@@ -50,6 +50,13 @@ void test("lane templates HTTP route enforces operator auth, refuses other metho
   const empty = await fetch(url, { headers });
   assert.equal(empty.status, 200);
   assert.deepEqual(laneTemplatesResponseSchema.parse(await empty.json()), { templates: [] });
+});
+
+void test("a saved orchestrator choice is read back, a template without it is a lane, and another value is an error", () => {
+  const read = (entry: object) => toSavedLaneTemplates(parseLaneTemplatesText(JSON.stringify({ boss: entry }), "templates.json"))[0];
+  assert.equal(read({ kind: "claude", orchestrator: true })?.orchestrator, true);
+  assert.equal(read({ kind: "claude" })?.orchestrator, undefined);
+  assert.throws(() => read({ orchestrator: false }), /field "orchestrator" must be true when present/u);
 });
 
 void test("saving a lane template adds it beside the others, refuses a foreign origin or invalid template, and never overwrites a malformed file", async (context) => {

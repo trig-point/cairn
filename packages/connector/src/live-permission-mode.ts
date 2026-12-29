@@ -4,23 +4,18 @@ import { isAbsolute, join, relative, sep, win32 } from "node:path";
 import { agentKindAcceptsEffort, supportedAgentKindFor, unpaidModel, type AgentEffortLevel } from "@cairn/contract";
 import type { RawAgentSnapshot, RawFeedEvent, RawLiveLaunch } from "@cairn/contract/fleet";
 import type { CodexAppServerClient } from "./transcript/codex/app-server.ts";
+import { CLAUDE_PERMISSION_MODES } from "./claude-mode.ts";
 import { plausibleModel, type SettingsBypass } from "./claude-settings-launch.ts";
 import { agentProcessId, geminiProcessPermissionMode, harnessArgv } from "./launch-readback.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
 import { codexSessionFile } from "./sessions/tokens.ts";
-import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, type LastTurn, type LiveReading } from "./last-turn.ts";
+import { isKnownErrorCode, maskedTurn, turnFromCodexRecord, withWork, workFromCodexRecord, type LastTurn, type LiveReading } from "./last-turn.ts";
+import { SessionLocks } from "./transcript/indexed-paging.ts";
 import { transcriptMask, type OpenMask } from "./transcript/mask.ts";
 
 type LivePermissionMode = NonNullable<RawAgentSnapshot["live_permission_mode"]>;
 
-export const CLAUDE_PERMISSION_MODES = {
-  bypassPermissions: "bypass",
-  default: "default",
-  plan: "plan",
-  acceptEdits: "accept-edits",
-  auto: "auto",
-  dontAsk: "dont-ask",
-} as const satisfies Readonly<Record<string, LivePermissionMode>>;
+export { CLAUDE_PERMISSION_MODES };
 
 function object(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
@@ -81,7 +76,7 @@ export async function codexRolloutPath(server: CodexAppServerClient, codexHome: 
   if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`) || !path.endsWith(`-${sessionId}.jsonl`)) return undefined;
   return path;
 }
-type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined; lastTurn?: LastTurn | undefined };
+type RolloutState = { path: string; identity: string; offset: number; anchor: string; mode: LivePermissionMode | undefined; launch?: RawLiveLaunch | undefined; pending?: RawLiveLaunch | undefined; lastTurn?: LastTurn | undefined; workedAt?: string | undefined; asked?: number | undefined; pendingAsked?: number | undefined };
 
 /** Moves the state's launch and turn along the records, and returns the mode after the last one. */
 function followRecords(state: RolloutState, lines: readonly string[], before: LivePermissionMode | undefined): LivePermissionMode | undefined {
@@ -89,15 +84,19 @@ function followRecords(state: RolloutState, lines: readonly string[], before: Li
   for (const line of lines) {
     let record: unknown;
     try { record = JSON.parse(line); } catch { mode = undefined; state.lastTurn = undefined; continue; }
+    state.workedAt = workFromCodexRecord(record) ?? state.workedAt;
     const turn = turnFromCodexRecord(record);
-    if (turn !== undefined) state.lastTurn = turn ?? undefined;
+    if (turn !== undefined) state.lastTurn = turn === null ? undefined : withWork(turn, state.workedAt);
     if (isModelReply(record)) {
       state.launch = state.pending ?? state.launch;
+      state.asked = state.pendingAsked ?? state.asked;
       state.pending = undefined;
+      state.pendingAsked = undefined;
     }
     if (!isPermissionModeRecord("codex", record)) continue;
     mode = permissionModeFromRecord("codex", record);
     state.pending = turnLaunch(record);
+    state.pendingAsked = Date.parse(String(object(record)?.timestamp)) || undefined;
   }
   return mode;
 }
@@ -116,6 +115,7 @@ export class CodexPermissionModeReader {
   readonly #home: string;
   readonly #states = new Map<string, RolloutState>();
   readonly #openMask: OpenMask;
+  readonly #locks = new SessionLocks();
 
   /** Without a server, a session's file is looked for under the day its ID names. */
   public constructor(server: CodexAppServerClient | undefined, codexHome: string, openMask: OpenMask = transcriptMask([])) {
@@ -125,6 +125,18 @@ export class CodexPermissionModeReader {
   }
 
   public async read(sessionId: string): Promise<LivePermissionMode | undefined> {
+    return (await this.readLive(sessionId)).permissionMode;
+  }
+
+  /** One read of a session at a time: two that cross can hand out a turn that is over. */
+  public async readLive(sessionId: string): Promise<LiveReading> {
+    return await this.#locks.run(sessionId, async () => {
+      const permissionMode = await this.#follow(sessionId);
+      return { permissionMode, lastTurn: maskedTurn(this.#states.get(sessionId)?.lastTurn, this.#openMask) };
+    });
+  }
+
+  async #follow(sessionId: string): Promise<LivePermissionMode | undefined> {
     if (!/^[0-9a-f-]{36}$/iu.test(sessionId)) return undefined;
     const state = await this.#stateFor(sessionId);
     if (state === undefined) return undefined;
@@ -145,7 +157,10 @@ export class CodexPermissionModeReader {
       if (reset || stat.size - start > MAX_READ_BYTES) {
         state.launch = undefined;
         state.pending = undefined;
+        state.asked = undefined;
+        state.pendingAsked = undefined;
         state.lastTurn = undefined;
+        state.workedAt = undefined;
       }
       const boundedStart = Math.max(start, stat.size - MAX_READ_BYTES);
       const buffer = Buffer.alloc(stat.size - boundedStart);
@@ -187,9 +202,9 @@ export class CodexPermissionModeReader {
     return this.#states.get(sessionId)?.launch;
   }
 
-  /** The newest ended turn, from the records `read` has followed. */
-  public lastTurn(sessionId: string): LastTurn | undefined {
-    return maskedTurn(this.#states.get(sessionId)?.lastTurn, this.#openMask);
+  /** When the newest answered turn was asked, by the record's own time. */
+  public asked(sessionId: string): number | undefined {
+    return this.#states.get(sessionId)?.asked;
   }
 
   public retain(sessionIds: ReadonlySet<string>): void {
@@ -220,7 +235,8 @@ async function readGeminiMode(readProcessInfo: (paneId: string) => Promise<unkno
 function withCodexLaunch(agent: RawAgentSnapshot, codex: CodexPermissionModeReader | undefined): RawAgentSnapshot {
   const session = agent.agent_session;
   const launch = agent.agent === "codex" && session?.kind === "id" ? codex?.launch(session.value) : undefined;
-  return launch === undefined ? agent : { ...agent, live_launch: launch };
+  if (launch === undefined) return agent;
+  return { ...agent, live_launch: { ...launch, ...(agent.live_launch?.switching === true ? { switching: true as const } : {}) } };
 }
 
 function withReading(agent: RawAgentSnapshot, found: LiveReading | undefined): RawAgentSnapshot {
@@ -272,7 +288,7 @@ export class LivePermissionModeReader {
         key = `${agent.agent}:${session.value}`;
         if (agent.agent === "codex") codexSessions.add(session.value);
         read = agent.agent === "claude" || codex === undefined ? () => this.#options.readClaude(session.value)
-          : async () => ({ permissionMode: await codex.read(session.value), lastTurn: codex.lastTurn(session.value) });
+          : async () => await codex.readLive(session.value);
       } else {
         return withoutReading;
       }
@@ -288,6 +304,12 @@ export class LivePermissionModeReader {
     for (const key of this.#worked.keys()) if (!keys.has(key)) this.#worked.delete(key);
     this.#options.codex?.retain(codexSessions);
     return { ...event, agents };
+  }
+
+  /** The session's last ended turn, read from its file now rather than from the newest list. */
+  public async readTurn(kind: "claude" | "codex", sessionId: string): Promise<LastTurn | undefined> {
+    if (kind === "claude") return (await this.#options.readClaude(sessionId)).lastTurn;
+    return (await this.#options.codex?.readLive(sessionId))?.lastTurn;
   }
 
   // A turn that began takes the last end away at once, before the file shows it.

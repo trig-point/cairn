@@ -6,7 +6,7 @@ import { checkSetupPrerequisites } from "./setup-prerequisite-runtime.ts";
 import { checkOlderCorpusInstall, LEGACY_CORPUS_CHANGED, requireLegacySelection, type LegacySetup } from "./corpus-older-install.ts";
 import { type AbsentAgentsReader, askAddedGateway, askSetupSelection, hasUnfinishedSelection, keepInstalledGateways, NEWER_SELECTION, readInstalledGateways, readInstalledValues, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, type InstalledGateways, type JoinDetailsReader } from "./setup-selection.ts";
 import { machineNameSchema, readJoinDestination } from "@cairn/contract/fleet";
-import { readHostStanding } from "@cairn/contract/host-record";
+import { readGatewayMoveRefusal, readHostStanding } from "@cairn/contract/host-record";
 import { setupMcpSteps } from "./setup-mcp.ts";
 import { cloudflareSetup } from "./setup/cloudflare-steps.ts";
 import { setupMemberSteps } from "./setup-member.ts";
@@ -63,7 +63,7 @@ import { readAbsentAgents } from "./setup-prerequisites.ts";
 import { readSettingsKeyPresence } from "@cairn/sidecar/registry-install";
 import { GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID } from "@cairn/contract";
 import { hostRecordRefusal, runHostInstall } from "./install-host.ts";
-import { bindInstallProgress, installWait } from "./install-progress.ts";
+import { bindInstallProgress, installTiming, installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
 
 export const SETUP_USAGE = `  cairn setup [install|connect|agents|check] [--join <host address|join line>] [--answers <file>] [${CONFIRM_SAVED_ANSWERS_FLAG}] [--machine-name <name>] [--claude-gateway-port <port>] [--codex-gateway-port <port>] [--gemini-gateway-port <port>] [--print-join] [--print-admit-line [--save-admit-line]] [--cloudflare-token-file <file>] [--machine <node ID> [--expect-kinds <claude,codex,gemini>] [--build <commit>]] [--machine-only] [--add-gateway] [--adopt-connector <label> --adopt-herdr <label>] [--restart-herdr] [--take-over-herdr]`;
@@ -111,9 +111,7 @@ interface SetupCommandOptions {
   /** Set for the adopt run: the adopted connector keeps its own config, so a later plain setup sets the scheduled review repository. */
   skipScheduledReviews?: boolean;
 }
-// A redirected stdout is an install log, which gets one timing line per step; a terminal gets none.
-function setupLogged(): boolean { return process.stdout.isTTY !== true; }
-const setupTiming = setupLogged() ? (line: string) => { process.stdout.write(`${line}\n`); } : undefined;
+const setupTiming = installTiming();
 function setupTTY(options: SetupCommandOptions): boolean { return options.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true); }
 function printSetupCleanup(cleanup: Readonly<{ instruction: string; page: string }> | undefined, options: SetupCommandOptions, retryGateway: boolean): void {
   if (cleanup !== undefined) {
@@ -662,6 +660,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     requireSetup(part !== "agents" || isDeepStrictEqual(answers.gatewayClientPorts, previous?.gatewayClientPorts),
       "Change gateway client ports with cairn setup install.");
     await preflightLegacyCorpus(options, legacySetup);
+    await requireOpenGateway(answers, options.environment);
     if ((options.steps ?? options.partSteps) === undefined) await withOutsideCommands(options,
       () => checkSetupPrerequisites(answers, options.platform, options.environment, signal, undefined, legacySetup),
       { path: join(tmpdir(), `cairn-prerequisites-${randomUUID()}.jsonl`), recordReceipt: false, report: options.print });
@@ -689,6 +688,12 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
       printLeftOut(herdrResume, options.print);
     }
 }
+/** Asked before the prerequisite check, whose Docker call starts WSL and with it old containers. */
+async function requireOpenGateway(answers: SetupAnswers, environment: NodeJS.ProcessEnv): Promise<void> {
+  const closed = answers.nodeId === answers.destination.modelGatewayMachine ? await readGatewayMoveRefusal(environment, answers.nodeId) : undefined;
+  requireSetup(closed === undefined, closed ?? "");
+}
+
 function setupRunPresentation(options: SetupCommandOptions, interactive: boolean, timing: SetupOptions["timing"]): SetupOptions {
   const browser = interactive ? options.browser : undefined;
   return { ...(timing === undefined ? {} : { timing }), ...(browser === undefined ? {} : { browser }),

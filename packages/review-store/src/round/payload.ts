@@ -53,6 +53,12 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
     targetRef: round.targetRef,
     ...(round.pr === undefined ? {} : { pr: round.pr }),
     ...(round.supersedesRoundKey === undefined ? {} : { supersedesRoundKey: round.supersedesRoundKey }),
+    // An empty list is how a correction clears them, so it is not stored: the same as never named.
+    ...(round.runs?.length ? { runs: sortedStrings(round.runs.map((run) => JSON.stringify([run.machine, run.runId])))
+      .map((key) => JSON.parse(key) as [string, string]).map(([machine, runId]) => ({ machine, runId })) } : {}),
+    ...(round.declinedHolds?.length ? { declinedHolds: [...round.declinedHolds]
+      .map(({ machine, runId, reviewer, reason }) => ({ machine, runId, reviewer, reason }))
+      .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))) } : {}),
     changedFiles: sortedStrings(round.changedFiles),
     ...(round.selectedSeatIds === undefined ? {} : { selectedSeatIds: sortedStrings(round.selectedSeatIds) }),
     ...(round.expectedSeats === undefined ? {} : { expectedSeats: round.expectedSeats }),
@@ -69,6 +75,7 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
       ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
       ...(entry.durationSource === undefined ? {} : { durationSource: entry.durationSource }),
       ...(entry.timedOut === undefined ? {} : { timedOut: entry.timedOut }),
+      ...(entry.voteWeight === undefined ? {} : { voteWeight: entry.voteWeight }),
       inspected: sortedStrings(entry.inspected),
       costUsd: entry.costUsd ?? null,
     })),
@@ -82,6 +89,7 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
       assessment: findingAssessment(finding),
       ...(finding.critical === undefined ? {} : { critical: finding.critical }),
       ...(finding.touches === undefined ? {} : { touches: REVIEW_TOUCHES.filter((touch) => finding.touches?.includes(touch)) }),
+      ...(finding.reason === undefined ? {} : { reason: finding.reason }),
     })),
     adjudicator: round.adjudicator ?? "claude-code",
     ...(round.warnedFamilyIds === undefined
@@ -97,6 +105,14 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
     ...(round.roundVerdict === undefined ? {} : { roundVerdict: round.roundVerdict }),
   });
 }
+export type StampedHold = NonNullable<ReviewRoundInput["declinedHolds"]>[number] & { recordedBy?: string; recordedAt?: string };
+export const unstamped = ({ machine, runId, reviewer, reason }: StampedHold) => ({ machine, runId, reviewer, reason });
+
+export function unstampedPayload(payloadJson: string): string {
+  const payload = JSON.parse(payloadJson) as { declinedHolds?: StampedHold[] };
+  return payload.declinedHolds ? JSON.stringify({ ...payload, declinedHolds: payload.declinedHolds.map(unstamped) }) : payloadJson;
+}
+
 const REVIEW_VERDICT_VALUES: ReadonlySet<string> = new Set([
   "pass",
   "block",
@@ -215,6 +231,13 @@ const REVIEW_SEAT_ID_ALIASES: ReadonlyMap<string, string> = new Map([
   ["muse-wonder-1.0", "musewonder-1.0"],
   ["muse-spark-1.3-contributor", "musespark-1.3-contributor"],
 ]);
+/** Starts the seat ID of the caller's own review, which is not a panel seat. */
+export const callerSeat = "caller:";
+/** The name an agent sends for itself. */
+export const ownName = "me";
+/** A finder in the shape decisions are sent in, whichever computer recorded them. */
+export const sentName = (seatId: string) => seatId.startsWith(callerSeat) ? ownName : seatId;
+
 export function canonicalReviewSeatId(seatId: string): string {
   return REVIEW_SEAT_ID_ALIASES.get(seatId) ?? seatId;
 }

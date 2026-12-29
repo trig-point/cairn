@@ -15,6 +15,7 @@
  * CSI sequences, OSC strings, and single-character escapes
  * are stripped, and whitespace is collapsed so terminal styling and wrapping do not affect the result.
  */
+import { MODEL_SWITCH_NOTICES } from "@cairn/contract";
 import {
   inputLineRows,
   checkEncodedPromptAttachments,
@@ -199,7 +200,8 @@ export interface DaemonInputPort {
     onLateAccepted?: () => void,
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean;
-      delivery?: SessionPromptMessage["delivery"]; requireIdleEmpty?: IdleEmptyPrompt }>,
+      delivery?: SessionPromptMessage["delivery"]; requireIdleEmpty?: IdleEmptyPrompt;
+      requireFailedTurn?: FailedTurn }>,
   ): Promise<void>;
 }
 
@@ -332,6 +334,8 @@ class PromptStartWatch {
 
 type IdleEmptyPrompt = Readonly<{ claudeSessionId: string; onMark?: (transcriptMark: number) => void; sessionCommand?: true }>;
 
+type FailedTurn = Readonly<{ sessionId: string; turnId: string }>;
+
 type SessionPromptContext = Readonly<{
   reconnectDeadline: number;
   sequence: number | undefined;
@@ -340,7 +344,7 @@ type SessionPromptContext = Readonly<{
   signal: AbortSignal | undefined;
   current?: (() => boolean) | undefined;
   onPromptWriteIssued?: (() => void) | undefined;
-  onPromptNotTyped?: ((composerBusy: boolean) => void) | undefined;
+  onPromptNotTyped?: ((composerBusy: boolean, refusal?: string) => void) | undefined;
   receiptOnly?: boolean;
   kickoff?: boolean;
   canDispatch?: () => boolean;
@@ -357,6 +361,8 @@ type SessionPromptContext = Readonly<{
   /** A sidecar-written notice is typed whatever the input line holds. */
   notice?: boolean | undefined;
   onLineOccupied?: (() => void) | undefined;
+  /** A retry's check: the machine types only if this failed turn is still the last one. */
+  failedTurn?: FailedTurn | undefined;
 }>;
 
 type OccurrencePromptContext = Readonly<{
@@ -869,6 +875,9 @@ function withInputLine(error: ErrorMessage, failure: unknown): ErrorMessage {
     : error;
 }
 
+/** Said after a key reached the pane, in words the person needs. */
+const PASSED_REASONS: ReadonlySet<string> = new Set(Object.values(MODEL_SWITCH_NOTICES));
+
 function sessionPromptFailure(requestId: string, admission: InputAdmission, failure: unknown, sessionCommand: boolean): ErrorMessage {
   if (failure instanceof PromptAttachmentRefusal) {
     return createError(requestId, failure.routerCode, failure.message);
@@ -879,7 +888,7 @@ function sessionPromptFailure(requestId: string, admission: InputAdmission, fail
   }
   const code = routerCodeFromFailure(failure);
   if (sessionCommand) {
-    return code === "session-command-menu-open" || provesNothingTyped(failure)
+    return code === "session-command-menu-open" || provesNothingTyped(failure) || PASSED_REASONS.has(describeFailure(failure))
       ? createError(requestId, code ?? "internal", describeFailure(failure))
       : createError(requestId, "delivery-unconfirmed", "Command delivery unknown");
   }
@@ -887,13 +896,13 @@ function sessionPromptFailure(requestId: string, admission: InputAdmission, fail
     `Failed to deliver session prompt to pane ${admission.paneId}: ${describeFailure(failure)}`);
 }
 
-function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; composerBusy?: boolean } {
+function provesNothingTyped(failure: unknown): failure is { nothingTyped: true; composerBusy?: boolean; refusal?: string } {
   return typeof failure === "object" && failure !== null && "nothingTyped" in failure && failure.nothingTyped === true;
 }
 
 function releaseRefusedPrompt(failure: unknown, askImages: boolean, onNotTyped: SessionPromptContext["onPromptNotTyped"]): boolean {
   const refused = failure instanceof PromptAttachmentRefusal && failure.routerCode !== "delivery-unconfirmed";
-  if (provesNothingTyped(failure)) onNotTyped?.(failure.composerBusy === true);
+  if (provesNothingTyped(failure)) onNotTyped?.(failure.composerBusy === true, failure.refusal);
   else if (refused && askImages) onNotTyped?.(false);
   return provesNothingTyped(failure) || refused || admissionVerdictFromFailure(failure) !== undefined;
 }
@@ -1116,8 +1125,8 @@ export class SessionInputHandler {
     origin: InputOrigin = "automation",
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
-    onPromptNotTyped?: (composerBusy: boolean) => void,
-    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "onLineOccupied" | "senderLine" | "submissionProof"> & { observeWireSend?: boolean } = {},
+    onPromptNotTyped?: (composerBusy: boolean, refusal?: string) => void,
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "onLineOccupied" | "senderLine" | "submissionProof" | "failedTurn"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;
     const refusal = sessionDeliveryRefusal(message, deliveryText);
@@ -2254,7 +2263,7 @@ export class SessionInputHandler {
     admission: InputAdmission,
     admissionValidator: InputAdmissionValidator,
     baselineCount: number | undefined,
-    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, onLineOccupied, senderLine, submissionProof }: SessionPromptContext,
+    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, onLineOccupied, senderLine, submissionProof, failedTurn }: SessionPromptContext,
     occurrenceId: string | undefined,
     baselineNote?: string,
   ): Promise<ServerMessage> {
@@ -2295,6 +2304,7 @@ export class SessionInputHandler {
         ...baseOptions,
         ...(message.delivery === undefined ? {} : { delivery: message.delivery }),
         ...(askImages ? { requireImageSubmission: true } : {}),
+        ...(failedTurn === undefined ? {} : { requireFailedTurn: failedTurn }),
       };
       try {
         onPromptWriteIssued?.();

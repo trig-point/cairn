@@ -11,6 +11,7 @@ import type { AgentSpawnManagedMessage, AgentSpawnMessage, AgentStateMessage } f
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { ReadinessStartStore } from "../src/readiness-start-store.ts";
+import { createStartJudge, type EarlierWork } from "../src/tracked-work-judge-start.ts";
 import {
   SpawnHandler,
   SpawnAdapterFailure,
@@ -210,6 +211,13 @@ void test("a numbered start takes the first free name, and two at once never tak
   assert.partialDeepStrictEqual(await unmanaged.handler.handleClientMessage(
     { ...SPAWN_MESSAGE, name: "misc", numberTakenName: true }, { ownerId: "operator", admissionOwner: "operator", oneShot: true }),
     { type: "agent.spawned", name: "misc-2" });
+
+  // A page's direct start gets the next name with no capacity set and no ticket.
+  for (const kind of ["gemini", "muse"] as const) {
+    assert.partialDeepStrictEqual(await world(["misc"]).handler.handleClientMessage(
+      { ...SPAWN_MESSAGE, kind, name: "misc", numberTakenName: true }, { ownerId: "operator", admissionOwner: "operator", profileException: kind, profile: null }),
+      { type: "agent.spawned", name: "misc-2" }, kind);
+  }
 });
 
 void test("a browser keeps an observed start when its final write fails", async () => {
@@ -1029,6 +1037,26 @@ void test("after a pane exists a start reads failed or not sent only when that i
   const outcomes = () => database.prepare("SELECT request_id, outcome FROM readiness_starts ORDER BY rowid").all().map(row => Object.values(row));
   assert.deepEqual(outcomes(), [["timed-out", "unconfirmed"], ["closed-again", "failed"], ["never-sent", "not-sent"]]);
   starts.close();
+});
+
+void test("a start the ledger would have refused still starts, and the record says so", async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-spawn-judged-"));
+  const open: { close(): void }[] = [];
+  context.after(async () => { for (const each of open) each.close(); await rm(folder, { recursive: true, force: true }); });
+  const starts = new ReadinessStartStore({ path: join(folder, "starts.sqlite"), lookup: () => ({ kind: "none" }), schedule: () => undefined });
+  open.push(starts);
+  const judged = Promise.withResolvers<void>();
+  starts.judgeWith(createStartJudge({ schedule: () => () => undefined, diagnostics: () => undefined, earlier: {} as EarlierWork,
+    reasons: () => () => Promise.resolve({ keys: ["CAI-1"], status: "unstarted", factsAt: 1, unread: [],
+      reasons: [{ kind: "wait", words: "a key", where: "description", holds: true }] }),
+    save: (start, judgment) => { starts.judged(start, judgment); judged.resolve(); } }));
+  const handler = new SpawnHandler({ accountRefusalFor: () => undefined, machines: new FixedMachineDirectory(true), port: new FakeSpawnPort(), starts,
+    directoryResolver: { resolve: (_node, resolved) => Promise.resolve({ absolutePath: resolved }) },
+    startTimeoutMs: 1000, readinessTimeoutMs: 1000, daemonCallTimeoutMs: 1000, onDiagnostic: () => undefined });
+  assert.equal((await handler.handleClientMessage(SPAWN_MESSAGE, { ownerId: "operator", ticket: "CAI-1" })).type, "agent.spawned");
+  starts.drain();
+  await judged.promise;
+  assert.deepEqual(starts.read({ wouldRefuse: true }).rows.map(row => [row.outcome, row.answer, row.wouldRefuse]), [["started", "waits", true]]);
 });
 
 void test("create-pane failure returns one spawn failure and never starts an agent", async () => {

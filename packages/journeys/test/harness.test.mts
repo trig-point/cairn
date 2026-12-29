@@ -10,6 +10,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { WebSocketServer } from "ws";
+import { decodeSocketText } from "@cairn/contract/fleet";
+import type { ServerMessage } from "@cairn/contract";
+import { PlaneClient } from "../support/client.mts";
 import { JourneyHarness, installStandIn, overrideStandInScript, standInScript } from "../support/harness.mts";
 import { bounded, HANG_CEILING_MS, Processes, stopOwnedChild, WORK_CEILING_MS } from "../support/processes.mts";
 import { startSidecar } from "../support/sidecar.mts";
@@ -216,6 +220,45 @@ void test("journey startup reaps orphaned herdr servers and leaves other process
     killFixtureProcess(orphan);
     killFixtureProcess(malformed);
   }
+});
+
+void test("a later readiness check does not read an earlier check's refusal as its own answer", async context => {
+  const signal = AbortSignal.timeout(WORK_CEILING_MS);
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  context.after(() => { server.close(); });
+  await once(server, "listening", { signal });
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  const nodeId = "member";
+  const ready: ServerMessage = {
+    type: "agent.feed.status",
+    nodeId,
+    status: "feed-available",
+    actionCapabilities: ["directory.resolve"],
+  };
+  let refused = false;
+  server.on("connection", socket => {
+    const reply = (message: ServerMessage) => { socket.send(JSON.stringify(message)); };
+    socket.on("message", data => {
+      const request = JSON.parse(decodeSocketText(data)) as { type: string; requestId: string };
+      if (request.type === "hello") reply({ type: "hello.ack", requestId: request.requestId, protocolVersion: 1, protocolVersions: { min: 1, max: 1 }, capabilities: [], ownerId: "owner" });
+      if (request.type === "agent.feed.subscribe") reply(ready);
+      if (request.type !== "directory.resolve") return;
+      if (refused) { reply({ type: "directory.resolved", requestId: request.requestId, nodeId, relativePath: "." }); return; }
+      refused = true;
+      reply({ type: "error", requestId: request.requestId, code: "machine-not-connected", message: "Not connected yet" });
+      reply(ready);
+    });
+  });
+  const harness = new JourneyHarness(signal);
+  const url = `ws://127.0.0.1:${address.port}`;
+  const client = new PlaneClient(url, signal);
+  context.after(() => { client.close(); });
+  harness.plane = { address: url, members: [nodeId] };
+  harness.client = client;
+  await client.connect();
+  await harness.admitted();
+  await harness.admitted();
 });
 
 void test("real sidecar admits two members and starts a stand-in lane with a readable reply", async () => {

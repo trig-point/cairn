@@ -1,6 +1,7 @@
 import type { AgentStateMessage } from "@cairn/contract";
 import type { BOARD_ACTION_WORDS, BOARD_STEP_WORDS, BOARD_STOP_WORDS } from "@cairn/contract/tracked-work-page";
 import type { ApproachCheck, ReviewRound, StoredSnapshot, TicketClass, WorkflowCategory } from "@cairn/contract/tracked-work";
+import type { PullRequestWorkers } from "./pull-request-agents.ts";
 import type { LaneDoubt, PullRequestDoubt } from "./tracked-work-ready-waits.ts";
 import { judgeReadiness, type DescriptionWait, type OpenBlockers, type ReadinessVerdict } from "./tracked-work-readiness.ts";
 import { isOpen } from "./tracked-work-state.ts";
@@ -33,6 +34,7 @@ export const BOARD_STOPS = {
   "review-result-not-recorded": { group: "broken", action: "record-round", unread: true },
   "review-worst-not-recorded": { group: "broken", action: "record-round", unread: true },
   "review-touches-not-recorded": { group: "broken", action: "record-round", unread: true },
+  "review-findings-not-recorded": { group: "broken", action: "record-round", unread: true },
   "class-not-read": { group: "broken", action: "read-linear", unread: true },
   "approach-not-read": { group: "broken", action: "read-reviews", unread: true },
   "requirements-not-recorded": { group: "broken", action: "look-for-requirements", unread: true },
@@ -51,6 +53,7 @@ export const BOARD_STOPS = {
   "lane-without-pull-request": { group: "decision", action: "look-at-ticket", unread: false },
   "started-without-work": { group: "decision", action: "look-at-ticket", unread: false },
   "pull-request-closed": { group: "decision", action: "look-at-ticket", unread: false },
+  "no-lane": { group: "decision", action: "start-fix-lane", unread: false },
   "findings-without-lane": { group: "decision", action: "start-fix-lane", unread: false },
   "failed-checks-without-lane": { group: "decision", action: "start-fix-lane", unread: false },
   "no-checks": { group: "decision", action: "start-checks", unread: false },
@@ -59,6 +62,7 @@ export const BOARD_STOPS = {
   "round-needs-operator": { group: "decision", action: "ask-operator", unread: false },
   "step-needs-operator": { group: "decision", action: "ask-operator", unread: false },
   "draft": { group: "decision", action: "mark-ready-or-close", unread: false },
+  "review-no-result": { group: "decision", action: "run-reviewers", unread: false },
   "not-in-plan": { group: "decision", action: "add-to-plan", unread: false },
   "no-pull-request-task": { group: "decision", action: "do-task-by-hand", unread: false },
   "no-class": { group: "decision", action: "set-class", unread: false },
@@ -71,7 +75,7 @@ export const BOARD_STOPS = {
 } as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
 
 /** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
-export const BOARD_RULES_VERSION = 4;
+export const BOARD_RULES_VERSION = 5;
 
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
@@ -86,7 +90,7 @@ type Judged =
   | Readonly<{ kind: "step"; step: StepKind; target: Target; notJudged: readonly NotJudged[] }>
   | Readonly<{ kind: "stop"; type: StopType; group: (typeof BOARD_STOPS)[StopType]["group"]; action: string; facts: Facts; cause: string; notJudged: readonly NotJudged[] }>;
 /** `cause` names a stop by the ticket's issue, without commit, time or machine, so a later stop can be matched to it. */
-export type BoardAnswer = Judged & Readonly<{ oldestReadMs: number | null }>;
+export type BoardAnswer = Judged & Readonly<{ oldestReadMs: number | null; agents?: BoardInput["agents"] }>;
 
 /** A value with the time it was read, null for a live list, or why it could not be read. */
 export type Read<Value, Doubt = string> = Readonly<{ value: Value; readAt: string | null }> | Readonly<{ doubt: Doubt }>;
@@ -110,6 +114,8 @@ export type BoardInput = Readonly<{
    */
   lanes: Readonly<{ seen: readonly (Lane & Readonly<{ state: AgentStateMessage["state"]; onRun: boolean }>)[]; doubt: LaneDoubt | null; lastSeenOn: readonly string[]; silent: readonly string[] }>;
   questions: Read<readonly string[]>;
+  /** Who works on each open pull request, also agents of other tickets. None is here on a host that has no agents to ask. */
+  agents: readonly (Readonly<{ pullRequest: string }> & PullRequestWorkers)[];
   /**
    * `closed` is a pull request closed unmerged with no other in its place. Checks read too long ago arrive as "unknown", never as "passed".
    * The two "older-than-work" doubts name the read that is older than a lane's last work on the ticket.
@@ -128,6 +134,9 @@ const needsFix = ({ worst, touches }: ReviewRound): boolean => isSerious({ worst
 const isSerious = ({ worst, touches }: Pick<ReviewRound, "worst" | "touches">): boolean => worst === "critical" || touches.some((touch) => touch !== "not-recorded");
 
 function roundGap({ result, worst, touches }: ReviewRound): StopType | null {
+  // A count without an answer comes before what the findings say: neither may clear a merge or start a fix lane.
+  if (result === "no-result") return "review-no-result";
+  if (result === "findings-not-recorded") return "review-findings-not-recorded";
   if (result === "not-recorded") return "review-result-not-recorded";
   if (worst === "not-recorded") return "review-worst-not-recorded";
   return touches.includes("not-recorded") ? "review-touches-not-recorded" : null;
@@ -139,13 +148,15 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
   const readTimes: number[] = [];
   const used = (readAt: string | null): void => { if (readAt !== null) readTimes.push(Date.parse(readAt)); };
   const judged = judge();
-  return { ...judged, oldestReadMs: readTimes.length === 0 ? null : input.now - Math.min(...readTimes) };
+  const oldestReadMs = readTimes.length === 0 ? null : input.now - Math.min(...readTimes);
+  return { ...judged, oldestReadMs, ...input.agents.length === 0 ? {} : { agents: input.agents } };
 
   /** `known` names the cause; `seen` holds what may differ when the same stop comes back. */
   function stop(type: StopType, known: Facts = {}, seen: Facts = {}, notJudged: readonly NotJudged[] = []): Judged {
     const cause = JSON.stringify([issue, type, known]);
     const { group, action, unread } = BOARD_STOPS[type];
-    if (group !== "waits" && !unread && !RETURNING_STOPS.has(type) && settings.clearedCauses.has(cause)) {
+    // "No lane" returns whenever a named agent ends, yet still counts only after its five minutes.
+    if (group !== "waits" && !unread && type !== "no-lane" && type !== "review-no-result" && !RETURNING_STOPS.has(type) && settings.clearedCauses.has(cause)) {
       return { kind: "stop", type: "same-stop-again", ...groupAndAction("same-stop-again"), facts: { ...known, ...seen, stop: type }, cause, notJudged };
     }
     return { kind: "stop", type, group, action, facts: { ...known, ...seen }, cause, notJudged };
@@ -249,7 +260,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     const { number, result, worst, touches, commit } = round;
     const about = { pullRequest: id, round: number, result, worst, touches };
     const gap = roundGap(round);
-    if (gap !== null) return stop(gap, about, { commit });
+    if (gap !== null) return stop(gap, about, { commit, ...(round.missing && { missing: round.missing }) });
     if (commit !== head) {
       // Repairs after a passed round get no new round, whatever they touch; only a critical finding keeps it from passing.
       // A short or named commit may be the head itself, so only a full ID is known to be an earlier one.
@@ -261,11 +272,18 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
   }
 
   function startRound({ id, head }: PullRequest, round: number): Judged {
-    return round >= settings.operatorFromRound ? stop("round-needs-operator", { pullRequest: id, round }, { head }) : step("start-review-round", { pullRequest: id, commit: head, round });
+    if (round >= settings.operatorFromRound) return stop("round-needs-operator", { pullRequest: id, round }, { head });
+    if (lanes.seen.length === 0 && workersOf(input, id)?.state === "nobody") return stop("no-lane", { pullRequest: id }, { head });
+    return step("start-review-round", { pullRequest: id, commit: head, round });
   }
 
   function sendToLane(without: "findings-without-lane" | "failed-checks-without-lane", { id, head }: PullRequest, lane: Lane | undefined, what: Pick<Target, "round" | "checks">): Judged {
-    return lane === undefined ? stop(without, { pullRequest: id, ...what }, { head }) : step("send-findings-back", { pullRequest: id, commit: head, lane: laneRef(lane), ...what });
+    const workers = workersOf(input, id);
+    const to = lane ?? workers?.agents[0];
+    // An agent named for the pull request stays out of the target, so naming another one does not start the step again.
+    if (to !== undefined) return step("send-findings-back", { pullRequest: id, commit: head, ...lane && { lane: laneRef(lane) }, ...what });
+    if (workers?.state === "not-known") return stop("lanes-not-read", {}, { doubt: workers.reason, pullRequest: id, head, ...what });
+    return stop(without, { pullRequest: id, ...what }, { head });
   }
 
   function checked(pullRequest: PullRequest, lane: Lane | undefined, round: number, more: readonly NotJudged[] = []): Judged {
@@ -332,6 +350,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
 }
 
 export const groupAndAction = (type: StopType) => ({ group: BOARD_STOPS[type].group, action: BOARD_STOPS[type].action });
+const workersOf = ({ agents }: BoardInput, id: string) => agents.find(({ pullRequest }) => pullRequest === id);
 const laneRef = ({ node, name }: Lane): Lane => ({ node, name });
 const works = ({ state, onRun }: BoardInput["lanes"]["seen"][number]): boolean => state === "running" || state === "starting" || (state === "waiting" && onRun);
 
@@ -360,10 +379,11 @@ const atMostOneOpen: Question = (input) => (openOnes(input)?.length ?? 2) <= 1;
 const noneOpen: Question = (input, { pullRequests = [] }) => openOnes(input)?.every((id) => !pullRequests.includes(id)) === true;
 
 /** The named pull request is not open any more, or its own read says so. */
-const ofPullRequest = (says: (pullRequest: PullRequest, round: ReviewRound | null, named: Named) => boolean): Question => (input, named) => {
+const ofPullRequest = (says: (pullRequest: PullRequest, round: ReviewRound | null, named: Named) => boolean,
+  ofWorkers: (workers: ReturnType<typeof workersOf>) => boolean = () => false): Question => (input, named) => {
   const open = openOnes(input);
   if (open === undefined) return false;
-  if (!open.includes(named.pullRequest!)) return true;
+  if (!open.includes(named.pullRequest!) || ofWorkers(workersOf(input, named.pullRequest!))) return true;
   const found = input.pullRequests.doubt === null ? input.pullRequests.open.find(({ id }) => id === named.pullRequest) : undefined;
   return found !== undefined && says(found, "value" in found.review ? found.review.value : null, named);
 };
@@ -415,6 +435,8 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "review-not-read": { isGone: reviewIsRead },
   "review-too-old": { isGone: reviewIsRead },
   "review-result-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && round.result !== "not-recorded") },
+  "review-no-result": { isGone: ofPullRequest((_, round) => round !== null && round.result !== "no-result" && round.result !== "not-recorded") },
+  "review-findings-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && round.result !== "findings-not-recorded" && round.result !== "not-recorded") },
   "review-worst-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && round.worst !== "not-recorded") },
   "review-touches-not-recorded": { isGone: ofPullRequest((_, round) => round !== null && !round.touches.includes("not-recorded")) },
   "class-not-read": { isGone: (input) => labelsOf(input) !== null },
@@ -436,6 +458,7 @@ const STOP_IS_GONE: Readonly<Record<Exclude<StopType, "same-stop-again">, Line>>
   "started-without-work": { isGone: either(hasPullRequest, (input) => !isStarted(input)) },
   // So does a closed pull request, so the ticket's state says nothing here.
   "pull-request-closed": { isGone: hasPullRequest },
+  "no-lane": { isGone: ofPullRequest(() => false, (workers) => workers?.state === "worker" || workers?.state === "orchestrator") },
   "findings-without-lane": { isGone: newerRound },
   "failed-checks-without-lane": { isGone: checksAre("passed") },
   "no-checks": { isGone: checksAre("passed", "failed", "pending") },

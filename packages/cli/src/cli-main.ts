@@ -9,11 +9,12 @@ import { parseArgs } from "node:util";
 import { InstallInputError } from "@cairn/contract/install-config";
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
 import { readReleaseBuild } from "@cairn/contract/config";
+import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
 import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
 import { HOST_INSTALL_CHECK_USAGE, runInstallCommand, type InstallRequest, type ParsedInstallRequest } from "./install.ts";
 import { installCommandResult } from "./install-command-result.ts";
-import { bindInstallProgress } from "./install-progress.ts";
+import { bindInstallProgress, installPhases, installTiming, type InstallPhases } from "./install-progress.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { runSignHerdrCommand, SIGN_HERDR_USAGE } from "./herdr-signing/sign-herdr.ts";
 import { parseAdmitArguments, readAdmitInput, AdmitUsageError } from "./admit-arguments.ts";
@@ -36,6 +37,8 @@ import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
 import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
 import { LANE_STARTS_USAGE, runLaneStartsCommand } from "./lane-starts.ts";
+import { LANE_COPIES_USAGE, runLaneCopiesCommand } from "./lane-copies-command.ts";
+import { connectLanePlane } from "./lane-set-parent.ts";
 import { LANE_CANARY_USAGE } from "./lane-canary.ts";
 import { PROFILE_USAGE, runProfileCommand } from "./profile-command.ts";
 import { USAGE_COMMAND_HELP, runUsageCommand } from "./usage-command.ts";
@@ -44,6 +47,8 @@ import { GUIDE_USAGE, runGuideCommand } from "./guide-command.ts";
 import { RULING_USAGE } from "./ruling-command.ts";
 import { KNOWLEDGE_USAGE, runKnowledgeCommand } from "./knowledge-command.ts";
 import { DIRECTOR_USAGE } from "./director-command.ts";
+import { DECISION_USAGE, runDecisionCommand } from "./decision-command.ts";
+import { RECEIPT_USAGE, runReceiptCommand } from "./receipt-command.ts";
 import { REPOSITORY_USAGE, runRepositoryCommand } from "./repository-command.ts";
 import { runWorkflowChangeCommand, WORKFLOW_CHANGE_USAGE } from "./workflow-change-command.ts";
 import { MCP_USAGE, runMcpCommand } from "./mcp-command.ts";
@@ -77,6 +82,7 @@ const USAGE = [
   LANE_START_USAGE,
   LANE_STARTS_USAGE,
   LANE_CANARY_USAGE,
+  LANE_COPIES_USAGE,
   "  cairn agent report",
   AGENT_COMMAND_USAGE,
   PROFILE_USAGE,
@@ -86,6 +92,8 @@ const USAGE = [
   DIRECTOR_USAGE,
   REPOSITORY_USAGE,
   WORKFLOW_CHANGE_USAGE,
+  DECISION_USAGE,
+  RECEIPT_USAGE,
   ANSWER_USAGE,
   RULING_USAGE,
   CORPUS_USAGE,
@@ -106,6 +114,7 @@ const USAGE = [
   PATHS_USAGE,
   "  cairn bot-round-sweep (--since <YYYY-MM-DD> | --rolling-days <n>) --operator <login> [--until <YYYY-MM-DD>] [--repo <owner/name>] [--dry-run]",
   "  cairn bot-round-sweep install --operator <login> [--preview]",
+  "  cairn open",
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
   "  cairn model-gateway open gemini",
@@ -120,8 +129,11 @@ const USAGE = [
   "  cairn review-report [YYYY-MM-DD]",
   "  cairn review-panel --help",
   "  cairn review-panel calibrate --help",
+  "  cairn review-repair --help",
   "  cairn --version",
 ].join("\n");
+
+const COMMAND_HELP = [...CAIRN_COMMANDS].map(([path, [does]]) => `  cairn ${path}: ${does}`).join("\n");
 
 const EXIT_REFUSED = 1;
 const EXIT_USAGE = 2;
@@ -377,7 +389,21 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "decision": return runDecisionCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
+    case "receipt": return runReceiptCommand(argumentList.slice(1), {
+      environment: process.env, directory: process.cwd(),
+      print: line => { process.stdout.write(`${line}\n`); },
+      warn: line => { process.stderr.write(`${line}\n`); },
+    });
     case "review-panel": return reviewPanel(argumentList.slice(1));
+    case "review-repair": {
+      const { runReviewRepairCommand } = await import("./review-panel/repair.ts");
+      return runReviewRepairCommand(argumentList.slice(1));
+    }
     case "model-gateway": return runModelGatewayCli(argumentList, commandContext.signal);
     case "keel": return runKeelCommand(argumentList.slice(1), {
       environment: process.env, stdin: process.stdin,
@@ -389,6 +415,14 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
+    case "open": {
+      const { runOpenCommand } = await import("./open-command.ts");
+      return runOpenCommand(argumentList.slice(1), {
+        environment: process.env, signal: commandContext.signal,
+        browser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }),
+        print: line => { process.stdout.write(`${line}\n`); }, warn: line => { process.stderr.write(`${line}\n`); },
+      });
+    }
     case "review-report": {
       const { runReviewReport } = await import("./review-request.ts");
       return runReviewReport(argumentList.slice(1));
@@ -411,7 +445,7 @@ async function runCli(): Promise<number> {
   });
   switch (argumentList.length === 1 ? argumentList[0] : undefined) {
     case "--help":
-      process.stdout.write(`${USAGE}\n`);
+      process.stdout.write(`${USAGE}\n\nwhat each command does:\n${COMMAND_HELP}\n`);
       return 0;
     case "--version":
       process.stdout.write(`cairn ${readReleaseBuild(fileURLToPath(new URL("../../../", import.meta.url)), () => undefined)}\n`);
@@ -481,8 +515,10 @@ function runRecordCommand(command: "knowledge" | "repository", args: string[], s
 
 function runLaneHelpOrStarts(args: readonly string[], options: Parameters<typeof runLaneStartsCommand>[1]): number | Promise<number> | undefined {
   if (args[0] === "starts") return runLaneStartsCommand(args.slice(1), options);
+  if (args[0] === "copies") return runLaneCopiesCommand(args.slice(1), { ...options,
+    connect: (signal, report) => connectLanePlane(options.environment, signal, report) });
   if (!isLaneHelp(args)) return undefined;
-  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}\n${LANE_CANARY_USAGE}` : LANE_START_USAGE);
+  options.print(args.length === 1 ? `${LANE_START_USAGE}\n${LANE_STARTS_USAGE}\n${LANE_CANARY_USAGE}\n${LANE_COPIES_USAGE}` : LANE_START_USAGE);
   return 0;
 }
 
@@ -493,6 +529,7 @@ function isLaneHelp(args: readonly string[]): boolean {
 
 async function runInstallCli(argumentList: readonly string[]): Promise<number> {
   const started = process.hrtime.bigint();
+  let phases: InstallPhases | undefined;
   let exitCode = EXIT_REFUSED;
   try {
     let request: ParsedInstallRequest;
@@ -506,6 +543,8 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       }
       throw error;
     }
+    const timing = request.role === "host" ? installTiming() : undefined;
+    if (timing !== undefined) phases = installPhases("install", timing);
     const outcome = await runInstallCommand(request, {
       environment: process.env,
       platform: process.platform,
@@ -515,6 +554,7 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
       warn: (line) => process.stderr.write(`${line}\n`),
       stdoutIsTerminal: process.stdout.isTTY === true,
       progress: bindInstallProgress(),
+      ...(phases === undefined ? {} : { phases }),
       docker: createConfiguredGatewayDockerAdapter(process.platform, process.env),
       userEnvironment: windowsUserEnvironment,
       modelGatewayRuntime: { dashboardBrowser: createDashboardBrowser({ platform: process.platform, environment: process.env, isTerminal: process.stdout.isTTY === true }) },
@@ -534,6 +574,7 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
     }
     throw error;
   } finally {
+    phases?.end(String(exitCode));
     await emitCommandRun("install.ts", started, exitCode, process.env);
   }
 }

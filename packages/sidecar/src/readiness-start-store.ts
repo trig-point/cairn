@@ -4,6 +4,8 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { READINESS_STARTS_MAX_ROWS, type ReadinessStart, type ReadinessStarts } from "@cairn/contract/tracked-work-page";
 import type { SessionTicketStore } from "./session-ticket-store.ts";
+import type { Judgment, StartToJudge } from "./tracked-work-judge-start.ts";
+import type { EarlierStart, Worked } from "./start-earlier-work.ts";
 import type { AttemptProof } from "./spawn/reservations.ts";
 import { writeTransaction } from "./tracked-work-store.ts";
 
@@ -36,7 +38,8 @@ type Judged = Readonly<{ ticket: string | null; from: "named" | "session" | "att
 type Ref = { id: string; dropped?: true };
 type Job = Readonly<{ kind: "begin"; ref: Ref; facts: StartFacts; atMs: number }> & { judged: Judged | undefined }
   | Readonly<{ kind: "end"; ref: Ref; outcome: StartOutcomeName; atMs: number }>
-  | Readonly<{ kind: "settle"; attemptId: string; outcome: AttemptProof; atMs: number }>;
+  | Readonly<{ kind: "settle"; attemptId: string; outcome: AttemptProof; atMs: number }>
+  | { kind: "judged"; start: Pick<StartToJudge, "startId" | "attemptId">; judgment: Judgment };
 
 export type StartFilter = Readonly<{ startId?: string | undefined; ticket?: string | undefined; wouldRefuse?: true | undefined }>;
 export type StartsRead = Omit<ReadinessStarts, "readAt" | "leftOut"> & Readonly<{ matching: number }>;
@@ -71,7 +74,7 @@ const BEGIN = `INSERT INTO readiness_starts (start_id, request_id, attempt_id, s
   ON CONFLICT(start_id) DO UPDATE SET request_id = excluded.request_id, attempt_id = excluded.attempt_id, via = excluded.via,
     requester_node = excluded.requester_node, requester_name = excluded.requester_name, resumed = excluded.resumed,
     ticket = excluded.ticket, ticket_from = excluded.ticket_from, answer = excluded.answer, would_refuse = excluded.would_refuse,
-    unread_causes = excluded.unread_causes, outcome = NULL, ended_ms = NULL
+    unread_causes = excluded.unread_causes, reasons = '[]', facts_at_ms = NULL, outcome = NULL, ended_ms = NULL
   WHERE outcome = 'not-sent' AND node_id = excluded.node_id AND agent_name = excluded.agent_name AND agent_kind = excluded.agent_kind`;
 
 /**
@@ -135,6 +138,9 @@ export class ReadinessStartStore {
   readonly #open = new Set<Ref>();
   readonly #reported = new Set<string>();
   #database: DatabaseSync | undefined;
+  #judge: ((start: StartToJudge) => void) | undefined;
+  /** Written before the judge was there; the host starts taking starts before tracked work is up. */
+  readonly #unjudged: StartToJudge[] = [];
   #scheduled = false;
   #closed = false;
   #lost = 0;
@@ -145,6 +151,29 @@ export class ReadinessStartStore {
     this.#limits = options.limits ?? READINESS_START_LIMITS;
     this.#hostStartedMs = this.#now();
     this.#schedule();
+  }
+
+  /** Hears of each written start with a ticket, once. Rows of an earlier host are never judged. */
+  public judgeWith(judge: (start: StartToJudge) => void): void {
+    this.#judge = judge;
+    for (const start of this.#unjudged.splice(0)) judge(start);
+  }
+
+  public judged(start: Pick<StartToJudge, "startId" | "attemptId">, judgment: Judgment): void {
+    if (this.#closed || this.#jobs.filter(job => job.kind === "judged").length >= this.#limits.rows) return;
+    this.#jobs.push({ kind: "judged", start, judgment });
+    this.#schedule();
+  }
+
+  /** Whether an earlier recorded start on these tickets got an agent working. One never confirmed can't tell. */
+  public workedOn({ startId, keys, beforeMs }: EarlierStart): Worked {
+    const database = this.#closed ? undefined : this.#openDatabase();
+    if (database === undefined) return "unread";
+    const rows = database.prepare(`SELECT outcome, ended_ms FROM readiness_starts
+      WHERE ticket IN (SELECT value FROM json_each(?)) AND started_ms < ? AND start_id <> ?`).all(JSON.stringify(keys), beforeMs, startId);
+    // Up only after this start was accepted is not earlier work, and nothing says when it came up.
+    if (rows.some(({ outcome, ended_ms: ended }) => outcome === "started" && ended !== null && Number(ended) < beforeMs)) return "yes";
+    return rows.some(({ outcome }) => outcome === null || outcome === "unconfirmed" || outcome === "started") ? "unread" : "no";
   }
 
   public accepted(facts: StartFacts): RecordedStart {
@@ -225,9 +254,14 @@ export class ReadinessStartStore {
     const database = this.#openDatabase();
     if (database === undefined) return;
     const ids = new Map<Ref, string>();
+    const written: StartToJudge[] = [];
     try {
       const busy = writeTransaction(database, () => {
-        for (const job of this.#jobs) this.#write(database, job, ids);
+        for (const job of this.#jobs) {
+          this.#write(database, job, ids);
+          if (job.kind !== "begin" || job.judged!.ticket === null) continue;
+          written.push({ startId: ids.get(job.ref) ?? job.ref.id, attemptId: job.facts.attemptId, ticket: job.judged!.ticket, acceptedMs: job.atMs });
+        }
         if (this.#lost > 0) database.prepare("UPDATE host_runs SET lost = lost + ? WHERE started_ms = ?").run(this.#lost, this.#hostStartedMs);
       });
       if (busy !== undefined) throw new Error("the file is locked");
@@ -239,9 +273,21 @@ export class ReadinessStartStore {
     this.#jobs.length = 0;
     this.#lost = 0;
     this.#reported.delete("written");
+    for (const start of written) {
+      if (this.#judge !== undefined) this.#judge(start);
+      else if (this.#unjudged.length < this.#limits.rows) this.#unjudged.push(start);
+    }
   }
 
   #write(database: DatabaseSync, job: Job, ids: Map<Ref, string>): void {
+    if (job.kind === "judged") {
+      const { answer, wouldRefuse, reasons, unread, factsAt } = job.judgment;
+      // The attempt too: a retry that went on in the row is judged for itself.
+      database.prepare(`UPDATE readiness_starts SET answer = ?, would_refuse = ?, reasons = ?, unread_causes = ?, facts_at_ms = ?
+        WHERE start_id = ? AND attempt_id IS ?`).run(answer, wouldRefuse === null ? null : wouldRefuse ? 1 : 0, JSON.stringify(reasons),
+        JSON.stringify(unread), factsAt, job.start.startId, job.start.attemptId ?? null);
+      return;
+    }
     if (job.kind === "settle") {
       database.prepare(OUTCOME_OF_ATTEMPT).run(job.outcome, job.atMs, job.attemptId);
       return;

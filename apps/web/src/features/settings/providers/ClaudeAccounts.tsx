@@ -2,7 +2,7 @@ import { useState } from "react";
 import { claudeSignInCode, PAID_KEY_PREFIX, type ProviderAccountsResult, type UsageProviderState } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { AccountRow } from "../../usage/index.tsx";
-import { AccountActions, labels, reasonText, shown, UsageRows, type Open, type Shown } from "./CodexAccounts.tsx";
+import { AccountActions, labels, reasonText, UsageRows, type Open, type Shown } from "./CodexAccounts.tsx";
 import { GeminiKeys as KeyAdd } from "./GeminiKeys.tsx";
 import { PastedSignIn, usePastedSignIn, type Flow, type Words } from "./pastedSignIn.tsx";
 import { listLine } from "./listLine.ts";
@@ -17,7 +17,7 @@ const words: Words = {
 
 type ListedAccount = Extract<ProviderAccountsResult, { status: "available" }>["accounts"][number];
 
-/** An API key billed per use, under the name the operator gave it. It has no usage windows and can only be removed. */
+/** An API key billed per use, under the name the operator gave it. It can only be removed. */
 function PaidKeyRow({ account, open, pending, onOpen, onRemove }: Readonly<{
   account: ListedAccount; open: Open | undefined; pending: boolean; onOpen: (open: Open | undefined) => void; onRemove: () => void;
 }>): React.JSX.Element {
@@ -41,11 +41,11 @@ function PaidKeyRow({ account, open, pending, onOpen, onRemove }: Readonly<{
   );
 }
 
-/** TeamClaude's own list where this operator can read it; otherwise the rows the Usage page shows. */
+/** TeamClaude's own list where this operator can read it; otherwise the snapshot's names and states. */
 export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   readonly snapshot: UsageProviderState | undefined;
   readonly listLabel: string;
-  /** Only an Access operator may ask; any other host shows the Usage rows alone. */
+  /** Only an Access operator may ask; any other host shows the snapshot's rows alone. */
   readonly operator: boolean;
 }): React.JSX.Element {
   const [shownLabels] = useState<Shown>(() => new Map());
@@ -53,7 +53,6 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
   const { live, unread, readAgain, flow, told, setTold, adding, setAdding, pending, open, setOpen, send, change } = row;
   const read = live.isError ? undefined : live.data;
   const available = read?.status === "available" ? read : undefined;
-  const now = Date.now();
   const accounts = available?.accounts.filter((account) => account.paidKey === undefined) ?? [];
   const paidKeys = available?.accounts.filter((account) => account.paidKey !== undefined) ?? [];
   const names = labels(accounts, shownLabels);
@@ -74,10 +73,7 @@ export function ClaudeAccounts({ snapshot, listLabel, operator }: {
         {accounts.length === 0 ? unread ? null : <p role="status" className="m-0 text-ink-2">No accounts</p> : (
           <ul aria-label={listLabel} className="m-0 grid list-none gap-2 p-0">
             {accounts.map((account, index) => (
-              <AccountRow key={account.handle} account={{
-                provider: "claude", observedAt: available.observedAt, accountState: account.accountState, displayLabel: names[index] ?? null,
-                fiveHour: shown(account.fiveHour, now), weekly: shown(account.weekly, now),
-              }}>
+              <AccountRow key={account.handle} account={{ accountState: account.accountState, displayLabel: names[index] ?? null }}>
                 <AccountActions balancer="claude" account={account} name={names[index] ?? ""} open={open} pending={pending} starting={false}
                   onOpen={setOpen} onWrite={(request) => void change(request)}
                   onSignIn={() => void send({ balancer: "claude", op: "sign-in", handle: account.handle }, `Sign in again: ${names[index] ?? ""}`, account.handle)} />

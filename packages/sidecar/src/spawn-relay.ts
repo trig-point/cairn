@@ -1,17 +1,18 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
-import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage } from "@cairn/contract";
+import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage, orchestratorStartRefusal } from "@cairn/contract";
 import { once } from "node:events";
 import { lstat, mkdir, realpath } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { LANE_CANARY_FOLDER, LANE_CANARY_NAME, startOnlyFailure } from "@cairn/connector";
 import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
-  SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
+  SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
   type SpawnHandler, type SpawnRequester, type StartSource } from "./spawn/index.ts";
+import { ticketTeamRefusal } from "./spawn/ticket-team.ts";
 import { OWN_COPY_DEADLINE_MS, RELAY_REPLY_RESERVE_MS, STARTUP_READ_BUDGET_MS } from "./spawn/own-copy.ts";
 import { MAX_SESSION_KEYS_BYTES, type PaneObserver, type SessionInputHandler } from "./input/index.ts";
 import { occurrenceLeaseKey, type LeaseRegistry } from "./lease/index.ts";
@@ -61,9 +62,8 @@ const orchestratorPayload = ({ orchestrator }: Pick<PromptRelayFrame, "orchestra
 /** Why `--orchestrator` cannot be honoured, before anything starts. */
 function orchestratorRefusal(request: PromptRelayFrame, director: ReturnType<DirectorStarts["check"]> | undefined): string | undefined {
   if (request.orchestrator !== true) return undefined;
-  if (request.resumeSessionId !== undefined) return "a resume cannot start an orchestrator";
-  if (request.oneShot) return "a one-shot lane cannot be an orchestrator";
-  if (request.kind === "muse") return "Muse cannot be an orchestrator";
+  const never = orchestratorStartRefusal({ kind: request.kind, resumed: request.resumeSessionId !== undefined, oneShot: request.oneShot === true });
+  if (never !== undefined) return never;
   if (director === undefined) return "run this from the director's own pane";
   return "refused" in director ? director.refused : undefined;
 }
@@ -245,8 +245,8 @@ function missingRefusal(team: string | undefined, parent: string | undefined): S
 }
 
 function relayErrorText(message: string, dispatch: string): string {
-  // A gateway refusal is one sentence a person reads, with nothing added to it.
-  if ([...Object.values<string>(GEMINI_GATEWAY_REFUSALS), ...Object.values<string>(MUSE_GATEWAY_REFUSALS)].includes(message)) return message;
+  // A gateway refusal, or a conversation that may be open, is one sentence a person reads, with nothing added to it.
+  if ([...Object.values<string>(GEMINI_GATEWAY_REFUSALS), ...Object.values<string>(MUSE_GATEWAY_REFUSALS)].includes(message) || isMayBeOpenCause(message)) return message;
   const failure = spawnErrorDetails(message, dispatch);
   const fit = failure.message.length <= 4096 - failure.dispatch.length - 3
     ? failure.message : failure.message.slice(0, 4096 - failure.dispatch.length - 3);
@@ -312,10 +312,9 @@ export class SpawnRelay {
   /** Refuses a new start when no connected workspace has its ticket's team. */
   private async checkTeam(ticket: string | undefined, resumeSessionId: string | undefined, host: HostStart | undefined,
     refused: (words: string) => void): Promise<void> {
-    if (host !== undefined || ticket === undefined || resumeSessionId !== undefined) return;
-    const team = ticket.slice(0, ticket.lastIndexOf("-"));
-    if (!await this.#options.lacksTeam(team)) return;
-    const words = `No connected Linear workspace has the team ${team}`;
+    if (host !== undefined || ticket === undefined) return;
+    const words = await ticketTeamRefusal(ticket, resumeSessionId, this.#options.lacksTeam);
+    if (words === undefined) return;
     refused(words);
     throw new ReservationRefused(words);
   }
@@ -530,8 +529,8 @@ export class SpawnRelay {
     if (missing !== undefined) return missing;
     if (result?.type === "agent.spawned") return result;
     if (result?.type === "agent.spawn.placement") {
-      const { type: resultType, requestId: correlation, ...facts } = result;
-      void resultType; void correlation;
+      const { type: resultType, requestId: correlation, orchestratorRole: unused, ...facts } = result;
+      void resultType; void correlation; void unused;
       return confirmedPlacementRefusal(result, refusalCode) ?? { relay: 1, outcome: "placement", ...facts,
         ...(resumeSessionId === undefined || facts.offer === undefined ? {} : {
           resumeOfferProof: this.resumeOfferProof(ownerId, admissionPayload, facts.offer).toString("hex"),
