@@ -4,6 +4,7 @@ import type { MuseSessions } from "../src/muse-sessions.ts";
 import { fakeHerdr, museRow } from "./support/fake-herdr.mts";
 import type { MachineDisks } from "@cairn/contract";
 import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import type { EndedMove } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { execFile, spawn, type ChildProcess } from "node:child_process";
@@ -1405,7 +1406,7 @@ void test("a configured canonical connector opens its durable store and recovers
 });
 
 // One connector also shows the live tool report: another one passes this file's PowerShell start allowance.
-void test("the connector finishes an unfinished move at start, follows the host's next one and answers why it refused another, and each heartbeat names Claude's tool as the file holds it now", async (context) => {
+void test("the connector finishes an unfinished move at start, follows the host's next one, answers why it refused another and takes the end of one it was left out of, and each heartbeat names Claude's tool as the file holds it now", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-follow-gateways-")));
   const nodeId = "following-member";
   const credentialPath = join(root, "machine.json");
@@ -1429,15 +1430,15 @@ void test("the connector finishes an unfinished move at start, follows the host'
   let greet: ((gateway: ReturnType<typeof choice>) => void) | undefined, answered: (() => Promise<unknown>) | undefined;
   let socketSend: (modelGateway: ReturnType<typeof choice> & { gatewaysMoving?: true }) => void = () => undefined;
   const heartbeats: Readonly<Record<string, unknown>>[] = [];
-  let echo: (moving: boolean) => void = () => undefined;
+  let echo: (moving: boolean, endedMove?: EndedMove) => void = () => undefined;
   server.on("connection", (socket) => socket.on("message", (data) => {
     const frame = JSON.parse(rawDataText(data)) as Readonly<Record<string, unknown>>;
     greet = (modelGateway) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway })); };
     socketSend = ({ gatewaysMoving, ...modelGateway }) => { socket.send(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId, fence: 0, modelGateway,
       ...(gatewaysMoving === true ? { gatewaysMoving } : {}) })); };
     answered = () => { socket.ping(); return once(socket, "pong"); };
-    echo = (moving) => { socket.send(serializeFrame({ type: "connector.heartbeat.ack", nonce: String(heartbeats.at(-1)!.nonce),
-      ...(moving ? { gatewaysMoving: true as const } : {}) })); };
+    echo = (moving, endedMove) => { socket.send(serializeFrame({ type: "connector.heartbeat.ack", nonce: String(heartbeats.at(-1)!.nonce),
+      ...(moving ? { gatewaysMoving: true as const } : {}), ...(endedMove === undefined ? {} : { endedMove }) })); };
     if (frame.type === "connector.hello") hello.resolve(frame);
     if (frame.type === "connector.heartbeat") { heartbeat.resolve(frame); heartbeats.push(frame); }
   }));
@@ -1484,7 +1485,7 @@ void test("the connector finishes an unfinished move at start, follows the host'
   for (const moving of [true, false]) {
     echo(moving);
     await uplink.waitFor(answered!());
-    assert.equal(connector.gatewaysMoving(), moving);
+    assert.deepEqual([connector.gatewaysMoving(), connector.hostSaysMoving()], [moving, moving]);
   }
   for (const [content, expected] of [
     [JSON.stringify({ mcpServers: { "cairn-corpus": {} } }), { claude: "registered", codex: "missing", gemini: "missing" }],
@@ -1499,6 +1500,29 @@ void test("the connector finishes an unfinished move at start, follows the host'
     echo(false);
     await uplink.waitFor(answered!());
   }
+  // Left out of a move's last steps, this machine asks for its end at every heartbeat until the host reports it.
+  await mkdir(dirname(resolveHostRecordPaths(environment).recordPath), { recursive: true, mode: 0o700 });
+  const move = await recordOpenMove({ role: "gateways", machine: "gateway-b", previousMachine: "gateway-a", by: "test", how: "terminal" }, environment);
+  const openMove = async () => {
+    const before = heartbeats.length;
+    timer.runDelay(config.connector!.uplink.keepaliveIntervalMilliseconds);
+    await uplink.until(() => heartbeats.length > before);
+    return heartbeats.at(-1)!.openMove;
+  };
+  assert.deepEqual(await openMove(), { role: "gateways", number: move.number });
+  echo(false);
+  await uplink.waitFor(answered!());
+  assert.deepEqual(await openMove(), { role: "gateways", number: move.number });
+  echo(false, { role: "gateways", number: move.number, machine: "gateway-b", at: move.at, outcome: "went-back" });
+  await uplink.until(() => readFileSync(resolveHostRecordPaths(environment).recordPath, "utf8").includes("went-back"));
+  assert.equal(await openMove(), undefined);
+  // Without the host its last word still holds back a start, but no longer an install that repairs this machine.
+  echo(true);
+  await uplink.waitFor(answered!());
+  for (const socket of server.clients) socket.terminate();
+  // The guard ends a wait at a closed connection, which is what this one waits for.
+  await assert.rejects(uplink.waitFor(Promise.withResolvers<never>().promise), /^Error: connector uplink closed/u);
+  assert.deepEqual([connector.gatewaysMoving(), connector.hostSaysMoving()], [true, false]);
 });
 
 void test("buildConnector reads agy's conversations from the configured Gemini folder", {

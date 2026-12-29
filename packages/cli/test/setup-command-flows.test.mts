@@ -24,7 +24,8 @@ import { saveSetupSelection, setupSelectionPath } from "../src/setup-selection.t
 import { buildHostInstallConfig, buildInstallConfig, resolveHostInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { createBootstrapTemplate } from "@cairn/corpus-core";
 import { encodeSetupJoin } from "../src/setup-join.ts";
-import { recordFirstHost, writeHostFault } from "@cairn/contract/host-record";
+import { recordFirstHost, recordOpenMove, writeHostFault } from "@cairn/contract/host-record";
+import { endMoveByHand } from "@cairn/contract/program-run";
 import { treeBytes } from "./host-install-fixture.mts";
 import { checkSetupPrerequisites } from "../src/setup-prerequisite-runtime.ts";
 import { createSetupToolRuntime } from "../src/setup-tool-runtime.ts";
@@ -719,6 +720,42 @@ await test("a host setup on a stopped host refuses before it changes a byte", as
     assert.equal(await runSetupCommand(command, { ...updateSetupOptions(root, environment, lines), prompt: question => Promise.reject(new Error(question)) }), 1);
     assert.match(lines.join("\n"), /^Stopped: other-node answers as host \(number 2\)\. .*; nothing was written$/u);
     assert.deepEqual(await treeBytes(root), before, command.join(" "));
+  }
+});
+
+await test("setup refuses under its lock, before it changes a byte, while a move is open on this machine, host or member", async context => {
+  const root = await adoptRoot(context, "setup-during-move-");
+  const environment = { HOME: root };
+  const saved = resolveSetupAnswersPath(environment);
+  await mkdir(dirname(saved), { recursive: true });
+  await recordOpenMove({ role: "gateways", machine: "studio", previousMachine: "desk", by: "operator", how: "button" }, environment);
+  for (const answers of [hostAnswers(), updateMember]) {
+    await writeFile(saved, JSON.stringify(answers), { mode: 0o600 });
+    const setupLock = await takePrivateRunLock(resolveSetupLockPath(environment));
+    assert.ok(setupLock.kind === "held");
+    // Whoever holds the lock is told first, so the move is looked at under it.
+    const waiting: string[] = [];
+    assert.equal(await runSetupCommand(["agents"], updateSetupOptions(root, environment, waiting)), 1);
+    assert.deepEqual(waiting, ["Setup is already running."]);
+    setupLock.lock.release();
+    const before = await treeBytes(root);
+    for (const command of [[], ["install"], ["connect"], ["agents"], [CONFIRM_UPDATE]]) {
+      const lines: string[] = [];
+      assert.equal(await runSetupCommand(command, { ...updateSetupOptions(root, environment, lines), prompt: question => Promise.reject(new Error(question)) }), 1);
+      assert.deepEqual(lines, [`Gateways are moving to studio. ${endMoveByHand(environment)}`], command.join(" "));
+      assert.deepEqual(await treeBytes(root), before, command.join(" "));
+    }
+    if (answers.role === "member") {
+      const lines: string[] = [];
+      let recovered = false;
+      assert.equal(await runSetupCommand(["--take-over-herdr"], {
+        ...updateSetupOptions(root, environment, lines),
+        recoverHerdr: () => { recovered = true; return Promise.resolve(undefined); },
+      }), 1);
+      assert.equal(recovered, true);
+      assert.deepEqual(lines, [`Gateways are moving to studio. ${endMoveByHand(environment)}`]);
+      assert.deepEqual(await treeBytes(root), before);
+    }
   }
 });
 

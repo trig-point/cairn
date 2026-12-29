@@ -118,7 +118,7 @@ function UpdateOffer({ machine, offer, failure }: Readonly<{
   const client = useMachineUpdateClient();
   const canRun = offer === "run" && client !== undefined && machine.updateBuild !== undefined;
   const blocked = updateBlockedReason(machine);
-  const reason = failure === undefined ? undefined : updateReason(failure, machine.updateCommand !== undefined);
+  const reason = failure === undefined ? undefined : updateReason(failure, offer !== undefined);
   return (
     <div className="inline-flex flex-wrap items-center gap-2">
       {failure === undefined ? null : <span role="status" className="text-caution">{updateLine(failure)}</span>}

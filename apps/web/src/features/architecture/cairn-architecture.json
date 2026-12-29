@@ -818,7 +818,7 @@
       "name": "Uplink",
       "technology": "ws client",
       "description": "Dials the sidecar with the machine credential and keeps the link alive.",
-      "details": "WebSocket client to the sidecar. Pings and heartbeats keep it live behind a proxy and carry load, gateway health and agent tools. Where usage is on, it publishes balancer limits every minute. For Settings, it manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. On request it reads Google account and Gemini key counts, and asks Google via the balancer for five-hour and weekly limits in google-limits.json; an unfinished question stops further ones until the container restarts or the file is deleted. Refused dials report why; closes redial.",
+      "details": "Pings keep the WebSocket live behind a proxy. Heartbeats carry load, gateway health and agent tools, and ask how a locally open move ended. Usage reporting publishes balancer limits every minute. Settings manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. On request, the uplink reads Google and Gemini key counts and asks the balancer for Google limits. An unfinished limits request blocks further ones until the container restarts or google-limits.json is removed. Refused dials report why; closes redial.",
       "parent": "connector",
       "pointers": [
         {
@@ -901,7 +901,7 @@
       "name": "Lane start socket",
       "technology": "Local socket or named pipe",
       "description": "Takes lane start requests from local commands that can read the credential.",
-      "details": "This is a local socket, or a named pipe on Windows, that only the machine's owner can use. The cairn lane start command connects, proves it holds the machine's credential through a challenge exchange, and sends a request line. The relay checks the request, passes it to the connector core to send up the uplink, and writes the sidecar's reply back. It also answers, without the sidecar, which agents a Herdr restart did not bring back, and why it restarts none where its Herdr check refuses. A request that takes too long is cut off.",
+      "details": "This is a local socket, or a named pipe on Windows, that only the machine's owner can use. The cairn lane start command connects, proves it holds the machine's credential through a challenge exchange, and sends a request line. The relay checks the request, passes it to the connector core to send up the uplink, and writes the sidecar's reply back. It also answers, without the sidecar, which agents a Herdr restart did not bring back, why it restarts none where its Herdr check refuses, and whether the connected host says that the gateways move. A request that takes too long is cut off.",
       "parent": "connector",
       "pointers": [
         {
@@ -2452,6 +2452,23 @@
         {
           "path": "packages/sidecar/src/agent-message.ts",
           "symbol": "export function agentMessageDisposition("
+        }
+      ]
+    },
+    {
+      "id": "cli-asks-gateways-move",
+      "from": "cli",
+      "to": "connector-spawn-relay",
+      "kind": "socket",
+      "label": "install and setup: do the gateways move?",
+      "pointers": [
+        {
+          "path": "packages/cli/src/install-move-refusal.ts",
+          "symbol": "const answer = hostSaysGatewaysMove(connector);"
+        },
+        {
+          "path": "packages/connector/src/gateway-move.ts",
+          "symbol": "export async function hostSaysGatewaysMove("
         }
       ]
     },

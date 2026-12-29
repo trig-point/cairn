@@ -34,7 +34,7 @@ import { readReportedMachines } from "@cairn/host-service";
 import { dirname } from "node:path";
 import { TEST_HANG_CEILING_MILLISECONDS, withTestDeadline } from "./helpers.mts";
 import { buildInstallConfig, installLockDiagnosticPaths } from "@cairn/contract/install-config";
-import { readMoveRefusal, recordMoveOutcome, recordOpenMove, type AnnouncedRole } from "@cairn/contract/host-record";
+import { readMoveRefusal, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type AnnouncedRole } from "@cairn/contract/host-record";
 import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { calibrationHarness } from "./support/lane-calibration.mts";
@@ -615,7 +615,7 @@ void test("a member's Gemini none report stays visible under a fleet gateway", (
     assert.deepEqual(server.launchRoutesFor(CLIENT.nodeId)?.gemini, { route: "none" });
   }));
 
-void test("a gateways move is said on every acknowledgment, and a connected machine counts until it says it heard", () =>
+void test("a gateways move is said on every acknowledgment, a connected machine counts until it says it heard, and one whose record still has it running is told how it ended", () =>
   withComposedGateway(async config => {
     const composed = await composeSidecar(config, { localClaudeSessionStatus: "none", onDiagnostic: () => undefined });
     try {
@@ -645,9 +645,15 @@ void test("a gateways move is said on every acknowledgment, and a connected mach
       assert.equal(client.received.find((frame) => frame.type === "connector.hello.ack")?.gatewaysMoving, true, "told before it can start anything");
       await client.exchange(feed, () => server.hasControlLeg(CLIENT.nodeId));
       assert.deepEqual(server.machinesNotHeard(), [CLIENT.nodeId]);
+      const asked = { openMove: { role: "gateways", number: entry.number } };
+      assert.equal("endedMove" in (await heartbeat(before, "running", asked))!, false);
       await recordMoveOutcome(entry, "went-back", process.env);
+      assert.deepEqual((await heartbeat(before, "ended", asked))!.endedMove, { role: "gateways", number: entry.number, machine: "new-node", at: entry.at, outcome: "went-back" });
+      assert.equal("endedMove" in (await heartbeat(before, "unknown", { openMove: { role: "host", number: 99 } }))!, false);
       assert.equal("gatewaysMoving" in (await heartbeat(before, "over", { gatewaysMovingHeard: true }))!, false, "a late echo of the ended move");
       await recordOpenMove({ role: "gateways", machine: "new-node", previousMachine: GATEWAY.nodeId, by: "operator", how: "button" }, process.env);
       assert.ok(server.machinesNotHeard().includes(GATEWAY.nodeId), "heard the last move, not this one");
+      await writeFile(resolveHostRecordPaths(process.env).recordPath, "{");
+      assert.equal((await heartbeat(before, "unreadable"))?.gatewaysMoving, "move-unknown");
     } finally { await composed.close(); }
   }));
