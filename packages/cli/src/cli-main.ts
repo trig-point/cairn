@@ -352,6 +352,17 @@ function runAgentVerb(verb: "command" | "send", args: readonly string[], signal:
   return runAgentSendCommand(args, { ...runtime, stdin: process.stdin, connect: (budget, report) => connectLanePlane(process.env, budget, report) });
 }
 
+function runRoleMoveCli(args: readonly string[]): Promise<number> {
+  return runRoleMoveCommand(args, {
+    environment: process.env,
+    platform: process.platform,
+    nodeProgram: process.execPath,
+    ...(process.argv[1] === undefined ? {} : { cliPath: realpathSync(process.argv[1]) }),
+    print: line => { process.stdout.write(`${line}\n`); },
+    warn: line => { process.stderr.write(`${line}\n`); },
+  });
+}
+
 async function runCli(): Promise<number> {
   // Every command and every child it starts reads HOME, which a Windows desktop session leaves unset.
   await settleWindowsHome(process.env, process.platform);
@@ -378,11 +389,7 @@ async function runCli(): Promise<number> {
       print: line => { process.stdout.write(`${line}\n`); },
       warn: line => { process.stderr.write(`${line}\n`); },
     });
-    case "role-move": return runRoleMoveCommand(argumentList.slice(1), {
-      environment: process.env,
-      print: line => { process.stdout.write(`${line}\n`); },
-      warn: line => { process.stderr.write(`${line}\n`); },
-    });
+    case "role-move": return runRoleMoveCli(argumentList.slice(1));
     case "tracked-work": return runTrackedWorkCommand(argumentList.slice(1), {
       progress: bindInstallProgress(), environment: process.env,
       print: line => { process.stdout.write(`${line}\n`); },

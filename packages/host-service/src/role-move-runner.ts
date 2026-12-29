@@ -1,0 +1,149 @@
+import type { ConfigEnvironment } from "@cairn/contract/config";
+import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
+import type { MoveReference } from "@cairn/contract/host-record";
+import { readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
+import { continueRoleMove, type RoleMoveParts } from "./move-record.ts";
+import { resolveRoleMoveLockPath } from "./role-move-service.ts";
+import { describeLockRefusal, protectInstallLock, tryTakeRunLock, type LockAttempt } from "./run-lock.ts";
+import type { ServiceManager, ServiceResult, ServiceTarget } from "./service.ts";
+
+export const ROLE_MOVE_START_COMMAND = "cairn role-move start";
+export const ROLE_MOVE_RUN_COMMAND = "cairn role-move run";
+
+/** How long a tick waits if `cairn role-move start` still holds the lock right after registration. */
+const START_HANDOFF_WAIT_MILLISECONDS = 5_000;
+const START_HANDOFF_POLL_MILLISECONDS = 100;
+
+export type RoleMoveRequest = Readonly<{
+  role: MoveReference["role"];
+  targetMachine: string;
+  number: number;
+}>;
+
+export type RoleMoveStepFactory = (
+  request: RoleMoveRequest,
+  context: Readonly<{ environment: ConfigEnvironment; report: (line: string) => void }>,
+) => Promise<RoleMoveParts> | RoleMoveParts;
+
+/** Where host-move and gateway-move tickets register their step builders without changing the runner. */
+export type RoleMoveStepRegistry = Readonly<Partial<Record<MoveReference["role"], RoleMoveStepFactory>>>;
+
+/** Empty until the host and gateway move tickets plug in their real steps. */
+export const DEFAULT_ROLE_MOVE_STEPS: RoleMoveStepRegistry = {};
+
+export const roleMoveId = ({ role, number }: MoveReference): string => `${role}-${String(number)}`;
+
+export type RoleMoveRunOutcome =
+  | Readonly<{ outcome: "completed" | "went-back"; removed: boolean }>
+  | Readonly<{ outcome: "again" | "busy" | "removed" }>
+  | Readonly<{ outcome: "other-run"; id: string }>
+  | Readonly<{ outcome: "failed"; message: string }>;
+
+export type RoleMoveRunOptions = Readonly<{
+  request: RoleMoveRequest;
+  target: ServiceTarget;
+  manager: Pick<ServiceManager, "removeSelf">;
+  steps?: RoleMoveStepRegistry;
+  environment?: ConfigEnvironment;
+  operations?: ConfigWriteOperations;
+  clock?: RetryClock;
+  report?: (line: string) => void;
+  /** Called right before `removeSelf` starts so the CLI can treat the resulting SIGTERM as a clean exit. */
+  onSelfRemoveStart?: () => void;
+}>;
+
+async function takeRunnerLock(lockPath: string, clock: RetryClock): Promise<LockAttempt> {
+  const signal = new AbortController().signal;
+  for (let waited = 0; ; waited += START_HANDOFF_POLL_MILLISECONDS) {
+    const attempt = await tryTakeRunLock(lockPath, ROLE_MOVE_RUN_COMMAND);
+    if (attempt.kind !== "busy" || attempt.holder?.command !== ROLE_MOVE_START_COMMAND || waited >= START_HANDOFF_WAIT_MILLISECONDS) {
+      return attempt;
+    }
+    await clock.wait(START_HANDOFF_POLL_MILLISECONDS, signal);
+  }
+}
+
+async function removeOwnJob(
+  manager: Pick<ServiceManager, "removeSelf">,
+  target: ServiceTarget,
+  expectedId: string,
+  environment: ConfigEnvironment,
+  report: (line: string) => void,
+  onSelfRemoveStart?: () => void,
+): Promise<boolean> {
+  // Re-read under the lock so a newer start that replaced the journal never loses its job.
+  const current = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (current.kind === "unreadable") {
+    report(`Can't read ${current.path}: ${current.cause}; keeping move job.`);
+    return false;
+  }
+  if (current.kind === "run" && (current.run.id !== expectedId || current.run.end === null)) return false;
+  if (manager.removeSelf === undefined) {
+    report("Self-removal is not supported by this service manager.");
+    return false;
+  }
+  onSelfRemoveStart?.();
+  const result: ServiceResult = await manager.removeSelf(target);
+  if (result.outcome === "removed" || (result.outcome === "refused" && result.reason === "not-registered")) return true;
+  const message = result.outcome === "failed" || result.outcome === "refused" ? result.message : result.outcome;
+  report(`Could not remove move job: ${message}`);
+  return false;
+}
+
+/**
+ * One scheduled invocation of the move program. Holds the SQLite run lock across work and
+ * self-removal so a concurrent `start` gets "busy" and never loses its newly registered job.
+ */
+export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMoveRunOutcome> {
+  const {
+    request, target, manager, steps = DEFAULT_ROLE_MOVE_STEPS, environment = process.env,
+    operations, clock = systemRetryClock, report = () => undefined, onSelfRemoveStart,
+  } = options;
+  const expectedId = roleMoveId(request);
+  const lockPath = resolveRoleMoveLockPath(environment);
+  const attempt = await takeRunnerLock(lockPath, clock);
+  if (attempt.kind === "busy") {
+    report(describeLockRefusal(attempt));
+    return { outcome: "busy" };
+  }
+  if (attempt.kind !== "held") {
+    const message = describeLockRefusal(attempt);
+    report(message);
+    return { outcome: "failed", message };
+  }
+  try {
+    await protectInstallLock(lockPath);
+    const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+    if (reading.kind === "unreadable") {
+      const message = `Can't read ${reading.path}: ${reading.cause}`;
+      report(message);
+      return { outcome: "failed", message };
+    }
+    if (reading.kind === "none") {
+      await removeOwnJob(manager, target, expectedId, environment, report, onSelfRemoveStart);
+      return { outcome: "removed" };
+    }
+    if (reading.run.id !== expectedId) {
+      report(`Journal belongs to ${reading.run.id}, not ${expectedId}; leaving job alone.`);
+      return { outcome: "other-run", id: reading.run.id };
+    }
+    if (reading.run.end !== null) {
+      const removed = await removeOwnJob(manager, target, expectedId, environment, report, onSelfRemoveStart);
+      return { outcome: reading.run.end, removed };
+    }
+    const factory = steps[request.role];
+    if (factory === undefined) {
+      const message = `Moving ${request.role} is not available yet.`;
+      report(message);
+      return { outcome: "failed", message };
+    }
+    const parts = await factory(request, { environment, report });
+    const result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock });
+    if (result === "again") return { outcome: "again" };
+    const removed = await removeOwnJob(manager, target, expectedId, environment, report, onSelfRemoveStart);
+    return { outcome: result, removed };
+  } finally {
+    attempt.lock.release();
+  }
+}
