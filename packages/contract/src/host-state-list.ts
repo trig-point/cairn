@@ -70,6 +70,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "agent-messages", root: "fleet", path: ".agent-messages.sqlite", kind: "sqlite", after: "kept" },
   { name: "session-tickets", root: "fleet", path: ".session-tickets.sqlite", kind: "sqlite", after: "stays" },
   { name: "readiness-starts", root: "fleet", path: ".readiness-starts.sqlite", kind: "sqlite", after: "stays" },
+  { name: "readiness", root: "fleet", path: ".readiness.sqlite", kind: "sqlite", after: "stays" },
   { name: "lifted-stops", root: "fleet", path: ".lifted-stops.sqlite", kind: "sqlite", after: "stays" },
   { name: "pinned-sizes", root: "fleet", path: ".pinned-sizes.sqlite", kind: "sqlite", after: "stays" },
   { name: "turn-completions", root: "fleet", path: ".turn-completions.sqlite", kind: "sqlite", after: "stays" },

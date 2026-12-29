@@ -39,11 +39,12 @@ void test("liftedStopsSchema carries startStops state, liftsState and per-row re
       starts: "read",
       liftsState: state === "not-read" ? "not-read" : "read",
       startStops: state === "on" ? { state, by: "operator@cairn.invalid", at: "2026-12-29T10:00:00.000Z" } : { state, by: null, at: null },
-      waiting: [{ ticket: "CAI-1", outcome: "not-sent", reasons: ["Blocked by CAI-2"], liftedSince: false, refused: state === "on" }],
+      waiting: [{ ticket: "CAI-1", outcome: "not-sent", reasons: ["Blocked by CAI-2"], liftedSince: false, refused: state === "on", workBegan: state === "off" }],
       lifts: [],
     });
     assert.equal(parsed.startStops.state, state);
     assert.equal(parsed.waiting[0]?.refused, state === "on");
+    assert.equal(parsed.waiting[0]?.workBegan, state === "off");
   }
   assert.equal(liftedStopsSchema.safeParse({ starts: "read", waiting: [], lifts: [] }).success, false);
   const relayRefusal = parseSpawnRelayReply(JSON.stringify({

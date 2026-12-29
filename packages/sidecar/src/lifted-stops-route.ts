@@ -60,9 +60,9 @@ function listLiftedStops(store: LiftedStopStore, starts: Options["starts"], now:
     starts: waiting.state,
     liftsState,
     startStops: store.startStops(),
-    waiting: waiting.rows.map(({ ticket, outcome, holding, unread, refused }) => {
+    waiting: waiting.rows.map(({ ticket, outcome, holding, unread, refused, workBegan }) => {
       const { left } = liftsState === "read" ? reasonsLeft(holding, lifts.filter((lift) => lift.ticket === ticket)) : { left: holding };
-      return { ticket, outcome, refused, reasons: (left.length === 0 ? holding : left).map(stopText),
+      return { ticket, outcome, refused, workBegan, reasons: (left.length === 0 ? holding : left).map(stopText),
         liftedSince: liftsState === "read" && !unread && holding.length > 0 && left.length === 0 };
     }),
     lifts: lifts.map((lift) => ({ ...lift, agentStarted: agentStarted(started, lift.id) })),
