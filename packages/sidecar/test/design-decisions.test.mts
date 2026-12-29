@@ -13,6 +13,8 @@ import type { WorkflowCategory } from "@cairn/contract/tracked-work";
 import { readDesignDecisionsInForce, replaceReceipt } from "../src/design-decision-store.ts";
 import { designDecisionDisposition } from "../src/design-decisions.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
+import { LeaseRegistry } from "../src/lease/index.ts";
+import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
 import { operatorAskDisposition, type AskDelivery } from "../src/operator-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
@@ -33,7 +35,7 @@ const read = (category: WorkflowCategory): LinearTicketResponse => ({ outcome: "
   ticket: { key: "CAI-1", title: "A ticket", status: { name: "Some", category }, project: null, updatedAt: "2027-01-15T00:00:00.000Z" } });
 const refused = (reason: Extract<LinearTicketResponse, { outcome: "refused" }>["reason"]): LinearTicketResponse => ({ outcome: "refused", reason });
 
-async function fixture(context: TestContext, imageLimit?: number) {
+async function fixture(context: TestContext, imageLimit?: number, realDelivery = false) {
   const directory = await mkdtemp(join(tmpdir(), "design-decisions-"));
   const hostFeed = new ScriptedFeedSource(host);
   const feed = new FeedConsumer([hostFeed], { heartbeatSilenceMs: timeout });
@@ -44,7 +46,17 @@ async function fixture(context: TestContext, imageLimit?: number) {
   identities.recordDelivery({ deliveryId: MUSE.message!, nodeId: host, sessionId: "session", sender: { kind: "operator", via: "web" } });
   const path = join(directory, "asks");
   const delivered: string[] = [];
-  const delivery = {
+  const nextPrompt = Promise.withResolvers<string>();
+  const leases = new LeaseRegistry({ ttlMs: timeout, schedule: () => () => undefined });
+  const delivery: AskDelivery = realDelivery ? askAnswerDelivery(feed, leases, {
+    handleClientMessage: (message) => {
+      if (message.type === "session.prompt") {
+        delivered.push(message.prompt);
+        nextPrompt.resolve(message.prompt);
+      }
+      return Promise.resolve({ type: "prompt.delivered", requestId: message.requestId, sessionId: message.sessionId ?? "session-owner", epoch: 1 });
+    },
+  }, () => "owner", (error) => assert.fail(error.message), () => []) : {
     resolve: (machine: string, paneId: string) => paneId === "pane-owner" ? { target: { paneId, machine, sessionId: "session" } } : undefined,
     plan: () => ({ delivery: "sending" }), copiesCrew: () => false,
     send: (message: { answer: string; decisionOutcome?: string }) => {
@@ -124,7 +136,7 @@ async function fixture(context: TestContext, imageLimit?: number) {
   const rows = () => Object.fromEntries(["asks", "design_decisions", "design_decision_pivots", "design_decision_endings"]
     .map((table) => [table, database().prepare(`SELECT count(*) AS total FROM ${table}`).get()!.total]));
   const postInbox = (operation: Extract<AskOperation, { action: "post" }>) => asks.postInboxAsk(host, "owner", "pane-owner", operation);
-  return { world, errors, identities, start, ask, add, listed, refusal, database, browser, question, answer, rows, delivered, postInbox,
+  return { world, errors, identities, start, ask, add, listed, refusal, database, browser, question, answer, rows, delivered, nextPrompt: nextPrompt.promise, postInbox,
     restart: () => { asks.close(); asks = open(); } };
 }
 
@@ -787,4 +799,14 @@ void test("build and replaceReceipt keep Replaces and Question ID on an entry th
   assert.ok(inForce.kind === "read");
   const replaced = replaceReceipt(database(), inForce.decisions[0]!, { kind: "ask", id: askId }, { result: "found", how: "said" }, new Date());
   assert.deepEqual(replaced.links, { replaces: id, question: askId });
+});
+
+void test("a delivered pivot answer puts Host: in front of the host outcome under the operator heading", { timeout }, async (context) => {
+  const { add, ask, answer, listed, nextPrompt } = await fixture(context, undefined, true);
+  const { id } = await add();
+  const { askId } = await ask(pivotOfId(id), "asked");
+  assert.equal(await answer(askId, "Change it", "Call Muse directly"), undefined);
+  const [entry] = await listed();
+  assert.equal(await nextPrompt,
+    `Operator answer to "Change design decision ${id}?" (ask ${askId}):\n\nChange it: Call Muse directly\n\nHost: Design decision ${id} ended. Saved as ${entry!.id}: do not add this answer as another entry.`);
 });
