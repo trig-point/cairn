@@ -217,6 +217,60 @@ void test("injected Windows service commands share their helper and log named sc
     [[operation, "cairn-sidecar"], 1, "Access denied", { kind: "local", milliseconds: 300_000 }]));
 });
 
+void test("a log with only a successful Windows file check prints no Log line, while a tool or failed check does", async context => {
+  const local = await sandbox(context);
+  const tool = { ...local, platform: "win32" as const, architecture: process.arch, environment: { ...local.environment, SystemRoot: "C:\\Windows", ...windowsChildVariables(process.env) } };
+  const validDescriptor = JSON.stringify({
+    status: "read", reparse: false, directory: false, readable: true, openFailure: "",
+    daclPresent: true, daclNull: false, owner: "S-1-5-21-1-1001", user: "S-1-5-21-1-1001",
+    groups: [], entries: [], label: "none",
+  });
+  let starts = 0;
+  let failNext = false;
+  await withLoggedServiceCommands(tool, () => withSharedPowerShell(async () => {
+    const quietPath = join(local.environment.HOME, "quiet.jsonl");
+    const quietReports: string[] = [];
+    const quietReading = await withOutsideCommands(local, () => readWindowsFileDescriptor(join(local.environment.HOME, "answers.json")),
+      { path: quietPath, recordReceipt: false, report: line => quietReports.push(line) });
+    assert.equal(quietReading.kind, "read");
+    assert.deepEqual(quietReports, []);
+    await assert.rejects(stat(quietPath), { code: "ENOENT" });
+
+    const toolPath = join(local.environment.HOME, "tool.jsonl");
+    const toolReports: string[] = [];
+    await withOutsideCommands(local, async () => {
+      assert.equal((await readWindowsFileDescriptor(join(local.environment.HOME, "answers.json"))).kind, "read");
+      await runOutsideCommand(local, { tool: "git", arguments: ["--version"], kind: "local" },
+        (_signal, record) => { record({ exitCode: 0, stderr: "" }); return Promise.resolve(); });
+    }, { path: toolPath, recordReceipt: false, report: line => toolReports.push(line) });
+    assert.deepEqual(toolReports, [`Log: ${toolPath}`]);
+    const toolRows = (await readFile(toolPath, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { tool: string });
+    assert.deepEqual(toolRows.map(row => row.tool), ["git"]);
+
+    failNext = true;
+    const failedPath = join(local.environment.HOME, "failed.jsonl");
+    const failedReports: string[] = [];
+    const failedReading = await withOutsideCommands(local, () => readWindowsFileDescriptor(join(local.environment.HOME, "answers.json")),
+      { path: failedPath, recordReceipt: false, report: line => failedReports.push(line) });
+    assert.equal(failedReading.kind, "unreadable");
+    assert.deepEqual(failedReports, [`Log: ${failedPath}`]);
+    const failedRows = (await readFile(failedPath, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { arguments: string[]; exitCode: number; stderrTail: string });
+    assert.deepEqual(failedRows.map(row => [row.arguments, row.exitCode, row.stderrTail]), [[["key-acl"], 1, "Access denied"]]);
+  }, { platform: "win32", startProcess: () => {
+    starts += 1;
+    const helper = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => { queueMicrotask(() => helper.emit("exit")); return true; } });
+    createInterface({ input: helper.stdin }).on("line", line => {
+      const { id } = JSON.parse(line) as { id: number };
+      const stdout = failNext
+        ? 'cairn-task-result:{"status":"failed","step":"read","message":"Access denied"}'
+        : `cairn-task-result:${validDescriptor}`;
+      helper.stdout.write(`cairn-task-result:${JSON.stringify({ id, exitCode: failNext ? 1 : 0, stdout, stderr: "" })}\n`);
+    });
+    return helper;
+  } }));
+  assert.equal(starts, 1);
+});
+
 void test("a cancelled Windows session leaves log publication outside its request queue", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const local = await sandbox(context), controller = new AbortController(), clock = new SteppedClock();
   const started = Promise.withResolvers<void>();
