@@ -62,7 +62,7 @@ export type CountRun = CountKey & Readonly<{
   changedFiles: readonly string[]; filesNotInPatch: readonly string[]; cleanBefore: boolean; cleanAfter: boolean;
   seats: readonly Readonly<{ seatId: string; askedModel: string; observedModel?: string | undefined; votes: boolean; status: string; verdict: "SHIP" | "HOLD" | null }>[];
 }>;
-export type DeclinedHold = CountKey & Readonly<{ reviewer: string; reason: string }>;
+type DeclinedHold = CountKey & Readonly<{ reviewer: string; reason: string }>;
 /** A recorded round that is not replaced, and the runs it names. */
 export type CountRound = Readonly<{ runs: readonly CountKey[]; declinedHolds: readonly DeclinedHold[]; findings: FindingMarks | null }>;
 export type CountSetUp = Readonly<{ machine: string; at: string; receivedAt: string; reviewers: readonly Readonly<{ seatId: string; state: "set-up" | "not-set-up" | "unknown" }>[] }>;
