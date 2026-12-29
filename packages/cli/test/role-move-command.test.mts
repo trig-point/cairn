@@ -476,16 +476,37 @@ void test("role-move run leaves SIGTERM at default during a step so a mid-step s
   const mid = await readProgramRun(ROLE_MOVE_RUN, environment);
   assert.equal(mid.kind === "run" && mid.run.end, null);
 
-  // Second run resumes from the journal, emits telemetry once BEFORE removeSelf (never twice), and installs SIGTERM only during self-removal.
+  // Second run resumes from the journal, installs SIGTERM only during self-removal, and emits telemetry once with real exit code 0 on normal return.
   telemetryEvents.length = 0;
   assert.equal(await runOnce(), 0);
   assert.equal(sigtermCountInStep, before);
   assert.equal(selfRemoved, 1);
   assert.equal(sigtermCountInRemoveSelf, before + 1);
   assert.equal(process.listenerCount("SIGTERM"), before, "SIGTERM handler cleaned up after self-removal");
-  assert.deepEqual(telemetryEvents, ["telemetry:0", "removeSelf"], "telemetry must be emitted once before self-removal and never a second time");
+  assert.deepEqual(telemetryEvents, ["removeSelf", "telemetry:0"], "normal return emits real exit code once after removeSelf");
   const ended = await readProgramRun(ROLE_MOVE_RUN, environment);
   assert.equal(ended.kind === "run" && ended.run.end, "completed");
+
+  // When macOS bootout sends SIGTERM during removeSelf, telemetry is written early once before exit(0) and not duplicated in finally.
+  const sigtermEvents: string[] = [];
+  const sigtermManager: ServiceManager = {
+    ...manager,
+    removeSelf: async () => {
+      sigtermEvents.push("removeSelf");
+      process.emit("SIGTERM", "SIGTERM");
+      await Promise.resolve();
+      return { outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" };
+    },
+  };
+  assert.equal(await runRoleMoveCommand(["run", "--role", "gateways", "--to", "gw-2", "--number", "1"], {
+    environment, platform: "darwin", manager: sigtermManager, steps, print: () => undefined, warn: () => undefined,
+    emitTelemetry: (_command, _started, exitCode) => {
+      sigtermEvents.push(`telemetry:${String(exitCode)}`);
+      return Promise.resolve();
+    },
+    exit: (code) => { sigtermEvents.push(`exit:${String(code)}`); },
+  }), 0);
+  assert.deepEqual(sigtermEvents, ["removeSelf", "telemetry:0", "exit:0"], "SIGTERM handler writes telemetry once before exiting 0");
 });
 
 void test("an unreadable move lock is never free: end refuses naming the lock file and status says it can't tell", async (context) => {
@@ -638,12 +659,16 @@ void test("status between two ticks sees the program as present and reports an u
   await utimes(journalPath, earlier, earlier);
   setServicePresent(true);
 
+  const progressWrites: string[] = [];
   assert.equal(await runRoleMoveCommand(["status"], {
     environment, platform: "darwin", manager, now: () => now,
+    progress: { write: (text) => { progressWrites.push(text); }, isTerminal: false },
+    progressClock: { now: () => 0, schedule: () => () => undefined },
     print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
   }), 0, warnings.join("\n"));
   assert.equal(lines.some((line) => line.includes("no program behind it")), false, lines.join("\n"));
   assert.equal(lines.some((line) => line.includes("cairn role-move end")), false, lines.join("\n"));
+  assert.ok(progressWrites.some((text) => text.includes("checking the move service")), progressWrites.join(""));
 
   // Unreadable service -> status says it can't tell and exits 1.
   lines.length = 0;
@@ -685,10 +710,20 @@ void test("bootout failure exits non-zero in role-move run and the next tick fin
       ? { outcome: "failed", name: ROLE_MOVE_SERVICE_NAME, step: "bootout", message: "bootout failed" }
       : { outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" }),
   };
-  const runOpts = { environment, platform: "darwin" as const, manager: withRemoveSelf, steps, print: () => undefined, warn: () => undefined };
+  const telemetryCodes: number[] = [];
+  const runOpts = {
+    environment, platform: "darwin" as const, manager: withRemoveSelf, steps, print: () => undefined, warn: () => undefined,
+    emitTelemetry: (_command: string, _started: bigint, exitCode: number) => {
+      telemetryCodes.push(exitCode);
+      return Promise.resolve();
+    },
+  };
   assert.equal(await runRoleMoveCommand(["run", "--role", "gateways", "--to", "gw-2", "--number", "1"], runOpts), 1, "failed bootout must not exit 0");
+  assert.deepEqual(telemetryCodes, [1], "failed bootout must emit its real exit code 1");
+  telemetryCodes.length = 0;
   failBootout = false;
   assert.equal(await runRoleMoveCommand(["run", "--role", "gateways", "--to", "gw-2", "--number", "1"], runOpts), 0, "next tick finishes self-removal cleanly");
+  assert.deepEqual(telemetryCodes, [0], "successful self-removal emits exactly one exit code 0");
 });
 
 void test("status and end treat a dead lock holder left by a crashed process as free", async (context) => {
@@ -860,4 +895,25 @@ void test("end refuses when the move job cannot be read and clears an unreadable
     assert.equal(existsSync(journalPath), false);
     assert.equal(lines.at(-1), "Ended.");
   }
+});
+
+void test("status treats a present but disabled or unloaded move job as absent when the lock is free", async (context) => {
+  const { environment, lines, warnings, manager, setOnInspect } = await serviceSetup(context);
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["prepare", "wait-for-yes"] }, environment);
+  // A Windows task left disabled after a failed end (or an unloaded plist) is present with loaded: false.
+  setOnInspect(() => Promise.resolve({ status: "present", name: ROLE_MOVE_SERVICE_NAME, definitions: [], loaded: false, running: false }));
+
+  assert.equal(await runRoleMoveCommand(["status"], {
+    environment, platform: "win32", manager,
+    print: (line) => { lines.push(line); }, warn: (line) => { warnings.push(line); },
+  }), 0, warnings.join("\n"));
+  assert.ok(lines.includes("gateways-1 is open, no program behind it."), lines.join("\n"));
+  assert.equal(lines.at(-1), "To end it: cairn role-move end");
+
+  warnings.length = 0;
+  assert.equal(await runRoleMoveCommand(["start", "--role", "gateways", "--to", "gw-2"], {
+    environment, platform: "win32", nodeProgram: "C:\\Cairn\\node.exe", cliPath: "C:\\Cairn\\cli.js",
+    manager, steps: commandDummySteps(environment), print: () => undefined, warn: (line) => { warnings.push(line); },
+  }), 1);
+  assert.match(warnings.join("\n"), /no program behind it.*cairn role-move end/u);
 });

@@ -415,19 +415,24 @@ void test("start after end within the same minute removes any leftover owned job
 });
 
 void test("registration that succeeded and then failed keeps the journal naming role-move end, while confirmed absence restores an ended journal", async (context) => {
-  // Partial registration: service is present when register reports failure -> keep journal and name role-move end.
+  // Partial registration: service is present when register reports failure -> keep journal and name role-move end (inspect runs inside installWait).
   {
     const { environment, warnings, manager, setOnRegister, setServicePresent } = await setup(context);
+    const progressWrites: string[] = [];
     setOnRegister(() => {
       setServicePresent(true);
       return Promise.resolve({ outcome: "failed", name: ROLE_MOVE_SERVICE_NAME, step: "kickstart", message: "kickstart exited 1" });
     });
     assert.equal(await runRoleMoveCommand(["start", "--role", "gateways", "--to", "gw-2"], {
       environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
-      manager, steps: dummySteps(environment), print: () => undefined, warn: (line) => { warnings.push(line); },
+      manager, steps: dummySteps(environment),
+      progress: { write: (text) => { progressWrites.push(text); }, isTerminal: false },
+      progressClock: { now: () => 0, schedule: () => () => undefined },
+      print: () => undefined, warn: (line) => { warnings.push(line); },
     }), 1);
     assert.match(warnings.join("\n"), /Can't register move service: kickstart exited 1/u);
     assert.match(warnings.join("\n"), /cairn role-move end/u);
+    assert.ok(progressWrites.some((text) => text.includes("checking the move service")), progressWrites.join(""));
     const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
     assert.equal(journal.kind === "run" && journal.run.id, "gateways-1");
   }

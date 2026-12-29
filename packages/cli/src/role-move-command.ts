@@ -45,6 +45,7 @@ type Context = Output & Readonly<{
   pollIntervalMilliseconds?: number;
   now?: () => number;
   emitTelemetry?: typeof emitCommandRun;
+  exit?: (code: number) => void;
 }>;
 
 export async function runRoleMoveCommand(args: readonly string[], context: Context): Promise<number> {
@@ -189,8 +190,21 @@ async function runWorker(args: readonly string[], context: Context, emitTelemetr
   }
   const target = moveTarget(context);
   // Install the exit-0 SIGTERM handler only during self-removal so SIGTERM ends a step normally.
+  // Normal returns emit their real exit code in runRoleMoveCommand's finally; only SIGTERM emits 0 early.
   let sigtermInstalled = false;
-  const onSigterm = () => { process.exit(0); };
+  let sigtermExiting = false;
+  const exitProcess = context.exit ?? ((code: number) => { process.exit(code); });
+  const onSigterm = () => {
+    if (sigtermExiting) return;
+    sigtermExiting = true;
+    void emitTelemetryOnce(0).then(
+      () => { exitProcess(0); },
+      (error: unknown) => {
+        context.warn(error instanceof Error ? error.message : String(error));
+        exitProcess(0);
+      },
+    );
+  };
   try {
     const result = await runRoleMove({
       request: { role, targetMachine, number }, target, manager: serviceManagerFor(context),
@@ -198,9 +212,7 @@ async function runWorker(args: readonly string[], context: Context, emitTelemetr
       ...(context.writeOperations === undefined ? {} : { operations: context.writeOperations }),
       ...(context.clock === undefined ? {} : { clock: context.clock }),
       report: context.print,
-      onSelfRemoveStart: async () => {
-        // On macOS bootout delivers SIGTERM and exits before finally, so emit telemetry once here.
-        await emitTelemetryOnce(0);
+      onSelfRemoveStart: () => {
         if (!sigtermInstalled) {
           sigtermInstalled = true;
           process.on("SIGTERM", onSigterm);
@@ -264,13 +276,22 @@ async function showOpenMove(openRun: ProgramRun, lock: Exclude<LockActivity, Rea
   const { environment, print, warn } = context;
   let showWayOut = false;
   if (hasServiceManager(context)) {
-    const inspected = await serviceManagerFor(context).inspect(moveTarget(context));
+    const manager = serviceManagerFor(context);
+    const waitContext = { ...(context.progress === undefined ? {} : { progress: context.progress }), print, elapsed: true, heartbeat: true };
+    const inspected = await installWait(
+      waitContext,
+      "checking the move service",
+      context.progressClock ?? installProgressClock,
+      () => manager.inspect(moveTarget(context)),
+      (result) => result.status !== "unreadable",
+    );
     if (inspected.status === "unreadable") {
       warn(`Can't tell whether the move program is running: can't read the move service: ${inspected.message}`);
       for (const line of describe(openRun)) print(line);
       return 1;
     }
-    if (inspected.status === "absent" && lock.kind === "free") {
+    const jobCanRun = inspected.status === "present" && inspected.loaded;
+    if (!jobCanRun && lock.kind === "free") {
       print(`${openRun.id} is open, no program behind it.`);
       showWayOut = true;
     } else if (lock.kind === "free" && isStuck(openRun)) {

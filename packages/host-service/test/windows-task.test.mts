@@ -1526,3 +1526,44 @@ void test("Windows removeSelf re-enables the task when unregister fails and catc
   assert.ok(script.slice(outerCatch).includes("status = 'failed'") && script.slice(outerCatch).includes("taskRemains = $taskRemains"), "outer catch must emit partial state");
   assert.equal(tool.remaining(), 0);
 });
+
+void test("Windows removeSelf re-enables before looking up the task after a failed unregister so a throwing lookup still leaves the task enabled", async () => {
+  const target = { kind: "windows-task", taskName: TASK } as const;
+  const tool = replay(
+    said("remove-self", {
+      status: "incomplete", step: "unregister",
+      errors: ["unregister: access denied", "check-after-re-enable: scheduler rpc unavailable"],
+      taskRemains: true, launcherRemains: true, intervalRemains: true,
+    }),
+    said("remove-self", {
+      status: "failed", step: "unregister",
+      message: "unregister: access denied; check-after-re-enable: scheduler rpc unavailable; read-back: scheduler rpc unavailable",
+      errors: ["unregister: access denied", "check-after-re-enable: scheduler rpc unavailable", "read-back: scheduler rpc unavailable"],
+      taskRemains: true, launcherRemains: null, intervalRemains: null,
+    }, 1),
+  );
+  const service = manager(tool.runTool);
+
+  const incomplete = await service.removeSelf!(target);
+  assert.equal(incomplete.outcome, "failed");
+  if (incomplete.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(incomplete.step, "unregister");
+  assert.ok(incomplete.message.includes("unregister: access denied"), incomplete.message);
+  assert.ok(incomplete.message.includes("check-after-re-enable: scheduler rpc unavailable"), incomplete.message);
+
+  const failedReadBack = await service.removeSelf!(target);
+  assert.equal(failedReadBack.outcome, "failed");
+  if (failedReadBack.outcome !== "failed") throw new Error("expected failed");
+  assert.equal(failedReadBack.step, "unregister");
+  assert.ok(failedReadBack.message.includes("unregister: access denied"), failedReadBack.message);
+  assert.ok(failedReadBack.message.includes("check-after-re-enable: scheduler rpc unavailable"), failedReadBack.message);
+  assert.ok(failedReadBack.message.includes("read-back: scheduler rpc unavailable"), failedReadBack.message);
+
+  const script = tool.calls[0]!.script;
+  const notClearedBlock = script.slice(script.indexOf("if (-not $taskCleared)"));
+  const enableAt = notClearedBlock.indexOf("Enable-ScheduledTask -TaskPath '\\' -TaskName $name");
+  const lookupAt = notClearedBlock.indexOf("Find-Task $name");
+  assert.ok(enableAt > 0, "Enable-ScheduledTask must run when task is not cleared");
+  assert.ok(lookupAt > enableAt, "re-enable must run BEFORE any post-unregister Find-Task lookup so a throwing lookup cannot skip re-enable");
+  assert.equal(tool.remaining(), 0);
+});

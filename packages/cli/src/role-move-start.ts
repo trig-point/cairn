@@ -122,10 +122,14 @@ export async function removeOwnedMoveJob(
   return { ok: true, removed: true };
 }
 
+type MoveWaitContext = Readonly<{ progress?: InstallProgress; print: (line: string) => void; elapsed: true; heartbeat: true }>;
+
 async function checkExistingRun(
   manager: Pick<ServiceManager, "inspect">,
   target: ServiceTarget,
   environment: ConfigEnvironment,
+  waitContext: MoveWaitContext,
+  waitClock: Pick<AdmissionClock, "now" | "schedule">,
   warn: (line: string) => void,
 ): Promise<Readonly<{ ok: true; previousEnded?: ProgramRun }> | Readonly<{ ok: false }>> {
   const current = await readProgramRun(ROLE_MOVE_RUN, environment);
@@ -134,8 +138,14 @@ async function checkExistingRun(
     return { ok: false };
   }
   if (current.kind === "run" && current.run.end === null) {
-    const inspected = await manager.inspect(target);
-    if (inspected.status === "absent") {
+    const inspected = await installWait(
+      waitContext,
+      "checking the move service",
+      waitClock,
+      () => manager.inspect(target),
+      (result) => result.status !== "unreadable",
+    );
+    if (inspected.status === "absent" || (inspected.status === "present" && !inspected.loaded)) {
       warn(`Can't start move: ${current.run.id} is open, no program behind it. Clear it with: cairn role-move end`);
     } else {
       warn(`Can't start move: ${current.run.id} is still open. See: cairn role-move status`);
@@ -152,13 +162,21 @@ async function rollbackAfterFailedRegister(
   previousEnded: ProgramRun | undefined,
   environment: ConfigEnvironment,
   writeOperations: ConfigWriteOperations | undefined,
+  waitContext: MoveWaitContext,
+  waitClock: Pick<AdmissionClock, "now" | "schedule">,
   warn: (line: string) => void,
 ): Promise<void> {
   // Only roll back the journal when the job is confirmed absent, so a live job never outlives its journal.
   let confirmedAbsent = false;
   let inspectError: string | undefined;
   try {
-    const after = await manager.inspect(target);
+    const after = await installWait(
+      waitContext,
+      "checking the move service",
+      waitClock,
+      () => manager.inspect(target),
+      (result) => result.status === "absent",
+    );
     confirmedAbsent = after.status === "absent";
     if (after.status === "unreadable") inspectError = after.message;
   } catch (error) {
@@ -211,7 +229,9 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
   try {
     await protectInstallLock(lockPath);
     const target: ServiceTarget = roleMoveServiceTarget(platform, context.serviceName ?? ROLE_MOVE_SERVICE_NAME);
-    const existing = await checkExistingRun(manager, target, environment, warn);
+    const waitContext: MoveWaitContext = { ...(progress === undefined ? {} : { progress }), print, elapsed: true, heartbeat: true };
+    const waitClock = progressClock ?? installProgressClock;
+    const existing = await checkExistingRun(manager, target, environment, waitContext, waitClock, warn);
     if (!existing.ok) return 1;
 
     const entries = await readRecordEntries(environment);
@@ -223,8 +243,6 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
 
     const paths = resolveHostInstallPaths(environment, "");
     const launchersDir = platform === "win32" ? (context.launchersDirectory ?? join(paths.cairnState, "launchers")) : undefined;
-    const waitContext = { ...(progress === undefined ? {} : { progress }), print, elapsed: true, heartbeat: true };
-    const waitClock = progressClock ?? installProgressClock;
     const cleared = await installWait(
       waitContext,
       "removing the previous move service",
@@ -268,7 +286,7 @@ export async function startRoleMove(request: RoleMoveStartRequest, context: Role
     );
     if (!registration.ok) {
       warn(`Can't register move service: ${registration.message}`);
-      await rollbackAfterFailedRegister(manager, target, id, existing.previousEnded, environment, writeOperations, warn);
+      await rollbackAfterFailedRegister(manager, target, id, existing.previousEnded, environment, writeOperations, waitContext, waitClock, warn);
       return 1;
     }
   } finally {

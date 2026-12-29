@@ -117,7 +117,10 @@ async function recordRunnerFailure(
     if (current.kind !== "run" || current.run.id !== expectedId || current.run.end !== null) return;
     const stepName = programRunProgress(current.run).step;
     if (stepName === null) {
-      await saveProgramRun({ ...current.run, reason: message }, environment, operations);
+      // On the way back, journal.reason says why the move turned round; never overwrite it (the log carries the line).
+      if (current.run.direction === "forward") {
+        await saveProgramRun({ ...current.run, reason: message }, environment, operations);
+      }
       return;
     }
     const now = new Date().toISOString();

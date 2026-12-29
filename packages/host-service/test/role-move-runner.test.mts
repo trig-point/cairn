@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
+import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { openProgramRun, programRunProgress, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import {
   DEFAULT_ROLE_MOVE_STEPS, localRecordCopy, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME,
@@ -314,4 +315,104 @@ void test("removeOwnJob re-reads the journal under the lock and leaves the job a
   });
   assert.deepEqual(result, { outcome: "completed", removed: false });
   assert.equal(removeCalls, 0, "re-read under lock must see gateways-2 and refuse to call removeSelf");
+});
+
+void test("with no step left, recordRunnerFailure writes journal.reason only going forward (cleared on completed) and preserves the turn-back reason going back", async (context) => {
+  // Forward direction with every step already finished (crash before saving end: "completed"):
+  // factory throw writes journal.reason, and a subsequent good tick saves end: "completed" with reason cleared to null.
+  {
+    const { environment, report } = await fixture(context);
+    const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+    const parts = fakeParts(request, environment);
+    const stepNames = roleMoveSteps(parts).map(({ name }) => name);
+    const opened = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: stepNames }, environment);
+    const moveEntry = { role: request.role, number: request.number, machine: request.targetMachine, previousMachine: "host", by: "operator", how: "button" } as const;
+    await recordOpenMove(moveEntry, environment);
+    await recordMoveOutcome(moveEntry, "started", environment);
+    await recordMoveOutcome(moveEntry, "done", environment);
+    const finishedSteps = opened.steps.map((step) => ({ ...step, state: "finished" as const, at: "2027-01-15T18:30:00.000Z" }));
+    await saveProgramRun({ ...opened, direction: "forward", reason: null, end: null, steps: finishedSteps }, environment);
+
+    const manager: Pick<ServiceManager, "removeSelf"> = {
+      removeSelf: () => Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" }),
+    };
+    const failed = await runRoleMove({
+      request, target, manager, environment, clock: fastClock, report,
+      steps: { gateways: () => { throw new Error("fleet config unreadable"); } },
+    });
+    assert.deepEqual(failed, { outcome: "failed", message: "fleet config unreadable" });
+    const afterFail = await readProgramRun(ROLE_MOVE_RUN, environment);
+    assert.equal(afterFail.kind, "run");
+    assert.equal(afterFail.run.reason, "fleet config unreadable", "forward with no step left records reason on journal");
+
+    const done = await runRoleMove({
+      request, target, manager, environment, clock: fastClock, report,
+      steps: { gateways: (req) => fakeParts(req, environment) },
+    });
+    assert.deepEqual(done, { outcome: "completed", removed: true });
+    const afterDone = await readProgramRun(ROLE_MOVE_RUN, environment);
+    assert.equal(afterDone.kind, "run");
+    assert.equal(afterDone.run.end, "completed");
+    assert.equal(afterDone.run.reason, null, "saving completed must clear journal.reason");
+  }
+
+  // Back direction with every step already undone/waiting (crash before saving end: "went-back"):
+  // factory throw leaves journal.reason untouched (so why the move turned back stays true) while logging the error.
+  {
+    const { environment, reports, report } = await fixture(context);
+    const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+    const parts = fakeParts(request, environment);
+    const stepNames = roleMoveSteps(parts).map(({ name }) => name);
+    const opened = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: stepNames }, environment);
+    await saveProgramRun({ ...opened, direction: "back", reason: "New has not reported.", end: null }, environment);
+
+    const manager: Pick<ServiceManager, "removeSelf"> = {
+      removeSelf: () => Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" }),
+    };
+    const failed = await runRoleMove({
+      request, target, manager, environment, clock: fastClock, report,
+      steps: { gateways: () => { throw new Error("fleet config unreadable"); } },
+    });
+    assert.deepEqual(failed, { outcome: "failed", message: "fleet config unreadable" });
+    assert.ok(reports.includes("fleet config unreadable"), reports.join("\n"));
+    const afterFail = await readProgramRun(ROLE_MOVE_RUN, environment);
+    assert.equal(afterFail.kind, "run");
+    assert.equal(afterFail.run.reason, "New has not reported.", "way-back failure with no step left must preserve the turn-back reason");
+
+    const done = await runRoleMove({
+      request, target, manager, environment, clock: fastClock, report,
+      steps: { gateways: (req) => fakeParts(req, environment) },
+    });
+    assert.deepEqual(done, { outcome: "went-back", removed: true });
+    const afterDone = await readProgramRun(ROLE_MOVE_RUN, environment);
+    assert.equal(afterDone.kind, "run");
+    assert.equal(afterDone.run.end, "went-back");
+    assert.equal(afterDone.run.reason, "New has not reported.");
+  }
+});
+
+void test("removeOwnJob refuses to call removeSelf and returns removed false when flushFolder cannot confirm the ended journal on disk", async (context) => {
+  const { environment, reports, report } = await fixture(context);
+  const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+  const opened = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: ["open"] }, environment);
+  await saveProgramRun({ ...opened, end: "completed" }, environment);
+
+  let removeCalls = 0;
+  const manager: Pick<ServiceManager, "removeSelf"> = {
+    removeSelf() {
+      removeCalls += 1;
+      return Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" });
+    },
+  };
+
+  const result = await runRoleMove({
+    request, target, manager, environment, clock: fastClock, report,
+    operations: {
+      ...nodeConfigWriteOperations,
+      flushFolder: () => Promise.reject(Object.assign(new Error("disk I/O error"), { code: "EIO" })),
+    },
+  });
+  assert.deepEqual(result, { outcome: "completed", removed: false });
+  assert.equal(removeCalls, 0, "removeSelf must not run when ended journal survival on disk cannot be confirmed");
+  assert.ok(reports.some((line) => line.includes("Could not confirm ended journal on disk")), reports.join("\n"));
 });

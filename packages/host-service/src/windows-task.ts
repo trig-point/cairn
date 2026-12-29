@@ -1307,17 +1307,23 @@ try {
     catch { $firstStep = $step; $errors.Add("$($step): $($_.Exception.Message)") }
     if ($disabled) {
       $step = 'unregister'
-      try { Unregister-ScheduledTask -TaskPath '\\' -TaskName $name -Confirm:$false; $taskCleared = $null -eq (Find-Task $name) }
+      $unregistered = $false
+      try { Unregister-ScheduledTask -TaskPath '\\' -TaskName $name -Confirm:$false; $unregistered = $true }
       catch { $firstStep = $step; $errors.Add("$($step): $($_.Exception.Message)") }
+      if ($unregistered) {
+        $step = 'check-after-unregister'
+        try { $taskCleared = $null -eq (Find-Task $name) }
+        catch { if ($null -eq $firstStep) { $firstStep = $step }; $errors.Add("$($step): $($_.Exception.Message)") }
+      }
       if (-not $taskCleared) {
         if ($null -eq $firstStep) { $firstStep = 'unregister' }
         $step = 're-enable'
-        if ($null -ne (Find-Task $name)) {
-          try { Enable-ScheduledTask -TaskPath '\\' -TaskName $name | Out-Null }
-          catch { $errors.Add("$($step): $($_.Exception.Message)") }
-        } else {
-          $taskCleared = $true
-        }
+        try { Enable-ScheduledTask -TaskPath '\\' -TaskName $name | Out-Null }
+        catch { $errors.Add("$($step): $($_.Exception.Message)") }
+        $step = 'check-after-re-enable'
+        try {
+          if ($null -eq (Find-Task $name)) { $taskCleared = $true }
+        } catch { $errors.Add("$($step): $($_.Exception.Message)") }
       }
     }
   }
