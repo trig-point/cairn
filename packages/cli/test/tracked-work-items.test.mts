@@ -6,7 +6,7 @@ import { connect, createServer, type AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type ServerMessage } from "@cairn/contract";
+import { PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage } from "@cairn/contract";
 import { configSchema, resolveConfigFilePath } from "@cairn/contract/config";
 import { machineSubprotocols } from "@cairn/contract/fleet";
 import { decodeTrackedWorkSummary, encodeTrackedWorkSummary, type RailEntry, type SummaryDetail } from "@cairn/contract/tracked-work-page";
@@ -210,6 +210,81 @@ void test("tracked-work may-start reaches a real host over the lane uplink, and 
   const asked = await cairn("may-start", "CAI-1", "--json");
   assert.deepEqual([asked.code, asked.out], [MAY_START_NOT_READ_EXIT, ['{"key":"CAI-1","kind":"not-read","reason":"Linear teams are not read yet"}']], asked.err.join("\n"));
   assert.equal((await cairn("may-start", "not a key")).code, 64);
+});
+
+/** Runs pr-read against a fake host that gives these replies in turn, on a clock the test owns. */
+async function pullRequestRead(context: TestContext, replies: readonly object[], args: readonly string[] = [], progress?: InstallProgress) {
+  const secret = randomBytes(32).toString("base64url");
+  const left = [...replies];
+  const plane = await startFakePlane({ statuses: [], protocols: machineSubprotocols(secret), path: "/lane",
+    trackedWorkReplies: (message: ClientMessage) => {
+      const reply = left.shift();
+      return reply === undefined ? [] : [Object.assign(reply, { requestId: message.requestId }) as ServerMessage];
+    } });
+  context.after(plane.close);
+  const { environment } = await member(context, plane.endpoint.url, secret);
+  const out: string[] = [];
+  const waits: number[] = [];
+  const code = await runTrackedWorkItems(["pr-read", "Acme/App#42", ...args], { environment, progress, print: line => out.push(line), warn: () => undefined },
+    { deadline: () => new AbortController().signal, wait: milliseconds => { waits.push(milliseconds); return Promise.resolve(); } });
+  const asked = plane.received.flatMap(message => (message.type === "tracked-work.pull-request.get" ? [[message.repository, message.number]] : []));
+  return { code, out, waits, asked };
+}
+const pullAnswered = (answer: PullRequestReadAnswer) => ({ type: "tracked-work.pull-request.result", answer });
+
+void test("tracked-work pr-read prints the fresh reading, unread reasons, missing review branch, changed notice and JSON matching the tool", SOCKET, async context => {
+  const stamp = "2026-12-28T00:01:00.000Z";
+  const head = "a".repeat(40);
+  const other = "b".repeat(40);
+  const reading: PullRequestReadAnswer = {
+    kind: "reading",
+    commit: head,
+    branch: "main",
+    headReadAt: stamp,
+    verifiedAt: stamp,
+    required: { kind: "read", value: [{ name: "ci-result", app: null, sources: ["rule"] }], readAt: stamp },
+    checks: { kind: "read", value: { answer: "failed", checks: [{ name: "ci-result", app: null, answer: "failed", reason: "job failed" }] }, readAt: stamp },
+    review: { kind: "read", value: { kind: "round", round: { number: 1, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [], targetBranch: null } }, readAt: stamp },
+    ticket: { kind: "not-read", reason: "Membership of board was not read" },
+  };
+  const plain = await pullRequestRead(context, [pullAnswered(reading)]);
+  assert.equal(plain.code, 0);
+  assert.deepEqual(plain.asked, [["acme/app", 42]]);
+  const text = plain.out.join("\n");
+  assert.match(text, /acme\/app#42 {2}commit a{40} -> main/u);
+  assert.match(text, /ci-result: failed \(job failed\)/u);
+  assert.ok(text.includes(PULL_REQUEST_REVIEW_NO_TARGET_BRANCH), text);
+  assert.match(text, /Ticket: not read \(Membership of board was not read\)/u);
+  assert.equal(plain.out.at(-1), PULL_REQUEST_READ_NOTICE);
+  const json = await pullRequestRead(context, [pullAnswered(reading)], ["--json"]);
+  assert.deepEqual([json.code, JSON.parse(json.out[0]!)], [0, pullRequestReadPayload("acme/app", 42, reading)]);
+  const changed: PullRequestReadAnswer = { kind: "changed", firstCommit: head, lastCommit: other, firstBranch: "main", lastBranch: "release" };
+  const movedPlain = await pullRequestRead(context, [pullAnswered(changed)]);
+  assert.equal(movedPlain.code, MAY_START_NOT_READ_EXIT);
+  assert.match(movedPlain.out[0]!, /Changed, ask again: head commit moved from aaaaaaa to bbbbbbb and target branch moved from main to release\./u);
+  assert.equal(movedPlain.out.at(-1), PULL_REQUEST_READ_NOTICE);
+  const movedJson = await pullRequestRead(context, [pullAnswered(changed)], ["--json"]);
+  assert.deepEqual([movedJson.code, JSON.parse(movedJson.out[0]!)], [MAY_START_NOT_READ_EXIT, pullRequestReadPayload("acme/app", 42, changed)]);
+  assert.equal((JSON.parse(movedJson.out[0]!) as { message: string }).message, PULL_REQUEST_READ_CHANGED);
+});
+
+void test("tracked-work pr-read translates points-budget without retrying, shows progress and reaches a real host", SOCKET, async context => {
+  const steps: string[] = [];
+  const budget = await pullRequestRead(context, [pullAnswered({ kind: "not-read", reason: "points-budget" })], [],
+    { isTerminal: false, write: text => { steps.push(text); } });
+  assert.deepEqual([budget.code, budget.asked.length, budget.waits.length], [MAY_START_NOT_READ_EXIT, 1, 0]);
+  assert.equal(budget.out[0], `acme/app#42  not read: ${PULL_REQUEST_POINTS_BUDGET_TEXT}`);
+  assert.equal(budget.out.at(-1), PULL_REQUEST_READ_NOTICE);
+  assert.equal(steps[0], "cairn: Reading the pull request (0s)\n");
+  const budgetJson = await pullRequestRead(context, [pullAnswered({ kind: "not-read", reason: "points-budget" })], ["--json"]);
+  assert.deepEqual([budgetJson.code, budgetJson.asked.length, budgetJson.waits.length], [MAY_START_NOT_READ_EXIT, 1, 0]);
+  assert.deepEqual(JSON.parse(budgetJson.out[0]!), pullRequestReadPayload("acme/app", 42, { kind: "not-read", reason: PULL_REQUEST_POINTS_BUDGET_TEXT }));
+  const { cairn } = await hostWithItem(context);
+  const live = await cairn("pr-read", "acme/app#42", "--json");
+  assert.equal(live.code, MAY_START_NOT_READ_EXIT, live.err.join("\n"));
+  const parsed = JSON.parse(live.out[0]!) as { repository: string; number: number; notice: string; kind: string };
+  assert.deepEqual([parsed.repository, parsed.number, parsed.notice, parsed.kind], ["acme/app", 42, PULL_REQUEST_READ_NOTICE, "not-read"]);
+  assert.equal((await cairn("pr-read", "not-a-pr")).code, 64);
 });
 
 const HOSTILE = "\u001b[2J\u009b31m\u202e\u{e0041}\u2028end";

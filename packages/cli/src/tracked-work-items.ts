@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { askMayStart, askPullRequestRead, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, parsePullRequestRef, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_READ_UNREACHABLE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
+import { askMayStart, askPullRequestRead, MAY_START_DEADLINE_MS, MAY_START_UNREACHABLE, normalizePullRequestAnswer, parsePullRequestRef, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_READ_UNREACHABLE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestReadPayload, TRACKED_WORK_SLICES_CAPABILITY, type ClientMessage, type MayStartAnswer, type PullRequestReadAnswer, type ServerMessage, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkBoardSettingResultMessage } from "@cairn/contract";
 import { normalizeTicketKey } from "@cairn/contract/tracked-work";
 import {
   BOARD_OVER_LIMIT_WORDS, BOARD_RECORD_LIMITS_TEXT, boardListLines, boardNumberLines, decodeBoardListTolerant, decodeReadinessStartsTolerant, decodeReviewTokensListTolerant, type ReadinessStart, decodeTrackedWorkSummaryTolerant, encodeTrackedWorkPageRequest, encodeTrackedWorkSliceRequest, KEEL_NOT_READ_WORDS, nextStepText, noNextStepText, NUMBERS_WINDOW_DAYS, readyTicketText, readyWaitsLines, reviewTokenRowText, TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES,
@@ -379,7 +379,8 @@ function pullTicketLines(ticket: Extract<PullRequestReadAnswer, { kind: "reading
   return otherLinksNotRead === undefined ? [first] : [first, `  Other ticket links not read: ${printable(otherLinksNotRead)}`];
 }
 
-function pullRequestReadLines(repository: string, number: number, answer: PullRequestReadAnswer): string[] {
+function pullRequestReadLines(repository: string, number: number, raw: PullRequestReadAnswer): string[] {
+  const answer = normalizePullRequestAnswer(raw);
   const label = `${printable(repository)}#${number}`;
   if (answer.kind === "not-read") return [`${label}  not read: ${printable(answer.reason)}`, PULL_REQUEST_READ_NOTICE];
   if (answer.kind === "changed") return [`${label}  ${PULL_REQUEST_READ_CHANGED}: ${pullChangedText(answer)}.`, PULL_REQUEST_READ_NOTICE];

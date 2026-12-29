@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { performance } from "node:perf_hooks";
-import { LINEAR_WEB_ORIGIN, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
+import { LINEAR_WEB_ORIGIN, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
 import { readKeel } from "@cairn/contract/keel";
 import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, REVIEWS_SUBJECT, BUILD_TOKENS_SUBJECT, REVIEW_TOKENS_SUBJECT, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
@@ -1288,6 +1288,75 @@ void test("a may-start question charges a lane only for the host's own work, and
   answer = { kind: "ready" };
   hold = () => { current = false; };
   assert.deepEqual([await ask(), asked, await ask(), asked], ["unauthorized", 5, "unauthorized", 5]);
+});
+
+void test("tracked-work.pull-request.get meters lane reads, handles busy and revocation, and names points-budget and missing review target branch", async () => {
+  let at = 0;
+  let current = true;
+  let hold = () => {};
+  const head = "a".repeat(40);
+  const stamp = "2026-12-28T00:01:00.000Z";
+  let nextReading: Awaited<ReturnType<NonNullable<TrackedWorkAccess["readPullNow"]>>> = {
+    kind: "reading",
+    commit: head,
+    branch: "main",
+    headReadAt: stamp,
+    verifiedAt: stamp,
+    required: { kind: "read", value: [{ name: "ci-result", app: null, sources: ["rule"] }], readAt: stamp },
+    checks: { kind: "read", value: { answer: "passed", checks: [{ name: "ci-result", app: null, answer: "passed" }] }, readAt: stamp },
+    review: { kind: "read", value: { kind: "round", round: { number: 1, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [] } }, readAt: stamp },
+    ticket: { kind: "read", value: { kind: "no-stored-link" }, readAt: stamp },
+  };
+  let calls = 0;
+  const access = {
+    store: () => undefined,
+    connections: [{ connectionId: "linear" }],
+    policyFor: () => policy,
+    refreshItem: () => {},
+    refreshInitiative: () => {},
+    cancelItem: () => {},
+    readPullNow: (_repository, _number, meter) => {
+      calls += 1;
+      at += 5 * LANE_READ_BUDGET_MS;
+      meter?.(() => { at += LANE_READ_BUDGET_MS / 2; });
+      hold();
+      return Promise.resolve(nextReading);
+    },
+  } satisfies TrackedWorkAccess;
+  const route = createTrackedWorkDispositions(access, { monotonicNow: () => at })["tracked-work.pull-request.get"];
+  const ask = async (connection: object = laneConnection(() => current)) => {
+    const sent: Reply[] = [];
+    if (route.kind !== "handler") return assert.fail("no handler");
+    await route.handle({ type: "tracked-work.pull-request.get", requestId: "r1", version: "1", repository: "acme/app", number: 7 }, { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    return sent[0];
+  };
+  const first = await ask();
+  assert.equal(first?.type, "tracked-work.pull-request.result");
+  assert.equal(first.answer.kind, "reading");
+  assert.equal(first.answer.review.kind, "read");
+  assert.equal(first.answer.review.value.kind, "round");
+  assert.equal(first.answer.review.value.round.targetBranch, null);
+  assert.equal(first.answer.review.value.round.note, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH);
+  at = LANE_READ_BUDGET_MS * 6;
+  nextReading = { kind: "not-read", reason: "points-budget" };
+  const budget = await ask();
+  assert.equal(budget?.type, "tracked-work.pull-request.result");
+  assert.deepEqual(budget.answer, { kind: "not-read", reason: PULL_REQUEST_POINTS_BUDGET_TEXT });
+  at = LANE_READ_BUDGET_MS * 6;
+  const throttled = await ask();
+  assert.equal(throttled?.type, "error");
+  assert.equal(throttled.code, "too-soon");
+  assert.equal(calls, 2);
+  nextReading = { kind: "not-read", reason: "busy" };
+  const busy = await ask(operator);
+  assert.equal(busy?.type, "error");
+  assert.equal(busy.code, "too-soon");
+  at += 2 * LANE_READ_WINDOW_MS;
+  nextReading = { kind: "changed", firstCommit: head, lastCommit: "b".repeat(40), firstBranch: "main", lastBranch: "main" };
+  hold = () => { current = false; };
+  const revoked = await ask();
+  assert.equal(revoked?.type, "error");
+  assert.equal(revoked.code, "unauthorized");
 });
 
 void test("a ready may-start answer names the ticket the page's next step puts first, and says nothing when it cannot tell", async (context) => {

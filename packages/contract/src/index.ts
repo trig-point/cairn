@@ -244,7 +244,9 @@ export * from "./local-sign-in.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
 export {
   askPullRequestRead,
+  normalizePullRequestAnswer,
   parsePullRequestRef,
+  PULL_REQUEST_POINTS_BUDGET_TEXT,
   PULL_REQUEST_READ_CHANGED,
   PULL_REQUEST_READ_DEADLINE_MS,
   PULL_REQUEST_READ_NOTICE,
@@ -252,6 +254,7 @@ export {
   PULL_REQUEST_REVIEW_NO_TARGET_BRANCH,
   pullRequestNotRead,
   pullRequestReadPayload,
+  pullRequestReasonText,
   type PullRequestReadAnswer,
 } from "./tracked-work-pull-request.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";

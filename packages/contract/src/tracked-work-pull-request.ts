@@ -7,7 +7,8 @@ export type PullRequestReadAnswer = TrackedWorkPullRequestResultMessage["answer"
 
 export const PULL_REQUEST_READ_NOTICE = "A reading, not permission to merge.";
 export const PULL_REQUEST_READ_CHANGED = "Changed, ask again";
-export const PULL_REQUEST_REVIEW_NO_TARGET_BRANCH = "No target branch (no stored review run)";
+export const PULL_REQUEST_REVIEW_NO_TARGET_BRANCH = "The review result has no stored review run, so its target branch is not known.";
+export const PULL_REQUEST_POINTS_BUDGET_TEXT = "GitHub's hourly share for single reads is used up. Try again later.";
 export const PULL_REQUEST_READ_DEADLINE_MS = MAY_START_DEADLINE_MS;
 const PULL_REQUEST_READ_RETRY_MS = 4_000;
 const PULL_REQUEST_NUMBER = /^[1-9][0-9]{0,9}$/u;
@@ -15,6 +16,11 @@ const PULL_REQUEST_NUMBER = /^[1-9][0-9]{0,9}$/u;
 export const pullRequestNotRead = (reason: string): Extract<PullRequestReadAnswer, { kind: "not-read" }> => ({ kind: "not-read", reason });
 
 export const PULL_REQUEST_READ_UNREACHABLE = pullRequestNotRead("Cannot reach the host");
+
+/** Translates internal failure codes that callers read directly into plain text. */
+export function pullRequestReasonText(reason: string): string {
+  return reason === "points-budget" ? PULL_REQUEST_POINTS_BUDGET_TEXT : reason;
+}
 
 /** Parses `<owner/repo#number>` and returns lowercase `owner/repo` with a valid GitHub PR number. */
 export function parsePullRequestRef(value: string): Readonly<{ repository: string; number: number }> | undefined {
@@ -27,14 +33,60 @@ export function parsePullRequestRef(value: string): Readonly<{ repository: strin
   return parsed.success ? { repository: parsed.data.repository.toLowerCase(), number: parsed.data.number } : undefined;
 }
 
+function normalizeFact<Value>(fact: { kind: "not-read"; reason: string } | { kind: "read"; value: Value; readAt: string }) {
+  return fact.kind === "not-read" ? pullRequestNotRead(pullRequestReasonText(fact.reason)) : fact;
+}
+
+/** Applies plain wording for points-budget and missing review target branch across wire, CLI and MCP answers. */
+export function normalizePullRequestAnswer(answer: PullRequestReadAnswer): PullRequestReadAnswer {
+  if (answer.kind === "not-read") return pullRequestNotRead(pullRequestReasonText(answer.reason));
+  if (answer.kind === "changed") return answer;
+  const review: typeof answer.review = answer.review.kind === "not-read"
+    ? pullRequestNotRead(pullRequestReasonText(answer.review.reason))
+    : answer.review.value.kind === "none-for-this-commit"
+      ? answer.review
+      : {
+        kind: "read",
+        readAt: answer.review.readAt,
+        value: {
+          kind: "round",
+          round: {
+            ...answer.review.value.round,
+            ...(answer.review.value.round.targetBranch === null && answer.review.value.round.note === undefined
+              ? { note: PULL_REQUEST_REVIEW_NO_TARGET_BRANCH } : {}),
+          },
+        },
+      };
+  const ticket: typeof answer.ticket = answer.ticket.kind === "not-read"
+    ? pullRequestNotRead(pullRequestReasonText(answer.ticket.reason))
+    : answer.ticket.value.kind === "no-stored-link"
+      ? answer.ticket
+      : {
+        kind: "read",
+        readAt: answer.ticket.readAt,
+        value: {
+          ...answer.ticket.value,
+          state: normalizeFact(answer.ticket.value.state),
+        },
+      };
+  return {
+    ...answer,
+    required: normalizeFact(answer.required),
+    checks: normalizeFact(answer.checks),
+    review,
+    ticket,
+  };
+}
+
 /** The JSON shape shared by `cairn tracked-work pr-read --json` and `tracked_work_pull_request_read`. */
 export function pullRequestReadPayload(repository: string, number: number, answer: PullRequestReadAnswer) {
+  const normalized = normalizePullRequestAnswer(answer);
   return {
     repository,
     number,
     notice: PULL_REQUEST_READ_NOTICE,
-    ...(answer.kind === "changed" ? { message: PULL_REQUEST_READ_CHANGED } : {}),
-    ...answer,
+    ...(normalized.kind === "changed" ? { message: PULL_REQUEST_READ_CHANGED } : {}),
+    ...normalized,
   };
 }
 
@@ -58,7 +110,7 @@ export async function askPullRequestRead(
 
 /** The host's answer. Every other reply, an older host's included, is `not-read`. */
 function pullRequestAnswerOf(reply: ServerMessage): PullRequestReadAnswer {
-  if (reply.type === "tracked-work.pull-request.result") return reply.answer;
+  if (reply.type === "tracked-work.pull-request.result") return normalizePullRequestAnswer(reply.answer);
   if (reply.type !== "error") return pullRequestNotRead("Unexpected reply from the host");
   if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return pullRequestNotRead("Update Cairn on the host");
   return pullRequestNotRead(reply.code === "too-soon" ? "Host is busy" : `Host answered ${reply.code}`);

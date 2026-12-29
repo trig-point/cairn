@@ -1390,9 +1390,10 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: LANE_STARTERS,
 		title: "Read one pull request fresh",
 		description: `Reads one pull request fresh on the host and returns JSON, the same as cairn tracked-work pr-read --json. ${PULL_REQUEST_READ_NOTICE} ` +
+			"Use it for one pull request at a decision, not for watching. " +
 			"kind is reading (head commit, target branch, required checks, review result for that commit and linked ticket, each with readAt or not-read with reason), " +
 			"changed (Changed, ask again when the head commit or target branch moved during the read), or not-read. " +
-			"A review round without a stored review run has targetBranch null and says so. repository is owner/name and number is the pull request number.",
+			"A review round without a stored review run has targetBranch null and says in words that its target branch is not known. repository is owner/name and number is the pull request number.",
 		inputSchema: githubPullRequestRequestSchema,
 		annotations: {readOnlyHint: true},
 	}, ({repository, number}) => readPullRequest(options, repository, number));

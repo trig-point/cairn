@@ -2517,6 +2517,9 @@ void test("the board's read answers a head commit from the count of its stored r
   const otherBranch = round(8, { head: clean, targetBranch: "release" })!;
   assert.deepEqual([otherBranch.commit, otherBranch.result, otherBranch.at, otherBranch.number], [clean, "not-recorded", clearedAt, 1]);
   assert.deepEqual([round(8, { head: clean })!.commit, round(8, { head: clean })!.result], [clean, "SHIP"]);
+  assert.equal(round(8, { head: clean, targetBranch: "main" })!.targetBranch, "main");
+  assert.equal(round(10, { head: earlier, targetBranch: "main" })!.targetBranch, undefined);
+  assert.equal(otherBranch.targetBranch, undefined);
 
   const twice = "3".repeat(40);
   stored("twice", twice);

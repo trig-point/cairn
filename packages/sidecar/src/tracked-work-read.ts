@@ -1,7 +1,7 @@
 import type { ReadPullNow } from "./tracked-work-read-pull.ts";
 import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
-import { normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
+import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, itemPatchSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPageRequest,
@@ -332,9 +332,7 @@ function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["
   if (checks.kind === "not-read") return checks;
   const { value } = checks;
   if (value.answer === "list-not-read") return { kind: "not-read", reason: value.reason };
-  if (value.answer === "conflict" || value.answer === "merge-queue" || value.answer === "nothing-required") {
-    return { kind: "read", readAt: checks.readAt, value: { answer: value.answer } };
-  }
+  if (!("checks" in value)) return { kind: "read", readAt: checks.readAt, value: { answer: value.answer } };
   return {
     kind: "read",
     readAt: checks.readAt,
@@ -397,8 +395,8 @@ function wirePullTicket(ticket: Extract<FreshPullReading, { kind: "reading" }>["
 }
 
 function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
-  if (reading.kind !== "reading") return reading;
-  return {
+  if (reading.kind !== "reading") return normalizePullRequestAnswer(reading);
+  return normalizePullRequestAnswer({
     kind: "reading",
     commit: reading.commit,
     branch: reading.branch,
@@ -412,7 +410,7 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
     checks: wirePullChecks(reading.checks),
     review: wirePullReview(reading.review),
     ticket: wirePullTicket(reading.ticket),
-  };
+  });
 }
 
 export function createTrackedWorkDispositions(
