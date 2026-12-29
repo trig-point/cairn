@@ -1009,6 +1009,7 @@ export async function buildConnector(
       codexServer: sharedCodexAppServer,
       readProcessInfo: readPaneProcessInfo,
       onDiagnostic,
+      readMuse: museSessions !== undefined,
     }),
     ...claudeSessionStatusOption(claudeSessionStatus),
     activeRuns: new ActiveRunReader({ directory: activeRunDirectory(process.env, homedir()), session: herdrSession, onDiagnostic }),

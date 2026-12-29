@@ -340,6 +340,7 @@ void test("the pane readers stamp the home folder and leave out only Cairn's set
       readProcessInfo: () => Promise.resolve({ pane_id: "w1WC:p1", shell_pid: 1, foreground_process_group_id: 100,
         foreground_processes: [{ pid: 100, name: "claude", argv0: "claude", argv: ["claude", "--settings", settingsFile], cwd }] }),
       onDiagnostic: () => undefined,
+      readMuse: false,
     });
     const list: RawFeedEvent = { event: "agent.list", agents: [lane({ cwd })] };
     launchReadback.apply(list);
@@ -1092,6 +1093,7 @@ void test("a gemini answer given before the running process started does not nam
   for (const [startedAt, model, effort] of [["2026-10-01T09:00:00Z", "gemini-4-neon", "low"], ["2026-10-01T11:00:00Z", "gemini-4-neon", "high"]] as const) {
     const { launchReadback } = createPaneReaders({
       transcript: { geminiHome } as Parameters<typeof createPaneReaders>[0]["transcript"],
+      readMuse: false,
       stateRoot: geminiHome, nodeId: "node", spawnRoot: undefined, agentRoutes: undefined,
       claudeReader: { readLive: () => Promise.resolve({}) }, openMask: undefined, codexServer: undefined, claudeProcesses: undefined,
       readProcessInfo: () => Promise.resolve({ shell_pid: 1, foreground_process_group_id: 200,
