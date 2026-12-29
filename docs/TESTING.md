@@ -246,3 +246,5 @@ On Windows the process guard counts the `powershell.exe` processes each test fil
 | Lint | `pnpm lint` |
 
 Set `CAIRN_TEST_SELECTION=pr` to skip the files listed in `ci/nightly-only.json` on your platform, the way the PR job does. `CAIRN_TEST_SELECTION=nightly` runs them. The real-process journeys refuse to start unless one of the two is set.
+
+Test Engine receives JUnit reports from same-repository pull requests and existing CI runs on main. The final `test-results` job downloads reports without checking out the code and reports them as `linux`, `windows` or `macos` across all shards. Fork pull requests show `test-results` as skipped. A delivery failure is recorded by the upload job and cannot change the test or merge-queue verdict. When results do not arrive, the job lists what happened on each platform and shows a warning on a pull request or a failed job on main that does not fail the run.
