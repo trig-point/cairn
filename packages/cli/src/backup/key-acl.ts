@@ -3,7 +3,6 @@ import { ACCESS_ALLOWED_ACE_TYPE, type AccessEntry, type KeyDescriptor, type Key
 import { firstLine, isolatedGitEnvironment } from "./git.ts";
 
 const SYSTEM_SID = "S-1-5-18";
-const DESCRIPTOR_READ_CEILING_MILLISECONDS = 60_000;
 const ADMINISTRATORS_SID = "S-1-5-32-544";
 /** FILE_READ_DATA, GENERIC_ALL and GENERIC_READ: any one of them lets an allow entry read the key's bytes. */
 const READ_DATA_BITS = [0x1, 0x1000_0000, 0x8000_0000] as const;

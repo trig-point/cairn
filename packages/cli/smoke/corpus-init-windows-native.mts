@@ -138,7 +138,6 @@ async function qualify(): Promise<void> {
   const windows = await load("packages/cli/dist/windows-corpus-files.js") as typeof import("../src/windows-corpus-files.ts");
   const publication = await load("packages/cli/dist/windows-private-publication.js") as typeof import("../src/windows-private-publication.ts");
   const preflight = await load("packages/cli/dist/corpus-preflight.js") as typeof import("../src/corpus-preflight.ts");
-  const acl = await load("packages/cli/dist/backup/key-acl.js") as typeof import("../src/backup/key-acl.ts");
   const { preflightCorpusHome } = await load("packages/contract/dist/corpus-home-policy.js") as typeof import("@cairn/contract/corpus-home-policy");
   await preflightCorpusHome(process.env);
   const { resolveHostInstallPaths } = await load("packages/contract/dist/install-config.js") as typeof import("@cairn/contract/install-config");
