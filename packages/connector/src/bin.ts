@@ -4,7 +4,8 @@ import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
-import { readGatewaysMovingSync, readGatewayWritesPaused } from "@cairn/contract/host-record";
+import { readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
+import { followEndedMove } from "@cairn/contract/program-run";
 import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
@@ -220,6 +221,17 @@ export function providerAccountOptions(
       codex: open({ installedPort: gateway.codex.port, usagePort: usage?.port, adminLoginPath: usage?.adminLoginPath, onDiagnostic }),
     }),
   } };
+}
+
+/** A machine that a move's last steps left out would refuse installs for good, so it asks the host how its running move ended. */
+export function followHostOnMoves(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void): NonNullable<FleetConnectorOptions["recordedMove"]> {
+  return {
+    open: () => {
+      const move = readRunningMoveSync(environment);
+      return move === undefined || move === "unread" ? undefined : { role: move.role, number: move.number };
+    },
+    ended: (move) => void followEndedMove(move, environment).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
+  };
 }
 
 /**
@@ -945,6 +957,7 @@ export async function buildConnector(
       void leftovers.look();
     },
     gatewayMove: fleetGateway,
+    recordedMove: followHostOnMoves(environment, onDiagnostic),
     roles: (answer) => fleetGateway.roles(answer),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
