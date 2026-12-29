@@ -1588,6 +1588,7 @@ function machineTakesNoImages(machineFeed: MachineFeed): boolean {
 }
 
 function agentSlashCommands(agent: AgentRow, machineFeed: AgentSurfaceProps["machineFeed"]): AgentRow["slashCommands"] {
+  if (agent.agentKind === "codex" && agent.slashCommands !== undefined) return mergeSlashCommands(agent.agentKind, agent.slashCommands);
   const machineCommands = agent.agentKind === undefined ? undefined : machineFeed.slashCommands?.[agent.agentKind];
   return mergeSlashCommands(agent.agentKind, machineCommands, agent.slashCommands);
 }

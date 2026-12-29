@@ -1144,6 +1144,7 @@ const spawnedFields = {
     others: { kind: "array", items: nonEmptyStringField },
   } },
   ownCopyLine: { kind: "string", minLength: 1, optional: true },
+  modelUnchecked: { kind: "boolean", optional: true },
   occurrenceId: occurrenceIdField,
   // The Cairn agent ID minted for this spawn, carried at once whatever the record outcome;
   // agent.state carries it only once a complete list binds it (CAI-2034).
@@ -2207,6 +2208,27 @@ export const wireMessageTable = {
       },
     },
   },
+  "lane-model-settings.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane-model-settings.request" },
+      requestId: usageRequestIdField,
+      operation: { kind: "union", discriminator: "op", variants: {
+        read: {},
+        write: { paneId: requiredIdentifier, change: { kind: "string" } },
+      } },
+    },
+  },
+  "lane-model-settings.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "lane-model-settings.result" },
+      requestId: usageRequestIdField,
+      answer: { kind: "string" },
+    },
+  },
   "director.gateway.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2872,6 +2894,7 @@ export const wireMessageTable = {
       nodeId: { ...nodeIdField, optional: true },
       message: { ...nonEmptyStringField, optional: true },
       reason: { ...nonEmptyStringField, optional: true },
+      ended: { kind: "boolean", optional: true },
     },
   },
   "directory.list": {

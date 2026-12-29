@@ -1,6 +1,7 @@
 import { open, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { agentKindAcceptsEffort, type AgentEffortLevel } from "@cairn/contract";
+import { stripVTControlCharacters } from "node:util";
+import { agentKindAcceptsEffort, GEMINI_MODEL_EFFORT_SUFFIX, type AgentEffortLevel } from "@cairn/contract";
 import type { ModelPair } from "@cairn/contract/fleet";
 
 import {
@@ -9,12 +10,17 @@ import {
   type SettingsLaunch,
   type SettingsSourceRead,
 } from "./claude-settings-launch.ts";
+import { GEMINI_TURN_FOOTER } from "./actions/claude-prompt-input.ts";
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DEFAULT_TAIL_BYTES = 256 * 1024;
 const SOURCE_DEADLINE_MILLISECONDS = 2_000;
 const LABEL_EFFORT_PATTERN = /^(.+?)\s*\((none|minimal|low|medium|high|xhigh|max)\)\s*$/iu;
-const SLUG_EFFORT_PATTERN = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/iu;
+const HORIZONTAL_RULE_PATTERN = /^[─━═]{8,}$/u;
+const SUBSTITUTED_MODEL_PATTERN = /\busing\s+["']([^"']+)["']\s+instead\b/iu;
+const GEMINI_FOOTER_PATTERN = /^\? for shortcuts\s{2,}.+$/u;
+const LAUNCH_BANNER_PATTERN = /\bAntigravity CLI\b/u;
+const PROMPT_ROW_PATTERN = /^\s*[>❯]/u;
 
 /** With `sinceMs`, an answer read as older than that names nothing: an earlier process gave it. */
 export type GeminiSessionLaunchTarget = Readonly<{ sessionId: string; sinceMs?: number }>;
@@ -51,7 +57,7 @@ export function parseGeminiModelAndEffort(value: unknown): SettingsLaunch {
   }
   const direct = plausibleModel(trimmed);
   if (direct === undefined) return {};
-  const slugMatch = SLUG_EFFORT_PATTERN.exec(direct);
+  const slugMatch = GEMINI_MODEL_EFFORT_SUFFIX.exec(direct);
   if (slugMatch !== null) {
     const base = plausibleModel(slugMatch[1]);
     if (base !== undefined) {
@@ -74,6 +80,110 @@ export function sameGeminiPair(one: ModelPair, other: ModelPair): boolean {
     return `${named.model ?? model} ${effort ?? named.effort ?? ""}`;
   };
   return spelled(one) === spelled(other);
+}
+
+function parseWarningModel(label: string): ModelPair | undefined {
+  const direct = geminiPair(parseGeminiModelAndEffort(label));
+  if (direct !== undefined) return direct;
+  if (!/^[A-Za-z0-9][A-Za-z0-9 .-]*$/u.test(label)) return undefined;
+  return geminiPair(parseGeminiModelAndEffort(label.trim().toLowerCase().replace(/\s+/gu, "-")));
+}
+
+function formatRequestedGeminiModel(requested: Readonly<{ model: string; effort?: AgentEffortLevel | undefined }>): string {
+  const parsed = parseGeminiModelAndEffort(requested.model);
+  if (requested.effort !== undefined && parsed.effort === undefined) return `${requested.model} (${requested.effort})`;
+  return requested.model;
+}
+
+function matchesRequestedPair(requested: ModelPair, actual: ModelPair): boolean {
+  const requestedBase = parseGeminiModelAndEffort(requested.model).model ?? requested.model;
+  const actualBase = parseGeminiModelAndEffort(actual.model).model ?? actual.model;
+  if (requestedBase !== actualBase) return false;
+  if (requested.effort === null || actual.effort === null) return true;
+  return requested.effort === actual.effort;
+}
+
+/** Slices only the rows under this launch's banner and before the first prompt or composer rule. */
+function currentLaunchStartupRows(rows: readonly string[]): readonly string[] {
+  let banner = -1;
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    if (LAUNCH_BANNER_PATTERN.test((rows[index] ?? "").trim())) {
+      banner = index;
+      break;
+    }
+  }
+  if (banner < 0) return [];
+  let end = rows.length;
+  for (let index = banner + 1; index < rows.length; index += 1) {
+    const trimmed = (rows[index] ?? "").trim();
+    if (HORIZONTAL_RULE_PATTERN.test(trimmed) || PROMPT_ROW_PATTERN.test(trimmed)) {
+      end = index;
+      break;
+    }
+  }
+  return rows.slice(banner + 1, end);
+}
+
+/** Whether agy's idle or working footer is visible on the screen. */
+export function hasGeminiStartupFooter(screen: string): boolean {
+  const rows = stripVTControlCharacters(screen).replace(/\r\n?/gu, "\n").split("\n");
+  const footer = rows.findLast((row) => row.trim().length > 0)?.trim();
+  return footer !== undefined && (GEMINI_FOOTER_PATTERN.test(footer) || GEMINI_TURN_FOOTER.test(footer));
+}
+
+function collectWarningBlock(rows: readonly string[], startIndex: number): Readonly<{ text: string; nextIndex: number }> {
+  const parts: string[] = [];
+  let cursor = startIndex + 1;
+  while (cursor < rows.length) {
+    const next = rows[cursor] ?? "";
+    const trimmed = next.trim();
+    if (trimmed.length === 0 || HORIZONTAL_RULE_PATTERN.test(trimmed) || /^⚠\s*Warning\b/iu.test(trimmed) || trimmed.startsWith(">")) break;
+    const branch = /^\s*⎿\s+(.+)$/u.exec(next);
+    if (branch !== null) {
+      parts.push((branch[1] ?? "").trim());
+    } else if (/^\s+\S/u.test(next)) {
+      parts.push(trimmed);
+    } else {
+      break;
+    }
+    cursor += 1;
+  }
+  return { text: parts.join(" ").replace(/\s+/gu, " ").trim(), nextIndex: cursor - 1 };
+}
+
+/** The model agy's startup warning states it used instead, or undefined when none was stated. */
+export function readGeminiSubstitutedModel(screen: string): string | undefined {
+  const rows = currentLaunchStartupRows(stripVTControlCharacters(screen).replace(/\r\n?/gu, "\n").split("\n"));
+  for (let index = 0; index < rows.length; index += 1) {
+    const trimmed = (rows[index] ?? "").trim();
+    if (!/^⚠\s*Warning\b/iu.test(trimmed)) continue;
+    const block = collectWarningBlock(rows, index);
+    index = block.nextIndex;
+    const actual = SUBSTITUTED_MODEL_PATTERN.exec(block.text)?.[1]?.trim();
+    if (actual !== undefined && actual.length > 0) return actual;
+  }
+  return undefined;
+}
+
+/** Whether agy's startup warning states it ran another model than the one asked for. */
+export function geminiModelMismatch(
+  screen: string,
+  requested: Readonly<{ model?: string | undefined; effort?: AgentEffortLevel | undefined }>,
+): Readonly<{ requestedModel: string; actualModel: string }> | undefined {
+  if (requested.model === undefined || requested.model.trim().length === 0) return undefined;
+  const actualModel = readGeminiSubstitutedModel(screen);
+  if (actualModel === undefined) return undefined;
+  const requestedParsed = parseGeminiModelAndEffort(requested.model);
+  const requestedPair = geminiPair({
+    model: requestedParsed.model ?? requested.model.trim(),
+    effort: requested.effort ?? requestedParsed.effort,
+  });
+  const actualPair = parseWarningModel(actualModel);
+  if (requestedPair !== undefined && actualPair !== undefined && matchesRequestedPair(requestedPair, actualPair)) return undefined;
+  return {
+    requestedModel: formatRequestedGeminiModel({ model: requested.model.trim(), effort: requested.effort }),
+    actualModel,
+  };
 }
 
 export function geminiSettingsLaunch(settings: unknown): SettingsLaunch {

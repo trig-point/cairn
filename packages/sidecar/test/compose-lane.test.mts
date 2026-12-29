@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
-import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
@@ -177,6 +177,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     screenOf?: (paneId: string) => string | undefined;
     interactiveReady?: boolean;
     terminalPane?: true;
+    laneModelSettings?: true;
     savedLanes?: readonly (object | undefined)[];
     savedMessages?: readonly NewAgentMessage[];
     killTiming?: Partial<CairnConfig["kill"]>;
@@ -245,6 +246,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   const stateHome = join(root, "state-home");
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome },
+    ...(report?.laneModelSettings ? { laneTemplatesPath: join(root, "lane-templates.json") } : {}),
     ...(profile?.movedFromGateway === undefined ? {} : { announcedGateways: { role: "gateways" as const, number: 2, machine: LANE_NODE_ID } }),
     ...(keys === undefined ? {} : {
     accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
@@ -1025,6 +1027,35 @@ void test("a composed sidecar pins a lane review post to the admitted checkpoint
   } finally { database.close(); }
   assert.partialDeepStrictEqual(await detail("after-review-retry"), { result: { ask: { reviewReceipt: "saved" } } });
   assert.equal(world.actionRequests.filter(request => request.action === "review-round.write").length, 1);
+});
+
+void test("the composed host refuses an ordinary lane's model settings write and accepts the named director's write", async context => {
+  const world = await startWorld(context, {}, { laneModelSettings: true });
+  const lane = await openLane(world);
+  const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
+  lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "settings-feed" }));
+  world.control.send(agentList("idle"));
+  const state = () => lane.messages.find(message => message.type === "agent.state" && message.sessionId === SESSION_ID);
+  await waitFor(() => state() !== undefined, "the lane's feed row");
+  const agent = state();
+  assert.ok(agent?.type === "agent.state" && agent.occurrenceId);
+  const document: unknown = JSON.parse(await readFile(new URL("./fixtures/lane-model-settings.json", import.meta.url), "utf8"));
+  const write = async (requestId: string) => {
+    const reply = await exchange(lane, { type: "lane-model-settings.request", requestId, operation: {
+      op: "write", paneId: PANE_ID, change: JSON.stringify({ revision: "unset", document }),
+    } });
+    assert.equal(reply?.type, "lane-model-settings.result");
+    return laneModelSettingsAnswerSchema.parse(JSON.parse(reply.answer));
+  };
+  assert.deepEqual(await write("ordinary-write"), { status: "unreadable", error: "Model settings request refused" });
+  const ref = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const role = await exchange(browser, { type: "agent.roles.request", requestId: "settings-director-role",
+    operation: { action: "set", ref, role: "director" } });
+  assert.equal(role?.type, "agent.roles.snapshot");
+  const designation = await exchange(browser, { type: "operator.ask.request", requestId: "settings-director",
+    operation: { action: "set-director", ref, occurrenceId: agent.occurrenceId, expected: null } });
+  assert.ok(designation?.type === "operator.ask.result" && designation.result.kind === "director");
+  assert.partialDeepStrictEqual(await write("director-write"), { status: "fresh", document, savedBy: "lane-target" });
 });
 
 void test("the operator answer to an inbox escalation is sent to the director's pane", async context => {
