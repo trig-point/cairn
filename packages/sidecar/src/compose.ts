@@ -869,7 +869,17 @@ function setupHostAuthenticator(hostNodeId: string, admissionGate: StartupAdmiss
  * fleet keeps working, and the deprecation line names the key that replaces it. Exported for the
  * reload test, because resolving these rows is the step that reads a file and can fail.
  */
-export async function fleetRegistryRows(
+export function subscribeSeenAgents(consumer: FeedConsumer, seenAgents: ReturnType<LaneReservations["openSeenAgents"]> | undefined): void {
+  if (seenAgents !== undefined) consumer.onRosterComplete(nodeId => {
+    const listed = consumer.listedAgents(nodeId);
+    if (listed === undefined) return;
+    const messages = listed.flatMap(({ message }) => message === undefined ? [] : [message]);
+    const unread = new Set(listed.flatMap(({ message, snapshot }) => message === undefined ? [snapshot.terminal_id] : []));
+    seenAgents.observe(nodeId, messages, unread);
+  });
+}
+
+async function fleetRegistryRows(
   config: CairnConfig,
   onDiagnostic: (message: string) => void,
 ): Promise<readonly MachineRegistryRow[]> {
@@ -1516,13 +1526,7 @@ async function composeStartedSidecar(
     },
   });
   const seenAgents = reservations?.openSeenAgents(diagnostics, options.seenAgentsClock);
-  if (seenAgents !== undefined) consumer.onRosterComplete(nodeId => {
-    const listed = consumer.listedAgents(nodeId);
-    if (listed === undefined) return;
-    const messages = listed.flatMap(({ message }) => message === undefined ? [] : [message]);
-    const unread = new Set(listed.flatMap(({ message, snapshot }) => message === undefined ? [snapshot.terminal_id] : []));
-    seenAgents.observe(nodeId, messages, unread);
-  });
+  subscribeSeenAgents(consumer, seenAgents);
   uplink?.useFeedConsumer(consumer);
   composedConsumer.current = consumer;
   consumer.useLaneReservations(reservations);

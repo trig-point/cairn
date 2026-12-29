@@ -1,4 +1,4 @@
-import type { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { SEEN_AGENTS_SCHEMA } from "@cairn/connector";
 import { supportedAgentKindFor, type AgentStateMessage } from "@cairn/contract";
 
@@ -86,35 +86,47 @@ export class SeenAgents {
     const running = new Set(agents.map(boundId));
     const listedTerminals = new Map(agents.map(agent => [agent.agentId, boundId(agent)]));
     const movedOn = new Set([...present.values()].map(entry => entry.cairnAgentId));
+    const storedAgents = { pending, terminals, present, running, listedTerminals, movedOn, unreadTerminals };
     let ended = false;
     for (const [key, row] of stored) {
-      if (present.has(key) || row.ended_at !== null) {
-        pending.delete(key);
-        continue;
-      }
-      const id = typeof row.cairn_agent_id === "string" ? row.cairn_agent_id : undefined;
-      const terminal = terminals.get(key);
-      if (id !== undefined && movedOn.has(id)) {
-        this.#database.prepare("DELETE FROM seen_agents WHERE id = ?").run(row.id!);
-      } else if ((id !== undefined && running.has(id)) || stillListedWithoutIdentity(terminal, unreadTerminals, listedTerminals)) {
-        pending.delete(key);
-        continue;
-      } else {
-        const first = pending.get(key);
-        if (first === undefined) {
-          pending.set(key, now);
-          continue;
-        }
-        if (now - first < SEEN_ABSENCE_MS) continue;
-        this.#database.prepare("UPDATE seen_agents SET ended_at = ? WHERE id = ?").run(first, row.id!);
-        ended = true;
-      }
-      pending.delete(key);
-      terminals.delete(key);
+      if (this.#recordDeparture(key, row, now, storedAgents)) ended = true;
     }
     this.#absences.set(nodeId, pending);
     this.#terminals.set(nodeId, terminals);
     if (ended) this.#prune(nodeId, now);
+  }
+
+  #recordDeparture(key: string, row: Record<string, SQLOutputValue>, now: number, state: {
+    pending: Map<string, number>; terminals: Map<string, string>; present: ReadonlyMap<string, Listed>;
+    running: ReadonlySet<string | null>; listedTerminals: ReadonlyMap<string, string | null>;
+    movedOn: ReadonlySet<string | null>; unreadTerminals: ReadonlySet<string>;
+  }): boolean {
+    const { pending, terminals, present, running, listedTerminals, movedOn, unreadTerminals } = state;
+    if (present.has(key) || row.ended_at !== null) {
+      pending.delete(key);
+      return false;
+    }
+    const id = typeof row.cairn_agent_id === "string" ? row.cairn_agent_id : undefined;
+    if (id !== undefined && movedOn.has(id)) {
+      this.#database.prepare("DELETE FROM seen_agents WHERE id = ?").run(row.id!);
+      pending.delete(key);
+      terminals.delete(key);
+      return false;
+    }
+    if ((id !== undefined && running.has(id)) || stillListedWithoutIdentity(terminals.get(key), unreadTerminals, listedTerminals)) {
+      pending.delete(key);
+      return false;
+    }
+    const first = pending.get(key);
+    if (first === undefined) {
+      pending.set(key, now);
+      return false;
+    }
+    if (now - first < SEEN_ABSENCE_MS) return false;
+    this.#database.prepare("UPDATE seen_agents SET ended_at = ? WHERE id = ?").run(first, row.id!);
+    pending.delete(key);
+    terminals.delete(key);
+    return true;
   }
 
   #keep(nodeId: string, entry: Listed, row: Record<string, unknown> | undefined): void {
