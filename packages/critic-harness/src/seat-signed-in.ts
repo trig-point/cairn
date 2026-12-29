@@ -35,8 +35,9 @@ export const signedInReviewSeatPins: Readonly<Record<SeatKind, SeatPin>> = Objec
 
 export interface SignedInReviewSeatInput {
   readonly kind: SeatKind;
-  /** The roster's model when a second seat shares this kind's CLI, login and effort; absent means the kind's pin. */
+  /** The roster's model and effort when a seat differs from its kind's default pin. */
   readonly model?: string;
+  readonly effort?: string;
   readonly repo: string;
   readonly head: string;
   readonly baseRef: string;
@@ -345,8 +346,8 @@ function windowsSeatRefusal(input: SignedInReviewSeatInput): string | undefined 
   return undefined;
 }
 
-function seatPin({ kind, model }: SignedInReviewSeatInput): SeatPin {
-  return { ...signedInReviewSeatPins[kind], ...(model !== undefined && { model }) };
+function seatPin({ kind, model, effort }: SignedInReviewSeatInput): SeatPin {
+  return { ...signedInReviewSeatPins[kind], ...(model !== undefined && { model }), ...(effort !== undefined && { effort }) };
 }
 
 export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, readProcessRows?: ReviewProcessRows): Promise<SignedInReviewResult> {

@@ -18,6 +18,7 @@ import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
 import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { seatNotSetUp } from "../src/review-panel/seat-login.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { STANDARD_REVIEW_BRIEF } from "../src/review-panel/standard-brief.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
@@ -1936,11 +1937,99 @@ void test("with another company set up the request and the profile are named as 
   assert.ok(options !== "help");
   const round = joinAloneSeats(options, {});
   assert.equal(requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
-    "b71a3e6db7090c27fc070a9b1392b3093874a74d7db81d37d460da764e50a9a9");
+    "d82a59695bafce1bc73bbfe08dbbdb87792e12cea900c562808c4137da62cc34");
   const excluding = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "glm-5.3,opus"]);
   assert.ok(excluding !== "help");
   assert.notEqual(requestFingerprint(excluding, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
     requestFingerprint(options, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
   const { key: profileName } = reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" });
-  assert.equal(profileName, "review-panel-v1:93e3f41b3a31211f36b20e316821067d0899d9cb3fe9c094a6ece9ddeaf2d0fe");
+  assert.equal(profileName, "review-panel-v1:3ddae1708c9764b5c10de30f76f6490de0412a7da23c736a913883265083ec30");
+});
+
+function installStandInMuse(bin: string, body: string): void {
+  const version = "1.6.0-R2.1";
+  writeFileSync(join(bin, "muse"), "", { mode: 0o700 });
+  writeFileSync(join(bin, ".muse-version"), `${version}\n`);
+  writeFileSync(join(bin, `muse-bin-${version}`), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("Muse Code 1.6.0 (${version})"); process.exit(0); }
+const model = args[args.indexOf("--model") + 1];
+const effort = args[args.indexOf("--reasoning-effort") + 1];
+${body}
+`, { mode: 0o700 });
+}
+
+void test("two Muse reviewers launch and store their own models and efforts", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const bin = process.env.PATH!.split(delimiter)[0]!;
+  installStandInMuse(bin, `
+const emit = (payload_type, payload) => console.log(JSON.stringify({ payload_type, payload }));
+emit("run.model.configured", { model_id: model });
+emit("task.lifecycle.side_effect_intent", { event: { operation: "model.meta.response" } });
+emit("task.lifecycle.status", { event: { details: { phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model, stream: { last_wire_event_type: "response.completed" } } }] } } });
+emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Checked the committed change thoroughly with " + model + " at effort " + effort + ".\\nVERDICT: SHIP" });
+`);
+  const museDir = join(process.env.XDG_CONFIG_HOME!, "muse");
+  mkdirSync(museDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(museDir, "auth.json"), JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+  const output: string[] = [];
+  const exitCode = await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "two-muse-efforts",
+    "--repo", fixture.repo, "--base-remote", "fixture", "--include", "musewonder-1.0,muse-ember-1.1"],
+    line => output.push(line), fixture.execution);
+  assert.equal(exitCode, 0, fixture.errors.join("") + output.join(""));
+  const envelope = JSON.parse(output[0]!) as PanelEnvelope;
+  assert.equal(envelope.panelStatus, "passed");
+  const byId = new Map(fixture.sent[0]!.arguments.seats.map(seat => [seat.seatId, seat]));
+  assert.deepEqual(
+    [byId.get("musewonder-1.0")?.askedModel, byId.get("musewonder-1.0")?.askedEffort, byId.get("musewonder-1.0")?.observedModel],
+    ["muse-wonder-1.0", "high", "muse-wonder-1.0"],
+  );
+  assert.deepEqual(
+    [byId.get("muse-ember-1.1")?.askedModel, byId.get("muse-ember-1.1")?.askedEffort, byId.get("muse-ember-1.1")?.observedModel],
+    ["muse-ember-1.1", "max", "muse-ember-1.1"],
+  );
+  assert.match(byId.get("musewonder-1.0")!.text, /with muse-wonder-1\.0 at effort high\./u);
+  assert.match(byId.get("muse-ember-1.1")!.text, /with muse-ember-1\.1 at effort max\./u);
+});
+
+void test("Muse Ember is not set up when absent or signed out, while a used-up limit still votes", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const emberSeat = reviewPanelRoster.find(seat => seat.id === "muse-ember-1.1")!;
+  assert.ok(seatNotSetUp(emberSeat, { kind: "own" }) !== undefined);
+  const absentRun = await fixture.run("muse-absent", "--include", "muse-ember-1.1");
+  assert.equal(absentRun.exitCode, 0, fixture.errors.join(""));
+  const absentEnvelope = JSON.parse(absentRun.output[0]!) as PanelEnvelope;
+  const absentEmber = absentEnvelope.seats.find(seat => seat.id === "muse-ember-1.1")!;
+  assert.deepEqual([absentEnvelope.panelStatus, absentEnvelope.verdictSeatCount, absentEmber.notSetUp, absentEmber.voteWeight],
+    ["passed", 1, true, 0]);
+
+  const bin = process.env.PATH!.split(delimiter)[0]!;
+  const museDir = join(process.env.XDG_CONFIG_HOME!, "muse");
+  mkdirSync(museDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(museDir, "auth.json"), JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+  installStandInMuse(bin, `console.error("missing meta credentials: run muse login"); process.exit(1);`);
+  for (const seatId of ["muse-ember-1.1", "musewonder-1.0"] as const) {
+    const signedOut = await fixture.run(`muse-out-${seatId}`, "--include", seatId);
+    assert.equal(signedOut.exitCode, 0, fixture.errors.join(""));
+    const envelope = JSON.parse(signedOut.output[0]!) as PanelEnvelope;
+    const seat = envelope.seats.find(entry => entry.id === seatId)!;
+    assert.deepEqual([envelope.panelStatus, envelope.verdictSeatCount, seat.notSetUp, seat.voteWeight, seat.outcome.status],
+      ["passed", 1, true, 0, "signed_out"], seatId);
+    const stored = fixture.sent.find(({ arguments: run }) => run.runId === `muse-out-${seatId}`)!.arguments;
+    const storedSeat = stored.seats.find(entry => entry.seatId === seatId)!;
+    assert.deepEqual([storedSeat.cannotRunHere, storedSeat.votes, storedSeat.status], [true, false, "signed_out"], seatId);
+    assert.deepEqual(stored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1")
+      .map(entry => entry.state), ["not-set-up", "not-set-up"], seatId);
+  }
+
+  installStandInMuse(bin, `console.error("usage limit reached"); process.exit(1);`);
+  const quota = await fixture.run("muse-quota-ember", "--include", "muse-ember-1.1");
+  assert.equal(quota.exitCode, 0, fixture.errors.join(""));
+  const quotaEnvelope = JSON.parse(quota.output[0]!) as PanelEnvelope;
+  const quotaSeat = quotaEnvelope.seats.find(entry => entry.id === "muse-ember-1.1")!;
+  assert.deepEqual([quotaEnvelope.panelStatus, quotaEnvelope.verdictSeatCount, quotaSeat.notSetUp, quotaSeat.voteWeight, quotaSeat.outcome.status],
+    ["failed", 1, undefined, undefined, "quota_exhausted"]);
+  const storedQuota = fixture.sent.find(({ arguments: run }) => run.runId === "muse-quota-ember")!.arguments;
+  const storedQuotaSeat = storedQuota.seats.find(entry => entry.seatId === "muse-ember-1.1")!;
+  assert.deepEqual([storedQuotaSeat.cannotRunHere, storedQuotaSeat.votes, storedQuotaSeat.status], [false, true, "quota_exhausted"]);
 });

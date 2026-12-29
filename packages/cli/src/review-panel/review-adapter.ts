@@ -1,5 +1,5 @@
 import { pullRequestAgentRecord } from "@cairn/contract/review-history-tools";
-import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, isMuseRefusal, museRefusalStatuses, museReviewSeatId,
+import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, isMuseRefusal, isMuseReviewSeatId, museRefusalStatuses,
   previousReviewEnvelopeVersion, type MuseRefusalStatus, type SeatOutcome } from "@cairn/contract/review-panel";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 
@@ -275,7 +275,7 @@ function validateOutcome(value: unknown, path: string, seat: string, typedRefusa
   const missing = (name: string) => `seat '${seat}' outcome must declare '${name}' as an own property`;
   requireFields(value, ["status"], path, "missing-outcome-field", missing, seat);
   const status = statuses.find(candidate => candidate === value.status);
-  if (status === undefined || (isMuseRefusal(status) && (!typedRefusals || seat !== museReviewSeatId))) {
+  if (status === undefined || (isMuseRefusal(status) && (!typedRefusals || !isMuseReviewSeatId(seat)))) {
     reject("invalid-outcome-field", `seat '${seat}' has an invalid outcome status`, { field: `${path}.status`, seat });
   }
   const hasReview = status === "reviewed" || status === "under_delivered";

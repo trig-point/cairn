@@ -70,6 +70,7 @@ void test("Windows panel defaults to the CLI seats and any direct seat that is n
   assert.deepEqual(parse(), ["codex-gpt-6.2-sol", ...neon, "sonnet", "conventions", "neon-agy"]);
   assert.deepEqual(parse("--exclude", "sonnet"), ["codex-gpt-6.2-sol", ...neon, "conventions", "neon-agy"]);
   assert.deepEqual(parse("--include", "musewonder-1.0"), ["musewonder-1.0"]);
+  assert.deepEqual(parse("--include", "muse-ember-1.1"), ["muse-ember-1.1"]);
 });
 
 void test("Windows seat transport refusal settles only the seat and admission failure aborts the panel", windows, async () => {

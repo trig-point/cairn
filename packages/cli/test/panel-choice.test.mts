@@ -15,7 +15,7 @@ import type { PanelSend } from "../src/review-request.ts";
 import { gitIn, poolClaude, posix, repoAnswer, storedRunFixture } from "./support/review-panel-fixtures.mts";
 
 const fullPanelIds = [
-  "codex-gpt-6.2-sol", "glm-gw", "sonnet", "musewonder-1.0", "deepseek-v4.1-flash-1214-gw",
+  "codex-gpt-6.2-sol", "glm-gw", "sonnet", "deepseek-v4.1-flash-1214-gw",
   "kimi-k3.1-pro-gw", "minimax-m3.1-flash-gw", "qwen3.8-gw", "conventions", "neon-agy",
 ];
 const quickPanelIds = ["codex-gpt-6.2-sol", "sonnet", "conventions"];

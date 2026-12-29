@@ -1343,19 +1343,24 @@ function toolErrorCode(result: ReturnType<typeof dispatchReviewHistoryTool>) {
 void test("counts typed Muse refusals as unavailable and uncharged", (context) => {
   const { open, sql } = fixture(context);
   const writer = open();
-  for (const status of ["signed_out", "quota_exhausted"] as const) {
-    const seat = { seatId: "musewonder-1.0", inspected: [], outcome: { status, reason: "Muse could not review" },
-      startedAt: timestamp, durationMs: 1, durationSource: "measured" as const, timedOut: false };
-    const round = { version: 11, repo: "test", correlationId: status, targetRef: "head", changedFiles: [], findings: [],
-      selectedSeatIds: [seat.seatId], census: [seat] };
-    assert.equal(writer.recordRound({ ...round, version: 10 }, timestamp).ok, false);
-    assert.equal(writer.recordRound({ ...round, census: [{ ...seat, costUsd: 4 }] }, timestamp).ok, false);
-    assert.equal(writer.recordRound({ ...round, selectedSeatIds: ["qwen3.8-gw"],
-      census: [{ ...seat, seatId: "qwen3.8-gw" }] }, timestamp).ok, false);
-    assert.equal(writer.recordRound(round, timestamp).ok, true);
+  for (const seatId of ["musewonder-1.0", "muse-ember-1.1"] as const) {
+    for (const status of ["signed_out", "quota_exhausted"] as const) {
+      const seat = { seatId, inspected: [], outcome: { status, reason: "Muse could not review" },
+        startedAt: timestamp, durationMs: 1, durationSource: "measured" as const, timedOut: false };
+      const round = { version: 11, repo: "test", correlationId: `${seatId}-${status}`, targetRef: "head", changedFiles: [], findings: [],
+        selectedSeatIds: [seat.seatId], census: [seat] };
+      assert.equal(writer.recordRound({ ...round, version: 10 }, timestamp).ok, false);
+      assert.equal(writer.recordRound({ ...round, census: [{ ...seat, costUsd: 4 }] }, timestamp).ok, false);
+      assert.equal(writer.recordRound({ ...round, selectedSeatIds: ["qwen3.8-gw"],
+        census: [{ ...seat, seatId: "qwen3.8-gw" }] }, timestamp).ok, false);
+      assert.equal(writer.recordRound(round, timestamp).ok, true);
+    }
   }
-  const seat = queryLiveScorecard(sql, { repo: "test" }).seats[0];
-  assert.deepEqual([seat?.unavailableRounds, seat?.attemptedRounds, seat?.unmeteredCostRounds], [2, 0, 0]);
+  const bySeat = new Map(queryLiveScorecard(sql, { repo: "test" }).seats.map(seat => [seat.seat, seat]));
+  for (const seatId of ["musewonder-1.0", "muse-ember-1.1"] as const) {
+    const seat = bySeat.get(seatId);
+    assert.deepEqual([seat?.unavailableRounds, seat?.attemptedRounds, seat?.unmeteredCostRounds], [2, 0, 0], seatId);
+  }
 });
 
 void test("returns pinned review query date errors before opening the store", () => {
@@ -2198,6 +2203,21 @@ void test("a commit's result is counted from its stored verdicts by companies, m
   assert.ok(named("nobody said what is set up").includes("a report of what is set up from the 30 days before"));
   const unknown = { ...reported("2026-12-28T11:00:00.000Z"), reviewers: [{ seatId: sol, state: "unknown" as const }] };
   assert.equal(asked([reported("2026-12-28T00:00:00.000Z", sol), unknown]), "no-result", "an unknown answer wipes nothing");
+});
+
+void test("countReview counts Muse Ember as a Meta reviewer distinct from Wonder", () => {
+  const emberOnly = counted([countRun("r1", [["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
+  assert.equal(emberOnly.result, "passed", emberOnly.missing.join("; "));
+  assert.deepEqual(emberOnly.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
+    ["muse-ember", "meta"], ["sonnet", "anthropic"],
+  ]);
+  const bothMuse = counted([countRun("r1", [["musewonder-1.0", "SHIP"], ["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
+  assert.equal(bothMuse.result, "passed", bothMuse.missing.join("; "));
+  assert.deepEqual([bothMuse.own, bothMuse.counted], [{ ship: 3, hold: 0 }, { ship: 3, hold: 0 }]);
+  assert.deepEqual(bothMuse.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
+    ["muse", "meta"], ["muse-ember", "meta"], ["sonnet", "anthropic"],
+  ]);
+  assert.equal(sameReviewer("musewonder-1.0", "muse-ember-1.1"), false);
 });
 
 /** A store with receipts, and one call of its tools by a computer. */

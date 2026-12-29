@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
-import { gatewayAnswerTokenLimit, glmReviewModelId, museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
+import { gatewayAnswerTokenLimit, glmReviewModelId, museEmberReviewSeatId, museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
 import { credentialEndpoint } from "../seat-credential.ts";
 import { signedInReviewSeatPins, type SignedInReviewSeatInput } from "../seat-signed-in.ts";
 import { reviewLauncherFingerprint } from "../review-launcher.ts";
@@ -14,16 +14,17 @@ type ApiRoute = "gateway" | "direct";
 // A null pool is a seat whose account is none of the listed ones, so no pool is reported as charged.
 export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string } & (
   // Codex is its own member so a lookup by that kind keeps a pool that is never null.
-  | { readonly kind: "codex"; readonly pool: ReviewPool }
-  | { readonly kind: Exclude<CliKind, "codex">; readonly pool: ReviewPool }
+  | { readonly kind: "codex"; readonly pool: ReviewPool; readonly effort: string }
+  | { readonly kind: Exclude<CliKind, "codex">; readonly pool: ReviewPool; readonly effort: string }
   | { readonly kind: "neon"; readonly pool: null }
   | { readonly kind: ApiRoute; readonly pool: ReviewPool; readonly provider: string; readonly effort: string; readonly tokens: number;
       readonly temperature?: number | "omit" }
 );
 
 function cli(id: string, displayName: string, kind: CliKind, pool: ReviewPool,
-  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight" | "whenAlone">> = {}): ReviewPanelSeat {
-  return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model: signedInReviewSeatPins[kind].model, ...extra };
+  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight" | "whenAlone"> & { effort: string }> = {}): ReviewPanelSeat {
+  const pin = signedInReviewSeatPins[kind];
+  return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model: pin.model, effort: pin.effort, ...extra };
 }
 
 function api(id: string, callerId: string, displayName: string, route: {
@@ -47,6 +48,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("sonnet", "Sonnet", "sonnet", "claude-cap"),
   cli("opus", "Opus", "sonnet", "claude-cap", { model: "claude-opus-5-6", whenAlone: true }),
   cli(museReviewSeatId, "Muse Wonder 1.0", "muse", "muse-cap"),
+  cli(museEmberReviewSeatId, "Muse Ember 1.1", "muse", "muse-cap", { model: museEmberReviewSeatId, effort: "max" }),
   // At temperature 0 its thinking repeats itself until the token limit, and no review comes.
   api("deepseek-v4.1-flash-1214-gw", "deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214 (gateway)",
     { kind: "gateway", provider: "deepseek", model: "deepseek-v4.1-flash-1214", effort: "high", temperature: 1 }),
@@ -66,7 +68,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
 ];
 
 /** Seats that run only when a caller names them; adding an ID here takes it out of the full panel. */
-const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw"]);
+const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw", museReviewSeatId, museEmberReviewSeatId]);
 
 /** Review and approach seats the operator has paused: out of the defaults and refused by name. Empty the list to bring them back. */
 export const pausedSeatIds: readonly string[] = ["gemini-4-neon"];

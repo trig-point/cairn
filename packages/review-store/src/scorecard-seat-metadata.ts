@@ -28,6 +28,7 @@ const revisionFivePools = new Map<string, ReviewPool>([
   ["kimi-k3.1-pro-gw", "gateway-budget"],
   ["minimax-m3.1-flash-gw", "gateway-budget"],
   ["gemini-4-neon", "dollars"],
+  ["muse-ember-1.1", "muse-cap"],
 ]);
 
 function seatPools(revisionFive: boolean): ReadonlyMap<string, ReviewPool> {

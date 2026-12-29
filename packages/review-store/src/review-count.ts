@@ -2,7 +2,7 @@ import { harmlessPath } from "./risk/decide.ts";
 import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
 import { GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS } from "@cairn/contract";
-import { oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
+import { museEmberReviewSeatId, oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
 import type { CompaniesNow, FindingMarks } from "@cairn/contract/review-history-tools";
 import { pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
@@ -32,6 +32,7 @@ const REVIEWERS: Readonly<Record<string, Reviewer>> = {
   ember: { company: "ember", folder: ["ember1-gw", "ergo-1.0-gw"] },
   qwen: { company: "alibaba", folder: ["qwen3.8-gw"] },
   muse: { company: "meta", commit: ["musewonder-1.0", "musewonder-full-1.0"], folder: ["musespark", "musespark-1.2", "musespark-1.2-contributor", "musespark-1.3-contributor"] },
+  "muse-ember": { company: "meta", commit: [museEmberReviewSeatId] },
   grok: { company: "xai", commit: ["grok", "grok-4.6", "grok-4.7"], folder: ["grok-4.7-gw"] },
   mimo: { company: "xiaomi", folder: ["mimo-v2.6-pro-rl"] },
 };

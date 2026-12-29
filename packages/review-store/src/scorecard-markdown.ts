@@ -32,6 +32,7 @@ const panelSeatLabels = new Map([
   ["opus", "Opus"],
   ["hydrogen-agy", "Gemini 4 Hydrogen (agy)"],
   ["musewonder-1.0", "Muse Wonder 1.0"],
+  ["muse-ember-1.1", "Muse Ember 1.1"],
   ["kimik3-gw", "Kimi K3 (gateway)"],
   ["deepseek-v4.1-flash-1214-gw", "DeepSeek V4.1 Flash 1214 (gateway)"],
   ["kimi-k3.1-pro-gw", "Kimi K3.1 Pro (gateway)"],
