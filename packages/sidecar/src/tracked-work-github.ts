@@ -6,7 +6,7 @@ import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
 import { runsTime, WorkflowRunReads, type RunsTime } from "./github-workflow-runs.ts";
-import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, readGitHubBody, PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
+import { LOOKUP_POINTS_SHARE, MAP_POINTS_SHARE, namesRateLimit, readGitHubBody, PR_STATUS_INTERVAL_MS, READINESS_BACKGROUND_POINTS_PERCENT, READINESS_POINTS_PERCENT, REQUEST_TIMEOUT_MS, SECONDARY_LIMIT_MINIMUM_MS, SendGate, STATUS_POINTS_SHARE, type GatedRead } from "./tracked-work-limits.ts";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { PULL_REQUEST_REF } from "./tracked-work-page.ts";
 import { refKey } from "./tracked-work-state.ts";
@@ -69,9 +69,13 @@ type Target = Readonly<{ ref: ExternalRef; owner: string; origin: string; tried:
 type Linked = Readonly<{ githubId: number; first: string }>;
 /** `resetsAt` names the hourly window the spend belongs to, as its reply reports it. */
 type Spend = { points: number; resetsAt: number | null; share: PointsShare | undefined };
-/** Reads held to their own part of the reader's points share. */
-type PointsShare = "status" | "map" | "lookup";
-const SUB_SHARES: Readonly<Record<PointsShare, number>> = { status: STATUS_POINTS_SHARE, map: MAP_POINTS_SHARE, lookup: LOOKUP_POINTS_SHARE };
+/** Reads held to their own part of the reader's points share, or to the readiness ledger's own share outside it. */
+type BoardPointsShare = "status" | "map" | "lookup";
+type ReadinessPointsShare = "readiness" | "readiness-background";
+type PointsShare = BoardPointsShare | ReadinessPointsShare;
+const SUB_SHARES: Readonly<Record<BoardPointsShare, number>> = { status: STATUS_POINTS_SHARE, map: MAP_POINTS_SHARE, lookup: LOOKUP_POINTS_SHARE };
+const isReadinessShare = (share: PointsShare | undefined): share is ReadinessPointsShare =>
+  share === "readiness" || share === "readiness-background";
 /** `refused` is terminal (no access, or a rejected credential generation); `deferred` is temporary (an unchecked row or an unreadable vault). */
 type Resolved = Readonly<{ kind: "ready"; token: string; generation: string }> | Readonly<{ kind: "refused" | "deferred"; reason: string }>;
 /** One owner's key as read from the vault, with the generation it was saved under. */
@@ -264,17 +268,17 @@ export class GitHubMergeReader {
     return this.#readRest(repository.split("/")[0]!, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, false);
   }
 
-  /** Final verification shares the budget and skips the queues to preserve its deadline. */
+  /** Final verification uses the readiness share and skips the queues to preserve its deadline. */
   verifyPullHead(owner: string, call: SingleCall, signal: AbortSignal): Promise<SingleReply> {
-    return this.sendCall(owner, call, signal, "lookup", undefined, "verify");
+    return this.sendCall(owner, call, signal, "readiness", undefined, "verify");
   }
 
-  /** Live source reads share quota and cooldown with the board and use a separate slot. */
+  /** Live source reads use the readiness share, share cooldown with the board, and use a separate slot. */
   freshSource(owner: string, signal: AbortSignal) {
     return {
       readBranch: (repository: string, branch: string) =>
         this.#readRest(owner, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, true),
-      query: (call: SingleCall) => this.sendCall(owner, call, signal, "lookup", undefined, true),
+      query: (call: SingleCall) => this.sendCall(owner, call, signal, "readiness", undefined, true),
       rest: (path: string) => this.#readRest(owner, "actions", path, signal, true),
     };
   }
@@ -440,7 +444,7 @@ export class GitHubMergeReader {
 
   /** Runs one send and books its points against the owner's budget: the estimate while it runs, the measured cost after. */
   async #metered<Outcome extends Readonly<{ report: SendReport | null }>>(owner: string, send: () => Promise<Outcome>, share?: PointsShare): Promise<Outcome> {
-    const spend: Spend = { points: this.#estimate(owner), resetsAt: this.#hourlyPoints.get(owner)?.resetsAt ?? null, share };
+    const spend: Spend = { points: this.#estimate(owner, share), resetsAt: this.#hourlyPoints.get(owner)?.resetsAt ?? null, share };
     this.#spent.set(owner, [...this.#spent.get(owner) ?? [], spend]);
     const outcome = await send();
     if (outcome.report !== null) {
@@ -466,9 +470,13 @@ export class GitHubMergeReader {
     return { kind: "ready", token: access.token, generation: access.generation };
   }
 
-  /** The costliest call this owner's token has measured in the last hour, or the documented minimum. */
-  #estimate(owner: string): number {
-    return Math.max(MINIMUM_CALL_POINTS, ...this.#recent(owner).map((spend) => spend.points));
+  /** The costliest call this pool has measured in the last hour, or the documented minimum. */
+  #estimate(owner: string, share?: PointsShare): number {
+    const recent = this.#recent(owner);
+    const matching = isReadinessShare(share)
+      ? recent.filter((spend) => spend.share === share)
+      : recent.filter((spend) => !isReadinessShare(spend.share));
+    return estimateCost(matching);
   }
 
   /** What this owner's token spent in the window the latest reply named, until that window's reset passes. */
@@ -507,12 +515,7 @@ export class GitHubMergeReader {
     const window = this.#hourlyPoints.get(owner);
     // A token's limit is known only from a reply, so a read sends one call per owner to learn it before it spends a share.
     if (window === undefined || this.#now().getTime() >= window.resetsAt) return sentToOwner === 0 ? null : "points-budget";
-    const share = window.limit * this.#caps.pointsSharePercent / 100;
-    const recent = this.#recent(owner);
-    const cost = this.#estimate(owner);
-    // Every other read leaves the lookups' part free, spent or not.
-    if (held !== "lookup" && recent.reduce((total, spend) => total + (spend.share === "lookup" ? 0 : spend.points), cost) > share * (1 - LOOKUP_POINTS_SHARE)) return "points-budget";
-    return held !== undefined && recent.reduce((total, spend) => total + (spend.share === held ? spend.points : 0), cost) > share * SUB_SHARES[held] ? "points-budget" : null;
+    return overPointsBudget(window.limit, this.#caps.pointsSharePercent, this.#recent(owner), held) ? "points-budget" : null;
   }
 
   async #send<Role extends PrRole>(query: PrQuery<Role>, owner: string, access: Extract<Resolved, { kind: "ready" }>, gated: GatedRead, chunk: readonly Target[], signal: AbortSignal, time: RunsTime): Promise<Readonly<{ results: ReadonlyMap<string, RefreshResult<Role>>; report: SendReport | null }>> {
@@ -588,6 +591,26 @@ export class GitHubMergeReader {
     await this.#workflowRuns.addTo(owner, access.token, data, errors, time, signal);
     return { data, errors, report, readAt };
   }
+}
+
+function estimateCost(spends: readonly Spend[]): number {
+  return Math.max(MINIMUM_CALL_POINTS, ...spends.map((spend) => spend.points));
+}
+
+function overPointsBudget(limit: number, sharePercent: number, recent: readonly Spend[], held: PointsShare | undefined): boolean {
+  if (isReadinessShare(held)) {
+    const spends = recent.filter((spend) => isReadinessShare(spend.share));
+    const cost = estimateCost(spends.filter((spend) => spend.share === held));
+    if (spends.reduce((total, spend) => total + spend.points, cost) > limit * READINESS_POINTS_PERCENT / 100) return true;
+    return held === "readiness-background"
+      && spends.reduce((total, spend) => total + (spend.share === "readiness-background" ? spend.points : 0), cost) > limit * READINESS_BACKGROUND_POINTS_PERCENT / 100;
+  }
+  const spends = recent.filter((spend) => !isReadinessShare(spend.share));
+  const cost = estimateCost(spends);
+  const share = limit * sharePercent / 100;
+  // Every other read leaves the lookups' part free, spent or not.
+  if (held !== "lookup" && spends.reduce((total, spend) => total + (spend.share === "lookup" ? 0 : spend.points), cost) > share * (1 - LOOKUP_POINTS_SHARE)) return true;
+  return held !== undefined && spends.reduce((total, spend) => total + (spend.share === held ? spend.points : 0), cost) > share * SUB_SHARES[held];
 }
 
 async function readGraphqlBody(response: Response, signal: AbortSignal, assumeLimit: () => void) {
