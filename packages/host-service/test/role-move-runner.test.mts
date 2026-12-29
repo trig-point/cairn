@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { openProgramRun, programRunProgress, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import {
@@ -296,20 +297,19 @@ void test("removeOwnJob re-reads the journal under the lock and leaves the job a
     request, target, manager, steps: { gateways: (req) => fakeParts(req, environment) },
     environment, clock: fastClock, report,
     operations: {
+      ...nodeConfigWriteOperations,
       writeNewFile: async (path, text) => {
-        await writeFile(path, text, { flag: "wx", mode: 0o600 });
+        await nodeConfigWriteOperations.writeNewFile(path, text);
         if (text.includes('"end": "completed"')) sawCompletedSave = true;
       },
-      commitWithoutReplacing: (from, to) => rename(from, to),
-      commitReplacing: async (from, to) => {
-        await rename(from, to);
+      commitReplacing: async (from, to, baseline) => {
+        await nodeConfigWriteOperations.commitReplacing(from, to, baseline);
         if (sawCompletedSave) {
           sawCompletedSave = false;
           // Immediately replace the journal with a newer run right before removeOwnJob re-reads it.
           await saveProgramRun({ ...opened, id: "gateways-2", end: null }, environment);
         }
       },
-      removeFile: (path) => rm(path, { force: true }),
     },
   });
   assert.deepEqual(result, { outcome: "completed", removed: false });

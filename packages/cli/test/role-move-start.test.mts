@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import test, { type TestContext } from "node:test";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { HOST_MOVE_FILE_NAME, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
@@ -476,14 +477,12 @@ void test("registration that succeeded and then failed keeps the journal naming 
       environment, platform: "darwin", nodeProgram: "/opt/node/bin/node", cliPath: "/opt/cairn/bin.js",
       manager, steps: dummySteps(environment),
       writeOperations: {
+        ...nodeConfigWriteOperations,
         writeNewFile: async (path, text) => {
           writes += 1;
           if (writes === 2) throw new Error("disk full during rollback");
-          await writeFile(path, text, { flag: "wx", mode: 0o600 });
+          await nodeConfigWriteOperations.writeNewFile(path, text);
         },
-        commitWithoutReplacing: (from, to) => rename(from, to),
-        commitReplacing: (from, to) => rename(from, to),
-        removeFile: (path) => rm(path, { force: true }),
       },
       print: () => undefined, warn: (line) => { warnings.push(line); },
     }), 1);
