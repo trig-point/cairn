@@ -102,8 +102,3 @@ export function knownModelsForKind(
 export function kindAcceptsEffort(kind: string, effort: string): boolean {
   return agentKindAcceptsEffort(kind, effort);
 }
-
-/** Why this agent type cannot start in bypass on any machine. */
-export function bypassKindRefusal(kind: string | undefined): string | undefined {
-  return kind === "muse" ? "Not available for Muse" : undefined;
-}
