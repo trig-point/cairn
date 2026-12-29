@@ -12,7 +12,7 @@ import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type Usag
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
 import {trackedWorkSummarySchema} from "@cairn/contract/tracked-work-page";
 import {trackedWorkSamplePage} from "@cairn/contract/tracked-work-page/testing";
-import {withNativeFileHelper} from "@cairn/host-service";
+import {runWindowsServiceTool, withNativeFileHelper} from "@cairn/host-service";
 import type {PaneCheck} from "@cairn/host-service/plane-client";
 import {Client} from "@modelcontextprotocol/sdk/client/index.js";
 import {StdioClientTransport} from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -24,6 +24,7 @@ import {askHost, PANE_SIZE_STATES, registerDirectorTools} from "../src/director-
 import {createToolRegistrar} from "../src/tool-registrar.ts";
 import {readLaneModelSettings} from "../src/lane-model-settings.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
+import {bundlePath} from "../scripts/smoke-support.mts";
 
 const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
@@ -133,7 +134,7 @@ async function machine(context: TestContext, port: number, environment: NodeJS.P
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS | {name: string; arguments: Record<string, string>}) => {
+	const call = async (request: typeof ADD | ReturnType<typeof setTo> | typeof USAGE | typeof KEYS | typeof STARTUPS | typeof MAY_START | typeof ENDPOINTS | ReturnType<typeof ready> | ReturnType<typeof change> | ReturnType<typeof report> | ReturnType<typeof notBack> | typeof DISMISS | {name: string; arguments: Record<string, unknown>}) => {
 		const {content, isError} = await client.callTool(request);
 		return {text: (content as {text: string}[]).map(part => part.text).join("\n"), isError: isError === true};
 	};
@@ -170,6 +171,37 @@ void test("lane model settings read uses machine admission before a pane exists 
 	} finally {
 		await sidecar.close();
 	}
+});
+
+void test("the built settings command returns JSON and exits before building the tool server", async context => {
+	const answer = {status: "not-set", revision: "unset", readAt: "2026-12-28T20:00:00.000Z"};
+	let response: object = answer;
+	const sidecar = await host(context, () => ({type: "lane-model-settings.result", answer: JSON.stringify(response)}));
+	const stateHome = await makePrivateFixtureDirectory("lane-settings-command-");
+	context.after(() => rm(stateHome, {recursive: true, force: true}));
+	const {options} = await machine(context, sidecar.port, {XDG_STATE_HOME: stateHome, HOME: stateHome, USERPROFILE: stateHome});
+	const preload = "process.env = new Proxy(process.env, { get(target, key) { if (key === 'CAIRN_PUBLISHER_LIFETIME_FD') throw new Error('Tool server constructed'); return Reflect.get(target, key); } });";
+	const run = () => runWindowsServiceTool(process.execPath, [
+		`--import=data:text/javascript,${encodeURIComponent(preload)}`, bundlePath, "--read-lane-model-settings",
+	], options.environment);
+	const good = await run();
+	assert.equal(good.exitCode, 0, good.stderr);
+	assert.equal(good.stdout, JSON.stringify(answer) + "\n");
+	response = {status: "unreadable", error: "Saved model settings are invalid"};
+	const unreadable = await run();
+	assert.equal(unreadable.exitCode, 1);
+	assert.equal(unreadable.stdout, JSON.stringify(response) + "\n");
+});
+
+void test("lane model settings write sends the pane and change and reports an unconfirmed save", async context => {
+	const sidecar = await host(context, () => ({type: "error", code: "internal", message: "Write outcome unknown"}));
+	const {call} = await machine(context, sidecar.port);
+	const change = {revision: "a".repeat(64), document: null};
+	const response = await call({name: "lane_model_settings_write", arguments: change});
+	assert.deepEqual(response, {isError: true, text: JSON.stringify({status: "unreadable", error: "Model settings save unconfirmed"})});
+	assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {
+		type: "lane-model-settings.request", operation: {op: "write", paneId: PANE, change: JSON.stringify(change)},
+	});
 });
 
 void test("each call sends the pane ID and the contract's operation over the lane socket and answers in one line", async context => {

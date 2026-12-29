@@ -33,10 +33,14 @@ import {createPublicationReader} from "./publication.ts";
 import {resolveReadRoot, resolveReadRoute} from "./read-root.ts";
 import {createToolRegistrar} from "./tool-registrar.ts";
 
-const readSettingsCommand = process.argv.length === 3 && process.argv[2] === "--read-lane-model-settings";
+if (process.argv.length === 3 && process.argv[2] === "--read-lane-model-settings") {
+	const answer = await readLaneModelSettings(process.env, line => process.stderr.write(`${line}\n`));
+	await new Promise<void>(resolve => process.stdout.write(`${JSON.stringify(answer)}\n`, () => resolve()));
+	process.exit(answer.status === "unreadable" ? 1 : 0);
+}
 
 try {
-	if (!readSettingsCommand) await preflightCorpusHome(process.env);
+	await preflightCorpusHome(process.env);
 } catch (error) {
 	if (!(error instanceof CorpusHomePolicyError)) throw error;
 	console.error(`[cairn-mcp] ${error.message}`);
@@ -108,12 +112,6 @@ server.server.oninitialized = () => {
 };
 
 async function main(): Promise<void> {
-	if (readSettingsCommand) {
-		const answer = await readLaneModelSettings(process.env, line => process.stderr.write(`${line}\n`));
-		process.stdout.write(`${JSON.stringify(answer)}\n`);
-		if (answer.status === "unreadable") process.exitCode = 1;
-		return;
-	}
 	const transport = new StdioServerTransport();
 	await server.connect(transport);
 	const send: Transport["send"] = transport.send.bind(transport);

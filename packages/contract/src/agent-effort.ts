@@ -10,6 +10,16 @@ export const GEMINI_HELIUM_MODEL = "gemini-helium";
 export const GEMINI_HELIUM_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
 export const GEMINI_HELIUM_MODELS = [GEMINI_HELIUM_MODEL,
   ...GEMINI_HELIUM_EFFORTS.map(effort => `${GEMINI_HELIUM_MODEL}-${effort}` as const)] as const;
+export const GEMINI_MODEL_EFFORT_SUFFIX = /^(.+)-(none|minimal|low|medium|high|xhigh|max)$/iu;
+// agy takes effort as part of the model ID for these models.
+const GEMINI_EFFORT_IN_MODEL_NAME = new Map<string, readonly AgentEffortLevel[]>([
+  ["gemini-4-neon", ["low", "medium", "high", "xhigh"]],
+  [GEMINI_HELIUM_MODEL, GEMINI_HELIUM_EFFORTS],
+]);
+
+export function geminiEffortsInModelName(model: string | undefined): readonly AgentEffortLevel[] | undefined {
+  return model === undefined ? undefined : GEMINI_EFFORT_IN_MODEL_NAME.get(model);
+}
 // An explicit Gemini provider routes plain model IDs through GOOGLE_GEMINI_BASE_URL.
 // https://github.com/google-antigravity/antigravity-cli/issues/2708
 export const GEMINI_HELIUM_CUSTOM_MODELS = {

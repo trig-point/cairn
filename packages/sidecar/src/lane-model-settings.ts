@@ -35,8 +35,10 @@ export function createLaneModelSettings(
         const reported = offers();
         const notOffered = Object.entries(document.providers).flatMap(([kind, line]) => {
           const provider = kind as keyof typeof document.providers;
+          const lists = reported.flatMap(report => report[provider] === undefined ? [] : [report[provider]]);
+          if (lists.length === 0) return [];
           return [...new Set(line.steps.map(step => step.model))]
-            .filter(model => !reported.some(report => report[provider]?.some(offer => offer === model
+            .filter(model => !lists.some(list => list.some(offer => offer === model
               || (provider === "gemini" && line.steps.some(step => step.model === model && offer === `${model}-${step.effort}`)))))
             .map(model => ({ provider, model }));
         });

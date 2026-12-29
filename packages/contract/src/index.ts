@@ -209,8 +209,10 @@ export {
   GEMINI_HELIUM_EFFORTS,
   GEMINI_HELIUM_MODEL,
   GEMINI_HELIUM_MODELS,
+  GEMINI_MODEL_EFFORT_SUFFIX,
   UNRECORDED_LAUNCH_VALUE,
   agentKindAcceptsEffort,
+  geminiEffortsInModelName,
   isAgentEffortLevel,
 } from "./agent-effort.ts";
 export type { AgentEffortLevel } from "./agent-effort.ts";

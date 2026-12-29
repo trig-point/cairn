@@ -16,8 +16,9 @@ void test("lane model settings survive a host restart and reset a broken file at
   context.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, "settings.json");
   const config = sidecarConfig({ authToken: VALID_TOKEN });
+  let reported = true;
   const open = () => startHandshakeTestSidecar(config, {
-    laneModelSettings: createLaneModelSettings(path, () => [{ gemini: ["gemini-helium-minimal"] }], () => undefined),
+    laneModelSettings: createLaneModelSettings(path, () => reported ? [{ gemini: ["gemini-helium-minimal"] }, { muse: [] }] : [], () => undefined),
   });
   let host = await open();
   context.after(() => closeTestSidecar(host));
@@ -42,20 +43,29 @@ void test("lane model settings survive a host restart and reset a broken file at
   const retryRejected = await request("PUT", invalid);
   assert.equal(retryRejected.status, 400);
   assert.deepEqual(await retryRejected.json(), { error: "Invalid field: document.providers.gemini.workerRetryThrough" });
-  const response = await request("PUT", change);
-  assert.equal(response.status, 200);
-  const saved = laneModelSettingsAnswerSchema.parse(await response.json());
+  const manualStep = structuredClone(change);
+  manualStep.document.providers.gemini.steps[1]!.neverByItself = true;
+  await context.test("the operator can save a manual step below the worker retry ceiling", async () => {
+    assert.equal((await request("PUT", manualStep)).status, 200);
+  });
+  const saved = await read();
   assert.equal(saved.status, "fresh");
   assert.equal(saved.savedBy, "Operator");
-  assert.deepEqual(saved.document, fixture);
-  assert.ok(saved.notOffered.some(row => row.provider === "gemini" && row.model === "gemini-4-neon"));
-  assert.ok(!saved.notOffered.some(row => row.model === "gemini-helium"));
+  assert.deepEqual(saved.document, manualStep.document);
+  await context.test("only a reported provider list can mark a model as not offered", () => {
+    assert.deepEqual(new Set(saved.notOffered), new Set([
+      { provider: "gemini", model: "gemini-4-neon" },
+      { provider: "muse", model: "muse-wonder-full-1.0" },
+    ]));
+  });
   await closeTestSidecar(host);
+  reported = false;
   host = await open();
   const restarted = await read();
   assert.equal(restarted.status, "fresh");
   assert.equal(restarted.revision, saved.revision);
-  assert.deepEqual(restarted.document, fixture);
+  assert.deepEqual(restarted.document, manualStep.document);
+  assert.deepEqual(restarted.notOffered, []);
   await writeFile(path, "{broken", "utf8");
   const broken = await read();
   assert.equal(broken.status, "unreadable");
@@ -64,6 +74,14 @@ void test("lane model settings survive a host restart and reset a broken file at
   assert.equal((await request("DELETE", { revision: broken.revision, document: null }, UNTRUSTED_ORIGIN)).status, 403);
   assert.equal((await request("DELETE", { revision: broken.revision, document: null })).status, 200);
   assert.equal((await read()).status, "not-set");
+  await context.test("the operator cannot save Neon at max effort", async () => {
+    const unsupported = structuredClone(change);
+    unsupported.document.providers.gemini.steps[5]!.effort = "max";
+    const response = await request("PUT", unsupported);
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: "Invalid field: document.providers.gemini.steps.5.effort" });
+    assert.equal((await read()).status, "not-set");
+  });
 });
 
 void test("the named director can save and an ordinary lane can only read model settings", async context => {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { agentKindAcceptsEffort, GEMINI_HELIUM_EFFORTS, GEMINI_HELIUM_MODEL } from "./agent-effort.ts";
+import { agentKindAcceptsEffort, GEMINI_MODEL_EFFORT_SUFFIX, geminiEffortsInModelName } from "./agent-effort.ts";
 import { SUPPORTED_AGENT_KINDS } from "./agent-kinds.ts";
 
 export const LANE_MODEL_SETTINGS_PATH = "/api/lanes/model-settings";
@@ -14,6 +14,7 @@ const pointer = z.number().int().nonnegative();
 const line = z.strictObject({
   steps: z.array(step).min(1).max(32),
   starts: z.strictObject({ helper: pointer, normal: pointer, hard: pointer, orchestrator: pointer }),
+  // Automatic retries skip any neverByItself step before this ceiling.
   workerRetryThrough: pointer,
 });
 
@@ -30,8 +31,11 @@ function validateLine(kind: z.infer<typeof provider>, { steps, starts, workerRet
   }
   const pairs = new Set<string>();
   for (const [index, entry] of steps.entries()) {
-    const allowed = kind === "gemini" && entry.model === GEMINI_HELIUM_MODEL
-      ? GEMINI_HELIUM_EFFORTS.some(effort => effort === entry.effort)
+    const modelEfforts = kind === "gemini"
+      ? geminiEffortsInModelName(GEMINI_MODEL_EFFORT_SUFFIX.exec(entry.model)?.[1] ?? entry.model)
+      : undefined;
+    const allowed = modelEfforts !== undefined
+      ? modelEfforts.some(effort => effort === entry.effort)
       : entry.effort !== "minimal" && agentKindAcceptsEffort(kind, entry.effort);
     if (!allowed) invalid([...path, "steps", index, "effort"], "Unknown effort for this model");
     const pair = JSON.stringify([entry.model, entry.effort]);
