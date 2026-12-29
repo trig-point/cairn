@@ -68,6 +68,7 @@ import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 const USAGE = [
   "usage:",
   "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--expect-host-state <absolute path>]",
+  "  cairn install --role host --local [--node-id <id>] [--review-research-host <node>] [--sidecar-port <port>] [--uplink-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--expect-host-state <absolute path>]",
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
@@ -291,6 +292,7 @@ function hostArguments(values: Readonly<Record<string, string | boolean | undefi
     ports[field] = Number(value);
   }
   return { role: "host", nodeId, overwrite, ...options, ...ports,
+    ...(values.local === true ? { local: true } : {}),
     ...(values.check === true ? { check: true } : {}),
     ...(typeof values["write-host-state"] === "string" ? { writeHostStateFile: values["write-host-state"] } : {}),
     ...(typeof values["expect-host-state"] === "string" ? { expectHostStateFile: values["expect-host-state"] } : {}),

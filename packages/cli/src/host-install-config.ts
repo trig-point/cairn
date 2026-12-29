@@ -2,7 +2,7 @@ import { readFile, lstat, readdir, unlink } from "node:fs/promises";
 import { dirname, basename, isAbsolute } from "node:path";
 import { configSchema, DEFAULT_MODEL_BALANCER_IDS, isOperatorEmail, MODEL_BALANCER_IDS, RETIRED_AGENT_CREDENTIALS_KEY, type CairnConfigInput } from "@cairn/contract/config";
 import { readConfigFileSnapshot, serializeConfig, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
-import { buildHostInstallConfig, DEFAULT_INSTALL_TUNNEL_NAME, DEFAULT_INSTALL_WEBHOOK_PORT, gatewayListenerPorts, hostListenerPorts, InstallInputError, LOOPBACK_BIND_HOST, requireInstallPort, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { buildHostInstallConfig, DEFAULT_INSTALL_TUNNEL_NAME, DEFAULT_INSTALL_WEBHOOK_PORT, gatewayListenerPorts, hostInstallMode, hostListenerPorts, InstallInputError, LOOPBACK_BIND_HOST, requireInstallPort, resolveHostInstallPaths, type HostInstallMode } from "@cairn/contract/install-config";
 import { parseCorpusConfig, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { parseGithubRepository } from "./backup/git.ts";
 import { selectSnapshotRoots } from "./host-install-corpus-paths.ts";
@@ -107,8 +107,38 @@ function validateHostNodeId(nodeId: string): void {
   if (!validHostNodeId(nodeId)) throw new Error("invalid --node-id");
 }
 
+export function webAddressFlags(request: ParsedHostInstallRequest): string[] {
+  const flags: string[] = [];
+  const named = [
+    ["--browser-origin", request.browserOrigin],
+    ["--uplink-hostname", request.uplinkHostname],
+    ["--tunnel-name", request.tunnelName],
+    ["--tunnel-id", request.tunnelId],
+    ["--tunnel-credentials-file", request.tunnelCredentialsFile],
+    ["--access-team-domain", request.accessTeamDomain],
+    ["--access-audience-tag", request.accessAudienceTag],
+    ["--access-operator-email", request.accessOperatorEmail],
+    ["--cloudflared", request.cloudflared],
+    ["--relay-hostname", request.relayHostname],
+    ["webhook hostname", request.webhookHostname],
+    ["--model-gateway-machine", request.modelGatewayMachine],
+    ["--model-gateway-kinds", request.modelGatewayKinds],
+    ["--relay-port", request.relayPort],
+  ] as const;
+  for (const [flag, value] of named) if (value !== undefined) flags.push(flag);
+  if (request.modelGateway === true) flags.push("--model-gateway");
+  return flags;
+}
+
+function validateLocalFlag(request: ParsedHostInstallRequest): void {
+  if (request.local !== true) return;
+  const conflicts = webAddressFlags(request);
+  if (conflicts.length > 0) throw new InstallInputError(`--local cannot be combined with ${conflicts.join(", ")}`);
+}
+
 export function validateHostFlags(request: ParsedHostInstallRequest): void {
   validateHostNodeId(request.nodeId);
+  validateLocalFlag(request);
   const plain = ["reviewResearchHost", "tunnelName"] as const;
   for (const key of plain) {
     const value = request[key];
@@ -236,6 +266,40 @@ function hostPlanIdentity(request: HostInstallRequest, existing: CairnConfigInpu
   return browserOrigin === undefined || uplinkHostname === undefined || reviewResearchHost === undefined ? undefined : { browserOrigin, uplinkHostname, reviewResearchHost };
 }
 
+function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfigInput | undefined, context: HostInstallContext, paths: HostPaths, session: string | undefined, problems: string[]): CairnConfigInput | undefined {
+  const existingMode: HostInstallMode | undefined = existing === undefined ? undefined : hostInstallMode(existing);
+  if (existingMode === "local" && webAddressFlags(request).length > 0) {
+    problems.push("Cannot change a local host install to a web address; keep this host local or uninstall and reinstall.");
+    return undefined;
+  }
+  if (existingMode === "web-address" && request.local === true) {
+    problems.push("Cannot change a web-address host install to local; keep its web address or uninstall and reinstall.");
+    return undefined;
+  }
+  const mode: HostInstallMode = request.local === true ? "local" : existingMode ?? "web-address";
+  const sharedInputs = {
+    nodeId: request.nodeId,
+    environment: context.environment,
+    repositoryRoot: definitionRoot(context).root,
+    nodeProgram: context.nodeProgram ?? process.execPath,
+    connectorLabel: `${context.servicePrefix}connector`,
+    ...(session === undefined ? {} : { session }),
+    ports: savedPorts(request, existing),
+  };
+  if (mode === "local") {
+    if (problems.length > 0) return undefined;
+    const reviewResearchHostNodeId = request.reviewResearchHost ?? existing?.fleet?.reviewResearchHostNodeId ?? request.nodeId;
+    return buildDesiredHostConfig({ hostMode: "local", ...sharedInputs, reviewResearchHostNodeId }, context, paths, problems);
+  }
+  const identity = hostPlanIdentity(request, existing, problems);
+  if (identity === undefined || problems.length > 0) return undefined;
+  return buildDesiredHostConfig({
+    ...sharedInputs, ...identity,
+    tunnelName: request.tunnelName ?? existing?.tunnel.name ?? DEFAULT_INSTALL_TUNNEL_NAME,
+    reviewResearchHostNodeId: identity.reviewResearchHost,
+  }, context, paths, problems);
+}
+
 export async function planHostConfig(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, problems: string[]): Promise<ConfigPlan | undefined> {
   if (Object.hasOwn(request, "nodeIdDefaulted")) { problems.push("host install request must resolve nodeIdDefaulted before planning"); return undefined; }
   const { legacy, priorConfigText, priorPublisherText, windowsPrior } = await readPriorHostPlan(request, context, paths);
@@ -248,19 +312,8 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   let roots;
   try { roots = await selectSnapshotRoots(existing, publisher === undefined ? undefined : parseCorpusConfig(priorPublisherText!)!, paths, request.corpus?.authoringRoot); }
   catch (error) { problems.push(legacy !== undefined ? LEGACY_CORPUS_CHANGED : error instanceof Error ? error.message : "cannot resolve snapshot roots"); return undefined; }
-  const identity = hostPlanIdentity(request, existing, problems);
   validateInheritedValues(request, paths, request.uplinkHostname ?? existing?.tunnel.uplinkHostname, request.corpusRepository ?? publisher?.remoteUrl, problems);
-  if (identity === undefined || problems.length > 0) return undefined;
-  const desired = buildDesiredHostConfig({
-    nodeId: request.nodeId, ...identity,
-    tunnelName: request.tunnelName ?? existing?.tunnel.name ?? DEFAULT_INSTALL_TUNNEL_NAME,
-    reviewResearchHostNodeId: identity.reviewResearchHost,
-    environment: context.environment, repositoryRoot: definitionRoot(context).root,
-    nodeProgram: context.nodeProgram ?? process.execPath,
-    connectorLabel: `${context.servicePrefix}connector`,
-    ...(session === undefined ? {} : { session }),
-    ports: savedPorts(request, existing),
-  }, context, paths, problems);
+  const desired = planDesiredHostConfig(request, existing, context, paths, session, problems);
   if (desired === undefined) return undefined;
   desired.paths.corpusRoot = roots.corpusRoot;
   desired.corpus = { ...desired.corpus, ...request.corpus,
@@ -448,7 +501,7 @@ type ConfigPath = {
 const OWNED_CONFIG_PATHS = [
   ["daemon", "session"], ["daemon", "baseUrl"], ["daemon", "stateFeedUrl"], ["fleet", "reviewResearchHostNodeId"],
   ["tunnel", "name"], ["tunnel", "browserHostname"], ["tunnel", "uplinkHostname"],
-  ["sidecar", "bindHost"], ["sidecar", "port"], ["sidecar", "helloTimeoutMilliseconds"], ["sidecar", "webBuildDirectory"], ["sidecar", "fleet", "uplink"],
+  ["sidecar", "hostMode"], ["sidecar", "bindHost"], ["sidecar", "port"], ["sidecar", "helloTimeoutMilliseconds"], ["sidecar", "webBuildDirectory"], ["sidecar", "fleet", "uplink"],
   // Own only stateRoot so overwrite preserves the operator's spawnRoot.
   ["connector", "paths", "stateRoot"], ["connector", "uplink"], ["connector", "daemon"], ["connector", "session"], ["connector", "supervisor"], ["connector", "corpusMcpHost"],
   ["paths", "sessionRoot"], ["paths", "corpusRoot"],

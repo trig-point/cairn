@@ -50,6 +50,8 @@ export type GatewayClientPorts = Readonly<Partial<Record<ModelBalancerId, number
 
 export type HostInstallRequest = Readonly<{
   role: "host";
+  /** Host serves only http://localhost:<port> on this computer, without a domain or tunnel. */
+  local?: true;
   nodeIdDefaulted?: never;
   registerClaudeCorpus?: boolean;
   claudeExecutable?: string;

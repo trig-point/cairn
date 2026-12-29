@@ -16,7 +16,7 @@ import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, reso
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { readHostStanding, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
 import { endMoveByHand } from "@cairn/contract/program-run";
-import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -1546,4 +1546,28 @@ void test("a host update after adding agy keeps a reordered recorded Herdr and r
   const consented = await runInstall({ ...rerun, restartHerdr: true }, context);
   assert.equal(consented.status, "written", consented.status === "refused" ? consented.reason : "");
   assert.match(await readFile(definition.path, "utf8"), /CAIRN_AGY_PATH/u);
+}));
+
+void test("a local host installs, checks, and reruns without cloudflared or a tunnel service", launchdOnly, async () => sandbox(async (fixture) => {
+  const resolveWithoutCloudflared: AgentCliResolver = (command) =>
+    command === "cloudflared" ? Promise.resolve({ found: false, command, absent: true, detail: "cloudflared not installed" }) : fixtureCliResolver(command);
+  const context = { ...fixture.context, host: { ...fixture.context.host, resolveCli: resolveWithoutCloudflared } };
+  const localRequest: HostInstallRequest = { role: "host", nodeId: request.nodeId, local: true, overwrite: false };
+
+  assert.equal((await checkSetupHost(localRequest, { ...context, servicePrefix: fixture.context.host!.servicePrefix! }, new AbortController().signal)).state, "absent");
+  const outcome = await runInstall(localRequest, context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  const saved = configSchema.parse(await rawConfig(fixture));
+  assert.equal(hostInstallMode(saved), "local");
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  assert.deepEqual(Object.keys(record.services).sort(), expectedHostCompletion("local").requiredServices.map(fixture.service).sort());
+  assert.equal(fixture.launchctl.loaded.has(fixture.service("tunnel")), false);
+  assert.ok(fixture.output.includes("access: local only (this computer)"), fixture.output.join("\n"));
+  assert.ok(fixture.output.some(line => line.includes("cairn open")), fixture.output.join("\n"));
+  assert.equal(fixture.output.some(line => line.includes("cloudflared") || line.includes("setup connect")), false, fixture.output.join("\n"));
+
+  assert.equal((await checkSetupHost(rerun, { ...context, servicePrefix: fixture.context.host!.servicePrefix! }, new AbortController().signal)).state, "done-and-ours");
+  const rerunOutcome = await runInstall(rerun, context);
+  assert.equal(rerunOutcome.status, "written", rerunOutcome.status === "refused" ? rerunOutcome.reason : "");
+  assert.equal(hostInstallMode(configSchema.parse(await rawConfig(fixture))), "local");
 }));

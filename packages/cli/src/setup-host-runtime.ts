@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
-import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsTaskServiceManager, resolveAgentCliInLoginShell, createWindowsAgentCliResolver, measureNativeFileReads, serviceName, type NativeFileMeasurements, type ServiceManager } from "@cairn/host-service";
 import { createCairnLaunchdManager } from "./install-launchd.ts";
 import { readProtectedText } from "./admission-files.ts";
@@ -39,7 +39,8 @@ const conflict = (reason = "Host install settings or services differ."): SetupCh
 const legacyConflict = (error: unknown): boolean => error instanceof Error && error.message === LEGACY_CORPUS_CHANGED;
 
 async function checkEmptyHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, manager: ServiceManager): Promise<SetupCheck> {
-  const names = ["sidecar", "herdr", "connector", "tunnel", ...(request.modelGatewayMachine === undefined ? [] : ["relay"])];
+  const completion = expectedHostCompletion(request.local === true ? "local" : "web-address");
+  const names = [...completion.requiredServices, ...(request.modelGatewayMachine === undefined ? [] : ["relay"])];
   for (const name of names) {
     const target = context.platform === "win32" ? { kind: "windows-task" as const, taskName: `${context.servicePrefix}${name}`.toLowerCase() } : { kind: "launchd" as const, label: `${context.servicePrefix}${name}` };
     const state = await manager.inspect(target);
@@ -108,6 +109,20 @@ function checkedHerdrProgram(request: HostInstallRequest, context: HostInstallCo
   return context.platform === "win32" ? win32.join(lookup.directory, "herdr.exe") : join(lookup.directory, "herdr");
 }
 
+async function checkedCloudflaredProgram(
+  request: HostInstallRequest,
+  context: HostInstallContext,
+  resolver: NonNullable<HostInstallContext["resolveCli"]>,
+  requiresCloudflared: boolean,
+): Promise<{ found: boolean; program: string | undefined }> {
+  if (!requiresCloudflared) return { found: true, program: undefined };
+  if (request.cloudflared !== undefined) return { found: true, program: request.cloudflared };
+  const lookup = await resolver("cloudflared");
+  if (!lookup.found) return { found: false, program: undefined };
+  const pathsFor = context.platform === "win32" ? win32 : { join };
+  return { found: true, program: pathsFor.join(lookup.directory, context.platform === "win32" ? "cloudflared.exe" : "cloudflared") };
+}
+
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
     const parsed = configSchema.safeParse(JSON.parse(configText));
     if (!parsed.success) return conflict();
@@ -121,12 +136,10 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     const recorded = await checkedHerdr(request, context, manager);
     if (recorded?.state === "broken") return conflict(recorded.reason);
     const herdrLookup = recorded === undefined ? await resolver("herdr") : { found: false as const };
-    const tunnelLookup = await resolver("cloudflared");
-    const pathsFor = context.platform === "win32" ? win32 : { join };
     const herdr = checkedHerdrProgram(request, context, recorded, herdrLookup);
-    const cloudflared = request.cloudflared ?? (tunnelLookup.found ? pathsFor.join(tunnelLookup.directory, context.platform === "win32" ? "cloudflared.exe" : "cloudflared") : undefined);
-    if (herdr === undefined || cloudflared === undefined) return unknown();
-    const services = await requiredHostServices(parsed.data, configText, plan.tunnelText, paths, { ...context, ...context.host, resolveCli: resolver }, cloudflared, herdr, problems, record);
+    const cloudflared = await checkedCloudflaredProgram(request, context, resolver, expectedHostCompletion(hostInstallMode(parsed.data)).requiresCloudflared);
+    if (herdr === undefined || !cloudflared.found) return unknown();
+    const services = await requiredHostServices(parsed.data, configText, plan.tunnelText, paths, { ...context, ...context.host, resolveCli: resolver }, cloudflared.program, herdr, problems, record);
     if (problems.length > 0 || services.length === 0) {
       const pairingProblem = problems.find(problem => problem.startsWith("Antigravity:"));
       return pairingProblem === undefined ? unknown() : { state: "unknown", reason: pairingProblem };

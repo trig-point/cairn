@@ -8,7 +8,7 @@ import { configureReviewHistoryHost } from "@cairn/connector";
 import { readWindowsBootIdentity } from "@cairn/host-service";
 import { createReviewHistory } from "@cairn/review-store";
 import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
-import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, hostInstallMode, LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { planHostConfig } from "../src/host-install-config.ts";
 import type { HostInstallRequest } from "../src/install-types.ts";
@@ -436,4 +436,41 @@ void test("a setup case gives the home folder back to the next one", async (cont
     assert.equal(homedir(), home);
   });
   assert.equal(homedir(), before);
+});
+
+void test("fresh host install requires --local or a domain, keeps local on rerun, and refuses mode switches", async (context) => {
+  const { planRequest, request, save } = await setupPlan(context);
+  const plain: HostInstallRequest = { role: "host", nodeId: "fixture", overwrite: false };
+  const omitted = await planRequest(plain);
+  assert.equal(omitted.planned, undefined);
+  assert.ok(omitted.problems.includes("missing browserOrigin") && omitted.problems.includes("missing uplinkHostname"), omitted.problems.join("; "));
+
+  const localFirst = await planRequest({ ...plain, local: true });
+  assert.deepEqual(localFirst.problems, []);
+  const parsedLocal = configSchema.parse(localFirst.planned!.config);
+  assert.equal(hostInstallMode(parsedLocal), "local");
+  assert.deepEqual(parsedLocal.sidecar.allowedOrigins, [`http://localhost:${DEFAULT_INSTALL_SIDECAR_PORT}`]);
+  assert.deepEqual(parsedLocal.tunnel, { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER });
+  assert.equal(localFirst.planned!.tunnelText, undefined);
+  await save(localFirst.planned!);
+
+  const localRerun = await planRequest(plain);
+  assert.deepEqual(localRerun.problems, []);
+  assert.equal(hostInstallMode(configSchema.parse(localRerun.planned!.config)), "local");
+
+  for (const overwrite of [false, true]) {
+    const toWeb = await planRequest({ ...request(), overwrite });
+    assert.equal(toWeb.planned, undefined);
+    assert.deepEqual(toWeb.problems, ["Cannot change a local host install to a web address; keep this host local or uninstall and reinstall."]);
+  }
+
+  const web = await setupPlan(context);
+  const webFirst = await web.plan();
+  assert.deepEqual(webFirst.problems, []);
+  await web.save(webFirst.planned!);
+  for (const overwrite of [false, true]) {
+    const toLocal = await web.planRequest({ role: "host", nodeId: "fixture", local: true, overwrite });
+    assert.equal(toLocal.planned, undefined);
+    assert.deepEqual(toLocal.problems, ["Cannot change a web-address host install to local; keep its web address or uninstall and reinstall."]);
+  }
 });

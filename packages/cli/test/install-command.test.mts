@@ -137,3 +137,27 @@ void test("host install refuses blank and malformed Access operator emails", () 
     assert.throws(() => validateHostFlags(request), new InstallInputError("invalid --access-operator-email"));
   }
 });
+
+void test("host install accepts --local, refuses it on a member, and refuses it with web-address options", () => {
+  const local = parseInstallArguments(["install", "--role", "host", "--local"], "host-node");
+  assert.deepEqual(local, { role: "host", nodeId: "host-node", nodeIdDefaulted: true, overwrite: false, local: true });
+  assert.equal(local.role, "host");
+  validateHostFlags(local);
+  assert.throws(() => parseInstallArguments(["install", "--role", "member", "--local"], "member-node"),
+    { name: "UsageError", message: /host options cannot be given to a member/u });
+  const conflictingFlags = [
+    ["--browser-origin", `https://browser.${["example", "test"].join(".")}`],
+    ["--uplink-hostname", `uplink.${["example", "test"].join(".")}`],
+    ["--tunnel-name", "cairn"],
+    ["--tunnel-id", "0f0e0d0c-0b0a-4908-8706-050403020100", "--tunnel-credentials-file", "/srv/operator/tunnel.json"],
+    ACCESS_FLAGS,
+    ["--cloudflared", "/usr/local/bin/cloudflared"],
+    ["--model-gateway-machine", "host-node", "--relay-hostname", RELAY_HOSTNAME],
+    ["--relay-port", "8424"],
+  ] as const;
+  for (const flags of conflictingFlags) {
+    const request = parseInstallArguments(["install", "--role", "host", "--local", ...flags], "host-node");
+    assert.equal(request.role, "host");
+    assert.throws(() => validateHostFlags(request), new RegExp(`--local cannot be combined with .*${flags[0]}`, "u"), flags.join(" "));
+  }
+});
