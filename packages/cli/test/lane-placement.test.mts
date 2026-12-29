@@ -216,7 +216,7 @@ void test("a Gemini start refused for the wrong model keeps no journal entry", (
 });
 
 void test("a closed Gemini start refused for an unlisted model keeps no journal entry", () => {
-  const request = { relay: 1, name: "placed", kind: "gemini", workingDirectory: ".", oneShot: false,
+  const request = { relay: 1, name: "placed", kind: "gemini", profile: null, workingDirectory: ".", oneShot: false,
     firstPrompt: "Begin", placement: lanePlacement("member") } as const;
   const offer = { startId: request.placement.startId, kind: request.kind, nodeId: "member",
     route: { label: "Gemini gateway", revision: "f".repeat(64) } };
