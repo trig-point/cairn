@@ -3,13 +3,14 @@ import { existsSync } from "node:fs";
 import { lstat, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
 import type { AdmissionClock } from "./admission-probe.ts";
 import { withinGatewayReadiness } from "./model-gateway-dashboard.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 
 /** Where codex-lb listens inside its container; the host's port can differ. */
 export const CODEX_LB_CONTAINER_PORT = 2455;
-export const CODEX_LB_VOLUME = "codex-lb-data";
+export const CODEX_LB_VOLUME = MODEL_GATEWAY_VOLUME_NAMES.codex;
 const LOGIN_SETUP_MILLISECONDS = 60_000;
 /** codex-lb counts refused logins over one minute, so a longer answer is not its limit. */
 const LONGEST_LOGIN_WAIT_SECONDS = 120;

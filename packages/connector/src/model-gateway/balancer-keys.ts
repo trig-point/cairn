@@ -4,6 +4,7 @@ import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import {
   GATEWAY_KEY_PLACEHOLDER_PREFIX,
   MODEL_GATEWAY_CONTAINER_NAMES,
+  MODEL_GATEWAY_VOLUME_NAMES,
   gatewayKeyName,
   isAcceptedGatewayImage,
   isGatewayKeyFingerprint,
@@ -64,8 +65,8 @@ const POOL_QUOTA_CAP_MILLISECONDS = 5_000;
 const GEMINI_ISSUE_CAP_MILLISECONDS = 10_000;
 const GEMINI_RECONCILE_CAP_MILLISECONDS = 4_000;
 const DEFAULT_ACCEPTANCE_POLL_MILLISECONDS = 500;
-// What a take-over pass keeps back from probing, to save what it proved.
-const SWEEP_SAVE_MILLISECONDS = 5_000;
+// Leave time for the Gemini store after probing the legacy gateways.
+const SWEEP_GEMINI_RESERVE_MILLISECONDS = 5_000;
 // The owner recorded for a generated key that only CLIProxyAPI still holds.
 const UNRECORDED_OWNER = "earlier-install";
 const GENERATED_KEY = new RegExp(`^(?:${GENERATED_GATEWAY_KEY_PATTERN.source})$`);
@@ -107,7 +108,7 @@ export type HandMadeKeys = Readonly<{ names: readonly string[]; unnamed: number;
 export type MachineKeySweep = Readonly<{
   passes: readonly BalancerKeyOutcome<GatewayKeysReconcileActionResult>[];
   expiredAt?: ModelBalancerId;
-  absent: readonly ModelBalancerId[];
+  inventory: Readonly<Partial<Record<ModelBalancerId, "absent" | "gateway-volume-without-container" | "gateway-volumes-unreadable">>>;
   left: Readonly<Partial<Record<Balancer, HandMadeKeys | undefined>>>;
 }>;
 
@@ -214,17 +215,29 @@ export class BalancerKeyAdmin {
     const unchecked = MODEL_BALANCER_IDS.filter(balancer => balancer === "gemini"
       ? last?.kind === "ok" && last.value.expected !== undefined && !last.value.expected.includes("gemini")
       : this.#options.ports[balancer] === undefined);
-    const absent = unchecked.length === 0 ? [] : await this.#absentGateways(unchecked, limit);
+    const inventory = await this.#uncheckedInventory(unchecked, limit);
     const expiredAt = limit.allow(Infinity) <= 0 ? unchecked.at(-1) ?? served.at(-1) ?? "gemini" : undefined;
-    return { passes, left, absent, ...(expiredAt === undefined ? {} : { expiredAt }) };
+    return { passes, left, inventory, ...(expiredAt === undefined ? {} : { expiredAt }) };
   }
 
-  async #absentGateways(unchecked: readonly ModelBalancerId[], budget: Budget): Promise<readonly ModelBalancerId[]> {
-    const listed = await this.#docker(["container", "ls", "--all", "--format", "{{.Names}}"], undefined, budget, INSPECT_CAP_MILLISECONDS);
-    if (listed?.exitCode !== 0) return [];
+  async #uncheckedInventory(unchecked: readonly ModelBalancerId[], budget: Budget): Promise<MachineKeySweep["inventory"]> {
+    if (unchecked.length === 0) return {};
+    const containers = await this.#inventoryNames("container", ["--all"], budget);
+    if (containers === undefined) return {};
+    const withoutContainer = unchecked.filter(balancer =>
+      !containers.has(balancer === "gemini" ? MODEL_GATEWAY_CONTAINER_NAMES.gemini : this.#containers[balancer]));
+    if (withoutContainer.length === 0) return {};
+    const volumes = await this.#inventoryNames("volume", [], budget);
+    return Object.fromEntries(withoutContainer.map(balancer => [balancer, volumes === undefined ? "gateway-volumes-unreadable"
+      : volumes.has(MODEL_GATEWAY_VOLUME_NAMES[balancer]) ? "gateway-volume-without-container" : "absent"]));
+  }
+
+  async #inventoryNames(resource: "container" | "volume", flags: readonly string[], budget: Budget): Promise<ReadonlySet<string> | undefined> {
+    const field = resource === "container" ? "{{.Names}}" : "{{.Name}}";
+    const listed = await this.#docker([resource, "ls", ...flags, "--format", field], undefined, budget, INSPECT_CAP_MILLISECONDS);
+    if (listed?.exitCode !== 0) return undefined;
     const names = listed.stdout.trim().split(/\s+/u).filter(Boolean);
-    if (names.some(name => !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(name))) return [];
-    return unchecked.filter(balancer => !names.includes(balancer === "gemini" ? MODEL_GATEWAY_CONTAINER_NAMES.gemini : this.#containers[balancer]));
+    return names.every(name => /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(name)) ? new Set(names) : undefined;
   }
 
   async #handMade(balancer: Balancer, budget: Budget): Promise<BalancerKeyOutcome<HandMadeKeys>> {
@@ -657,7 +670,7 @@ export class BalancerKeyAdmin {
   }
 
   async #proveRemovals(removals: readonly RemovalContext[], result: ReconcileStores["result"], sweep?: Sweep): Promise<void> {
-    const proving = sweep === undefined ? undefined : new Budget(this.#options.clock, (removals[0]?.budget.allow(Infinity) ?? 0) - SWEEP_SAVE_MILLISECONDS);
+    const proving = sweep === undefined ? undefined : new Budget(this.#options.clock, (removals[0]?.budget.allow(Infinity) ?? 0) - SWEEP_GEMINI_RESERVE_MILLISECONDS);
     for (const removal of removals) {
       const { listings, targets } = removal;
       const after = listings[removal.balancer];

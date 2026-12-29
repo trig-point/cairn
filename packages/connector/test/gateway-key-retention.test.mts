@@ -537,7 +537,7 @@ async function geminiFixture(context: TestContext, replace: typeof durableReplac
     resources: [{ kind: "container", name, volume, image: MODEL_GATEWAY_IMAGES.gemini.repoDigest, containerId: id, created: true, ports: [8317] }] } }));
   const docker: DockerRunner = async (args, input, timeout, signal) => {
     if (signal === undefined) {
-      if (args[0] === "container" && args[1] === "ls") return noContainers;
+      if (args[1] === "ls") return noContainers;
       return await fixture.balancers.docker(args, input, timeout);
     }
     recordHelper(helpers, args, input);
@@ -986,7 +986,7 @@ function takeOver(fixture: Removable, changes: Partial<RemoveAllMachineKeysOptio
   const { balancers, configuration } = fixture;
   const answer = (accepts: boolean) => Promise.resolve(accepts ? "accepted" as const : "rejected" as const);
   return settleWith(configuration.clock, removeAllMachineKeys({ ...configuration,
-    docker: async (...args) => args[0][0] === "container" && args[0][1] === "ls" ? noContainers : await configuration.docker(...args),
+    docker: async (...args) => args[0][1] === "ls" ? noContainers : await configuration.docker(...args),
     limitMilliseconds: 600_000, rejectionProbes: {
     claude: (_port, key) => answer(balancers.teamClaudeAccepts(key)),
     codex: (_port, key) => answer(!balancers.codexAuth || balancers.codexAccepts(key)),
@@ -1095,6 +1095,7 @@ void test("a three-gateway retry promotes the stand-in owner and keeps refusal p
   const second = await sweep();
   assert.deepEqual(fixture.read().keys.map(entry => entry.nodeId), ["laptop"]);
   assert.equal(second.complete, true);
+  assert.equal(fixture.read().keys.every(entry => "key" in entry), true);
   for (const gateway of Object.values(second.gateways)) {
     assert.equal(gateway.state, "cleared");
     if (gateway.state === "cleared") assert.deepEqual(gateway.removed, [{ name, proof: "refused" }]);
@@ -1164,11 +1165,72 @@ void test("a sweep that spends its remaining time on the final read cannot repor
   const limitMilliseconds = 60_000;
   const result = await takeOver(fixture, { limitMilliseconds, docker: async (...args) => {
     if (args[0][1] !== "ls") return await fixture.balancers.docker(...args);
-    fixture.configuration.clock.advance(limitMilliseconds);
+    if (args[0][0] === "volume") fixture.configuration.clock.advance(limitMilliseconds);
     return noContainers;
   } });
   assert.equal(result.complete, false);
   assert.deepEqual(result.gateways.gemini, { state: "unconfirmed", reason: "deadline-expired", keys: [] });
+});
+
+void test("an orphaned gateway volume prevents a sweep from completing", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  fixture.seed();
+  const before = readFileSync(fixture.path);
+  const docker: DockerRunner = async args => args[0] === "volume"
+    ? { exitCode: 0, stdout: "teamclaude-data\ncodex-lb-data\ncliproxyapi-data\n" } : noContainers;
+  const result = await takeOver(fixture, { ports: {}, docker });
+  assert.equal(result.complete, false);
+  for (const gateway of Object.values(result.gateways)) {
+    assert.deepEqual(gateway, { state: "unreadable", reason: "gateway-volume-without-container", keys: [] });
+  }
+  assert.equal(readFileSync(fixture.path).equals(before), true);
+});
+
+void test("a sweep confirms absence when both container and volume inventories are empty", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  const inventories: string[] = [];
+  const result = await takeOver(fixture, { ports: {}, docker: async args => {
+    inventories.push(args[0]!);
+    return noContainers;
+  } });
+  assert.deepEqual(inventories, ["container", "volume"]);
+  assert.equal(result.complete, true);
+  for (const gateway of Object.values(result.gateways)) assert.deepEqual(gateway, { state: "absent" });
+});
+
+void test("a failed volume inventory cannot prove gateway absence", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  const result = await takeOver(fixture, { ports: {}, docker: async args =>
+    args[0] === "volume" ? { exitCode: 1, stdout: "" } : noContainers });
+  assert.equal(result.complete, false);
+  for (const gateway of Object.values(result.gateways)) {
+    assert.deepEqual(gateway, { state: "unreadable", reason: "gateway-volumes-unreadable", keys: [] });
+  }
+});
+
+void test("a late final read preserves a gateway's existing failure reason", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  const limitMilliseconds = 60_000;
+  const result = await takeOver(fixture, { ports: {}, limitMilliseconds, docker: async args => {
+    if (args[0] === "container") {
+      fixture.configuration.clock.advance(limitMilliseconds);
+      return { exitCode: 0, stdout: MODEL_GATEWAY_CONTAINER_NAMES.gemini };
+    }
+    return noContainers;
+  } });
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.gateways.gemini, { state: "unreadable", reason: "gateway-install-not-found", keys: [] });
+});
+
+void test("a failed Gemini ownership write leaves the generated key in the gateway", options, async context => {
+  const fixture = await geminiFixture(context, async () => { throw new Error("fixture record write failed"); });
+  const key = "cairn-gw-" + "d".repeat(48);
+  fixture.active.add(key);
+  const result = await removeAllMachineKeys({ ...fixture.settings, ports: {}, limitMilliseconds: 600_000 });
+  assert.equal(result.complete, false);
+  assert.deepEqual(result.gateways.gemini, { state: "unreadable", reason: "store-unreadable", keys: [] });
+  assert.equal(fixture.state.writes, 0);
+  assert.equal(fixture.active.has(key), true);
 });
 
 void test("a partial sweep retains the raw key for a later refusal from Codex", options, async context => {

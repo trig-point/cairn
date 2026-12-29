@@ -1,6 +1,7 @@
 import { request } from "node:http";
 import { connect } from "node:net";
 import type { ModelBalancerId } from "@cairn/contract/config";
+import { transportDebugEnabled } from "@cairn/host-service";
 
 /** "rejected" only for the balancer's own auth refusal; a probe that could not tell is "unknown". */
 export type KeyVerdict = "accepted" | "rejected" | "unknown";
@@ -70,15 +71,12 @@ export const teamClaudeVerdict = async (port: number, key: string, timeoutMillis
 export const codexLbVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
   signal?: AbortSignal): Promise<KeyVerdict> => catalogVerdict(CODEX_LB_CATALOG_PATH, port, key, timeoutMilliseconds, signal);
 
-export async function geminiVerdict(port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
-  signal?: AbortSignal): Promise<KeyVerdict> {
-  const { assertCliproxyDebugSafe } = await import("@cairn/host-service/cliproxy-management");
-  try { assertCliproxyDebugSafe(); } catch { return "unknown"; }
-  return await catalogVerdict("/v1beta/models", port, key, timeoutMilliseconds, signal);
-}
+export const geminiVerdict = (port: number, key: string, timeoutMilliseconds = PROBE_TIMEOUT_MILLISECONDS,
+  signal?: AbortSignal): Promise<KeyVerdict> => catalogVerdict("/v1beta/models", port, key, timeoutMilliseconds, signal);
 
 const catalogVerdict = (path: string, port: number, key: string, timeoutMilliseconds: number,
   signal?: AbortSignal): Promise<KeyVerdict> => new Promise((settle) => {
+  if (transportDebugEnabled()) { settle("unknown"); return; }
   const deadline = AbortSignal.timeout(Math.floor(timeoutMilliseconds));
   const probe = request({
     host: "127.0.0.1",

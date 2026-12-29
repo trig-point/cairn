@@ -39,12 +39,12 @@ async function reloaded() {
 }
 
 // Only a take-over asks: the names of the entries that are not Cairn's.
-function others(entries) {
+function others(entries, keyless) {
   if (!INPUT.others) return {};
   const left = entries.filter((entry) => !certified(entry)
     && !(typeof entry?.name === "string" && entry.name.startsWith(INPUT.placeholderPrefix)));
   const names = left.map((entry) => entry?.name).filter((name) => typeof name === "string" && name !== "");
-  return { others: names, unnamed: left.length - names.length };
+  return { others: names, unnamed: left.length - names.length, keyless };
 }
 
 function listing(entries) {
@@ -67,12 +67,15 @@ async function run() {
       return { entries: entriesOf(await config.loadConfig()).filter(certified).map((entry) => ({ name: entry.name, key: entry.key })) };
     }
     if (INPUT.op === "list") {
-      const before = JSON.stringify(entriesOf(await config.loadConfig()));
+      const before = await config.loadConfig();
       if (!await reloaded()) return { unavailable: true };
       const loaded = await config.loadConfig();
       const after = entriesOf(loaded);
       const unmarked = Object.hasOwn(loaded ?? {}, POOL_QUOTA_MARKER) ? {} : { poolQuotaUnmarked: true };
-      return JSON.stringify(after) === before ? { entries: listing(after), ...others(after), ...unmarked } : { unavailable: true, ...unmarked };
+      const keyless = !loaded?.proxy?.apiKey && !after.some(usable);
+      const stable = JSON.stringify(after) === JSON.stringify(entriesOf(before))
+        && (!INPUT.others || Boolean(before?.proxy?.apiKey) === Boolean(loaded?.proxy?.apiKey));
+      return stable ? { entries: listing(after), ...others(after, keyless), ...unmarked } : { unavailable: true, ...unmarked };
     }
     // TeamClaude writes false into every new config, so only the marker tells a person's later false from that default.
     if (INPUT.op === "pool-quota") {

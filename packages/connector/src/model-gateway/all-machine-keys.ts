@@ -1,5 +1,5 @@
 import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config";
-import { gatewayKeyName, type GatewayKeyRemoval } from "@cairn/contract/fleet";
+import { gatewayKeyName, type GatewayKeyRemoval, type GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
 import { systemClock } from "@cairn/model-relay";
 import { BalancerKeyAdmin, type BalancerKeyAdminOptions, type MachineKeySweep } from "./balancer-keys.ts";
 
@@ -27,29 +27,35 @@ export async function removeAllMachineKeys(options: RemoveAllMachineKeysOptions)
     codex: gatewayState("codex", sweep, options),
     gemini: gatewayState("gemini", sweep, options),
   } satisfies Record<ModelBalancerId, GatewayKeyRemovalState>;
-  if (sweep.expiredAt !== undefined) {
+  const verified = MODEL_BALANCER_IDS.every(balancer => gateways[balancer].state === "cleared" || gateways[balancer].state === "absent");
+  if (verified && sweep.expiredAt !== undefined) {
     const balancer = sweep.expiredAt;
     gateways[balancer] = { state: "unconfirmed", reason: "deadline-expired", keys: named(latestRemovals(balancer, sweep)) };
   }
-  return { complete: MODEL_BALANCER_IDS.every(balancer => {
-    const { state } = gateways[balancer];
-    return state === "cleared" || state === "absent";
-  }), gateways };
+  return { complete: verified && sweep.expiredAt === undefined, gateways };
 }
 
 function gatewayState(balancer: ModelBalancerId, sweep: MachineKeySweep, options: RemoveAllMachineKeysOptions): GatewayKeyRemovalState {
   const removals = latestRemovals(balancer, sweep);
   const failed = (state: "unreadable" | "unconfirmed", reason: string, keys = named(removals)) => ({ state, reason, keys });
-  if (sweep.absent.includes(balancer)) return { state: "absent" };
   const last = sweep.passes.at(-1);
   if (last?.kind !== "ok") return failed("unreadable", last?.code ?? "no time was left");
+  const inventory = sweep.inventory[balancer];
+  if (inventory !== undefined) return inventory === "absent" ? { state: "absent" } : failed("unreadable", inventory);
+  return checkedGatewayState(balancer, sweep, options, removals, failed, last.value);
+}
+
+function checkedGatewayState(balancer: ModelBalancerId, sweep: MachineKeySweep, options: RemoveAllMachineKeysOptions,
+  removals: readonly GatewayKeyRemoval[], failed: (state: "unreadable" | "unconfirmed", reason: string, keys?: string[]) => GatewayKeyRemovalState,
+  result: GatewayKeysReconcileActionResult,
+): GatewayKeyRemovalState {
   if (balancer === "gemini") {
     // A pass that names no set of expected gateways had an unreadable install record.
-    if (last.value.expected === undefined) return failed("unreadable", "install-unreadable");
-    if (!last.value.expected.includes("gemini")) return failed("unreadable", "gateway-install-not-found");
+    if (result.expected === undefined) return failed("unreadable", "install-unreadable");
+    if (!result.expected.includes("gemini")) return failed("unreadable", "gateway-install-not-found");
   }
   if (balancer !== "gemini" && options.ports[balancer] === undefined) return failed("unreadable", "gateway-port-not-configured");
-  const listing = last.value[balancer];
+  const listing = result[balancer];
   if (listing?.available !== true) {
     return failed(listing?.failure === "delete-unconfirmed" ? "unconfirmed" : "unreadable", listing?.failure ?? "no answer");
   }

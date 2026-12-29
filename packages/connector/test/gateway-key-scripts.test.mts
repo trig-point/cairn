@@ -374,10 +374,27 @@ void test("TeamClaude script: a take-over's list also names the entries that are
   const rig = await teamClaudeRig({ port: 3456, clientKeys: [OPERATOR, placeholder, { key: "fixture-unnamed-key-0001" }, { name: WRONG, key: OTHER }] });
   try {
     const reply = await rig.run({ op: "list", others: true, placeholderPrefix: GATEWAY_KEY_PLACEHOLDER_PREFIX });
-    assert.deepEqual(JSON.parse(reply.stdout), { entries: [], others: [OPERATOR.name, WRONG], unnamed: 1 });
+    assert.deepEqual(JSON.parse(reply.stdout), { entries: [], others: [OPERATOR.name, WRONG], unnamed: 1, keyless: false });
     assert.ok(noKeyIn(reply, OTHER, OPERATOR.key, placeholder.key));
   } finally {
     await rig.close();
+  }
+});
+
+void test("TeamClaude script reports a take-over list as keyless only without usable credentials", options, async () => {
+  for (const [proxy, keyless] of [
+    [{ clientKeys: [] }, true],
+    [{ clientKeys: [{ name: " ", key: KEY }] }, true],
+    [{ apiKey: KEY, clientKeys: [] }, false],
+    [{ clientKeys: [OPERATOR] }, false],
+  ] as const) {
+    const rig = await teamClaudeRig(proxy);
+    try {
+      const reply = await rig.run({ op: "list", others: true, placeholderPrefix: GATEWAY_KEY_PLACEHOLDER_PREFIX });
+      assert.equal(JSON.parse(reply.stdout).keyless === true, keyless);
+    } finally {
+      await rig.close();
+    }
   }
 });
 
