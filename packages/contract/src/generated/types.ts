@@ -2573,7 +2573,7 @@ export type AgentFeedStatusMessage = {
   } | undefined;
   codexModelEfforts?: Array<{
     model: string;
-    efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra">;
+    efforts: Array<"low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal">;
   }> | undefined;
   agentCliPresence?: {
     claude?: "present" | "missing" | undefined;
