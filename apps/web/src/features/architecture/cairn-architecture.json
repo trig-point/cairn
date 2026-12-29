@@ -2985,12 +2985,7 @@
             "github",
             "linear",
             "chat-webhooks",
-            "ntfy"
-          ]
-        },
-        {
-          "name": "Reset trackers",
-          "boxes": [
+            "ntfy",
             "reset-trackers"
           ]
         }

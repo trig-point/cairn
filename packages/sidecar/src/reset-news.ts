@@ -1,13 +1,14 @@
 import {
   RESET_NEWS_SOURCES, RESET_PROVIDER_NAMES, type ResetNewsStatus, type ResetProvider,
 } from "@cairn/contract/fleet";
-import { openWalStore } from "./director-inbox.ts";
+import { inTransaction, openWalStore } from "./director-inbox.ts";
 
 const USER_AGENT = "limit-reset-reader";
 export const RESET_NEWS_CHECK_INTERVAL_MS = 60_000;
 const HOUR = 60 * RESET_NEWS_CHECK_INTERVAL_MS;
 const MAX_BYTES = 128 * 1024;
 const EARLY_DROP_POINTS = 25;
+const CONFIRMATION_WINDOW = 48 * HOUR;
 const NEARLY_FULL_PERCENT_USED = 10;
 
 type SourceId = keyof typeof RESET_NEWS_SOURCES;
@@ -24,6 +25,12 @@ type Parsed = { providers: ResetProvider[]; events: Event[] };
 type Reading = Parsed & { id: SourceId };
 type Joined = { event: Event; sources: Set<SourceId>; newEvent: boolean };
 type Week = { label: string; used: number; measuredAt: number; refreshAt: number; stable: boolean };
+type WeekUpdate = { week: Week; key: string; before: Record<string, unknown> | undefined };
+
+function isEarlyDrop({ week, before }: WeekUpdate): boolean {
+  return before !== undefined && week.used <= NEARLY_FULL_PERCENT_USED
+    && Number(before.used) - week.used >= EARLY_DROP_POINTS && Number(before.refresh) - week.measuredAt > HOUR;
+}
 type Options = {
   path: string;
   enabled: () => boolean;
@@ -32,7 +39,7 @@ type Options = {
   post: (key: string, text: string) => boolean;
   onError: (error: unknown) => void;
   now?: () => number;
-  fetch?: typeof fetch;
+  fetch?: (url: URL, options: RequestInit) => Promise<Response>;
 };
 
 const object = (value: unknown): Record<string, unknown> | undefined =>
@@ -155,6 +162,8 @@ const formatTime = (at: number) => new Intl.DateTimeFormat("en-US", {
 const schema = `
   CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, due INTEGER NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS baselines (key TEXT PRIMARY KEY, event TEXT NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS observed_reports (event TEXT PRIMARY KEY) STRICT;
+  CREATE TABLE IF NOT EXISTS awaiting_confirmation (provider TEXT PRIMARY KEY, event TEXT NOT NULL, observed INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0) STRICT;
   CREATE TABLE IF NOT EXISTS weeks (key TEXT PRIMARY KEY, used REAL NOT NULL, measured INTEGER NOT NULL, refresh INTEGER NOT NULL) STRICT;
 `;
 type Database = ReturnType<typeof openWalStore>;
@@ -188,12 +197,12 @@ export class ResetNews {
       if (providers.length === 0) return;
       const now = (this.options.now ?? Date.now)();
       const database = this.database ??= openWalStore(this.options.path, "reset news", schema);
-      const results = await Promise.all(SOURCES.map(source => source.id === "when" && providers.every(provider => provider === "musecode")
-        ? undefined : this.pollSource(database, source, now)));
+      const applicable = SOURCES.filter(source => source.id !== "when" || providers.some(provider => provider !== "musecode"));
+      const results = await Promise.all(applicable.map(source => this.pollSource(database, source, now)));
       if (this.stop.signal.aborted) return;
       const current = this.options.providers().filter(provider => providers.includes(provider));
-      this.publish(database, current, results);
-      this.observeWeeks(database, current);
+      this.publish(database, current, results, now);
+      this.observeWeeks(database, current, now);
     } catch (error) {
       if (!this.stop.signal.aborted) this.options.onError(error);
     } finally {
@@ -249,7 +258,7 @@ export class ResetNews {
     }
   }
 
-  private publish(database: Database, providers: ResetProvider[], results: (Reading | undefined)[]): void {
+  private publish(database: Database, providers: ResetProvider[], results: (Reading | undefined)[], now: number): void {
     const pending = new Map<string, Joined>();
     for (const result of results) {
       if (result === undefined) continue;
@@ -258,10 +267,20 @@ export class ResetNews {
       }
     }
     const saveBaseline = database.prepare("UPDATE baselines SET event = ? WHERE key = ?");
-    const now = (this.options.now ?? Date.now)();
+    const rememberReport = database.prepare("INSERT OR IGNORE INTO observed_reports VALUES (?)");
+    const awaitConfirmation = database.prepare(`
+      INSERT INTO awaiting_confirmation (provider, event, observed) VALUES (?, ?, ?)
+      ON CONFLICT(provider) DO UPDATE SET event = excluded.event, observed = excluded.observed, confirmed = 0
+      WHERE event <> excluded.event
+    `);
     for (const [id, { event, sources, newEvent }] of pending) {
       if (event.kind === "banked" && (event.at ?? 0) <= now) continue;
       if (!newEvent || !this.options.post(id, this.notice(event, sources, database))) continue;
+      if (event.kind === "landed" || event.kind === "announced") {
+        inTransaction(database, () => {
+          if (rememberReport.run(id).changes !== 0) awaitConfirmation.run(event.provider, id, now);
+        });
+      }
       if (event.kind === "announced") continue;
       for (const source of sources) saveBaseline.run(event.key, `${source}:${event.provider}`);
     }
@@ -288,25 +307,35 @@ export class ResetNews {
     })].filter(line => line !== undefined).join("\n");
   }
 
-  private observeWeeks(database: Database, providers: ResetProvider[]): void {
+  private observeWeeks(database: Database, providers: ResetProvider[], now: number): void {
     const previous = database.prepare("SELECT used, measured, refresh FROM weeks WHERE key = ?");
     const save = database.prepare("INSERT OR REPLACE INTO weeks VALUES (?, ?, ?, ?)");
     for (const provider of providers) {
-      const si = this.readings.get("si");
-      const when = this.readings.get("when");
-      if (!si?.providers.includes(provider) || !when?.providers.includes(provider)) continue;
-      const reported = Math.max(0, ...[...si.events, ...when.events]
-        .filter(event => event.provider === provider && event.kind === "landed").map(event => event.at ?? 0));
-      for (const week of this.options.weeks(provider).filter(row => row.stable)) {
+      const weeks = this.options.weeks(provider).filter(row => row.stable);
+      const updates = weeks.flatMap(week => {
         const key = JSON.stringify([provider, week.label]);
         const before = previous.get(key);
-        if (before !== undefined && week.measuredAt <= Number(before.measured)) continue;
-        if (before !== undefined && week.used <= NEARLY_FULL_PERCENT_USED && Number(before.used) - week.used >= EARLY_DROP_POINTS
-          && Number(before.refresh) - week.measuredAt > HOUR && reported < Number(before.measured)
-          && !this.options.post(`observed:${key}:${week.measuredAt}`, `${RESET_PROVIDER_NAMES[provider]} looks like a reset, no site reports it.\n${week.label}: ${Math.round(Number(before.used))}% to ${Math.round(week.used)}% weekly use.`)) continue;
-        save.run(key, week.used, week.measuredAt, week.refreshAt);
-      }
+        if (before !== undefined && week.measuredAt <= Number(before.measured)) return [];
+        return [{ week, key, before }];
+      });
+      const drops = updates.filter(isEarlyDrop);
+      if (drops.length > 0 && !this.postWeeklyDrop(database, provider, drops, now)) continue;
+      for (const { week, key } of updates) save.run(key, week.used, week.measuredAt, week.refreshAt);
     }
+  }
+
+  private postWeeklyDrop(database: Database, provider: ResetProvider, drops: WeekUpdate[], now: number): boolean {
+    const report = database.prepare("SELECT event, observed, confirmed FROM awaiting_confirmation WHERE provider = ?").get(provider);
+    const related = report !== undefined && now < Number(report.observed) + CONFIRMATION_WINDOW;
+    if (related && report.confirmed === 1) return true;
+    if (!related && ![...this.readings.values()].some(reading => reading.providers.includes(provider))) return false;
+    const name = RESET_PROVIDER_NAMES[provider];
+    const heading = related ? `${name} reset landed.` : `${name} looks like a reset, no site reports it.`;
+    const id = related ? String(report.event) : Math.max(...drops.map(({ week }) => week.measuredAt));
+    const changes = drops.map(({ week, before }) => `${week.label}: ${Math.round(Number(before?.used))}% to ${Math.round(week.used)}% weekly use.`);
+    if (!this.options.post(`observed:${provider}:${id}`, [heading, ...changes].join("\n"))) return false;
+    if (related) database.prepare("UPDATE awaiting_confirmation SET confirmed = 1 WHERE provider = ?").run(provider);
+    return true;
   }
 
   close(): void {
