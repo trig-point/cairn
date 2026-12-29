@@ -124,12 +124,9 @@ async function liveObjects(docker: ModelGatewayDockerAdapter, gateway: ModelGate
   const volumes: { name: string; created: boolean }[] = [];
   for (const resource of gateway.resources) {
     if (resource.kind === "volume") {
-      const listed = await docker.run(["volume", "ls", "--quiet", "--filter", `name=^${resource.name}$`]);
-      if (listed.exitCode !== 0) return refusal(`Docker volume ${resource.name} could not be read. Run: ${COMMAND} ${KEEP_OPTION}`);
-      if (listed.stdout.trim() !== resource.name) return refusal(`Docker volume ${resource.name} is missing. Run cairn install, then run: ${COMMAND} ${KEEP_OPTION}`);
-      const label = await volumeLabelState(docker, resource.name);
-      if (label === "unread") return refusal(`Docker volume ${resource.name} could not be read. Run: ${COMMAND} ${KEEP_OPTION}`);
-      volumes.push({ name: resource.name, created: resource.created && label === "cairn" });
+      const volume = await liveVolume(docker, resource);
+      if ("refusal" in volume) return volume;
+      volumes.push(volume);
       continue;
     }
     const live = await inspectKept(docker, resource);
@@ -142,6 +139,15 @@ async function liveObjects(docker: ModelGatewayDockerAdapter, gateway: ModelGate
     containers.push({ ...live, created: live.created && found === "ours" });
   }
   return { containers, volumes };
+}
+
+async function liveVolume(docker: ModelGatewayDockerAdapter, resource: Objects["volumes"][number]): Promise<Readonly<{ refusal: string }> | Objects["volumes"][number]> {
+  const listed = await docker.run(["volume", "ls", "--quiet", "--filter", `name=^${resource.name}$`]);
+  if (listed.exitCode !== 0) return refusal(`Docker volume ${resource.name} could not be read. Run: ${COMMAND} ${KEEP_OPTION}`);
+  if (listed.stdout.trim() !== resource.name) return refusal(`Docker volume ${resource.name} is missing. Run cairn install, then run: ${COMMAND} ${KEEP_OPTION}`);
+  const label = await volumeLabelState(docker, resource.name);
+  if (label === "unread") return refusal(`Docker volume ${resource.name} could not be read. Run: ${COMMAND} ${KEEP_OPTION}`);
+  return { name: resource.name, created: resource.created && label === "cairn" };
 }
 
 async function planKept(inputs: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ manifest: Omit<KeptManifest, "files">; sources: readonly Source[] }>> {

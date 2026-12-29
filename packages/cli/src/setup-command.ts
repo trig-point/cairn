@@ -501,12 +501,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     refuseUnnamedExpectation(values);
     const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
     if (confirmSaved) refuseConfirmConflict(values, selected);
-    // `check` and `connect` refuse the flag with their own lines.
-    requireSetup(values["take-over-herdr"] !== true || selected !== "agents", "--take-over-herdr goes with install or the full setup.");
-    if (values["claude-gateway-port"] !== undefined || values["codex-gateway-port"] !== undefined || values["gemini-gateway-port"] !== undefined) {
-      requireSetup(selected !== "agents" && selected !== "check" && !values["print-join"] && !values["save-admit-line"],
-        "Use gateway client ports with setup, install or connect.");
-    }
+    validateSetupOptions(values, selected);
     const jobs = adoptJobs(values["adopt-connector"], values["adopt-herdr"]);
     if (jobs !== undefined) requireLegacySelection(legacySetup.expected, { role: "member", nodeId: "" });
     // The handoff takes the setup lock itself and recovers its own journal, so it runs before both.
@@ -542,6 +537,15 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
       return runSetupInvocation(selected, values, lockedAnswers, options, prompt, signal, suspendQuestions, heldLock, folders, legacySetup,
         readError !== undefined);
     });
+}
+
+function validateSetupOptions(values: SetupValues, selected: SetupPart | undefined): void {
+  // `check` and `connect` refuse the flag with their own lines.
+  requireSetup(values["take-over-herdr"] !== true || selected !== "agents", "--take-over-herdr goes with install or the full setup.");
+  if (values["claude-gateway-port"] !== undefined || values["codex-gateway-port"] !== undefined || values["gemini-gateway-port"] !== undefined) {
+    requireSetup(selected !== "agents" && selected !== "check" && !values["print-join"] && !values["save-admit-line"],
+      "Use gateway client ports with setup, install or connect.");
+  }
 }
 
 async function refuseKeptGateways({ environment }: SetupCommandOptions): Promise<void> {
