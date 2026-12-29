@@ -21,7 +21,6 @@ import {
 } from "@cairn/contract";
 
 import { webConfig } from "../../app/config.ts";
-import { setDroppedSpawnDraft, takeRestoredSpawnDraft } from "../../shared/keptDrafts.ts";
 import { AGENT_NAME_MAX_LENGTH, committedAgentName, normalizeAgentNameInput } from "../../shared/agentNameInput.ts";
 import {
   machineUnavailableLabel,
@@ -483,18 +482,17 @@ export interface SpawnDraftStorage {
 export function readStoredSpawnDraft(
   storage: SpawnDraftStorage | undefined = browserSessionStorage(),
 ): Partial<SpawnDraft> {
-  const restored = takeRestoredSpawnDraft();
   if (storage === undefined) {
-    return restored ?? {};
+    return {};
   }
   const rawDraft = storage.getItem(webConfig.spawnDraftStorageKey);
   if (rawDraft === null) {
-    return restored ?? {};
+    return {};
   }
   try {
     const parsedDraft: unknown = JSON.parse(rawDraft) as unknown;
     if (!isRecord(parsedDraft)) {
-      return restored ?? {};
+      return {};
     }
     return {
       ...(typeof parsedDraft.machine === "string" ? { machine: parsedDraft.machine } : {}),
@@ -512,10 +510,9 @@ export function readStoredSpawnDraft(
         ? { parentNodeId: parsedDraft.parentNodeId }
         : {}),
       ...(parsedDraft.orchestrator === true ? { orchestrator: true } : {}),
-      ...restored,
     };
   } catch {
-    return restored ?? {};
+    return {};
   }
 }
 
@@ -668,10 +665,10 @@ export class SpawnStateStore {
     return this.records.get(requestId);
   }
 
-  /** True while a spawn request can still receive its reply. */
+  /** True while the latest spawn request is in flight or dropped without a reply. */
   public hasPending(): boolean {
-    const record = this.latest === null ? undefined : this.records.get(this.latest);
-    return record?.status === "pending";
+    const status = this.latest === null ? undefined : this.records.get(this.latest)?.status;
+    return status === "pending" || status === "unknown";
   }
 
   public get activeRequestId(): string | null {
@@ -720,7 +717,6 @@ export class SpawnStateStore {
     }
 
     this.latest = draft.requestId;
-    setDroppedSpawnDraft(undefined);
     this.records.set(draft.requestId, {
       ...draft,
       sentAt: this.now(),
@@ -818,7 +814,6 @@ export class SpawnStateStore {
       if (record.status !== "pending") {
         continue;
       }
-      setDroppedSpawnDraft(record);
       this.records.set(requestId, {
         ...record,
         status: "unknown",

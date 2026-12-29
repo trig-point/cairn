@@ -68,16 +68,15 @@ export function createBuildRevisionRunner(options: Readonly<{
   onResult: (result: BuildRevisionCheckResult) => void;
 }>): (reconnected?: boolean) => Promise<void> {
   let running: Promise<void> | null = null;
-  let reloadPermitted = false;
-  let reconnectQueued = false;
+  let reloadPermitted = false, reconnectQueued = false;
   const run = async (): Promise<void> => {
     for (;;) {
       const result = await options.check();
       if (result.kind === "update") {
-        const allowReload = reloadPermitted;
+        const allow = reloadPermitted;
         reloadPermitted = false;
         reconnectQueued = false;
-        if (allowReload && options.onReconnectUpdate(result.revision)) return;
+        if (allow && options.onReconnectUpdate(result.revision)) return;
         options.onResult(result);
         return;
       }
@@ -89,10 +88,7 @@ export function createBuildRevisionRunner(options: Readonly<{
   };
   return (reconnected = false): Promise<void> => {
     if (reconnected) reloadPermitted = true;
-    if (running !== null) {
-      if (reconnected) reconnectQueued = true;
-      return running;
-    }
+    if (running !== null) { if (reconnected) reconnectQueued = true; return running; }
     const next = run().finally(() => { if (running === next) running = null; });
     running = next;
     return next;

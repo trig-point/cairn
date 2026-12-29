@@ -98,9 +98,7 @@ export class ComposerDrafts {
 
   /** True when a reload would lose attached pictures or an in-flight/refused picture send; never for a lost-photo note or settled sends. */
   public holdsUncarried(sendStore?: Readonly<{ get(requestId: string): Readonly<{ status: string }> | undefined }>): boolean {
-    return [...this.#drafts.values()].some((draft) =>
-      draft.images.snapshot.drafts.length > 0
-      || draft.images.snapshot.reading
+    return [...this.#drafts.values()].some((draft) => draft.images.snapshot.drafts.length > 0 || draft.images.snapshot.reading
       || draft.held.some((sent) => {
         const status = sendStore?.get(sent.requestId)?.status;
         return status === "sent" || (sent.drafts.length > 0 && status === "failed");
@@ -108,12 +106,10 @@ export class ComposerDrafts {
   }
 
   public keep(storage: Pick<Storage, "setItem">): void {
-    const composers: KeptComposerDraft[] = [...this.#drafts.values()]
-      .filter((draft) => draft.text !== "")
-      .map(({ paneKey, text, route }) => {
-        const owner = this.#owners.get(paneKey);
-        return { paneKey, text, route, ...(owner === undefined ? {} : { terminalId: owner.terminalId, occurrenceIds: [...owner.occurrenceIds] }) };
-      });
+    const composers: KeptComposerDraft[] = [...this.#drafts.values()].filter((draft) => draft.text !== "").map(({ paneKey, text, route }) => {
+      const owner = this.#owners.get(paneKey);
+      return { paneKey, text, route, ...(owner === undefined ? {} : { terminalId: owner.terminalId, occurrenceIds: [...owner.occurrenceIds] }) };
+    });
     keepDrafts(storage, composers);
   }
 
@@ -139,18 +135,11 @@ export class ComposerDrafts {
     const existing = this.#drafts.get(paneKey);
     // An unclaimed draft was opened under another agent, so the returning owner's text replaces it.
     if (existing !== undefined && (lost === null || this.#owners.has(paneKey))) {
-      if (existing.text === "" && typeof occupant.sessionId === "string") {
-        const dropped = takeDroppedPrompt(occupant.machine, occupant.sessionId);
-        if (dropped !== undefined) {
-          existing.text = dropped;
-          existing.route = "prompt";
-        }
-      }
+      const dropped = existing.text === "" && typeof occupant.sessionId === "string" ? takeDroppedPrompt(occupant.machine, occupant.sessionId) : undefined;
+      if (dropped !== undefined) { existing.text = dropped; existing.route = "prompt"; }
       return existing;
     }
-    const dropped = lost === null && typeof occupant.sessionId === "string"
-      ? takeDroppedPrompt(occupant.machine, occupant.sessionId)
-      : undefined;
+    const dropped = lost === null && typeof occupant.sessionId === "string" ? takeDroppedPrompt(occupant.machine, occupant.sessionId) : undefined;
     const created: ComposerDraft = {
       id: this.#nextId, paneKey, photoLost: lost !== null,
       text: lost?.text ?? dropped ?? "", route: lost?.route ?? (dropped === undefined ? null : "prompt"), images: this.#createImages(), held: [],
@@ -271,11 +260,8 @@ try {
   console.warn("kept drafts not read", error);
 }
 
-export function composerDraftsHoldUncarried(
-  sendStore?: Readonly<{ get(requestId: string): Readonly<{ status: string }> | undefined }>,
-): boolean {
-  return pageComposerDrafts.holdsUncarried(sendStore);
-}
+export const composerDraftsHoldUncarried = (sendStore?: Readonly<{ get(requestId: string): Readonly<{ status: string }> | undefined }>): boolean =>
+  pageComposerDrafts.holdsUncarried(sendStore);
 
 export function keepComposerDrafts(storage: Pick<Storage, "setItem">): void {
   pageComposerDrafts.keep(storage);

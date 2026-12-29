@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { applyBuildRevisionResult, createBuildRevisionRunner, type BuildRevisionNoticeState } from "../src/app/buildRevision.ts";
 import {
   changedFieldsHoldUnsentWork,
   noteChangedField,
@@ -13,18 +14,16 @@ import { ComposerDrafts } from "../src/features/agent/composerDrafts.ts";
 import { AnswerStateStore } from "../src/features/answer/state.ts";
 import { DraftImageList, hasDraftImages } from "../src/features/send/draftImages.ts";
 import { SendStateStore } from "../src/features/send/state.ts";
-import { SpawnStateStore, emptySpawnDraft, readStoredSpawnDraft } from "../src/features/spawn/state.ts";
+import { SpawnStateStore, emptySpawnDraft } from "../src/features/spawn/state.ts";
 import { createLiveFleetSocketBridge } from "../src/features/transport/useLiveFleetSource.ts";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
 import { formatHostUpdateNotice, formatTransportNotice } from "../src/shared/fleet/transport.ts";
 import {
   answerDraftKey,
   getAnswerDraft,
-  getOperatorAskDraft,
   keepDrafts,
   resetKeptDrafts,
   setAnswerDraft,
-  setOperatorAskDraft,
   takeDrafts,
 } from "../src/shared/keptDrafts.ts";
 
@@ -107,7 +106,7 @@ void test("expired sign-in and version mismatch replace an active update notice 
   }
 });
 
-void test("dropped answer, start and slash command reload the page and restore their text in the carried store", (context) => {
+void test("dropped answer and slash command reload and keep text; a dropped start keeps the banner visible", async (context) => {
   context.after(() => { resetChangedFields(); resetKeptDrafts(); });
   resetChangedFields();
   resetKeptDrafts();
@@ -117,35 +116,43 @@ void test("dropped answer, start and slash command reload the page and restore t
   const spawnStore = new SpawnStateStore();
   const composers = new ComposerDrafts(() => new DraftImageList(fakePreviews));
   let reloads = 0;
+  let notice: BuildRevisionNoticeState = null;
   const page: UpdateReload = {
     storage,
     hasUncarriedWork: () => sendStore.hasPending() || answerStore.hasPending() || spawnStore.hasPending() || composers.holdsUncarried(sendStore),
     keepDrafts: (target) => composers.keep(target),
     reload: () => { reloads += 1; },
   };
+  const runner = createBuildRevisionRunner({
+    check: () => Promise.resolve({ kind: "update", revision: "b1" }),
+    onReconnectUpdate: (revision) => reloadForBuild(revision, page),
+    onResult: (result) => { notice = applyBuildRevisionResult(notice, result); },
+  });
 
+  // A dropped start is not carried: it holds off reload so the banner stays visible and the start remains.
+  spawnStore.begin({ ...emptySpawnDraft, machine: "m1", name: "lane-a", kind: "codex", workingDirectory: "/repo", ticket: "CAI-7340", requestId: "sp1" });
+  spawnStore.markConnectionLost();
+  await runner(true);
+  assert.equal(reloads, 0, "dropped start keeps the page from reloading");
+  assert.deepEqual(notice, { revision: "b1", dismissed: false }, "banner stays visible when reload is held off");
+  assert.equal(spawnStore.get("sp1")?.name, "lane-a");
+  spawnStore.begin({ ...emptySpawnDraft, machine: "m1", name: "lane-a", kind: "codex", workingDirectory: "/repo", requestId: "sp2" });
+  spawnStore.receive({ type: "error", requestId: "sp2", code: "validation-failed", message: "bad" });
+
+  // A dropped slash command and dropped answer return to the carried store, reload once, and restore text.
   sendStore.begin({ requestId: "s1", kind: "prompt", nodeId: "m1", sessionId: "sess-1", text: "/compact" });
   answerStore.begin({ requestId: "a1", nodeId: "m1", sessionId: "sess-1", agentId: "ag-1", questionId: "q-1", answer: "option two" });
-  spawnStore.begin({ ...emptySpawnDraft, machine: "m1", name: "lane-a", kind: "codex", workingDirectory: "/repo", ticket: "CAI-7340", paidKey: "secret-key", bypass: true, requestId: "sp1" });
-  assert.equal(reloadForBuild("b1", page), false, "in-flight requests hold off reload while status is sent/pending");
-
+  assert.equal(reloadForBuild("b1", page), false, "in-flight requests hold off reload while status is sent");
   sendStore.markConnectionLost();
   answerStore.markConnectionLost();
-  spawnStore.markConnectionLost();
-  assert.equal(reloadForBuild("b1", page), true, "dropped requests return to the draft store and let the page reload");
+  assert.equal(reloadForBuild("b1", page), true, "dropped answer and slash command reload the page");
   assert.equal(reloads, 1);
-  assert.equal(storage.allText().includes("secret-key"), false, "paidKey is never written to storage");
 
-  // Simulate page load reading the one carried store once.
   resetKeptDrafts();
   const afterReload = new ComposerDrafts(() => new DraftImageList(fakePreviews));
   afterReload.restore(storage);
   assert.equal(afterReload.draftFor({ machine: "m1", paneId: "p1", id: "ag-1", sessionId: "sess-1" }).text, "/compact");
   assert.equal(getAnswerDraft(answerDraftKey("m1", "sess-1", "q-1")), "option two");
-  assert.deepEqual(readStoredSpawnDraft(storage), {
-    machine: "m1", name: "lane-a", kind: "codex", model: "", effort: "",
-    workingDirectory: "/repo", parentAgentId: null, parentNodeId: null, ticket: "CAI-7340",
-  });
 });
 
 void test("a settled prompt on another agent, a lost-photo note, and a saved template name never stop the reload", async (context) => {
@@ -162,7 +169,6 @@ void test("a settled prompt on another agent, a lost-photo note, and a saved tem
   sendStore.receive({ type: "prompt.accepted", requestId: "p1", nodeId: "m1", sessionId: "s1", epoch: 1, startedBy: "working" });
   assert.equal(composers.holdsUncarried(sendStore), false, "settled held prompt and lost-photo note do not block reload");
 
-  // Template name typed, then cleared back to empty after saving; pre-filled field reset to initial value; closed form unmounted.
   const templateField = stubField({ value: "", defaultValue: "" });
   noteFieldFocus(templateField);
   templateField.value = "m5-dev";
@@ -184,7 +190,6 @@ void test("a settled prompt on another agent, a lost-photo note, and a saved tem
   closedFormField.isConnected = false;
   assert.equal(changedFieldsHoldUnsentWork(), false, "a closed form no longer stops reload");
 
-  // An attached picture in DraftImageList blocks reload until disposed.
   const images = new DraftImageList(fakePreviews, () => Promise.resolve({
     id: "img-1", name: "shot.png", imageType: "png", byteLength: 10, previewUrl: "blob:test", data: "AA==",
   }));
@@ -206,44 +211,53 @@ void test("a settled prompt on another agent, a lost-photo note, and a saved tem
   assert.equal(reloads, 1);
 });
 
-void test("a typed answer while the question box is away and a picked operator-ask option survive reload, while passwords never enter storage", (context) => {
+void test("an off-screen answer survives reload; operator-ask option, password and picked file keep the banner and never enter storage", async (context) => {
   context.after(() => { resetChangedFields(); resetKeptDrafts(); });
   resetChangedFields();
   resetKeptDrafts();
   const storage = memory();
   let reloads = 0;
+  let notice: BuildRevisionNoticeState = null;
   const page: UpdateReload = {
     storage,
     hasUncarriedWork: () => false,
     keepDrafts: (target) => keepDrafts(target),
     reload: () => { reloads += 1; },
   };
+  const runner = createBuildRevisionRunner({
+    check: () => Promise.resolve({ kind: "update", revision: "b3" }),
+    onReconnectUpdate: (revision) => reloadForBuild(revision, page),
+    onResult: (result) => { notice = applyBuildRevisionResult(notice, result); },
+  });
 
-  // Password field holds off reload and its value is never written into storage.
+  // Operator-ask picked option without text marks the form with data-unsent-work so reload holds and banner stays.
+  assert.equal(changedFieldsHoldUnsentWork(() => true), true, "picked operator-ask option holds off reload");
+
+  // Operator-ask typed reply or password field holds off reload with the banner visible, and never enters storage.
   const password = stubField({ type: "password", value: "my-passphrase-value" });
   noteChangedField(password);
-  assert.equal(reloadForBuild("b3", page), false, "a password field counts as unsent work");
+  await runner(true);
+  assert.equal(reloads, 0, "a password field counts as unsent work");
+  assert.deepEqual(notice, { revision: "b3", dismissed: false }, "banner stays visible when password holds reload");
   keepDrafts(storage);
   assert.equal(storage.allText().includes("my-passphrase-value"), false, "password text is never written to storage");
   password.value = "";
 
-  // File input with a picked file holds off reload until cleared.
+  // File input with a picked file holds off reload even inside a carried form.
   const fileInput = stubField({ type: "file", files: { length: 1 }, matching: ["[data-carried-draft]"] });
   noteChangedField(fileInput);
   assert.equal(reloadForBuild("b3", page), false, "a picked file blocks reload even inside a carried form");
   fileInput.files = { length: 0 };
 
-  // Typed answer while question box is away (unmounted) + operator ask picked option without text both survive reload.
+  // Typed answer while the question box is away survives reload.
   const key = answerDraftKey("m1", "s1", "q-away");
   setAnswerDraft(key, "use plan B");
-  setOperatorAskDraft("ask-42", { reply: "", option: { choice: "Approve", updatedAt: "2026-01-01T00:00:00.000Z" } });
   assert.equal(reloadForBuild("b3", page), true);
   assert.equal(reloads, 1);
 
   resetKeptDrafts();
   takeDrafts(storage);
   assert.equal(getAnswerDraft(key), "use plan B", "typed answer survives reload even while question box was away");
-  assert.deepEqual(getOperatorAskDraft("ask-42"), { reply: "", option: { choice: "Approve", updatedAt: "2026-01-01T00:00:00.000Z" } });
 });
 
 void test("half-written composer text and its terminal are kept for the page that loads next, and read once", (context) => {

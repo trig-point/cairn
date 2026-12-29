@@ -1894,19 +1894,15 @@ function SurfaceHeadSlots({
   );
 }
 
-/** Moves a dropped free-text question answer back into the composer when it opens empty. */
-function restoreQuestionComposerDraft(
-  agent: AgentSurfaceProps["agent"],
-  question: AgentSurfaceProps["question"],
-  composerDraft: ComposerDraft,
-): void {
-  if (question?.acceptsText !== true || composerDraft.text !== "") return;
-  const answerKey = answerDraftKey(agent.machine, agent.sessionId, question.id);
-  const restored = getAnswerDraft(answerKey);
+/** Moves a dropped free-text question answer back into an empty composer. */
+function restoreQuestionComposerDraft(agent: AgentSurfaceProps["agent"], question: AgentSurfaceProps["question"], draft: ComposerDraft): void {
+  if (question?.acceptsText !== true || draft.text !== "") return;
+  const key = answerDraftKey(agent.machine, agent.sessionId, question.id);
+  const restored = getAnswerDraft(key);
   if (restored === "") return;
-  composerDraft.text = restored;
-  composerDraft.route = composerRouteFor(question);
-  setAnswerDraft(answerKey, "");
+  draft.text = restored;
+  draft.route = composerRouteFor(question);
+  setAnswerDraft(key, "");
 }
 
 /** Keeps the text typed for a question in the carried draft store until another question comes or an answer to it is taken. */
@@ -1914,12 +1910,8 @@ function useAnswerDraft(agent: AgentSurfaceProps["agent"], question: AgentSurfac
   const held = useRef({ key: "", text: "" });
   const key = question == null ? null : answerDraftKey(agent.machine, agent.sessionId, question.id);
   const taken = question != null && record?.questionId === question.id && record.status === "accepted";
-  if (key !== null && taken) {
-    setAnswerDraft(key, "");
-    held.current = { key, text: "" };
-  } else if (key !== null && key !== held.current.key) {
-    held.current = { key, text: getAnswerDraft(key) };
-  }
+  if (key !== null && taken) { setAnswerDraft(key, ""); held.current = { key, text: "" }; }
+  else if (key !== null && key !== held.current.key) held.current = { key, text: getAnswerDraft(key) };
   return held;
 }
 
@@ -1938,9 +1930,7 @@ function SurfaceQuestion({ answer, draft, wide, noticeTarget }: { answer: Answer
   const form = useAnswerForm({ ...answer, initialAnswer: draft.current.text });
   useLayoutEffect(() => {
     draft.current.text = form.answer;
-    if (draft.current.key !== undefined && draft.current.key !== "") {
-      setAnswerDraft(draft.current.key, form.answer);
-    }
+    if (draft.current.key) setAnswerDraft(draft.current.key, form.answer);
   }, [draft, form.answer]);
   // The box takes rows from the terminal, and a pane refit to fewer rows can push the question off
   // the agent screen, which closes the box. The fit waits until the box closes. CAI-3785.

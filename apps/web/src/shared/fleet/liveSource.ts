@@ -288,50 +288,23 @@ export class LiveFleetSource implements FleetSource {
     if (this.currentSnapshot.transport.update !== undefined) this.setUpdate(undefined);
   }
 
-  public setTransportState(
-    state: FleetTransportState,
-    reason?: string | null,
-    options?: Readonly<{ clearUpdate?: boolean }>,
-  ): void {
+  public setTransportState(state: FleetTransportState, reason?: string | null, options?: Readonly<{ clearUpdate?: boolean }>): void {
     const currentTransport = this.currentSnapshot.transport;
     if (state === "live") {
-      if (
-        currentTransport.state === "live"
-        && currentTransport.since === null
-        && currentTransport.reason === null
-      ) {
-        return;
-      }
+      if (currentTransport.state === "live" && currentTransport.since === null && currentTransport.reason === null) return;
       // Coming back from a lost connection is the host answering again.
       const update = currentTransport.state === "live" ? currentTransport.update : undefined;
-      if (update === undefined) {
-        this.cancelLate?.();
-        this.cancelLate = undefined;
-      }
-      this.currentSnapshot = {
-        ...this.currentSnapshot,
-        transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }) },
-      };
+      if (update === undefined) { this.cancelLate?.(); this.cancelLate = undefined; }
+      this.currentSnapshot = { ...this.currentSnapshot, transport: { state: "live", since: null, reason: null, ...(update === undefined ? {} : { update }) } };
       this.publish();
       return;
     }
-
     const since = currentTransport.since ?? this.now();
     const nextReason = reason === undefined ? currentTransport.reason : reason;
     const dropUpdate = state === "unauthenticated" || options?.clearUpdate === true;
-    if (dropUpdate) {
-      this.cancelLate?.();
-      this.cancelLate = undefined;
-    }
+    if (dropUpdate) { this.cancelLate?.(); this.cancelLate = undefined; }
     const nextUpdate = dropUpdate ? undefined : currentTransport.update;
-    if (
-      currentTransport.state === state
-      && currentTransport.since === since
-      && currentTransport.reason === nextReason
-      && currentTransport.update === nextUpdate
-    ) {
-      return;
-    }
+    if (currentTransport.state === state && currentTransport.since === since && currentTransport.reason === nextReason && currentTransport.update === nextUpdate) return;
     this.currentSnapshot = {
       ...this.currentSnapshot,
       // A lost browser connection cannot establish that its last machine sample is still current.
