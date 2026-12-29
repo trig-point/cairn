@@ -74,7 +74,7 @@
       "name": "GitHub",
       "technology": "GraphQL and REST API",
       "description": "Pull requests, checks and merges for Tracked Work, repository maps, and single pull requests and commits on request.",
-      "details": "Cairn reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, one pull request or commit on request, and merged pull requests by branch for the list of lanes' copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each repository owner has a token in the host's vault. Before recording a repository rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for repository maps.",
+      "details": "Cairn reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, single lookups, and merged pull requests by branch for lane copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each owner has a token in the host's vault. Before recording a rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for maps; the readiness ledger has a share of its own.",
       "parent": null,
       "pointers": [
         {
@@ -412,7 +412,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and credential vaults (in the Keychain on Mac). In JSON, SQLite and folders. host-state-list.ts lists them.",
+      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, readiness open pull requests, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and credential vaults (in the Keychain on Mac). In JSON, SQLite and folders. host-state-list.ts lists them.",
       "parent": "cairn",
       "pointers": [
         {
@@ -454,6 +454,10 @@
         {
           "path": "packages/sidecar/src/readiness-start-store.ts",
           "symbol": "export class ReadinessStartStore {"
+        },
+        {
+          "path": "packages/sidecar/src/readiness-open-pulls-store.ts",
+          "symbol": "export class ReadinessOpenPullsStore {"
         },
         {
           "path": "packages/sidecar/src/workflow-changes.ts",
@@ -1568,11 +1572,15 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads PRs, checks, hourly required checks and workflows",
+      "label": "Reads open PRs every 2m, checks, required checks, workflows",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
           "symbol": "response = await this.#fetch("
+        },
+        {
+          "path": "packages/sidecar/src/readiness-open-pulls.ts",
+          "symbol": "export class ReadinessOpenPullsLoop {"
         },
         {
           "path": "packages/sidecar/src/github-pull-request-lookup.ts",
