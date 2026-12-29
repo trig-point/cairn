@@ -2536,13 +2536,12 @@ void test("the board's read answers a head commit from the count of its stored r
 });
 
 void test("queryLastRounds dates a requested target branch from that branch's counted run, leaving unbranched reads unchanged", (context) => {
-  const dir = mkdtempSync(join(tmpdir(), "review-store-branch-at-"));
-  context.after(() => rmSync(dir, { recursive: true, force: true }));
-  const writer = ReviewStoreWriter.open(join(dir, "reviews.sqlite"));
-  context.after(() => writer.close());
+  const { options, open } = fixture(context);
+  provisionReviewReceipts(options);
+  const writer = open();
   let operation = 0;
-  const call = (name: ReviewHistoryOperation["name"], sent: Record<string, unknown>) => {
-    const reader = ReviewStoreReader.open(join(dir, "reviews.sqlite"));
+  const call = (name: "review_run_record" | "host_reviews", sent: object) => {
+    const reader = openReviewHistory(options);
     try {
       const operationId = `op-${operation += 1}`;
       const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "host_reviews" && { operationId }) } as ReviewHistoryOperation,

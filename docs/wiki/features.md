@@ -146,8 +146,8 @@ The director can make an agent an orchestrator without you, so a new crew's orch
 director inbox at once. It can give only **Orchestrator**, never to itself.
 
 - On a new lane: `cairn lane start --orchestrator`, run in the director's own pane. It does not work
-  with `--resume`, `--one-shot` or Muse. If the host could not record the new agent's ID, the start
-  still succeeds and says `started, role not set`.
+  with `--resume` or `--one-shot`, and for Muse it takes a Mac today. If the host could not record
+  the new agent's ID, the start still succeeds and says `started, role not set`.
 - On a running agent: `cairn director role set <agent> [--machine <node>]`, or `role clear` to take
   it back. The MCP tool is `director_role_set`; behind a Mac host's shared MCP server it names the
   command to run instead. The agent's rights change at once. Its hooks and MCP tools count it as its
@@ -532,8 +532,9 @@ arrive, the field reads `Agent decides` whenever no level is selected. When resu
 you can leave effort at the session setting or choose any level.
 
 **role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
-and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved
-template keeps it. An agent whose name ends in `-orch` starts as an orchestrator even while the form shows Lane.
+and no parent. The choice is off for a resumed conversation and a one-shot start, and a saved
+template keeps it; for Muse it takes a Mac today. An agent whose name ends in `-orch` starts as an
+orchestrator even while the form shows Lane.
 
 - **browse** opens the folder picker. Type in its box to keep only the folders in the current one
   whose names start with that text, in capital or small letters. Use the arrow keys and Enter to
@@ -717,7 +718,10 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   with no 5-hour figure is judged by its week. A missing or old reading counts as not known, except
   that a current week at 100% is full. An account that is turned off, refused or needs a sign-in
   does not share the work. A Gemini account or key whose state is not known is counted as such, and
-  an old reading says so. The last line names the time zone. `cairn usage --json` prints every
+  an old reading says so. Each Google account shows its 5-hour and weekly windows in the same form,
+  while Gemini API keys show request counts. Asking Google for a first or due reading can take up
+  to 20 seconds, and each account's reading is kept for 30 minutes before it is asked again. The
+  last line names the time zone. `cairn usage --json` prints every
   reading as JSON. A director or an orchestrator gets both through the `account_usage_read` tool.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the

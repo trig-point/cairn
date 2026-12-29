@@ -22,6 +22,7 @@ export const GOOGLE_LIMITS_ASK_AGAIN_MS = 30 * 60_000;
 export const GOOGLE_LIMITS_OLD_MS = 45 * 60_000;
 
 const noWindow = zod.strictObject({ status: zod.literal("unavailable"), reason: zod.enum(["refused", "stopped", "failed", "not-understood", "not-asked"]) });
+const hostNoWindow = zod.strictObject({ status: zod.literal("unavailable"), reason: zod.enum([...noWindow.shape.reason.options, "reading"]) });
 const measured = { percentUsed: zod.int().min(0).max(100), resetAt: timestamp.nullable(), measuredAt: timestamp };
 /** As the gateway machine stores it: `after` says a later refusal or unfinished question stopped readings. */
 const readingWindow = zod.discriminatedUnion("status", [
@@ -31,7 +32,7 @@ const readingWindow = zod.discriminatedUnion("status", [
 /** As the host answers, in the form of a Claude or Codex window. */
 const usageWindow = zod.discriminatedUnion("status", [
   zod.strictObject({ status: zod.literal("available"), ...measured, stale: zod.boolean() }),
-  noWindow,
+  hostNoWindow,
 ]);
 const accountReading = account.extend({ limits: zod.strictObject({ fiveHour: readingWindow, weekly: readingWindow }).optional() });
 const accountUsageRow = account.extend({ fiveHour: usageWindow.optional(), weekly: usageWindow.optional() });
@@ -72,10 +73,15 @@ function half<Row>(row: zod.ZodType<Row>) {
 }
 
 export const geminiUsageSchema = zod.discriminatedUnion("status", [
-  zod.strictObject({ status: zod.literal("available"), accounts: half(accountUsageRow), keys: half(key) }),
-  zod.strictObject({ status: zod.literal("unavailable"), reason: notRead }),
+  zod.strictObject({ status: zod.literal("available"), accounts: half(accountUsageRow), keys: half(key), limitsReading: zod.literal(true).optional() }),
+  zod.strictObject({ status: zod.literal("unavailable"), reason: notRead, limitsReading: zod.literal(true).optional() }),
   zod.strictObject({ status: zod.literal("not-installed") }),
 ]);
+
+/** Whether the host is still settling a Gemini limits read for this snapshot. */
+export function isGeminiLimitsReading(gemini: GeminiUsage | undefined): boolean {
+  return gemini !== undefined && gemini.status !== "not-installed" && gemini.limitsReading === true;
+}
 
 export type GeminiUsage = zod.infer<typeof geminiUsageSchema>;
 export type GeminiAccountUsage = zod.infer<typeof accountUsageRow>;

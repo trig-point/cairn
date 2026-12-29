@@ -561,7 +561,7 @@ function draftWithoutBypass(draft: SpawnDraft): SpawnDraft {
 
 /** Why the form's start cannot be an orchestrator. */
 export const orchestratorRefusal = (draft: SpawnDraft): string | undefined =>
-  orchestratorStartRefusal({ kind: draft.kind, resumed: draft.resumeSessionId !== undefined, oneShot: draft.oneShot === true });
+  orchestratorStartRefusal({ resumed: draft.resumeSessionId !== undefined, oneShot: draft.oneShot === true });
 
 /** Whether this start is sent as an orchestrator; where it cannot be, the choice is off and the start is a lane. */
 export const startsOrchestrator = (draft: SpawnDraft): boolean => draft.orchestrator === true && orchestratorRefusal(draft) === undefined;
