@@ -1119,6 +1119,10 @@
           "symbol": "queryFn: async ("
         },
         {
+          "path": "packages/sidecar/src/compose.ts",
+          "symbol": "function createGitHubAccessRoutes("
+        },
+        {
           "path": "apps/web/src/features/lifted-stops/requests.ts",
           "symbol": "const response = await fetch(path"
         }

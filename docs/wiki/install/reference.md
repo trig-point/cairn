@@ -178,7 +178,7 @@ Sidecar passphrase: <printed once>
 2. Run cloudflared tunnel create cairn; keep the printed tunnel id and credentials path.
 3. Rerun cairn install --role host --tunnel-id <uuid> --tunnel-credentials-file '<absolute path>'.
 4. Run cloudflared tunnel route dns <tunnel-id> <browser hostname> and cloudflared tunnel route dns <tunnel-id> <uplink hostname>.
-5. Create one Access application on <browser hostname> only, with one Allow policy for only your own email address. Do not allow a domain, group or everyone. Create no Access application on <uplink hostname>. Every admitted identity can control every fleet agent. Rerun with --access-team-domain and --access-audience-tag to enable the public browser address.
+5. Create one Access application on <browser hostname> only, with one Allow policy for only your own email address. Do not allow a domain, group or everyone. Create no Access application on <uplink hostname>. Every admitted identity can control every fleet agent. Optionally rerun with --access-team-domain and --access-audience-tag.
 7. Members join using --uplink-url wss://<uplink hostname>/connector.
 7a. Run cloudflared tunnel route dns <tunnel-id> <relay hostname> for the model relay. Create no Access application on it.
 8. Run cairn corpus init.

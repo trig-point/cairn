@@ -12,7 +12,7 @@ import { WebSocket } from "ws";
 import {
   LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_USE_PATH,
   LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
-  PROVIDER_ACCOUNTS_PATH, LOCAL_SIGN_IN_CODE_MS,
+  PROVIDER_ACCOUNTS_PATH, LOCAL_SIGN_IN_CODE_MS, PROFILE_CONTROL_PATH, PROFILE_REVIEW_API_PATH,
   UPDATE_NOTICE_CAPABILITY,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
@@ -42,7 +42,7 @@ for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFI
 }
 test.after(() => { rmSync(madeUpHome, { recursive: true, force: true }); });
 
-async function host(context: TestContext, extra: { access?: boolean; port?: number; bindHost?: string; passphrase?: false; storage?: true; listsItself?: true } = {}) {
+async function host(context: TestContext, extra: { access?: boolean; port?: number; bindHost?: string; passphrase?: false; storage?: true; listsItself?: true; profileReview?: true } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-sign-in-"));
   const path = join(directory, "local-sign-ins.json");
   // The host's operator checks read the real clock, so the stepped one starts beside it.
@@ -56,12 +56,18 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
   // Holds writes back, and notes whether the file stood at each one that failed.
   const held: { gate?: Promise<void>; entered: number; stood: boolean[] } = { entered: 0, stood: [] };
   const handles: SidecarHandle[] = [];
+  const head = { hostId: "host", epoch: "epoch", revision: null };
+  const profile = extra.profileReview === true ? {
+    readProposal: () => Promise.resolve({ base: head, digest: "draft" }),
+    history: () => Promise.resolve({ head, revisions: [] }),
+    publish: () => Promise.resolve(head),
+  } : { readProposal: () => Promise.resolve({}) };
   const start = async (port = extra.port ?? 0) => {
     const config = { ...sidecarConfig({ ...(extra.passphrase === false ? {} : { authToken: VALID_TOKEN }), ...(extra.bindHost === undefined ? {} : { bindHost: extra.bindHost }), ...(extra.access === true ? { access: true } : {}) }), port,
       ...(extra.listsItself === true ? { allowedOrigins: [ALLOWED_ORIGIN, `http://localhost:${String(port)}`] } : {}) };
     const handle = await startHandshakeTestSidecar(config, {
       agentProfile: new AgentProfileRoutes({ sidecar: config, tunnel: {} } as CairnConfig,
-        { readProposal: () => Promise.resolve({}) } as never),
+        profile as never, () => Promise.resolve("isolated")),
       onConnection: connection => { connections.push(connection); },
       readTeamKeys: () => ({ teams: [], unread: false }),
       providerAccounts: { dispatch: () => Promise.resolve(undefined), onDiagnostic: () => undefined },
@@ -668,6 +674,32 @@ void test("profile review requires a sign-in from the local code route", async c
   const accepted = await world.call(path, { headers: { [LOCAL_SIGN_IN_HEADER]: await world.signIn() } });
   assert.equal(accepted.status, 200);
   assert.deepEqual(await accepted.json(), { preview: {} });
+});
+
+void test("a local profile confirmation refuses a second live sign-in over HTTP", async context => {
+  const listener = createServer();
+  await new Promise<void>(resolve => listener.listen(0, "127.0.0.1", resolve));
+  const port = (listener.address() as AddressInfo).port;
+  await new Promise<void>((resolve, reject) => listener.close(error => error === undefined ? resolve() : reject(error)));
+  const world = await host(context, { port, profileReview: true });
+  const [first, second] = [await world.signIn(), await world.signIn()];
+  const stage = await world.call(`${PROFILE_CONTROL_PATH}?action=publish&value=draft`, {
+    method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` },
+  });
+  assert.equal(stage.status, 200);
+  const { id } = await stage.json() as { id: string };
+  const path = `${PROFILE_REVIEW_API_PATH}/${id}`;
+  const review = await world.call(path, { headers: { [LOCAL_SIGN_IN_HEADER]: first } });
+  assert.equal(review.status, 200);
+  const { confirmation } = await review.json() as { confirmation: string };
+  assert.equal(typeof confirmation, "string");
+  const confirm = (signIn: string) => world.call(path, {
+    method: "POST", headers: { origin: world.local, "content-type": "application/json", [LOCAL_SIGN_IN_HEADER]: signIn },
+    body: JSON.stringify({ confirmation }),
+  });
+  const refused = await confirm(second);
+  assert.deepEqual([refused.status, await refused.json()], [409, { error: "Profile confirmation refused." }]);
+  assert.equal((await confirm(first)).status, 200);
 });
 
 void test("an idle expiry that cannot be saved costs none of the others", async context => {

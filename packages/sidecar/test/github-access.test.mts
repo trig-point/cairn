@@ -199,7 +199,8 @@ void test("the admitted control link reads only the requested GitHub owner's tok
     const server = await startUplink(register, { bindHost: "127.0.0.1", port: 0,
       verifier: new StaticMachineRegistry([member]), helloTimeoutMs: 2_000,
       onDiagnostic: (...fields) => sidecarDiagnostics.push(fields) });
-    server.useGitHubAccess(owner => {
+    server.useGitHubAccess((owner, nodeId) => {
+      assert.equal(nodeId, member.nodeId);
       if (owner !== "held") return access.readToken(owner);
       heldReads++;
       return held.promise;
