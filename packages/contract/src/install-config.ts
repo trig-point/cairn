@@ -80,22 +80,16 @@ export const LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER = "cairn-host-no-tunnel";
 export const HOST_INSTALL_COMPLETION = {
   local: {
     requiredServices: ["sidecar", "herdr", "connector"],
-    requiredSetupParts: ["install", "agents"],
-    expectedAccessVerification: "local",
     requiresCloudflared: false,
     requiresCloudflareCleanup: false,
   },
   "web-address": {
     requiredServices: ["sidecar", "herdr", "connector", "tunnel"],
-    requiredSetupParts: ["install", "connect", "agents"],
-    expectedAccessVerification: "on",
     requiresCloudflared: true,
     requiresCloudflareCleanup: true,
   },
 } as const satisfies Record<HostInstallMode, {
   readonly requiredServices: readonly ("sidecar" | "herdr" | "connector" | "tunnel")[];
-  readonly requiredSetupParts: readonly ("install" | "connect" | "agents")[];
-  readonly expectedAccessVerification: "local" | "on";
   readonly requiresCloudflared: boolean;
   readonly requiresCloudflareCleanup: boolean;
 }>;

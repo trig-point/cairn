@@ -1539,15 +1539,11 @@ void test("HOST_INSTALL_COMPLETION defines exact completion requirements for eve
   const expected = {
     local: {
       requiredServices: ["sidecar", "herdr", "connector"],
-      requiredSetupParts: ["install", "agents"],
-      expectedAccessVerification: "local",
       requiresCloudflared: false,
       requiresCloudflareCleanup: false,
     },
     "web-address": {
       requiredServices: ["sidecar", "herdr", "connector", "tunnel"],
-      requiredSetupParts: ["install", "connect", "agents"],
-      expectedAccessVerification: "on",
       requiresCloudflared: true,
       requiresCloudflareCleanup: true,
     },
