@@ -12,7 +12,7 @@ import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mt
 import { withFixturePrivacyHelper } from "../../../test-support/fixture-privacy.mts";
 import fc from "fast-check";
 import { MODEL_BALANCER_IDS } from "@cairn/contract/config";
-import { gatewayKeyName, GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_IMAGES, parseConnectorFrame, type EarlierGatewayPin } from "@cairn/contract/fleet";
+import { gatewayKeyName, GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, parseConnectorFrame, type EarlierGatewayPin } from "@cairn/contract/fleet";
 import { durableReplaceFile, withNativeFileHelper, withServiceCommandPolicy } from "@cairn/host-service";
 import { currentWindowsScriptSignal } from "@cairn/host-service/windows-powershell";
 import { systemKeyVerdictProbes } from "../src/model-gateway/acceptance.ts";
@@ -43,6 +43,7 @@ const test = (name: string, { freshHelpers, ...settings }: TestOptions & { fresh
     ? withNativeFileHelper(() => withFixturePrivacyHelper(() => body(context)))
     : withHelpers(() => body(context)));
 
+const noContainers = { exitCode: 0, stdout: "" };
 const options = { timeout: CONNECTOR_TEST_HANG_CEILING_MS };
 // The model and action fixtures can publish scratch records without starting PowerShell for each move.
 const scratchReplace = process.platform === "win32" ? rename : undefined;
@@ -511,7 +512,7 @@ function recordHelper(helpers: string[], args: readonly string[], input: string 
   if (args[0] === "run" && args[1] === "--rm") helpers.push(args.includes("--entrypoint") ? "volume" : input?.includes('request = "PUT"') ? "PUT" : "GET");
 }
 
-async function geminiFixture(context: TestContext, replace: typeof durableReplaceFile | undefined = scratchReplace) {
+async function geminiFixture(context: TestContext, replace: typeof durableReplaceFile | undefined = scratchReplace, foreign = randomBytes(32).toString("base64url")) {
   const fixture = await setup(context, replace);
   const record = join(fixture.root, "install-record.json");
   const name = "cairn-probe-gemini";
@@ -520,7 +521,6 @@ async function geminiFixture(context: TestContext, replace: typeof durableReplac
   const image = "sha256:" + "b".repeat(64);
   const secret = randomBytes(32).toString("base64url");
   const placeholder = GATEWAY_KEY_PLACEHOLDER_PREFIX + randomBytes(32).toString("base64url");
-  const foreign = randomBytes(32).toString("base64url");
   const config = { management: { "secret-key": secret, "allow-remote": false, "disable-control-panel": true },
     server: { host: "", port: 8317 }, observability: { logs: { "request-log": false }, usage: { "usage-statistics-enabled": true } },
     oauth: { "auth-dir": "/data/auth" }, access: { "api-keys": [placeholder] }, "api-keys": { gemini: [] },
@@ -536,7 +536,10 @@ async function geminiFixture(context: TestContext, replace: typeof durableReplac
   writeFileSync(record, JSON.stringify({ version: 1, modelGateway: { balancers: ["gemini"],
     resources: [{ kind: "container", name, volume, image: MODEL_GATEWAY_IMAGES.gemini.repoDigest, containerId: id, created: true, ports: [8317] }] } }));
   const docker: DockerRunner = async (args, input, timeout, signal) => {
-    if (signal === undefined) return await fixture.balancers.docker(args, input, timeout);
+    if (signal === undefined) {
+      if (args[0] === "container" && args[1] === "ls") return noContainers;
+      return await fixture.balancers.docker(args, input, timeout);
+    }
     recordHelper(helpers, args, input);
     const ok = (stdout: string) => ({ exitCode: 0, stdout });
     if (args[0] === "image") return ok(image);
@@ -982,7 +985,9 @@ type Removable = Awaited<ReturnType<typeof setup>>;
 function takeOver(fixture: Removable, changes: Partial<RemoveAllMachineKeysOptions> = {}) {
   const { balancers, configuration } = fixture;
   const answer = (accepts: boolean) => Promise.resolve(accepts ? "accepted" as const : "rejected" as const);
-  return settleWith(configuration.clock, removeAllMachineKeys({ ...configuration, limitMilliseconds: 600_000, rejectionProbes: {
+  return settleWith(configuration.clock, removeAllMachineKeys({ ...configuration,
+    docker: async (...args) => args[0][0] === "container" && args[0][1] === "ls" ? noContainers : await configuration.docker(...args),
+    limitMilliseconds: 600_000, rejectionProbes: {
     claude: (_port, key) => answer(balancers.teamClaudeAccepts(key)),
     codex: (_port, key) => answer(!balancers.codexAuth || balancers.codexAccepts(key)),
   }, ...changes }));
@@ -1071,9 +1076,98 @@ void test("a take-over records and removes a generated CLIProxyAPI key nobody re
   // The install lookup reads a real file, so this call must not have the stepped clock fired under it.
   const result = await removeAllMachineKeys({ ...fixture.settings, ports: {}, limitMilliseconds: 600_000 });
   assert.equal(result.complete, true);
-  assert.deepEqual(result.gateways, { gemini: { state: "cleared", left: [], unnamedLeft: 1,
+  assert.deepEqual(result.gateways, { claude: { state: "absent" }, codex: { state: "absent" }, gemini: { state: "cleared", left: [], unnamedLeft: 1,
     removed: [{ name: gatewayKeyName("earlier-install", fingerprintOf(generated)), proof: "refused" }] } });
   assert.deepEqual([...fixture.active].sort(), [fixture.foreign, fixture.placeholder].sort());
+});
+
+void test("a three-gateway retry promotes the stand-in owner and keeps refusal proof", options, async context => {
+  const fixture = await geminiFixture(context);
+  const key = "cairn-gw-" + "c".repeat(48);
+  const name = earlierKey(fixture, "laptop", key);
+  fixture.active.add(key);
+  fixture.balancers.teamClaudeDown = true;
+  const sweep = () => removeAllMachineKeys({ ...fixture.settings, limitMilliseconds: 600_000 });
+  const first = await sweep();
+  assert.equal(first.complete, false);
+  assert.deepEqual(fixture.read().keys.map(entry => entry.nodeId), ["earlier-install"]);
+  fixture.balancers.teamClaudeDown = false;
+  const second = await sweep();
+  assert.deepEqual(fixture.read().keys.map(entry => entry.nodeId), ["laptop"]);
+  assert.equal(second.complete, true);
+  for (const gateway of Object.values(second.gateways)) {
+    assert.equal(gateway.state, "cleared");
+    if (gateway.state === "cleared") assert.deepEqual(gateway.removed, [{ name, proof: "refused" }]);
+  }
+});
+
+void test("a running gateway without a port or install record is named and blocks completion", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  earlierKey(fixture, "laptop");
+  const result = await takeOver(fixture, { ports: { codex: 2455 }, docker: async (...args) =>
+    args[0][1] === "ls" ? { exitCode: 0, stdout: `${NAMES.claude}\n${MODEL_GATEWAY_CONTAINER_NAMES.gemini}\n` } : await fixture.balancers.docker(...args) });
+  assert.equal(result.complete, false);
+  assert.equal(result.gateways.claude.state, "unreadable");
+  assert.equal(result.gateways.gemini.state, "unreadable");
+  assert.equal(result.gateways.codex.state, "cleared");
+});
+
+void test("a restored Gemini key gets a real refusal and a hand-made prefix match stays", options, async context => {
+  const key = "cairn-gw-" + "c".repeat(48);
+  const handmade = key + "-custom";
+  const fixture = await geminiFixture(context, scratchReplace, handmade);
+  const fingerprint = fingerprintOf(key);
+  fixture.seed({ ...tombstone, fingerprint, confirmed: ["gemini"] });
+  fixture.active.add(key);
+  fixture.active.add(handmade);
+  fixture.state.conflict = false;
+  const result = await removeAllMachineKeys({ ...fixture.settings, ports: {}, limitMilliseconds: 600_000 });
+  assert.equal(result.complete, true);
+  assert.deepEqual(result.gateways.gemini, { state: "cleared", left: [], unnamedLeft: 1,
+    removed: [{ name: gatewayKeyName(tombstone.nodeId, fingerprint), proof: "refused" }] });
+  assert.equal(fixture.verdicts.includes(fingerprint + ":401"), true);
+  assert.equal(fixture.active.has(handmade), true);
+});
+
+void test("remote Docker stores cannot use loopback refusal as proof", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  const name = earlierKey(fixture, "laptop");
+  let probes = 0;
+  const probe = () => { probes++; return Promise.resolve("rejected" as const); };
+  const result = await takeOver(fixture, { dockerHost: "ssh://fixture.example", rejectionProbes: { claude: probe, codex: probe } });
+  assert.equal(result.complete, false);
+  for (const balancer of ["claude", "codex"] as const) {
+    const gateway = result.gateways[balancer];
+    assert.equal(gateway.state, "unconfirmed");
+    if (gateway.state === "unconfirmed") assert.equal(gateway.reason, "remote-gateway-probe-unavailable");
+  }
+  assert.equal(fixture.balancers.names().claude.includes(name), false);
+  assert.equal(fixture.balancers.names().codex.includes(name), false);
+  assert.equal(probes, 0);
+});
+
+void test("an unreadable install record does not stop a sweep that made progress", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  earlierKey(fixture, "laptop");
+  let lookups = 0;
+  const result = await takeOver(fixture, { findGemini: () => {
+    lookups++;
+    return lookups === 1 ? Promise.reject(new Error("fixture lookup failed")) : Promise.resolve(undefined);
+  } });
+  assert.equal(lookups, 2);
+  assert.equal(result.complete, true);
+});
+
+void test("a sweep that spends its remaining time on the final read cannot report success", options, async context => {
+  const fixture = await setup(context, scratchReplace);
+  earlierKey(fixture, "laptop");
+  const limitMilliseconds = 60_000;
+  const result = await takeOver(fixture, { limitMilliseconds, docker: async (...args) => {
+    if (args[0][1] !== "ls") return await fixture.balancers.docker(...args);
+    fixture.configuration.clock.advance(limitMilliseconds);
+    return noContainers;
+  } });
+  assert.equal(result.complete, false);
 });
 
 void test("the running connector's own pass neither asks for hand-made keys nor touches them", options, async context => {

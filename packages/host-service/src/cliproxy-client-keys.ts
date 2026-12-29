@@ -21,9 +21,9 @@ export function createCliproxyClientKeys(manage: CliproxyManagement) {
     },
 
     /** Raw keys of a generated form, recorded or not, so a take-over can record them before it removes them. */
-    async generated(prefix: string, signal: AbortSignal): Promise<readonly string[]> {
+    async generated(pattern: RegExp, signal: AbortSignal): Promise<readonly string[]> {
       latest = await read(manage, signal);
-      return [...latest.keys.values()].filter(key => key.startsWith(prefix) && !isPlaceholder(key));
+      return [...latest.keys.values()].filter(key => pattern.test(key) && !isPlaceholder(key));
     },
 
     async mint(nodeId: string, remember: (entry: NamedKey, key: string) => Promise<void>,

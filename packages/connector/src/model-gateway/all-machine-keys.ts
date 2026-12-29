@@ -6,10 +6,11 @@ import { BalancerKeyAdmin, type BalancerKeyAdminOptions, type MachineKeySweep } 
 type RemovedMachineKey = Readonly<{ name: string; proof: "refused" | "absent" }>;
 type GatewayKeyRemovalState =
   | Readonly<{ state: "cleared"; removed: readonly RemovedMachineKey[]; left: readonly string[]; unnamedLeft: number }>
+  | Readonly<{ state: "absent" }>
   | Readonly<{ state: "unreadable" | "unconfirmed"; reason: string; keys: readonly string[] }>;
-export type AllMachineKeysRemoval = Readonly<{ complete: boolean; gateways: Readonly<Partial<Record<ModelBalancerId, GatewayKeyRemovalState>>> }>;
+export type AllMachineKeysRemoval = Readonly<{ complete: boolean; gateways: Readonly<Record<ModelBalancerId, GatewayKeyRemovalState>> }>;
 export type RemoveAllMachineKeysOptions = Omit<BalancerKeyAdminOptions, "clock" | "keyRecords">
-  & Required<Pick<BalancerKeyAdminOptions, "keyRecords">> & Readonly<{ limitMilliseconds: number; clock?: BalancerKeyAdminOptions["clock"] }>;
+  & Required<Pick<BalancerKeyAdminOptions, "keyRecords">> & Readonly<{ limitMilliseconds: number; dockerHost?: string; clock?: BalancerKeyAdminOptions["clock"] }>;
 
 export const KEYLESS_GATEWAY_REASON = "lets requests in without a key";
 
@@ -19,22 +20,21 @@ export const KEYLESS_GATEWAY_REASON = "lets requests in without a key";
  * emptied before the connector starts.
  */
 export async function removeAllMachineKeys(options: RemoveAllMachineKeysOptions): Promise<AllMachineKeysRemoval> {
-  const { limitMilliseconds, clock, ...settings } = options;
-  const sweep = await new BalancerKeyAdmin({ ...settings, clock: clock ?? systemClock }).removeAllMachineKeys(limitMilliseconds);
-  const gateways: Partial<Record<ModelBalancerId, GatewayKeyRemovalState>> = {};
-  const last = sweep.passes.at(-1);
-  const served = last?.kind === "ok" ? last.value.expected ?? [] : [];
-  for (const balancer of MODEL_BALANCER_IDS) {
-    const state = gatewayState(balancer, sweep, options);
-    if (state !== undefined) gateways[balancer] = state;
-  }
-  const states = Object.values(gateways);
-  return { complete: served.length > 0 && states.length > 0 && states.every((gateway) => gateway.state === "cleared"), gateways };
+  const { limitMilliseconds, clock, dockerHost, ...settings } = options;
+  const sweep = await new BalancerKeyAdmin({ ...settings, clock: clock ?? systemClock }).removeAllMachineKeys(limitMilliseconds, dockerHost !== undefined);
+  const gateways = {
+    claude: gatewayState("claude", sweep, options),
+    codex: gatewayState("codex", sweep, options),
+    gemini: gatewayState("gemini", sweep, options),
+  } satisfies Record<ModelBalancerId, GatewayKeyRemovalState>;
+  return { complete: !sweep.expired && MODEL_BALANCER_IDS.every(balancer => {
+    const { state } = gateways[balancer];
+    return state === "cleared" || state === "absent";
+  }), gateways };
 }
 
-function gatewayState(balancer: ModelBalancerId, sweep: MachineKeySweep, options: RemoveAllMachineKeysOptions): GatewayKeyRemovalState | undefined {
-  const wanted = balancer === "gemini" ? options.findGemini !== undefined : options.ports[balancer] !== undefined;
-  if (!wanted) return undefined;
+function gatewayState(balancer: ModelBalancerId, sweep: MachineKeySweep, options: RemoveAllMachineKeysOptions): GatewayKeyRemovalState {
+  if (sweep.absent.includes(balancer)) return { state: "absent" };
   const removals = latestRemovals(balancer, sweep);
   const failed = (state: "unreadable" | "unconfirmed", reason: string, keys = named(removals)) => ({ state, reason, keys });
   const last = sweep.passes.at(-1);
@@ -42,15 +42,16 @@ function gatewayState(balancer: ModelBalancerId, sweep: MachineKeySweep, options
   if (balancer === "gemini") {
     // A pass that names no set of expected gateways had an unreadable install record.
     if (last.value.expected === undefined) return failed("unreadable", "install-unreadable");
-    if (!last.value.expected.includes("gemini")) return undefined;
-    if (sweep.geminiUnread) return failed("unreadable", "store-unreadable");
+    if (!last.value.expected.includes("gemini")) return failed("unreadable", "gateway-install-not-found");
   }
+  if (balancer !== "gemini" && options.ports[balancer] === undefined) return failed("unreadable", "gateway-port-not-configured");
   const listing = last.value[balancer];
   if (listing?.available !== true) {
     return failed(listing?.failure === "delete-unconfirmed" ? "unconfirmed" : "unreadable", listing?.failure ?? "no answer");
   }
   const handMade = balancer === "gemini" ? undefined : sweep.left[balancer];
   if (balancer !== "gemini" && handMade === undefined) return failed("unreadable", "store-unreadable");
+  if (options.dockerHost !== undefined) return failed("unconfirmed", "remote-gateway-probe-unavailable");
   if (handMade?.keyless) return failed("unconfirmed", KEYLESS_GATEWAY_REASON);
   const unproven = removals.filter((entry) => proofOf(entry) === undefined);
   if (unproven.length > 0) return failed("unconfirmed", unproven[0]!.reason ?? "key-accepted", named(unproven));
@@ -78,7 +79,7 @@ function named(removals: readonly GatewayKeyRemoval[]): string[] {
 
 // A key with a raw copy must be refused by a request. Without one, the list read back is the only proof.
 function proofOf(entry: GatewayKeyRemoval): RemovedMachineKey["proof"] | undefined {
-  if (entry.liveRejected === true) return "refused";
+  if (entry.storeAbsent && entry.liveRejected === true) return "refused";
   const readBack = entry.reason === "raw-key-unavailable" || entry.reason === "fingerprint-reappeared";
   return entry.storeAbsent && readBack ? "absent" : undefined;
 }
