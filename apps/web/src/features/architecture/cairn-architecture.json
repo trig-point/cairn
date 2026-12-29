@@ -175,7 +175,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The host and each agent machine run one, dialing the sidecar with a machine credential. Through Herdr it creates workspaces, starts agents, sends prompts and keys, and reads transcripts. It rejects writes with old fences and resumes Claude, Codex and Gemini after a restart. It closes unused restored spawn workspaces still showing their first shell text after a Herdr restart. For a saved switch it ends Claude or Gemini and starts it again. It serves the corpus, lane starts, model gateway traffic and review rounds, picking gateway judges by usage. It reports the last agent-config sync.",
+      "details": "Each machine dials the sidecar with a machine credential. Through Herdr it creates workspaces, starts agents, sends prompts and keys, and reads transcripts. It rejects writes with old fences and resumes Claude, Codex and Gemini after a restart. It closes unused restored spawn workspaces still showing their first shell text after a Herdr restart. It restarts Claude or Gemini for mode changes and Gemini for model changes. Claude changes models in its menu. It serves the corpus, lane starts, model gateway traffic and review rounds, picking gateway judges by usage. It reports agent-config sync.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -412,7 +412,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Who is host, machine registry, revocations, tracked work, inboxes, terminals, chat and answer images, and repositories.",
-      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work and lanes, asks and their output, design decisions, the director inbox, agent messages and sender identity, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, values are in the Keychain). They are JSON files, SQLite databases and folders. The lists in host-state-list.ts name their files and folders.",
+      "details": "Who hosts and what stops a host, journals of a move, the machine registry and revocations, tracked work and lanes, asks and their output, design decisions, the director inbox, agent messages and sender identity, workflow changes and presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and vaults for GitHub tokens, Linear keys, webhook secrets, app keys and client secrets (on a Mac, values are in the Keychain). In JSON, SQLite and folders. host-state-list.ts lists them.",
       "parent": "cairn",
       "pointers": [
         {
@@ -601,7 +601,7 @@
       "name": "Input and prompts",
       "technology": "TypeScript",
       "description": "Delivers keystrokes and prompts to a pane and watches that they landed.",
-      "details": "Typed text, keys and prompts pass through this handler, queued per session. It refuses stale lease epochs and empty or oversized input, claims a page prompt's ID before saving images, and holds prompts briefly after a reconnect. Queued delivery settles on prompt.delivered without a turn-start wait; otherwise it reads the pane for text, watches the agent start work and reports accepted, pending or unconfirmed, since some screens never echo text. It runs Cancel.",
+      "details": "Typed text, keys and prompts pass through this handler, queued per session. It refuses stale lease epochs and empty or oversized input, claims a page prompt's ID before saving images, and holds prompts briefly after a reconnect. Queued delivery settles on prompt.delivered without a turn-start wait; otherwise it reads the pane for text, watches the agent start work and reports accepted, pending or unconfirmed, since some screens never echo text. It runs Cancel. When switched on, it prompts an agent stopped by an API error.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -821,7 +821,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, closes panes. Delivery checks occupant, setting and screen (confirmed, held, unconfirmed). Runs plain terminals and approved commands; named-terminal writes fail if changed. Before ending Claude or Gemini for a switch, checks resume, records the end; pane stays. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcript reads, listings, gateway keys (not during a move). Lists, makes or removes a lane worktree. Takes back waiting sends, cancels actions.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, closes panes. Delivery checks occupant, setting and screen (confirmed, held, unconfirmed). Runs plain terminals and approved commands; named-terminal writes fail if changed. Before ending Claude or Gemini for a switch, checks resume, records the end; pane stays. On Windows it types Gemini's exit and answers Claude's question. Handles corpus writes, transcript reads, listings (past Muse and Gemini too), gateway keys (not during a move). Lists, makes or removes a lane worktree. Takes back waiting sends, cancels actions.",
       "parent": "connector",
       "pointers": [
         {
@@ -1421,6 +1421,19 @@
         {
           "path": "packages/sidecar/src/input/index.ts",
           "symbol": "async #saveSentImages("
+        }
+      ]
+    },
+    {
+      "id": "input-counts-retries",
+      "from": "sidecar-input",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Counts retries after API errors",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/api-error-retries.ts",
+          "symbol": "export function apiErrorRetries("
         }
       ]
     },
@@ -2497,6 +2510,23 @@
         {
           "path": "packages/cli/src/model-gateway-install.ts",
           "symbol": "const result = await runner(\"docker\", argumentsList"
+        }
+      ]
+    },
+    {
+      "id": "cli-asks-who-works",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Review panel: who works on the pull request?",
+      "pointers": [
+        {
+          "path": "packages/host-service/src/pull-request-agent-client.ts",
+          "symbol": "export async function findPullRequestAgentByHead("
+        },
+        {
+          "path": "packages/sidecar/src/pull-request-head.ts",
+          "symbol": "export function pullRequestFindDisposition("
         }
       ]
     },

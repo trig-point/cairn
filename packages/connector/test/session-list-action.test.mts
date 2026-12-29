@@ -100,12 +100,12 @@ void test("the directory is resolved first, and the lister gets its realpath and
   assert.ok(requests[0]?.aliases.includes("/tmp/project"));
 });
 
-void test("a Gemini list reaches the lister, and a Muse list is still refused", async () => {
+void test("a Gemini and a Muse list both reach the lister", async () => {
   const { lister, requests } = listerReturning(() => Promise.resolve(LIST_RESULT));
   const executor = executorWith({ resolver: resolverFor({ absolutePath: "/p" }), lister });
   const gemini = await replyTo(executor, listRequest("/p", "gemini"));
   const muse = await replyTo(executor, { ...listRequest("/p", "muse"), requestId: "list-2" });
-  assert.deepEqual([gemini.outcome, muse.outcome, requests.map((request) => request.kind)], ["ok", "refused", ["gemini"]]);
+  assert.deepEqual([gemini.outcome, muse.outcome, requests.map((request) => request.kind)], ["ok", "ok", ["gemini", "muse"]]);
 });
 
 void test("why a list failed is logged", async () => {

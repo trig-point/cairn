@@ -70,11 +70,16 @@ async function runReview(args: string[], execution: PanelExecution, answer: (set
   const expectedHead = reviewHeadOption(options.expectedHead);
   const outputs: string[] = [];
   let answered = false;
+  let refusal: string | undefined;
   const settle = (exit: number) => {
     answered = true;
-    answer(() => readResult(exit, outputs, options, expectedHead, execution.artifactRoot));
+    answer(() => {
+      if (refusal !== undefined) throw new Error(refusal);
+      return readResult(exit, outputs, options, expectedHead, execution.artifactRoot);
+    });
   };
-  const exit = await runReviewPanelCommand(args, text => outputs.push(text), { ...execution, beforeDelivery: settle });
+  const exit = await runReviewPanelCommand(args, text => outputs.push(text),
+    { ...execution, beforeDelivery: settle, onRefusal: line => { refusal = line; } });
   if (!answered) settle(exit);
 }
 

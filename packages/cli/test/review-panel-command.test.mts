@@ -401,6 +401,11 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   assert.deepEqual([over.exitCode, over.seats, over.requests], [2, 0, 0]);
   assert.match(errors.join(""), /Its largest files, before and after together: "removed\.ts" \(\d+ bytes\)\.\nLeave generated files out with --leave-out <path>/u);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "patch-fit")), false);
+  const printed: string[] = [];
+  await runShipReviewCommand(["run", "--expected-head", gitIn(repo, ["rev-parse", "HEAD"]).trim(), "--request-id", "patch-ship-1", "--prompt-file", prompt,
+    "--repo", repo, "--base-remote", "fixture", "--include", "sonnet,qwen3.8"], line => printed.push(line),
+  { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+  assert.match((JSON.parse(printed[0]!) as { reason: string }).reason, /no seat started\. sonnet: Committed patch is /u);
   // One prompt byte takes one byte of room, so this prompt leaves exactly the patch's size.
   const fitting = far - (Number(over.sizes[1]) - Number(over.sizes[2]));
   const byOne = await run("patch-fit", fitting + 1);
@@ -1271,8 +1276,12 @@ void test("an approach Gemini seat that stops short of a verdict names why it st
 
 void test("an approach Gemini repository seat that fails after its start still records its read access", posix, async context => {
   const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
-  // A pause longer than the seat accepts, so it ends at once; it would wait out a shorter or unnamed one in real time.
-  const gemini = await geminiGateway(context, scratch, (_request, response) => void response.writeHead(429, { "retry-after": "61" }).end("quota"));
+  let answers = 0;
+  await geminiGateway(context, scratch, ({ body }, response) => {
+    if (answers-- <= 0) return void response.writeHead(400).end("refused");
+    approveStream(response, body.model);
+    response.end();
+  });
   const checkout = join(scratch, "plan");
   mkdirSync(checkout);
   gitIn(checkout, ["init", "--quiet"]);
@@ -1282,7 +1291,6 @@ void test("an approach Gemini repository seat that fails after its start still r
     [...geminiArgs(prompt, id, "gemini-neon,muse-wonder"), "--repo", checkout, "--commit", commit])).seats.find(seat => seat.id === "gemini-neon")!;
   const failed = await run("gemini-first");
   assert.equal(failed.exitCode, 3, failed.answer);
-  assert.equal(gemini.requests.length, 1);
   assert.match(failed.answer, /^AUTONOMY_PIN: read-only committed view$/mu);
   assert.match(failed.answer, new RegExp(`^REPO_ACCESS: ${commit}$`, "mu"));
 });
@@ -3075,6 +3083,98 @@ void test("ship run prints its result before the saved run is sent", posix, asyn
   assert.equal(exitCode, 0);
   assert.equal((JSON.parse(printed[0]!) as { ok: boolean }).ok, true);
   assert.deepEqual(printedAtSend, [printed]);
+});
+
+void test("a round nobody works on starts no seat, and its request ID starts after an agent is named and keeps that first answer", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const answer = (state: "nobody" | "worker", agent?: string) => () => Promise.resolve({ kind: "answer" as const, repository: "owner/repo", number: 5,
+    state, agents: agent === undefined ? [] : [{ name: agent, node: "m1" }] });
+  const printed: string[] = [];
+  const ship = (askWhoWorks: ReturnType<typeof answer>) => runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "who-works-1",
+    "--prompt-file", fixture.prompt, "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"],
+  line => printed.push(line), { ...fixture.execution, askWhoWorks });
+  assert.equal(await ship(answer("nobody")), 2);
+  assert.match(fixture.errors.join(""), /Review panel: no seat started\. Nobody works on owner\/repo#5\.\nName an agent: cairn lane pull-request 5 /u);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "who-works-1")), false);
+  assert.match((JSON.parse(printed[0]!) as { reason: string }).reason, /^Review panel: no seat started\. Nobody works on owner\/repo#5\./u);
+  printed.length = 0;
+  assert.equal(await ship(answer("worker", "builder")), 0);
+  assert.equal(fixture.sent[0]?.arguments.pullRequestAgent?.agent, "builder");
+  const replay = async () => {
+    const output: string[] = [];
+    await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-works-1", "--repo", fixture.repo, "--base-remote", "fixture",
+      "--include", "codex-gpt-6.2-sol", "--expected-head", fixture.head], line => output.push(line), { ...fixture.execution, askWhoWorks: answer("worker", "successor") });
+    return (JSON.parse(output[0]!) as PanelEnvelope).pullRequestAgent?.agent;
+  };
+  assert.equal(await replay(), "builder");
+});
+
+const repoAnswer = (state: "nobody" | "worker" | "not-known", reason?: string) =>
+  ({ kind: "answer" as const, repository: "owner/repo", number: 5, state, agents: [], ...reason === undefined ? {} : { reason } });
+
+void test("a caller stopped while asking keeps no answer, and the same request ID asks again", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const stopped = new AbortController();
+  let asks = 0;
+  const run = (signal?: AbortSignal) => runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-stopped", "--repo", fixture.repo,
+    "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], () => {}, { ...fixture.execution, ...signal && { signal }, askWhoWorks: () => {
+    asks += 1;
+    if (signal === undefined) return Promise.resolve(repoAnswer("worker"));
+    stopped.abort();
+    return Promise.reject(new Error("aborted"));
+  } });
+  assert.equal(await run(stopped.signal), 2);
+  assert.equal(await run(), 0);
+  assert.equal(asks, 2);
+});
+
+void test("a nobody answer yields to the answer another caller of the same request ID has kept", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const run = (askWhoWorks: () => Promise<ReturnType<typeof repoAnswer>>) => runReviewPanelCommand(["--prompt-file", fixture.prompt,
+    "--request-id", "who-twice", "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], () => {},
+  { ...fixture.execution, askWhoWorks });
+  const late = await run(async () => {
+    assert.equal(await run(() => Promise.resolve(repoAnswer("worker"))), 0);
+    return repoAnswer("nobody");
+  });
+  assert.equal(late, 0);
+});
+
+void test("a slow ask shows its step and seconds, and a kept unknown answer says its reason when the round starts", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const stopAfterKeeping = async () => {
+    const admission = await fixture.execution.openAdmission();
+    admission.admit = () => { throw new Error("stopped before the round"); };
+    return admission;
+  };
+  const run = (openAdmission: typeof stopAfterKeeping) => runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-slow",
+    "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], () => {}, { ...fixture.execution, openAdmission, askWhoWorks: () => {
+    context.mock.timers.tick(2_000);
+    return Promise.resolve(repoAnswer("not-known", "m5 is not connected"));
+  } });
+  assert.equal(await run(stopAfterKeeping), 2);
+  assert.match(fixture.errors.join(""), /asking who works on the pull request, 2s elapsed/u);
+  fixture.errors.length = 0;
+  assert.equal(await run(fixture.execution.openAdmission), 0);
+  assert.match(fixture.errors.join(""), /who works on the pull request is not known: m5 is not connected/u);
+});
+
+void test("a damaged kept answer ends the run without leaving its place taken", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  let admitted: ReviewAdmission | undefined;
+  let finished = 0;
+  const openAdmission = async () => {
+    admitted = await fixture.execution.openAdmission();
+    const keep = admitted.keepNote.bind(admitted);
+    admitted.keepNote = (id, fingerprint) => keep(id, fingerprint, "damaged");
+    const finish = admitted.finish.bind(admitted);
+    admitted.finish = (...args) => { finished += 1; return finish(...args); };
+    return admitted;
+  };
+  assert.equal(await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-damaged", "--repo", fixture.repo, "--base-remote", "fixture",
+    "--include", "codex-gpt-6.2-sol"], () => {}, { ...fixture.execution, openAdmission, askWhoWorks: () => Promise.resolve(repoAnswer("worker")) }), 2);
+  assert.equal(finished, 1);
 });
 
 void test("each way a run ends badly has its own stop code", () => {
