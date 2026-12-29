@@ -22,7 +22,7 @@ const list = (value: unknown): readonly unknown[] => Array.isArray(value) ? valu
 /** No paged read goes further: past this many pages of 100 the answer is "not read". */
 const MAX_PAGES = 20;
 
-const CONTEXTS = `totalCount pageInfo { hasNextPage endCursor } nodes { __typename
+export const CONTEXTS = `totalCount pageInfo { hasNextPage endCursor } nodes { __typename
   ... on CheckRun { databaseId name status conclusion checkSuite { app { databaseId } workflowRun { databaseId runAttempt event workflow { databaseId } } } }
   ... on StatusContext { context state } }`;
 const QUERY = `query ReadinessChecks($owner: String!, $name: String!, $number: Int!, $head: String!, $after: String) {
@@ -57,7 +57,7 @@ function answerOf(state: unknown): RequiredCheckAnswer | undefined {
 }
 
 /** Adds one page's checks and statuses; false if one of them cannot be read. */
-function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], statuses: CommitStatus[]): boolean {
+export function addContexts(nodes: readonly unknown[], runs: CommitCheckRun[], statuses: CommitStatus[]): boolean {
   for (const node of nodes) {
     const context = fields(node);
     if (context?.__typename === "StatusContext") {

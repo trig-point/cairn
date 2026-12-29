@@ -1099,6 +1099,14 @@ export class TrackedWorkStore {
     return { answer: "not-read", failure: latest === undefined ? "never-read" : text(latest.failure), failedAt: latest === undefined ? null : text(latest.failed_at), current, earlier };
   }
 
+  /** Repositories whose newest required-check read or failure is younger than `since`, ordered by name. */
+  public recentRequiredCheckRepositories(since: string): readonly string[] {
+    return this.#database.prepare(`SELECT repository FROM required_checks
+      GROUP BY repository
+      HAVING max(coalesce(read_at, '')) > ?1 OR max(coalesce(failed_at, '')) > ?1
+      ORDER BY repository`).all(since).map((row) => text(row.repository));
+  }
+
   /** Every mirror row, withdrawn ones included. */
   public listMirrors(): readonly MirrorRow[] {
     return this.#database.prepare("SELECT * FROM mirrors ORDER BY item_id").all().map(readMirrorRow);
