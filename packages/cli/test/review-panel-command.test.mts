@@ -23,7 +23,7 @@ import { approachRequirements, approachVerdict, classifyCompletedReview, credent
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, reviewGit, runCalibrationPanel, runPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, reviewGit, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { parseRepairOptions, runReviewRepairCommand, type RepairAsk } from "../src/review-panel/repair.ts";
 import { readRepairDifference } from "../src/review-panel/repair-difference.ts";
