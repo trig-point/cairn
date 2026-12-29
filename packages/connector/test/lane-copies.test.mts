@@ -12,7 +12,8 @@ import { GITHUB_HOST } from "@cairn/contract/config";
 import { startGitHubGitRelay } from "../src/github-git-relay.ts";
 import { fetchBase, type FetchBase } from "../src/lane-copies/fetch-base.ts";
 import { copyGit, runGit } from "../src/lane-copies/git.ts";
-import { LaneCopies } from "../src/lane-copies/lane-copies.ts";
+import { moveCopy, outsideTerminal } from "../src/lane-copies/native.ts";
+import { folderIdentity, LANE_COPY_SWEEP_INTERVAL_MS, LaneCopies } from "../src/lane-copies/lane-copies.ts";
 import { describeCopies, type Merges } from "../src/lane-copies/list.ts";
 import { mergedPullHolding } from "../src/lane-copies/merge-proof.ts";
 import type { MergedPullRequest } from "@cairn/contract/fleet";
@@ -870,5 +871,202 @@ void describe("what would be lost with a lane's copy", () => {
     await why();
     assert.equal(asked.length, 1);
     assert.equal(asked[0]!.includes(second.branch), true);
+  });
+});
+
+async function reclaimable(context: { after(run: () => Promise<void>): void }) {
+  const work = await worked(context);
+  const { copy, main } = work;
+  const ended = Date.now();
+  const due = ended + LANE_COPY_SWEEP_INTERVAL_MS;
+  const logs: string[] = [];
+  let lookups = 0;
+  let pulls = [work.pull()];
+  const copies = work.copies(undefined, undefined, { ...unread, pulls: () => {
+    lookups++;
+    return Promise.resolve({ kind: "read", pulls, truncatedBranches: [] });
+  } });
+  copies.recordAgentEnds([], ended, () => false);
+  const beside = join(copy.root, "..", `.cairn-removing-${copy.id}`);
+  const move = async (from: string, to: string) => {
+    if (existsSync(to)) throw new Error("Destination exists");
+    await rename(from, to);
+  };
+  const sweep = (options: Partial<Parameters<LaneCopies["sweepAfterMerge"]>[0]> = {}, now = due) =>
+    copies.sweepAfterMerge({ inUse: free, move, log: line => logs.push(line), ...options }, now, running());
+  const squash = () => {
+    git(main, "merge", "-q", "--squash", copy.branch);
+    git(main, "commit", "-qm", "squashed");
+  };
+  return { ...work, createCopies: work.copies, copies, sweep, ended, due, logs, beside, move, squash, lookups: () => lookups,
+    mergedHead: (head: string) => { pulls = [work.pull({ head })]; } };
+}
+
+void describe("post-merge copy cleanup", () => {
+  void test("removes an amended copy after a squash merge and leaves a linked target", async context => {
+    const { base, copy, main, store, sweep, squash, mergedHead, copies, logs } = await reclaimable(context);
+    git(copy.root, "commit", "-q", "--amend", "-m", "amended");
+    const tip = git(copy.root, "rev-parse", "HEAD");
+    mergedHead(tip);
+    squash();
+    git(main, "config", `branch.${copy.branch}.remote`, "origin");
+    await mkdir(join(base, "target"));
+    await writeFile(join(base, "target", "keep"), "untouched");
+    await mkdir(join(copy.root, "node_modules"));
+    await symlink(join(base, "target"), join(copy.root, "node_modules", "linked"), process.platform === "win32" ? "junction" : "dir");
+    await sweep(process.platform === "darwin" ? { move: moveCopy } : {});
+    assert.equal(existsSync(copy.root), false);
+    assert.equal(await readFile(join(base, "target", "keep"), "utf8"), "untouched");
+    assert.equal(git(main, "branch", "--list", copy.branch), "");
+    assert.doesNotMatch(git(main, "config", "--local", "--name-only", "--list"), /branch\.agent\//u);
+    assert.equal(store.read(copy.attemptId)?.phase, "removed");
+    assert.match(copies.startRefusal(copy.startFolder)!, /removed after the merge/u);
+    assert.match(logs[0]!, new RegExp(tip, "u"));
+  });
+
+  void test("waits an hour from the persisted end and clears it when an agent returns", async context => {
+    const { copy, store, copies, ended, due, sweep, lookups } = await reclaimable(context);
+    assert.equal(copies.claimSweep(ended), true);
+    store.close();
+    assert.equal(copies.claimSweep(due - 1), false);
+    assert.equal(copies.claimSweep(due), true);
+    await sweep({}, due - 1);
+    assert.equal(lookups(), 0);
+    assert.equal(store.read(copy.attemptId)?.lastAgentEndedAt, ended);
+    copies.markUsed(copy.startFolder);
+    await sweep();
+    assert.equal(lookups(), 0);
+    assert.equal(store.read(copy.attemptId)?.lastAgentEndedAt, undefined);
+  });
+
+  void test("keeps a copy without its marker without asking GitHub", async context => {
+    const { copy, sweep, lookups } = await reclaimable(context);
+    await rm(join(git(copy.root, "rev-parse", "--absolute-git-dir"), "cairn-copy.json"));
+    await sweep();
+    assert.equal(lookups(), 0);
+    assert.equal(existsSync(copy.root), true);
+  });
+
+  void test("leaves manually unregistered copies out of the list", async context => {
+    const { copy, copies, main } = await reclaimable(context);
+    git(main, "worktree", "remove", copy.root);
+    assert.deepEqual(await copies.list([], running()), []);
+  });
+
+  void test("keeps copies when the host cannot read the merge", async context => {
+    const { copy, createCopies, due, move, store } = await reclaimable(context);
+    await createCopies().sweepAfterMerge({ inUse: free, move, log: unreported }, due, running());
+    assert.equal(store.read(copy.attemptId)?.removal, undefined);
+    assert.equal(existsSync(copy.root), true);
+  });
+
+  void test("keeps copies with live agents terminals switches missing agents or unconfirmed starts", async context => {
+    const { copy, sweep, lookups } = await reclaimable(context);
+    for (const reason of ["Agent active", "Terminal open", "Permission switch open", "Agent missing after restart", "Start unconfirmed"]) {
+      await context.test(reason, async () => {
+        await sweep({ inUse: () => Promise.resolve(reason) });
+        assert.equal(lookups(), 0);
+        assert.equal(existsSync(copy.root), true);
+      });
+    }
+  });
+
+  void test("restores the moved copy when a file appears or a terminal is found at its new path", async context => {
+    const { copy, beside, sweep, move, copies } = await reclaimable(context);
+    await sweep({ inUse: (_copy, path) => Promise.resolve(path === beside ? "Terminal open" : undefined) });
+    assert.equal(existsSync(copy.root), true);
+    assert.equal(existsSync(beside), false);
+    await sweep({ move: async (from, to) => {
+      await move(from, to);
+      if (to === beside) {
+        assert.match(copies.startRefusal(copy.root)!, /being removed/u);
+        await writeFile(join(to, "new.txt"), "new work");
+      }
+    } });
+    assert.equal(await readFile(join(copy.root, "new.txt"), "utf8"), "new work");
+    assert.equal(existsSync(beside), false);
+  });
+
+  void test("leaves a moved copy aside when its old path has been taken", async context => {
+    const { copy, beside, sweep, move, store, copies } = await reclaimable(context);
+    await sweep({ move: async (from, to) => {
+      await move(from, to);
+      if (to === beside) {
+        await mkdir(copy.root);
+        await writeFile(join(to, "new.txt"), "new work");
+      }
+    } });
+    assert.equal(await readFile(join(beside, "new.txt"), "utf8"), "new work");
+    assert.equal(store.read(copy.attemptId)?.removal?.aside, beside);
+    assert.match((await copies.list([], running()))[0]!.why, /Could not put it back/u);
+  });
+
+  void test("resumes each recorded point of an interrupted removal", async context => {
+    for (const step of ["before move", "moving", "deleting", "unregistering", "branch"] as const) {
+      await context.test(step, async phase => {
+        const { copy, beside, move, main, store, sweep, tip, pull } = await reclaimable(phase);
+        const identity = await folderIdentity(copy.root);
+        if (step !== "before move") await move(copy.root, beside);
+        if (step === "deleting") await rm(join(beside, ".git"));
+        if (step === "unregistering" || step === "branch") await rm(beside, { recursive: true });
+        if (step === "branch") git(main, "worktree", "remove", copy.root);
+        store.write({ ...store.read(copy.attemptId)!, removal: { aside: beside, tip, identity, pull: pull().number,
+          step: step === "before move" ? "moving" : step } });
+        store.close();
+        await sweep();
+        assert.equal(existsSync(beside), false);
+        const restored = step === "before move" || step === "moving";
+        assert.equal(existsSync(copy.root), restored);
+        assert.equal(store.read(copy.attemptId)?.phase, restored ? "ready" : "removed");
+        if (restored) assert.equal(store.read(copy.attemptId)?.removal, undefined);
+        assert.equal(git(main, "for-each-ref", "--format=%(refname:short)", `refs/heads/${copy.branch}`), restored ? copy.branch : "");
+      });
+    }
+  });
+
+  void test("keeps a branch advanced between the last comparison and deletion", async context => {
+    const { main, copy, store, tip, pull, due } = await reclaimable(context);
+    git(main, "commit", "--allow-empty", "-qm", "independent work");
+    const newTip = git(main, "rev-parse", "HEAD");
+    const real = copyGit("git", environment);
+    const copies = new LaneCopies({ store, spawnRoot: join(main, "..", "spawn"), windows: process.platform === "win32",
+      fetchBase: () => Promise.reject(new Error("unused")), merges: unread,
+      git: async (cwd, args, options) => {
+        if ((args[0] === "update-ref" && args.includes("-d") && args.includes(`refs/heads/${copy.branch}`))
+          || args[0] === "branch" && args.includes("-D") && args.includes(copy.branch)) {
+          git(main, "update-ref", `refs/heads/${copy.branch}`, newTip);
+        }
+        return await real(cwd, args, options);
+      } });
+    await rm(copy.root, { recursive: true });
+    git(main, "worktree", "remove", copy.root);
+    const aside = join(copy.root, "..", `.cairn-removing-${copy.id}`);
+    store.write({ ...store.read(copy.attemptId)!, removal: { aside, tip, identity: "already unregistered", pull: pull().number, step: "branch" } });
+    await copies.sweepAfterMerge({ inUse: free, move: rename, log: () => undefined }, due, running());
+    assert.equal(git(main, "rev-parse", copy.branch), newTip);
+    assert.match(store.read(copy.attemptId)?.kept ?? "", /branch changed/u);
+  });
+
+  void test("keeps a merged copy while an editor is open inside it", { skip: process.platform !== "darwin" }, async context => {
+    const { copy, sweep, lookups, squash } = await reclaimable(context);
+    squash();
+    const editor = spawn("/usr/bin/vi", ["-Nu", "NONE", "-n", "-es", "sub/file.txt"], {
+      cwd: copy.root, stdio: ["pipe", "pipe", "ignore"], windowsHide: true,
+    });
+    const exited = once(editor, "exit");
+    const ready = once(editor.stdout, "data");
+    try {
+      editor.stdin.on("error", error => editor.emit("error", error));
+      editor.stdin.write(":!echo editor-ready\n");
+      await Promise.race([ready, exited.then(() => assert.fail("Editor exited before it was ready"))]);
+      await sweep({ move: moveCopy, inUse: async (_copy, root) => await outsideTerminal(root, running()) ? "Editor open" : undefined });
+      assert.equal(lookups(), 0);
+      assert.equal(existsSync(copy.root), true);
+    } finally {
+      editor.kill();
+      await exited;
+    }
+    await sweep({ move: moveCopy, inUse: async (_copy, root) => await outsideTerminal(root, running()) ? "Editor open" : undefined });
+    assert.equal(existsSync(copy.root), false);
   });
 });

@@ -71,3 +71,14 @@ void test("agent.start carries a paid key's name and the relayed mark, and refus
   assert.doesNotMatch(JSON.stringify(payload({})), /paidKey|relayed/u);
   assert.throws(() => payload({ paidKey: "Not A Name" }));
 });
+
+void test("copy removal refusals carry the fixed reason to the host", () => {
+  for (const action of ["directory.resolve", "workspace.create", "agent.start"]) {
+    for (const cause of ["Its copy is being removed after the merge.", "Its copy was removed after the merge."]) {
+      const reason = { code: "source-held", cause };
+      const frame = { type: "connector.action.reply", requestId: "request-1", action, outcome: "refused", reason };
+      assert.partialDeepStrictEqual(parseConnectorFrame(JSON.stringify(frame)), { reason });
+      assert.throws(() => parseConnectorFrame(JSON.stringify({ ...frame, reason: { ...reason, cause: "/private/copy" } })));
+    }
+  }
+});
