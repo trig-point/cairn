@@ -1,4 +1,5 @@
 import type { ModelBalancerId } from "../model-balancer-ids.ts";
+import { GEMINI_HELIUM_MODELS } from "../agent-effort.ts";
 
 /**
  * Gateway client keys (CAI-2412): each fleet machine holds a key that both balancers on the gateway
@@ -62,7 +63,7 @@ export function isAcceptedGatewayImage(kind: ModelBalancerId, reported: Reported
 /** Models the Gemini gateway serves. The member listener refuses any other, and each upstream key is written with all of them. */
 export const GEMINI_GATEWAY_MODELS = [
   "gemini-4-neon", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh",
-  "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-helium",
+  "gemini-3.1-flash-lite-preview", "gemini-4-hydrogen", "gemini-3.8-flash", ...GEMINI_HELIUM_MODELS,
   "gemini-3.1-flash-lite",
 ] as const;
 

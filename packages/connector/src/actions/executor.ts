@@ -2,7 +2,7 @@ import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
 import { constants as fsConstants } from "node:fs";
 import { transportDebugEnabled } from "@cairn/host-service";
-import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
+import { paidModel, modelSwitchTarget, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, GEMINI_HELIUM_MODEL, MAX_WAITING_SENDS, type CancelOutcome, type InputLineRows } from "@cairn/contract";
 import { LEFT_TERMINAL_RESET_LINE, shellPrompt, TERMINAL_NOT_RESET } from "../shell-prompt.ts";
 import type { WaitingQueue } from "../transcript/waiting.ts";
 import {
@@ -32,7 +32,7 @@ import { WINDOWS_GEMINI_PROOF_MS } from "../gemini-agent-proof.ts";
 import { expireGeminiLaunches, geminiLaunchOwner, geminiLaunchQuotable, isRunning, prepareGeminiWindowsLauncher } from "../gemini-windows-launcher.ts";
 import { noAgyUnderShell, type UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "./unrouted-gemini.ts";
 import { AGENT_SWITCH_REFUSALS as SWITCH_WORDS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL, managedStartForeground, sameManagedRoute, type ManagedStartForeground, type StartLaunchProof,
-  type MarkedAgentKind, type ManagedRoute, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
+  type MarkedAgentKind, type ManagedRoute, type ModelPair, type ManagedRoutes, type ManagedStartSettlement } from "@cairn/contract/fleet";
 import type { AgentProcessReader, ProcessReadBounds } from "../agent-process-reader.ts";
 import { PROFILE_BINDING_LIMIT, type AttemptReceipt, type FallbackStartWrite, type LaunchProofTarget, type ProfileLaunchSource, type ReadyProof, type StartAttempts } from "./start-attempts.ts";
 import { prepareWindowsLaneEnvironment } from "../windows-lane-environment.ts";
@@ -49,8 +49,10 @@ import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { CodexProfileFileTooLargeError, codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
 import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
+import type { SettingsBypass } from "../claude-settings-launch.ts";
+import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
-import { runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
+import { modelRefusalWords, runAgentSwitch, settleAgentSwitches, type MissingCancel, type SwitchEndWrites } from "../agent-switch-action.ts";
 import type { CancelSwitchOutcome, SavedSwitch, SaveSwitchChecks, SaveSwitchOutcome, SwitchedLaunch } from "../agent-identities.ts";
 import type { AgentSwitchActionPayload, AgentSwitchActionResult } from "@cairn/contract/fleet";
 import { markedProcess, nativeLaunchTarget, prepareManagedLauncher, READY_SETTLE_MS, readyRow, retireLauncherAfterExit, shellArguments,
@@ -226,7 +228,7 @@ import {
   codexComposerRows,
   readDeliveryScreen,
   readClaudeStopScreen,
-  readGeminiSwitchScreen, readIdleEmptyComposer,
+  modelSwitchRefusal, type ModelSwitchRefusal, readGeminiSwitchScreen, readIdleEmptyComposer,
   readAgentInputLine,
   readInputLine,
   type InputLineReading,
@@ -499,6 +501,10 @@ export type ActionExecutorOptions = Readonly<{
   switchGeminiRoute?: (() => ManagedRoute | undefined) | undefined;
   switchRoute?: (() => Readonly<{ managed: ManagedRoutes["claude"]; current: LaunchRoutes["claude"] }>) | undefined;
   switchGatewayReady?: ((waitMs: number) => Promise<boolean>) | undefined;
+  /** agy's own model list, read in the last ten minutes; a connector without it switches no model on agy's login. */
+  geminiModels?: (() => Promise<readonly string[] | undefined>) | undefined;
+  /** The newest answer's model in an agy conversation. */
+  geminiAnswer?: ((sessionId: string) => Promise<Readonly<{ pair: ModelPair; atMs: number }> | undefined>) | undefined;
   /**
    * The machine's process table, for the kill report's pane.processes and process.status. Absent,
    * neither action is offered, because a report built on a table nobody read would claim coverage.
@@ -565,7 +571,8 @@ export type ActionExecutorOptions = Readonly<{
   /** Told when an effort key reached a pane. */
   onEffortKey?: (paneId: string) => void;
   /** The mode a Claude session runs in now, from its own file. */
-  claudePermissionMode?: (sessionId: string) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  claudePermissionMode?: (sessionId: string, processStartedAt?: number) => Promise<NonNullable<RawAgentSnapshot["live_permission_mode"]> | undefined>;
+  claudeSettingsBypass?: (argv: readonly string[], cwd: string) => Promise<SettingsBypass>;
   commandProof?: CommandProofReader | undefined;
   /** Reads a session's last ended turn for a retry's check; without it a `requireFailedTurn` prompt is refused. */
   failedTurns?: Pick<LivePermissionModeReader, "readTurn"> | undefined;
@@ -1264,6 +1271,8 @@ export class ActionExecutor {
   private readonly agyProcesses: ActionExecutorOptions["agyProcesses"];
   private readonly switchRoute: ActionExecutorOptions["switchRoute"];
   private readonly switchGatewayReady: ActionExecutorOptions["switchGatewayReady"];
+  private readonly geminiModels: ActionExecutorOptions["geminiModels"];
+  private readonly geminiAnswer: ActionExecutorOptions["geminiAnswer"];
   private readonly switchEndWrites: SwitchEndWrites = new Map();
   private readonly startProcessReader: ActionExecutorOptions["startProcessReader"];
   private readonly hasGeminiChildEnvironment: typeof hasGeminiChildEnvironment;
@@ -1326,6 +1335,7 @@ export class ActionExecutor {
   private readonly onModelSwitch: ActionExecutorOptions["onModelSwitch"];
   private readonly defaultModel: NonNullable<ActionExecutorOptions["defaultModel"]>;
   private readonly claudePermissionMode: ActionExecutorOptions["claudePermissionMode"];
+  private readonly claudeSettingsBypass: ActionExecutorOptions["claudeSettingsBypass"];
   private readonly commandProof: ActionExecutorOptions["commandProof"];
   private readonly failedTurns: ActionExecutorOptions["failedTurns"];
   private readonly claudeResume: ActionExecutorOptions["claudeResume"];
@@ -1394,6 +1404,8 @@ export class ActionExecutor {
     this.agyProcesses = options.agyProcesses;
     this.switchRoute = options.switchRoute;
     this.switchGatewayReady = options.switchGatewayReady;
+    this.geminiModels = options.geminiModels;
+    this.geminiAnswer = options.geminiAnswer;
     this.hasGeminiChildEnvironment = options.hasGeminiChildEnvironment ?? hasGeminiChildEnvironment;
     this.windowsPrivacy = options.windowsPrivacy;
     this.transcripts = options.transcripts;
@@ -1460,6 +1472,7 @@ export class ActionExecutor {
     this.onModelSwitch = options.onModelSwitch;
     this.defaultModel = options.defaultModel ?? (() => Promise.resolve(undefined));
     this.claudePermissionMode = options.claudePermissionMode;
+    this.claudeSettingsBypass = options.claudeSettingsBypass;
     this.commandProof = options.commandProof;
     this.failedTurns = options.failedTurns;
     this.claudeResume = options.claudeResume;
@@ -1611,8 +1624,11 @@ export class ActionExecutor {
         budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.startFolder ?? target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
-          ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }),
+          ...(target.launch === undefined
+            ? { ...replayedSettings(local.settings), ...(target.kind === "gemini" ? {} : { settingsAreFallback: true }) }
+            : switchedStart(target.launch)),
           ...(target.permissionMode === undefined ? {} : { permissionMode: target.permissionMode }),
+          ...(target.agentRole === undefined ? {} : { agentRole: target.agentRole }),
           ...(target.expectedRoute === undefined ? {} : { expectedRoute: target.expectedRoute }) },
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
@@ -2077,9 +2093,6 @@ export class ActionExecutor {
     const { kind, workingDirectory, sessionId } = request.payload;
     if (kind === "claude" && sessionId !== undefined) {
       return await this.answerResume(entry, sessionId, workingDirectory);
-    }
-    if (kind === "muse") {
-      throw new ActionRefusalError("unsupported-action", "This connector lists no past muse conversations");
     }
     const resolved = await this.resolveDirectory(entry, workingDirectory);
     this.assertRunnable(entry);
@@ -5274,6 +5287,10 @@ export class ActionExecutor {
     }
     return await runAgentSwitch(payload, {
       identities,
+      model: {
+        refusal: async (paneId, status) => await this.readModelSwitchRefusal(entry, paneId, status),
+        newestAnswer: async (sessionId) => await this.geminiAnswer?.(sessionId),
+      },
       end: {
         preflight: async (owner, saved) => await this.checkSwitchResume(entry, owner, saved),
         send: async (saved, dispatch) => await this.sendSwitchEnd(entry, saved, dispatch),
@@ -5288,13 +5305,43 @@ export class ActionExecutor {
       nowMs: () => this.wallClock().getTime(),
       newAgentId: () => randomUUID(),
       allowBypass: this.allowBypass,
-      readMode: async (sessionId) => await this.claudePermissionMode?.(sessionId),
+      readMode: async (sessionId, startedAt) => await this.claudePermissionMode?.(sessionId, startedAt),
       geminiRoute: (paneId, sessionId) => this.geminiSwitchRoute(paneId, sessionId),
+      settingsBypass: async (argv, cwd) => await this.claudeSettingsBypass?.(argv, cwd) ?? "unread",
       // The words go as the cause too, which is what reaches the caller.
       refuse: (code, words) => new ActionRefusalError(code, words, words),
       assertWanted: () => this.assertRunnable(entry),
       ...(this.cancelMissingSwitch === undefined ? {} : { cancelMissing: this.cancelMissingSwitch }),
     });
+  }
+
+  private async readModelSwitchRefusal(entry: PendingAction, paneId: string, status: unknown): Promise<ModelSwitchRefusal | undefined> {
+    try {
+      const reply = await this.requestDaemon(entry, "pane.read",
+        { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
+      return modelSwitchRefusal(status, requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read"));
+    } catch (error: unknown) {
+      this.onDiagnostic("Switch check failed: input", safeErrorName(error));
+      return "screen-unread";
+    }
+  }
+
+  /** The model is one the agent's route serves, and the command line would name it. Nothing has ended yet. */
+  private async checkGeminiSwitchModel({ model, effort }: ModelPair, gateway: boolean): Promise<void> {
+    const built = buildLaunchFlags({ kind: "gemini", model, ...(effort === null ? {} : { effort }) });
+    if (!built.accepted || !built.flags.includes("--model")) throw switchRefusal("modelNotPassed");
+    const named = built.flags[built.flags.indexOf("--model") + 1]!;
+    if (gateway) {
+      try { requireGatewayModel(true, built.flags); }
+      catch (error: unknown) {
+        this.onDiagnostic("Switch check failed: modelNotServed", safeErrorName(error));
+        throw switchRefusal("modelNotServed");
+      }
+      return;
+    }
+    const listed = await this.switchCheck("modelsUnread", async () => await this.geminiModels?.());
+    if (listed === undefined) throw switchRefusal("modelsUnread");
+    if (!listed.includes(named) && (effort === null || !listed.includes(`${model}-${effort}`))) throw switchRefusal("modelNotServed");
   }
 
   private geminiSwitchRoute(paneId: string, sessionId: string): ManagedRoute | undefined {
@@ -5416,6 +5463,7 @@ export class ActionExecutor {
     });
     try {
       await this.switchCheck("signIn", async () => await this.checkGeminiProgram(entry, route));
+      if (saved.launch !== undefined) await this.checkGeminiSwitchModel(saved.launch.to, route.childEnv !== undefined);
       // A separate agy answers this, which takes seconds: the last look at the screen comes after.
       const held = await this.switchCheck("conversationUnreadable", async () => await this.checkResume(entry, { kind: "gemini",
         sessionId, workingDirectory: folder, gatewayRoute: route.childEnv === undefined ? undefined : route }));
@@ -5719,6 +5767,11 @@ export class ActionExecutor {
         asOptionalRecord(current)?.terminal_id === terminalId ? "same" : "other"}`);
     }
     const status = asOptionalRecord(current)?.agent_status;
+    if (saved.launch !== undefined) {
+      const refusal = await this.readModelSwitchRefusal(entry, paneId, status);
+      if (refusal !== undefined) throw new ActionRefusalError("busy", modelRefusalWords(refusal), modelRefusalWords(refusal));
+      return this.wallClock().getTime();
+    }
     if (status !== "idle" && status !== "done") throw switchRefusal("busy");
     const screen = await this.switchCheck("input", async () => {
       const reply = await this.requestDaemon(entry, "pane.read",
@@ -6981,8 +7034,8 @@ export class ActionExecutor {
       throw new ActionRefusalError("invalid-payload", launchArgs.reason);
     }
     // Claude's option: agy prints its usage and exits on it.
-    const namesDefault = request.payload.kind === "claude" && namesDefaultMode(this.localResumes.get(request.requestId));
-    const defaultFlags = namesDefault ? ["--permission-mode", "default"] : [];
+    const named = request.payload.kind === "claude" ? namedClaudeMode(this.localResumes.get(request.requestId)) : undefined;
+    const defaultFlags = named === undefined ? [] : ["--permission-mode", claudeModeArgument(named)];
     const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
@@ -8692,7 +8745,7 @@ export class ActionExecutor {
       ...(expectedDigest === undefined ? {} : { expectedCodexProfileDigest: expectedDigest }),
       bypass: request.payload.permissionMode === "bypass",
       ...(local?.priorLaunch === undefined ? {} : { priorLaunch: local.priorLaunch }),
-      resumeSettings: { ...resumeSettingsOf(request.payload, entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
+      resumeSettings: { ...resumeSettingsOf(recordedPayload(request.payload, local), entry.startRole), ...this.startedRole(entry, request.payload), ...(entry.effortAuto === true ? { effortAuto: true } : {}),
         ...(entry.paidKey === undefined ? {} : { paidKey: entry.paidKey }) },
       ...(hiddenSkills === undefined ? {} : { hiddenSkills }),
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
@@ -10143,17 +10196,34 @@ function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): vo
   if (!asksGateway || named === -1) return;
   const model = flags[named + 1];
   const served: readonly (string | undefined)[] = GEMINI_GATEWAY_MODELS;
-  if (served.includes(model) || served.includes(parseGeminiModelAndEffort(model).model)) return;
+  if (served.includes(model)) return;
   throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["model-not-served"]);
 }
 
 function resumedGeminiLaunch(sent: Readonly<{ model?: string; effort?: AgentEffortLevel }>, model: string | undefined,
   savedEffort: AgentEffortLevel | undefined): { model?: string; effort?: AgentEffortLevel } {
   const named = parseGeminiModelAndEffort(model);
-  const apart = sent.effort ?? (sent.model !== undefined && named.effort !== undefined ? undefined : savedEffort);
+  const savedEffortFits = savedEffort !== "minimal" || named.model === GEMINI_HELIUM_MODEL;
+  const apart = sent.effort ?? (!savedEffortFits || (sent.model !== undefined && named.effort !== undefined) ? undefined : savedEffort);
   const effort = apart ?? (geminiNamesEffort(named.model) ? named.effort : undefined);
   const launched = effort === undefined ? model : named.model ?? model;
   return { ...(launched === undefined ? {} : { model: launched }), ...(effort === undefined ? {} : { effort }) };
+}
+
+/** A model switch's start takes its pair as it is, and nothing from the record. */
+function switchedStart({ model, effort }: ModelPair) {
+  return { model, ...(effort === null ? {} : { effort }), settingsFinal: true as const };
+}
+
+/** Until a model switch's start is confirmed, the record keeps the pair it had. */
+function recordedPayload(payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
+  local: LocalResumeAttempt | undefined) {
+  if (local?.target.launch === undefined) return payload;
+  const rest = { ...payload } as { -readonly [Key in "model" | "effort"]?: (typeof payload)[Key] } & typeof payload;
+  delete rest.model;
+  delete rest.effort;
+  const old = local.settings;
+  return { ...rest, ...(old?.model === undefined ? {} : { model: old.model }), ...(old?.effort === undefined ? {} : { effort: old.effort }) };
 }
 
 function resumedLaunchReply({ resumeSessionId, model, effort }: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"]):
@@ -10312,8 +10382,9 @@ function sameWayIn(selected: ManagedRoute | undefined, saved: ManagedRoute): boo
 }
 
 // Without the argument, settings naming bypass override the default a person switched to.
-function namesDefaultMode(local: LocalResumeAttempt | undefined): boolean {
-  return local?.target.sayDefaultMode === true || local?.choseDefault === true;
+function namedClaudeMode(local: LocalResumeAttempt | undefined): KeptClaudeMode | undefined {
+  if (local?.target.keptMode !== undefined) return local.target.keptMode;
+  return local?.target.sayDefaultMode === true || local?.choseDefault === true ? "default" : undefined;
 }
 
 function assertManagedRoute(selected: ManagedRoute | undefined, expected: ManagedRoute | undefined, savedSwitch = false): void {

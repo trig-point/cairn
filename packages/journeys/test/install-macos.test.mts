@@ -11,7 +11,9 @@ import test, { type TestContext } from "node:test";
 import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
+import { FIXTURE_EMAIL } from "../support/install-fixture-identity.mts";
+import { journeyLogName, machineCheckLogName } from "../support/install-run-files.mts";
+import { AccessApi, AccessFailure, AccessRun, accessCensus, captureBrowserPane, accessBrowserFailureLine, browserCaseResults, browserFailureLine, removeStaleAccessPolicies, bootstrapInstalledAccess, browserEnvironment, browserFailure, exactAccessOrigin, installedBrowserCommand, journeyWords, privateAccessFile, publishAccessResult, requireAuthenticatedHealth, safeAccessError, writeAccessFile, type AccessRecord } from "../support/install-access.mts";
 import type { BrowserContext, Page } from "playwright";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { checkWindowsInstalledCairn, herdrCaptureProblem, installedHerdrConfigHome, windowsWindowReport, type WindowObservation, parseWindowsReplicaInputs, refreshWindowsSavedSignIns, requireWindowsClaudeSignIn, restoreWindowsSavedSignIns, verifyWindowsSession, runWindowsInstalledJourney, requireCleanWindowsInventory, requireWindowsUninstallConfirmation, windowsRunCompleted, collectUninstallEvidence, captureRevokeEvidence, installedCairnResult, stoppedAtCeiling, waitForWindowsRemoval, WINDOWS_INSTALL_CEILING_MS, WINDOWS_UNINSTALL_CEILING_MS, windowsSignInPaths, verifyWindowsSavedBytes, disposeWindowsRun, saveWindowsBalancerSignIns, windowsBrowserEvidence, prepareWindowsRunAccess, launchWindowsBootstrap } from "../support/install-windows.mts";
@@ -336,14 +338,39 @@ void test("a navigation failure in the Access check names the browser's error co
   assert.doesNotMatch(line, /fake|token|https:/u);
 });
 
-void test("a failed installed CLI journey keeps its checked output in a private log and reports JOURNEY_FAILED", async context => {
+void test("a failed installed CLI journey keeps its checked output in a private log and says its own words with JOURNEY_FAILED", async context => {
   const directory = await mkdtemp(join(tmpdir(), "journey-log-")), log = join(directory, "spawn", "journey-41-1.log");
   context.after(() => rm(directory, { recursive: true, force: true }));
-  const failing = (text: string) => installedBrowserCommand(process.execPath, ["-e", `process.stdout.write(${JSON.stringify(text)}); process.exitCode = 1`], directory, ["FAKE-SIDECAR-SENTINEL"]).then(() => new Error("journey passed"), (error: unknown) => journeyFailure(error, log));
-  assert.equal((await failing("lane stopped early\n")).message, "JOURNEY_FAILED; private output kept");
+  const failing = (text: string) => installedBrowserCommand(process.execPath, ["-e", `process.stdout.write(${JSON.stringify(text)}); process.exitCode = 1`], directory, ["FAKE-SIDECAR-SENTINEL"]).then(() => new Error("journey passed"), (error: unknown) => journeyFailure(error, log, ["FAKE-SIDECAR-SENTINEL"]));
+  assert.equal((await failing("lane stopped early\n")).message, "JOURNEY_FAILED; private output kept\nlane stopped early");
   assert.deepEqual([await readFile(log, "utf8"), (await lstat(log)).mode & 0o777], ["lane stopped early\n", 0o600]);
   await rm(log); assert.equal((await failing("FAKE-SIDECAR-SENTINEL")).message, "ACCESS_OUTPUT_REFUSED");
   await assert.rejects(readFile(log), { code: "ENOENT" });
+});
+
+void test("a journey that fails after the machine check keeps a log of its own, and its error says the journey's words", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "journey-after-check-")), spawnDirectory = join(directory, "spawn");
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  context.mock.method(console, "log", () => undefined);
+  const [check, journey] = [machineCheckLogName("41", "1"), journeyLogName("41", "1")].map(name => join(spawnDirectory, name));
+  await keepMachineCheck("machine-check", { code: 0, output: "checked\n" }, check!);
+  const failure = await journeyFailure(Object.assign(new AccessFailure("ACCESS_BROWSER_FAILED"), { privateOutput: "Error: lane not stopped\n" }), journey!, ["FAKE"]);
+  assert.equal(failure.message, "JOURNEY_FAILED; private output kept\nError: lane not stopped");
+  assert.deepEqual([await readFile(check!, "utf8"), await readFile(journey!, "utf8")], ["machine-check exit 0\nchecked\n\n", "Error: lane not stopped\n"]);
+});
+
+void test("a journey's words keep its last step and its errors, refusals included, and never a passphrase, a key or a sign-in", () => {
+  const passphrase = "correct-horse-battery", key = ["gh", "p_", "a1B2".repeat(9)].join(""), session = `${["ey", "J"].join("")}hbGciOi.${"x".repeat(40)}`;
+  const output = ["Running 2 tests", "INSTALLED step=command started", "INSTALLED step=plane shows the agent's session", `cloning with ${key}`,
+    "  1) installed spawn: claude", '    \u001b[31mError: Installed lane stop failed: {"type":"error","code":"unauthorized","message":"Operator sign-in required"}\u001b[39m',
+    `    opened http://127.0.0.1:8420/?token=${passphrase}`, `    with ${passphrase} and ${Buffer.from(passphrase).toString("base64url")}`, `    key ${key}`, `    ${session}`,
+    "    password: short", `    ${FIXTURE_EMAIL}`, "      112 |   source line", "        at stopInstalledLane (/work/installed-spawn.test.mts:114:14)", "  2 failed"].join("\n");
+  assert.deepEqual(journeyWords(output, [passphrase]).split("\n"), ["INSTALLED step=plane shows the agent's session",
+    'Error: Installed lane stop failed: {"type":"error","code":"unauthorized","message":"Operator sign-in required"}',
+    "opened http://127.0.0.1:8420", "with [redacted] and [redacted]", "[line withheld]", "[line withheld]", "[REDACTED credential line]", "[email removed]"]);
+  assert.equal(journeyWords("", [passphrase]), "");
+  assert.equal(journeyWords(Array.from({ length: 40 }, (_, index) => `line ${index}`).join("\n"), [passphrase]).split("\n")[0], "line 30");
+  assert.equal(journeyWords(`Error: ${"long words ".repeat(400)}`, [passphrase]).length, 1_500);
 });
 
 void test("the installed browser failure line carries the page's send outcome through the safe-line filter", async context => {
@@ -635,13 +662,15 @@ void test("Windows installed lifecycle invokes Playwright and requires both inst
   await runWindowsInstalledJourney(nodeId, spawnDirectory, workspace, () => Promise.resolve(confirmation("claude")));
   await assert.rejects(runWindowsInstalledJourney(nodeId, spawnDirectory, workspace, () => Promise.resolve(confirmation("codex"))), /did not confirm the claude lane/u);
   delete process.env.CAIRN_INSTALLED_AGENT;
-  await assert.rejects(runWindowsInstalledJourney(nodeId, spawnDirectory, workspace, () => Promise.reject(Object.assign(new Error("CLI process failed"), { privateOutput: "private journey diagnostic" }))), /private output:/u);
+  const settings = join(directory, "config.json");
+  await assert.rejects(runWindowsInstalledJourney(nodeId, spawnDirectory, workspace, () => Promise.reject(Object.assign(new Error("CLI process failed"), { privateOutput: "private journey diagnostic" })), settings), /private output: .*\nIts words are withheld: settings unreadable \(ENOENT\)$/u);
   const logs = await readdir(spawnDirectory);
   assert.ok((await Promise.all(logs.map(name => readFile(join(spawnDirectory, name), "utf8")))).includes("private journey diagnostic"));
   const cli = join(workspace, "packages/journeys/node_modules/@playwright/test/cli.js");
   await mkdir(dirname(cli), { recursive: true });
   await writeFile(cli, 'process.stderr.write("real child failure diagnostic"); process.exitCode = 1;');
-  await assert.rejects(runWindowsInstalledJourney(nodeId, spawnDirectory, workspace), /private output:/u);
+  await writeFile(settings, JSON.stringify({ sidecar: { authToken: "child" } }));
+  await assert.rejects(runWindowsInstalledJourney(nodeId, spawnDirectory, workspace, undefined, settings), /private output: .*\nreal \[redacted\] failure diagnostic$/u);
   assert.ok((await Promise.all((await readdir(spawnDirectory)).map(name => readFile(join(spawnDirectory, name), "utf8")))).includes("real child failure diagnostic"));
 });
 

@@ -31,7 +31,7 @@ function blockedReason(row: AgentRow, refs: readonly AgentRoleRef[], view: Agent
 }
 
 /** The row menu's "Set role" entry and the message of the last change the host refused. */
-export function useRoleMenu(row: AgentRow, agents: readonly AgentRow[]): Readonly<{ submenu: RailRowSubmenu; notice: string | null; dismiss: () => void }> {
+export function useRoleMenu(row: AgentRow, agents: readonly AgentRow[], restart?: () => void): Readonly<{ submenu: RailRowSubmenu; notice: string | null; dismiss: () => void }> {
   const client = useContext(AgentRolesContext);
   const subscribe = useCallback((listener: () => void) => client?.subscribe(listener) ?? (() => undefined), [client]);
   const snapshot = client?.view ?? unavailable;
@@ -42,6 +42,8 @@ export function useRoleMenu(row: AgentRow, agents: readonly AgentRow[]): Readonl
   const refs = agentRoleRefs(row);
   const current = view.kind === "ready" ? storedRoleEntry(refs, view.entries) : undefined;
   const blockedBy = blockedReason(row, refs, view, saving);
+  // With the start role unknown the row shows no note, so the menu offers the restart.
+  const applies = restart !== undefined && current !== undefined && row.startedRole === undefined;
   const change = async (role: StoredAgentRole | null): Promise<string | null> => {
     if (client === undefined) return null;
     // A clear covers every ref, the Cairn ID last: a refusal midway then keeps the role stored under it.
@@ -67,12 +69,12 @@ export function useRoleMenu(row: AgentRow, agents: readonly AgentRow[]): Readonl
       disabled: blockedBy !== undefined,
       ...(blockedBy === undefined ? {} : { title: blockedBy }),
       ...(current === undefined ? {} : { note: `Set by ${roleSetter(current, agents)}, ${formatEastern(current.updatedAt)}` }),
-      items: ROLE_CHOICES.map(([label, role]) => ({
+      items: [...ROLE_CHOICES.map(([label, role]) => ({
         label,
         symbol: roleChoiceSymbol(role),
         checked: (current?.role ?? null) === role,
         onSelect: () => choose(role),
-      })),
+      })), ...(applies ? [{ label: "Restart to apply", onSelect: restart }] : [])],
     },
     notice,
     dismiss,

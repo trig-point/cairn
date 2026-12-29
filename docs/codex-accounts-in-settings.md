@@ -68,7 +68,7 @@ Then open Settings, Providers, signed in through Cloudflare Access.
 
 ## What you see
 
-The Codex row lists each account with its state and usage. When the live list cannot be read, the row says why and shows what the Usage page shows.
+The Codex row lists each account with its sign-in state and links to codex-lb's own page, which shows usage. The link works only in a browser on the machine it names. When the live list cannot be read, the row says why and shows the accounts' names and states where Cairn has them.
 
 With no account to show, a row can also read:
 
@@ -76,7 +76,7 @@ With no account to show, a row can also read:
 - "Agents use their machine's own sign-in": your fleet has no model gateway, and nothing is wrong. To share accounts, see [below](#set-up-shared-accounts).
 - "Gateway doesn't include Codex: agents can't start": your fleet has a model gateway without Codex, so Codex agents don't start on any machine. [Include another agent kind in the gateway](wiki/install/day-two.md#include-another-agent-kind-in-the-gateway).
 - "No codex-lb login for Cairn": do [Set it up](#set-it-up).
-- "Waiting for usage": usage has not been read yet.
+- "Reading accounts": the accounts have not been read yet.
 
 <a id="codex-gateway-not-installed"></a>
 

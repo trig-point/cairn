@@ -1,18 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import type { TestContext } from "node:test";
 import { isAlive, waitFor } from "./processes.mts";
-
-function processIsAlive(pid: number): boolean {
-  if (process.platform !== "win32") return isAlive(pid);
-  const probe = spawnSync("powershell.exe", ["-NoProfile", "-Command", `if(Get-Process -Id ${pid} -ErrorAction SilentlyContinue){exit 1}else{exit 0}`], { windowsHide: true });
-  assert.equal(probe.error, undefined);
-  assert.ok(probe.status === 0 || probe.status === 1);
-  return probe.status === 1;
-}
 
 export type ProcessTreeMode = "cleanup" | "ignore" | "ignore-tree" | "early-root" | "escaped-pipe";
 type Message = { event: string; pid: number; eof?: boolean; signals?: string[]; descendant?: number };
@@ -103,9 +94,9 @@ createInterface({input:socket}).on('line',command=>{
     checkpoint,
     send: (command: string) => sockets[0]!.write(`${command}\n`),
     noSignals: async () => { await checkpoint(); const reading = await checkpoint(); assert.deepEqual(reading.signals, []); return reading; },
-    assertStopped: () => { for (const pid of identities) assert.equal(processIsAlive(pid), false, `process ${pid} still alive after capture settled`); },
+    assertStopped: () => { for (const pid of identities) assert.equal(isAlive(pid), false, `process ${pid} still alive after capture settled`); },
     assertRunning: () => { for (const pid of identities) assert.doesNotThrow(() => process.kill(pid, 0)); },
     expectInterruption: () => { interrupted = true; },
-    waitForStopped: () => waitFor(() => Promise.resolve(identities.every((pid) => !processIsAlive(pid)) ? true : undefined), "setup tool process tree to stop"),
+    waitForStopped: () => waitFor(() => Promise.resolve(identities.every((pid) => !isAlive(pid)) ? true : undefined), "setup tool process tree to stop"),
   };
 }

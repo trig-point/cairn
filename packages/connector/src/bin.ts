@@ -105,7 +105,8 @@ import { createSessionLister } from "./sessions/index.ts";
 import { createSessionTokensReader } from "./sessions/tokens.ts";
 import { CodexTranscriptReader, threadListedThroughDaemon } from "./transcript/codex/mapping.ts";
 import type { UplinkTimer } from "./uplink/socket.ts";
-import { createPaneReaders } from "./agent-readings.ts";
+import { agyHome, createPaneReaders } from "./agent-readings.ts";
+import { readGeminiNewestAnswer } from "./gemini-session-launch.ts";
 import { LaunchRouteTable } from "./launch-routes.ts";
 import { prepareMemberClaudeResume, verifyMemberClaudeResume } from "./claude-profile-launch.ts";
 import { seedClaudePolicyTrust } from "./claude-profile-policy.ts";
@@ -136,6 +137,8 @@ import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
+import { MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
+import { MUSE_LIST_LAUNCH } from "./muse-launch-env.ts";
 import { machineDiskReader } from "./machine-disks.ts";
 import { updateNeedsPassword } from "./system-service.ts";
 import {
@@ -425,6 +428,17 @@ export function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[
     openCodexRoute, { diagnostic }) };
 }
 
+function createAgentProcessReader(
+  platform: ReturnType<typeof processTablePlatformFor>,
+  readProcessInfo: (paneId: string) => Promise<unknown>,
+  readers: Readonly<Record<"windows" | "posix", ConstructorParameters<typeof AgentProcessReader>[0]["readStartedAtMs"]>>,
+  onDiagnostic: (message: string, error?: unknown) => void,
+): AgentProcessReader | undefined {
+  return platform === undefined ? undefined : new AgentProcessReader({
+    readProcessInfo, readStartedAtMs: platform === "windows" ? readers.windows : readers.posix, onDiagnostic,
+  });
+}
+
 /**
  * The lock comes before the dial: only the holder may send an acknowledgement, which speaks for the
  * whole machine. The kernel lock excludes every live competitor and is never taken over by age.
@@ -458,6 +472,7 @@ export async function buildConnector(
     prepareClaudeResume = prepareMemberClaudeResume,
     onDiagnostic = writeDiagnostic, ...uplinkRuntime } = runtime;
   const connectorConfig = requireConnectorConfig(config);
+  const geminiHome = connectorConfig.transcript.geminiHome ?? agyHome();
   const settingsPaths = resolveModelSettingsPaths(connectorConfig.paths.stateRoot);
   const dispatchRosterPath = resolveDispatchRosterPath(config.fleet.dispatchRosterPath);
   const credential = await readMachineCredential(connectorConfig.uplink.credentialPath);
@@ -477,13 +492,15 @@ export async function buildConnector(
   const corpusInbox = connectorConfig.corpusPublisher === undefined
     ? undefined
     : await canonicalCorpusInbox(config.corpus.canonicalNodeId, credential.nodeId, undefined, {config, environment});
-  const daemonClient = new HerdrDaemonClient({
+  const museSessions = readMuseSessions();
+  const daemonOptions: ConstructorParameters<typeof HerdrDaemonClient>[0] = {
     nodeId: credential.nodeId,
     stateFeedUrl: config.daemon.stateFeedUrl,
     callDeadlineMs: connectorConfig.uplink.maxBudgetMilliseconds,
     maxReplyFrameBytes: connectorConfig.daemon.maxFrameBytes,
     onDescriptorMissing: () => writeDiagnostic("Plain terminal typing may stutter: Node gave no socket descriptor"),
-  });
+  };
+  const daemonClient = museDaemonClient(museSessions, daemonOptions);
   const herdrSession = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
   const connectorHolder: { connector: FleetConnector | undefined } = { connector: undefined };
   let reportLockFailure: (() => void) | undefined;
@@ -513,7 +530,11 @@ export async function buildConnector(
   const installed = installedAgentKinds(environment);
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
-  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic });
+  const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic,
+    readMuse: async (waitMs) => {
+      const reach = await modelGateway?.probe("muse", waitMs);
+      return reach?.reachable === true ? reach.models : undefined;
+    } });
   const agentCliPresence = new AgentCliPresenceProbe({ ...probeOptions,
     ...(installed === undefined ? {} : { installedAgentKinds: installed }) });
   const startupProbes = Promise.allSettled([launchModelProbe.refresh(), agentCliPresence.refresh()]);
@@ -634,6 +655,15 @@ export async function buildConnector(
     return result.process_info;
   };
   const processTablePlatform = processTablePlatformFor(process.platform);
+  const processReader = createAgentProcessReader(processTablePlatform, readPaneProcessInfo, {
+    windows: async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
+      Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal),
+    posix: async (pid, bounds) => await readPosixProcessStartedAtMs({
+      pid, signal: bounds?.signal,
+      timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
+      maxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
+    }),
+  }, onDiagnostic);
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
@@ -666,6 +696,7 @@ export async function buildConnector(
   const laneCopies = await createLaneCopies({
     stateRoot: connectorConfig.paths.stateRoot, spawnRoot: connectorConfig.paths.spawnRoot, nodeId: credential.nodeId,
     environment, tokenFor: (owner, signal) => connector.requestGitHubToken(owner, signal), relayRoute: githubRelayRoute,
+    report: onDiagnostic,
   });
   const connector: FleetConnector = new FleetConnector({
     corpusTools: corpusToolsReader(environment, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic),
@@ -821,7 +852,8 @@ export async function buildConnector(
       dialTimeoutMs: dialTimeoutWithin(config.attach.rebaselineTimeoutMilliseconds),
     },
     appliedPaneGeometry,
-    feedSource: claudeSettingsFiles.tapFeed(tapGatewayFeed(modelGateway, new HerdrSocketFeedSource({
+    ...museOption(museSessions),
+    feedSource: tapMuseFeed(museSessions, claudeSettingsFiles.tapFeed(tapGatewayFeed(modelGateway, new HerdrSocketFeedSource({
       appliedPaneGeometry,
       nodeId: credential.nodeId,
       stateFeedUrl: config.daemon.stateFeedUrl,
@@ -838,7 +870,7 @@ export async function buildConnector(
         modelGateway?.daemonGenerationChanged(generation);
         connectorHolder.connector?.daemonGenerationChanged(generation);
       },
-    }))),
+    })))),
     reconnectInitialDelayMs: connectorConfig.uplink.reconnectInitialDelayMilliseconds,
     reconnectMaxDelayMs: connectorConfig.uplink.reconnectMaxDelayMilliseconds,
     ...uplinkRuntime,
@@ -887,6 +919,8 @@ export async function buildConnector(
     switchGatewayReady: async (waitMs) => waitMs > 0 && fleetGateway.laneQualification("claude") === "allowed"
       && (await modelGateway?.probe("claude", waitMs))?.reachable === true,
     paidConversationsPath: paidConversationsPath(connectorConfig.paths.stateRoot),
+    geminiModels: async () => await launchModelProbe.freshGeminiModels(),
+    geminiAnswer: async (sessionId) => await readGeminiNewestAnswer({ sessionId }, { geminiHome }),
     codexSessionRoute: (sessionId, signal, codexHome, note) => codexSessionRoute(
       codexHome ?? resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path, sessionId, signal, note ?? onDiagnostic),
     newGeminiStart: () => fleetGateway.newGeminiStart(),
@@ -936,7 +970,7 @@ export async function buildConnector(
       },
       inlineClipBytes: connectorConfig.transcript.inlineClipBytes,
       replyFrameBytes: connectorConfig.transcript.replyFrameBytes,
-      geminiHome: connectorConfig.transcript.geminiHome,
+      geminiHome,
     },
     sessionTokens: createSessionTokensReader({
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
@@ -946,6 +980,7 @@ export async function buildConnector(
       claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
       codexServer: sharedCodexAppServer,
       startMuseServer: (muse) => createMuseServeClient(homedir(), onDiagnostic, muse),
+      startMuseListServer: () => createMuseServeClient(homedir(), onDiagnostic, MUSE_LIST_LAUNCH),
       startGeminiServer: (request) => createGeminiAcpClient(request.gatewayRoute === undefined ? homedir() : request.resolvedDirectory,
         onDiagnostic, environment, request.gatewayRoute, { resolveAgy: resolveWindowsAgy }),
       startGeminiListServer: (directory, signal) => createGeminiAcpClient(directory, onDiagnostic, environment, undefined,
@@ -958,7 +993,8 @@ export async function buildConnector(
     maxObservationActions: connectorConfig.uplink.maxObservationActions,
     ...processTableFor(connectorConfig.uplink.processTableMaxBufferBytes),
     ...createPaneReaders({
-      transcript: connectorConfig.transcript,
+      transcript: { ...connectorConfig.transcript, geminiHome },
+      readProcessStartedAt: async (pid) => (await processReader?.readBirth(pid))?.startedAtMs,
       stateRoot: connectorConfig.paths.stateRoot,
       nodeId: credential.nodeId,
       spawnRoot: connectorConfig.paths.spawnRoot,
@@ -986,20 +1022,7 @@ export async function buildConnector(
         setTimeout: (callback, delayMilliseconds) => setTimeout(callback, delayMilliseconds),
         clearTimeout: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>),
       },
-      ...(processTablePlatform === undefined ? {} : {
-        processReader: new AgentProcessReader({
-          readProcessInfo: readPaneProcessInfo,
-          readStartedAtMs: processTablePlatform === "windows"
-            ? async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
-              Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal)
-            : async (pid, bounds) => await readPosixProcessStartedAtMs({
-              pid, signal: bounds?.signal,
-              timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
-              maxBufferBytes: connectorConfig.uplink.processTableMaxBufferBytes,
-            }),
-          onDiagnostic,
-        }),
-      }),
+      processReader,
       onDiagnostic,
     }),
     dispatchRoster: new DispatchRosterReader({
@@ -1052,6 +1075,23 @@ export function closeOperationStore(connector: FleetConnector): void {
 
 function withGatewayCa(report: (() => string | undefined) | undefined): Readonly<{ gatewayCa?: () => string | undefined }> {
   return report === undefined ? {} : { gatewayCa: report };
+}
+
+// A Mac only, until somebody has seen Muse hold its registry file elsewhere: an unread row raises a false ask.
+function readMuseSessions(): MuseSessions | undefined {
+  return process.platform === "darwin" ? new MuseSessions() : undefined;
+}
+
+function museDaemonClient(muse: MuseSessions | undefined, options: ConstructorParameters<typeof HerdrDaemonClient>[0]): HerdrDaemonClient {
+  return muse === undefined ? new HerdrDaemonClient(options) : new MuseDaemonClient(options, muse);
+}
+
+function museOption(muse: MuseSessions | undefined): Readonly<{ museSessions?: MuseSessions }> {
+  return muse === undefined ? {} : { museSessions: muse };
+}
+
+function tapMuseFeed(muse: MuseSessions | undefined, source: DaemonFeedSource): DaemonFeedSource {
+  return muse === undefined ? source : muse.tapFeed(source);
 }
 
 function tapGatewayFeed(modelGateway: ModelGateway | undefined, source: HerdrSocketFeedSource): DaemonFeedSource {

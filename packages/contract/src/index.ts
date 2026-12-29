@@ -32,6 +32,7 @@ export {
 } from "./prompt-sender.ts";
 export { AGENT_NAME_PATTERN, isValidAgentName } from "./agent-name.ts";
 export {
+  AGENT_MODEL_RESTART_OUTCOMES,
   AGENT_RESTART_OUTCOMES,
   AGENT_RESTARTS_REQUEST_MILLISECONDS,
   LANE_COPIES_REQUEST_MILLISECONDS,
@@ -46,12 +47,14 @@ export {
   RESTARTING_REASON,
   SWITCH_OPEN_REASON,
   WAITING_REASON,
+  type AgentModelRestartOutcome,
   type AgentRestartOutcome,
 } from "./agent-restart.ts";
 export { CORPUS_OPERATION_ID_PATTERN, isCorpusOperationId } from "./corpus-operation-id.ts";
 export {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
+  DIRECT_START_KINDS,
   SETUP_AGENT_KINDS,
   SUPPORTED_AGENT_KINDS,
   agentCliExecutableFor,
@@ -59,6 +62,7 @@ export {
   agentKindReportForPeer,
   herdrAgentKindFor,
   herdrSessionSourceFor,
+  isDirectStartKind,
   supportedAgentKindFor,
 } from "./agent-kinds.ts";
 export type { AgentCliPresence, LaunchModels, SetupAgentKind, SupportedAgentKind } from "./agent-kinds.ts";
@@ -195,17 +199,23 @@ export { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, REVIEW_ROUND_QUESTIONS } fr
 export { DEFAULT_LOW_DISK_LIMIT, DISK_NAMES, DISK_NOT_READ, diskSpaceText, judgeDisk, type DiskSpace, type LowDiskLimit, type MachineDisks } from "./machine-disk.ts";
 export { CANNOT_RUN_COMMANDS, checkOffered, isFailureOver, machineUpdateLine, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, UPDATE_RUNNING_CLOSE, updateOffered, updateReason, type MachineUpdateCheck, type MachineUpdateRun, type MachineUpdateStatus } from "./machine-update.ts";
 export type { AskOperation, AskResult, DirectorSnapshot, OperatorAnswer, OperatorAsk } from "./operator-ask.ts";
-export { CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
+export { CAIRN_PROGRAMS, cairnCommandWords, CAIRN_SOURCE_REPOSITORY, CONNECTOR_UPLINK_PATH, GITHUB_WEB_ORIGIN, SPAWN_ACTION_CAPABILITIES } from "./config-values.ts";
 export {
   AGENT_EFFORT_LEVELS,
   AGENT_EFFORT_LEVELS_BY_KIND,
   CLAUDE_EFFORT_LEVELS,
+  GEMINI_HELIUM_CUSTOM_MODELS,
+  GEMINI_HELIUM_EFFORTS,
+  GEMINI_HELIUM_MODEL,
+  GEMINI_HELIUM_MODELS,
   UNRECORDED_LAUNCH_VALUE,
   agentKindAcceptsEffort,
   isAgentEffortLevel,
 } from "./agent-effort.ts";
 export type { AgentEffortLevel } from "./agent-effort.ts";
 export { PANE_READ_COVERAGES, isPaneReadCoverage, type PaneReadCoverage } from "./pane-read-coverage.ts";
+export { BALANCER_PAGES, type BalancerMachines } from "./balancer-pages.ts";
+export { MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 export * from "./fleet/gemini-usage.ts";
 export * from "./fleet/provider-account-usage.ts";
 export * from "./fleet/usage-summary.ts";
@@ -219,11 +229,16 @@ export { isLinearKey, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH, LINEAR_
 export { GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, githubAccessResponseSchema, type GitHubAccessChange, type GitHubAccessRow } from "./github-access.ts";
 export { GITHUB_APPS_PATH, GITHUB_APP_STATUS_PATH, GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, GITHUB_APPS_MAX, githubAppChangeSchema, githubAppVaultSchema, githubWorkflowAppVaultSchema, githubAppListSchema, githubAppBeginSchema, githubAppSavedSchema, githubAppStatusListSchema, githubAccountSchema, githubAppConversionSchema, githubAppDetailSchema, githubAppPageSchema, githubWorkflowAppConversionSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema, type GitHubAppChange, type GitHubApp, type GitHubAppVaultRow, type GitHubWorkflowAppVaultRow, type GitHubAppStatus } from "./github-app.ts";
 export { VAULT_DIRECTORIES } from "./vault-directories.ts";
+export { STUCK_STARTS_SECTION_ID } from "./settings-sections.ts";
 export { DEVICE_SIGN_IN_LONGEST_SECONDS, DEVICE_SIGN_IN_URL, deviceSignInCode, claudeSignInUrl, claudeSignInCode, providerSignInEnded, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerAccountsResultSchema, requestProviderAccounts, type ProviderAccount, type ProviderAccountsRequest, type ProviderAccountsWrite, type ProviderAccountsSignIn, type ClaudeAccountsSignIn, type ProviderAccountsResult, type ProviderAccountsUnavailable } from "./provider-accounts.ts";
 export { GOOGLE_REDIRECT_URL, googleSignInUrl } from "./provider-accounts.ts";
 export { PROVIDER_ENDPOINT_NAME, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PROVIDER_ENDPOINTS_PATH, PROVIDER_ENDPOINTS_REASON_TEXT, providerEndpointChangeSchema, providerEndpointsRequestSchema, providerEndpointsResultSchema, requestProviderEndpoints, type ProviderEndpointChange, type ProviderEndpoint, type ProviderEndpointsRequest, type ProviderEndpointsWrite, type ProviderEndpointsResult, type ProviderEndpointsUnavailable } from "./provider-endpoints.ts";
 export { otherProvidersKey, PAID_KEY_PREFIX, PAID_MODEL_PREFIX, paidKeyName, paidModel, unpaidModel, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, PROVIDER_KEYS_REASON_TEXT, providerKey, providerKeysRequestSchema, providerKeysResultSchema, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable } from "./provider-keys.ts";
 export { ONE_SHOT_NEEDS_PARENT, oneShotRefusal } from "./one-shot.ts";
+export {
+  ORCHESTRATOR_NOT_SET,
+  orchestratorStartRefusal,
+} from "./orchestrator-start.ts";
 export { RECENT_FOLDERS_LIMIT, recentFolderKey, requestRecentLaneHistory, type RecentLaneHistory, RECENT_LANES_LIMIT, RECENT_LANES_PATH, recentClosedLanesResponseSchema, type RecentClosedLane } from "./recent-lanes.ts";
 export {
   LINEAR_TICKET_PATH, linearTicketResponseSchema, requestLinearTicket,
@@ -270,7 +285,7 @@ export {
 export { isSafeLaneSkillName } from "./lane-skills.ts";
 export { AGENT_SWITCH_REASONS, AGENT_SWITCH_REFUSALS, AGENT_SWITCH_STATES, AGENT_SWITCH_STEPS, SWITCH_ASKS_ABOUT_BACKGROUND_WORK } from "./agent-switch.ts";
 
-export type { AgentSwitch, AgentSwitchReason, AgentSwitchState } from "./agent-switch.ts";
+export type { AgentSwitch, AgentSwitchReason, AgentSwitchState, ModelPair, SwitchLaunch } from "./agent-switch.ts";
 export {
   codexPasteMarker,
   promptDeliveryChoices,
@@ -282,3 +297,10 @@ export {
   type PromptDeliveryWay,
 } from "./fleet/prompt-delivery.ts";
 export { AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, type AgentMessageText } from "./agent-message.ts";
+export {
+  READINESS_CHECK_NAMES,
+  REQUIRED_CHECK_ANSWERS,
+  type JudgedCheck,
+  type ReadinessChecks,
+  type RequiredCheckAnswer,
+} from "./readiness-checks.ts";

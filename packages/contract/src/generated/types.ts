@@ -690,12 +690,21 @@ export type PullRequestAgentRequestMessage = {
   });
 };
 
+export type PullRequestAgentFindMessage = {
+  type: "pull-request-agent.find";
+  requestId: string;
+  repository: string;
+  headOid: string;
+  baseBranch: string;
+};
+
 export type PullRequestAgentResultMessage = {
   type: "pull-request-agent.result";
   requestId: string;
   result: ({
     kind: "answer";
     repository: string;
+    number?: number | undefined;
     state: "worker" | "orchestrator" | "nobody" | "not-open" | "not-known";
     agents: Array<{
       name: string;
@@ -1314,6 +1323,17 @@ export type UsageSnapshotMessage = {
   type: "usage.snapshot";
   requestId: string;
   snapshot: string;
+  balancers?: {
+    claude?: {
+      machine?: string | undefined;
+    } | undefined;
+    codex?: {
+      machine?: string | undefined;
+    } | undefined;
+    gemini?: {
+      machine?: string | undefined;
+    } | undefined;
+  } | undefined;
 };
 
 export type TrackedWorkPageGetMessage = {
@@ -1904,6 +1924,20 @@ export type AgentCommandRequestMessage = {
   };
 };
 
+export type AgentMessageRequestMessage = {
+  type: "agent.message.request";
+  requestId: string;
+  agent?: string | undefined;
+  machine?: string | undefined;
+  parent?: boolean | undefined;
+  question: boolean;
+  text: string;
+  senderRef: {
+    kind: "cairn" | "session" | "pane";
+    value: string;
+  };
+};
+
 export type LaneCopiesRequestMessage = {
   type: "lane.copies.request";
   requestId: string;
@@ -1923,7 +1957,7 @@ export type AgentSessionsListMessage = {
   type: "agent.sessions.list";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex" | "gemini";
+  kind: "claude" | "codex" | "gemini" | "muse";
   workingDirectory: string;
 };
 
@@ -2069,10 +2103,11 @@ export type AgentSpawnMessage = {
   parentAgentId: string | null;
   parentNodeId?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  orchestrator?: true | undefined;
   numberTakenName?: boolean | undefined;
   setupCheck?: boolean | undefined;
   paidKey?: string | undefined;
@@ -2088,10 +2123,11 @@ export type AgentSpawnManagedMessage = {
   parentAgentId: string | null;
   parentNodeId?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
   resumeSessionId?: string | undefined;
   oneShot?: boolean | undefined;
+  orchestrator?: true | undefined;
   numberTakenName?: boolean | undefined;
   ticket?: string | undefined;
   placement: ({
@@ -2166,7 +2202,7 @@ export type AgentSpawnPlacementMessage = {
     agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
     harness?: string | undefined;
     model?: string | undefined;
-    effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+    effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | "unknown" | undefined;
     groupingStatus?: "grouped" | "ungrouped" | undefined;
     groupingReason?: string | undefined;
     trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
@@ -2184,6 +2220,7 @@ export type AgentSpawnPlacementMessage = {
     cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
     permissionMode?: "default" | "bypass" | undefined;
   } | undefined;
+  orchestratorRole?: "not-set" | undefined;
   offer?: {
     nodeId: string;
     startId: string;
@@ -2383,6 +2420,18 @@ export type AgentRestartMessage = {
   occurrenceId: string;
   epoch: number;
   permissionMode: "default" | "bypass";
+  forRole?: true | undefined;
+};
+
+export type AgentModelRestartMessage = {
+  type: "agent.model.restart";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  epoch: number;
+  model: string;
+  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
 };
 
 export type AgentForgetMessage = {
@@ -2874,8 +2923,19 @@ export type AgentStateMessage = {
     id: string;
     permissionMode: "default" | "bypass";
     state: "waiting" | "starting" | "stopped" | "switched" | "closed";
-    reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
+    reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "other-model" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
     detail?: string | undefined;
+    launch?: {
+      to: {
+        model: string;
+        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+      };
+      from?: {
+        model: string;
+        effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+      } | undefined;
+    } | undefined;
+    forRole?: true | undefined;
   } | undefined;
   away?: boolean | undefined;
   slashCommands?: Array<{
@@ -2904,7 +2964,7 @@ export type AgentStateMessage = {
   agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
   harness?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | "unknown" | undefined;
   launchSource?: "requested" | "observed" | "unknown" | undefined;
   questionId: string | null;
   questionAcceptsText?: boolean | undefined;
@@ -2948,7 +3008,7 @@ export type AgentStateMessage = {
     source: "live" | "at-start" | "unconfirmed";
   } | undefined;
   effortObservation?: {
-    value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+    value: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal";
     source: "live" | "at-start" | "unconfirmed";
   } | undefined;
   unknownReason?: "screen-pending" | "screen-unreadable" | "screen-unparsed" | "prompt-unrecognized" | "not-observed" | "background-unread" | "record-unreadable" | "record-unrecognized" | "record-gap" | undefined;
@@ -3140,6 +3200,18 @@ export type AgentCommandResultMessage = {
   reason?: string | undefined;
 };
 
+export type AgentMessageResultMessage = {
+  type: "agent.message.result";
+  requestId: string;
+  outcome: "delivered" | "refused" | "pending" | "not-confirmed";
+  reason?: string | undefined;
+  target?: {
+    name: string;
+    machine: string;
+  } | undefined;
+  unsearched?: Array<string> | undefined;
+};
+
 export type LaneCopiesResultMessage = {
   type: "lane.copies.result";
   requestId: string;
@@ -3181,8 +3253,19 @@ export type AgentRestartsResultMessage = {
         id: string;
         permissionMode: "default" | "bypass";
         state: "waiting" | "starting" | "stopped" | "switched" | "closed";
-        reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
+        reason?: "not-stopped" | "conversation-changed" | "other-process" | "other-mode" | "mode-unread" | "other-model" | "no-home-pane" | "start-unconfirmed" | "start-refused" | "cancelled" | undefined;
         detail?: string | undefined;
+        launch?: {
+          to: {
+            model: string;
+            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+          };
+          from?: {
+            model: string;
+            effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+          } | undefined;
+        } | undefined;
+        forRole?: true | undefined;
       } | undefined;
     }> | undefined;
   }>;
@@ -3192,7 +3275,7 @@ export type AgentSessionsListedMessage = {
   type: "agent.sessions.listed";
   requestId: string;
   nodeId: string;
-  kind: "claude" | "codex" | "gemini";
+  kind: "claude" | "codex" | "gemini" | "muse";
   workingDirectory: string;
   entries: Array<{
     sessionId: string;
@@ -3487,7 +3570,7 @@ export type AgentSpawnedMessage = {
   agentKind?: "claude" | "codex" | "muse" | "gemini" | undefined;
   harness?: string | undefined;
   model?: string | undefined;
-  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "unknown" | undefined;
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "minimal" | "unknown" | undefined;
   groupingStatus?: "grouped" | "ungrouped" | undefined;
   groupingReason?: string | undefined;
   trustSeeded?: "seeded" | "already-trusted" | "outside-spawn-root" | "not-applicable" | "failed" | undefined;
@@ -3504,6 +3587,7 @@ export type AgentSpawnedMessage = {
   cairnAgentIdStatus?: "recorded" | "unrecorded" | "store-unreadable" | undefined;
   cairnAgentIdReason?: "session-already-listed" | "no-store" | undefined;
   permissionMode?: "default" | "bypass" | undefined;
+  orchestratorRole?: "not-set" | undefined;
 };
 
 export type AgentSpawnDeliveredMessage = {
@@ -3521,6 +3605,7 @@ export type AgentSpawnPendingMessage = {
   name: string;
   paneId: string;
   waitedMs: number;
+  orchestratorRole?: "not-set" | undefined;
 };
 
 export type AgentSpawnReleaseResultMessage = {
@@ -3877,6 +3962,19 @@ export type AgentRestartResultMessage = {
   switchId?: string | undefined;
 };
 
+export type AgentModelRestartResultMessage = {
+  type: "agent.model.restart.result";
+  requestId: string;
+  nodeId: string;
+  agentId: string;
+  occurrenceId: string;
+  model: string;
+  effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+  outcome: "switching" | "working" | "draft" | "background-task" | "queued" | "question" | "in-progress" | "same-pair" | "model-not-served" | "models-unread" | "model-not-passed" | "mode-unread" | "screen-unread" | "bypass-not-allowed" | "no-conversation" | "conversation-unreadable" | "conversation-saved-twice" | "no-name" | "unsupported";
+  sessionId?: string | undefined;
+  switchId?: string | undefined;
+};
+
 export type ClientMessage =
   | FleetHealthGetMessage
   | TerminalOpenMessage
@@ -3895,6 +3993,7 @@ export type ClientMessage =
   | DesignDecisionRequestMessage
   | ReceiptCheckRequestMessage
   | PullRequestAgentRequestMessage
+  | PullRequestAgentFindMessage
   | OperatorRulingRequestMessage
   | OperatorAskRequestMessage
   | OperatorAskRunMessage
@@ -3928,6 +4027,7 @@ export type ClientMessage =
   | PaneDetachMessage
   | PaneRecentReadMessage
   | AgentCommandRequestMessage
+  | AgentMessageRequestMessage
   | LaneCopiesRequestMessage
   | AgentRestartsRequestMessage
   | AgentSessionsListMessage
@@ -3966,6 +4066,7 @@ export type ClientMessage =
   | FleetMachineNameSetMessage
   | AgentRenameMessage
   | AgentRestartMessage
+  | AgentModelRestartMessage
   | AgentForgetMessage
   | AgentQuestionAnswerMessage;
 export type ServerMessage =
@@ -4024,6 +4125,7 @@ export type ServerMessage =
   | PaneDetachedMessage
   | PaneRecentMessage
   | AgentCommandResultMessage
+  | AgentMessageResultMessage
   | LaneCopiesResultMessage
   | AgentRestartsResultMessage
   | AgentSessionsListedMessage
@@ -4064,7 +4166,8 @@ export type ServerMessage =
   | AgentPaneSizeSetResultMessage
   | AgentTicketSetResultMessage
   | AgentRenameResultMessage
-  | AgentRestartResultMessage;
+  | AgentRestartResultMessage
+  | AgentModelRestartResultMessage;
 export type WireMessage = ClientMessage | ServerMessage;
 export type ClientMessageType = ClientMessage["type"];
 export type ServerMessageType = ServerMessage["type"];

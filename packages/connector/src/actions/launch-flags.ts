@@ -2,6 +2,9 @@ import { MCP_LIST_REFUSAL_CAUSES, type ManagedRoute, type StartRefusalCause } fr
 import {
   AGENT_EFFORT_LEVELS_BY_KIND,
   CORPUS_MCP_TOOL_NAMES,
+  GEMINI_HELIUM_CUSTOM_MODELS,
+  GEMINI_HELIUM_EFFORTS,
+  GEMINI_HELIUM_MODEL,
   INSTALLED_CORPUS_MCP_SERVER_NAMES,
   isSafeLaneSkillName,
   normalizeRepositoryKey,
@@ -92,8 +95,9 @@ const FLAG_SPELLINGS: Readonly<
 
 // agy refuses `--effort` for these models ("--effort is not supported for model neon") and lists
 // each level as its own model, like `gemini-4-neon-high`, in `agy models` (1.5.29, CAI-5851).
-const GEMINI_EFFORT_IN_MODEL_NAME: ReadonlyMap<string, readonly AgentEffortLevel[]> = new Map([
+const GEMINI_EFFORT_IN_MODEL_NAME = new Map<string, readonly AgentEffortLevel[]>([
   ["gemini-4-neon", ["low", "medium", "high", "xhigh"]],
+  [GEMINI_HELIUM_MODEL, GEMINI_HELIUM_EFFORTS],
 ]);
 
 /** Whether agy takes this model's effort only as part of its name. */
@@ -114,7 +118,9 @@ function geminiModelWithEffort(model: string, effort: AgentEffortLevel): LaunchF
 // agy's feedback survey takes a pasted Herdr prompt, and the prompt's Enter dismisses it (CAI-5850).
 const GEMINI_SURVEY_SETTINGS = { showFeedbackSurvey: false };
 const GEMINI_LAUNCH_SETTINGS = JSON.stringify(GEMINI_SURVEY_SETTINGS);
-export const GEMINI_GATEWAY_SETTINGS = JSON.stringify({ ...GEMINI_SURVEY_SETTINGS, modelProvider: "gemini" });
+export const GEMINI_GATEWAY_SETTINGS = JSON.stringify({
+  ...GEMINI_SURVEY_SETTINGS, modelProvider: "gemini", customModelsConfig: GEMINI_HELIUM_CUSTOM_MODELS,
+});
 
 /**
  * A gemini launch's `--settings` flags, which agy merges over the user's saved settings for that
@@ -263,6 +269,9 @@ export function buildLaunchFlags(request: LaunchFlagRequest): LaunchFlagOutcome 
       : undefined;
     // A folded effort replaces the whole gemini flag list, which holds only `--model` so far.
     if (folded !== undefined) return folded;
+    if (agentKind === "gemini" && request.effort === "minimal") {
+      return { accepted: false, reason: `agy offers minimal effort only for ${GEMINI_HELIUM_MODEL}` };
+    }
     flags.push(...spelling.effort(request.effort));
   }
   return { accepted: true, flags };

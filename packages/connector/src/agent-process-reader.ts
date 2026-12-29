@@ -27,13 +27,13 @@ export class AgentProcessReader {
     this.#options = options;
   }
 
-  public observe(event: RawFeedEvent, store: AgentIdentityStoreRead, herdrSession: string): void {
+  public observe(event: RawFeedEvent, store: AgentIdentityStoreRead, herdrSession: string, museRead = false): void {
     if (event.event !== "agent.list") {
       return;
     }
     const terminals = new Set(store.kind === "ok"
       ? store.records.flatMap((record) => (
-        hasReadableLaunch(record, herdrSession) && record.launchTerminalId !== undefined ? [record.launchTerminalId] : []
+        hasReadableLaunch(record, herdrSession, museRead) && record.launchTerminalId !== undefined ? [record.launchTerminalId] : []
       ))
       : []);
     const listed = new Set<string>();

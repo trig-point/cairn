@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
 import { gatewayAnswerTokenLimit, museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
 import { credentialEndpoint } from "../seat-credential.ts";
 import { signedInReviewSeatPins, type SignedInReviewSeatInput } from "../seat-signed-in.ts";
@@ -59,7 +60,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
   cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
   { id: "neon-agy", callerId: "neon-agy", displayName: "Gemini 4 Neon (agy)", model: "gemini-4-neon", kind: "neon", transport: "cli",
     pool: null, metered: false },
-  { id: "hydrogen-agy", callerId: "hydrogen-agy", displayName: "Gemini 4 Hydrogen (agy)", model: "gemini-4-hydrogen", kind: "neon", transport: "cli",
+  { id: "hydrogen-agy", callerId: "hydrogen-agy", displayName: "Gemini 4 Hydrogen (agy)", model: GEMINI_HELIUM_MODEL, kind: "neon", transport: "cli",
     pool: null, metered: false, whenAlone: true },
 ];
 

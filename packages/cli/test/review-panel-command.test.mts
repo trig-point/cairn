@@ -15,16 +15,20 @@ import { deriveLaneStartKey, startSpawnRelayListener } from "@cairn/connector";
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
+import type { ReviewHistoryOperation } from "@cairn/contract/fleet";
+import { createReviewHistory, dispatchReviewHistoryTool, openReviewHistory, openReviewRoundWriter } from "@cairn/review-store";
 import { approachRequirements, approachVerdict, classifyCompletedReview, credentialEndpoint, currentCredentialBoot, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewBootIdentity, reviewPanelProfile,
   refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions, prepareApproach, readApproachRun } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
-import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
+import { calibrationPanelIdentity, joinAloneSeats, launchSeat, panelSeatGate, requestFingerprint, reviewGit, runCalibrationPanel, runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
+import { parseRepairOptions, runReviewRepairCommand, type RepairAsk } from "../src/review-panel/repair.ts";
+import { readRepairDifference } from "../src/review-panel/repair-difference.ts";
 import { runShipReviewCommand } from "../src/review-panel/ship-review.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
-import type { PanelSend } from "../src/review-request.ts";
+import { ReviewStoreRefusal, type HistoryAsk, type PanelSend } from "../src/review-request.ts";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import { openSeatLogins, readSeatLogin, seatNotSetUp, type SeatLogin } from "../src/review-panel/seat-login.ts";
 import { roundExitWords, roundStop, roundStopReason, seatExit, stoppedSeatOutcome } from "../src/review-panel/round-stop.ts";
@@ -392,6 +396,11 @@ void test("a patch too large for a signed-in seat starts no seat and leaves the 
   assert.ok(over.sizes, "the refusal names both sizes");
   assert.deepEqual([over.exitCode, over.seats, over.requests], [2, 0, 0]);
   assert.equal(existsSync(join(resolveReviewRunsRoot(), "patch-fit")), false);
+  const printed: string[] = [];
+  await runShipReviewCommand(["run", "--expected-head", gitIn(repo, ["rev-parse", "HEAD"]).trim(), "--request-id", "patch-ship-1", "--prompt-file", prompt,
+    "--repo", repo, "--base-remote", "fixture", "--include", "sonnet,qwen3.8"], line => printed.push(line),
+  { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()) });
+  assert.match((JSON.parse(printed[0]!) as { reason: string }).reason, /no seat started\. sonnet: Committed patch is /u);
   // One prompt byte takes one byte of room, so this prompt leaves exactly the patch's size.
   const fitting = far - (Number(over.sizes[1]) - Number(over.sizes[2]));
   const byOne = await run("patch-fit", fitting + 1);
@@ -1264,7 +1273,7 @@ void test("an approach Gemini repository seat that fails after its start still r
   const { prompt, scratch, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
   let answers = 0;
   await geminiGateway(context, scratch, ({ body }, response) => {
-    if (answers-- <= 0) return void response.writeHead(429).end("quota");
+    if (answers-- <= 0) return void response.writeHead(400).end("refused");
     approveStream(response, body.model);
     response.end();
   });
@@ -2788,8 +2797,11 @@ async function storedRunFixture(context: TestContext) {
   const errors: string[] = [];
   context.mock.method(process.stderr, "write", (chunk: string | Uint8Array) => { errors.push(String(chunk)); return true; });
   let answer: Awaited<ReturnType<PanelSend>> = { kind: "stored" };
+  let beforeSend: ((runId: string) => void) | undefined;
   const sent: { operationId?: string; arguments: PanelRunWrite }[] = [];
-  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()),
+  const unsentRoot = join(scratch, "cairn", "review-unsent");
+  const execution = { openAdmission: () => ReviewAdmission.open(directory, fixtureHost()), isRunStored: () => Promise.resolve(false),
+    beforeDelivery: () => { for (const name of beforeSend ? unsent() : []) beforeSend!(name.slice(0, -".json".length)); },
     sendPanelRun: ((operation) => { sent.push(operation as never); return Promise.resolve(answer); }) as PanelSend };
   const run = async (id: string, ...more: string[]) => {
     const output: string[] = [];
@@ -2802,11 +2814,12 @@ async function storedRunFixture(context: TestContext) {
     const exitCode = await runReviewPanelCommand(["store", id], line => output.push(line), execution);
     return { exitCode, output };
   };
-  const unsent = () => { try { return readdirSync(join(scratch, "cairn", "review-unsent")).sort(); } catch { return []; } };
+  const unsent = () => { try { return readdirSync(unsentRoot).sort(); } catch { return []; } };
   // Runs inside the stand-in seat, before it answers.
   const seatAlso = (code: string) => writeFileSync(join(bin, "codex"), echoingCodex.replace('fs.writeFileSync(args[args.indexOf("-o") + 1]',
     `${code}\n  fs.writeFileSync(args[args.indexOf("-o") + 1]`), { mode: 0o700 });
-  return { repo, prompt, base, head, commit, run, store, sent, errors, unsent, execution, seatAlso, answers: (next: typeof answer) => { answer = next; } };
+  return { repo, prompt, base, head, commit, run, store, sent, errors, unsent, unsentRoot, execution, seatAlso,
+    answers: (next: typeof answer, before?: typeof beforeSend) => { answer = next; beforeSend = before; } };
 }
 
 void test("a pull request panel stores each answer for the exact commit without a call from an agent", posix, async context => {
@@ -2857,6 +2870,105 @@ void test("a run the host cannot be reached for keeps its result, and store send
   fixture.answers({ kind: "stored" });
   assert.deepEqual(await fixture.store("stored-run-2"), { exitCode: 0, output: ["Stored review run stored-run-2"] });
   assert.deepEqual(fixture.unsent(), []);
+});
+
+const recordLine = /Record what you decided about the findings: cairn review-panel record (\S+) --file <path>/u;
+
+void test("the panel's last lines name the record command only for a run that is stored or waits", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const asked: string[] = [];
+  let known = true;
+  const execution = { ...fixture.execution, isRunStored: (runId: string) => { asked.push(runId); return Promise.resolve(known); } };
+  const named = async (id: string) => {
+    fixture.errors.length = 0;
+    const output: string[] = [];
+    await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", id, "--repo", fixture.repo, "--base-remote", "fixture",
+      "--include", "codex-gpt-6.2-sol"], line => output.push(line), execution);
+    assert.equal(output.length, 1, "standard output is the result alone");
+    return recordLine.exec(fixture.errors.join(""))?.[1];
+  };
+  assert.equal(await named("last-stored"), "last-stored");
+  assert.deepEqual(asked, [], "its own delivery says so");
+  const { reason, durationSource, timedOut, usage } = fixture.sent[0]!.arguments.seats[0]!;
+  assert.deepEqual([reason, durationSource, timedOut, usage?.pool], [undefined, "measured", false, "codex-cap"]);
+  assert.equal(await named("last-stored"), "last-stored", "returned from before");
+  known = false;
+  assert.equal(await named("last-stored"), undefined, "returned, and the host has no such run");
+  assert.deepEqual(asked, ["last-stored", "last-stored"]);
+  known = true;
+  fixture.answers({ kind: "stored" }, runId => rmSync(join(fixture.unsentRoot, `${runId}.json`)));
+  assert.equal(await named("last-sent-elsewhere"), "last-sent-elsewhere", "another call sent the saved copy first");
+  assert.deepEqual(asked.slice(2), ["last-sent-elsewhere"]);
+  fixture.answers({ kind: "unreached", why: "host down" });
+  assert.equal(await named("last-waiting"), "last-waiting");
+  fixture.answers({ kind: "refused", why: "RUN_CONFLICT" });
+  assert.equal(await named("last-refused"), undefined);
+  known = false;
+  gitIn(fixture.repo, ["update-ref", "refs/remotes/fixture/main", gitIn(fixture.repo, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+    "commit-tree", "-m", "orphan", `${fixture.head}^{tree}`]).trim()]);
+  assert.equal(await named("last-unsaved"), undefined);
+});
+
+void test("record sends a waiting run before the decisions, repeats a lost answer under one ID and says why nothing was recorded", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  fixture.answers({ kind: "unreached", why: "host down" });
+  await fixture.run("decided-run");
+  const file = join(fixture.repo, "..", "decisions.json");
+  writeFileSync(file, JSON.stringify({ findings: [] }));
+  const asked: Parameters<HistoryAsk>[0][] = [];
+  const said = (body: object, isError?: true) => ({ kind: "fleet", result: { outcome: "tool-result",
+    result: { ...isError && { isError }, content: [{ type: "text", text: JSON.stringify(body) }] } } }) as Awaited<ReturnType<HistoryAsk>>;
+  let answers = [said({ status: "recorded" })];
+  const record = async (...args: string[]) => {
+    fixture.errors.length = 0;
+    asked.length = 0;
+    const output: string[] = [];
+    const exitCode = await runReviewPanelCommand(["record", ...args], line => output.push(line), { ...fixture.execution,
+      askHistory: operation => { asked.push(operation); return Promise.resolve(answers[Math.min(asked.length, answers.length) - 1]!); } });
+    return { exitCode, output, why: fixture.errors.join("") };
+  };
+  const waiting = await record("decided-run", "--file", file);
+  assert.deepEqual([waiting.exitCode, waiting.output, asked], [2, [], []]);
+  assert.match(waiting.why, /Run decided-run is not confirmed as stored, so nothing was recorded: host down/u);
+  assert.deepEqual(fixture.unsent(), ["decided-run.json"]);
+
+  fixture.answers({ kind: "stored" });
+  answers = [{ kind: "delivery-unconfirmed" }, said({ status: "recorded" })];
+  assert.deepEqual(await record("decided-run", "--file", file), { exitCode: 0, output: ['{"status":"recorded"}'], why: "" });
+  assert.deepEqual([fixture.unsent(), asked.length], [[], 2]);
+  assert.deepEqual(asked[0], asked[1], "the same operation ID");
+  assert.deepEqual(asked.map(operation => operation.arguments), Array(2).fill({ findings: [], declinedHolds: [], runId: "decided-run" }));
+  const { operationId } = asked[0] as { operationId: string };
+  answers = [said({ status: "already_recorded" })];
+  await record("decided-run", "--file", file, "--machine", "other");
+  assert.notEqual((asked[0] as { operationId: string }).operationId, operationId, "a new call has its own");
+  assert.partialDeepStrictEqual(asked[0]!.arguments, { machine: "other" });
+
+  answers = [said({ code: "RUN_NOT_STORED", message: "run decided-run of one is not stored" }, true)];
+  const missing = await record("decided-run", "--file", file);
+  assert.deepEqual([missing.exitCode, missing.output], [2, []]);
+  assert.match(missing.why, /Nothing was recorded: run decided-run of one is not stored/u);
+  answers = [{ kind: "delivery-unconfirmed" }];
+  assert.match((await record("decided-run", "--file", file)).why, /did not confirm the record. Run the same command again/u);
+  answers = [{ kind: "delivery-unconfirmed" }, { kind: "fleet", result: { outcome: "unavailable", reason: "data-host-unavailable" } }];
+  const stopped = await record("decided-run", "--file", file);
+  assert.match(stopped.why, /did not confirm the record. Run the same command again/u, "the first call may have been recorded");
+  assert.doesNotMatch(stopped.why, /Nothing was recorded/u);
+  answers = answers.slice(1);
+  assert.match((await record("decided-run", "--file", file)).why, /Nothing was recorded.*data-host-unavailable/u);
+  answers = [{ kind: "delivery-unconfirmed" }, said({ code: "ROUND_CONFLICT", message: "two rounds" }, true)];
+  assert.match((await record("decided-run", "--file", file)).why, /Nothing was recorded: two rounds/u, "an answer of the second call decides");
+
+  fixture.answers({ kind: "refused", why: "RUN_CONFLICT" });
+  await fixture.run("refused-run");
+  assert.match((await record("refused-run", "--file", file)).why, /refused run refused-run, so nothing was recorded/u);
+  writeFileSync(file, JSON.stringify({ findings: [{ assessment: "accepted", summary: "Row", severity: "low", foundBy: "codex", touches: [] }] }));
+  assert.match((await record("decided-run", "--file", file)).why, /needs a correction: findings\.0\.critical/u);
+  writeFileSync(file, "findings: none");
+  const broken = (await record("decided-run", "--file", file)).why;
+  assert.ok(broken.includes(`${file} needs a correction`), broken);
+  assert.deepEqual(asked, []);
+  assert.ok(existsSync(file));
 });
 
 void test("the next run gives its own result and sends itself before the waiting ones, and a refused write is not sent twice", posix, async context => {
@@ -2933,6 +3045,98 @@ void test("ship run prints its result before the saved run is sent", posix, asyn
   assert.equal(exitCode, 0);
   assert.equal((JSON.parse(printed[0]!) as { ok: boolean }).ok, true);
   assert.deepEqual(printedAtSend, [printed]);
+});
+
+void test("a round nobody works on starts no seat, and its request ID starts after an agent is named and keeps that first answer", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const answer = (state: "nobody" | "worker", agent?: string) => () => Promise.resolve({ kind: "answer" as const, repository: "owner/repo", number: 5,
+    state, agents: agent === undefined ? [] : [{ name: agent, node: "m1" }] });
+  const printed: string[] = [];
+  const ship = (askWhoWorks: ReturnType<typeof answer>) => runShipReviewCommand(["run", "--expected-head", fixture.head, "--request-id", "who-works-1",
+    "--prompt-file", fixture.prompt, "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"],
+  line => printed.push(line), { ...fixture.execution, askWhoWorks });
+  assert.equal(await ship(answer("nobody")), 2);
+  assert.match(fixture.errors.join(""), /Review panel: no seat started\. Nobody works on owner\/repo#5\.\nName an agent: cairn lane pull-request 5 /u);
+  assert.equal(existsSync(join(resolveReviewRunsRoot(), "who-works-1")), false);
+  assert.match((JSON.parse(printed[0]!) as { reason: string }).reason, /^Review panel: no seat started\. Nobody works on owner\/repo#5\./u);
+  printed.length = 0;
+  assert.equal(await ship(answer("worker", "builder")), 0);
+  assert.equal(fixture.sent[0]?.arguments.pullRequestAgent?.agent, "builder");
+  const replay = async () => {
+    const output: string[] = [];
+    await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-works-1", "--repo", fixture.repo, "--base-remote", "fixture",
+      "--include", "codex-gpt-6.2-sol", "--expected-head", fixture.head], line => output.push(line), { ...fixture.execution, askWhoWorks: answer("worker", "successor") });
+    return (JSON.parse(output[0]!) as PanelEnvelope).pullRequestAgent?.agent;
+  };
+  assert.equal(await replay(), "builder");
+});
+
+const repoAnswer = (state: "nobody" | "worker" | "not-known", reason?: string) =>
+  ({ kind: "answer" as const, repository: "owner/repo", number: 5, state, agents: [], ...reason === undefined ? {} : { reason } });
+
+void test("a caller stopped while asking keeps no answer, and the same request ID asks again", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const stopped = new AbortController();
+  let asks = 0;
+  const run = (signal?: AbortSignal) => runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-stopped", "--repo", fixture.repo,
+    "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], () => {}, { ...fixture.execution, ...signal && { signal }, askWhoWorks: () => {
+    asks += 1;
+    if (signal === undefined) return Promise.resolve(repoAnswer("worker"));
+    stopped.abort();
+    return Promise.reject(new Error("aborted"));
+  } });
+  assert.equal(await run(stopped.signal), 2);
+  assert.equal(await run(), 0);
+  assert.equal(asks, 2);
+});
+
+void test("a nobody answer yields to the answer another caller of the same request ID has kept", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const run = (askWhoWorks: () => Promise<ReturnType<typeof repoAnswer>>) => runReviewPanelCommand(["--prompt-file", fixture.prompt,
+    "--request-id", "who-twice", "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], () => {},
+  { ...fixture.execution, askWhoWorks });
+  const late = await run(async () => {
+    assert.equal(await run(() => Promise.resolve(repoAnswer("worker"))), 0);
+    return repoAnswer("nobody");
+  });
+  assert.equal(late, 0);
+});
+
+void test("a slow ask shows its step and seconds, and a kept unknown answer says its reason when the round starts", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const stopAfterKeeping = async () => {
+    const admission = await fixture.execution.openAdmission();
+    admission.admit = () => { throw new Error("stopped before the round"); };
+    return admission;
+  };
+  const run = (openAdmission: typeof stopAfterKeeping) => runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-slow",
+    "--repo", fixture.repo, "--base-remote", "fixture", "--include", "codex-gpt-6.2-sol"], () => {}, { ...fixture.execution, openAdmission, askWhoWorks: () => {
+    context.mock.timers.tick(2_000);
+    return Promise.resolve(repoAnswer("not-known", "m5 is not connected"));
+  } });
+  assert.equal(await run(stopAfterKeeping), 2);
+  assert.match(fixture.errors.join(""), /asking who works on the pull request, 2s elapsed/u);
+  fixture.errors.length = 0;
+  assert.equal(await run(fixture.execution.openAdmission), 0);
+  assert.match(fixture.errors.join(""), /who works on the pull request is not known: m5 is not connected/u);
+});
+
+void test("a damaged kept answer ends the run without leaving its place taken", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  let admitted: ReviewAdmission | undefined;
+  let finished = 0;
+  const openAdmission = async () => {
+    admitted = await fixture.execution.openAdmission();
+    const keep = admitted.keepNote.bind(admitted);
+    admitted.keepNote = (id, fingerprint) => keep(id, fingerprint, "damaged");
+    const finish = admitted.finish.bind(admitted);
+    admitted.finish = (...args) => { finished += 1; return finish(...args); };
+    return admitted;
+  };
+  assert.equal(await runReviewPanelCommand(["--prompt-file", fixture.prompt, "--request-id", "who-damaged", "--repo", fixture.repo, "--base-remote", "fixture",
+    "--include", "codex-gpt-6.2-sol"], () => {}, { ...fixture.execution, openAdmission, askWhoWorks: () => Promise.resolve(repoAnswer("worker")) }), 2);
+  assert.equal(finished, 1);
 });
 
 void test("each way a run ends badly has its own stop code", () => {
@@ -3138,4 +3342,235 @@ void test("no seat opens a gateway route while this machine's connector says the
   const logins = openSeatLogins({ kind: "pool", connector, gemini: connector }, seats, context.signal);
   context.after(() => logins.release());
   for (const seat of seats) assert.deepEqual(await logins.for(seat), { refusal: "Gateways are moving" });
+});
+
+/** A checkout of owner/repo whose GitHub address leads to a local folder. `on` starts a commit from another one. */
+function repairCheckout(scratch: string, name: string) {
+  const [hub, repo] = [join(scratch, `${name}-hub`), join(scratch, name)];
+  for (const [folder, ...bare] of [[hub, "--bare"], [repo]] as const) {
+    mkdirSync(folder);
+    gitIn(folder, ["init", "--quiet", "--initial-branch=main", ...bare]);
+  }
+  const address = `git@${BACKUP_GITHUB_SSH_HOST}:Owner/Repo.git`;
+  gitIn(repo, ["remote", "add", "origin", address]);
+  for (const [key, value] of [[`url.${hub}.insteadOf`, address],
+    ["user.name", "Fixture"], ["user.email", "fixture@example.invalid"]] as const) gitIn(repo, ["config", key, value]);
+  const commit = (files: Record<string, string>, on?: string, merged?: string) => {
+    if (on !== undefined) gitIn(repo, ["checkout", "--quiet", "--detach", on]);
+    if (merged !== undefined) gitIn(repo, ["merge", "--quiet", "--no-commit", "--no-ff", "--strategy=ours", merged]);
+    for (const [path, text] of Object.entries(files)) writeFileSync(join(repo, path), text);
+    gitIn(repo, ["add", "--all"]);
+    gitIn(repo, ["commit", "--quiet", "--allow-empty", "-m", "step"]);
+    return gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  };
+  const push = (main: string, head: string) => gitIn(repo, ["push", "--quiet", "--force", hub, `${main}:refs/heads/main`, `${head}:refs/pull/7/head`]);
+  return { repo: realpathSync(repo), commit, push };
+}
+
+const appLines = (first: string, last = "end") => `${[first, ...Array.from({ length: 12 }, (_, index) => `line ${index}`), last].join("\n")}\n`;
+
+void test("a repair's difference holds the author's work only, and what git cannot show as text is refused", posix, async context => {
+  const { scratch } = requestSandbox(context);
+  const { repo, commit, push } = repairCheckout(scratch, "difference");
+  const base = commit({ "app.ts": appLines("start"), "main.ts": "old\n", "logo.png": "\0old", "pnpm-lock.yaml": "old\n" });
+  const reviewed = commit({ "app.ts": appLines("reviewed") });
+  const read = (head: string, from: { reviewed?: string; mergeBase?: string } = {}) => readRepairDifference(() => reviewGit(repo), repo, 7, head,
+    { result: "ready", reviewed, mergeBase: base, targetBranch: "main", findings: [], reviewDigest: "", models: [], ...from });
+
+  const main = commit({ "main.ts": "main moved\n" }, base);
+  const head = commit({ "app.ts": appLines("reviewed", "repaired"), "main.ts": "main moved\n", "pnpm-lock.yaml": "locked\n" }, reviewed, main);
+  push(main, head);
+  const merged = await read(head);
+  assert.deepEqual([merged.files, merged.unseen, merged.conflicted], [["app.ts", "pnpm-lock.yaml"], ["pnpm-lock.yaml"], []]);
+  assert.deepEqual(["main.ts", "gone.ts"].map(file => merged.present.has(file)), [true, false]);
+  assert.equal(existsSync(join(repo, ".git", "FETCH_HEAD")), false, "the person's own FETCH_HEAD stays as it is");
+  assert.match(merged.text, /^\+repaired$/mu);
+  assert.doesNotMatch(merged.text, /main moved|locked/u);
+  await assert.rejects(read(reviewed), /the pull request's head is/u);
+  const rebased = commit({ "app.ts": appLines("reviewed", "repaired") }, main);
+  push(main, rebased);
+  assert.deepEqual((await read(rebased)).files, ["app.ts"], "a rebase onto a newer main");
+  const untouched = commit({ "main.ts": "main moved\n" }, reviewed, main);
+  push(main, untouched);
+  assert.deepEqual((await read(untouched)).text, "", "only main came in");
+
+  const drawn = commit({ "logo.png": "\0new", "app.ts": appLines("reviewed", "repaired") }, reviewed);
+  push(base, drawn);
+  const binary = await read(drawn);
+  assert.deepEqual([binary.files, binary.unseen], [["app.ts", "logo.png"], ["logo.png"]]);
+  assert.doesNotMatch(binary.text, /logo\.png/u);
+
+  const crossing = commit({ "app.ts": appLines("main's own") }, base);
+  const solved = commit({ "app.ts": appLines("both") }, reviewed, crossing);
+  push(crossing, solved);
+  const conflict = await read(solved);
+  assert.deepEqual(conflict.conflicted, ["app.ts"]);
+  assert.match(conflict.text, /^-<<<<<<< /mu);
+  // git merges the third file by itself; the other two are the author's to solve.
+  const pages = commit({ "one.ts": appLines("one"), "two.ts": appLines("two"), "three.ts": appLines("three") }, base);
+  const ours = commit({ "one.ts": appLines("one, reviewed"), "two.ts": appLines("two, reviewed"), "three.ts": appLines("three, reviewed") }, pages);
+  const theirs = commit({ "one.ts": appLines("one, main"), "two.ts": appLines("two, main"), "three.ts": appLines("three", "main's end") }, pages);
+  gitIn(repo, ["checkout", "--quiet", "--detach", ours]);
+  assert.throws(() => gitIn(repo, ["merge", "--quiet", "--no-edit", theirs]), "a real merge stops here");
+  for (const name of ["one", "two"]) writeFileSync(join(repo, `${name}.ts`), appLines(`${name}, both`));
+  gitIn(repo, ["add", "--all"]);
+  gitIn(repo, ["commit", "--quiet", "-m", "solved"]);
+  const both = gitIn(repo, ["rev-parse", "HEAD"]).trim();
+  push(theirs, both);
+  const twoFiles = await read(both, { reviewed: ours, mergeBase: pages });
+  assert.deepEqual([twoFiles.conflicted, twoFiles.files], [["one.ts", "two.ts"], ["one.ts", "two.ts"]]);
+
+  const picture = commit({ "logo.png": "\0reviewed" }, reviewed);
+  const pictureOnMain = commit({ "logo.png": "\0main" }, base);
+  const pictureSolved = commit({}, picture, pictureOnMain);
+  push(pictureOnMain, pictureSolved);
+  await assert.rejects(read(pictureSolved, { reviewed: picture }), /cannot show this conflict as text: CONFLICT \(binary\) in logo\.png/u);
+
+  await assert.rejects(read(pictureSolved, { reviewed: "f".repeat(40) }), /git.* fetch .*f{40}/u);
+  const older = commit({ "app.ts": appLines("reviewed", "repaired") }, base);
+  push(main, older);
+  await assert.rejects(read(older, { mergeBase: main }), /older place/u);
+  push(older, older);
+  await assert.rejects(read(older), /already in main/u);
+});
+
+void test("a repair check stores one answer of a model that isn't the author, and a repeated call after a lost answer starts none", posix, async context => {
+  const { scratch, stderr, database, openAdmission } = await approachGateway(context, () => assert.fail("The round's other gateway was asked"));
+  let reply: string | undefined = "Read.", stepped = false;
+  const later: string[] = [];
+  const gemini = await geminiGateway(context, scratch, ({ body }, response) => {
+    if (reply === undefined) return void response.writeHead(400).end();
+    if (stepped) context.mock.timers.tick(2_000);
+    response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(body.model, reply));
+    reply = later.shift() ?? reply;
+  });
+  const { repo, commit, push } = repairCheckout(scratch, "repair");
+  const base = commit({ "app.ts": appLines("start"), "caller.ts": "call\n" });
+  const reviewed = commit({ "app.ts": appLines("reviewed") });
+  const head = commit({ "app.ts": appLines("reviewed", "repaired"), "pnpm-lock.yaml": "locked\n" });
+  push(base, head);
+  const databasePath = join(scratch, "reviews", "reviews.db");
+  createReviewHistory(databasePath);
+  const writer = openReviewRoundWriter({ databasePath, environment: {} });
+  context.after(() => writer.close());
+  let lost = false, rival: string | undefined, meanwhile: (() => Promise<unknown>) | undefined;
+  const ask: RepairAsk = async operation => {
+    if (operation.name === "review_repair_record") {
+      const change = meanwhile;
+      meanwhile = undefined;
+      await change?.();
+    }
+    if (rival !== undefined && operation.name === "review_repair_record") {
+      const text = rival;
+      rival = undefined;
+      await ask({ ...operation, arguments: { ...operation.arguments, text } });
+    }
+    if (lost && operation.name === "review_repair_record") throw new Error("the host is away");
+    const reader = openReviewHistory({ databasePath, environment: {} });
+    try {
+      const answer = dispatchReviewHistoryTool(operation, { ...reader, write: request =>
+        writer.writeWithReceipt({ callerNodeId: "one", operationId: "operationId" in operation ? operation.operationId! : "" }, request) });
+      const told = answer.outcome === "tool-result" ? answer.result.content[0]!.text as string : assert.fail(answer.outcome);
+      if (answer.outcome === "tool-result" && answer.result.isError === true) throw new ReviewStoreRefusal(told);
+      return JSON.parse(told) as unknown;
+    } finally { reader.close(); }
+  };
+  const seat = (seatId: string) => ({ seatId, askedModel: seatId, cannotRunHere: false, votes: true, status: "reviewed", text: "VERDICT: SHIP", startedAt: "2026-12-28T00:00:00.000Z", durationMs: 1 });
+  const store = (name: string, sent: object) => ask({ name, operationId: `${name}-${"correlationId" in sent ? String(sent.correlationId) : ""}`, arguments: sent } as ReviewHistoryOperation);
+  await store("review_run_record", { version: 1, runId: "panel-run-1", repository: "owner/repo", commit: reviewed, tree: base, targetBranch: "main", targetCommit: base, mergeBase: base,
+    changedFiles: ["app.ts"], filesNotInPatch: [], cleanBefore: true, cleanAfter: true, complete: true, stopCode: null, brief: { text: "Review", bytes: 6, sha256: "d".repeat(64) },
+    seats: [seat("codex-gpt-6.2-sol"), seat("sonnet")], setUp: [{ seatId: "sonnet", state: "set-up" }] });
+  const review = (correlationId: string, ...ids: string[]) => store("review_record", { correlationId, repo: "owner/repo", pr: 7, targetRef: reviewed, changedFiles: ["app.ts"], runs: [{ machine: "one", runId: "panel-run-1" }],
+    census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "Read.", usage: null }, inspected: [] }],
+    findings: ids.map((id, index) => ({ id, summary: `${id} breaks`, severity: "high", locations: ["app.ts:1"], foundBy: "sonnet", corroboratedBy: [], critical: false,
+      assessment: index === 2 ? "false_positive" : "accepted" })) });
+  await review("round-one", "F-1", "F-2", "F-3");
+  const run = async (id: string, ...more: string[]) => {
+    const printed: string[] = [];
+    const exit = await runReviewRepairCommand(["--pr", "7", "--pr-repo", "Owner/Repo", "--head", head, "--repo", repo, "--request-id", id,
+      "--author", "claude-opus-5-6", "--author", "claude-sonnet-5-6", "--moved", "F-2=ABC-1", ...more], text => printed.push(text), { openAdmission, ask });
+    const answer = JSON.parse(printed[0]!) as { result: string; cause?: string; text?: string; receipt?: { text: string } };
+    const asked = gemini.requests.splice(0);
+    return { exit, ...answer, asked: asked.map(({ body }) => body.model), prompt: JSON.stringify(asked[0]?.body.messages) };
+  };
+  assert.throws(() => parseRepairOptions(["--pr", "7", "--pr-repo", "owner/repo", "--head", head, "--request-id", "no-author"]), /--author is required/u);
+  assert.match((await run("other-origin", "--pr-repo", "owner/other")).cause!, /origin is owner\/repo/u);
+
+  const vague = await run("repair-vague");
+  assert.deepEqual([vague.exit, vague.result, new Set(vague.asked)], [2, "not-checked", new Set(["gemini-4-neon"])], JSON.stringify(vague) + stderr.join(""));
+  assert.match(vague.cause!, /without exactly one valid closing line: Read\./u);
+  reply = "REPAIR: FAIL unrelated caller.ts";
+  assert.match((await run("repair-elsewhere")).cause!, /valid closing line/u, "a file outside the difference");
+  reply = "REPAIR: PASS\nOr rather:\nREPAIR: FAIL not-fixed F-1";
+  assert.match((await run("repair-both")).cause!, /exactly one valid closing line/u);
+  reply = undefined;
+  const silent = await run("repair-silent");
+  assert.equal(silent.result, "not-checked");
+  assert.deepEqual([...new Set(silent.asked)].slice(0, 2), ["gemini-4-neon", "gemini-helium"], "the next one tries only when one gave no answer");
+
+  const kept = async () => (await ask({ name: "review_run_read", arguments: { repository: "owner/repo", commit: head } }) as { repair: { result: string } }).repair.result;
+  lost = true;
+  reply = "REPAIR: PASS";
+  const outdated = await run("repair-outdated");
+  assert.deepEqual([outdated.exit, outdated.result, outdated.asked], [2, "not-checked", ["gemini-4-neon"]], "an answer the host doesn't have never reads as pass");
+  assert.match(outdated.cause!, /"REPAIR: PASS" was not stored: the host is away\. Repeat the same request to store it; no model runs again\./u);
+  assert.equal((await run("repair-outdated")).result, "not-checked", "the host is still away");
+  lost = false;
+  await review("round-two", "F-4");
+  const replayed = await run("repair-outdated");
+  assert.deepEqual([replayed.exit, replayed.result, replayed.asked], [2, "not-checked", []], "the findings changed, so the old answer isn't used");
+  assert.match(replayed.cause!, /Request ID was used for a different review/u);
+  assert.equal(await kept(), "not-checked");
+
+  lost = true;
+  stderr.splice(0);
+  reply = "F-1 is still open.\nREPAIR: FAIL new-fault caller.ts:1";
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  stepped = true;
+  const first = await run("repair-kept");
+  assert.deepEqual([first.exit, first.result, first.asked], [2, "not-checked", ["gemini-4-neon"]], JSON.stringify(first));
+  stepped = false;
+  context.mock.timers.reset();
+  const steps = stderr.join("").split("\n").filter(line => line.startsWith("Repair check: ")).map(line => line.replace(/\d+s/u, "0s"));
+  const reads = "Repair check: gemini-4-neon reads the repair, 0s elapsed";
+  assert.deepEqual(steps, ["Repair check: reading the pull request from GitHub, 0s elapsed", "Repair check: preparing the files, 0s elapsed", reads, reads], "the step is shown again after 2 seconds");
+  for (const status of ["F-1 [high; open]", "F-2 [high; closed, moved to ABC-1]", "F-3 [high; closed, declared wrong]", "+repaired"]) assert.ok(first.prompt.includes(status), status);
+  assert.match(first.prompt, /<<<FILES [\w-]+\\n\[\\"pnpm-lock\.yaml\\"\]\\nFILES [\w-]+>>>/u, "file names are material too");
+  lost = false;
+  const second = await run("repair-kept");
+  assert.deepEqual([second.exit, second.result, second.asked], [3, "fail", []], "the same request stores the answer and prints it");
+  assert.equal(await kept(), "fail");
+  const again = await run("repair-again");
+  assert.deepEqual([again.exit, again.result, again.asked], [3, "fail", []], "a head with an answer is not checked again");
+
+  const next = commit({ "app.ts": appLines("reviewed", "repaired again") });
+  push(base, next);
+  reply = "REPAIR: PASS";
+  rival = "REPAIR: FAIL not-fixed F-1";
+  const beaten = await run("repair-beaten", "--head", next);
+  assert.deepEqual([beaten.exit, beaten.result, beaten.receipt?.text, beaten.asked], [3, "fail", "REPAIR: FAIL not-fixed F-1", ["gemini-4-neon"]], "the host already keeps a fail");
+
+  const last = commit({ "app.ts": appLines("reviewed", "repaired at last") });
+  push(base, last);
+  meanwhile = () => review("round-three", "F-5");
+  const refused = await run("repair-refused", "--head", last);
+  assert.deepEqual([refused.exit, refused.result], [2, "not-checked"]);
+  assert.match(refused.cause!, /"REPAIR: PASS" was not stored: the host refused: the review or its findings changed after the check\. Start again with a new request ID\.$/u);
+
+  // A computer that restarted during the check leaves a recorded run without output.
+  lost = true;
+  await run("repair-cut-off", "--head", last);
+  lost = false;
+  const admissions = new DatabaseSync(database.location()!);
+  context.after(() => admissions.close());
+  assert.equal(admissions.prepare("UPDATE requests SET exit_code = 2, stdout = '', stderr = 'The caller ended' WHERE id = 'repair-cut-off'").run().changes, 1);
+  const cutOff = await run("repair-cut-off", "--head", last);
+  assert.deepEqual([cutOff.exit, cutOff.result, cutOff.asked], [2, "not-checked", []]);
+  assert.match(cutOff.cause!, /^the check was cut off: The caller ended\. A new request ID starts it again\.$/u);
+
+  reply = "F-1 still happens.\nREPAIR: FAIL not-fixed F-9";
+  later.push("REPAIR: FAIL not-fixed F-1");
+  const corrected = await run("repair-corrected", "--head", last);
+  assert.deepEqual([corrected.exit, corrected.result, corrected.asked.length], [3, "fail", 2], JSON.stringify(corrected));
+  assert.equal(corrected.text, "F-1 still happens.\n\nREPAIR: FAIL not-fixed F-1", "the corrected closing line is the only one");
 });
