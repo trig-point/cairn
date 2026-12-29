@@ -29,6 +29,8 @@ export const BOARD_STOP_COUNTS_AFTER_MS = 5 * BOARD_PASS_INTERVAL_MS;
 /** How often a repository with an open pull request is asked what its target branches require. */
 export const REQUIRED_CHECKS_INTERVAL_MS = 60 * 60_000;
 export const PR_STATUS_INTERVAL_MS = 120_000;
+/** How often each watched repository's open pull requests are read for the readiness ledger. */
+export const OPEN_PULLS_INTERVAL_MS = PR_STATUS_INTERVAL_MS;
 export const PR_STATUS_MAX_AGE_MS = 5 * PR_STATUS_INTERVAL_MS;
 /** How often the fleet rows' "in review" answer is re-read from the store. */
 export const REVIEW_STAMP_INTERVAL_MS = 30_000;
@@ -39,6 +41,9 @@ export const STATUS_POINTS_SHARE = 0.2;
 export const MAP_POINTS_SHARE = 0.2;
 /** The operator's single lookups; no other read may use this part. With the status and the map share spent too, merge and keel reads still have 50 percent. */
 export const LOOKUP_POINTS_SHARE = 0.1;
+/** Readiness reads' own share of a token's hourly limit, outside the board's share; background polls leave one percent for asked reads. */
+export const READINESS_POINTS_PERCENT = 5;
+export const READINESS_BACKGROUND_POINTS_PERCENT = 4;
 
 export function dueOnTick(tickAt: number, lastTickAt: number | undefined, interval: number): boolean {
   return lastTickAt === undefined || tickAt - lastTickAt >= interval;

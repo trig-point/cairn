@@ -162,6 +162,15 @@ The host SHALL ask "may this ticket start?" for every agent start it accepts, wh
 - **WHEN** the operator has switched the stops on and a start names a ticket that waits
 - **THEN** the host refuses the start and names what the ticket waits for
 
+### Requirement: The host watches the open pull requests of its repositories
+
+Every two minutes, on its own GitHub points share outside the board's share, the host SHALL read the open pull requests targeting each watched repository's default branch and store each pull request's number, branch, head commit, base branch, mergeable conflict state, head checks and statuses (with app, run, attempt, and result), whether all checks fit on the page, whether it is a merge-queue bundle, and the host time of its last change. A new pull request, a new head or base, a conflict coming or going, or a check that is new, gone, run again, or has a new result SHALL count as a change; an unknown mergeable state SHALL preserve the last known conflict state and SHALL NOT count as a change, and the ledger's own checks from its own app SHALL NOT count. Closed or merged pull requests SHALL leave the list only after all pages succeed; a failed read SHALL leave stored rows intact and record the last good read time, when failures began, and the reason.
+
+#### Scenario: A second page fails during a read
+
+- **WHEN** the first page of a repository's open pull requests succeeds and the second page fails
+- **THEN** no pull request leaves the stored list, and the repository records when it started failing and why
+
 ### Requirement: One answer says whether a commit may merge
 
 For one repository, pull request, base branch and commit, the host SHALL answer with one of: may merge, or waits. It SHALL answer "waits" when a required check is not passed or not read, when code does not have the review it needs with the result "passed", or when a serious finding has no answer, and for nothing else except work against a design decision. When commits follow a passed review, the review SHALL count for the head only with a receipt that says pass for exactly that head. A finding is serious by the board's own rule: it is critical, or it touches security, keys, money, concurrency or a data migration. One that nobody has sorted by that rule counts as unanswered. The answer SHALL speak only about these proofs; a draft or a conflict stays GitHub's own to refuse. It SHALL stay until it is answered, also after a new commit. Each reason SHALL name what is missing and who can solve it. A model's opinion MAY be shown and SHALL NOT change the answer, except the reading for a design decision. Where the stops are on, the board's own step to merge SHALL come from this answer and from nothing else. The answer SHALL name its rule version and the time of its oldest read. The host SHALL ask again when one of the facts changes, also without a new commit, and SHALL take an earlier "may merge" back. A changed base branch is a changed fact. It SHALL also ask again after a read that failed, after a check it could not set on GitHub, at a fixed interval, and when the host starts. An older answer SHALL NOT replace a newer one.

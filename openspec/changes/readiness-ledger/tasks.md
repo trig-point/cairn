@@ -33,6 +33,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 4.4 CAI-7528: a Cairn command merges one pull request: it asks the ledger right before and, where the stops are on, merges only with "may merge". Where GitHub's plan can't require a check, the operator switches the stops on for that repository in Cairn
 - [ ] 4.5 CAI-7529: agent-config's merge script calls that command, and its lane check leaves to the host what the host decides about a start. Until then the switch of 3.3 stays off on our machines, or the lane check would still refuse a start the operator has let through
 - [ ] 4.6 CAI-7533: on the board, the step to merge follows the ledger's answer wherever the stops are on, and the operator lifts a stop beside the pull request. A failed check that isn't required stays visible beside the answer (learning-orch)
+- [ ] 4.7 CAI-7893: the host refreshes and stores each open pull request's merge answer when a fact changes or a read failed, and exposes the open pull request list through the MCP tool of 2.4
+- [ ] 4.8 CAI-7895: the host watches the open pull requests of its repositories' main branch on its own GitHub points share, storing each pull request's head, base, conflict state, checks, bundle mark, and last change time
+- [ ] 4.9 CAI-7896: the host lifts commit stops and shows the ledger's merge answer through the command and MCP tool of 2.4
 
 ## 5. The ledger's check on GitHub
 
@@ -111,12 +114,15 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "3.3", "ticket": "CAI-7526", "noPr": null, "dependsOn": ["3.5", "3.6", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "3.5", "ticket": "CAI-7669", "noPr": null, "dependsOn": ["3.1"], "complexity": "judgment", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-7887", "noPr": null, "dependsOn": ["3.5", "6.1"], "complexity": "standard", "gate": "none" },
-    { "task": "4.1", "ticket": "CAI-7520", "noPr": null, "dependsOn": ["1.5", "2.3", "6.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.1", "ticket": "CAI-7520", "noPr": null, "dependsOn": ["1.5", "2.3", "4.8", "4.9", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-7521", "noPr": null, "dependsOn": ["2.4", "4.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the review service says for a change whether it needs no review, a quick one or a full one (CAI-5069)" },
     { "task": "4.3", "ticket": "CAI-7522", "noPr": null, "dependsOn": ["4.1", "8.6"], "complexity": "standard", "gate": "none" },
     { "task": "4.4", "ticket": "CAI-7528", "noPr": null, "dependsOn": ["4.2"], "complexity": "judgment", "gate": "none" },
     { "task": "4.5", "ticket": "CAI-7529", "noPr": null, "dependsOn": ["3.3", "4.4"], "complexity": "standard", "gate": "none", "waitsFor": "every machine runs a Cairn version that has the merge command and the switch for starts" },
     { "task": "4.6", "ticket": "CAI-7533", "noPr": null, "dependsOn": ["4.3", "6.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.7", "ticket": "CAI-7893", "noPr": null, "dependsOn": ["4.1", "4.8"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.8", "ticket": "CAI-7895", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "4.9", "ticket": "CAI-7896", "noPr": null, "dependsOn": ["2.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-7503", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": "CAI-7523", "noPr": null, "dependsOn": ["4.1", "5.6"], "complexity": "judgment", "gate": "none" },
     { "task": "5.4", "ticket": "CAI-7531", "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.5", "4.6", "5.2", "7.2", "9.2", "9.4"], "complexity": "judgment", "gate": "none", "waitsFor": "200 watched merges in a row, at most two wrong stops, every planted mistake caught, the operator's yes, no admin login on lane machines (CAI-4804), and the workflow button passed its trial (CAI-7574)" },
