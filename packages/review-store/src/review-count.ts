@@ -25,7 +25,7 @@ const REVIEWERS: Readonly<Record<string, Reviewer>> = {
   "gemini-neon": { company: "google", commit: ["neon-agy"], folder: ["gemini", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"] },
   "gemini-hydrogen": { company: "google", commit: [GEMINI_HYDROGEN_SEAT, GEMINI_HYDROGEN_MODEL] },
   [GEMINI_HELIUM_MODEL]: { company: "google", commit: GEMINI_HELIUM_MODELS },
-  glm: { company: "zhipu", folder: ["glm", "glm-5.3", "glm-gw", "glm-5.3-onprem"] },
+  glm: { company: "zhipu", folder: ["glm", "glm-5.3", "glm-5.4", "glm-gw", "glm-5.3-onprem"] },
   deepseek: { company: "deepseek", folder: ["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731", "deepseek-v4.1-flash-1214-gw"] },
   kimi: { company: "moonshot", folder: ["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot", "kimi-k3.1-pro-gw"] },
   minimax: { company: "minimax", folder: ["minimax", "minimax-m3.1-flash-gw"] },

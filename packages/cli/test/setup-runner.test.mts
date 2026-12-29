@@ -9,6 +9,7 @@ import { PassThrough } from "node:stream";
 import fc from "fast-check";
 import { SteppedClock } from "./support/setup-clock.mts";
 import { setupProcessTree } from "./support/setup-process-tree.mts";
+import { waitFor } from "./support/processes.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS, REPOSITORY } from "./support/backup-sandbox.mts";
 import { tryTakeRunLock } from "@cairn/host-service";
 import { resolveSetupLockPath } from "@cairn/contract/install-config";
@@ -38,11 +39,21 @@ const done: SetupCheck = { state: "done-and-ours" };
 const absent: SetupCheck = { state: "absent" };
 const quiet = { print: () => undefined };
 function deferred<Value = void>() { return Promise.withResolvers<Value>(); }
-async function fixture(context: TestContext) {
+async function fixture(context: { after(cleanup: () => Promise<void>): void }) {
   const root = await mkdtemp(join(tmpdir(), "cairn-setup-"));
   context.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(join(root, ".nvmrc"), "22.23.4\n");
   return { answers: {}, environment: { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") }, platform: process.platform, repositoryRoot: root };
+}
+async function waitForSetupUnlock(input: Awaited<ReturnType<typeof fixture>>, signal: AbortSignal): Promise<void> {
+  const lockPath = resolveSetupLockPath(input.environment);
+  const lock = await waitFor(async () => {
+    const attempt = await tryTakeRunLock(lockPath);
+    if (attempt.kind === "busy") return undefined;
+    if (attempt.kind !== "held") assert.fail(attempt.message);
+    return attempt.lock;
+  }, "cancelled setup to release its lock", signal);
+  lock.release();
 }
 function step(reading: SetupCheck, action: SetupStep["action"] = () => Promise.resolve()): SetupStep {
   return { id: "sample", applies: () => true, check: () => Promise.resolve(reading), action };
@@ -311,7 +322,7 @@ await test("cancelled write reads back and keeps lock until the writer settles",
   assert.equal((await tryTakeRunLock(resolveSetupLockPath(input.environment))).kind, "busy");
   finish.resolve();
   await finish.promise;
-  await new Promise<void>((resolve) => setImmediate(resolve));
+  await waitForSetupUnlock(input, context.signal);
   assert.equal((await runSetupSteps([step(done)], input, quiet)).exitCode, 0);
 });
 await test("CAI-4909: a cancelled step that undoes its own work is waited for before setup returns", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
@@ -331,6 +342,7 @@ await test("CAI-4909: a cancelled step that undoes its own work is waited for be
   undo.resolve();
   assert.equal((await returned).exitCode, 130);
   assert.deepEqual(order, ["undone", "returned"]);
+  await waitForSetupUnlock(input, context.signal);
 });
 await test("CAI-4909: a cancelled setup still prints that the old Herdr could not be restarted", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const reason = "Take-over failed: cancelled. The old Herdr could not be restarted: Bootstrap failed. Rerun with --take-over-herdr.";
@@ -344,8 +356,15 @@ await test("CAI-4909: a cancelled setup still prints that the old Herdr could no
   assert.deepEqual(lines, [reason]);
 });
 await test("SIGHUP cancels setup and stops every process in the running tool group", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
-  const input = await fixture(context);
-  const tree = await setupProcessTree(context);
+  const cleanups: Array<() => Promise<void>> = [];
+  const cleanup = { after: (callback: () => Promise<void>) => { cleanups.push(callback); } };
+  context.after(async () => {
+    const results = await Promise.allSettled(cleanups.map(async (callback) => callback()));
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
+    if (failures.length > 0) throw new AggregateError(failures, "Setup fixture cleanup failed");
+  });
+  const input = await fixture(cleanup);
+  const tree = await setupProcessTree(cleanup);
   const actionSignal = deferred<AbortSignal>();
   const running = runSetupSteps([{ ...step(absent), action: async (_input, _handoffs, signal) => {
     actionSignal.resolve(signal);
@@ -364,6 +383,7 @@ await test("SIGHUP cancels setup and stops every process in the running tool gro
     assert.equal(await observed.promise, true);
     assert.equal((await running).exitCode, 130);
     await tree.waitForStopped();
+    await waitForSetupUnlock(input, context.signal);
   } finally {
     if (observer !== undefined) process.off("SIGHUP", observer);
     process.emit("SIGTERM");
@@ -446,6 +466,7 @@ await test("raw Ctrl-C at a setup secret prompt ends the runner with exit 130", 
   terminal.write("\u0003");
   assert.equal((await running).exitCode, 130);
   assert.equal(terminal.isRaw, false);
+  await waitForSetupUnlock(input, context.signal);
 });
 await test("generated completed step lists never repeat actions on a rerun", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
   const input = await fixture(context);
