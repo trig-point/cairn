@@ -122,6 +122,7 @@ const promptRelaySchema = schema.union([
 const requestSchema = schema.union([startOnlyRelaySchema, promptRelaySchema]);
 const startedFacts = schema.object({ nodeId: identifier, agentId: identifier, occurrenceId: identifier, paneId: identifier, trustSeeded: agentSpawnedSchema.shape.trustSeeded, route: agentSpawnedSchema.shape.route,
   ownCopy: agentSpawnedSchema.shape.ownCopy, ownCopyLine: agentSpawnedSchema.shape.ownCopyLine,
+  modelUnchecked: agentSpawnedSchema.shape.modelUnchecked,
   groupingStatus: schema.enum(["grouped", "ungrouped"]).optional(), groupingReason: schema.string().min(1).max(4096).optional(),
   model: identifier.optional(), effort: identifier.optional(), orchestratorRole: schema.enum(["set", "not-set"]).optional() }).strict();
 const replySchema = schema.union([

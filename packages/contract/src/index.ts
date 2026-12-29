@@ -1,4 +1,4 @@
-export { MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN, type SlashCommand, type MachineSlashCommands } from "./slash-commands.ts";
+export { CODEX_SLASH_COMMANDS, MAX_SLASH_COMMANDS, SLASH_COMMAND_NAME_PATTERN, SLASH_COMMAND_DESCRIPTION_PATTERN, type SlashCommand, type MachineSlashCommands } from "./slash-commands.ts";
 export {
   isLoopbackBind,
   isSecretSafeLink,
