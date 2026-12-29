@@ -147,7 +147,8 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 
 /** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string }>[] = [
-  ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"] }),
+  // review-round-overrides is owned by packages/connector/src/review-round-destination.ts.
+  ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"], account: ["review-round-overrides"] }),
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
   ...leftAlone("One question of a move and its answer, gone once it is read.", { state: ["move-question.json", "move-answer.json"] }),
   ...leftAlone("It tells open pages that an update begins, and is gone when the update ends.", { state: [UPDATE_NOTICE_FILE_NAME] }),
@@ -165,7 +166,6 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("A program goes on or goes back from it after a break.", { state: ["program-runs"] }),
   ...leftAlone("Only a gateway move writes it, to undo itself.", { state: ["gateway-role-change.json"] }),
   ...leftAlone("A followed move, finished at the next start.", { connector: ["fleet-gateway-change.json"] }),
-  // atomic-sessions is owned by packages/host-service/src/windows-atomic-directory.ts.
   ...leftAlone("Review runs go on during an update.", {
     state: ["review-runs", "review-unsent", REVIEW_NO_CHECKOUT_DIRECTORY, `${APPROACH_RUN_STAGING_PREFIX}*`],
     account: [
@@ -177,8 +177,9 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
       REVIEW_CREDENTIALS_DIRECTORY,
     ],
     connector: ["judge-handoff"],
-    launcher: ["atomic-sessions"],
   }),
+  // atomic-sessions is owned by packages/host-service/src/windows-atomic-directory.ts.
+  ...leftAlone("Running Windows atomic sessions, for setup and reviews.", { launcher: ["atomic-sessions"] }),
   ...leftAlone("Commands that agents still run.", { state: ["run-and-notify"] }),
   ...leftAlone("Uninstall reads it, and it only grows.", { state: ["narrowed-folders"] }),
   ...leftAlone("Agents' own commands write it.", { state: ["ask-receipts"], connector: ["lane-starts.sqlite*"] }),
@@ -191,7 +192,15 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Another program's, or a cache that fills again.", { home: [".cm/*", `.cache/${CONFIG_DIRECTORY_NAME}`, SETUP_PROBE_DIRECTORY, ".gemini/*"],
     state: [`${LANE_MODEL_SETTINGS_CACHE_PREFIX}*.json`] }),
   ...leftAlone("A lock.", {
-    state: ["install-lock*", "notification-lock.db*"], account: ["*-lock.db*", `${REVIEW_ADMISSION_DIRECTORY}/launch.lock`, `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_RESERVATION_LOCK_PREFIX}*.lock`], launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
+    state: ["install-lock*", "notification-lock.db*"],
+    account: [
+      "*-lock.db*",
+      `${REVIEW_ADMISSION_DIRECTORY}/launch.lock`,
+      `${REVIEW_ADMISSION_DIRECTORY}/launch.lock-journal`,
+      `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_RESERVATION_LOCK_PREFIX}*.lock`,
+      `${REVIEW_ADMISSION_DIRECTORY}/${REVIEW_RESERVATION_LOCK_PREFIX}*.lock-journal`,
+    ],
+    launcher: ["tools/launcher.lock.db*"], fleet: [".run-lock*", ".lock*", ".tracked-work.hold*", ".reclaim"],
     connector: ["node-*", "herdr-upgrade-lock.db*"], config: ["*.lock*"],
   }),
   ...leftAlone("Left by a write that stopped.", { state: ["*.tmp"], connector: ["*.tmp"], publisher: ["*.tmp"], fleet: ["*.tmp", ".next", "*.restore*", "*.original*"], config: ["*.tmp", "*.installing", "*.stale", "*.member-backup"] }),

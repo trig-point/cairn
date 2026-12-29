@@ -6,7 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { fileURLToPath } from "node:url";
 import { loadConfigSync } from "@cairn/contract/config";
-import { REVIEW_CALIBRATION_RESULTS_DIRECTORY } from "@cairn/contract/host-state-list";
+import { REVIEW_CALIBRATION_RECOVERY_PREFIX, REVIEW_CALIBRATION_RESULTS_DIRECTORY } from "@cairn/contract/host-state-list";
 import { privateCredentialDirectory } from "@cairn/critic-harness";
 import { installedAdmissionDirectory, privateReviewFile, ReviewAdmission, type RecoverySample } from "@cairn/critic-harness";
 import { verifyReviewAdmissionCutover } from "./activate.ts";
@@ -37,7 +37,7 @@ function priorStep(directory: string, root: string, id: string, fingerprint: str
   const stepDir = join(root, id);
   privateCredentialDirectory(stepDir);
   const resultFile = join(stepDir, "result.json");
-  const receiptFile = join(directory, `recovery-${id}.json`);
+  const receiptFile = join(directory, `${REVIEW_CALIBRATION_RECOVERY_PREFIX}${id}.json`);
   for (const file of [receiptFile, resultFile]) privateReviewFile(file);
   const result = JSON.parse(readFileSync(resultFile, "utf8")) as Result;
   const receipt = JSON.parse(readFileSync(receiptFile, "utf8")) as { step: string };
