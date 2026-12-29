@@ -227,22 +227,23 @@ void test("a log with only a successful Windows file check prints no Log line, w
   });
   let starts = 0;
   let failNext = false;
+  const unexpected: string[] = [];
   await withLoggedServiceCommands(tool, () => withSharedPowerShell(async () => {
     const quietPath = join(local.environment.HOME, "quiet.jsonl");
     const quietReports: string[] = [];
-    const quietReading = await withOutsideCommands(local, () => readWindowsFileDescriptor(join(local.environment.HOME, "answers.json")),
-      { path: quietPath, recordReceipt: false, report: line => quietReports.push(line) });
+    const quietReading = await withOutsideCommands(tool, () => readWindowsFileDescriptor(join(local.environment.HOME, "answers.json")),
+      { path: quietPath, recordReceipt: false, report: line => quietReports.push(line), writeOperations: nodeConfigWriteOperations });
     assert.equal(quietReading.kind, "read");
     assert.deepEqual(quietReports, []);
     await assert.rejects(stat(quietPath), { code: "ENOENT" });
 
     const toolPath = join(local.environment.HOME, "tool.jsonl");
     const toolReports: string[] = [];
-    await withOutsideCommands(local, async () => {
+    await withOutsideCommands(tool, async () => {
       assert.equal((await readWindowsFileDescriptor(join(local.environment.HOME, "answers.json"))).kind, "read");
-      await runOutsideCommand(local, { tool: "git", arguments: ["--version"], kind: "local" },
+      await runOutsideCommand(tool, { tool: "git", arguments: ["--version"], kind: "local" },
         (_signal, record) => { record({ exitCode: 0, stderr: "" }); return Promise.resolve(); });
-    }, { path: toolPath, recordReceipt: false, report: line => toolReports.push(line) });
+    }, { path: toolPath, recordReceipt: false, report: line => toolReports.push(line), writeOperations: nodeConfigWriteOperations });
     assert.deepEqual(toolReports, [`Log: ${toolPath}`]);
     const toolRows = (await readFile(toolPath, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { tool: string });
     assert.deepEqual(toolRows.map(row => row.tool), ["git"]);
@@ -250,8 +251,8 @@ void test("a log with only a successful Windows file check prints no Log line, w
     failNext = true;
     const failedPath = join(local.environment.HOME, "failed.jsonl");
     const failedReports: string[] = [];
-    const failedReading = await withOutsideCommands(local, () => readWindowsFileDescriptor(join(local.environment.HOME, "answers.json")),
-      { path: failedPath, recordReceipt: false, report: line => failedReports.push(line) });
+    const failedReading = await withOutsideCommands(tool, () => readWindowsFileDescriptor(join(local.environment.HOME, "answers.json")),
+      { path: failedPath, recordReceipt: false, report: line => failedReports.push(line), writeOperations: nodeConfigWriteOperations });
     assert.equal(failedReading.kind, "unreadable");
     assert.deepEqual(failedReports, [`Log: ${failedPath}`]);
     const failedRows = (await readFile(failedPath, "utf8")).trim().split("\n").map(line => JSON.parse(line) as { arguments: string[]; exitCode: number; stderrTail: string });
@@ -260,7 +261,13 @@ void test("a log with only a successful Windows file check prints no Log line, w
     starts += 1;
     const helper = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => { queueMicrotask(() => helper.emit("exit")); return true; } });
     createInterface({ input: helper.stdin }).on("line", line => {
-      const { id } = JSON.parse(line) as { id: number };
+      const { id, script } = JSON.parse(line) as { id: number; script?: string };
+      const operation = script?.match(/^# cairn-operation:\s*(\S+)/u)?.[1] ?? "unknown";
+      if (operation !== "key-acl") {
+        unexpected.push(operation);
+        helper.stdout.write(`cairn-task-result:${JSON.stringify({ id, exitCode: 1, stdout: "", stderr: `unexpected PowerShell operation: ${operation}` })}\n`);
+        return;
+      }
       const stdout = failNext
         ? 'cairn-task-result:{"status":"failed","step":"read","message":"Access denied"}'
         : `cairn-task-result:${validDescriptor}`;
@@ -268,6 +275,7 @@ void test("a log with only a successful Windows file check prints no Log line, w
     });
     return helper;
   } }));
+  assert.deepEqual(unexpected, []);
   assert.equal(starts, 1);
 });
 
