@@ -55,7 +55,7 @@ function fixture(nodeId = "host") {
 
 void test("a foreign connector starts no reader and refuses before process access", async () => {
   const world = fixture("member"); world.reader.start();
-  assert.deepEqual(await world.reader.call("aidb_get", {}), { outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" });
+  assert.deepEqual(await world.reader.call("aidb_get", {}), { outcome: "refused", refusal: "not-canonical-host", message: "member is not the canonical corpus host" });
   assert.equal(world.sessions.length, 0); await world.reader.stop();
 });
 
@@ -70,7 +70,7 @@ void test("one initialized reader serves ten calls, settles an exit, replaces it
   }
   assert.equal(world.sessions.length, 1);
   const pending = reader.call("aidb_search", {}); first.exit();
-  assert.deepEqual(await pending, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" });
+  assert.deepEqual(await pending, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host is restarting" });
   await world.restart(1_000); const second = world.sessions[1]!;
   first.calls[10]!.resolve({ isError: false, text: "late" });
   second.ready.resolve(); await second.ready.promise;
@@ -138,8 +138,8 @@ const SERVED: ReadonlyArray<readonly [string, CorpusReaderPort | undefined, Corp
     call: (tool, args) => Promise.resolve({ outcome: "answered", isError: true, text: `${tool} ${JSON.stringify(args)} IS_INBOX` }) },
   { outcome: "answered", isError: true, text: "aidb_get {\"relative_path\":\"_inbox/a.md\"} IS_INBOX" }],
   ["names a failed reader call as restarting", { start: () => undefined, current: () => ({ state: "ready", exitsInWindow: 0 }), stop: () => Promise.resolve(),
-    call: () => Promise.reject(new Error("reader gone")) }, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" }],
-  ["refuses on a machine with no reader", undefined, { outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" }],
+    call: () => Promise.reject(new Error("reader gone")) }, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on gateway is restarting" }],
+  ["refuses on a machine with no reader", undefined, { outcome: "refused", refusal: "not-canonical-host", message: "gateway is not the canonical corpus host" }],
 ];
 
 for (const [name, corpusReader, expected] of SERVED) {
@@ -294,7 +294,7 @@ void test("long searches that time out leave a helper that answers a ping", { ti
     const behind = world.reader.call("aidb_get", {});
     helper.calls[round * 2]!.reject(stalled());
     helper.calls[round * 2 + 1]!.reject(stalled());
-    assert.deepEqual(await long, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader did not answer in time" });
+    assert.deepEqual(await long, { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader on host did not answer in time" });
     await behind;
     assert.equal(helper.pings.length, round + 1);
     helper.pings[round]!.resolve(); await helper.pings[round]!.promise;

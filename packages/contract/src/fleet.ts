@@ -166,6 +166,8 @@ export {
   type AgentPaidModelReadActionPayload,
   type AgentPaidModelReadResult,
   type AgentCommandProof,
+  type AgentCompactProof,
+  handoffConfirmationLine,
   type AgentSessionsListActionResult,
   type AgentSessionsTokensActionResult,
   MAX_SESSION_TOKENS_SESSIONS,
