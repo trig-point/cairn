@@ -62,7 +62,7 @@ export async function outsideTerminal(root: string, signal: AbortSignal, platfor
 }
 
 export async function terminalInCopy(root: string, panes: readonly unknown[], signal: AbortSignal,
-  resolveFolder = realpath): Promise<{ kind: "unread" | "held"; reason: string } | undefined> {
+  resolveFolder = realpath): Promise<{ kind: "unread" | "held"; reason: string; error?: unknown } | undefined> {
   const folders = new Map<string, boolean>();
   let unread = false;
   for (const pane of panes) {
@@ -83,5 +83,7 @@ export async function terminalInCopy(root: string, panes: readonly unknown[], si
     }
   }));
   if (resolved.some(result => isInsideRoot(root, typeof result === "string" ? result : result.path))) return { kind: "held", reason: "A terminal is still open there." };
-  return unread || resolved.some(result => typeof result !== "string" && result.unread) ? { kind: "unread", reason: "A terminal's folder is unknown." } : undefined;
+  const failure = resolved.find(result => typeof result !== "string" && result.unread);
+  return unread || typeof failure === "object"
+    ? { kind: "unread", reason: "A terminal's folder is unknown.", error: typeof failure === "object" ? failure.error : undefined } : undefined;
 }

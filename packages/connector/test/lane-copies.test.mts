@@ -1,3 +1,4 @@
+import { FleetConnector } from "../src/connector.ts";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -915,7 +916,7 @@ void describe("post-merge copy cleanup", () => {
     await writeFile(join(base, "target", "keep"), "untouched");
     await mkdir(join(copy.root, "node_modules"));
     await symlink(join(base, "target"), join(copy.root, "node_modules", "linked"), process.platform === "win32" ? "junction" : "dir");
-    await sweep(process.platform === "darwin" ? { move: moveCopy } : {});
+    await sweep({ move: moveCopy });
     assert.equal(existsSync(copy.root), false);
     assert.equal(await readFile(join(base, "target", "keep"), "utf8"), "untouched");
     assert.equal(git(main, "branch", "--list", copy.branch), "");
@@ -923,6 +924,71 @@ void describe("post-merge copy cleanup", () => {
     assert.equal(store.read(copy.attemptId)?.phase, "removed");
     assert.match(copies.startRefusal(copy.startFolder)!, /removed after the merge/u);
     assert.match(logs[0]!, new RegExp(tip, "u"));
+  });
+
+  void test("lists the squash merge during the grace period", async context => {
+    const { copies, squash } = await reclaimable(context);
+    squash();
+    assert.match((await copies.list([], running()))[0]!.why, /Merged, nothing would be lost.*Waiting an hour/u);
+  });
+
+  void test("clears an unread observation reason when the agent is seen running", async context => {
+    const { copy, copies, store, ended } = await reclaimable(context);
+    copies.markUsed(copy.root);
+    copies.recordAgentEnds([], ended, () => "The agent list could not be read.");
+    copies.recordAgentEnds([copy.root], ended, () => undefined);
+    assert.equal(store.read(copy.attemptId)?.kept, undefined);
+  });
+
+  void test("a failed restore keeps its reason on the next sweep", async context => {
+    const { copy, beside, sweep, move, store } = await reclaimable(context);
+    await sweep({ move: async (from, to) => {
+      await move(from, to);
+      if (to === beside) {
+        await mkdir(copy.root);
+        await writeFile(join(to, "new.txt"), "new work");
+      }
+    } });
+    const reason = store.read(copy.attemptId)?.kept;
+    assert.match(reason ?? "", /Could not put it back/u);
+    await sweep();
+    assert.equal(store.read(copy.attemptId)?.kept, reason);
+  });
+
+  void test("native move refuses an existing sibling directory", async context => {
+    const { copy, beside } = await reclaimable(context);
+    await mkdir(beside);
+    await assert.rejects(moveCopy(copy.root, beside));
+    assert.equal(existsSync(copy.root), true);
+    assert.equal(existsSync(beside), true);
+  });
+
+  void test("connector cleanup respects live holds before removing a merged copy", async context => {
+    for (const hold of ["running agent", "permission switch", "open terminal", "clear"]) {
+      await context.test(hold, async row => {
+        const { copy, copies, due, squash } = await reclaimable(row);
+        squash();
+        const link = {};
+        const state = {
+          options: { laneCopies: copies, credential: { nodeId: "node" },
+            daemonClient: { request: () => Promise.resolve({ panes: hold === "open terminal" ? [{ cwd: copy.root }] : [] }) },
+            agentIdentities: { hintWriter: { idle: () => Promise.resolve() }, port: { herdrSession: "herdr",
+              read: () => Promise.resolve({ kind: "ok", records: hold === "permission switch"
+                ? [{ herdrSession: "herdr", switch: { state: "waiting", home: { cwd: copy.root } } }] : [] }) } } },
+          startAttempts: { unconfirmedStartInCopy: () => false },
+          daemonGeneration: 1, herdrRun: { decided: () => true, missing: new Map() }, controlLink: link,
+          listedPanes: [], latestAgentList: { agents: hold === "running agent" ? [{ cwd: copy.root }] : [] },
+          nextCopyObservation: 0, nextCopyDiagnostic: 0, onDiagnostic: () => undefined,
+        };
+        row.mock.method(Date, "now", () => due);
+        const clean: unknown = Reflect.get(FleetConnector.prototype, "cleanMergedCopies");
+        assert.equal(typeof clean, "function");
+        if (typeof clean !== "function") assert.fail("Cleanup entry point is missing");
+        try { await Reflect.apply(clean, state, [link]); }
+        finally { row.mock.restoreAll(); }
+        assert.equal(existsSync(copy.root), hold !== "clear");
+      });
+    }
   });
 
   void test("waits an hour from the persisted end and clears it when an agent returns", async context => {

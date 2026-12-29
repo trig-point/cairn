@@ -2678,7 +2678,7 @@ export class FleetConnector {
       () => !this.stopped && this.controlLink === link && this.daemonGeneration === generation);
   }
 
-  private cleanMergedCopies(link: OwnedSocket): void {
+  private cleanMergedCopies(link: OwnedSocket): Promise<void> | undefined {
     const { laneCopies, daemonClient, agentIdentities } = this.options;
     const attempts = this.startAttempts;
     const generation = this.daemonGeneration;
@@ -2691,11 +2691,11 @@ export class FleetConnector {
     this.copySweep = controller;
     const { signal } = controller;
     const current = () => !signal.aborted && this.controlLink === link && this.daemonGeneration === generation;
-    const unread = (reason: string) => {
+    const unread = (reason: string, error?: unknown) => {
       const at = Date.now();
       if (at >= this.nextCopyDiagnostic) {
         this.nextCopyDiagnostic = at + LANE_COPY_SWEEP_INTERVAL_MS;
-        this.onDiagnostic(`Lane copy cleanup held: ${reason}`);
+        this.onDiagnostic(`Lane copy cleanup held: ${reason}`, error);
       }
       return reason;
     };
@@ -2720,7 +2720,7 @@ export class FleetConnector {
         .filter((folder): folder is string => typeof folder === "string" && folder !== "");
       return { active, open };
     };
-    void (async () => {
+    return (async () => {
       const observed = await read();
       const within = (root: string, folders: readonly string[]) => folders.some(folder => isInsideRoot(root, folder));
       laneCopies.recordAgentEnds(typeof observed === "string" ? [] : observed.active, now, copy => {
@@ -2741,11 +2741,11 @@ export class FleetConnector {
           if (within(folder, latest.active)) return "An agent is still running there.";
           const result = await daemonClient.request(this.options.credential.nodeId, "pane.list", {}, "pane_list",
             { expectedGeneration: generation }).catch((error: unknown) => ({ panes: undefined, error }));
-          if (!Array.isArray(result.panes)) return unread("The connector could not read the terminals.");
+          if (!Array.isArray(result.panes)) return unread("The connector could not read the terminals.", result.error);
           const hold = await terminalInCopy(folder, result.panes, check);
-          if (hold !== undefined) return hold.kind === "unread" ? unread(hold.reason) : hold.reason;
+          if (hold !== undefined) return hold.kind === "unread" ? unread(hold.reason, hold.error) : hold.reason;
           const outside = await outsideTerminal(folder, check).catch((error: unknown) => ({ error }));
-          if (typeof outside !== "boolean") return unread("External process folders could not be read.");
+          if (typeof outside !== "boolean") return unread("External process folders could not be read.", outside.error);
           if (outside) return "A process is still open there.";
           if (unresolvedStart(copy)) return "A start has not been confirmed.";
           return current() ? undefined : "The connection changed during the check.";
@@ -2789,7 +2789,7 @@ export class FleetConnector {
           }
           if (event.event === "agent.list") {
             this.cleanupRestoredWorkspaces(link);
-            this.cleanMergedCopies(link);
+            void this.cleanMergedCopies(link);
           }
           this.sendFeedFrame(link, {
             type: "connector.feed",

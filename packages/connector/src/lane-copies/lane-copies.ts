@@ -310,12 +310,12 @@ export class LaneCopies {
     for (const copy of this.options.store.list()) {
       if (copy.phase !== "ready" || copy.removal !== undefined) continue;
       if (active.some(folder => isInsideRoot(copy.root, folder))) {
-        if (copy.used !== true || copy.lastAgentEndedAt !== undefined) this.writeActive(copy);
+        if (copy.used !== true || copy.lastAgentEndedAt !== undefined || copy.kept !== undefined) this.writeActive(copy);
       } else if (copy.lastAgentEndedAt === undefined) {
         const hold = unresolved(copy);
         const ended = hold === undefined && copy.used === true;
         const kept = hold ?? (ended ? WAITING_FOR_GRACE : "No agent start has been confirmed.");
-        if (copy.kept !== kept || ended) this.options.store.write({ ...copy, kept, cleanupChecked: true, lastAgentEndedAt: ended ? now : undefined });
+        if (copy.kept !== kept || ended) this.options.store.write({ ...copy, kept, lastAgentEndedAt: ended ? now : undefined });
       }
     }
   }
@@ -394,6 +394,7 @@ export class LaneCopies {
         }
       }
     } catch (error) {
+      signal.throwIfAborted();
       for (const copy of group) this.writeCleanupKept(copy, "The repository's merges could not be read.");
       report?.(`Lane copy merges could not be read for ${repository}`, error);
       return new Map();
@@ -429,7 +430,7 @@ export class LaneCopies {
       await cleanup.move(copy.root, aside);
     } catch (error) {
       if (!await exists(copy.root) || await folderIdentity(copy.root) !== identity || await exists(aside)) throw error;
-      this.options.store.write({ ...copy, cleanupChecked: true, kept: "Its folder could not be moved. A program may have it open." });
+      this.options.store.write({ ...copy, kept: "Its folder could not be moved. A program may have it open." });
       if (!this.options.windows) this.options.report?.(`Could not move lane copy ${copy.root}`, error);
       return;
     }
@@ -466,7 +467,8 @@ export class LaneCopies {
         await cleanup.move(aside, copy.root);
         syncDirectory(dirname(aside), process.platform);
       } catch (error) {
-        const kept = `${reason} Could not put it back. Its copy is at ${aside}.`;
+        const suffix = ` Could not put it back. Its copy is at ${aside}.`;
+        const kept = reason.endsWith(suffix) ? reason : `${reason}${suffix}`;
         this.writeCleanupKept(copy, kept);
         cleanup.log(`Kept ${copy.repository} ${copy.branch}: ${kept}`);
         this.options.report?.(`Could not restore moved lane copy ${aside}`, error);
@@ -475,7 +477,7 @@ export class LaneCopies {
     } else if (!await exists(copy.root) || await folderIdentity(copy.root) !== removal.identity) {
       return this.noteKept(copy, "The folder to restore could not be found.");
     }
-    this.options.store.write({ ...restored, cleanupChecked: true, kept: reason });
+    this.options.store.write({ ...restored, kept: reason });
     cleanup.log(`Kept ${copy.repository} ${copy.branch}: ${reason}`);
   }
 
@@ -487,7 +489,7 @@ export class LaneCopies {
       return this.noteKept(copy, "The saved removal path could not be verified.");
     }
     if (removal.step === "moving") {
-      await this.restoreMoved(copy, cleanup, "The connector stopped before it could approve deletion.");
+      await this.restoreMoved(copy, cleanup, copy.kept ?? "The connector stopped before it could approve deletion.");
       return;
     }
     const save = (step: LaneCopyRemoval["step"]) => store.write({ ...copy, kept: undefined, removal: { ...removal, step } });
@@ -544,7 +546,7 @@ export class LaneCopies {
   private writeCleanupKept(record: LaneCopy, kept: string): void {
     const { store } = this.options;
     const current = store.read(record.attemptId);
-    if (current?.phase === "ready") store.write({ ...current, kept, cleanupChecked: true });
+    if (current?.phase === "ready") store.write({ ...current, kept });
   }
 
   private writeKept(record: LaneCopy, kept: string): void {
