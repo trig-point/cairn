@@ -65,7 +65,8 @@ function neonFixture(context: TestContext, origin: string | undefined) {
   Object.assign(process.env, { PATH: bin, GEMINI_API_KEY: "paid-key", HTTPS_PROXY: "http://127.0.0.1:9" });
   const seen = () => JSON.parse(readFileSync(join(state, "seen.json"), "utf8")) as
     { home: string; route: string[]; args: string[]; input: string; cwd: string; env: string[]; files: string[]; hooks: boolean; uses: string; patch: string;
-      settings: { modelProvider: string; useG1Credits: boolean; toolPermission: string; permissions: object } };
+      settings: { modelProvider: string; useG1Credits: boolean; toolPermission: string; permissions: object;
+        customModelsConfig?: { customModels: Record<string, unknown> } } };
   const geminiRoute = { env: { GOOGLE_GEMINI_BASE_URL: "http://127.0.0.1:1", GEMINI_API_KEY: "cairn-gateway-placeholder" } };
   const launch = (mode: string, { noRoute, ...extra }: { signal?: AbortSignal; prompt?: string; noRoute?: boolean; gitCommand?: string; model?: string; exclusion?: { paths: string[]; files: string[] } } = {}) => {
     writeFileSync(join(state, "mode"), mode);
@@ -253,6 +254,10 @@ void test("the Hydrogen row asks agy for Hydrogen and names itself at the limit"
   late.record(JSON.stringify({ result: { status: "SUCCESS", finished_reason: "print_timeout" } }));
   assert.deepEqual(late.finish({ code: 0, diagnostic: "", droppedRow: false }),
     { status: "unavailable", reason: "The Hydrogen seat passed its time limit of 900 s" });
+  assert.deepEqual((await fixture.launch("limit", { model: "gemini-helium" })).outcome,
+    { status: "unavailable", reason: "The Helium account is at its usage limit" });
+  assert.deepEqual(fixture.seen().settings.customModelsConfig?.customModels["gemini-helium-medium"],
+    { modelName: "gemini-helium-medium", label: "gemini-helium-medium", apiProvider: "API_PROVIDER_GOOGLE_GEMINI" });
 });
 
 void test("each Gemini row refuses an answer from the other one's model", () => {
