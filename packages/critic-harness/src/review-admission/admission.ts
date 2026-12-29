@@ -8,7 +8,7 @@ import { reviewCapacitySampleForWire, type ReviewActivity, type ReviewCalibratio
 import { reviewPanelProfile, type ReviewProfileInput } from "./profile.ts";
 import { readMuseContributorMode } from "../seat-cli-profile.ts";
 import { installedAdmissionDirectory } from "./admission-host.ts";
-import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform } from "./platform.ts";
+import { ReviewLaunchLockHeld, reviewAdmissionPlatform as platform, type ProcessEvidence } from "./platform.ts";
 import type { SeatLaunchRecord } from "../seat-cli-process.ts";
 import { IncompleteReviewProcessCensus, inspectCalibrationLaunch, observeCalibrationProcesses,
   retryIncompleteCensus, signalCalibrationProcess, stopRecordedReviewer,
@@ -18,6 +18,17 @@ import { checkPaidReviewTime, withPaidReviewPermit, type PaidReviewPermit, type 
 import { readRecoveryPlan, recoveredHost, type RecoveryProbe } from "./calibration-recovery.ts";
 import { ReviewCapacityUnavailable } from "../judge-seat-supervisor.ts";
 import { apiStageBudgetMs, reviewReservationMarginMs, reviewSlotWaitMs } from "../review-time-limits.ts";
+
+let ownDarwinBirth: ProcessEvidence | undefined;
+
+function inspectAdmissionProcess(pid: number, remainingMs?: number): ProcessEvidence {
+  if (process.platform !== "darwin" || pid !== process.pid) return platform.inspect(pid, remainingMs);
+  if (remainingMs !== undefined && !(Math.floor(remainingMs) >= 1)) return "unknown";
+  if (ownDarwinBirth !== undefined) return ownDarwinBirth;
+  const observed = platform.inspect(pid, remainingMs);
+  if (observed.startsWith("darwin:")) ownDarwinBirth = observed;
+  return observed;
+}
 
 const databaseName = "admission.sqlite";
 const lockName = "launch.lock";
@@ -281,7 +292,7 @@ export class ReviewAdmission {
         throw new Error(unknownOwnership);
       }
       if (node !== undefined && install.node !== node) throw new AdmissionRefusal(`Review authority belongs to node ${install.node}, not ${node}`);
-      const evidence = host ?? { boot: platform.boot(), now: monotonicMs, wall: Date.now, inspect: platform.inspect,
+      const evidence = host ?? { boot: platform.boot(), now: monotonicMs, wall: Date.now, inspect: inspectAdmissionProcess,
         launchIdentity: inspectCalibrationLaunch, observeLaunches: observeCalibrationProcesses };
       const { DatabaseSync } = await import("node:sqlite");
       const database = new DatabaseSync(path, { readOnly });

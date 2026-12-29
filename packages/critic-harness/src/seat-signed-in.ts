@@ -10,7 +10,7 @@ import { reviewPreparation, runSeatCli, type CliSeatCapture, type CliSeatCommand
 import { assembleEvidence, PROMPT_LIMIT, requireLeftOutRead, type EvidenceRequest } from "./seat-evidence.ts";
 import { watchSeatIdle } from "./seat-launcher.ts";
 import { within } from "./seat-repo-tools.ts";
-import { CommittedPathError, createReviewSnapshot, excludedNotice, omittedNotice, quotedPath, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion } from "./seat-snapshot.ts";
+import { CommittedPathError, createReviewSnapshot, excludedNotice, omittedNotice, quotedPath, ReviewContextOverflow, snapshotGitEnvironment, type PatchExclusion, type ReviewSnapshotCache } from "./seat-snapshot.ts";
 import { discoverSeatTools, trustedSeatPath, unofferedSeatTools, type ReviewSeatTools, type SeatToolDiscovery } from "./seat-tools.ts";
 import { processSignal } from "@cairn/host-service/windows-job-tool";
 import { museFloorNotice, resolveQualifiedMuse, resolveReviewAgentCli, resolveReviewExecutable, reviewLauncherFingerprint, stageQualifiedMuse, verifyReviewLauncher } from "./review-launcher.ts";
@@ -48,6 +48,7 @@ export interface SignedInReviewSeatInput {
   /** The operator's shared rules, read once by the caller and offered through the read tools rather than added to the prompt. */
   readonly operatorRules?: string;
   readonly exclusion?: PatchExclusion;
+  readonly snapshotCache?: ReviewSnapshotCache;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly processGate?: SeatProcessGate;
@@ -288,7 +289,7 @@ async function runLocalSeat(launch: CliSeatCommand, signal: AbortSignal, capture
   return { ...launched, stalled, outcome: signedInOutcome(launched.outcome, stalled) };
 }
 
-export interface PatchFitRequest extends Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "tools" | "operatorRules" | "exclusion"> {
+export interface PatchFitRequest extends Pick<SignedInReviewSeatInput, "repo" | "head" | "baseRef" | "prompt" | "tools" | "operatorRules" | "exclusion" | "snapshotCache"> {
   readonly seats: readonly { readonly id: string; readonly kind: SignedInReviewSeatInput["kind"] }[];
   readonly signal: AbortSignal;
 }
@@ -305,7 +306,7 @@ export async function findPatchRefusal(input: PatchFitRequest): Promise<{ id: st
   try {
     const snapshot = await createReviewSnapshot(repo, scratch, input.head, input.baseRef,
       snapshotGitEnvironment({ ...checkoutGitEnvironment(), PATH: paths.join(delimiter) }), Date.now() + DEFAULT_TIMEOUT_MS, input.signal, git,
-      undefined, undefined, input.exclusion);
+      undefined, undefined, input.exclusion, input.snapshotCache);
     for (const { id, kind } of seats) {
       const binary = signedInReviewSeatPins[kind].command;
       const discovery = committedSeatDiscovery(binary, repo, input.tools);
@@ -387,7 +388,7 @@ export async function launchSignedInReviewSeat(input: SignedInReviewSeatInput, r
     evidence.bind(command);
     const contributorMode = pin.command === "muse" && input.museContributorMode === true;
     const loadSnapshot = () => createReviewSnapshot(repo, seatScratch, input.head, input.baseRef, gitEnv, deadline, signal,
-      git, undefined, preparationGate, input.exclusion);
+      git, undefined, preparationGate, input.exclusion, input.snapshotCache);
     step = "read the seat tools";
     const discovery = committedSeatDiscovery(pin.command, repo, input.tools);
     // Tools read the pinned commit instead of the working directory, so they agree with the prompt's evidence.

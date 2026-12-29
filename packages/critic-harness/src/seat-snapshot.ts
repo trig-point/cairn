@@ -71,6 +71,8 @@ interface ReviewSnapshot {
   readonly patchOver?: number;
 }
 
+export type ReviewSnapshotCache = Map<string, ReviewSnapshot>;
+
 /** One spelling per committed file, so a path a seat typed matches the tree's. */
 export function readPathKey(path: string): string {
   return path.split(/[\\/]/u).filter(part => part !== "" && part !== ".").join("/").normalize("NFC").toLowerCase();
@@ -146,8 +148,18 @@ export function snapshotGitEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEn
 
 export async function createReviewSnapshot(
   repo: string, scratch: string, head: string, baseRef: string, env: NodeJS.ProcessEnv, deadline: number, signal: AbortSignal, command: string,
-  patchBound = LOCAL_PATCH_BOUND, gate?: SeatProcessGate, exclusion?: PatchExclusion,
+  patchBound = LOCAL_PATCH_BOUND, gate?: SeatProcessGate, exclusion?: PatchExclusion, cache?: ReviewSnapshotCache,
 ): Promise<ReviewSnapshot> {
+  signal.throwIfAborted();
+  const pinned = /^(?:[\da-f]{40}|[\da-f]{64})$/u;
+  const key = cache !== undefined && pinned.test(head) && pinned.test(baseRef)
+    ? JSON.stringify([repo, head, baseRef, env.PATH, command, patchBound, exclusion?.paths, exclusion?.files]) : undefined;
+  const cached = key === undefined ? undefined : cache?.get(key);
+  if (cached !== undefined && Date.now() < deadline) return cached;
+  const remember = (snapshot: ReviewSnapshot) => {
+    if (key !== undefined) cache?.set(key, snapshot);
+    return snapshot;
+  };
   const supervised = reviewPreparation(gate, signal);
   const base = await checkoutGit(repo, deadline, ["rev-parse", "--verify", "--end-of-options", `${baseRef}^{commit}`], env, command, supervised);
   if (!/^(?:[\da-f]{40}|[\da-f]{64})$/u.test(base)) throw new Error("Invalid review base");
@@ -184,7 +196,7 @@ export async function createReviewSnapshot(
       "--binary", "--full-index", "--no-color", ...reviewDiffArgs(range, exclusion?.paths)], patchBound);
   } catch (error) {
     if (!(error instanceof ReviewContextOverflow)) throw error;
-    return { patch: "", files: [], omitted, patchOver: patchBound, ...excluded };
+    return remember({ patch: "", files: [], omitted, patchOver: patchBound, ...excluded });
   }
   const patchText = isUtf8(patch) ? decoder.decode(patch)
     : patch.toString("latin1").split("\n").map((line) => committedText(Buffer.from(line, "latin1"))).join("\n");
@@ -199,7 +211,7 @@ export async function createReviewSnapshot(
   const selected = entries.filter(({ path }) => required.has(path));
   const files = (await readCommittedBlobs(selected, git)).map(({ path, bytes }) => ({ path, text: committedText(bytes),
     convention: conventionNames.includes(posix.basename(path)), readable: isText(bytes) && pageablePath(path) }));
-  return { patch: patchText, files, omitted, ...excluded };
+  return remember({ patch: patchText, files, omitted, ...excluded });
 }
 
 export async function readCommittedBlobs(entries: readonly BlobEntry[],
