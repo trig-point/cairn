@@ -1,5 +1,31 @@
-export const AGENT_MESSAGE_ID_CONFLICT = "this ID belongs to another message, which may have arrived; this text was not sent, send it without --id";
+export const AGENT_MESSAGE_ID_CONFLICT = "this ID was used before, by another message or from another pane, and that one may have arrived; nothing was typed now; to send this text, leave the ID out";
 export const AGENT_MESSAGE_MAX_BYTES = 80_000;
+
+const quotePosix = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
+
+type AgentSendCommandTarget = Readonly<{
+  agent?: string | undefined;
+  machine?: string | undefined;
+  question?: boolean | undefined;
+  id?: string | undefined;
+}>;
+
+/** Builds the `cairn agent send` shell line with safe quoting, shared by the command and MCP tool. */
+export function formatAgentSendCommand(
+  target: AgentSendCommandTarget,
+  file: string,
+  quote: (word: string) => string = quotePosix,
+): string {
+  return [
+    "cairn agent send",
+    ...(target.agent === undefined ? ["--parent"] : []),
+    quote(`--file=${file}`),
+    ...(target.machine === undefined ? [] : [quote(`--machine=${target.machine}`)]),
+    ...(target.question === true ? ["--question"] : []),
+    ...(target.id === undefined ? [] : [quote(`--id=${target.id}`)]),
+    ...(target.agent === undefined ? [] : ["--", quote(target.agent)]),
+  ].join(" ");
+}
 
 export type AgentMessageAnswer = Readonly<{
   outcome: "delivered" | "refused" | "pending" | "not-confirmed";
@@ -33,7 +59,7 @@ export function formatAgentMessageAnswer(
   const why = answer.reason === undefined ? "" : `: ${answer.reason}`;
   if (answer.outcome === "delivered") return `delivered to ${who}${unsearched}`;
   if (answer.outcome === "refused") return `refused, nothing typed to ${who}${why}${unsearched}`;
-  if (answer.reason === AGENT_MESSAGE_ID_CONFLICT) return `not confirmed for ${who}${why}${unsearched}`;
+  if (answer.reason === AGENT_MESSAGE_ID_CONFLICT) return `not confirmed for ${who}${why}`;
   return answer.outcome === "pending"
     ? `pending for ${who}${why}${unsearched}. The host has it and delivers it; don't send it again. ${followUp.pending}`
     : `not confirmed for ${who}${why}${unsearched}. ${followUp.notConfirmed}`;

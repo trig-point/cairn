@@ -44,6 +44,7 @@ import {
 	designDecisionResultLines,
 	designDecisionToolInputSchema,
 	formatAgentMessageAnswer,
+	formatAgentSendCommand,
 	receiptCheckToolInputSchema,
 	receiptCheckWords,
 	receiptSourceLines,
@@ -346,17 +347,6 @@ const AGENT_SEND_FOLLOW_UP = {
 	notConfirmed: "Repeat only with the same text, options and id.",
 } as const;
 
-function agentSendShellLine({agent, parent, machine, question, id}: Omit<AgentSendToolInput, "text">): string {
-	return [
-		"cairn agent send",
-		...(parent === true ? ["--parent"] : [agent!]),
-		"--file <path>",
-		...(machine === undefined ? [] : [`--machine ${machine}`]),
-		...(question === true ? ["--question"] : []),
-		...(id === undefined ? [] : [`--id ${id}`]),
-	].join(" ");
-}
-
 function agentMessageReply(reply: ServerMessage, repeat: boolean): AgentMessageAnswer {
 	if (reply.type === "error") {
 		const reason = `${reply.code}: ${reply.message}`;
@@ -373,25 +363,37 @@ function agentMessageReply(reply: ServerMessage, repeat: boolean): AgentMessageA
 	return reply;
 }
 
+function invalidAgentSendInput({agent, machine, id, parent}: AgentSendToolInput): string | undefined {
+	const toParent = parent === true;
+	if (id !== undefined && id.trim() === "") return "id must not be blank";
+	if (agent !== undefined && agent.trim() === "") return "agent must not be blank";
+	if (machine !== undefined && machine.trim() === "") return "machine must not be blank";
+	if (toParent && agent !== undefined) return "give agent or parent, not both";
+	if (!toParent && agent === undefined) return "give agent or parent";
+	if (toParent && machine !== undefined) return "machine cannot be used with parent";
+	return undefined;
+}
+
 async function sendAgentMessage(options: SessionToolOptions, input: AgentSendToolInput) {
-	const requestId = input.id?.trim() || randomUUID();
+	const requestId = input.id ?? randomUUID();
 	const repeat = input.id !== undefined;
 	const withId = (text: string, isError: boolean) => isError
 		? {...line(`${text} (message ID ${requestId})`), isError: true as const}
 		: line(`${text} (message ID ${requestId})`);
-	const agent = input.agent?.trim();
-	const machine = input.machine?.trim();
+	const problem = invalidAgentSendInput(input);
+	if (problem !== undefined) return withId(`[invalid] ${problem}`, true);
+	const {agent, machine} = input;
 	const toParent = input.parent === true;
-	if (input.id !== undefined && input.id.trim() === "") return withId("[invalid] id must not be blank", true);
-	if (input.agent !== undefined && agent === "") return withId("[invalid] agent must not be blank", true);
-	if (input.machine !== undefined && machine === "") return withId("[invalid] machine must not be blank", true);
-	if (toParent && agent !== undefined) return withId("[invalid] give agent or parent, not both", true);
-	if (!toParent && agent === undefined) return withId("[invalid] give agent or parent", true);
-	if (toParent && machine !== undefined) return withId("[invalid] machine cannot be used with parent", true);
 	// The shared server of a Mac host cannot prove which session asks.
 	if (options.environment.MCPMUX_ENGINE === "1") {
-		const command = agentSendShellLine({agent, parent: toParent, machine, question: input.question, id: input.id});
-		return withId(`[pane-proof-needed] Run \`${command}\` instead.`, true);
+		const command = formatAgentSendCommand({
+			agent: toParent ? undefined : agent,
+			machine,
+			question: input.question,
+			id: input.id,
+		}, "PATH_TO_TEXT_FILE");
+		const text = `[pane-proof-needed] Put the message text in a file first, then run \`${command}\`.`;
+		return input.id === undefined ? {...line(text), isError: true as const} : withId(text, true);
 	}
 	const target = {agent: toParent ? undefined : agent, machine};
 	const format = (answered: AgentMessageAnswer) => withId(
@@ -426,7 +428,8 @@ async function sendAgentMessage(options: SessionToolOptions, input: AgentSendToo
 	if (hostAnswer !== undefined) return format(hostAnswer);
 	const failed = raw.content[0].text;
 	const postSend = failed.startsWith("[command-unconfirmed]");
-	const reason = postSend ? "the host did not answer" : failed.replace(/^\[[^\]]*\] /u, "");
+	const rawReason = postSend ? "the host did not answer" : failed.replace(/^\[[^\]]*\] /u, "").replace(/\.$/u, "");
+	const reason = repeat ? rawReason.replace(/, so nothing changed$/u, "") : rawReason;
 	return format({outcome: postSend || repeat ? "not-confirmed" : "refused", reason, unsearched: []});
 }
 
@@ -1267,6 +1270,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Send a message to another agent",
 		description: "Sends a message to another agent on any machine, the same as cairn agent send. " +
 			"Give text and either agent (with optional machine) or parent, plus optional question and id. " +
+			"Give your own id if you may have to repeat, because an interrupted call shows none. " +
 			"A pending message is held by the host and must not be sent again; repeat only with the same text, options and id to check delivery.",
 		inputSchema: agentSendToolInputSchema,
 	}, input => sendAgentMessage(options, input));

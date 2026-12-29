@@ -318,6 +318,7 @@ export {
   AGENT_MESSAGE_MAX_BYTES,
   checkAgentMessageText,
   formatAgentMessageAnswer,
+  formatAgentSendCommand,
   type AgentMessageAnswer,
   type AgentMessageText,
 } from "./agent-message.ts";

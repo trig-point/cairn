@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import { AGENT_COMMAND_REQUEST_MILLISECONDS, checkAgentMessageText, formatAgentMessageAnswer, type AgentMessageAnswer, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
+import { AGENT_COMMAND_REQUEST_MILLISECONDS, checkAgentMessageText, formatAgentMessageAnswer, formatAgentSendCommand, type AgentMessageAnswer, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
 import { quotePowerShell } from "@cairn/host-service";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, type PaneCheck } from "@cairn/host-service/plane-client";
 
@@ -59,14 +59,8 @@ async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSend
   } finally { close?.(); }
 }
 
-const quotePosix = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
-
 function line(answer: AgentSendAnswer, request: Omit<AgentSendRequest, "text">, file: string, platform: NodeJS.Platform): string {
-  const quote = platform === "win32" ? quotePowerShell : quotePosix;
-  const again = ["cairn agent send", ...(request.agent === undefined ? ["--parent"] : []), quote(`--file=${file}`),
-    ...(request.machine === undefined ? [] : [quote(`--machine=${request.machine}`)]),
-    ...(request.question ? ["--question"] : []), quote(`--id=${request.id}`),
-    ...(request.agent === undefined ? [] : ["--", quote(request.agent)])].join(" ");
+  const again = formatAgentSendCommand(request, file, platform === "win32" ? quotePowerShell : undefined);
   const repeat = file === "-" ? `With the same text on stdin: ${again}` : again;
   return formatAgentMessageAnswer(answer, request, {
     pending: `To see where it stands: ${repeat}`,

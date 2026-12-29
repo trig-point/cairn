@@ -1105,7 +1105,8 @@ void test("agent_send refuses invalid target arguments and text over the byte li
 	const offlineMachine = await machine(context, offline.port);
 	const offlineRepeat = await offlineMachine.call({name: "agent_send", arguments: {agent: "lane-one", text: "hello", id: "id-off"}});
 	assert.equal(offlineRepeat.isError, true);
-	assert.match(offlineRepeat.text, /^not confirmed for lane-one: .+\(message ID id-off\)$/u);
+	assert.match(offlineRepeat.text, /^not confirmed for lane-one: Could not reach the host\.\. Repeat only with the same text, options and id\. \(message ID id-off\)$|^not confirmed for lane-one: Could not reach the host\. Repeat only with the same text, options and id\. \(message ID id-off\)$/u);
+	assert.equal(offlineRepeat.text.includes("so nothing changed"), false);
 	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
 	const lostMachine = await machine(context, lost.port);
 	const lostAnswer = await lostMachine.call({name: "agent_send", arguments: {agent: "lane-one", text: "hello"}});
@@ -1113,19 +1114,56 @@ void test("agent_send refuses invalid target arguments and text over the byte li
 	assert.match(lostAnswer.text, /^not confirmed for lane-one: .+\(message ID [^)]+\)$/u);
 });
 
+void test("agent_send handles host error replies with and without an id, blank values, and repeats with the same id", async context => {
+	context.mock.method(console, "error", () => undefined);
+	for (const [code, withoutId, withId] of [
+		["unknown-message-type", /^refused, nothing typed to lane-one: update Cairn on the host \(message ID [^)]+\)$/u, "not confirmed for lane-one: update Cairn on the host. Repeat only with the same text, options and id. (message ID  id-err )"],
+		["unauthorized", /^refused, nothing typed to lane-one: unauthorized: denied \(message ID [^)]+\)$/u, "not confirmed for lane-one: unauthorized: denied. Repeat only with the same text, options and id. (message ID  id-err )"],
+		["internal", /^not confirmed for lane-one: internal: denied\. Repeat only with the same text, options and id\. \(message ID [^)]+\)$/u, "not confirmed for lane-one: internal: denied. Repeat only with the same text, options and id. (message ID  id-err )"],
+	] as const) {
+		const sidecar = await host(context, frame => ({type: "error", requestId: frame.requestId, code, message: "denied"}));
+		const {call} = await machine(context, sidecar.port);
+		const first = await call({name: "agent_send", arguments: {agent: "lane-one", text: "hello"}});
+		assert.equal(first.isError, true, code);
+		assert.match(first.text, withoutId, code);
+		const repeated = await call({name: "agent_send", arguments: {agent: "lane-one", text: "hello", id: " id-err "}});
+		assert.equal(repeated.isError, true, code);
+		assert.equal(repeated.text, withId, code);
+		assert.equal(sidecar.connections.at(-1)?.frames.at(-1)?.requestId, " id-err ");
+	}
+	const replies = [{outcome: "pending", target: SEND_TARGET}, {outcome: "delivered", target: SEND_TARGET}];
+	const repeatHost = await host(context, frame => ({type: MESSAGE_RESULT, requestId: frame.requestId, unsearched: [], ...replies.shift()}));
+	const {call} = await machine(context, repeatHost.port);
+	for (const blank of [{agent: " ", text: "hello"}, {agent: "lane-one", machine: " ", text: "hello"}, {agent: "lane-one", id: " ", text: "hello"}]) {
+		const refused = await call({name: "agent_send", arguments: blank});
+		assert.equal(refused.isError, true);
+		assert.match(refused.text, /^\[invalid\] /u);
+	}
+	assert.equal(repeatHost.connections.length, 0);
+	const firstTry = await call({name: "agent_send", arguments: {agent: "lane-one", text: "hello", id: "id-repeat"}});
+	const secondTry = await call({name: "agent_send", arguments: {agent: "lane-one", text: "hello", id: "id-repeat"}});
+	assert.equal(firstTry.isError, false);
+	assert.match(firstTry.text, /^pending for lane-one on alpha\. .* \(message ID id-repeat\)$/u);
+	assert.deepEqual(secondTry, {text: "delivered to lane-one on alpha (message ID id-repeat)", isError: false});
+	assert.deepEqual(repeatHost.connections.map(connection => connection.frames.at(-1)?.requestId), ["id-repeat", "id-repeat"]);
+});
+
 void test("agent_send behind a Mac host's shared process names the CLI command without the text and connects nowhere", async context => {
 	const sidecar = await host(context, frame => ({type: MESSAGE_RESULT, requestId: frame.requestId, outcome: "delivered", unsearched: []}));
 	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
 	const secret = "do-not-print-this-body";
-	const named = await call({name: "agent_send", arguments: {agent: "lane-one", machine: "alpha", question: true, id: "id-1", text: secret}});
+	const named = await call({name: "agent_send", arguments: {agent: "-lane's name", machine: "-alpha node", question: true, id: "id's 1", text: secret}});
 	assert.deepEqual(named, {
-		text: "[pane-proof-needed] Run `cairn agent send lane-one --file <path> --machine alpha --question --id id-1` instead. (message ID id-1)",
+		text: "[pane-proof-needed] Put the message text in a file first, then run `cairn agent send '--file=PATH_TO_TEXT_FILE' '--machine=-alpha node' --question '--id=id'\\''s 1' -- '-lane'\\''s name'`. (message ID id's 1)",
 		isError: true,
 	});
 	assert.equal(named.text.includes(secret), false);
 	const toParent = await call({name: "agent_send", arguments: {parent: true, text: secret}});
-	assert.equal(toParent.isError, true);
-	assert.match(toParent.text, /^\[pane-proof-needed\] Run `cairn agent send --parent --file <path>` instead\. \(message ID [^)]+\)$/u);
+	assert.deepEqual(toParent, {
+		text: "[pane-proof-needed] Put the message text in a file first, then run `cairn agent send --parent '--file=PATH_TO_TEXT_FILE'`.",
+		isError: true,
+	});
+	assert.equal(toParent.text.includes("message ID"), false);
 	assert.equal(toParent.text.includes(secret), false);
 	assert.equal(sidecar.connections.length, 0);
 });

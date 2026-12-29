@@ -23,8 +23,11 @@ optional `machine`) or `parent: true`, plus optional `question` and `id`. Every 
 message ID, including one the tool generated.
 
 On a Mac host behind a shared MCP server, the server cannot prove which session is calling. The tool
-answers `pane-proof-needed` and gives the `cairn agent send` command to run instead, without your
-message text.
+answers `pane-proof-needed`, tells you to put the message text in a file first, and gives the quoted
+`cairn agent send` command to run instead without your message text. It carries a message ID only if
+you passed one.
+
+If you may have to repeat a call, pass your own `id`, because an interrupted call shows none.
 
 ## The five answers
 
@@ -34,7 +37,7 @@ message text.
 | 1 | Yes | refused, nothing typed | Nothing was typed, and the line says why. A message the host gave up on ends here too. | Fix what it says. |
 | 2 | Yes | usage / invalid | The command or tool arguments weren't written right. | Fix the arguments. |
 | 3 | No | pending | The host has the message and delivers it when it can. | Don't send it again. |
-| 4 | Yes | not confirmed | It may or may not have arrived. | To check delivery, repeat the original request with the same text, options and ID. If the ID belongs to another message, send the new text without an ID. |
+| 4 | Yes | not confirmed | It may or may not have arrived. | To check delivery, repeat the original request with the same text, options and ID. If the ID was used before, by another message or from another pane, send the new text without an ID. |
 
 For pending and not confirmed, the command prints the shell command to repeat, and the tool tells you
 to call `agent_send` again with the same `text`, options and `id`. Repeating with the same ID checks
