@@ -5416,7 +5416,7 @@ export class ActionExecutor {
     if (conversation === "own-login") return undefined;
     const route = conversation === "gateway" ? this.switchGeminiRoute?.() : undefined;
     if (route === undefined) throw new Error(`Gemini conversation route: ${conversation}`);
-    // The table labels it as agy's own login; a switch has to say gateway to wait out a move of the gateways.
+    // A saved gateway conversation still needs that route while the live report falls back to own sign-in.
     return { ...route, label: GEMINI_GATEWAY_ROUTE_LABEL };
   }
 

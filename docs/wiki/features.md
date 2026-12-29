@@ -224,12 +224,14 @@ When you run `cairn ask post` from an agent pane and omit `--pane`, Cairn uses t
 reply target if Herdr confirms that the command runs in it. The command says whether the answer
 will be typed in.
 
-At the start of a session, Cairn's MCP server tells an agent when to ask you something, and to read
-the plan guide when you want something new built. `cairn guide` lists the guides for agents, and
+At the start of a session, Cairn's MCP server tells an agent when to ask you something, to read
+the plan guide when you want something new built, and to read the review guide before it reviews a
+change. `cairn guide` lists the guides for agents, and
 `cairn guide ask` prints the one about asking. `cairn guide plan` prints the one that takes an agent
 from something you want built to a plan and tickets in your Linear; a Gemini agent reads it with
 this command, because Gemini does not have Cairn's tools yet. The guide files tickets without a
 priority. Once Cairn has read them, its notice about ready tickets doesn't name them.
+`cairn guide review` prints the one about [reviews](reviews.md).
 
 Agents post with the CLI (`packages/cli/src/ask-command.ts`):
 
