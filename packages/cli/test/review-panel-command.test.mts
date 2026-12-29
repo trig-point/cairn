@@ -2516,7 +2516,7 @@ function reviewStream(model: string, review = shipReview): string {
 void test("a seat whose request fails ends alone and the other seat still reviews", posix, async context => {
   const round = await gatewayRound(context, emptyList, undefined, undefined, {
     heldModel: (response, model) => {
-      if (model === glmReviewModelId) return void response.destroy();
+      if (model === glmReviewModelId) return void response.writeHead(403).end();
       response.writeHead(200, { "content-type": "text/event-stream" }).end(reviewStream(model));
     },
   });

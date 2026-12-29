@@ -5,7 +5,7 @@ export const gatewayConnectionReason = "Gateway connection broke, asked ";
 // Cover a brief interruption quickly and a full reconnect within the shared wait allowance.
 const CONNECTION_WAITS_MS = [3_000, 6_000, 12_000, 24_000, 48_000, 60_000];
 
-/** Retries for ONE provider call. The fifth retryable failure in a row is reported, not waited out. */
+/** HTTP retries for one provider call. The fifth retryable answer in a row is reported, not waited out. */
 const MAX_RETRIES_PER_CALL = 4;
 /** A provider asking for longer than this is not a blip; report it instead of stalling the seat. */
 const MAX_SINGLE_WAIT_MS = 60_000;

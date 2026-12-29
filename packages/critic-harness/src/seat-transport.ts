@@ -27,8 +27,16 @@ class SeatConnectionBroken extends SeatRouteUnavailable {
 function brokenCurlConnection(code: number | null, chunks: readonly Buffer[]): boolean {
   if (code !== 18 && code !== 52 && code !== 55 && code !== 56) return false;
   // A partial refusal must not become a retryable connection failure.
-  const status = Buffer.concat(chunks).toString("latin1").match(/^HTTP\/\S+ ([2-5]\d{2})(?: |\r)/mu)?.[1];
-  return status === undefined || Number(status) < 300;
+  let output = Buffer.concat(chunks).toString("utf8");
+  for (;;) {
+    const status = Number(/^HTTP\/\S+ ([1-5]\d{2})(?: |\r)/u.exec(output)?.[1]);
+    if (status >= 300) return false;
+    const headerEnd = output.indexOf("\r\n\r\n");
+    if (headerEnd === -1) return true;
+    output = output.slice(headerEnd + 4);
+    if (status >= 200 || !Number.isFinite(status)) break;
+  }
+  return !/^data:[ \t]*\{[ \t]*"error"[ \t]*:/mu.test(output);
 }
 
 /** The request's job lost its receipt, so this transport sends nothing more. */
@@ -242,9 +250,9 @@ function checkGuardedRequestExit(guarded: boolean, job: { code: number | null; s
   signal: AbortSignal, answered: AbortSignal, oversized: boolean, chunks: readonly Buffer[]): void {
   if (!guarded || !job.started || !job.drained || signal.aborted) return;
   if (job.code === LISTENER_UNCONFIRMED_EXIT) throw new SeatListenerUnconfirmed("Seat route listener could not be confirmed");
-  if (job.code === LISTENER_CLOSED_EXIT) throw new SeatConnectionClosedBeforeSend("Seat route could not be reached");
   if (job.code === LISTENER_NOT_SENT_EXIT) throw new SeatRequestNotSent("Seat route could not be reached");
   if (answered.aborted || oversized || job.failure !== undefined || job.lost !== undefined) return;
+  if (job.code === LISTENER_CLOSED_EXIT) throw new SeatConnectionClosedBeforeSend("Seat route could not be reached");
   if (brokenCurlConnection(job.code, chunks)) throw new SeatConnectionBroken("Seat route could not be reached");
 }
 

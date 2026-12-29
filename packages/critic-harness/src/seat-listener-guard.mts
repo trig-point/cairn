@@ -31,13 +31,16 @@ async function main(arguments_: string[]): Promise<number> {
   // Read readiness surfaces a reset during ownership confirmation without consuming reply bytes.
   const readable = () => {};
   upstream.on("readable", readable);
-  const connected = await new Promise<boolean>(resolve => {
-    const timer = setTimeout(() => resolve(false), CONNECT_MS);
-    upstream.once("connect", () => { clearTimeout(timer); resolve(true); });
-    upstream.once("error", () => { clearTimeout(timer); resolve(false); });
+  const connectExit = await new Promise<number>(resolve => {
+    const timer = setTimeout(() => resolve(LISTENER_NOT_SENT_EXIT), CONNECT_MS);
+    upstream.once("connect", () => { clearTimeout(timer); resolve(0); });
+    upstream.once("error", (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      resolve(error.code === "ECONNRESET" ? LISTENER_CLOSED_EXIT : LISTENER_NOT_SENT_EXIT);
+    });
   });
   // Curl never dials the gateway itself, since the port could be rebound meanwhile.
-  if (!connected) { upstream.destroy(); return LISTENER_NOT_SENT_EXIT; }
+  if (connectExit !== 0) { upstream.destroy(); return connectExit; }
   // Errors destroy the socket instead of crashing the guard; the owner check and the relay both test for that.
   upstream.on("error", () => {});
   const localPort = upstream.localPort;

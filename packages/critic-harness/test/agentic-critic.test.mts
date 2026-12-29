@@ -116,14 +116,14 @@ void test("a broken gateway request retries whole and records its wait", async c
     context.mock.method(Date, "now", () => clock.now);
     const bodies: unknown[] = [];
     try {
-      const { result, usage } = await retryReview(clock, async (_url, request) => {
+      const { result, usage } = await retryReview(clock, (_url, request) => {
         bodies.push(request.body);
         if (bodies.length === 1) {
           clock.now += firstAttemptMs;
           throw connectionBreak();
         }
-        return Response.json({ model: "review-fixture", choices: [{ finish_reason: "stop", message: { content: "Review recovered" } }],
-          usage: { prompt_tokens: 7, completion_tokens: 2 } });
+        return Promise.resolve(Response.json({ model: "review-fixture", choices: [{ finish_reason: "stop", message: { content: "Review recovered" } }],
+          usage: { prompt_tokens: 7, completion_tokens: 2 } }));
       });
       assert.equal(result.kind, "complete");
       assert.equal(bodies.length, 2);
@@ -139,7 +139,7 @@ void test("gateway retry covers 150 seconds and ends unavailable within the dead
     const attempts: number[] = [];
     context.mock.method(Date, "now", () => clock.now);
     try {
-      const { result, usage } = await retryReview(clock, async () => {
+      const { result, usage } = await retryReview(clock, () => {
         attempts.push(clock.now);
         throw connectionBreak();
       }, budget);
@@ -166,12 +166,12 @@ void test("a gateway refusal or unmarked failure is never retried", async () => 
   ]) {
     const clock = { now: Date.now() };
     let attempts = 0;
-    await retryReview(clock, async () => {
+    await retryReview(clock, () => {
       attempts += 1;
-      if (refusal instanceof Response) return refusal;
+      if (refusal instanceof Response) return Promise.resolve(refusal);
       throw refusal;
     });
-    assert.equal(attempts, 1, String(refusal));
+    assert.equal(attempts, 1, refusal instanceof Response ? String(refusal.status) : refusal.message);
   }
 });
 
@@ -188,9 +188,9 @@ async function retryReview(clock: { now: number }, fetchProvider: (url: string, 
     cwd: tmpdir(), readDiff: () => ({ changed: "", diff: "" }), stdin: Readable.from(["Review focus"]),
     env: { CRITIC_USAGE_FILE: "usage" },
     providerRetryDeadlineAt: clock.now + budget,
-    rateLimitSleeper: { random: () => 0, sleep: async milliseconds => { clock.now += milliseconds; } },
+    rateLimitSleeper: { random: () => 0, sleep: milliseconds => { clock.now += milliseconds; return Promise.resolve(); } },
     stdout() {}, stderr() {}, setExitCode() {},
-    writeUsageFile: (_path, content) => { usage = JSON.parse(content); },
+    writeUsageFile: (_path, content) => { usage = JSON.parse(content) as typeof usage; },
   });
   return { result, usage };
 }
