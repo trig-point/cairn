@@ -1,0 +1,344 @@
+import { checkAgentMessageText, fleetParentRefFromWire, fleetParentRefKey, fleetParentRefToWire, resolveFleetParentRef, resolveRelativeAgentSender,
+  stableAgentRef, type AgentMessageRequestMessage, type AgentMessageResultMessage, type AgentRole, type PromptSender } from "@cairn/contract";
+
+import { listedAgents, mayBeAgent, parentChain, parentWalk, roleOf, sameAgent, type ListedAgent } from "./agent-chain.ts";
+import { agentMessageTargetKey, type AgentMessageDelivery, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
+import type { AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
+import type { directorInboxDisposition } from "./director-inbox.ts";
+import type { FeedConsumer } from "./feed/index.ts";
+import { isCurrentLane, type DirectorDesignation } from "./operator-asks.ts";
+import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
+import type { AgentRoleRef } from "./sender-identity.ts";
+import type { TerminalProtection, TerminalRecord } from "./terminal-record.ts";
+
+type WireRef = ReturnType<typeof fleetParentRefToWire>;
+
+type Answer = Omit<AgentMessageResultMessage, "type" | "requestId">;
+
+type Fleet = Readonly<{
+  feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "parentRosterUnread">;
+  director: () => DirectorDesignation | null;
+  /** A role somebody saved. The role on a listed row may be only what the agent's name says. */
+  savedRole: (ref: AgentRoleRef) => AgentRole | undefined;
+  /** A plain terminal and what runs in it are the operator's: an agent never reaches one. Undefined while the host can't tell. */
+  hidden: (nodeId: string, paneId: string, agentId: string) => boolean | undefined;
+  machines: () => readonly string[];
+}>;
+
+/** An unreadable record hides every pane, which before typing would end every waiting message: it says "can't tell". */
+export const hiddenPanes = (record: Pick<TerminalRecord, "rows">, protection: Pick<TerminalProtection, "hidesPane">): Fleet["hidden"] =>
+  (nodeId, paneId, agentId) => record.rows(nodeId) === undefined ? undefined : protection.hidesPane(nodeId, paneId, agentId);
+
+type AgentMessageOptions = Fleet & Readonly<{
+  /** Undefined when the host could not open its saved messages. */
+  messages: Readonly<{ store: AgentMessageStore; delivery: Pick<AgentMessageDelivery, "submit"> }> | undefined;
+  inbox: Pick<ReturnType<typeof directorInboxDisposition>, "postMessage" | "holdsMessage">;
+  diagnostics: (error: unknown) => void;
+}>;
+
+const refused = (reason: string): Answer => ({ outcome: "refused", reason });
+const NOT_KEPT = "the host can't keep messages";
+const UNREADABLE = "the host can't tell now who is under whom; try again";
+const YOURSELF = "you can't send to yourself";
+const CIRCLE = "the parent links form a circle";
+const CANT_CHECK = "the host can't check that pane now";
+
+const nameOf = (agent: ListedAgent): string => agent.herdrName ?? agent.name;
+
+const unread = (fleet: Fleet, machine?: string): string[] =>
+  fleet.machines().filter((node) => (machine === undefined || node === machine) && !fleet.feed.absenceProvenFor(node));
+
+const withUnread = (reason: string, unsearched: readonly string[]): string =>
+  unsearched.length === 0 ? reason : `${reason}; not searched: ${unsearched.join(", ")}`;
+
+const hiddenEntry = (fleet: Pick<Fleet, "hidden">, entry: ReturnType<FeedConsumer["getRoster"]>[number]): boolean | undefined =>
+  fleet.hidden(entry.nodeId, entry.message.paneId, entry.message.agentId);
+
+type Row = ListedAgent & Readonly<{ roleUnread?: boolean }>;
+
+/** The rows as this command may trust them: what the feed doesn't know is marked here, not asked at each question. */
+function readRows(fleet: Fleet, roster: ReturnType<FeedConsumer["getRoster"]>, diagnostics: (error: unknown) => void): Row[] {
+  // The connector reads no parent for a row that lost its name, so none there says nothing.
+  const agents = listedAgents(roster, (entry) => entry.message.agentName === undefined || fleet.feed.parentRosterUnread(entry.nodeId, entry.message.agentId));
+  return agents.map((row) => {
+    const agent = { ...row };
+    delete agent.role;
+    const refs = [stableAgentRef(agent), stableAgentRef({ ...agent, cairnAgentIdStatus: undefined })];
+    try {
+      const role = refs.reduce<AgentRole | undefined>((saved, ref) => saved ?? (ref && fleet.savedRole(ref)), undefined);
+      return role === undefined ? agent : { ...agent, role };
+    } catch (error: unknown) {
+      diagnostics(error);
+      return { ...agent, roleUnread: true };
+    }
+  });
+}
+
+/** The designation leads to no settled row, and this one may be it: nothing is typed to it or from it. */
+function mayBeDirector(fleet: Fleet, agents: readonly ListedAgent[], at: number): boolean {
+  const ref = fleet.director()?.ref;
+  return ref?.kind === "cairn" && directorAt(fleet, agents) === -1 && agents[at]!.nodeId === ref.node
+    && mayBeAgent({ node: ref.node, agentKind: "", sessionId: "", cairnAgentId: ref.value }, agents[at]!);
+}
+
+function directorAt(fleet: Fleet, agents: readonly ListedAgent[]): number {
+  const named = fleet.director();
+  const found = named === null ? undefined : resolveFleetParentRef(agents, fleetParentRefFromWire(named.ref));
+  return found === undefined ? -1 : agents.indexOf(found);
+}
+
+/** The saved role, then the name rule, then whether any agent is under it. */
+function isOrchestrator(agents: readonly ListedAgent[], at: number): boolean {
+  const role = agents[at]!.role ?? (roleOf(agents[at]!) === "orchestrator"
+    || agents.some((_, index) => index !== at && parentChain(agents, index)[1] === at) ? "orchestrator" : "lane");
+  return role !== "lane";
+}
+
+/** Who may write to whom: a lane up its chain; an orchestrator down it and to other orchestrators; the director to anyone. */
+function mayWriteTo(fleet: Fleet, agents: readonly Row[], from: number, to: number): MayWrite {
+  if (from === to) return { refused: YOURSELF };
+  if (from === directorAt(fleet, agents)) return "yes";
+  const orchestrator = isOrchestrator(agents, from);
+  const up = parentWalk(agents, from);
+  const down = parentWalk(agents, to);
+  if (up.end === "circle" || down.end === "circle") return { refused: CIRCLE };
+  if (orchestrator ? down.chain.includes(from) || isOrchestrator(agents, to) : up.chain.includes(to)) return "yes";
+  // Without a saved role, an unreadable link may hide an agent under this one, which makes it an orchestrator.
+  const unreadable = agents.some((agent) => agent.linksUnreadable);
+  const unsure = (at: number) => agents[at]!.roleUnread === true || (agents[at]!.role === undefined && unreadable && !isOrchestrator(agents, at));
+  // A lane's own role changes the answer only toward an orchestrator or an agent that may be under it.
+  const unknown = orchestrator ? down.end === "unknown" || unsure(to)
+    : up.end === "unknown" || agents[from]!.roleUnread === true || (unsure(from) && (down.end === "unknown" || isOrchestrator(agents, to)));
+  if (unknown) return "wait";
+  return { refused: orchestrator ? "an orchestrator writes only down its chain and to other orchestrators" : "a lane writes only up its chain" };
+}
+
+const sameRef = (left: WireRef, right: WireRef): boolean =>
+  left.node === right.node && left.kind === right.kind && left.value === right.value;
+
+/**
+ * Asked right before typing. Who may write was decided when the message was sent, so only two facts stop it: a hidden
+ * pane, and for --parent a listed sender whose link of the same kind now names another parent.
+ */
+export function mayStillType(fleet: Pick<Fleet, "feed" | "hidden">, message: SavedAgentMessage,
+  target?: Readonly<{ nodeId: string; occurrenceId: string }>): MayWrite {
+  const roster = fleet.feed.getRoster({ completedOnly: true });
+  const to = roster.find((entry) => entry.nodeId === target?.nodeId && entry.message.occurrenceId === target.occurrenceId);
+  const hidden = to === undefined ? false : hiddenEntry(fleet, to);
+  if (hidden !== false) return hidden ? { refused: "that agent can't be reached" } : "wait";
+  if ((message.target as unknown as MessageAgent).byParent !== true) return "yes";
+  const sender = message.sender as unknown as MessageAgent;
+  const [listed, another] = listedAgents(roster).filter((agent) => sameAgent(sender, agent));
+  if (listed?.parentRef === undefined || another !== undefined || sender.parentRef === undefined) return "yes";
+  // A parent renamed or moved is still the parent this message was saved for.
+  const agents = listedAgents(roster);
+  const parent = resolveFleetParentRef(agents, listed.parentRef);
+  if (parent !== undefined && sameAgent(message.target as unknown as MessageAgent, parent)) return "yes";
+  const link = fleetParentRefToWire(listed.parentRef);
+  return link.kind !== sender.parentRef.kind || sameRef(link, sender.parentRef) ? "yes" : { refused: "your parent changed. Send it again" };
+}
+
+type Send = Readonly<{
+  options: AgentMessageOptions;
+  message: AgentMessageRequestMessage;
+  request: AgentMessageRequest;
+  agents: Row[];
+  roster: ReturnType<FeedConsumer["getRoster"]>;
+  from: number;
+  unsearched: string[];
+}>;
+
+/** As a typed prompt labels the director: its own also for an agent with no director above it. */
+function directorRelation(fleet: Fleet, agents: readonly ListedAgent[], from: number, to: number | undefined): PromptSender["relation"] {
+  const director = directorAt(fleet, agents);
+  const ref = stableAgentRef(agents[from]!);
+  return resolveRelativeAgentSender({ sender: agents[from]!, senderRole: "director", target: to === undefined ? undefined : agents[to], roster: agents,
+    roleOf: (agent) => (agents.indexOf(agent) === director ? "director" : roleOf(agent as ListedAgent)),
+    primaryDirectorKey: ref === undefined ? undefined : fleetParentRefKey(fleetParentRefFromWire(ref)) }).relation;
+}
+
+/** The sender as the host proved it, never a name in the text. */
+function senderOf({ options, agents, from }: Send, to: number | undefined, byParent = false): MessageAgent {
+  const agent = agents[from]!;
+  const related = byParent || (to !== undefined && (parentChain(agents, from).includes(to) || parentChain(agents, to).includes(from)));
+  const role = from === directorAt(options, agents) ? "director" : isOrchestrator(agents, from) ? "orchestrator" : "lane";
+  return { node: agent.nodeId, agentKind: agent.agentKind!, sessionId: agent.sessionId!, name: nameOf(agent), role,
+    relation: role === "director" && !byParent ? directorRelation(options, agents, from, to) : related ? "your" : "other",
+    ...(agent.cairnAgentIdStatus === "bound" && agent.cairnAgentId ? { cairnAgentId: agent.cairnAgentId } : {}),
+    ...(agent.parentRef === undefined ? {} : { parentRef: fleetParentRefToWire(agent.parentRef) }) };
+}
+
+async function deliver(send: Send, target: MessageAgent, to: number | undefined): Promise<Answer> {
+  const { options, request, unsearched } = send;
+  const message: NewAgentMessage = { ...request, targetKey: agentMessageTargetKey(target), target, sender: senderOf(send, to, target.byParent) };
+  let outcome: Awaited<ReturnType<AgentMessageDelivery["submit"]>>;
+  try {
+    outcome = await options.messages!.delivery.submit(message);
+  } catch (error: unknown) {
+    options.diagnostics(error);
+    // "refused" promises that nothing was typed, so only a message that was never saved gets it.
+    return options.messages!.store.answered(request) === undefined ? refused("the message could not be recorded")
+      : { outcome: "not-confirmed", reason: "the host failed while sending" };
+  }
+  const named = { target: { name: target.name!, machine: target.node }, unsearched };
+  if (outcome.state === "differs") return refused("this ID was used for something else");
+  if (outcome.state === "given-up") return { ...refused(outcome.reason!), ...named };
+  return { outcome: outcome.state === "unconfirmed" ? "not-confirmed" : outcome.state,
+    ...(outcome.reason === undefined ? {} : { reason: outcome.reason }), ...named };
+}
+
+/** A parent the host does not list is addressed by what the sender's link says of it. */
+function unlistedParent(ref: WireRef): MessageAgent | undefined {
+  if (ref.kind === "cairn") return { node: ref.node, agentKind: "", sessionId: "", cairnAgentId: ref.value, name: "your parent", byParent: true };
+  if (ref.kind !== "session") return undefined;
+  const [agentKind, sessionId] = JSON.parse(ref.value) as [string, string];
+  return { node: ref.node, agentKind, sessionId, name: "your parent", byParent: true };
+}
+
+const inboxText = (message: AgentMessageRequestMessage, { text }: AgentMessageRequest): string =>
+  message.question ? `Answer needed.\n${text}` : text;
+
+/** The inbox decides only what goes to it: one that can't be read holds back no message between agents. */
+function inboxTook(options: AgentMessageOptions, ...post: Parameters<AgentMessageOptions["inbox"]["holdsMessage"]>): boolean {
+  try {
+    return options.inbox.holdsMessage(...post);
+  } catch (error: unknown) {
+    options.diagnostics(error);
+    return false;
+  }
+}
+
+/** Into the named director's inbox; stored there is delivered. */
+function postToDirector(send: Send, director: DirectorDesignation, to: number): Answer {
+  const { options, message, request, roster, agents, from, unsearched } = send;
+  const sender = agents[from]!;
+  const listed = roster[to];
+  const name = listed === undefined ? director.label ?? "the director" : nameOf(agents[to]!);
+  const own = roster[from]!;
+  const result = options.inbox.postMessage({ id: request.id, sender: stableAgentRef(sender)!, name: nameOf(sender), machine: sender.nodeId,
+    text: inboxText(message, request),
+    ...(isOrchestrator(agents, from) || listed === undefined || listed.message.sessionId === null ? {} : { report: {
+      sender: { nodeId: own.nodeId, sessionId: sender.sessionId!, occurrenceId: own.message.occurrenceId },
+      target: { nodeId: listed.nodeId, sessionId: listed.message.sessionId, occurrenceId: listed.message.occurrenceId } } }) });
+  if (result.kind === "error") return refused(result.detail ?? "the director's inbox did not take it");
+  const target = { name, machine: director.ref.node };
+  try {
+    options.messages!.store.posted({ ...request, targetKey: `director:${director.ref.node}`, sender: senderOf(send, undefined),
+      target: { node: target.machine, name } });
+  } catch (error: unknown) {
+    // It is in the inbox, which takes the same ID only once.
+    options.diagnostics(error);
+  }
+  return { outcome: "delivered", target, unsearched };
+}
+
+async function toParent(send: Send): Promise<Answer> {
+  const { options, agents, from } = send;
+  if (agents[from]!.linksUnreadable) return refused(UNREADABLE);
+  const ref = agents[from]!.parentRef;
+  if (ref === undefined) return refused("you have no parent");
+  const wire = fleetParentRefToWire(ref);
+  const { chain, end } = parentWalk(agents, from);
+  if (end === "circle") return refused(CIRCLE);
+  const to = chain[1] ?? -1;
+  const director = options.director();
+  // The link names the director's own ID, and a listed row that may be it hasn't settled.
+  if (to < 0 && director !== null && sameRef(wire, director.ref) && agents.some((_, at) => mayBeDirector(options, agents, at))) return refused(UNREADABLE);
+  if (director !== null && (to < 0 ? sameRef(wire, director.ref) : to === directorAt(options, agents))) return postToDirector(send, director, to);
+  if (to < 0) {
+    const parent = unlistedParent(wire);
+    return parent === undefined ? refused(withUnread("your parent isn't listed", send.unsearched)) : await deliver(send, parent, undefined);
+  }
+  if (mayBeDirector(options, agents, to)) return refused(UNREADABLE);
+  const parent = agents[to]!;
+  const hidden = hiddenEntry(options, send.roster[to]!);
+  if (hidden !== false) return refused(hidden ? "your parent can't be reached" : CANT_CHECK);
+  if (!parent.sessionId) return refused(`${nameOf(parent)} is still starting`);
+  return await deliver(send, { node: parent.nodeId, agentKind: parent.agentKind!, sessionId: parent.sessionId, name: nameOf(parent), byParent: true,
+    ...(parent.cairnAgentIdStatus === "bound" && parent.cairnAgentId ? { cairnAgentId: parent.cairnAgentId } : {}) }, to);
+}
+
+async function byName(send: Send, name: string): Promise<Answer> {
+  const { options, message, agents, from, unsearched } = send;
+  const director = options.director();
+  const directorIndex = directorAt(options, agents);
+  const searched = (node: string) => message.machine === undefined || node === message.machine;
+  const found = agents.flatMap((agent, index) => (agent.herdrName === name && searched(agent.nodeId) && hiddenEntry(options, send.roster[index]!) !== true ? [index] : []));
+  const onlyDirector = found.length === 1 && found[0] === directorIndex;
+  if (onlyDirector || (found.length === 0 && director !== null && director.label === name && searched(director.ref.node))) {
+    return refused(`${name} is the named director; use cairn director post`);
+  }
+  if (found.some((index) => hiddenEntry(options, send.roster[index]!) === undefined)) return refused(CANT_CHECK);
+  const [to, another] = found;
+  if (to === undefined) {
+    const missing = unsearched.length === 0 ? `no agent named ${name}${message.machine === undefined ? "" : ` on ${message.machine}`}` : `${name} was not found`;
+    return refused(withUnread(missing, unsearched));
+  }
+  if (another !== undefined) {
+    return refused(`more than one agent is named ${name}: ${found.map((index) => `${name} on ${agents[index]!.nodeId}`).join(", ")}`);
+  }
+  if (mayBeDirector(options, agents, to)) return refused(UNREADABLE);
+  const target = agents[to]!;
+  if (!target.sessionId || !target.agentKind) return refused(`${name} is still starting`);
+  const may = mayWriteTo(options, agents, from, to);
+  if (may !== "yes") {
+    const reason = may === "wait" ? UNREADABLE : may.refused;
+    return refused(reason.includes("writes only") ? withUnread(reason, unsearched) : reason);
+  }
+  return await deliver(send, { node: target.nodeId, agentKind: target.agentKind, sessionId: target.sessionId, name,
+    ...(target.cairnAgentIdStatus === "bound" && target.cairnAgentId ? { cairnAgentId: target.cairnAgentId } : {}) }, to);
+}
+
+/** The answer of an ID the host already has, asked before anything about the fleet. */
+function answeredBefore(store: AgentMessageStore, request: AgentMessageRequest): Answer | undefined {
+  const known = store.hear(request);
+  if (known === undefined) return undefined;
+  if (known.kind === "differs") return refused("this ID was used for something else");
+  const saved = store.targetOf(request.id) as unknown as MessageAgent;
+  const target = saved.name === undefined ? {} : { target: { name: saved.name, machine: saved.node } };
+  if (known.state === "given-up") return { ...refused(known.reason!), ...target };
+  return { outcome: known.state === "unconfirmed" ? "not-confirmed" : known.state,
+    ...(known.reason === undefined ? {} : { reason: known.reason }), ...target };
+}
+
+async function run(options: AgentMessageOptions, message: AgentMessageRequestMessage, context: RouterHandlerContext): Promise<Answer> {
+  const { requestId, senderRef, agent, machine, parent, question } = message;
+  const node = context.laneNodeId;
+  if (node === undefined || !isCurrentLane(context) || senderRef.kind !== "pane") return refused("only an agent can send a message");
+  if (parent === true ? agent !== undefined || machine !== undefined : agent === undefined) return refused("name one agent, or the parent");
+  const checked = checkAgentMessageText(message.text);
+  if (!checked.ok) return refused(checked.reason);
+  if (options.messages === undefined) return refused(NOT_KEPT);
+  const request: AgentMessageRequest = { id: requestId, senderKey: JSON.stringify([node, senderRef.value]),
+    written: parent === true ? "--parent" : JSON.stringify([agent, machine ?? null]), question, text: checked.text };
+  const before = answeredBefore(options.messages.store, request);
+  if (before !== undefined) return before;
+  const roster = options.feed.getRoster({ completedOnly: true });
+  const panes = roster.flatMap((entry, index) => (entry.nodeId === node && entry.message.paneId === senderRef.value ? [index] : []));
+  const [from, another] = panes;
+  if (from === undefined || another !== undefined) return refused("your pane does not hold exactly one agent");
+  const agents = readRows(options, roster, options.diagnostics);
+  if (!agents[from]!.sessionId || !agents[from]!.agentKind) return refused("you are still starting");
+  if (machine !== undefined && !options.machines().includes(machine)) return refused(`no machine named ${machine}`);
+  const unsearched = unread(options, machine);
+  const send: Send = { options, message, request, agents, roster, from, unsearched };
+  // A post whose record failed is still in the inbox, wherever the sender stands now.
+  const ref = stableAgentRef(agents[from]!);
+  if (ref !== undefined && inboxTook(options, requestId, ref, inboxText(message, request))) return { outcome: "delivered", unsearched };
+  if (mayBeDirector(options, agents, from)) return refused(UNREADABLE);
+  return parent === true ? await toParent(send) : await byName(send, agent!);
+}
+
+export function agentMessageDisposition(options: AgentMessageOptions): RouterDispositionTable["agent.message.request"] {
+  return { kind: "handler", async handle(message, context) {
+    let answer: Answer;
+    try {
+      answer = await run(options, message, context);
+    } catch (error: unknown) {
+      options.diagnostics(error);
+      answer = { outcome: "not-confirmed", reason: "the host failed while sending" };
+    }
+    if (answer.outcome === "refused") answer = { ...answer, unsearched: unread(options, message.machine) };
+    context.send({ type: "agent.message.result", requestId: message.requestId, ...answer } satisfies AgentMessageResultMessage);
+  } };
+}
