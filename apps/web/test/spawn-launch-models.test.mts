@@ -67,9 +67,14 @@ void test("Spawn offers a Gemini catalog ID with its effort and no separate effo
   assert.deepEqual(effortOptionsForKind("gemini", model, feed), []);
   assert.ok(effortOptionsForKind("gemini", "gemini-4-helium", feed).includes("high"));
   assert.ok(feed);
-  const shared = { machine: "member", disabled: false, feed: { ...feed, agentCliPresence: { codex: "present" as const } } };
+  // Test contract corrected because: Automatic now reaches Gemini gateway feeds, so a catalog ID carrying its own effort clears separate effort.
+  const shared = {
+    machine: "member",
+    disabled: false,
+    feed: { ...feed, agentCliPresence: { gemini: "present" as const }, launchModels: { gemini: ["gemini-helium", model] } },
+  };
   const draft = { kind: "gemini", model, effort: "high" };
-  assert.equal(withModelEffort(draft, reachableFeeds("", [shared], draft.kind)).effort, "high");
+  assert.equal(withModelEffort(draft, reachableFeeds("", [shared], draft.kind)).effort, "");
 });
 
 const lunaLevels = ["low", "medium"];
@@ -277,20 +282,22 @@ function geminiOption(machine: string, models: readonly string[]) {
 }
 
 void test("Automatic offers gemini-helium first when any reachable Gemini machine serves it, and hides it otherwise", async () => {
-  const agyModels = ["gemini-4-neon-high", "gemini-4-neon-low", "gemini-3.8-flash-high"];
-  const gatewayOption = geminiOption("gateway-box", ["gemini-helium", ...agyModels]);
-  const plainOption = geminiOption("plain-box", agyModels);
+  const gatewayModels = ["gemini-4-neon-high", "gemini-4-neon-low"];
+  const ownLoginModels = ["gemini-4-neon-high", "gemini-4-carbon-high", "gemini-3.8-flash-high"];
+  const gatewayOption = geminiOption("gateway-box", ["gemini-helium", ...gatewayModels]);
+  const plainOption = geminiOption("plain-box", ownLoginModels);
 
   for (const options of [[gatewayOption, plainOption], [plainOption, gatewayOption]]) {
     const feeds = reachableFeeds("", options, "gemini");
-    assert.deepEqual(knownModelsForKind("gemini", feeds), ["gemini-helium", ...agyModels]);
+    assert.deepEqual(feeds.map((feed) => feed.machine), ["gateway-box"]);
+    assert.deepEqual(knownModelsForKind("gemini", feeds), ["gemini-helium", ...gatewayModels]);
     assert.deepEqual(effortOptionsForKind("gemini", "gemini-helium", feeds), ["minimal", "low", "medium", "high", "xhigh"]);
     assert.deepEqual(effortOptionsForKind("gemini", "gemini-4-neon-high", feeds), []);
   }
 
   const plainOnlyFeeds = reachableFeeds("", [plainOption, { ...gatewayOption, disabled: true }], "gemini");
-  assert.deepEqual(knownModelsForKind("gemini", plainOnlyFeeds), agyModels);
-  assert.equal(knownModelsForKind("gemini", plainOnlyFeeds).includes("gemini-helium"), false);
+  assert.deepEqual(plainOnlyFeeds, []);
+  assert.deepEqual(knownModelsForKind("gemini", plainOnlyFeeds), []);
 
   const [form] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as
     [{ ModelAndEffortFields: ComponentType<Record<string, unknown>> }];
@@ -304,6 +311,8 @@ void test("Automatic offers gemini-helium first when any reachable Gemini machin
     onChange: () => undefined,
   }));
   assert.match(heliumMarkup, /<datalist id="spawn-model-options"><option value="gemini-helium"><\/option>/u);
+  assert.equal(heliumMarkup.includes("gemini-4-carbon-high"), false);
+  assert.equal(heliumMarkup.includes("gemini-3.8-flash-high"), false);
   for (const level of ["minimal", "low", "medium", "high", "xhigh"]) {
     assert.match(heliumMarkup, new RegExp(`<option value="${level}">${level}</option>`, "u"));
   }
@@ -318,4 +327,39 @@ void test("Automatic offers gemini-helium first when any reachable Gemini machin
   }));
   assert.match(suffixedMarkup, /<option value="" selected="">set by model<\/option>/u);
   assert.match(suffixedMarkup, /<select[^>]*id="spawn-effort"[^>]*disabled=""/u);
+});
+
+void test("Automatic keeps built-in model lists for Claude and Codex instead of merging machine reports", async () => {
+  const snapshot = reduceFleetMessage(
+    emptySnapshot(),
+    feedStatus("reported-box", { claude: ["custom-claude-only"], codex: ["custom-codex-only"], muse: ["custom-muse-only"] }),
+    OBSERVED_AT,
+  );
+  const feed = feedOf(snapshot, "reported-box");
+  assert.ok(feed);
+  const option = {
+    machine: "reported-box",
+    disabled: false,
+    feed: { ...feed, agentCliPresence: { claude: "present" as const, codex: "present" as const, muse: "present" as const } },
+  };
+  assert.deepEqual(reachableFeeds("", [option], "claude"), []);
+  assert.deepEqual(reachableFeeds("", [option], "muse"), []);
+
+  const [form] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as
+    [{ ModelAndEffortFields: ComponentType<Record<string, unknown>> }];
+  for (const [kind, expectedModel, reportedModel] of [
+    ["claude", builtInClaude[0], "custom-claude-only"],
+    ["codex", builtInCodex[0], "custom-codex-only"],
+  ] as const) {
+    const markup = renderToStaticMarkup(createElement(form.ModelAndEffortFields, {
+      kind,
+      draft: { model: "", effort: "" },
+      machineFeed: undefined,
+      effortFeeds: reachableFeeds("", [option], kind),
+      disabled: false,
+      onChange: () => undefined,
+    }));
+    assert.match(markup, new RegExp(`<option value="${expectedModel}">`, "u"));
+    assert.equal(markup.includes(reportedModel), false);
+  }
 });

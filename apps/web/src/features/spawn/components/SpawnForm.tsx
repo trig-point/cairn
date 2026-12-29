@@ -333,7 +333,7 @@ export function ModelAndEffortFields({ kind, draft, machineFeed, effortFeeds, di
           disabled={disabled}
         />
         <datalist id="spawn-model-options">
-          {knownModelsForKind(kind, feeds).map((modelName) => (
+          {knownModelsForKind(kind, kind === "gemini" ? feeds : machineFeed).map((modelName) => (
             <option key={modelName} value={modelName} />
           ))}
         </datalist>

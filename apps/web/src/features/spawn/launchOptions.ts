@@ -65,10 +65,13 @@ export function reachableFeeds(
   options: readonly Readonly<{ machine: string; disabled: boolean; feed: MachineFeed | undefined }>[],
   kind: string,
 ): readonly MachineFeed[] {
-  const agentKind = supportedKind(kind);
-  if (machine === "" && agentKind === undefined) return [];
+  if (machine === "" && kind !== "codex" && kind !== "gemini") return [];
+  const automaticKind = kind === "gemini" ? "gemini" : "codex";
   return options.flatMap(({ machine: name, disabled, feed }) => feed !== undefined
-    && (machine === "" ? !disabled && agentKind !== undefined && availableAgentKinds(feed).includes(agentKind) : name === machine) ? [feed] : []);
+    && (machine === ""
+      ? !disabled && availableAgentKinds(feed).includes(automaticKind)
+        && (automaticKind !== "gemini" || feed.launchModels?.gemini?.includes(GEMINI_HELIUM_MODEL) === true)
+      : name === machine) ? [feed] : []);
 }
 
 export function usesGeminiModelEffort(

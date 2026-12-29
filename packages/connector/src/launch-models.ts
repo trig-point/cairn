@@ -17,7 +17,7 @@ import {
   isAgentEffortLevel,
 } from "@cairn/contract";
 
-import { harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_MODELS, harnessVersionIn, type HarnessReading, type HarnessVersion } from "@cairn/contract/fleet";
 
 import { parseAgentSignIn, type AgentSignIn } from "./agent-sign-in.ts";
 import { AGY_PATH_KEY, createAgentCliResolver, runResolvedAgentCli, withWindowsAgentPath, type AgentCliResolution } from "@cairn/host-service";
@@ -601,6 +601,15 @@ export class AgentCliPresenceProbe {
 
 const AGY_REFRESH_MS = 10 * 60_000;
 const MUSE_RETRY_MS = 60_000;
+const GEMINI_GATEWAY_MODEL_SET = new Set<string>(GEMINI_GATEWAY_MODELS);
+
+/** Helium only starts through the Gemini gateway, so both the fleet route and local gateway must be ready. */
+export function geminiGatewayOffersHelium(
+  start: Readonly<{ route: "gateway" | "own-sign-in" }> | Readonly<{ route: "refused"; reason: string }>,
+  report: LaunchRoute | undefined,
+): boolean {
+  return start.route === "gateway" && report?.route === "configured";
+}
 const agyRefreshTimer: UplinkTimer = {
   setTimeout: (callback, delay) => setTimeout(callback, delay).unref(),
   clearTimeout: systemTimer.clearTimeout,
@@ -674,7 +683,7 @@ export class LaunchModelProbe {
     void this.#refreshMuse();
     const gemini = this.#gemini === undefined ? undefined
       : this.#geminiOffersHelium?.() === true
-        ? [GEMINI_HELIUM_MODEL, ...this.#gemini.filter((model) => model !== GEMINI_HELIUM_MODEL)]
+        ? [GEMINI_HELIUM_MODEL, ...this.#gemini.filter((model) => GEMINI_GATEWAY_MODEL_SET.has(model) && model !== GEMINI_HELIUM_MODEL)]
         : this.#gemini;
     return {
       claude: claudeLaunchModels(),

@@ -629,6 +629,10 @@ void test("gemini-helium leads the reported Gemini catalog only when the gateway
     "gemini-3.6-flash-high", "gemini-3.6-flash-medium", "gemini-3.6-flash-low",
     "gemini-3.1-pro-high", "gemini-3.1-pro-low",
   ];
+  const expectedGatewayCatalog = [
+    "gemini-helium",
+    "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium", "gemini-4-neon-low",
+  ];
   let offersHelium = true;
   const responses = [
     { kind: "exited", code: 0, stdout: capture },
@@ -648,7 +652,7 @@ void test("gemini-helium leads the reported Gemini catalog only when the gateway
   });
   try {
     await probe.refresh();
-    assert.deepEqual(probe.reading().gemini, ["gemini-helium", ...expectedAgyCatalog]);
+    assert.deepEqual(probe.reading().gemini, expectedGatewayCatalog);
     assert.deepEqual(await probe.freshGeminiModels(), expectedAgyCatalog);
 
     offersHelium = false;
@@ -658,7 +662,7 @@ void test("gemini-helium leads the reported Gemini catalog only when the gateway
     offersHelium = true;
     timer.runDelay(agyIntervalMs);
     await probe.refresh();
-    assert.deepEqual(probe.reading().gemini, ["gemini-helium", ...expectedAgyCatalog]);
+    assert.deepEqual(probe.reading().gemini, expectedGatewayCatalog);
 
     timer.runDelay(agyIntervalMs);
     await probe.refresh();
@@ -666,4 +670,15 @@ void test("gemini-helium leads the reported Gemini catalog only when the gateway
   } finally {
     probe.stop();
   }
+});
+
+void test("geminiGatewayOffersHelium requires both a gateway start route and a configured Gemini gateway report", async () => {
+  const { geminiGatewayOffersHelium } = await import("../src/launch-models.ts");
+  const configured = { route: "configured", label: "Gemini gateway" } as const;
+  const unusable = { route: "unusable", reason: "missing-route-key" } as const;
+  assert.equal(geminiGatewayOffersHelium({ route: "gateway" }, configured), true);
+  assert.equal(geminiGatewayOffersHelium({ route: "own-sign-in" }, configured), false);
+  assert.equal(geminiGatewayOffersHelium({ route: "refused", reason: "record-unreadable" }, configured), false);
+  assert.equal(geminiGatewayOffersHelium({ route: "gateway" }, unusable), false);
+  assert.equal(geminiGatewayOffersHelium({ route: "gateway" }, undefined), false);
 });
