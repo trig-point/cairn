@@ -1,8 +1,8 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import type { MoveReference } from "@cairn/contract/host-record";
-import { readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
+import { programRunProgress, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, type RoleMoveParts } from "./move-record.ts";
 import { resolveRoleMoveLockPath } from "./role-move-service.ts";
 import { describeLockRefusal, protectInstallLock, tryTakeRunLock, type LockAttempt } from "./run-lock.ts";
@@ -21,6 +21,10 @@ export type RoleMoveRequest = Readonly<{
   number: number;
 }>;
 
+/**
+ * Step builder for a role move (real steps come from CAI-7553 and CAI-7554). Must return the exact same
+ * step names on every call for the same move because `readStartedRun` refuses a different step list.
+ */
 export type RoleMoveStepFactory = (
   request: RoleMoveRequest,
   context: Readonly<{ environment: ConfigEnvironment; report: (line: string) => void }>,
@@ -35,8 +39,8 @@ export const DEFAULT_ROLE_MOVE_STEPS: RoleMoveStepRegistry = {};
 export const roleMoveId = ({ role, number }: MoveReference): string => `${role}-${String(number)}`;
 
 export type RoleMoveRunOutcome =
-  | Readonly<{ outcome: "completed" | "went-back"; removed: boolean }>
-  | Readonly<{ outcome: "again" | "busy" | "removed" }>
+  | Readonly<{ outcome: "completed" | "went-back" | "removed"; removed: boolean }>
+  | Readonly<{ outcome: "again" | "busy" }>
   | Readonly<{ outcome: "other-run"; id: string }>
   | Readonly<{ outcome: "failed"; message: string }>;
 
@@ -69,6 +73,7 @@ async function removeOwnJob(
   target: ServiceTarget,
   expectedId: string,
   environment: ConfigEnvironment,
+  operations: ConfigWriteOperations | undefined,
   report: (line: string) => void,
   onSelfRemoveStart?: () => void,
 ): Promise<boolean> {
@@ -79,6 +84,15 @@ async function removeOwnJob(
     return false;
   }
   if (current.kind === "run" && (current.run.id !== expectedId || current.run.end === null)) return false;
+  if (current.kind === "run") {
+    // Confirm the ended journal survived on disk before removing the job that would otherwise retry it.
+    try {
+      await confirmConfigFileSurvives(resolveProgramRunPath(ROLE_MOVE_RUN, environment), operations);
+    } catch (error) {
+      report(`Could not confirm ended journal on disk: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
   if (manager.removeSelf === undefined) {
     report("Self-removal is not supported by this service manager.");
     return false;
@@ -89,6 +103,27 @@ async function removeOwnJob(
   const message = result.outcome === "failed" || result.outcome === "refused" ? result.message : result.outcome;
   report(`Could not remove move job: ${message}`);
   return false;
+}
+
+async function recordRunnerFailure(
+  expectedId: string,
+  message: string,
+  environment: ConfigEnvironment,
+  operations: ConfigWriteOperations | undefined,
+  report: (line: string) => void,
+): Promise<void> {
+  try {
+    const current = await readProgramRun(ROLE_MOVE_RUN, environment);
+    if (current.kind !== "run" || current.run.id !== expectedId || current.run.end !== null) return;
+    const stepName = programRunProgress(current.run).step;
+    const now = new Date().toISOString();
+    const steps = stepName === null
+      ? current.run.steps
+      : current.run.steps.map((step) => step.name === stepName ? { ...step, reason: message, at: step.at ?? now } : step);
+    await saveProgramRun({ ...current.run, reason: message, steps }, environment, operations);
+  } catch (error) {
+    report(`Could not record failure in move journal: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /**
@@ -121,27 +156,36 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
       return { outcome: "failed", message };
     }
     if (reading.kind === "none") {
-      await removeOwnJob(manager, target, expectedId, environment, report, onSelfRemoveStart);
-      return { outcome: "removed" };
+      const removed = await removeOwnJob(manager, target, expectedId, environment, operations, report, onSelfRemoveStart);
+      return { outcome: "removed", removed };
     }
     if (reading.run.id !== expectedId) {
       report(`Journal belongs to ${reading.run.id}, not ${expectedId}; leaving job alone.`);
       return { outcome: "other-run", id: reading.run.id };
     }
     if (reading.run.end !== null) {
-      const removed = await removeOwnJob(manager, target, expectedId, environment, report, onSelfRemoveStart);
+      const removed = await removeOwnJob(manager, target, expectedId, environment, operations, report, onSelfRemoveStart);
       return { outcome: reading.run.end, removed };
     }
     const factory = steps[request.role];
     if (factory === undefined) {
       const message = `Moving ${request.role} is not available yet.`;
+      await recordRunnerFailure(expectedId, message, environment, operations, report);
       report(message);
       return { outcome: "failed", message };
     }
-    const parts = await factory(request, { environment, report });
-    const result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock });
+    let result: Awaited<ReturnType<typeof continueRoleMove>>;
+    try {
+      const parts = await factory(request, { environment, report });
+      result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock });
+    } catch (error) {
+      const message = (error instanceof Error ? error.message : String(error)) || "unknown error";
+      await recordRunnerFailure(expectedId, message, environment, operations, report);
+      report(message);
+      return { outcome: "failed", message };
+    }
     if (result === "again") return { outcome: "again" };
-    const removed = await removeOwnJob(manager, target, expectedId, environment, report, onSelfRemoveStart);
+    const removed = await removeOwnJob(manager, target, expectedId, environment, operations, report, onSelfRemoveStart);
     return { outcome: result, removed };
   } finally {
     attempt.lock.release();

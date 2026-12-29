@@ -358,6 +358,7 @@ function runRoleMoveCli(args: readonly string[]): Promise<number> {
     platform: process.platform,
     repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)),
     nodeProgram: process.execPath,
+    progress: bindInstallProgress(),
     print: line => { process.stdout.write(`${line}\n`); },
     warn: line => { process.stderr.write(`${line}\n`); },
   });

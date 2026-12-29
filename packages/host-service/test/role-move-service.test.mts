@@ -23,7 +23,7 @@ void test("roleMoveServiceSpec configures a 60-second every service on macOS and
   assert.deepEqual(mac, {
     target: { kind: "launchd", label: ROLE_MOVE_SERVICE_NAME },
     program: "/opt/node/bin/node",
-    arguments: ["/opt/cairn/packages/cli/dist/bin.js", "role-move", "run", "--role", "host", "--to", "next-host", "--number", "3", "--service-name", ROLE_MOVE_SERVICE_NAME],
+    arguments: ["/opt/cairn/packages/cli/dist/bin.js", "role-move", "run", "--role", "host", "--to", "next-host", "--number", "3"],
     workingDirectory: "/opt/home",
     environment: { HOME: "/opt/home", XDG_CONFIG_HOME: "/opt/config", XDG_STATE_HOME: "/opt/state" },
     agentCommands: [],
@@ -75,7 +75,7 @@ void test("isRoleMoveServiceDefinition recognizes Cairn move definitions and rej
   assert.equal(isRoleMoveServiceDefinition(foreign.definitions, "launchd"), false);
 
   const launcherPath = "C:\\Cairn\\state\\cairn\\launchers\\cairn.role-move.ps1";
-  const winArgs = ["C:\\Cairn\\cli.js", "role-move", "run", "--role", "host", "--to", "next", "--number", "2", "--service-name", ROLE_MOVE_SERVICE_NAME];
+  const winArgs = ["C:\\Cairn\\cli.js", "role-move", "run", "--role", "host", "--to", "next", "--number", "2"];
   const winTask = { path: `windows-task:\\${ROLE_MOVE_SERVICE_NAME}`, text: `Task/Actions/Exec/Command=${Buffer.from("powershell.exe").toString("base64")}\nTask/Actions/Exec/Arguments=${Buffer.from(`-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${launcherPath}"`).toString("base64")}` };
   const winLauncher = { path: launcherPath, text: ["$program = 'C:\\Cairn\\node.exe'", launcherArgumentsLine(winArgs), ""].join("\r\n") };
   assert.equal(isRoleMoveServiceDefinition([winTask, winLauncher], "windows-task"), true);

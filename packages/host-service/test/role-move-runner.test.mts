@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -159,7 +159,7 @@ void test("runRoleMove removes an already-ended or absent run's job, leaves an u
   };
 
   // Absent journal -> self-removes leftover job.
-  assert.deepEqual(await runRoleMove({ request, target, manager, environment, clock: fastClock, report }), { outcome: "removed" });
+  assert.deepEqual(await runRoleMove({ request, target, manager, environment, clock: fastClock, report }), { outcome: "removed", removed: true });
   assert.equal(removeCalls, 1);
 
   // Open journal with empty default registry -> refuses without removing job.
@@ -207,7 +207,109 @@ void test("runRoleMove waits briefly for start handoff lock and succeeds once st
     request: { role: "host", targetMachine: "next", number: 1 },
     target, manager, environment, clock: handoffClock, report,
   });
-  assert.deepEqual(result, { outcome: "removed" });
+  assert.deepEqual(result, { outcome: "removed", removed: true });
   assert.equal(waits, 2);
   assert.equal(removed, true);
+});
+
+void test("runRoleMove records thrown factory and step-runner errors as the journal reason", async (context) => {
+  const { environment, report } = await fixture(context);
+  const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+  let removeCalls = 0;
+  const manager: Pick<ServiceManager, "removeSelf"> = {
+    removeSelf() {
+      removeCalls += 1;
+      return Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/x" });
+    },
+  };
+
+  // Factory throws -> saved as reason in the journal, job left alone.
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["open", "copy-state"] }, environment);
+  const factoryFailed = await runRoleMove({
+    request, target, manager, environment, clock: fastClock, report,
+    steps: { gateways: () => { throw new Error("fleet config unreadable"); } },
+  });
+  assert.deepEqual(factoryFailed, { outcome: "failed", message: "fleet config unreadable" });
+  assert.equal(removeCalls, 0);
+  const afterFactory = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(afterFactory.kind, "run");
+  assert.equal(afterFactory.run.reason, "fleet config unreadable");
+  assert.equal(afterFactory.run.steps[0]!.reason, "fleet config unreadable");
+
+  // Step mismatch thrown by continueRoleMove (e.g. after an update) -> saved as reason too.
+  const mismatch = await runRoleMove({
+    request, target, manager, environment, clock: fastClock, report,
+    steps: { gateways: (req) => fakeParts(req, environment) },
+  });
+  assert.equal(mismatch.outcome, "failed");
+  assert.equal(removeCalls, 0);
+  const afterMismatch = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(afterMismatch.kind, "run");
+  assert.match(afterMismatch.run.reason ?? "", /was started with other steps/u);
+});
+
+void test("bootout failure returns removed false on completed and absent journals, and the next tick finishes after confirming on disk", async (context) => {
+  const { environment, report } = await fixture(context);
+  const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+  let failRemove = true;
+  const manager: Pick<ServiceManager, "removeSelf"> = {
+    removeSelf() {
+      return Promise.resolve(failRemove
+        ? { outcome: "failed", name: ROLE_MOVE_SERVICE_NAME, step: "bootout", message: "bootout timed out" }
+        : { outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" });
+    },
+  };
+
+  // Absent journal with failed self-removal -> removed: false.
+  assert.deepEqual(await runRoleMove({ request, target, manager, environment, clock: fastClock, report }), { outcome: "removed", removed: false });
+
+  // Open journal completes, confirms survival on disk, bootout fails on tick 1 -> removed: false.
+  const steps: RoleMoveStepRegistry = { gateways: (req) => fakeParts(req, environment) };
+  const stepNames = roleMoveSteps(fakeParts(request, environment)).map(({ name }) => name);
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: stepNames }, environment);
+  const tick1 = await runRoleMove({ request, target, manager, steps, environment, clock: fastClock, report });
+  assert.deepEqual(tick1, { outcome: "completed", removed: false });
+
+  // Next tick sees ended journal, confirms survival on disk, and removes job cleanly.
+  failRemove = false;
+  const tick2 = await runRoleMove({ request, target, manager, steps, environment, clock: fastClock, report });
+  assert.deepEqual(tick2, { outcome: "completed", removed: true });
+});
+
+void test("removeOwnJob re-reads the journal under the lock and leaves the job alone if a newer run replaced it mid-tick", async (context) => {
+  const { environment, report } = await fixture(context);
+  const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+  const baseParts = fakeParts(request, environment);
+  const stepNames = roleMoveSteps(baseParts).map(({ name }) => name);
+  const opened = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: stepNames }, environment);
+  let removeCalls = 0;
+  const manager: Pick<ServiceManager, "removeSelf"> = {
+    removeSelf() {
+      removeCalls += 1;
+      return Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/p" });
+    },
+  };
+  let sawCompletedSave = false;
+  const result = await runRoleMove({
+    request, target, manager, steps: { gateways: (req) => fakeParts(req, environment) },
+    environment, clock: fastClock, report,
+    operations: {
+      writeNewFile: async (path, text) => {
+        await writeFile(path, text, { flag: "wx", mode: 0o600 });
+        if (text.includes('"end": "completed"')) sawCompletedSave = true;
+      },
+      commitWithoutReplacing: (from, to) => rename(from, to),
+      commitReplacing: async (from, to) => {
+        await rename(from, to);
+        if (sawCompletedSave) {
+          sawCompletedSave = false;
+          // Immediately replace the journal with a newer run right before removeOwnJob re-reads it.
+          await saveProgramRun({ ...opened, id: "gateways-2", end: null }, environment);
+        }
+      },
+      removeFile: (path) => rm(path, { force: true }),
+    },
+  });
+  assert.deepEqual(result, { outcome: "completed", removed: false });
+  assert.equal(removeCalls, 0, "re-read under lock must see gateways-2 and refuse to call removeSelf");
 });

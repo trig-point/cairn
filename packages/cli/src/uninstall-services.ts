@@ -179,7 +179,7 @@ function verifiedServiceDefinitions(
     ?? (saved === undefined ? ownedRoleMoveDefinitions(name, target, actual, agents, launchers, parsed) : undefined);
 }
 
-export async function selectServices(inputs: ServiceInputs, manager: ServiceManager, targets: Map<string, ServiceTarget>, launchers: string, agents = "") {
+export async function selectServices(inputs: ServiceInputs, manager: ServiceManager, targets: Map<string, ServiceTarget>, launchers: string, agents: string) {
   const services: UninstallService[] = [];
   let retainedService = false;
   for (const [name, target] of withRoleMoveTarget(inputs, targets)) {

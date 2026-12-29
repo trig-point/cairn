@@ -4,9 +4,9 @@ import { HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
 import { resolveProgramRunPath, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 import type { MoveReference } from "@cairn/contract/host-record";
 import { recordedLaunchCommand, recordedProgramArguments } from "./recorded-arguments.ts";
-import { serviceName, type ServiceDefinition, type ServiceSpec, type ServiceTarget } from "./service.ts";
+import type { ServiceDefinition, ServiceSpec, ServiceTarget } from "./service.ts";
 
-export const ROLE_MOVE_SERVICE_SUFFIX = "role-move";
+const ROLE_MOVE_SERVICE_SUFFIX = "role-move";
 export const ROLE_MOVE_SERVICE_NAME = `${HOST_INSTALL_SERVICE_PREFIX}${ROLE_MOVE_SERVICE_SUFFIX}`;
 export const ROLE_MOVE_INTERVAL_SECONDS = 60;
 
@@ -52,7 +52,6 @@ export function roleMoveServiceSpec(options: RoleMoveServiceOptions): ServiceSpe
       "--role", options.role,
       "--to", options.targetMachine,
       "--number", String(options.number),
-      "--service-name", serviceName(options.target),
     ],
     workingDirectory: options.homeDirectory,
     environment,

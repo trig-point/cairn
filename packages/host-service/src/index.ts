@@ -25,7 +25,7 @@ export type {
 export { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveEntry, type MoveReference, type RecordCopies, type RecordCopy, type RoleMoveParts } from "./move-record.ts";
 export {
   isRoleMoveServiceDefinition, resolveRoleMoveLockPath, ROLE_MOVE_INTERVAL_SECONDS, ROLE_MOVE_SERVICE_NAME,
-  ROLE_MOVE_SERVICE_SUFFIX, roleMoveServiceSpec, roleMoveServiceTarget, type RoleMoveServiceOptions,
+  roleMoveServiceSpec, roleMoveServiceTarget, type RoleMoveServiceOptions,
 } from "./role-move-service.ts";
 export {
   DEFAULT_ROLE_MOVE_STEPS, ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_START_COMMAND, roleMoveId, runRoleMove,
