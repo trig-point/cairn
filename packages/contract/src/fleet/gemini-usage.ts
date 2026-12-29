@@ -21,11 +21,11 @@ export const GOOGLE_LIMITS_ASK_AGAIN_MS = 30 * 60_000;
 /** A window measured this long ago reads as old: one missed question and some room. */
 export const GOOGLE_LIMITS_OLD_MS = 45 * 60_000;
 
-const noWindow = zod.strictObject({ status: zod.literal("unavailable"), reason: zod.enum(["refused", "failed", "not-understood", "not-asked"]) });
+const noWindow = zod.strictObject({ status: zod.literal("unavailable"), reason: zod.enum(["refused", "stopped", "failed", "not-understood", "not-asked"]) });
 const measured = { percentUsed: zod.int().min(0).max(100), resetAt: timestamp.nullable(), measuredAt: timestamp };
-/** As the gateway machine stores it: `after` says Google refused a later question. */
+/** As the gateway machine stores it: `after` says a later refusal or unfinished question stopped readings. */
 const readingWindow = zod.discriminatedUnion("status", [
-  zod.strictObject({ status: zod.literal("read"), ...measured, after: zod.literal("refused").nullable() }),
+  zod.strictObject({ status: zod.literal("read"), ...measured, after: zod.enum(["refused", "stopped"]).nullable() }),
   noWindow,
 ]);
 /** As the host answers, in the form of a Claude or Codex window. */

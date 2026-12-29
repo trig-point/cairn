@@ -10,6 +10,7 @@ export type CliproxyDocker = Readonly<{
 
 export const CLIPROXY_CURL_IMAGE = "curlimages/curl@sha256:935d9100e9ba842cdb060de42472c7ca90cfe9a7c96e4dacb55e79e560b3ff40";
 const CONTAINER_ID = /^[0-9a-f]{64}$/u;
+const CONTAINER_STARTED_AT = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?Z$/u;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/u;
 const CONFIG_ETAG = /^"[0-9a-f]{64}"$/u;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -71,7 +72,7 @@ type ManagementRequest =
     | typeof CLIPROXY_ENDPOINTS_PATH | typeof CLIPROXY_CODEX_KEYS_PATH
     | typeof CLIPROXY_FORCE_PREFIX_PATH | typeof CLIPROXY_OAUTH_CONFIG_PATH; ifMatch: string; body: unknown }>
   | Readonly<{ method: "POST"; path: "/oauth/callback"; body: unknown }>
-  | Readonly<{ method: "POST"; path: "/requests/api-call"; target: "google-quota"; authIndex: string; project: string }>
+  | Readonly<{ method: "POST"; path: "/requests/api-call"; target: "google-quota"; authIndex: string; project: string; startedAt: string }>
   | Readonly<{ method: "DELETE"; path: `/oauth/session?${string}` | `/credentials?${string}` }>;
 
 type ManagementResponse = Readonly<{ status: number; etag?: string; body: string }>;
@@ -91,7 +92,10 @@ export function createCliproxyManagement(
     if (!validCliproxyManagementSecret(managementSecret)) throw new CliproxyReadError("Invalid CLIProxyAPI management credential.", "management-secret-unavailable");
     const runWithInput = adapter.runWithInput;
     if (runWithInput === undefined) throw new CliproxyReadError("CLIProxyAPI management requires Docker stdin.", "management-unavailable");
-    if (!await verifiedTarget(adapter, containerId, expectedName, pinnedImage, signal)) throw new Error("CLIProxyAPI container identity could not be verified.");
+    const expectedStartedAt = "target" in request ? request.startedAt : undefined;
+    if (!await verifiedTarget(adapter, containerId, expectedName, pinnedImage, signal, expectedStartedAt)) {
+      throw new CliproxyReadError("CLIProxyAPI container identity could not be verified.", "container-identity-mismatch");
+    }
     const input = curlConfig(request, managementSecret);
     const args = ["run", "--rm", "-i", "--network", `container:${containerId}`,
       "--log-driver", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", CLIPROXY_CURL_IMAGE,
@@ -119,14 +123,24 @@ export class CliproxyInvalidWriteReceipt extends CliproxyReadError {
 
 export type CliproxyManagement = (request: ManagementRequest, signal?: AbortSignal) => Promise<ManagementResponse>;
 
-async function verifiedTarget(adapter: CliproxyDocker, id: string, expectedName: string, pinnedImage: string, signal: AbortSignal | undefined): Promise<boolean> {
+async function verifiedTarget(
+  adapter: CliproxyDocker, id: string, expectedName: string, pinnedImage: string,
+  signal: AbortSignal | undefined, expectedStartedAt?: string,
+): Promise<boolean> {
   if (!CONTAINER_ID.test(id)) return false;
+  if (expectedStartedAt !== undefined && !CONTAINER_STARTED_AT.test(expectedStartedAt)) return false;
   try {
     const image = await adapter.run(["image", "inspect", "--format", "{{.Id}}", pinnedImage], "capture", signal);
     const imageId = image.stdout.trim();
     if (image.exitCode !== 0 || !IMAGE_ID.test(imageId)) return false;
-    const live = await adapter.run(["container", "inspect", "--format", "{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}", id], "capture", signal);
-    return live.exitCode === 0 && live.stdout.trim() === `${id}|${imageId}|true|bridge|/${expectedName}`;
+    const format = expectedStartedAt === undefined
+      ? "{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}"
+      : "{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}|{{.State.StartedAt}}";
+    const expected = expectedStartedAt === undefined
+      ? `${id}|${imageId}|true|bridge|/${expectedName}`
+      : `${id}|${imageId}|true|bridge|/${expectedName}|${expectedStartedAt}`;
+    const live = await adapter.run(["container", "inspect", "--format", format, id], "capture", signal);
+    return live.exitCode === 0 && live.stdout.trim() === expected;
   } catch {
     return false;
   }

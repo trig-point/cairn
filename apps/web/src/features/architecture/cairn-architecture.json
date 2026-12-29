@@ -818,7 +818,7 @@
       "name": "Uplink",
       "technology": "ws client",
       "description": "Dials the sidecar with the machine credential and keeps the link alive.",
-      "details": "WebSocket client to the sidecar. Pings and heartbeats keep it live behind a proxy and carry load, gateway health and agent tools. Where usage is on, it publishes each balancer's limits every minute. For Settings, as admin, it manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. On request it reads Google account and Gemini key counts, and asks Google through the balancer for five-hour and weekly limits, keeping readings and refusals in google-limits.json. Refused dials report why; closes redial.",
+      "details": "WebSocket client to the sidecar. Pings and heartbeats keep it live behind a proxy and carry load, gateway health and agent tools. Where usage is on, it publishes balancer limits every minute. For Settings, it manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. On request it reads Google account and Gemini key counts, and asks Google via the balancer for five-hour and weekly limits in google-limits.json; an unfinished question stops further ones until the container restarts or the file is deleted. Refused dials report why; closes redial.",
       "parent": "connector",
       "pointers": [
         {

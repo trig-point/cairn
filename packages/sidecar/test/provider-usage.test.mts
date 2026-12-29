@@ -305,6 +305,29 @@ void test("a Gemini window reads old after 45 minutes or its reset, and a refuse
   assert.deepEqual(await seen(true), ["old", "refused"]);
 });
 
+void test("an unrefused Gemini window reads old at 45 minutes, and a stopped one then reads stopped", async () => {
+  const { world, read, settled } = geminiHost();
+  const start = Date.parse(observedAt);
+  const at = (minutes: number) => new Date(start + minutes * 60_000).toISOString();
+  const window = (after: "stopped" | null) =>
+    ({ status: "read" as const, percentUsed: 25, resetAt: at(5 * 24 * 60), measuredAt: at(0), after });
+  const list = { status: "read" as const, rows: [{ state: "active" as const, pausedUntil: null, counts: null,
+    limits: { fiveHour: window(null), weekly: window("stopped") } }] };
+  world.answer = () => Promise.resolve({ status: "usage", accounts: list, keys: { status: "read", rows: [] } });
+  const seen = async () => {
+    await settled();
+    const usage = read({ limits: true });
+    assert.ok(usage.status === "available" && usage.accounts.status === "read");
+    const [{ fiveHour, weekly }] = usage.accounts.rows as [NonNullable<typeof usage.accounts.rows[number]>];
+    return [fiveHour, weekly].map(one => one === undefined ? "none" : one.status === "available" ? one.stale ? "old" : "current" : one.reason);
+  };
+  assert.deepEqual(await seen(), ["current", "current"]);
+  world.now = 45 * 60_000 - 1;
+  assert.deepEqual(await seen(), ["current", "current"]);
+  world.now = 45 * 60_000;
+  assert.deepEqual(await seen(), ["old", "stopped"]);
+});
+
 void test("the installed balancers and their machines come from the gateway and the usage sources", () => {
   const names = new Map([["gateway", "gateway-box"], ["elsewhere", "other-box"]]);
   const relay = (...balancers: ("claude" | "codex" | "gemini")[]) => ({ gatewayNodeId: "gateway", balancers });

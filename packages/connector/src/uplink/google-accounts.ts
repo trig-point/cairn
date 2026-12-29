@@ -120,7 +120,7 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, now = Date.no
     const { manage } = current;
     let reading = await code.readCliproxyGeminiUsage(manage, code.createCliproxyGeminiPool(manage).list, undefined, now());
     if (limits !== undefined && reading.accounts.rows !== null) {
-      withLimits ??= Promise.resolve(code.createGoogleLimits({ ...limits, onDiagnostic, now }));
+      withLimits ??= Promise.resolve(code.createGoogleLimits({ ...limits, stepBudgetMs: STEP_BUDGET_MILLISECONDS, onDiagnostic, now }));
       const rows = await (await withLimits)(reading.accounts.rows, reading.identities, ask, current);
       reading = { ...reading, accounts: { rows, failure: null } };
     }

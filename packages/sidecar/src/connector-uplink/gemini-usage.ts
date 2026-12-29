@@ -16,7 +16,7 @@ function usageWindow(window: GeminiReadingWindow, now: number): GeminiUsageWindo
   if (window.status === "unavailable") return window;
   const { percentUsed, resetAt, measuredAt, after } = window;
   const stale = now - Date.parse(measuredAt) >= GOOGLE_LIMITS_OLD_MS || (resetAt !== null && Date.parse(resetAt) <= now);
-  if (stale && after === "refused") return { status: "unavailable", reason: "refused" };
+  if (stale && after !== null) return { status: "unavailable", reason: after };
   return { status: "available", percentUsed, resetAt, measuredAt, stale };
 }
 

@@ -31,7 +31,7 @@ const quota = (buckets: Entry[] = [bucket("fiveHour"), bucket("weekly")], status
   ({ status: 200, body: JSON.stringify({ status_code: status, body: JSON.stringify({ groups: [{ buckets }] }) }) });
 const askable = (name: string, extra: Entry = {}): Entry => google({ name, auth_index: `made-up-index-${name}`, project_id: `made-up-project-${name}`,
   disabled: false, requires_sign_in: false, quota_blocked: false, ...extra });
-const read = (percentUsed: number, after: "refused" | null = null, measuredAt = ASKED) =>
+const read = (percentUsed: number, after: "refused" | "stopped" | null = null, measuredAt = ASKED) =>
   ({ status: "read", percentUsed, resetAt: "2026-12-28T17:00:00.000Z", measuredAt, after });
 const none = (reason: string) => ({ status: "unavailable", reason });
 const both = (window: unknown) => ({ fiveHour: window, weekly: window });
@@ -53,19 +53,27 @@ async function limitsRig(context: TestContext, files: Entry[] = [askable("a"), a
 function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
   const world = {
     files: held, keys: [] as string[], callback: 200 as number | "lost", statuses: [{ status: "ok" }] as Entry[], saves: google(),
-    cancel: 200, wall: Date.parse(ASKED), startedAt: "2026-12-28T10:00:00.000000001Z", failWrite: false, asks: [] as Parameters<CliproxyManagement>[0][],
+    cancel: 200, wall: Date.parse(ASKED), containerId: "c".repeat(64), startedAt: "2026-12-28T10:00:00.000000001Z",
+    liveStartedAt: undefined as string | undefined, onCredentials: undefined as (() => Promise<void> | void) | undefined,
+    failWrite: false, asks: [] as Parameters<CliproxyManagement>[0][],
     google: (): { status: number; body: string } | Promise<{ status: number; body: string }> => quota(), stopped: false, openError: undefined as Error | undefined, keyUsage: 200, now: 0, asked: null as string | null, sent: [] as unknown[], calls: [] as string[], logged: [] as string[], state: "made-up-state-1",
   };
   let links = 0;
-  const answer = (request: Parameters<CliproxyManagement>[0]) => {
+  const answer = async (request: Parameters<CliproxyManagement>[0]) => {
     const path = request.path.split("?")[0]!;
     world.calls.push(`${request.method} ${path}`);
     if (path === "/requests/api-call") {
+      if ("target" in request && world.liveStartedAt !== undefined && request.startedAt !== world.liveStartedAt) {
+        throw new CliproxyReadError("CLIProxyAPI container identity could not be verified.", "container-identity-mismatch");
+      }
       world.asks.push(request);
-      return world.google();
+      return await world.google();
     }
     const ok = (body: unknown, status = 200) => ({ status, body: JSON.stringify(body) });
-    if (path === "/credentials" && request.method === "GET") return ok({ files: world.files });
+    if (path === "/credentials" && request.method === "GET") {
+      await world.onCredentials?.();
+      return ok({ files: world.files });
+    }
     if (path === "/observability/usage/api-keys") return ok({}, world.keyUsage);
     if (path === "/config/api-keys/gemini") {
       const entries = world.keys.map((key) => ({ name: `cairn-${machineSecretHash(key)}`, priority: 0, "proxy-url": "direct", "request-retry": 0, models: [{ name: "gemini-helium" }], keys: [{ "api-key": key }] }));
@@ -88,9 +96,9 @@ function balancer(held: Entry[] = [geminiKey], limitsPath?: string) {
     if (world.callback === 200 && world.statuses[0]!.status !== "error") world.files = [...world.files.filter((file) => file.name !== world.saves.name), world.saves];
     return ok({}, world.callback);
   };
-  const manage: CliproxyManagement = (request) => new Promise((resolve) => { resolve(answer(request)); });
+  const manage: CliproxyManagement = (request) => answer(request);
   const makePort = () => createGoogleAccounts({ open: () => world.openError !== undefined ? Promise.reject(world.openError) : world.stopped ? Promise.reject(new Error("stopped"))
-    : Promise.resolve(Object.assign(manage, { instance: { containerId: "c".repeat(64), startedAt: world.startedAt } })),
+    : Promise.resolve(Object.assign(manage, { instance: { containerId: world.containerId, startedAt: world.startedAt } })),
     onDiagnostic: (message) => world.logged.push(message), now: () => world.wall,
     ...(limitsPath === undefined ? {} : { limits: { path: limitsPath, windows: WINDOWS,
       write: (file, contents, mode) => world.failWrite ? { written: false, error: "made-up" } : writeFileDurably(file, contents, mode) } }),
@@ -313,7 +321,7 @@ void test("an account's two windows are asked with its own index and project, an
   assert.equal(world.asks.length, 0);
   assert.deepEqual(await limits(), [both(read(25))]);
   assert.deepEqual(world.asks, [{ method: "POST", path: "/requests/api-call", target: "google-quota",
-    authIndex: "made-up-index-a", project: "made-up-project-a" }]);
+    authIndex: "made-up-index-a", project: "made-up-project-a", startedAt: world.startedAt }]);
   world.wall += 30 * 60_000 - 1;
   assert.deepEqual(await limits(), [both(read(25))]);
   assert.equal(world.asks.length, 1);
@@ -324,16 +332,17 @@ void test("an account's two windows are asked with its own index and project, an
 });
 
 void test("two reads that overlap ask an account once", async (context) => {
-  const { world, limits } = await limitsRig(context, [askable("a")]);
+  const { world, limits } = await limitsRig(context, [askable("a"), askable("b")]);
   let answer: (reply: ReturnType<typeof quota>) => void = () => undefined;
   const held = new Promise<ReturnType<typeof quota>>((settle) => { answer = settle; });
   const sent = new Promise<void>((resolve) => { world.google = () => { resolve(); return world.asks.length > 1 ? quota() : held; }; });
   const first = limits();
   await sent;
-  assert.deepEqual(await limits(), [both(none("failed"))]);
+  assert.deepEqual(await limits(), [both(none("failed")), undefined]);
+  assert.equal(world.asks.length, 1, "the overlapping read asks neither account");
   answer(quota());
-  assert.deepEqual(await first, [both(read(25))]);
-  assert.equal(world.asks.length, 1);
+  assert.deepEqual(await first, [both(read(25)), both(read(25))]);
+  assert.equal(world.asks.length, 2);
 });
 
 void test("a window Google's answer does not say clearly is not understood, on its own", async (context) => {
@@ -443,6 +452,114 @@ void test("a limits file that cannot be read or written means Google is not aske
     assert.equal(world.asks.length, 0);
     assert.ok(world.logged.some((line) => line.startsWith("provider accounts: gemini limits file")));
   }
+  const unwritable = await limitsRig(context, [askable("a")]);
+  unwritable.world.failWrite = true;
+  assert.deepEqual(await unwritable.limits(), [both(none("failed"))]);
+  assert.equal(unwritable.world.asks.length, 0);
+  assert.ok(unwritable.world.logged.includes("provider accounts: gemini limits file not written"));
+});
+
+void test("a left-over pending mark shows stopped on every askable account and logs once per read, but not while under way", async (context) => {
+  const { world, limits, reopen } = await limitsRig(context, [askable("a"), askable("b"), askable("c")]);
+  world.google = () => {
+    if (world.asks.length === 1) return quota();
+    world.failWrite = true;
+    return quota([], 500);
+  };
+  await limits();
+  assert.equal(world.asks.length, 2);
+  world.failWrite = false;
+  world.logged.length = 0;
+
+  const restarted = reopen();
+  world.wall += 40_000 - 1;
+  assert.deepEqual(await limits(true, restarted), [both(read(25)), both(none("failed")), undefined]);
+  assert.deepEqual(world.logged, [], "a mark under way logs nothing");
+
+  world.wall += 1;
+  const expected = [both(read(25, "stopped")), both(none("stopped")), both(none("stopped"))];
+  const stoppedLine = "provider accounts: gemini limits stopped by an unfinished question; restart the balancer's container or delete google-limits.json";
+  assert.deepEqual(await limits(true, restarted), expected);
+  assert.deepEqual(world.logged, [stoppedLine]);
+  assert.deepEqual(await limits(false, restarted), expected);
+  assert.deepEqual(world.logged, [stoppedLine, stoppedLine]);
+  assert.equal(world.asks.length, 2);
+});
+
+void test("a container start time change between opening and the question sends nothing, clears its mark and ends the step", async (context) => {
+  const { world, limits, path } = await limitsRig(context, [askable("a"), askable("b")]);
+  world.liveStartedAt = world.startedAt;
+  world.onCredentials = () => { world.liveStartedAt = "2026-12-28T13:00:00Z"; };
+  await limits();
+  assert.equal(world.asks.length, 0);
+  assert.equal(world.calls.filter((call) => call === "POST /requests/api-call").length, 1, "loop ends on mismatch");
+  assert.equal((JSON.parse(await readFile(path, "utf8")) as { pending: unknown }).pending, null);
+  world.onCredentials = undefined;
+  world.startedAt = world.liveStartedAt;
+  assert.deepEqual(await limits(), [both(none("failed")), both(read(25))]);
+  assert.equal(world.asks.length, 1);
+});
+
+void test("an older read overlapping a newer container run's saved refusal leaves the refusal intact and asks nothing", async (context) => {
+  const { world, limits, path } = await limitsRig(context, [askable("a"), askable("b")]);
+  const paused = Promise.withResolvers<void>();
+  const reached = Promise.withResolvers<void>();
+  world.onCredentials = () => {
+    world.onCredentials = undefined;
+    reached.resolve();
+    return paused.promise;
+  };
+  const older = limits();
+  await reached.promise;
+
+  world.startedAt = "2026-12-28T13:00:00Z";
+  world.google = () => quota([], 403);
+  assert.deepEqual(await limits(), [both(none("refused")), both(none("refused"))]);
+  assert.equal(world.asks.length, 1);
+
+  world.google = () => quota();
+  paused.resolve();
+  assert.deepEqual(await older, [both(none("refused")), both(none("refused"))]);
+  assert.equal(world.asks.length, 1, "older read asks nothing");
+  const saved = JSON.parse(await readFile(path, "utf8")) as { refusal: unknown };
+  assert.deepEqual(saved.refusal, { containerId: world.containerId, startedAt: "2026-12-28T13:00:00Z", account: machineSecretHash("a") });
+});
+
+void test("a thrown question clears its mark and stops this step, and the next read asks the next account", async (context) => {
+  const { world, limits, path } = await limitsRig(context, [askable("a"), askable("b")]);
+  world.google = () => Promise.reject(new Error("made-up timeout"));
+  await limits();
+  assert.equal(world.asks.length, 1);
+  assert.equal((JSON.parse(await readFile(path, "utf8")) as { pending: unknown }).pending, null);
+
+  world.google = () => quota();
+  assert.deepEqual(await limits(), [both(none("failed")), both(read(25))]);
+  assert.equal(world.asks.length, 2);
+
+  const nonOk = await limitsRig(context, [askable("a"), askable("b")]);
+  nonOk.world.google = () => nonOk.world.asks.length === 1 ? { status: 500, body: "" } : quota();
+  assert.deepEqual(await nonOk.limits(), [both(none("failed")), both(read(25))]);
+  assert.equal(nonOk.world.asks.length, 2, "a non-200 balancer reply still asks the next account in the same step");
+});
+
+void test("a refusal or pending mark lifts when only the container ID changes", async (context) => {
+  const { world, limits } = await limitsRig(context, [askable("a"), askable("b")]);
+  world.google = () => quota([], 403);
+  assert.deepEqual(await limits(), [both(none("refused")), both(none("refused"))]);
+  assert.equal(world.asks.length, 1);
+
+  world.containerId = "d".repeat(64);
+  world.wall += 30 * 60_000;
+  world.google = () => { world.failWrite = true; return quota([], 500); };
+  await limits();
+  world.failWrite = false;
+  assert.equal(world.asks.length, 2, "a new container ID lifts the saved refusal");
+
+  world.containerId = "e".repeat(64);
+  world.wall += 30 * 60_000;
+  world.google = () => quota();
+  assert.deepEqual((await limits()).map((row) => row!.fiveHour.status), ["read", "read"]);
+  assert.equal(world.asks.length, 4, "a new container ID lifts the pending mark too");
 });
 
 void test("an unsaved refusal holds for its container run until the file is deleted, and a later container's saved refusal stops the rest", async (context) => {

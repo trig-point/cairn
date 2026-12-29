@@ -43,6 +43,7 @@ function fakeGateway(platform: "darwin" | "win32") {
   const engine = {
     live: `${CONTAINER}|${IMAGE}|true|bridge`,
     name: "/cliproxyapi",
+    startedAt: "2026-12-28T10:00:00.000000001Z",
     replies: [] as Array<{ stdout: string; stderr?: string; exitCode?: number }>,
     /** What the account list answers. It takes no queued reply and is left out of `requests`. */
     accounts: reply(200, '{"files":[]}'),
@@ -54,8 +55,10 @@ function fakeGateway(platform: "darwin" | "win32") {
       result = platform === "win32" && program === "docker" ? { exitCode: 1, stdout: "" } : { exitCode: 0, stdout: "29.5.2" };
     } else {
       inspections.push([...args]);
-      const live = command.includes("{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}")
-        ? `${engine.live}|${engine.name}` : engine.live;
+      const live = command.includes("{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}|{{.State.StartedAt}}")
+        ? `${engine.live}|${engine.name}|${engine.startedAt}`
+        : command.includes("{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.NetworkMode}}|{{.Name}}")
+          ? `${engine.live}|${engine.name}` : engine.live;
       result = { exitCode: 0, stdout: command[0] === "image" ? IMAGE : live };
     }
     record?.(result);
@@ -525,7 +528,8 @@ void test("the question to Google goes through the balancer with everything but 
   const gateway = fakeGateway("darwin");
   gateway.engine.replies.push({ stdout: reply(200, "{}") });
   const manage = createCliproxyManagement(gateway.adapter, CONTAINER, gateway.managementSecret);
-  const question = { method: "POST", path: "/requests/api-call", target: "google-quota", authIndex: "made-up-index", project: "made-up-project" } as const;
+  const question = { method: "POST", path: "/requests/api-call", target: "google-quota", authIndex: "made-up-index", project: "made-up-project",
+    startedAt: gateway.engine.startedAt } as const;
   await manage(question);
   const sent = gateway.requests[0]!.input;
   assert.equal(values(sent, "url")[0]!.endsWith("/v8/management/requests/api-call"), true);
@@ -538,6 +542,21 @@ void test("the question to Google goes through the balancer with everything but 
     await assert.rejects(manage({ ...question, ...unfit }));
   }
   assert.equal(gateway.requests.length, 1);
+});
+
+void test("the question to Google sends nothing when the container's start time changed since opening", async () => {
+  const gateway = fakeGateway("darwin");
+  const manage = createCliproxyManagement(gateway.adapter, CONTAINER, gateway.managementSecret);
+  const openedAt = gateway.engine.startedAt;
+  gateway.engine.startedAt = "2026-12-28T13:00:00Z";
+  for (const startedAt of [openedAt, "yesterday"]) {
+    await assert.rejects(manage({ method: "POST", path: "/requests/api-call", target: "google-quota",
+      authIndex: "made-up-index", project: "made-up-project", startedAt }),
+      (error: unknown) => error instanceof CliproxyReadError && error.reason === "container-identity-mismatch");
+  }
+  assert.equal(gateway.requests.length, 0);
+  gateway.engine.replies.push({ stdout: reply(200, "[]", ETAG) });
+  assert.equal((await manage({ method: "GET", path: CLIENT_PATH })).status, 200);
 });
 
 void test("an install is taken only with Docker's own form of the container's start time", async () => {
