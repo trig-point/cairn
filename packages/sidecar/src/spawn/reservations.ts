@@ -13,14 +13,8 @@ import { provesManagedDeparture } from "../feed/managed-occupancy.ts";
 import type { readFleetOccupancy } from "../feed/lane-counts.ts";
 import type { AgentLaunchRecord } from "../feed/launch-records.ts";
 import { Launches, LaunchSlotOccupied, type LaunchKey, type LaunchTarget } from "./launches.ts";
+import { SeenAgents, type ClosedLaneCandidate } from "../seen-agents.ts";
 import { settlementProvesAgentGone } from "./start-refusal-codes.ts";
-
-export type ClosedLaneCandidate = Readonly<{
-  name: string; machine: string; kind: string; phase: string; order: number;
-  workingDirectory?: string | undefined; endedAt?: string | undefined;
-  startedAt?: string | undefined; occurrenceId?: string | undefined;
-  sessionId?: string | null | undefined; model?: string | undefined; effort?: string | undefined;
-}>;
 
 export type ReservationPolicy = Readonly<{
   ceilings: Readonly<Record<string, number>>;
@@ -346,8 +340,13 @@ export class LaneReservations {
     return undefined;
   }
 
-  public readSavedAttempts(after: number) {
-    return readLaneAttemptPage(this.database, after);
+  /** The roster's record shares this store's file, so one file answers what has ended. */
+  public openSeenAgents(onError: (error: Error) => void, now?: () => number): SeenAgents {
+    return new SeenAgents(this.database, onError, now);
+  }
+
+  public readSavedAttempts(after: number, onSeenError?: (error: Error) => void) {
+    return readLaneAttemptPage(this.database, after, onSeenError);
   }
 
   public invalidatePolicy(): void {
@@ -1886,5 +1885,7 @@ function recoveredReply(row: Row, live: AgentStateMessage): AgentSpawnedMessage 
 
 /** Opens the store once, which brings its tables to this build's shape. */
 export function upgradeLaneAttempts(path: string): void {
-  LaneReservations.open(path, undefined, () => { throw new Error("No fleet to read"); }).close();
+  const reservations = LaneReservations.open(path, undefined, () => { throw new Error("No fleet to read"); });
+  try { reservations.openSeenAgents((error) => { throw error; }); }
+  finally { reservations.close(); }
 }

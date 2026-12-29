@@ -133,13 +133,15 @@ function AgentRowView({
       </span>
       <span className="fleet-overview__cell" data-overview-cell="status">
         {shown.word.length === 0 ? null : (
-          <span className={`fleet-overview__state fleet-overview__state--${shown.tone}`} data-status-word="" title={shown.word}>
+          <span className={`fleet-overview__state fleet-overview__state--${shown.tone}`} data-status-word="" title={shown.title}>
             {shown.word}
+            {shown.unsaid === null ? null : <span className="sr-only">{`: ${shown.unsaid}`}</span>}
             {shown.time.length === 0 ? null : (
               <>{" "}<span className={shown.stale ? "fleet-overview__time fleet-overview__time--stale" : "fleet-overview__time"}>{shown.time}</span></>
             )}
           </span>
         )}
+        {shown.lanesText === "" ? null : <>{" "}<span className="fleet-overview__lanes-working" data-lanes-working="">{shown.lanesText}</span></>}
       </span>
       <span className="fleet-overview__cell fleet-overview__mono" data-overview-cell="harness" title={launchTitleForRow(row)}>{launch.harness}</span>
       <span className="fleet-overview__cell fleet-overview__mono" data-overview-cell="model" title={row.model}>{launch.model}</span>
@@ -233,6 +235,7 @@ function GroupView({
   return (
     <section aria-label={group.name} className="fleet-overview__group" data-overview-group={group.id}>
       <h2 className="fleet-overview__group-name">{group.name}</h2>
+      {group.cards.length === 0 ? <p className="fleet-overview__group-empty">No agents</p> : null}
       {group.cards.map((card) => <CardView key={card.key} card={card} targetKey={targetKey} context={context} grouped />)}
     </section>
   );

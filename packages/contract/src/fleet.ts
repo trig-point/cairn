@@ -1,6 +1,7 @@
 export { MAX_LANE_EVIDENCE_BYTES, parseLaneCalibrationSample, type LaneCalibrationObservation, type LaneCalibrationReceipt, type LaneCalibrationSample } from "./fleet/lane-calibration.ts";
 export { GITHUB_ACCESS_SECTION_ID, githubOwnerSchema, localGitHubTokenRequestSchema, githubTokenResultSchema,
   type GitHubTokenRequestFrame, type GitHubTokenResult } from "./github-access.ts";
+export { mergedPullRequestSchema, type MergedPullRequest, type MergedPullRequestsReplyFrame, type MergedPullRequestsRequestFrame, type MergedPullRequestsResult } from "./merged-pull-requests.ts";
 export {
   REVIEW_ACTIVITY_FRESHNESS_MS,
   reviewCapacitySampleForWire,
