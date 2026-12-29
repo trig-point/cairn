@@ -524,9 +524,9 @@ why. A failed start removes its copy only while the copy holds no work.
 **Spawn agent** opens the spawn form: machine, kind, folder, model and effort. A Muse agent's row
 shows the model and effort Muse itself recorded. For Codex, **effort** offers the levels the chosen model
 accepts on the selected machine. **Automatic** offers the levels shared by the eligible machines
-that have reported a model list. All levels are available until a list arrives. With a list available
-and no matching model, the field reads `Agent decides`. When resuming without a model, you can
-leave effort at the session setting or choose any level.
+that have reported model effort levels. All levels are available until effort levels arrive. Once they
+arrive, the field reads `Agent decides` whenever no level is selected. When resuming without a model,
+you can leave effort at the session setting or choose any level.
 
 **role** is **Lane** unless you choose **Orchestrator**. An orchestrator has its role from the start
 and no parent. The choice is off for a resumed conversation, a one-shot start and Muse, and a saved

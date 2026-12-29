@@ -523,18 +523,24 @@ export function PlacementActions({ record, snapshot, onSubmit, onDiscard }: {
 }): React.JSX.Element {
   const offer = record.status === "confirm" ? record.offer : undefined;
   const offered = offer === undefined ? undefined : snapshot.feeds.find((feed) => feed.machine === offer.nodeId);
-  const sends = offer !== undefined && record.kind === "codex" ? withModelEffort(record, offered) : record;
+  const reusable = record.status === "reusable";
+  const effortFeeds = reusable && record.kind === "codex"
+    ? reachableFeeds(record.machine, listSpawnMachineOptions(snapshot), record.kind)
+    : offered;
+  const sends = record.kind === "codex" && (offer !== undefined || reusable)
+    ? withModelEffort(record, effortFeeds)
+    : record;
+  const machine = offer?.nodeId ?? record.machine;
+  const machineName = machine === "" ? "An eligible machine" : snapshot.feeds.find((feed) => feed.machine === machine)?.machineName ?? machine;
   return (
     <div className="grid gap-2 justify-items-start">
       {offer === undefined ? null : (
-        <>
-          <p className="m-0 text-step--1" role="status">Confirm the route on {offered?.machineName ?? offer.nodeId}.</p>
-          {sends.effort === record.effort ? null : (
-            <p className="m-0 text-step--1" role="status">{`${offered?.machineName ?? offer.nodeId} does not offer effort ${record.effort}. The agent decides.`}</p>
-          )}
-          <LaunchRouteNotice view={offeredLaunchRoute(offer, offered)} />
-        </>
+        <p className="m-0 text-step--1" role="status">Confirm the route on {machineName}.</p>
       )}
+      {sends.effort === record.effort ? null : (
+        <p className="m-0 text-step--1" role="status">{`${machineName} does not offer effort ${record.effort}. The agent decides.`}</p>
+      )}
+      {offer === undefined ? null : <LaunchRouteNotice view={offeredLaunchRoute(offer, offered)} />}
       <button className="button-primary" type="button" onClick={() => onSubmit?.(sends, record.requestId)}>
         {offer === undefined ? "Retry start" : "Confirm and start"}
       </button>

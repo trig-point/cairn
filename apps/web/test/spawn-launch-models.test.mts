@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseServerMessage } from "@cairn/contract";
+import { parseServerMessage, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
 
 import { Children, createElement, isValidElement, type ComponentType, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -112,6 +112,15 @@ void test("the effort field reads Agent decides when the model does not take the
 });
 
 const allCodexLevels = ["low", "medium", "high", "xhigh", "max", "ultra"];
+void test("Codex names without effort levels leave every level available", () => {
+  const model = "gpt-6-luna";
+  const namesOnly = feedOf(reduceFleetMessage(emptySnapshot(), feedStatus("names", { codex: [model] }), OBSERVED_AT), "names");
+  assert.ok(namesOnly);
+  assert.deepEqual(effortOptionsForKind("codex", model, namesOnly), allCodexLevels);
+  assert.equal(withModelEffort(codexDraft(model, "ultra"), namesOnly).effort, "ultra");
+  assert.deepEqual(effortOptionsForKind("codex", model, [namesOnly, machineOption("ready", ["low"]).feed]), ["low"]);
+});
+
 function machineOption(machine: string, levels: readonly string[] | undefined) {
   const status = levels === undefined ? feedStatus(machine)
     : feedStatus(machine, { codex: ["gpt-6-luna"] }, [{ model: "gpt-6-luna", efforts: levels }]);
@@ -207,6 +216,46 @@ void test("Confirm and start says that the named machine does not take the level
   assert.ok(retry?.type === "agent.spawn.managed");
   assert.equal(retry.effort, undefined);
   assert.deepEqual(retry.placement.confirmation, offer);
+});
+
+void test("Retry start checks reusable Codex effort and preserves an unknown start", async () => {
+  const [form] = await loadWebSsrModules(["/src/features/spawn/components/SpawnForm.tsx"]) as
+    [{ PlacementActions: ComponentType<Record<string, unknown>> }];
+  const feeds = [machineOption("mac", ["low"]), machineOption("runner", ["low", "high"])]
+    .map(({ feed }) => ({ ...feed, actionCapabilities: SPAWN_ACTION_CAPABILITIES }));
+  const cases = [
+    { machine: "mac", status: "reusable", effort: "high", expected: undefined, notice: "mac" },
+    { machine: "", status: "reusable", effort: "high", expected: undefined, notice: "An eligible machine" },
+    { machine: "mac", status: "reusable", effort: "low", expected: "low" },
+    { machine: "mac", status: "unknown", effort: "high", expected: "high" },
+  ] as const;
+  for (const { machine, status, effort, expected, ...message } of cases) {
+    const store = new SpawnStateStore();
+    const draft = { ...emptySpawnDraft, ...codexDraft("gpt-6-luna", effort), machine, name: "lane", workingDirectory: "work" };
+    const preview = store.prepareRequest(draft, "preview");
+    assert.ok(preview?.type === "agent.spawn.managed");
+    store.receive(status === "reusable"
+      ? { type: "agent.spawn.placement", requestId: preview.requestId, status, message: "Try again" }
+      : { type: "error", requestId: preview.requestId, code: "internal", message: "Connection lost" });
+    const record = store.get(preview.requestId);
+    assert.equal(record?.status, status);
+    const sent: Array<ReturnType<SpawnStateStore["prepareRequest"]>> = [];
+    const props = { record, snapshot: { ...emptySnapshot(), feeds },
+      onSubmit: (updated: SpawnDraft, previousRequestId?: string) => sent.push(store.prepareRequest(updated, "retry", previousRequestId)) };
+    const markup = renderToStaticMarkup(createElement(form.PlacementActions, props));
+    if ("notice" in message) assert.ok(markup.includes(`${message.notice} does not offer effort ${effort}. The agent decides.`));
+    else assert.doesNotMatch(markup, /does not offer effort/u);
+    const rendered = (form.PlacementActions as (input: typeof props) => ReactElement<{ children: ReactNode }>)(props);
+    const retry = Children.toArray(rendered.props.children).find((child): child is ReactElement<{ onClick: () => void }> =>
+      isValidElement(child) && child.type === "button");
+    assert.ok(retry);
+    retry.props.onClick();
+    assert.equal(sent.length, 1);
+    const request = sent[0];
+    assert.ok(request?.type === "agent.spawn.managed");
+    assert.equal(request.effort, expected);
+    assert.equal(request.placement.startId, preview.placement.startId);
+  }
 });
 
 void test("Spawn offers the five Helium efforts on the base model", () => {

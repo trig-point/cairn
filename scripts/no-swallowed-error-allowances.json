@@ -957,7 +957,7 @@
   },
   "packages/connector/src/launch-models.ts": {
     "count": 3,
-    "reason": "parseCodexCatalog: catch without a binding; stopWindowsCodexTree: silent rejection handler; stopWindowsCodexTree: catch without a binding."
+    "reason": "catalogModels: catch without a binding; stopWindowsCodexTree: silent rejection handler; stopWindowsCodexTree: catch without a binding."
   },
   "packages/connector/src/launch-readback.ts": {
     "count": 1,

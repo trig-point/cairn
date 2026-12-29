@@ -31,7 +31,7 @@ const feedList = (feeds: EffortFeeds): readonly EffortFeed[] => feeds === undefi
 /** The lists the chosen model is checked against. None for a resume without a model, or before any list arrived. */
 function modelCatalogs(kind: string, model: string, feeds: EffortFeeds, resuming: boolean): readonly EffortFeed[] {
   if (kind !== "codex" || (resuming && model === "")) return [];
-  return feedList(feeds).filter((feed) => feed.launchModels?.codex !== undefined);
+  return feedList(feeds).filter((feed) => feed.launchModels?.codex !== undefined && feed.codexModelEfforts !== undefined);
 }
 
 /** The one rule for which levels are offered, sent and saved. */
