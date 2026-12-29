@@ -29,7 +29,12 @@ export function planQuickTests(files: string[], packages: WorkspacePackage[], sc
 ): { launches: Launch[]; deferred: Map<string, string> } {
   const deferred = new Map<string, string>(nightly.map(file => [file, "Windows touched nightly-only tests"]));
   // Route already ran source-list tests, so quick CI leaves them out rather than running them twice.
-  const runnable = excludeSourceListTests(files.filter(file => !deferred.has(file)), "pr");
+  const candidates = files.filter(file => !deferred.has(file));
+  const runnable = excludeSourceListTests(candidates, "pr");
+  const runningHere = new Set(runnable);
+  for (const file of candidates) {
+    if (!runningHere.has(file)) deferred.set(file, "source list tests in route");
+  }
   const byPackage = Map.groupBy(runnable, file => {
     const owner = packages.find(({ directory }) => file.startsWith(directory + "/"));
     if (!owner || file.split("/").includes("..") || !/^[\w./ -]+\.test\.[cm]?[jt]sx?$/u.test(file)) throw new Error(`Invalid quick test path: ${file}`);

@@ -80,7 +80,7 @@ export function vitestShard(include: string[], environment: NodeJS.ProcessEnv = 
   if (files.length === 0) return { include };
   const repoFiles = files.map((file) => relative(repositoryRoot, resolve(directory, file)).replaceAll("\\", "/"));
   const kept = new Set(excludeSourceListTests(repoFiles, environment.CAIRN_TEST_SELECTION));
-  const filtered = files.filter((file, index) => kept.has(repoFiles[index]!));
+  const filtered = files.filter((_file, index) => kept.has(repoFiles[index]!));
   if (shard === undefined) {
     if (filtered.length === files.length) return { include };
     return filtered.length > 0 ? { include: filtered } : { include: [], passWithNoTests: true };

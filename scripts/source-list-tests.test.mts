@@ -155,10 +155,10 @@ void test("PR runners exclude every SOURCE_LIST_TESTS file while local and night
   const scriptsFor = (directory: string) => (JSON.parse(readRepoFile(`${directory}/package.json`)) as { scripts: Record<string, string> }).scripts;
   const quickPlan = planQuickTests([...allListed, kept], workspace, scriptsFor);
   assert.deepEqual(quickPlan.launches.flatMap(({ args }) => args.filter((arg) => arg.endsWith(".test.mts"))), ["test/bin.test.mts"]);
-  assert.equal(quickPlan.deferred.size, 0);
+  assert.deepEqual([...quickPlan.deferred], [...new Set(allListed)].map(file => [file, "source list tests in route"]));
 });
 
-void test("origin/main ci-layout accepts the extra route step and ci-result fails when route fails on it", () => {
+void test("CI layout accepts the source-list step and ci-result reports a route failure", () => {
   const ciSource = readRepoFile(".github/workflows/ci.yml");
   const guardrailsSource = readRepoFile(".github/workflows/guardrails.yml");
   assert.doesNotThrow(() => checkCiLayout(ciSource, guardrailsSource));
