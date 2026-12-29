@@ -1,12 +1,15 @@
 import { SUPPORTED_AGENT_KINDS, type SupportedAgentKind } from "./agent-kinds.ts";
 
 /**
- * The wire union: every level `codex debug models` reports across its catalog. Claude takes the
- * same five minus ultra. Which subset a harness accepts is the connector's call, not the
- * contract's (CAI-1879).
+ * The wire union covers every effort level that a supported harness can launch.
  */
-export const AGENT_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
 export const CLAUDE_EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+const CODEX_EFFORT_LEVELS = [...CLAUDE_EFFORT_LEVELS, "ultra"] as const;
+export const AGENT_EFFORT_LEVELS = [...CODEX_EFFORT_LEVELS, "minimal"] as const;
+export const GEMINI_HELIUM_MODEL = "gemini-helium";
+export const GEMINI_HELIUM_EFFORTS = ["minimal", "low", "medium", "high", "xhigh"] as const;
+export const GEMINI_HELIUM_MODELS = [GEMINI_HELIUM_MODEL,
+  ...GEMINI_HELIUM_EFFORTS.map(effort => `${GEMINI_HELIUM_MODEL}-${effort}` as const)] as const;
 
 export type AgentEffortLevel = (typeof AGENT_EFFORT_LEVELS)[number];
 
@@ -20,12 +23,10 @@ export const AGENT_EFFORT_LEVELS_BY_KIND: Readonly<
   Record<SupportedAgentKind, readonly AgentEffortLevel[]>
 > = {
   claude: CLAUDE_EFFORT_LEVELS,
-  // Codex accepts every level the union holds today, so it is the union until one of them splits.
-  codex: AGENT_EFFORT_LEVELS,
+  codex: CODEX_EFFORT_LEVELS,
   // `muse exec --help` (1.4.7) lists none|minimal|low|medium|high|xhigh|max|ultra, a superset of the union.
   muse: AGENT_EFFORT_LEVELS,
-  // `agy --help` (1.5.27) accepts none|low|medium|high|xhigh|max, matching Claude's levels in the wire union.
-  gemini: CLAUDE_EFFORT_LEVELS,
+  gemini: [...GEMINI_HELIUM_EFFORTS, "max"],
 };
 
 export function isAgentEffortLevel(candidate: string): candidate is AgentEffortLevel {
