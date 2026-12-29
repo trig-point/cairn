@@ -71,6 +71,11 @@ export class Launches {
       .run(JSON.stringify(record), nodeId, paneId, record.agentName);
   }
 
+  public forgetModel(nodeId: string, paneId: string): void {
+    this.#database.prepare(`UPDATE launches SET launch = json_remove(launch, '$.model', '$.effort')
+      WHERE node_id = ? AND pane_id = ? AND phase <> 'ended'`).run(nodeId, paneId);
+  }
+
   public read(id: string): LaunchRow | undefined {
     return this.#database.prepare(`${SELECT_LAUNCH} WHERE id = ?`).get(id) as LaunchRow | undefined;
   }
