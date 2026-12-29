@@ -5,7 +5,8 @@ import { ConfigResolutionError, configuredPublicBrowserOrigin, loadConfig, type 
 import type { AttemptRow, OpenAttempt } from "@cairn/contract/fleet";
 import { admissionClock } from "./admission-probe.ts";
 import { installWait } from "./install-progress.ts";
-import { readLiveHerdrAgents, reopenAgentName, reopenCommand, reopenSettings, type LiveHerdrAgents } from "./lane-recent.ts";
+import { readLiveHerdrAgents, reopenCommand, reopenSettings, type LiveHerdrAgents } from "./lane-recent.ts";
+import { reopenAgentName } from "@cairn/connector";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
 
 export const LANE_REOPEN_USAGE = "  cairn lane reopen <name> [--machine <node>] --brief <file> [--parent <name>] [--bypass] [--one-shot]\n"

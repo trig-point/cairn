@@ -13,6 +13,7 @@ import { allowsRepository } from "./tracked-work-read.ts";
 import { githubAccessVault, githubAppsProbeVault, githubAppsVault, githubWorkflowAppsProbeVault, githubWorkflowAppsVault, linearConnectionsVault, linearWebhooksVault, type CredentialVault } from "./credential-vault.ts";
 import { createFleetHealthReader, fleetLaneCredentials, fleetReviewCredentials } from "./fleet-health.ts";
 import { BulkMoves, managedStartRefusal } from "./bulk-moves.ts";
+import { agentKindForSnapshot } from "./feed/mapping.ts";
 import { LaneReservations, ReservationRefused, type ReservationPolicy } from "./spawn/reservations.ts";
 import type { LaunchTarget } from "./spawn/launches.ts";
 import { readRecentLaneHistory } from "./recent-lanes.ts";
@@ -864,13 +865,25 @@ function setupHostAuthenticator(hostNodeId: string, admissionGate: StartupAdmiss
   };
 }
 
+function readSavedAttempts(reservations: LaneReservations | undefined, seenAgents: ReturnType<LaneReservations["openSeenAgents"]> | undefined, after: number) {
+  if (reservations === undefined) return { kind: "store-unavailable" as const };
+  let issue: Error | undefined;
+  const page = reservations.readSavedAttempts(after, error => { issue = error; });
+  seenAgents?.reportRead(issue);
+  return page;
+}
+
 function subscribeSeenAgents(consumer: FeedConsumer, seenAgents: ReturnType<LaneReservations["openSeenAgents"]> | undefined): void {
-  if (seenAgents !== undefined) consumer.onRosterComplete(nodeId => {
-    const listed = consumer.listedAgents(nodeId);
-    if (listed === undefined) return;
-    const messages = listed.flatMap(({ message }) => message === undefined ? [] : [message]);
-    const unread = new Set(listed.flatMap(({ message, snapshot }) => message === undefined ? [snapshot.terminal_id] : []));
-    seenAgents.observe(nodeId, messages, unread);
+  if (seenAgents === undefined) return;
+  consumer.onRosterComplete(nodeId => {
+    const listed = consumer.listedAgents(nodeId)?.flatMap(({ message, snapshot }) => {
+      const kind = agentKindForSnapshot(snapshot) ?? snapshot.agent?.trim();
+      return kind ? [{ terminalId: snapshot.terminal_id, kind, message }] : [];
+    });
+    seenAgents.observe(nodeId, listed);
+  });
+  consumer.subscribe(({ nodeId, message }) => {
+    if (message.type === "agent.feed.status" && message.status === "feed-unavailable") seenAgents.resetAbsences(nodeId);
   });
 }
 
@@ -1919,7 +1932,7 @@ async function composeStartedSidecar(
   });
   uplink?.useSpawnRelay(spawnRelay);
   const onboardingStarts = composeOnboardingStarts(repositoryMaps, reservations, uplink, { relay: spawnRelay, hostNodeId, diagnostics, roster: () => consumer.getRoster() });
-  uplink?.useLaneAttempts(after => reservations?.readSavedAttempts(after, diagnostics) ?? { kind: "store-unavailable" });
+  uplink?.useLaneAttempts(after => readSavedAttempts(reservations, seenAgents, after));
   const directoryListingPort = createDirectoryListingPort({
     uplink,
     machineAuthority,

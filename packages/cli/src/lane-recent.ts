@@ -1,14 +1,14 @@
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort, isResumeSessionId, isValidAgentName, supportedAgentKindFor } from "@cairn/contract";
+import { UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort, isResumeSessionId, supportedAgentKindFor } from "@cairn/contract";
 import { CONFIG_DIRECTORY_NAME, ConfigResolutionError, STATE_HOME_FALLBACK_SEGMENTS, loadConfig, resolveDispatchRosterPath, type CairnConfig } from "@cairn/contract/config";
 import { parseSpawnRelayRequest, type AttemptRow, type OpenAttempt } from "@cairn/contract/fleet";
 import { recordedPaidKey, paidConversationsPath, readAgentIdentities, readWritableDispatchRoster, resolveAgentIdentitiesPath, type AgentIdentityRecord, type LaneAttempts } from "@cairn/connector";
 import { HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
 import { shellCommandLine } from "./setup-tool-platform.ts";
+import { reopenAgentName } from "@cairn/connector";
 import { loadSavedLaneAttempts, type LaneHistoryOptions } from "./lane-attempts.ts";
 
 const LANE_RECENT_USAGE = "  cairn lane recent";
@@ -46,12 +46,6 @@ export function reopenSettings(lane: Pick<EndedLane, "kind" | "model" | "effort"
   const { model, effort } = lane;
   return { ...(model === undefined ? {} : { model }), ...(effort === undefined ? {} : { effort }),
     flags: [...(model === undefined ? [] : ["--model", model]), ...(effort === undefined ? [] : ["--effort", effort])] };
-}
-
-export function reopenAgentName({ name, machine, sessionId }: Pick<AttemptRow, "name" | "machine" | "sessionId">): string {
-  if (isValidAgentName(name)) return name;
-  const suffix = createHash("sha256").update(JSON.stringify([machine, sessionId])).digest("hex").slice(0, 24);
-  return `reopen-${suffix}`;
 }
 
 export function reopenCommand(lane: Pick<EndedLane, "name" | "machine" | "kind" | "sessionId" | "workingDirectory" | "model" | "effort"> & SavedParent,

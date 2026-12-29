@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { RECENT_LANES_PATH, recentClosedLanesResponseSchema } from "@cairn/contract";
+import { isValidAgentName, RECENT_LANES_PATH, recentClosedLanesResponseSchema } from "@cairn/contract";
 import { readRecentLaneHistory, selectRecentClosedLanes, type ClosedLaneCandidate } from "../src/recent-lanes.ts";
 import { LaneReservations } from "../src/spawn/reservations.ts";
 import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, VALID_TOKEN } from "./helpers.mts";
@@ -151,4 +151,14 @@ void test("the page's list shows one conversation once, as its attempt row with 
     { ...conversation, name: "as-seen", order: 0, endedAt: "2026-12-09T11:00:00Z", seen: true },
   ], new Set(), new Set(["box-a"]));
   assert.deepEqual(rows.map(row => [row.name, row.model, row.endedAt]), [["as-started", "opus", "2026-12-09T11:00:00.000Z"]]);
+});
+
+void test("recently closed gives an unnamed conversation a valid name for the start form", () => {
+  const [row] = selectRecentClosedLanes([
+    { machine: "box-a", name: "unnamed agent (terminal-one)", kind: "claude", phase: "done", order: 0,
+      sessionId: sid(1), workingDirectory: "/work/one", seen: true },
+  ], new Set(), new Set(["box-a"]));
+  assert.ok(row);
+  assert.equal(isValidAgentName(row.name), true);
+  assert.equal(row.sessionId, sid(1));
 });

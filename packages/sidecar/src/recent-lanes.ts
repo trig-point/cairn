@@ -1,3 +1,4 @@
+import { reopenAgentName } from "@cairn/connector";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
   recentFolderKey, RECENT_FOLDERS_LIMIT, RECENT_LANES_LIMIT, type RecentLaneHistory, RECENT_LANES_PATH, UNRECORDED_LAUNCH_VALUE, agentKindAcceptsEffort,
@@ -33,7 +34,7 @@ function toEntry(
   const rawModel = text(candidate.model), rawEffort = text(candidate.effort);
   const effort = rawEffort !== undefined && agentKindAcceptsEffort(kind, rawEffort) ? rawEffort as AgentEffortLevel : null;
   const lane: RecentClosedLane = {
-    name, machine, kind, endedAt: endedMs === undefined ? null : new Date(endedMs).toISOString(),
+    name: rawSession === undefined ? name : reopenAgentName({ name, machine, sessionId: rawSession }), machine, kind, endedAt: endedMs === undefined ? null : new Date(endedMs).toISOString(),
     workingDirectory: text(candidate.workingDirectory) ?? null,
     sessionId: kind === "muse" ? null : rawSession ?? null,
     model: rawModel !== undefined && rawModel !== UNRECORDED_LAUNCH_VALUE ? rawModel : null,

@@ -1242,7 +1242,7 @@ export class LaneReservations {
       order += 1;
       if (row.failure !== undefined || row.refusal !== undefined || row.operatorRelease !== undefined || row.fenced === true) continue;
       if (row.phase === "done" && row.endedAt === undefined && row.live === undefined && row.reply === undefined) continue;
-      const sessionId = row.live?.sessionId ?? row.reply?.sessionId ?? row.start?.receipt?.result.sessionId ?? row.start?.resumeSessionId;
+      const sessionId = row.live?.sessionId ?? row.reply?.sessionId ?? row.start?.receipt?.result.sessionId ?? (row.phase === "done" ? undefined : row.start?.resumeSessionId);
       candidates.push({
         name: row.request.name, machine: row.request.nodeId, kind: row.request.kind, phase: row.phase, order,
         workingDirectory: row.workingDirectory, endedAt: row.endedAt, sessionId,
@@ -1697,7 +1697,7 @@ function newerThan(position: InventoryPosition, earlier: InventoryPosition): boo
 }
 
 function rowSessionOf(row: Row): string | undefined {
-  const session = row.live?.sessionId ?? row.reply?.sessionId ?? row.start?.receipt?.result.sessionId ?? row.start?.resumeSessionId;
+  const session = row.live?.sessionId ?? row.reply?.sessionId ?? row.start?.receipt?.result.sessionId ?? (row.phase === "done" ? undefined : row.start?.resumeSessionId);
   const trimmed = typeof session === "string" ? session.trim().toLowerCase() : undefined;
   return trimmed === undefined || trimmed.length === 0 ? undefined : trimmed;
 }

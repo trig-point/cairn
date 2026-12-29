@@ -142,11 +142,33 @@ void test("reopen refuses a roster-only session for a managed attempt with no sa
   const database = new DatabaseSync(sandbox.attemptsPath);
   try {
     database.exec(SEEN_AGENTS_SCHEMA);
-    database.prepare("INSERT INTO seen_agents (node_id, kind, session_id, name, working_directory, cairn_agent_id, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run("node-alpha", "claude", sessionId, "listed-fix-lane", sandbox.folder, "managed-agent", Date.now());
+    database.prepare("INSERT INTO seen_agents (node_id, kind, session_id, terminal_id, name, working_directory, cairn_agent_id, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run("node-alpha", "claude", sessionId, "terminal-1", "listed-fix-lane", sandbox.folder, "managed-agent", Date.now());
   } finally { database.close(); }
   const result = await reopen(sandbox.environment, ["listed-fix-lane", "--brief", "fix.md"]);
   assert.deepEqual([result.exitCode, result.warnings, result.starts], [1, ["cairn: managed lanes cannot be reopened yet"], []]);
+});
+
+void test("reopen uses the live conversation after a saved lane changes sessions", async context => {
+  const sandbox = await makeSandbox(context);
+  sandbox.writeRows([{ ...closedRow({ folder: sandbox.folder }), live: { sessionId: otherSession } }]);
+  const result = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
+  assert.equal(result.exitCode, 0);
+  assert.equal(parseLaneStartArguments(result.starts[0]!).resumeSessionId, otherSession);
+});
+
+void test("a roster session is not managed just because it shares the name of a managed attempt", async context => {
+  const sandbox = await makeSandbox(context);
+  sandbox.writeRows([{ ...closedRow({ managed: true, ticket: "CAI-1" }), reply: {} }]);
+  const database = new DatabaseSync(sandbox.attemptsPath);
+  try {
+    database.exec(SEEN_AGENTS_SCHEMA);
+    database.prepare("INSERT INTO seen_agents (node_id, kind, session_id, terminal_id, name, working_directory, ended_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run("node-alpha", "claude", sessionId, "another-terminal", "fix-lane", sandbox.folder, Date.now());
+  } finally { database.close(); }
+  const result = await reopen(sandbox.environment, ["fix-lane", "--brief", "fix.md"]);
+  assert.equal(result.exitCode, 0);
+  assert.equal(parseLaneStartArguments(result.starts[0]!).resumeSessionId, sessionId);
 });
 
 void test("reopen gives an unnamed saved session a valid agent name", async context => {
