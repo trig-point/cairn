@@ -447,3 +447,11 @@ void test("a launch names the files its reporter finished, also behind text with
   const run = await runLaunch({ ...node, args: ["-e", child] }, neverExpires, () => undefined);
   assert.deepEqual(run.finishedFiles, ["test/a.test.mts", "test/b c.test.mts"]);
 });
+
+void test("macOS queue tests include earlier bundle changes and use the full set when the base is missing", () => {
+  const queue = { ...macosPullRequest, GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/mergify/merge-queue/example", TURBO_SCM_BASE: "1".repeat(40) };
+  const paths = ["packages/cli/src/index.ts", "packages/critic-harness/test/seat-launcher.test.mts"];
+  const selection = (base: string, changed: string[]) => macosTestPackages(everyPackage, "test", { ...queue, TURBO_SCM_BASE: base }, "darwin", () => changed, () => workspace);
+  assert.deepEqual(selection(queue.TURBO_SCM_BASE, paths), ["@cairn/critic-harness", "@cairn/cli"]);
+  assert.deepEqual(selection("", []), everyPackage);
+});

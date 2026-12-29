@@ -74,7 +74,7 @@
       "name": "GitHub",
       "technology": "GraphQL and REST API",
       "description": "Pull requests, checks and merges for Tracked Work, repository maps, and single pull requests and commits on request.",
-      "details": "Cairn reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, and one pull request or commit on request. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host also reads Cairn's public build list and proof files hourly, without a token. Each repository owner has a token in the host's vault. Before recording a repository rename, the host asks both names with the new owner's token. Reads take up to 50 pull requests per call and a share of the hourly rate limit, smaller for repository maps.",
+      "details": "Cairn reads pull requests, checks and merge state from GitHub's GraphQL API for Tracked Work, one pull request or commit on request, and merged pull requests by branch for the list of lanes' copies. If a failing check cannot be read, it reads the commit's workflow runs over REST, kept ten minutes at most. An installed host reads public builds and proofs hourly without a token. Each repository owner has a token in the host's vault. Before recording a repository rename, the host asks both names with the new owner's token. Reads share the hourly limit, with a smaller share for repository maps.",
       "parent": null,
       "pointers": [
         {
@@ -1711,7 +1711,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Uplink: actions, replies, feed, disk space",
+      "label": "Uplink: actions, feed, disks, lane copy merges by branch",
       "pointers": [
         {
           "path": "packages/connector/src/uplink/socket.ts",
