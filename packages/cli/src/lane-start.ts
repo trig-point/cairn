@@ -45,7 +45,7 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  --standalone starts a top-level lane with no parent.\n"
   + "  --ticket requires --parent <name> or --standalone. --managed also requires --ticket, a key such as ABC-123, of a team in a connected Linear workspace.\n"
   + "  For automatic placement, omit --machine and use a relative workspace in --cwd.\n"
-  + "  Muse and Gemini (agy) use this machine when neither --machine nor --managed is given. Muse cannot use --bypass.\n"
+  + "  Muse and Gemini (agy) use this machine when neither --machine nor --managed is given. Muse runs with --bypass on a Mac only.\n"
   + "  Resume and Claude or Codex starts without --managed require --machine.\n"
   + "  --one-shot closes the lane after its DONE report reaches its parent.\n"
   + "  cairn lane resume <name> --kind claude|codex|gemini|agy --pane <id> --terminal <id> [--cwd <dir>] --session <uuid> [--permission-mode default|bypass]\n"
@@ -417,7 +417,6 @@ export function parseLaneStartArguments(args: readonly string[], environment: No
     || (values.standalone === true && values.parent !== undefined)) throw new Error("lane-start-usage");
   checkLaneTicket(values.ticket, values.parent, values.standalone === true);
   checkOneShot(normalizedKind, positionals[1]!, values);
-  if (normalizedKind === "muse" && values.bypass === true) throw new LaneStartRefusal("Muse does not support bypass");
   checkOrchestrator(normalizedKind, values);
   if (values.resume === undefined && needsLaunchPins(normalizedKind, model, effort)) {
     throw new LaneStartRefusal("lane start needs --model and --effort (pass both, or a --template that sets both)");

@@ -430,6 +430,7 @@ type AdmittedLeg = {
   promptAttachments: boolean;
   guardedStop: boolean;
   clearLine: boolean;
+  museRead: boolean;
   sessionCommands: boolean;
   /** True when this connector's hello said it stamps Claude agents with their session status. */
   claudeSessionStatus: boolean;
@@ -1202,6 +1203,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg.bypass;
   }
 
+  /** False while no connector is attached or its hello did not say it reads Muse conversations. */
+  public museReadFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.museRead === true;
+  }
+
   /** False while no connector is attached or its hello did not offer resume. */
   public resumeFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.resume === true;
@@ -1628,6 +1634,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       promptAttachments: false,
       guardedStop: false,
       clearLine: false,
+      museRead: false,
       sessionCommands: false,
       claudeSessionStatus: false,
       capturesProcessesOnClose: false,
@@ -1720,6 +1727,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.promptAttachments = frame.promptAttachments === true;
     leg.guardedStop = frame.guardedStop === true;
     leg.clearLine = frame.clearLine === true;
+    leg.museRead = frame.museRead === true;
     leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.some((action) => action === "agent.prompt");
     leg.claudeSessionStatus = frame.claudeSessionStatus === "read";
     leg.capturesProcessesOnClose = frame.capturesProcessesOnClose === true;
@@ -2734,6 +2742,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         || replaced.leg.promptAttachments !== leg.promptAttachments
         || replaced.leg.guardedStop !== leg.guardedStop
         || replaced.leg.clearLine !== leg.clearLine
+        || replaced.leg.museRead !== leg.museRead
         || replaced.leg.sessionCommands !== leg.sessionCommands
         || replaced.leg.bypass !== leg.bypass
         || replaced.leg.slashCommands?.revision !== leg.slashCommands?.revision

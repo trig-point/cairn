@@ -130,7 +130,7 @@ export function receiptCheckWords({ result, how, reason }: ReceiptCheck): string
 }
 
 // Quoted on one line, so no line of a text can pass for one of the host's.
-const quoted = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`);
+export const quoted = (text: string) => JSON.stringify(text).replace(/[\p{Cc}\u2028\u2029]/gu, (mark) => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export function receiptSourceLines({ question, text, textLength, questionLength }: ReceiptSource): string[] {
   const line = (label: string, shown: string, length: number | undefined) => {

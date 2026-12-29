@@ -650,7 +650,7 @@ function prepareTemplateStart(
     ? machineOptions.flatMap(({ feed }) => availableAgentKinds(feed))
     : availableAgentKinds(machineOption?.feed);
   const kindAvailable = kinds.some((kind) => kind === templateDraft.kind);
-  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed, templateDraft.kind));
+  const prepared = prepareSpawnDraft(templateDraft, snapshot, machineOption, kindAvailable, bypassAvailability(machineOption?.feed));
   if (typeof prepared === "string" || templateDraft.machine === "") return prepared;
   return missingSpawnCapability(machineOption?.feed) ?? missingDirectoryCapability(machineOption?.feed) ?? prepared;
 }
@@ -877,7 +877,7 @@ export function SpawnForm({
   const spawnUnavailableReason = automatic ? null : missingSpawnCapability(selectedMachineOption?.feed) ?? directoryUnavailableReason;
   const canBrowseDirectories = selectedMachineOption?.feed?.feed === "live"
     && machineSupportsDirectoryListing(selectedMachineOption.feed);
-  const bypass = bypassAvailability(selectedMachineOption?.feed, draft.kind);
+  const bypass = bypassAvailability(selectedMachineOption?.feed);
   const openSessions = useMemo(() => openSessionsOn(snapshot, draft.machine), [snapshot, draft.machine]);
   const agentKinds = automatic
     ? [...new Set(machineOptions.flatMap(({ feed }) => availableAgentKinds(feed)))]

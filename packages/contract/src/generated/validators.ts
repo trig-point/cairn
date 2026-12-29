@@ -898,6 +898,7 @@ export const operatorRulingRequestSchema = zod.object({
   "operation": zod.discriminatedUnion("action", [zod.object({
     "action": zod.literal("list"),
     "includeEnded": zod.boolean(),
+    "withTexts": zod.boolean().optional(),
     "cursor": zod.object({
       "storeId": zod.string().min(1),
       "revision": zod.number().int().min(0),
@@ -945,12 +946,49 @@ export const operatorRulingRequestSchema = zod.object({
       }).strip().optional(),
       "legacy": zod.literal(true).optional(),
     }).strip(),
+    "rawSource": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
+    "confirmedSource": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
   }).strict(), zod.object({
     "action": zod.literal("clear"),
     "id": zod.string().min(1),
     "setAt": zod.string().min(1),
     "clearedAt": zod.string().min(1),
     "clearedReason": zod.string().min(1).optional(),
+    "words": zod.string().min(1).optional(),
+    "source": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
   }).strict(), zod.object({
     "action": zod.literal("retire"),
     "id": zod.string().min(1),
@@ -959,6 +997,18 @@ export const operatorRulingRequestSchema = zod.object({
       "at": zod.string().min(1),
       "session": zod.string().min(1),
     }).strip(),
+    "source": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
   }).strict(), zod.object({
     "action": zod.literal("scope"),
     "id": zod.string().min(1),
@@ -969,6 +1019,18 @@ export const operatorRulingRequestSchema = zod.object({
       "session": zod.string().min(1),
       "card": zod.string().regex(new RegExp("^[0-9a-f]{16}$", "u")),
     }).strip().optional(),
+    "source": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("message"),
+      "id": zod.string().min(1),
+      "machine": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("ask"),
+      "id": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "reason": zod.string().min(1),
+      "conversation": zod.string().min(1),
+    }).strict()]).optional(),
   }).strict(), zod.object({
     "action": zod.literal("import"),
     "entries": zod.array(zod.object({
@@ -1065,6 +1127,49 @@ export const operatorRulingResultSchema = zod.object({
         "machine": zod.string().min(1),
         "receivedAt": zod.string().min(1),
       }).strip(),
+      "receipts": zod.object({
+        "raw": zod.object({
+          "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+          "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+          "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+          "text": zod.string().min(1).optional(),
+          "textLength": zod.number().int().min(1).optional(),
+          "question": zod.string().min(1).optional(),
+          "questionLength": zod.number().int().min(1).optional(),
+          "words": zod.string().min(1).optional(),
+        }).strip(),
+        "confirmed": zod.object({
+          "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+          "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+          "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+          "text": zod.string().min(1).optional(),
+          "textLength": zod.number().int().min(1).optional(),
+          "question": zod.string().min(1).optional(),
+          "questionLength": zod.number().int().min(1).optional(),
+          "words": zod.string().min(1).optional(),
+        }).strip().optional(),
+        "ended": zod.object({
+          "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+          "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+          "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+          "text": zod.string().min(1).optional(),
+          "textLength": zod.number().int().min(1).optional(),
+          "question": zod.string().min(1).optional(),
+          "questionLength": zod.number().int().min(1).optional(),
+          "words": zod.string().min(1).optional(),
+        }).strip().optional(),
+        "earlier": zod.array(zod.object({
+          "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+          "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+          "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+          "text": zod.string().min(1).optional(),
+          "textLength": zod.number().int().min(1).optional(),
+          "question": zod.string().min(1).optional(),
+          "questionLength": zod.number().int().min(1).optional(),
+          "words": zod.string().min(1).optional(),
+        }).strip()),
+      }).strip().optional(),
+      "textsLeftOut": zod.boolean().optional(),
     }).strip()),
     "nextOffset": zod.number().int().min(1).nullable(),
   }).strict(), zod.object({
@@ -1115,6 +1220,49 @@ export const operatorRulingResultSchema = zod.object({
     }).strip(),
     "revision": zod.number().int().min(0),
     "changed": zod.boolean(),
+    "receipts": zod.object({
+      "raw": zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
+        "questionLength": zod.number().int().min(1).optional(),
+        "words": zod.string().min(1).optional(),
+      }).strip(),
+      "confirmed": zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
+        "questionLength": zod.number().int().min(1).optional(),
+        "words": zod.string().min(1).optional(),
+      }).strip().optional(),
+      "ended": zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
+        "questionLength": zod.number().int().min(1).optional(),
+        "words": zod.string().min(1).optional(),
+      }).strip().optional(),
+      "earlier": zod.array(zod.object({
+        "result": zod.enum(["found", "not-in-words", "not-from-operator", "unreadable", "not-checked"]),
+        "how": zod.enum(["said", "chosen", "not-known"]).optional(),
+        "reason": zod.enum(["before-version", "key", "sender-not-confirmed", "no-message-id"]).optional(),
+        "text": zod.string().min(1).optional(),
+        "textLength": zod.number().int().min(1).optional(),
+        "question": zod.string().min(1).optional(),
+        "questionLength": zod.number().int().min(1).optional(),
+        "words": zod.string().min(1).optional(),
+      }).strip()),
+    }).strip().optional(),
+    "notes": zod.array(zod.string().min(1)).optional(),
   }).strict(), zod.object({
     "kind": zod.literal("import"),
     "storeId": zod.string().min(1),

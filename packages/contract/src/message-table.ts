@@ -240,6 +240,11 @@ const postedRepositoryField = { ...nonEmptyStringField, optional: true } as cons
 export const OPERATOR_ASKS_PATH = "/operator-asks";
 const askIdField = { kind: "string", pattern: ASK_ID_PATTERN } as const;
 const askTextField = { kind: "string", pattern: `^(?=[\\s\\S]{1,${ASK_TEXT_MAX_CHARS}}$)[\\s\\S]*\\S[\\s\\S]*$` } as const;
+const receiptSourceField = { kind: "union", discriminator: "kind", variants: {
+  message: { id: nonEmptyStringField, machine: nonEmptyStringField },
+  ask: { id: nonEmptyStringField },
+  none: { reason: nonEmptyStringField, conversation: nonEmptyStringField },
+} } as const;
 const receiptCheckFields: FieldTable = {
   result: { kind: "enum", values: DESIGN_DECISION_CHECKS },
   how: { kind: "enum", values: RECEIPT_WORDS_FOUND, optional: true },
@@ -249,15 +254,20 @@ const receiptCheckFields: FieldTable = {
   question: { ...nonEmptyStringField, optional: true },
   questionLength: { kind: "integer", min: 1, optional: true },
 };
+const rulingSourceField = { ...receiptSourceField, optional: true } as const;
+/** `words` are those of a clear, which the entry has no place for. */
+const rulingCheckFields: FieldTable = { ...receiptCheckFields, words: { ...nonEmptyStringField, optional: true } };
+const rulingReceiptsField = { kind: "object", optional: true, fields: {
+  raw: { kind: "object", fields: rulingCheckFields },
+  confirmed: { kind: "object", optional: true, fields: rulingCheckFields },
+  ended: { kind: "object", optional: true, fields: rulingCheckFields },
+  earlier: { kind: "array", items: { kind: "object", fields: rulingCheckFields } },
+} } satisfies FieldDefinition;
 const designDecisionViewFields: FieldTable = {
   id: askIdField,
   words: nonEmptyStringField,
   saidAt: nonEmptyStringField,
-  receipt: { kind: "union", discriminator: "kind", variants: {
-    message: { id: nonEmptyStringField, machine: nonEmptyStringField },
-    ask: { id: nonEmptyStringField },
-    none: { reason: nonEmptyStringField, conversation: nonEmptyStringField },
-  } },
+  receipt: receiptSourceField,
   covers: nonEmptyStringField,
   proof: nonEmptyStringField,
   tickets: { kind: "array", items: { kind: "object", fields: {
@@ -1767,15 +1777,17 @@ export const wireMessageTable = {
       operation: { kind: "union", discriminator: "action", variants: {
         list: {
           includeEnded: { kind: "boolean" },
+          withTexts: { kind: "boolean", optional: true },
           cursor: { kind: "object", optional: true, fields: { ...rulingRevisionFields, offset: rulingOffsetField } },
         },
-        add: { entry: rulingEntryField },
+        add: { entry: rulingEntryField, rawSource: rulingSourceField, confirmedSource: rulingSourceField },
         clear: {
           id: nonEmptyStringField, setAt: nonEmptyStringField, clearedAt: nonEmptyStringField,
           clearedReason: { ...nonEmptyStringField, optional: true },
+          words: { ...nonEmptyStringField, optional: true }, source: rulingSourceField,
         },
-        retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields } },
-        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField },
+        retire: { id: nonEmptyStringField, retired: { kind: "object", fields: rulingWordsFields }, source: rulingSourceField },
+        scope: { id: nonEmptyStringField, scope: rulingScopeField, confirmed: rulingConfirmedField, source: rulingSourceField },
         import: { entries: { kind: "array", items: rulingEntryField } },
       } },
     },
@@ -1788,12 +1800,19 @@ export const wireMessageTable = {
       result: { kind: "union", discriminator: "kind", variants: {
         list: {
           ...rulingRevisionFields,
-          entries: { kind: "array", items: { kind: "object", fields: { entry: rulingEntryField, origin: rulingOriginField } } },
+          entries: { kind: "array", items: { kind: "object", fields: {
+            entry: rulingEntryField, origin: rulingOriginField, receipts: rulingReceiptsField,
+            // The texts that were asked for did not fit in this reply.
+            textsLeftOut: { kind: "boolean", optional: true },
+          } } },
           nextOffset: { ...rulingOffsetField, nullable: true },
         },
         entry: {
           entry: rulingEntryField, origin: rulingOriginField, revision: rulingRevisionField,
           changed: { kind: "boolean" },
+          receipts: rulingReceiptsField,
+          // One line for each source that could not be checked.
+          notes: { kind: "array", optional: true, items: nonEmptyStringField },
         },
         import: {
           ...rulingRevisionFields,
