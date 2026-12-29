@@ -554,16 +554,7 @@ export class GitHubMergeReader {
       gate.coolDown(gated, secondaryUntil);
       return { failure: RATE_LIMITED_SENT };
     }
-    const assumeLimit = () => gate.coolDown(gated, secondaryUntil);
-    if (response.status === 403) {
-      if (requestSignal.aborted) {
-        assumeLimit();
-        return { failure: RATE_LIMITED_SENT };
-      }
-      requestSignal.addEventListener("abort", assumeLimit, { once: true });
-    }
-    const decoded = await response.json().then((body: unknown) => ({ body }), (error: unknown) => ({ error }))
-      .finally(() => requestSignal.removeEventListener("abort", assumeLimit));
+    const decoded = await readGraphqlBody(response, requestSignal, () => gate.coolDown(gated, secondaryUntil));
     const body = "body" in decoded ? decoded.body : undefined;
     const reply = record(body) ?? {};
     const errors = Array.isArray(reply.errors) ? reply.errors.map((error) => record(error) ?? {}) : [];
@@ -574,7 +565,7 @@ export class GitHubMergeReader {
       gate.latch(gated, GITHUB_NO_ACCESS);
       return { failure: GITHUB_NO_ACCESS };
     }
-    const limited = response.status === 403 && ("error" in decoded || response.headers.has("retry-after"))
+    const limited = response.status === 403 && "error" in decoded
       || [reply, ...errors].some((error) => error.type === "RATE_LIMITED" || namesRateLimit(error.message));
     if (limited) {
       gate.coolDown(gated, secondaryUntil);
@@ -590,6 +581,22 @@ export class GitHubMergeReader {
     }
     await this.#workflowRuns.addTo(owner, access.token, data, errors, time, signal);
     return { data, errors, report, readAt };
+  }
+}
+
+async function readGraphqlBody(response: Response, signal: AbortSignal, assumeLimit: () => void) {
+  const forbidden = response.status === 403;
+  if (forbidden && signal.aborted) {
+    assumeLimit();
+    return { error: signal.reason as unknown };
+  }
+  if (forbidden) signal.addEventListener("abort", assumeLimit, { once: true });
+  try {
+    return { body: await response.json() as unknown };
+  } catch (error) {
+    return { error };
+  } finally {
+    if (forbidden) signal.removeEventListener("abort", assumeLimit);
   }
 }
 
