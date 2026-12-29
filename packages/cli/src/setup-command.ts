@@ -7,7 +7,8 @@ import { checkOlderCorpusInstall, LEGACY_CORPUS_CHANGED, requireLegacySelection,
 import { type AbsentAgentsReader, askAddedGateway, askSetupSelection, hasUnfinishedSelection, keepInstalledGateways, NEWER_SELECTION, readInstalledGateways, readInstalledValues, readSavedSetupSelection, readSetupSelection, removeSavedSetupSelection, resolveSetupJoin, type InstalledGateways, type JoinDetailsReader } from "./setup-selection.ts";
 import { machineNameSchema, readJoinDestination } from "@cairn/contract/fleet";
 import { readGatewayMoveRefusal, readHostStanding } from "@cairn/contract/host-record";
-import { setupMcpSteps } from "./setup-mcp.ts";
+import { missingMcpRegistrationWarnings, setupMcpSteps } from "./setup-mcp.ts";
+import { setupAgents } from "./setup-agent-types.ts";
 import { cloudflareSetup } from "./setup/cloudflare-steps.ts";
 import { setupMemberSteps } from "./setup-member.ts";
 import { canonicalAgentKinds } from "./installed-agent-commands.ts";
@@ -460,10 +461,10 @@ function checkWithLock(values: SetupValues, previous: SetupAnswers | undefined, 
   requireSetup([values.join, values.answers, values["machine-name"], values["cloudflare-token-file"]].every(value => value === undefined), "check takes only --machine and --machine-only.");
   const expect = readExpectation(values["expect-kinds"], values.build);
   requireSetup(values["take-over-herdr"] !== true, "To preview a take-over, use cairn install --role member --take-over-herdr --check.");
-  return withOutsideCommands(options, () => runSetupCheck({ ...options, machineOnly: values["machine-only"] === true,
+  return runSetupCheck({ ...options, machineOnly: values["machine-only"] === true,
     ...(values.machine === undefined ? {} : { machine: values.machine, expect }), interactive: setupTTY(options), answers: previous, signal, heldLock: heldLock.lock,
     confirm: question => askYesNo(prompt, question, false, signal), stamp: partStamp(options), ...(options.browser === undefined ? {} : { browser: options.browser }),
-    ...(options.finalCheck === undefined ? {} : { finalCheck: options.finalCheck }) }), { recordReceipt: false });
+    ...(options.finalCheck === undefined ? {} : { finalCheck: options.finalCheck }) });
 }
 
 function refuseUnnamedExpectation(values: SetupValues): void {
@@ -714,6 +715,11 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     succeeded = result.exitCode === 0;
     // Nothing may wait or fail after "Setup complete.".
     closingLines = succeeded ? [...await missingKeyLines(part, answers, options, signal), ...gatewayClosingLines(part, answers, previous, options.environment)] : [];
+    const omitted = setupAgents.filter(agent => !answers.agents.includes(agent));
+    if (succeeded && omitted.length > 0 && (part === undefined || part === "agents")) {
+      closingLines.push(...await installWait({ progress: bindInstallProgress(), signal, heartbeat: true }, "checking for missing MCP registrations", admissionClock,
+        () => missingMcpRegistrationWarnings(options, signal, omitted, options.resolveAgentCli)));
+    }
     // The success line depends on both the part record and the receipt.
     const exitCode = setupExitCode(result.exitCode, herdrResume);
     await printSetupEnd(answers, options, signal, part, legacySetup, succeeded, exitCode);

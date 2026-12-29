@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
-import { loginShellAgent } from "../../../test-support/agent-cli.mts";
+import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { launchFixture } from "./support/corpus-launch-fixture.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as ceiling } from "./support/backup-hang-ceiling.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
@@ -577,6 +577,29 @@ async function geminiFixture(content?: string) {
   return { sample, context, file, launch, calls, lines, run, setup, add };
 }
 const OTHER_SERVER = { command: "/usr/bin/true", env: { MADE_UP_KEY: "made-up-value" }, unknownField: 1 };
+
+void test("update warns about installed Gemini without the corpus registration and leaves agent configs alone", { ...options, skip: process.platform === "win32" }, async context => {
+  const world = await geminiFixture();
+  context.after(world.sample.cleanup);
+  const home = world.sample.home, shell = join(home, "login-shell");
+  await writeFixtureLoginShell(shell, 'export PATH="$HOME"');
+  const agy = join(home, "agy");
+  await writeFile(agy, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const claude = join(home, ".claude.json"), codex = join(home, ".codex", "config.toml");
+  await mkdir(dirname(codex), { recursive: true });
+  await writeFile(claude, "{}");
+  await writeFile(codex, "[mcp_servers]\n");
+  const selected = { ...world.context, answers: { ...world.context.answers, agents: ["claude", "codex"] as const },
+    environment: { ...world.context.environment, SHELL: shell, PATH: home } };
+  for (const content of ["", JSON.stringify({ mcpServers: { "aws-mcp": OTHER_SERVER } })]) {
+    await writeFile(world.file, content);
+    world.lines.length = 0;
+    assert.deepEqual(await repointStaleMcpRegistrations(selected, signal, world.run, line => world.lines.push(line)), []);
+    assert.ok(world.lines.some(line => line.includes("Gemini") && line.includes("cairn-corpus") && line.includes("cairn setup")), world.lines.join("\n"));
+    assert.deepEqual(await Promise.all([world.file, claude, codex].map(file => readFile(file, "utf8"))), [content, "{}", "[mcp_servers]\n"]);
+    assert.deepEqual(world.calls, []);
+  }
+});
 
 void test("setup gives a chosen Gemini the tools once, repoints an earlier release's entry and writes no receipt line that the release before can't read", options, async context => {
   for (const before of ["no file", "an empty file", "another server", "an earlier release", "an upgrade"]) {

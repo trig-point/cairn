@@ -1,4 +1,4 @@
-import type { RunLock } from "@cairn/host-service";
+import type { AgentCliResolver, RunLock } from "@cairn/host-service";
 import { ConfigResolutionError, loadConfig, resolveConfigFilePath, type ConfigEnvironment } from "@cairn/contract/config";
 import { hostStandingProblem, readFaultTaker, readHostStanding } from "@cairn/contract/host-record";
 import { requireSetup, type SetupAnswers } from "./setup-answer-schema.ts";
@@ -8,6 +8,8 @@ import type { SetupCheckExpectation, SetupCheckMachines } from "./setup-final-ty
 import { missingPrerequisite, readSetupParts, recordCheckConfirmation, type PartStamp } from "./setup-parts.ts";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
+import { missingMcpRegistrationWarning, missingMcpRegistrationWarnings } from "./setup-mcp.ts";
+import { withOutsideCommands } from "./outside-command.ts";
 
 export type SetupCheckOptions = Readonly<{
   /** --machine-only: the unattended form: the probe only, with no browser, question or confirmation. */
@@ -27,6 +29,7 @@ export type SetupCheckOptions = Readonly<{
   heldLock?: RunLock;
   browser?: DashboardBrowser;
   finalCheck?: Omit<SetupFinalOptions, "print">;
+  resolveAgentCli?: AgentCliResolver;
 }>;
 
 /** For a host that `cairn setup` never set up: only a host's config has a fleet, and there this machine is the host. */
@@ -68,10 +71,21 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
   const missing = unattended ? undefined : missingPrerequisite("check", checked)
     ?? (answers === undefined ? "install" : answers.cloudflare === undefined ? "connect" : undefined);
   requireSetup(missing === undefined && machines !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
-  const report = await runSetupPlaneProbe({ answers: machines, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot },
-    { ...options.finalCheck, ...(unattended ? { heartbeat: true } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }), ...(options.expect === undefined ? {} : { expect: options.expect }), print }, signal);
+  if (options.machine === undefined || options.machine === machines.nodeId) {
+    const warnings = await wait("checking for missing MCP registrations", () => missingMcpRegistrationWarnings(options, signal, undefined, options.resolveAgentCli));
+    for (const warning of warnings) print(warning);
+  }
+  const report = await withOutsideCommands(options, () => runSetupPlaneProbe({
+    answers: machines, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot,
+  }, { ...options.finalCheck, ...(unattended ? { heartbeat: true } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }),
+    ...(options.expect === undefined ? {} : { expect: options.expect }), print }, signal), { recordReceipt: false });
   signal.throwIfAborted();
   if (report === undefined) return 1;
+  for (const result of report.results) {
+    if (result.machine !== machines.nodeId && (result.tools === "not-registered" || result.tools === "none-reported-yet")) {
+      print(missingMcpRegistrationWarning(result.kind, result.machine));
+    }
+  }
   if (options.machine !== undefined) {
     const kinds = report.results.map(({ kind, tools }) => {
       if (tools === "answered" || tools === "answered-locally") return kind;
@@ -81,8 +95,8 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
   }
   if (unattended) return 0;
   const origin = `https://${answers!.cloudflare!.browserHostname}`;
-  await wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,
-    line => { endLine(); print(line); }, signal));
+  await withOutsideCommands(options, () => wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,
+    line => { endLine(); print(line); }, signal)), { recordReceipt: false });
   print("Sign in through Access.");
   print(`Check ${origin}/healthz: HTTP 200, status ok, accessVerification on.`);
   print(`Check live machines: ${report.machines.map(machine => machine.nodeId).join(", ")}.`);

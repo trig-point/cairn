@@ -19,6 +19,9 @@ import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.
 import { receiptPath } from "@cairn/contract/install-receipt";
 import { createWindowsConfigWriteOperations, takePrivateRunLock } from "@cairn/host-service";
 import { runOutsideCommand } from "../src/outside-command.ts";
+import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
+import { configFile } from "../src/mcp-registration-record.ts";
+import { CONFIRM_SAVED_ANSWERS_FLAG } from "@cairn/contract/config-values";
 
 const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
 
@@ -132,6 +135,41 @@ function probe(ok: boolean, nodeId = "host", kind: SetupPlaneReport["results"][n
     results: [{ machine: nodeId, kind, ok, stage: ok ? "gone" : "start", cleanup: ok ? "gone" : "not-needed", evidence: [{}], ...(ok ? { tools } : { reason: SIGNED_OUT }) }] };
   return { runs: () => runs, asked, expected, finalCheck: { runtime: () => ({ plane: (_signal?: AbortSignal, only?: string, expect?: unknown) => { runs += 1; asked.push(only); expected.push(expect); return Promise.resolve(report); }, save: () => Promise.resolve("/evidence.json") }) } };
 }
+
+async function expectGeminiWarning(context: TestContext, args: string[], saved = true) {
+  const answers: SetupAnswers = { ...host, agents: ["claude", "codex"] };
+  const setup = await machine(context, answers, seeded("install", "connect", "agents"), saved);
+  const resolved = (command: string) => command === "agy" ? fixtureAgentResolution(command)
+    : Promise.resolve({ found: false as const, absent: true as const, command, detail: "not found" });
+  const file = configFile("gemini", {}, setup.environment.HOME);
+  for (const [content, missing] of [
+    ["", true], ['{"mcpServers":{"aws-mcp":{"command":"aws"}}}', true],
+    ['{"mcpServers":{"cairn-corpus":{"command":"node"}}}', false],
+  ] as const) {
+    await setup.writePrivate(file, content);
+    setup.lines.length = 0;
+    assert.equal(await setup.run(args, undefined, undefined, { resolveAgentCli: resolved, finalCheck: probe(true).finalCheck, isTTY: true }), 0, setup.lines.join("\n"));
+    assert.equal(setup.lines.some(line => line.includes("Gemini") && line.includes("cairn-corpus") && line.includes("cairn setup")), missing, setup.lines.join("\n"));
+    assert.equal(await readFile(file, "utf8"), content);
+    assert.deepEqual(JSON.parse(await readFile(resolveSetupAnswersPath(setup.environment), "utf8")).agents, answers.agents);
+  }
+}
+
+await test("setup agents warns about installed Gemini omitted from saved answers", options, context =>
+  withWindowsFixturePowerShell(() => expectGeminiWarning(context, ["agents", CONFIRM_SAVED_ANSWERS_FLAG])));
+
+await test("setup warns about installed Gemini omitted from explicit answers without adding it", options, context =>
+  withWindowsFixturePowerShell(() => expectGeminiWarning(context, [], false)));
+
+await test("setup check warns about installed Gemini without the corpus registration", options, context =>
+  withWindowsFixturePowerShell(() => expectGeminiWarning(context, ["check", "--machine-only"])));
+
+await test("a named check gives the remote machine and repair command when Gemini reports no registration", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, seeded("install", "agents"), true);
+  const fake = probe(true, "member", "gemini", "none-reported-yet");
+  assert.equal(await setup.run(["check", "--machine", "member"], undefined, undefined, { finalCheck: fake.finalCheck }), 0);
+  assert.ok(setup.lines.some(line => line.includes("member") && line.includes("Gemini") && line.includes("cairn-corpus") && line.includes("cairn setup")), setup.lines.join("\n"));
+}));
 
 async function legacyCheckFixture(context: TestContext, canonical: boolean, snapshot?: "store" | "marker") {
   const setup = await machine(context, host, seeded("install", "agents"), true);
