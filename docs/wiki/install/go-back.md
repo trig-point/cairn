@@ -110,9 +110,14 @@ Use the same window.
 2. Stop Cairn's tasks. Herdr and its agents keep running.
 
    ```powershell
-   $tasks = $go.expectedTasks | Where-Object { $_ -ne 'cairn.herdr' }
+   $list    = "$runner\private\$digest.stopped.json"
+   $before  = if (Test-Path $list) { (Get-Content $list -Raw | ConvertFrom-Json).tasks } else { $go.expectedTasks }
+   $running = (Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | Where-Object State -eq 'Running').TaskName
+   $tasks   = @($before) + @($running) | Where-Object { $_ -and $_ -ne 'cairn.herdr' } | Select-Object -Unique
    $tasks | ForEach-Object { Stop-ScheduledTask -TaskPath '\' -TaskName $_ }
    ```
+
+   The first list is what the update stopped. The second is what runs now, because the restore refuses beside a running task.
 
    If the restore names another program that still runs, stop that one too.
 

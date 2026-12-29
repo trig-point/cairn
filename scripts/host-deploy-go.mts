@@ -227,10 +227,11 @@ export function judgeWaitMs(wait: JudgeWait | null | undefined, now: number): nu
   return Number.isFinite(total) ? Math.min(total, JUDGE_WAIT_MS) : 0;
 }
 
-export function judgeWaitLine(wait: JudgeWait | undefined): string | undefined {
+export function judgeWaitLine(wait: JudgeWait | undefined, now: number): string | undefined {
   if (wait?.since === undefined || wait.until === undefined) return undefined;
   const until = new Date(wait.until).toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
-  return `Waiting for the review judge of round ${(wait.rounds ?? []).join(", ")}, until ${until} ET at the latest`;
+  const minutes = Math.floor(judgeWaitMs(wait, now) / 60_000);
+  return `Waiting for the review judge of round ${(wait.rounds ?? []).join(", ")}: ${String(minutes)} min so far, until ${until} ET at the latest`;
 }
 const RECEIPT_OUTCOMES = Object.keys(EXIT_CODES);
 type HeldOutcome = "EXTERNAL-OUTAGE" | "ROLLBACK-UNSAFE";
@@ -701,7 +702,7 @@ async function pollUntilDone(alias: string, digest: string, armedAt: number, rea
     try { poll = hostJson(alias, "host-deploy-poll", pollScript(digest)) as Poll; } catch { poll = undefined; }
     const next = pollNext(progress, poll, Date.now() - startedAt, Date.now() - armedAt);
     progress = next.progress;
-    const line = judgeWaitLine(progress.wait);
+    const line = judgeWaitLine(progress.wait, Date.now());
     if (line !== undefined && line !== said) console.error(line);
     said = line;
     if (next.done) return { progress, poll };

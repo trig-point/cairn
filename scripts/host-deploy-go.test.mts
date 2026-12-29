@@ -705,8 +705,8 @@ void test("the poll leaves the runner's wait for a judge out of its deadline, al
   assert.deepEqual([poll(55.9, wait, false), poll(56, wait, false)], [false, true], "an unread host counts up to the last known end");
   const over = { waitedMs: 30 * 60_000 };
   assert.deepEqual([poll(45.9, over), poll(46, over)], [false, true], "a finished wait");
-  assert.equal(judgeWaitLine(wait), "Waiting for the review judge of round round-1, until 12:41 AM ET at the latest");
-  assert.equal(judgeWaitLine(over), undefined);
+  assert.equal(judgeWaitLine(wait, at(20)), "Waiting for the review judge of round round-1: 19 min so far, until 12:41 AM ET at the latest");
+  assert.equal(judgeWaitLine(over, at(20)), undefined);
   assert.equal(judgeWaitMs({ ...wait, until: "never" }, at(20)), 0, "an unreadable wait never holds the poll open");
 });
 

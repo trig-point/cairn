@@ -122,6 +122,13 @@ async function main(): Promise<void> {
       commitCount: readCommitCount(releaseRoot, releaseBuild, warnOfRelease) ?? undefined,
       laneTemplatesPath: resolveLaneTemplatesPath(),
     });
+    let reloadTrigger: Awaited<ReturnType<typeof startRegistryReloadTrigger>> | undefined;
+    // Set before the wait for the digest, so a stop during a slow read closes the sidecar at once.
+    closeSidecar = async () => {
+      reloadTrigger?.close();
+      await sidecar.close();
+    };
+    if (shutdownRequested) close();
     if (!shutdownRequested && process.connected) {
       process.send?.({ type: "cairn-sidecar-listening", browserPort: sidecar.address.port, uplinkPort: sidecar.connectorUplink?.address().port }, (error) => {
         if (error) process.stderr.write(`cairn-sidecar: could not report listening ports: ${error.message}\n`);
@@ -156,7 +163,6 @@ async function main(): Promise<void> {
     // Windows: the request is the trigger, so the registry is applied only for a checked, matching request.
     const requestedReload = createRequestedReload({ environment: process.env, releaseDigest: await readingDigest,
       onConfigUnavailable: sidecar.invalidateLaneAdmissionConfig, apply: (next, digest) => sidecar.reloadFleet(next, digest) });
-    let reloadTrigger: Awaited<ReturnType<typeof startRegistryReloadTrigger>>;
     try {
       reloadTrigger = await startRegistryReloadTrigger(process.env, async () => {
         const result = await requestedReload();
@@ -175,14 +181,8 @@ async function main(): Promise<void> {
     } catch (error: unknown) {
       process.stdout.write(`cairn-sidecar: fleet reload trigger unavailable: ${describeError(error)}\n`);
     }
-    // Set once the trigger exists, so a shutdown requested while it started still closes it.
-    closeSidecar = async () => {
-      reloadTrigger?.close();
-      await sidecar.close();
-    };
-    if (shutdownRequested) {
-      close();
-    }
+    // A stop that came while the trigger started found none to close.
+    if (shutdownRequested) reloadTrigger?.close();
     const stopAsFault = (error: unknown): void => {
       process.stderr.write(`${describeError(error)}\n`);
       process.exitCode = 1;
