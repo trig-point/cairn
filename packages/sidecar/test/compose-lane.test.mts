@@ -2949,7 +2949,8 @@ void test("CAI-7412: a host that can't read who belongs to the fleet says so ins
 });
 
 void test("composed host delivers role guide notices through ReportPrompts for orchestrator changes and director naming", async (context) => {
-  const world = await startWorld(context, {}, { boundPrompt: true, trackedItem: true });
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, {}, { boundPrompt: true, trackedItem: true, diagnostics });
   const lane = await openLane(world);
   const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
   lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "role-notice-feed" }));
@@ -2983,7 +2984,11 @@ void test("composed host delivers role guide notices through ReportPrompts for o
   // 1. Web menu promotes web-agent, repeats the same role, then cycles Lane -> Orchestrator on the same session queue.
   const webRef = { kind: "cairn", node: LANE_NODE_ID, value: webCairn } as const;
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
-  await waitFor(() => prompts().filter(frame => frame.payload.paneId === "pane-web").length === 1, "web menu orchestrator guide notice");
+  await waitFor(
+    () => prompts().filter(frame => frame.payload.paneId === "pane-web").length === 1
+      && diagnostics.some(line => line.startsWith("report delivered:") && line.includes("session session-web")),
+    "web menu orchestrator guide notice write receipt",
+  );
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-repeat", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-lane", operation: { action: "set", ref: webRef, role: "lane" } }))?.type, "agent.roles.snapshot");
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-again", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");

@@ -1527,3 +1527,86 @@ void test("a waiting director guide notice stays valid while the agent is either
   assert.equal(harness.diagnostics.length, diagnosticsBefore + 1);
   assert.match(harness.diagnostics[diagnosticsBefore]!, /moved on/u);
 });
+
+void test("naming a director, setting it to Orchestrator, and setting it back to Director sends a fresh director guide notice", { timeout: ceiling }, async (context) => {
+  const [cycledId, orchThenNamedId] = [randomUUID(), randomUUID()];
+  const roster = [
+    makeDirectorEntry("cycled-dir", cycledId),
+    makeDirectorEntry("orch-then-named", orchThenNamedId),
+  ];
+  const cairnRef = (value: string) => ({ kind: "cairn" as const, node: "worker-a", value });
+  const delivered: string[] = [];
+  const harness = await directorTestHarness(context, {
+    roster: () => roster,
+    onSubmit: ({ text, receipts }) => {
+      assert.equal(receipts?.wanted?.(), true);
+      delivered.push(text);
+      receipts?.written();
+      receipts?.settled("written");
+    },
+  });
+
+  // Name Director -> Set role Orchestrator -> Set role Director must send a fresh Director line.
+  await harness.designate(cairnRef(cycledId), "occ-cycled-dir");
+  await harness.setRole(cairnRef(cycledId), "orchestrator");
+  await harness.setRole(cairnRef(cycledId), "director");
+  await harness.setRole(cairnRef(cycledId), "director");
+  assert.deepEqual(delivered, [
+    roleGuideLine("director", { name: "cycled-dir", nodeId: "worker-a" }),
+    roleGuideLine("orchestrator", { name: "cycled-dir", nodeId: "worker-a" }),
+    roleGuideLine("director", { name: "cycled-dir", nodeId: "worker-a" }),
+  ]);
+
+  // Control: Set role Orchestrator -> Name Director (last written is Director) -> Set role Director stays silent.
+  await harness.setRole(cairnRef(orchThenNamedId), "orchestrator");
+  await harness.designate(cairnRef(orchThenNamedId), "occ-orch-then-named");
+  await harness.setRole(cairnRef(orchThenNamedId), "director");
+  assert.equal(delivered.length, 5);
+  assert.equal(delivered[3], roleGuideLine("orchestrator", { name: "orch-then-named", nodeId: "worker-a" }));
+  assert.equal(delivered[4], roleGuideLine("director", { name: "orch-then-named", nodeId: "worker-a" }));
+});
+
+void test("a pending role guide notice on a retired occurrence does not suppress a pick for a replacement occurrence", { timeout: ceiling }, async (context) => {
+  const [agentId, otherId] = [randomUUID(), randomUUID()];
+  const makeOccurrence = (occurrenceId: string) => ({
+    nodeId: "worker-a",
+    message: {
+      type: "agent.state", agentId: "agent-restarted", occurrenceId, paneId: "pane-restarted",
+      name: "restarted-dir", agentName: "restarted-dir", agentKind: "claude", sessionId: "session-restarted",
+      cairnAgentId: agentId, cairnAgentIdStatus: "bound",
+    } as unknown as AgentStateMessage,
+  });
+  let roster = [makeOccurrence("occ-retired"), makeDirectorEntry("other-dir", otherId)];
+  const cairnRef = (value: string) => ({ kind: "cairn" as const, node: "worker-a", value });
+  const queued: DirectorTestNotice[] = [];
+  const deliveredOccurrences: string[] = [];
+  const harness = await directorTestHarness(context, {
+    roster: () => roster,
+    onSubmit: (notice) => { queued.push(notice); },
+  });
+
+  // Queue a notice for occ-retired, move naming away, then replace occ-retired with occ-replacement while the old notice still waits.
+  await harness.designate(cairnRef(agentId), "occ-retired");
+  await harness.designate(cairnRef(otherId), "occ-other-dir");
+  roster = [makeOccurrence("occ-replacement"), makeDirectorEntry("other-dir", otherId)];
+  await harness.designate(cairnRef(agentId), "occ-replacement");
+
+  const replacementNotices = queued.filter(notice => notice.target.occurrenceId === "occ-replacement");
+  assert.equal(replacementNotices.length, 1);
+
+  // While occ-replacement waits, a repeat cycle on the same occurrence still queues nothing.
+  await harness.designate(cairnRef(otherId), "occ-other-dir");
+  await harness.designate(cairnRef(agentId), "occ-replacement");
+  assert.equal(queued.filter(notice => notice.target.occurrenceId === "occ-replacement").length, 1);
+
+  // Late failure of occ-retired does not interfere with occ-replacement's delivery.
+  const retiredNotice = queued.find(notice => notice.target.occurrenceId === "occ-retired");
+  assert.ok(retiredNotice !== undefined);
+  retiredNotice.receipts?.settled("not-written");
+  const activeNotice = replacementNotices[0]!;
+  assert.equal(activeNotice.receipts?.wanted?.(), true);
+  deliveredOccurrences.push(activeNotice.target.occurrenceId);
+  activeNotice.receipts?.written();
+  activeNotice.receipts?.settled("written");
+  assert.deepEqual(deliveredOccurrences, ["occ-replacement"]);
+});
