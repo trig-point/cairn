@@ -790,7 +790,7 @@ void describe("what would be lost with a lane's copy", () => {
     const { copy, copies, why } = await worked(context);
     const removed = await copies().remove(copy.attemptId, free, running());
     assert.equal(removed.removed, false);
-    assert.equal(await why(), SAFE);
+    assert.equal(await why(), `${SAFE} Kept: ${removed.kept}`);
   });
 
   void test("a copy whose pane never opened keeps ignored files", async context => {

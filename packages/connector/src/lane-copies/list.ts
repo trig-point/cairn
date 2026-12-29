@@ -128,7 +128,7 @@ async function lookInto(copy: LaneCopy, git: CopyGit, machine: Machine): Promise
 }
 
 /** A copy that only a merge could free: its line waits for GitHub's answer. */
-type Waiting = Readonly<{ copy: LaneCopy; index: number; branches: readonly string[]; lost: Unproved; holds: string }>;
+type Waiting = Readonly<{ copy: LaneCopy; index: number; branches: readonly string[]; lost: Unproved; holds: string; kept: string }>;
 
 async function mergeWords({ copy, branches, lost, holds }: Waiting, pulls: Awaited<ReturnType<MergedPulls>>, git: CopyGit, machine: Machine): Promise<string> {
   const unread = `${holds} Merge not read.`;
@@ -208,7 +208,7 @@ async function describe(copy: LaneCopy, git: CopyGit, places: Places | undefined
   // An open terminal keeps it here, so GitHub is not asked.
   if (unproved === undefined || terminal !== "") return { line };
   const branches = [...new Set([copy.branch, ...(branch === undefined ? [] : [branch])])];
-  return { line, waiting: { copy, branches, lost: unproved, holds: why } };
+  return { line, waiting: { copy, branches, lost: unproved, holds: why, kept } };
 }
 
 async function fourAtATime(count: number, run: (index: number) => Promise<void>): Promise<void> {
@@ -232,7 +232,7 @@ export async function describeCopies(copies: readonly LaneCopy[], git: CopyGit, 
   await fourAtATime(waiting.length, async at => {
     const each = waiting[at]!;
     const words = await mergeWords(each, answers.get(each)!, git, machine);
-    listed[each.index] = { ...listed[each.index]!, why: `No agent runs there. ${words}` };
+    listed[each.index] = { ...listed[each.index]!, why: `No agent runs there. ${words}${each.kept}` };
   });
   return listed;
 }
