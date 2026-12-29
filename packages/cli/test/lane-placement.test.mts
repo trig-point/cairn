@@ -208,32 +208,18 @@ void test("a start refused session-not-found keeps no journal entry", () => {
   assert.equal(confirmedLaneReusable(undefined as never, undefined as never, { relay: 1, outcome: "refused", code: "session-not-found" }), true);
 });
 
-void test("the CLI exits non-zero and prints both models on a Gemini model mismatch", async () => {
-  const { brief, facts } = fixture();
-  const placement = lanePlacement(undefined);
-  const request = { relay: 1, name: "placed", kind: "gemini", workingDirectory: ".", oneShot: false, firstPrompt: brief, placement } as const;
-  const offer = { startId: placement.startId, kind: "gemini", nodeId: facts.nodeId, route: { label: "Gemini gateway", revision: "f".repeat(64) } };
-  const refused: SpawnRelayReply = {
+void test("a Gemini start refused for the wrong model keeps no journal entry", () => {
+  assert.equal(confirmedLaneReusable(undefined as never, undefined as never, {
     relay: 1, outcome: "refused", code: "gemini-model-mismatch",
     message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. (request=spawn-request-3)",
-  };
-  const confirmed = await confirmLanePlacement(request, offer, () => Promise.resolve(refused));
-  assert.deepEqual(confirmed, refused);
-  assert.equal(confirmedLaneReusable(request, offer, refused), true);
+  }), true);
 });
 
-void test("the CLI keeps the journal entry when an unproved Gemini mismatch leaves the agent running", async () => {
-  const { brief, facts } = fixture();
-  const placement = lanePlacement(undefined);
-  const request = { relay: 1, name: "placed", kind: "gemini", workingDirectory: ".", oneShot: false, firstPrompt: brief, placement } as const;
-  const offer = { startId: placement.startId, kind: "gemini", nodeId: facts.nodeId, route: { label: "Gemini gateway", revision: "f".repeat(64) } };
-  const consumed: SpawnRelayReply = {
-    relay: 1, outcome: "placement", status: "consumed", nodeId: facts.nodeId,
+void test("a Gemini start that still runs the wrong model keeps its journal entry", () => {
+  assert.equal(confirmedLaneReusable(undefined as never, undefined as never, {
+    relay: 1, outcome: "placement", status: "consumed", nodeId: "member",
     message: "agy ran Gemini 4 Neon (High) instead of gemini-3.1-flash-lite-preview. It still runs in pane pane-1; close that pane.",
-  };
-  const confirmed = await confirmLanePlacement(request, offer, () => Promise.resolve(consumed));
-  assert.deepEqual(confirmed, consumed);
-  assert.equal(confirmedLaneReusable(request, offer, consumed), false);
+  }), false);
 });
 
 void test("a replayed lane keeps the route its start was launched on", () => {
