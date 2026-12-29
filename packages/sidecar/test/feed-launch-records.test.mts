@@ -152,6 +152,26 @@ void test("a launch row takes the model a resume really started with, for that p
   } finally { database.close(); }
 });
 
+void test("a launch row forgets its model when a switch is about to change it, and then reads what runs", () => {
+  const database = new DatabaseSync(":memory:");
+  const store = new LaunchRecordStore();
+  try {
+    const launches = new Launches(database);
+    const row = { agentName: AGENT_NAME, harness: "gemini" } as const;
+    const key = launches.transaction(() => launches.insert("switched", { nodeId: NODE_ID, generation: 1, management: false },
+      { ...row, model: "gemini-4-neon", effort: "low" }));
+    launches.bind(key, PANE_ID, "term_lane");
+    launches.arm(key, PANE_ID, "agent-id");
+    launches.forgetModel(NODE_ID, PANE_ID);
+    assert.deepEqual(launches.lookup(NODE_ID, 1, "term_lane", "agent-id"), row);
+    store.record(NODE_ID, PANE_ID, { ...row, model: "gemini-4-neon", effort: "low" });
+    store.forgetModel(NODE_ID, PANE_ID);
+    const runs = mapRawAgentSnapshot(snapshot({ observed_launch: { source: "observed", model: "gemini-3.8-flash" } }),
+      "occurrence-1", undefined, undefined, undefined, contextWith(store));
+    assert.equal(runs?.model, "gemini-3.8-flash");
+  } finally { database.close(); }
+});
+
 void test("the host publishes the last answer's model and effort over the start values, and says which", () => {
   const store = new LaunchRecordStore();
   store.record(NODE_ID, PANE_ID, { agentName: AGENT_NAME, harness: "codex", model: "gpt-6-luna", effort: "max" });

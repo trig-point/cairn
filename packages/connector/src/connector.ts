@@ -1,3 +1,4 @@
+import { notCorpusHostMessage } from "@cairn/contract";
 import type { CorpusToolsReport, MachineDisks } from "@cairn/contract";
 import { transportDebugEnabled } from "@cairn/host-service";
 import type { BalancerAccounts } from "./uplink/claude-accounts.ts";
@@ -89,7 +90,7 @@ import {
   type ResizeSocketFactory,
 } from "./daemon/resize.ts";
 import type { CorpusPublisherPort } from "./corpus/publisher.ts";
-import type { CorpusReaderPort } from "./corpus/reader.ts";
+import { corpusReaderRestarting, type CorpusReaderPort } from "./corpus/reader.ts";
 import type { RoutedWriteResults } from "./corpus/operation-records.ts";
 import type { CorpusApprovalPort } from "./corpus/publish-approval.ts";
 import type { CorpusInboxPort } from "./corpus/inbox-port.ts";
@@ -436,6 +437,8 @@ export type FleetConnectorOptions = Readonly<{
   launchRoute?: ActionExecutorOptions["launchRoute"];
   ownSignIn?: ActionExecutorOptions["ownSignIn"];
   switchGatewayReady?: ActionExecutorOptions["switchGatewayReady"];
+  geminiModels?: ActionExecutorOptions["geminiModels"];
+  geminiAnswer?: ActionExecutorOptions["geminiAnswer"];
   newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
   workspaceEnvironment?: NonNullable<ActionExecutorOptions["workspaceEnvironment"]>;
   /** The gateway key actions this machine serves; absent where no model gateway is configured. */
@@ -738,6 +741,7 @@ export class FleetConnector {
       return !this.stopped && link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
     });
     this.corpusRelay = options.corpusRelay === undefined ? undefined : new CorpusRelayRequester({
+      nodeId: options.credential.nodeId,
       readyLink: () => {
         const link = this.controlLink;
         return link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link ? link : undefined;
@@ -866,6 +870,8 @@ export class FleetConnector {
           switchClaudeSessions: async () => await options.claudeSessionStatus?.sessionsByProcess(),
           switchRoute: () => ({ managed: options.managedRoutes?.().claude, current: options.launchRoutes?.().claude }),
           switchGatewayReady: options.switchGatewayReady,
+          geminiModels: options.geminiModels,
+          geminiAnswer: options.geminiAnswer,
           switchGeminiRoute: () => options.managedRoutes?.().gemini,
           agyProcesses: async () => await this.agyProcesses(),
           switchGeminiConversation: async (pid: number) => {
@@ -1182,6 +1188,13 @@ export class FleetConnector {
       },
       readPane: async (paneId: string) => parseHerdrListedPanes({ result: { panes: [
         (await daemonClient.request(nodeId, "pane.get", { pane_id: paneId }, "pane_info")).pane] } })?.[0],
+      listedAgent: async (paneId: string) => {
+        const agent = (await daemonClient.request(nodeId, "agent.get", { target: paneId }, "agent_info")).agent as
+          Readonly<{ name?: unknown; agent_session?: Readonly<{ value?: unknown }> }> | undefined;
+        const name = agent?.name, sessionId = agent?.agent_session?.value;
+        return { ...(typeof name === "string" && name !== "" ? { name } : {}), ...(typeof sessionId === "string" ? { sessionId } : {}) };
+      },
+      rename: async (paneId: string, name: string) => { await daemonClient.request(nodeId, "agent.rename", { target: paneId, name }, "agent_info"); },
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
       settingsBypass: async (argv: readonly string[], cwd: string) =>
@@ -2977,12 +2990,12 @@ export class FleetConnector {
     };
     const reader = this.options.corpusReader;
     if (reader === undefined) {
-      reply({ outcome: "refused", refusal: "not-canonical-host", message: "This machine is not the canonical corpus host" });
+      reply({ outcome: "refused", refusal: "not-canonical-host", message: notCorpusHostMessage(this.options.credential.nodeId) });
       return;
     }
     void reader.call(frame.tool, frame.arguments).catch((error: unknown): CorpusReadResult => {
       this.onDiagnostic(`corpus read ${frame.requestId} failed in the reader`, error);
-      return { outcome: "refused", refusal: "host-corpus-restarting", message: "Corpus reader restarting" };
+      return corpusReaderRestarting(this.options.credential.nodeId);
     }).then(reply);
   }
 

@@ -32,7 +32,7 @@ export function commandSender(
 /** For a kind with a verified way to take another model; absent elsewhere. */
 export function modelSwitchSender(...[agent, leaseState, sendTransport]: Parameters<typeof commandSender>): SendCommand | undefined {
   const kind = supportedAgentKindFor(agent.agentKind ?? "");
-  if (kind === undefined || MODEL_SWITCH_WAYS[kind] === undefined) return undefined;
+  if (kind === undefined || MODEL_SWITCH_WAYS[kind] !== "menu") return undefined;
   return sessionSender(agent, leaseState, sendTransport);
 }
 

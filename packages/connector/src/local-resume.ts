@@ -1,6 +1,6 @@
 import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
 import { isResumeSessionId, isValidAgentName } from "@cairn/contract";
-import type { ManagedRoute, UplinkRefusalCode } from "@cairn/contract/fleet";
+import type { ManagedRoute, ModelPair, UplinkRefusalCode } from "@cairn/contract/fleet";
 import type { KeptClaudeMode } from "./claude-mode.ts";
 import { parseProcessIdentity, parseSavedLaunchSettings, type ProcessIdentity, type SavedLaunchSettings } from "./agent-identities.ts";
 import { isAbsolute } from "node:path";
@@ -35,6 +35,8 @@ export type LocalResume = Readonly<{
   permissionMode?: AgentPermissionMode;
   /** The saved switch this start is for: the one start an open switch lets through. Set in process only. */
   switchId?: string;
+  /** A model switch's pair: this start takes it, and the record keeps the old one until the start is confirmed. */
+  launch?: ModelPair;
   /** The route a saved switch was accepted on. Set in process only. */
   expectedRoute?: ManagedRoute;
   /** A saved switch accepted on the machine's own login: it starts through no route. Set in process only. */
