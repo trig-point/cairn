@@ -2355,7 +2355,7 @@
       "pointers": [
         {
           "path": "packages/cli/src/agent-send.ts",
-          "symbol": "export async function requestAgentMessage("
+          "symbol": "async function requestAgentMessage("
         },
         {
           "path": "packages/sidecar/src/agent-message.ts",

@@ -15,13 +15,13 @@ export const AGENT_SEND_USAGE = "  cairn agent send <agent> --file <path | -> [-
 const PENDING = 3;
 const EXIT = { delivered: LANE_EXIT.done, refused: LANE_EXIT.refused, pending: PENDING, "not-confirmed": LANE_EXIT.unconfirmed } as const;
 
-export type AgentSendRuntime = LaneCommandRuntime & Readonly<{ stdin: NodeJS.ReadableStream; checkPane?: PaneCheck }>;
+type AgentSendRuntime = LaneCommandRuntime & Readonly<{ stdin: NodeJS.ReadableStream; checkPane?: PaneCheck }>;
 /** `repeat`: an earlier send of this ID may have typed, so only the host may answer "refused". */
-export type AgentSendRequest = Readonly<{ id: string; agent?: string | undefined; machine?: string | undefined; question: boolean; text: string; repeat: boolean }>;
-export type AgentSendAnswer = Pick<AgentMessageResultMessage, "outcome" | "reason" | "target" | "unsearched">;
+type AgentSendRequest = Readonly<{ id: string; agent?: string | undefined; machine?: string | undefined; question: boolean; text: string; repeat: boolean }>;
+type AgentSendAnswer = Pick<AgentMessageResultMessage, "outcome" | "reason" | "target" | "unsearched">;
 
 /** Asks the host to send. An absent `agent` means the parent. Prints nothing but the connection's own wait lines. */
-export async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSendRuntime): Promise<AgentSendAnswer> {
+async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSendRuntime): Promise<AgentSendAnswer> {
   const unsent = (reason: string): AgentSendAnswer => ({ outcome: request.repeat ? "not-confirmed" : "refused", reason, unsearched: [] });
   const caller = callerPane(runtime.environment);
   if ("refusal" in caller) return unsent(CALLER_PANE_REFUSALS[caller.refusal]);
