@@ -15,7 +15,7 @@ import { LeaseRegistry } from "../src/lease/index.ts";
 import { readPromptFixture } from "./feed-question-harness.mts";
 import { drainMicrotasks } from "./spawn-stages-harness.mts";
 
-type Agent = { node: string; occurrenceId: string; sessionId: string; cairnAgentId: string | null; name: string; kind: string; state: string; identity?: string };
+type Agent = { node: string; occurrenceId: string; sessionId: string; cairnAgentId: string | null; name: string; kind: string; state: string; background?: boolean; identity?: string };
 type Answer = "typed" | "untyped" | "unknown" | "not-proven" | "setting" | "hangs" | "throws" | Promise<"unknown">;
 type Typed = { node: string; sessionId: string; prompt: string; delivery: string | undefined; terminal: string | undefined; answerNeeded: boolean | undefined; checked: boolean };
 
@@ -45,7 +45,7 @@ function host(context: TestContext) {
       feed: {
         getRoster: () => world.agents.filter((each) => world.connected.has(each.node)).map((each) => ({ nodeId: each.node, message: {
           occurrenceId: each.occurrenceId, sessionId: each.sessionId, cairnAgentId: each.cairnAgentId, cairnAgentIdStatus: each.identity ?? "bound",
-          agentKind: each.kind, state: each.state, name: each.name } }) as never),
+          agentKind: each.kind, state: each.state, background: each.background, name: each.name } }) as never),
         rosterTargets: (node) => world.agents.filter((each) => each.node === node).map((each) => ({ occurrenceId: each.occurrenceId, terminalId: `t-${each.occurrenceId}` }) as never),
         absenceProvenFor: (node) => world.connected.has(node),
         onRosterComplete: (listener) => { wake = () => { listener("m5"); }; return () => undefined; },
@@ -393,6 +393,27 @@ void test("a Gemini whose queue setting refuses gets the message once it rests",
   gemini.state = "idle";
   await tick();
   assert.deepEqual(world.typed.map((typed) => typed.delivery), ["queue", undefined]);
+});
+
+void test("idle-only Gemini delivery waits through the foreground turn and draft, then writes during the background task", async (context) => {
+  const { world, agent, start, tick } = host(context);
+  const gemini = agent({ kind: "gemini" });
+  const { delivery } = start();
+  world.answers = ["setting"];
+  await delivery.submit(message("a", {}, { agentKind: "gemini" }));
+  const reads = world.reads;
+  await tick();
+  assert.equal(world.reads, reads, "the foreground turn keeps the idle-only retry from reading");
+  gemini.background = true;
+  const active = readPromptFixture("agy-background-command-derived-plain.txt");
+  const draft = readPromptFixture("agy-background-draft-derived-plain.txt");
+  world.screen = occupiedLineReason(draft, "gemini", false, true);
+  await tick();
+  assert.equal(world.reads, reads + 1, "background work lets it check the composer");
+  assert.deepEqual(world.typed.map(({ delivery }) => delivery), ["queue"]);
+  world.screen = occupiedLineReason(active, "gemini", false, true);
+  await tick();
+  assert.deepEqual(world.typed.map(({ delivery }) => delivery), ["queue", undefined]);
 });
 
 void test("a turn that begins between the claim and the write keeps a resting-only message waiting", async (context) => {

@@ -212,7 +212,7 @@ export interface AgentRow {
   /** The name of the paid key the agent bills; absent for a subscription. */
   paidKey?: string;
   paidRecord?: "unreadable" | "unmatched";
-  /** Present only on working: the turn ended and Claude Code reports a background shell (CAI-2472). */
+  /** Present only on working: the turn ended and a background task is still running. */
   background?: true;
 }
 

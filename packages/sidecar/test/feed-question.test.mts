@@ -164,6 +164,83 @@ void test("Herdr readiness fills in only an unrecognized prompt on a resting non
   }
 });
 
+void test("Gemini repaints change Fleet activity after discovery with the same done snapshot", async () => {
+  await withFakeClock(async clock => {
+    let now = Date.parse("2026-12-30T12:00:00Z");
+    const harness = createQuestionHarness({ now: () => new Date(now).toISOString() });
+    const snapshot = agentList([waitingAgent("done", { agent: "gemini", state_change_seq: 12 })]);
+    const passive = readPromptFixture("agy-task-strip-plain.txt");
+    const active = passive.replace("8m timer running", "5m timer.sh running");
+    const foreground = `▸ queued note\n${active}`;
+    const latest = () => latestAgentStateFrame(harness);
+    const refresh = async (screen: string) => {
+      now += QUESTION_TRACKING_INTERVAL_MS;
+      harness.reader.screens.set(PANE_ID, screen);
+      harness.source.emit(snapshot);
+      await clock.flush();
+      return [latest()?.state, latest()?.background, latest()?.unknownReason];
+    };
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, passive);
+      harness.source.emit(snapshot);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+      assert.equal(latest()?.state, "waiting");
+      assert.deepEqual(await refresh(active), ["running", true, undefined]);
+      const reads = harness.reader.requestCountFor(PANE_ID);
+      harness.source.emit(snapshot);
+      await clock.flush();
+      assert.equal(harness.reader.requestCountFor(PANE_ID), reads, "bursts respect the reread interval");
+      assert.deepEqual(await refresh(passive), ["waiting", undefined, undefined]);
+      assert.deepEqual(await refresh(foreground), ["running", undefined, undefined]);
+      assert.deepEqual(await refresh(active), ["running", true, undefined]);
+      assert.deepEqual(await refresh(passive.replace("timer running", "timer clipped…")), ["unknown", undefined, "prompt-unrecognized"]);
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("Gemini Idle survives a draft and one bad reread but two consecutive bad reads show unknown", async () => {
+  await withFakeClock(async clock => {
+    let now = Date.parse("2026-12-30T12:00:00Z");
+    const harness = createQuestionHarness({ now: () => new Date(now).toISOString() });
+    const snapshot = agentList([waitingAgent("done", { agent: "gemini", state_change_seq: 12 })]);
+    const empty = readPromptFixture("agy-1.5.27-empty-plain.txt");
+    const draft = readPromptFixture("agy-1.5.27-typed-plain.txt");
+    const latest = () => latestAgentStateFrame(harness);
+    const refresh = async (screen: string | typeof UNREADABLE_PANE) => {
+      now += QUESTION_TRACKING_INTERVAL_MS;
+      harness.reader.unreadablePanes.clear();
+      if (screen === UNREADABLE_PANE) harness.reader.unreadablePanes.add(PANE_ID);
+      else harness.reader.screens.set(PANE_ID, screen);
+      harness.source.emit(snapshot);
+      await clock.flush();
+      return latest();
+    };
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, empty);
+      harness.source.emit(snapshot);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+      const idle = latest();
+      assert.equal(idle?.state, "waiting");
+      const reads = harness.reader.requestCountFor(PANE_ID);
+      assert.deepEqual(await refresh(UNREADABLE_PANE), idle);
+      assert.deepEqual(await refresh(draft), idle);
+      assert.deepEqual(await refresh(draft), idle);
+      assert.deepEqual(await refresh(PLAIN_SHELL_SCREEN), idle);
+      assert.equal(harness.reader.requestCountFor(PANE_ID), reads + 4);
+      assert.equal((await refresh(UNREADABLE_PANE))?.unknownReason, "screen-unreadable");
+      assert.equal((await refresh(empty))?.state, "waiting");
+      assert.equal((await refresh(PLAIN_SHELL_SCREEN))?.state, "waiting");
+      assert.equal((await refresh(PLAIN_SHELL_SCREEN))?.unknownReason, "prompt-unrecognized");
+    } finally {
+      harness.close();
+    }
+  });
+});
+
 void test("a status event without readiness cannot use the previous list's ready signal", async () => {
   await withFakeClock(async clock => {
     const harness = createQuestionHarness();

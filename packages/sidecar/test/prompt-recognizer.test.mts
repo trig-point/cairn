@@ -6,7 +6,7 @@ import { claudeFooterShowing, promptPermissionMode, recognizeClaudeDraft, recogn
 import * as answer from "../src/answer/index.ts";
 import { readPromptFixture } from "./feed-question-harness.mts";
 
-type FixtureReading = Readonly<{ fileName: string; agentKind: SupportedAgentKind; emptyPrompt: boolean; turnInProgress?: true }>;
+type FixtureReading = Readonly<{ fileName: string; agentKind: SupportedAgentKind; emptyPrompt: boolean; turnInProgress?: true; backgroundTask?: "running" | "unclear" | "passive" }>;
 
 // Written out by hand from the captures' README, not derived from the recognizer.
 const FIXTURE_READINGS: readonly FixtureReading[] = [
@@ -18,7 +18,13 @@ const FIXTURE_READINGS: readonly FixtureReading[] = [
   { fileName: "agy-mid-redraw-plain.txt", agentKind: "gemini", emptyPrompt: false },
   { fileName: "agy-1.5.27-done-plain.txt", agentKind: "gemini", emptyPrompt: true },
   { fileName: "agy-1.5.27-approval-plain.txt", agentKind: "gemini", emptyPrompt: false },
-  { fileName: "agy-task-strip-plain.txt", agentKind: "gemini", emptyPrompt: true },
+  { fileName: "agy-background-command-derived-plain.txt", agentKind: "gemini", emptyPrompt: true, backgroundTask: "running" },
+  { fileName: "agy-background-subagent-derived-plain.txt", agentKind: "gemini", emptyPrompt: true, backgroundTask: "running" },
+  { fileName: "agy-background-clipped-derived-plain.txt", agentKind: "gemini", emptyPrompt: true, backgroundTask: "unclear" },
+  { fileName: "agy-background-failed-derived-plain.txt", agentKind: "gemini", emptyPrompt: true, backgroundTask: "unclear" },
+  { fileName: "agy-background-draft-derived-plain.txt", agentKind: "gemini", emptyPrompt: false, backgroundTask: "running" },
+  { fileName: "agy-background-hidden-derived-plain.txt", agentKind: "gemini", emptyPrompt: true, backgroundTask: "unclear" },
+  { fileName: "agy-task-strip-plain.txt", agentKind: "gemini", emptyPrompt: true, backgroundTask: "passive" },
   { fileName: "agy-task-strip-queued-turn-plain.txt", agentKind: "gemini", emptyPrompt: false, turnInProgress: true },
   { fileName: "muse-1.4.25-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
   { fileName: "muse-1.4.28-empty-plain.txt", agentKind: "muse", emptyPrompt: true },
@@ -169,6 +175,9 @@ void test("every captured prompt screen reads as the README says, and the table 
       reading.turnInProgress === true,
       `${reading.fileName} turn in progress`,
     );
+    if (reading.backgroundTask !== undefined) {
+      assert.equal(answer.classifyGeminiTaskStrip(readPromptFixture(reading.fileName)), reading.backgroundTask, reading.fileName);
+    }
   }
   // The working footer is agy's own; another kind never reads it as a running turn.
   assert.equal(recognizeTurnInProgress(readPromptFixture("agy-1.5.27-working-plain.txt"), "muse"), false);
@@ -181,6 +190,24 @@ void test("a Gemini empty composer permits multiple styled background task rows"
     .replace("1 task(s)", "2 task(s)");
   assert.notEqual(multipleTasks, screen);
   assert.equal(recognizeEmptyPrompt(multipleTasks, "gemini"), true);
+});
+
+void test("Gemini background recognition needs visible work in a complete bordered strip", () => {
+  const passive = readPromptFixture("agy-task-strip-plain.txt");
+  const [upper, composer, lower, timer, strip, footer] = passive.trimEnd().split("\n");
+  assert.ok(upper && composer && lower && timer && strip && footer);
+  const screen = (...rows: string[]) => rows.join("\n");
+  const command = timer.replace("8m timer", "watch build");
+  assert.equal(answer.classifyGeminiTaskStrip(passive.replace("8m", "1h 30m")), "passive");
+  assert.equal(answer.classifyGeminiTaskStrip(passive.replace("8m timer", "cron (every 20 minutes)")), "passive");
+  assert.equal(answer.classifyGeminiTaskStrip(screen(command, upper, composer, lower, timer, strip, footer)), "passive");
+  assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, footer)), "unclear");
+  assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, command, strip, footer.replace("1 task(s)", "2 tasks"))), "running");
+  assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, command, timer, strip, footer.replace("1 task(s)", "2 task(s)"))), "running");
+  assert.equal(answer.classifyGeminiTaskStrip(passive.replace("\n>\n", "\n> draft text\n")), "unclear");
+  assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, command, "+ 1 more", strip, footer)), undefined);
+  assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, ...Array<string>(9).fill(command), strip, footer)), undefined);
+  assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, "● missing timestamp running", strip, footer)), undefined);
 });
 
 void test("Gemini task-strip recognition refuses screens without a proven empty composer", () => {

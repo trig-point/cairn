@@ -45,11 +45,11 @@ export function railWord(row: StatusWordRow): AgentWord {
   return { word: WAITING_ON_RUN_WORD, tone: read.tone, title: `${WAITING_ON_RUN_WORD}: ${detail}`, run: { label: run.label, age } };
 }
 
-/** An orchestrator's card speaks only of itself: a turn or a shell of its own is "working". */
+/** An orchestrator's card speaks only of itself: a turn or a background task of its own is "working". */
 export function ownWord(row: StatusWordRow): AgentWord {
   const read = railWord(row);
   if (read.word === "working") return { word: "working", tone: "ok", title: "working: a turn is running" };
-  if (read.word === "background") return { word: "working", tone: "ok", title: "working: its own shell is running" };
+  if (read.word === "background") return { word: "working", tone: "ok", title: "working: its own background task is running" };
   // A pull request is a lane's work; the orchestrator itself is at rest.
   if (read.word === "in PR") return { word: "idle", tone: "ink-2", title: "idle" };
   return read;

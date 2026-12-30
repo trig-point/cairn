@@ -25,7 +25,7 @@ import { DEFAULT_PANE_READ_LINES } from "@cairn/contract/config";
 import { readMusePrompt } from "@cairn/contract/fleet";
 import { CODEX_ELAPSED_SOURCE, CODEX_WIDGET_SUBMIT_PATTERN, CODEX_QUEUE_HEADING_PATTERN, CODEX_QUEUE_COUNT_PATTERN, CODEX_QUEUE_OPEN_HINT_PATTERN, CODEX_QUEUE_SUBMIT_PATTERN, CODEX_STATUS_PARAGRAPH_PATTERN, CODEX_APPROVAL_FOOTER, Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { CODEX_PROMPT_GLYPH, CODEX_TAIL_ROWS, lastCodexPromptRow, PLAIN_RULE_PATTERN } from "../codex-composer.ts";
-import { GEMINI_TASK_ROW, geminiActivity, isGeminiTurnFooter } from "@cairn/connector";
+import { GEMINI_TASK_ROW, MAX_GEMINI_TASK_ROWS, geminiActivity, isGeminiTurnFooter } from "@cairn/connector";
 import type {
   AgentQuestionAnswerMessage,
   AgentStateMessage,
@@ -1551,7 +1551,8 @@ function isCodexEmptyPrompt(rows: readonly PromptRow[]): boolean {
 
 const GEMINI_IDLE_FOOTER = /^\? for shortcuts\s+\S/u;
 const GEMINI_MODEL_EFFORT_FOOTER = /^Gemini \d+(?:\.\d+)*(?: [A-Za-z][A-Za-z0-9-]*)+ · (?:none|low|medium|high|xhigh|max)$/u;
-const MAX_GEMINI_TASK_ROWS = 8;
+const GEMINI_TASK_COUNT_SUFFIX = / · (\d+) task(?:s|\(s\))?(?: · \/tasks)?$/u;
+const GEMINI_PASSIVE_TASK = /^(?:(?:\d+[dhms])(?:\s*\d+[dhms])* timer|cron \([^)]+\)) running$/u;
 
 function parseGeminiComposer(rows: readonly PromptRow[]) {
   const footer = rows.at(-1)?.text;
@@ -1582,7 +1583,8 @@ function parseGeminiComposer(rows: readonly PromptRow[]) {
   }
 
   const { hasSpinner, hasQueuedRow } = geminiActivity(rows.map(({ text }) => text), upperRuleIndex);
-  return { footer, composer, hasSpinner, hasTaskStrip, hasQueuedRow };
+  const taskRows = rows.slice(firstTaskIndex, footerRuleIndex).map(({ text }) => text);
+  return { footer, composer, hasSpinner, hasTaskStrip, hasQueuedRow, taskRows };
 }
 
 export function geminiTaskStripShowing(paneText: string): boolean {
@@ -1593,6 +1595,25 @@ function geminiTurnEvidence(frame: NonNullable<ReturnType<typeof parseGeminiComp
   return isGeminiTurnFooter(frame.footer) || frame.hasSpinner || frame.hasQueuedRow;
 }
 
+/** Reads only the tasks inside agy's bordered strip. */
+export function classifyGeminiTaskStrip(paneText: string): "running" | "passive" | "unclear" | undefined {
+  const frame = parseGeminiComposer(promptRows(paneText));
+  if (frame === undefined || geminiTurnEvidence(frame)
+    || (frame.composer !== ">" && !frame.composer.startsWith("> "))) return undefined;
+
+  const taskCount = GEMINI_TASK_COUNT_SUFFIX.exec(frame.footer);
+  if (!frame.hasTaskStrip && taskCount === null) return undefined;
+  const footerWithoutTasks = taskCount === null ? frame.footer : frame.footer.slice(0, taskCount.index);
+  if (!GEMINI_IDLE_FOOTER.test(footerWithoutTasks) && !GEMINI_MODEL_EFFORT_FOOTER.test(footerWithoutTasks)) return "unclear";
+
+  const tasks = frame.taskRows.map(row => row.replace(GEMINI_TASK_ROW, ""));
+  const nonPassive = tasks.filter(task => !GEMINI_PASSIVE_TASK.test(task));
+  if (nonPassive.some(task => /\srunning$/u.test(task))) return "running";
+  if (nonPassive.length > 0 || (taskCount !== null && Number(taskCount[1]) > tasks.length)
+    || frame.composer !== ">") return "unclear";
+  return "passive";
+}
+
 export function recognizeGeminiWorkingEmptyPrompt(paneText: string): boolean {
   const frame = parseGeminiComposer(promptRows(paneText));
   return frame !== undefined && frame.composer === ">" && geminiTurnEvidence(frame);
@@ -1601,7 +1622,7 @@ export function recognizeGeminiWorkingEmptyPrompt(paneText: string): boolean {
 export function recognizeGeminiIdleDraft(paneText: string): boolean {
   const frame = parseGeminiComposer(promptRows(paneText));
   return frame !== undefined && (GEMINI_IDLE_FOOTER.test(frame.footer) || GEMINI_MODEL_EFFORT_FOOTER.test(frame.footer))
-    && !frame.hasSpinner && !frame.hasQueuedRow && !frame.hasTaskStrip
+    && !frame.hasSpinner && !frame.hasQueuedRow && !frame.hasTaskStrip && !GEMINI_TASK_COUNT_SUFFIX.test(frame.footer)
     && frame.composer.startsWith("> ") && frame.composer.slice(2).trim().length > 0;
 }
 

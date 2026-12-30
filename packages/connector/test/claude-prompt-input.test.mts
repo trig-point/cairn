@@ -412,6 +412,16 @@ void test("promptStandsInLine rejects trailing-suffix matches and embedded Codex
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars] extra", RULE].join("\n"), fiveK), "unclear");
 });
 
+void test("Gemini delivery recognizes a bordered strip through eight tasks and refuses nine", () => {
+  const source = sidecarPromptScreen("agy-task-strip-plain");
+  const task = "  ● [01:16:54] 8m timer running";
+  assert.ok(source.includes(task));
+  const withTasks = (count: number) => source.replace(task, Array<string>(count).fill(task).join("\n"))
+    .replace("1 task(s)", `${count} task(s)`);
+  assert.equal(readDeliveryScreen("gemini", withTasks(8)).state, "empty");
+  assert.equal(readDeliveryScreen("gemini", withTasks(9)).state, "unclear");
+});
+
 void test("agy's turn shows by its spinner, queued row or footer, over a task strip too", () => {
   const rule = "─".repeat(60);
   const screen = (above: string, footer: string, strip: readonly string[] = []) =>
