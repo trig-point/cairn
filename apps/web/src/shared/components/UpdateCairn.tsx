@@ -3,7 +3,18 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { checkOffered, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, updateReason, type MachineUpdateRun } from "@cairn/contract";
 
-import { isUpdateShown, updateOffer, useMachineUpdateClient, useMachineUpdateView, useSeenUpdates, useShownUpdates, type UpdatableMachine } from "../fleet/machine-updates.ts";
+import {
+  isUpdateShown,
+  updatedBuildLabel,
+  updateOffer,
+  useMachineUpdateClient,
+  useMachineUpdateView,
+  useSeenUpdates,
+  useShownUpdates,
+  useUpdateExpiryNow,
+  type SeenUpdate,
+  type UpdatableMachine,
+} from "../fleet/machine-updates.ts";
 import type { MachineFeed } from "../fleet/model.ts";
 
 function CopyUpdateCommand({ command }: Readonly<{ command: string }>): React.JSX.Element {
@@ -96,16 +107,22 @@ function UpdateOutput({ run }: Readonly<{ run: MachineUpdateRun }>): React.JSX.E
   );
 }
 
-/** The run this browser last saw going on the machine. */
-function useSeenRun(nodeId: string | undefined, run: MachineUpdateRun | undefined): string | undefined {
+/** The run this browser last saw going on the machine, and when it reached "updated". */
+function useSeenRun(nodeId: string | undefined, run: MachineUpdateRun | undefined): SeenUpdate | undefined {
   const see = useSeenUpdates((state) => state.see);
+  const markCompleted = useSeenUpdates((state) => state.markCompleted);
   const seen = useSeenUpdates((state) => run === undefined ? undefined : state.seen[run.nodeId]);
-  const going = run !== undefined && ["unfinished", "waiting", "checking"].includes(machineUpdateOutcome(run));
-  const goingRunId = going ? run.id : undefined;
+  const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
+  const going = outcome === "unfinished" || outcome === "waiting" || outcome === "checking";
+  const goingRunId = run !== undefined && going ? run.id : undefined;
+  const completedRunId = run !== undefined && outcome === "updated" && seen?.runId === run.id && seen.completedAt === undefined ? run.id : undefined;
   // Never on the mark itself: where storage cannot be written, two updates would rewrite each other's for good.
   useEffect(() => {
     if (goingRunId !== undefined && nodeId !== undefined) see(nodeId, goingRunId);
   }, [goingRunId, nodeId, see]);
+  useEffect(() => {
+    if (completedRunId !== undefined && nodeId !== undefined) markCompleted(nodeId, completedRunId);
+  }, [completedRunId, nodeId, markCompleted]);
   return seen;
 }
 
@@ -139,8 +156,10 @@ function UpdateOffer({ machine, offer, failure }: Readonly<{
  */
 export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>): React.JSX.Element | null {
   const view = useMachineUpdateView();
+  const dismiss = useSeenUpdates((state) => state.dismiss);
   const run = view?.runs.find(({ nodeId }) => nodeId === machine.machine);
   const seen = useSeenRun(machine.machine, run);
+  const now = useUpdateExpiryNow(run === undefined ? undefined : [run]);
   const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
   const standing = machineUpdateStanding(machine, run);
   if (standing === undefined) return null;
@@ -155,7 +174,21 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
       </span>
     );
   }
-  if (standing.kind === "updated") return run !== undefined && isUpdateShown(run, seen) ? <span role="status">Updated</span> : null;
+  if (standing.kind === "updated") {
+    if (run === undefined || !isUpdateShown(run, seen, now)) return null;
+    return (
+      <span className="inline-flex flex-wrap items-center gap-2 text-ok" data-update-standing="updated">
+        <span role="status">{updatedBuildLabel(run)}</span>
+        <button
+          type="button"
+          className="button-quiet pointer-coarse:min-h-[44px]"
+          onClick={() => dismiss(run.nodeId, run.id)}
+        >
+          Dismiss
+        </button>
+      </span>
+    );
+  }
   if (standing.failure === undefined && machine.machine === undefined) return null;
   return <UpdateOffer machine={machine} offer={updateOffer(machine, run)} failure={standing.failure} />;
 }
@@ -166,7 +199,7 @@ export function MachineUpdateLines({ feeds }: Readonly<{ feeds: readonly Machine
   const listed = feeds.filter(({ machine }) => shown.has(machine));
   if (listed.length === 0) return null;
   return (
-    <ul className="m-0 grid list-none gap-2 p-0 py-2 text-step--1" aria-label="Machine updates">
+    <ul className="m-0 grid list-none gap-2 p-0 py-2 text-step--1 text-ink" aria-label="Machine updates">
       {listed.map((feed) => (
         <li key={feed.machine} className="flex flex-wrap items-center gap-2">
           <strong>{feed.machineName ?? feed.machine}</strong>
