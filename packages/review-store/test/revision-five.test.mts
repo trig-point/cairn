@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import { checkReviewHistory, createReviewHistory, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readScorecardSnapshot } from "../src/index.ts";
+import { checkReviewHistory, createReviewHistory, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readScorecardSnapshot, REVIEW_HISTORY_CHANGED_FROM } from "../src/index.ts";
 import { choiceDefinition } from "../src/judge-owner.ts";
 import { checkParity, type LegacyReader } from "../src/parity.mts";
 import type { ReviewRoundInput } from "../src/round/index.ts";
@@ -377,6 +377,7 @@ void test("matches the pinned revision-five timeout totals and seat metadata", (
 });
 
 void test("creates fresh review_seat with nullable asked_effort and migrates pre-migration stores idempotently", (context) => {
+  assert.deepEqual([...REVIEW_HISTORY_CHANGED_FROM].sort(), ["2", "5"]);
   const root = mkdtempSync(join(tmpdir(), "review-asked-effort-"));
   context.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -440,5 +441,32 @@ void test("creates fresh review_seat with nullable asked_effort and migrates pre
     } finally {
       afterReader.close();
     }
+  }
+});
+
+void test("checks parity on a read-only pre-migration revision-five backup without asked_effort", async (context) => {
+  const preMigrationRevFive = pinnedDdl.replace("        asked_effort TEXT,\n", "");
+  assert.notEqual(preMigrationRevFive, pinnedDdl);
+  const options = fixture(context, preMigrationRevFive);
+  const seed = options.openSql();
+  seed.exec(`INSERT INTO review_round
+    (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator, comparable, comparability_reason, changed_files_json, payload_json)
+    VALUES ('pre-mig-round', 'pr:9', 'owner/repo', 'head', '2026-12-01T00:00:00.000Z', 'judge', 1, '', '[]', '{}');
+    INSERT INTO review_seat
+    (round_key, seat_id, outcome_status, verdict, inspected_json, has_inspected_scope, charges_model_quality, in_model_hit_rate, excluded_from_integrity, charges_harness)
+    VALUES ('pre-mig-round', 'codex', 'reviewed', 'pass', '[]', 1, 1, 1, 0, 0);
+    INSERT INTO review_event
+    (round_key, ordinal, component, seat_id, verdict, event_json)
+    VALUES ('pre-mig-round', 0, 'critic:codex', 'codex', 'pass', '{}');`);
+  const copy = await protectedCopy(options, "pre-migration-copy.db");
+  const world = legacyWithoutOptionalRows(copy);
+  try {
+    const result = await checkParity(copy, () => world.legacy);
+    assert.deepEqual(result.tableMismatches, []);
+    assert.deepEqual(result.counts?.review_seat, { legacy: 1, cairn: 1 });
+    assert.equal(result.ok, true);
+    assert.equal(result.stage, "complete");
+  } finally {
+    world.close();
   }
 });

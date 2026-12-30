@@ -3472,3 +3472,33 @@ void test("persists normalized seat asked_effort from direct rounds and panel ru
   const repeat = call("review_findings_record", { runId: "effort-panel-run", findings: [] }) as Recorded;
   assert.equal(repeat.status, "already_recorded");
 });
+
+void test("treats repeating review_findings_record on a pre-upgrade payload without askedEffort as already_recorded", (context) => {
+  const { sql, call } = storeCalls(context);
+  const timed = { durationSource: "measured", timedOut: false };
+  assert.equal(call("review_run_record", panelRun({
+    runId: "pre-upgrade-effort-run",
+    commit: "d".repeat(40),
+    seats: [
+      panelSeat(sol, "VERDICT: SHIP", { ...timed, askedEffort: "xhigh" }),
+      panelSeat("sonnet", "VERDICT: SHIP", { ...timed, askedModel: "sonnet", askedEffort: "medium" }),
+    ],
+    setUp: [{ seatId: sol, state: "set-up" }],
+  })).status, "recorded");
+  const initial = call("review_findings_record", { runId: "pre-upgrade-effort-run", findings: [] }) as Recorded;
+  assert.equal(initial.status, "recorded");
+  assert.ok(typeof initial.roundKey === "string");
+
+  // Simulate a round recorded before askedEffort was added to round census payloads.
+  const stored = sql.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(initial.roundKey) as { payload_json: string };
+  const parsed = JSON.parse(stored.payload_json) as { census: Record<string, unknown>[] };
+  for (const entry of parsed.census) Reflect.deleteProperty(entry, "askedEffort");
+  sql.prepare("UPDATE review_round SET payload_json = ? WHERE round_key = ?").run(JSON.stringify(parsed), initial.roundKey);
+  sql.prepare("UPDATE review_seat SET asked_effort = NULL WHERE round_key = ?").run(initial.roundKey);
+
+  const repeated = call("review_findings_record", { runId: "pre-upgrade-effort-run", findings: [] }) as Recorded;
+  assert.equal(repeated.status, "already_recorded");
+  assert.equal(repeated.roundKey, initial.roundKey);
+  const roundCount = (sql.prepare("SELECT COUNT(*) AS count FROM review_round").get() as { count: number }).count;
+  assert.equal(roundCount, 1);
+});

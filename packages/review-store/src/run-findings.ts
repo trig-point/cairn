@@ -134,7 +134,7 @@ function nextLabel(database: DatabaseSync, { machine, runId }: StoredRun): strin
 function compared(payloadJson: string): string {
   const payload = JSON.parse(unstampedPayload(payloadJson)) as ReviewRoundInput;
   return JSON.stringify({ ...payload, correlationId: undefined, supersedesRoundKey: undefined, adjudicator: undefined, roundVerdict: undefined, neonVotes: undefined,
-    selectedSeatIds: payload.selectedSeatIds?.map(sentName), census: payload.census.map((entry) => ({ ...entry, seatId: sentName(entry.seatId) })),
+    selectedSeatIds: payload.selectedSeatIds?.map(sentName), census: payload.census.map((entry) => ({ ...entry, askedEffort: undefined, seatId: sentName(entry.seatId) })),
     findings: payload.findings.map((finding) => ({ ...finding, foundBy: sentName(finding.foundBy), corroboratedBy: finding.corroboratedBy.map(sentName) })) });
 }
 

@@ -63,6 +63,7 @@ export function* iterateHistoryRows(
 function readWithin<Result>(database: DatabaseSync, read: (history: HistoryRead) => Result, revisionFive = false): Result {
   const iterators = new Set<IterableIterator<unknown>>();
   let active = true;
+  let seatHasAskedEffort: boolean | undefined;
   const requireActive = () => {
     if (!active) throw new ReviewHistoryError("invalid-use", "Review history transaction has ended");
   };
@@ -70,7 +71,7 @@ function readWithin<Result>(database: DatabaseSync, read: (history: HistoryRead)
     requireActive();
     const projection = revisionFive && table === "review_round"
       ? revision5Schema.review_round
-      : table === "review_seat" && hasReviewSeatAskedEffortColumn(database)
+      : table === "review_seat" && (seatHasAskedEffort ??= hasReviewSeatAskedEffortColumn(database))
         ? revision5Schema.review_seat
         : historySchema[table];
     const rows = iterateHistoryRows(database, table, projection, columns, values) as IterableIterator<HistoryRow<Table>>;
