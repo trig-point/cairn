@@ -1723,7 +1723,8 @@ function replayFacts(row: Row, browser: boolean, recovered?: AgentSpawnedMessage
   const refusal = reason !== undefined ? undefined
     : paneGoneText(row) ?? row.refusal ?? row.failure?.reason ?? (row.phase === "done" && reply === undefined ? "Start no longer pending" : undefined);
   const dispatch = row.failure?.reason === refusal ? row.failure?.dispatch : undefined;
-  const ended = paneGoneText(row) !== undefined || row.failure?.kind === "exited";
+  const ended = paneGoneText(row) !== undefined || row.failure?.kind === "exited"
+    || (!browser && reply === undefined && row.failure?.kind === "no-write");
   return { nodeId, ...(reply === undefined ? {} : { reply }),
     ...(refusal === undefined ? {} : { refusal }), ...(dispatch === undefined ? {} : { dispatch }),
     ...(failure === undefined ? {} : { failure }), ...(reason === undefined ? {} : { reason }),
