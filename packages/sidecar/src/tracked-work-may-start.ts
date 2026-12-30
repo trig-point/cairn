@@ -59,13 +59,13 @@ type Lifted = Readonly<{ reasons: readonly StartReason[]; left: readonly StartRe
 async function liftedOf(options: MayStartOptions, key: string, signal: AbortSignal): Promise<Lifted | "not-read" | undefined> {
   try {
     const lifts = options.lifts?.list().filter(({ takenBack }) => takenBack === undefined) ?? [];
-    if (!lifts.some(({ ticket }) => ticket === key)) return undefined;
+    if (!lifts.some(({ subject, ticket }) => subject.kind === "start" && ticket === key)) return undefined;
     // Half the time at most, so the ticket's own hold can still be named. The read answers with what it has by then.
     const half = new AbortController();
     const cancel = options.schedule(MAY_START_LIMIT_MS / 2, () => half.abort());
     const { issue, reasons, unread } = await createStartReasons(options)(key, AbortSignal.any([signal, half.signal])).finally(cancel);
     if (issue === undefined) return "not-read";
-    const mine = lifts.filter(({ subject }) => subject.connectionId === issue.connectionId && subject.issueId === issue.issueId);
+    const mine = lifts.filter(({ subject }) => subject.kind === "start" && subject.connectionId === issue.connectionId && subject.issueId === issue.issueId);
     const coversPlan = mine.some(({ reasons }) => reasons.some(({ reason }) =>
       reason.kind === "plan-task" || reason.kind === "wait" && reason.where === "plan"));
     if (coversPlan && unread.some(({ kind, source }) => {

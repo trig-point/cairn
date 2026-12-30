@@ -1,10 +1,12 @@
 import { MAY_START_LIMIT_MS, type LinearTicket, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
+import type { MergeReason, MergeStopSubject } from "@cairn/contract/lifted-stops";
 import type { ExternalRef, ScopeFor, SourceSnapshot } from "@cairn/contract/tracked-work";
 import { readMergeReview, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
+import type { LiftedStopStore } from "./lifted-stops.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
 import { readReadinessChecks, type CommitAddress } from "./readiness-checks-reader.ts";
-import { mayMerge } from "./may-merge.ts";
+import { evaluateMayMerge } from "./may-merge.ts";
 import { filedAddress, presentAddress, storedRepositoryNames } from "./repository-names.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
@@ -22,16 +24,19 @@ type Link = Readonly<{ key: string; readAt: string }>;
 type Ticket = Readonly<{ kind: "no-stored-link" }> | Readonly<{ kind: "linked"; link: Link; state: Fact<LinearTicket>; otherLinksNotRead?: string }>;
 type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
 
-type FreshPullReading = NotRead
+export type FreshPullReading = NotRead
   | Readonly<{ kind: "changed"; firstCommit: string; lastCommit: string; firstBranch: string; lastBranch: string }>
   | Readonly<{ kind: "reading"; commit: string; branch: string; headReadAt: string; verifiedAt: string;
-      required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket>; mayMerge: MayMergeAnswer }>;
+      required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket>;
+      mayMerge: MayMergeAnswer; rawReasons?: readonly MergeReason[] }>;
 
 export type ReadPullNow = (repository: string, number: number, meter?: Meter) => Promise<FreshPullReading>;
 type Options = Readonly<{
   github: Pick<GitHubMergeReader, "freshSource" | "verifyPullHead"> | undefined;
   reviews: HostReviewRead | undefined;
   store: () => TrackedWorkStore | undefined;
+  lifts?: Pick<LiftedStopStore, "list"> | undefined;
+  onReading?: ((repository: string, number: number, reading: FreshPullReading) => void) | undefined;
   linkScopesToRead: (project: ExternalRef) => readonly { issueRef: ExternalRef; scope: ScopeFor<"links" | "open-links"> }[];
   ticketReads: KeptReads<TicketRead>;
   choose: (teamKey: string) => ReturnType<typeof chooseTicketConnection>;
@@ -233,9 +238,18 @@ export function createReadPullNow(options: Options): ReadPullNow {
       if (address.head !== last.value.head || address.base !== last.value.base) {
         return { kind: "changed", firstCommit: address.head, lastCommit: last.value.head, firstBranch: address.base, lastBranch: last.value.base };
       }
-      return { kind: "reading", commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
+      const subject: MergeStopSubject = {
+        kind: "merge", repository: present, number: address.number, targetBranch: address.base, commit: address.head.toLowerCase(),
+      };
+      const lifts = readSubjectLifts(options.lifts, subject, options.diagnostics);
+      const evaluated = evaluateMayMerge({ headReadAt: first.readAt, required, checks, review: reviewFact, lifts });
+      const result: FreshPullReading = {
+        kind: "reading", commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
         required, checks, review: displayReview(reviewFact), ticket: ticketFact,
-        mayMerge: mayMerge({ headReadAt: first.readAt, required, checks, review: reviewFact }) };
+        mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,
+      };
+      options.onReading?.(present, address.number, result);
+      return result;
     } finally {
       cancelSources();
       cancel();
@@ -243,4 +257,19 @@ export function createReadPullNow(options: Options): ReadPullNow {
       running--;
     }
   };
+}
+
+/** Fail closed: an unreadable lifts store never lets a waiting commit merge. */
+function readSubjectLifts(
+  lifts: Options["lifts"],
+  subject: MergeStopSubject,
+  diagnostics: Options["diagnostics"],
+) {
+  if (lifts === undefined) return [];
+  try {
+    return lifts.list(subject);
+  } catch (error: unknown) {
+    diagnostics(error);
+    return [];
+  }
 }

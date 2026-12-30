@@ -1,4 +1,5 @@
 import { READINESS_CHECK_NAMES, pullRequestReasonText, type JudgedCheck, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
+import { mergeReasonsLeft, type CoveringLift } from "@cairn/contract/lifted-stops";
 import { isOpenAndSerious, type MergeReview } from "@cairn/contract/review-history-tools";
 
 type Fact<Value> = { kind: "read"; value: Value; readAt: string } | { kind: "not-read"; reason: string };
@@ -11,6 +12,8 @@ type Input = Readonly<{
   checks: Fact<ReadinessChecks>;
   review: Fact<MergeReview>;
   ownCheckAppId?: number | null;
+  /** Active or historical lifts for this pull request, target branch and commit. */
+  lifts?: readonly CoveringLift[];
 }>;
 
 const ruleVersion = 1;
@@ -124,17 +127,27 @@ function passingReceipt({ number, head, targetBranch, basis, repair }: MergeRevi
     && receipt.reviewed === basis?.reviewed && receipt.reviewDigest === basis.reviewDigest ? receipt : undefined;
 }
 
-export function mayMerge(input: Input): MayMergeAnswer {
-  const reasons = checkReasons(input);
+export function evaluateMayMerge(input: Input): Readonly<{ answer: MayMergeAnswer; rawReasons: readonly Reason[] }> {
+  const rawReasons = checkReasons(input);
   const review = reviewReason(input.review);
-  if (review !== undefined) reasons.push(review);
-  const conflict = reasons.some(({ kind }) => kind === "conflict");
+  if (review !== undefined) rawReasons.push(review);
+  const reasons = input.lifts === undefined || input.lifts.length === 0 ? rawReasons : mergeReasonsLeft(rawReasons, input.lifts).left;
+  const conflict = rawReasons.some(({ kind }) => kind === "conflict");
   const reads = [input.headReadAt, ...[input.review, input.checks, ...conflict ? [] : [input.required]]
     .flatMap((fact) => fact.kind === "read" ? [fact.readAt] : [])];
   const factsAt = reads.reduce((oldest, at) => Date.parse(at) < Date.parse(oldest) ? at : oldest);
   const stored = input.review.kind === "read" ? input.review.value : undefined;
   const declaredWrong = stored?.findings.flatMap((finding) =>
     finding.declaredWrong === undefined ? [] : [{ ...findingDetails(finding), ...finding.declaredWrong }]) ?? [];
-  return { answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion, factsAt, watchingOnly: true,
-    note: "Watching only. Review need and size were not checked.", declaredWrong, declinedHolds: stored?.declinedHolds ?? [] };
+  return {
+    rawReasons,
+    answer: {
+      answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion, factsAt, watchingOnly: true,
+      note: "Watching only. Review need and size were not checked.", declaredWrong, declinedHolds: stored?.declinedHolds ?? [],
+    },
+  };
+}
+
+export function mayMerge(input: Input): MayMergeAnswer {
+  return evaluateMayMerge(input).answer;
 }

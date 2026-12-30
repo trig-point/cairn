@@ -46,7 +46,36 @@ const SAMPLE_STOPS: LiftedStops = {
       workBegan: false,
     },
   ],
-  lifts: [],
+  waitingPullRequests: [
+    {
+      repository: "trig-point/cairn",
+      number: 1564,
+      targetBranch: "main",
+      commit: "5a6cc68900a6a829e9fde9be45036bb79aecbf88",
+      reasons: ["ci-result failed"],
+      factsAt: "2026-12-29T18:10:00.000Z",
+    },
+  ],
+  lifts: [
+    {
+      id: "lift-merge-1",
+      subject: {
+        kind: "merge",
+        repository: "trig-point/cairn",
+        number: 1521,
+        targetBranch: "main",
+        commit: "4bf02a5840000000000000000000000000000000",
+      },
+      reasons: [{
+        reason: { kind: "required-check", name: "guardrails", app: 17, checkRun: 94, workflowRun: 500, answer: "failed" },
+        text: "guardrails failed",
+      }],
+      why: "Flake verified on rerun",
+      by: "operator@cairn.invalid",
+      at: "2026-12-29T18:12:00.000Z",
+      agentStarted: null,
+    },
+  ],
 };
 
 function renderStops(data: LiftedStops): React.JSX.Element {

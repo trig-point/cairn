@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { liftedStopsSchema, reasonsLeft, stopReasonOf, stopReasonKey, type CoveringLift, type StartReason } from "../src/lifted-stops.ts";
+import {
+  liftRequestSchema, liftedStopsSchema, mergeReasonsLeft, mergeStopReasonsOf, pullRequestStopsSchema, reasonsLeft,
+  stopReasonKey, stopReasonOf, stopSubjectKey, type CoveringLift, type MergeReason, type MergeStopSubject, type StartReason,
+} from "../src/lifted-stops.ts";
 import { parseSpawnRelayReply } from "../src/fleet/spawn-relay.ts";
 
 const blocker = (issueId: string, ticket = "CAI-1"): StartReason => ({ kind: "blocker", connectionId: "c", issueId, ticket, holds: true });
@@ -53,4 +56,83 @@ void test("liftedStopsSchema carries startStops state, liftsState and per-row re
   assert.deepEqual(relayRefusal, {
     relay: 1, outcome: "refused", code: "ticket-waits", ticket: "CAI-1", message: "CAI-1 can't start yet (not dispatched)",
   });
+});
+
+void test("merge stop identities distinguish check reruns, missing-to-failed checks, review holds, finding marks, receipt causes and unliftable reasons", () => {
+  const head = "a".repeat(40);
+  const otherHead = "b".repeat(40);
+  const mergeLift = (id: string, reasons: readonly MergeReason[], takenBack?: object): CoveringLift => ({
+    id, by: "operator", reasons: reasons.flatMap((reason) => mergeStopReasonsOf(reason)), ...takenBack && { takenBack },
+  });
+
+  const failedRun101: MergeReason = {
+    kind: "required-check", missing: "ci-result failed", owner: "pull-request-agent",
+    check: { name: "ci-result", app: 17, answer: "failed", checkRun: 101, workflowRun: 500 },
+  };
+  const failedRun102: MergeReason = {
+    ...failedRun101, check: { name: "ci-result", app: 17, answer: "failed", checkRun: 102, workflowRun: 501 },
+  };
+  const missingCheck: MergeReason = {
+    kind: "required-check", missing: "ci-result has no result on this commit", owner: "pull-request-agent",
+    check: { name: "ci-result", app: 17, answer: "missing" },
+  };
+  assert.equal(mergeReasonsLeft([failedRun101], [mergeLift("c1", [failedRun101])]).left.length, 0);
+  assert.equal(mergeReasonsLeft([failedRun102], [mergeLift("c1", [failedRun101])]).left.length, 1);
+  assert.equal(mergeReasonsLeft([failedRun101], [mergeLift("c2", [missingCheck])]).left.length, 1);
+
+  const holdA = { commit: head, machine: "m1", runId: "r1", reviewer: "codex" };
+  const holdB = { commit: head, machine: "m1", runId: "r2", reviewer: "claude" };
+  const reviewHold: MergeReason = {
+    kind: "review", missing: "The head review is held", owner: "pull-request-agent",
+    reviewed: head, openHolds: [holdA, holdB], unrecordedRuns: [],
+  };
+  const reviewReordered: MergeReason = { ...reviewHold, openHolds: [holdB, holdA] };
+  const reviewWithUnrecorded: MergeReason = { ...reviewHold, unrecordedRuns: [{ commit: head, machine: "m1", runId: "r3" }] };
+  assert.equal(mergeReasonsLeft([reviewReordered], [mergeLift("r1", [reviewHold])]).left.length, 0);
+  assert.equal(mergeReasonsLeft([reviewWithUnrecorded], [mergeLift("r1", [reviewHold])]).left.length, 1);
+
+  const findingOne = { commit: head, round: "round-1", id: "f1", summary: "Fix auth", critical: false, touches: ["security" as const] };
+  const findingTwo = { commit: head, round: "round-1", id: "f2", summary: "Fix lock", critical: true, touches: ["concurrency" as const] };
+  const findingsReason: MergeReason = {
+    kind: "serious-findings", missing: "Answer the open serious findings", owner: "pull-request-agent", findings: [findingOne, findingTwo],
+  };
+  const partial = mergeReasonsLeft([findingsReason], [mergeLift("f1", [{ ...findingsReason, findings: [findingOne] }])]);
+  assert.deepEqual(partial.left[0]?.findings?.map(({ id }) => id), ["f2"]);
+  const upgraded: MergeReason = { ...findingsReason, findings: [{ ...findingOne, critical: true }] };
+  assert.equal(mergeReasonsLeft([upgraded], [mergeLift("f1", [{ ...findingsReason, findings: [findingOne] }])]).left.length, 1);
+
+  const repairOffline: MergeReason = {
+    kind: "repair-check", missing: "Could not read the repair check (offline)", owner: "orchestrator",
+    repair: { result: "not-read", cause: "offline", pr: 7, head, targetBranch: "main", reviewDigest: "d1" },
+  };
+  const repairCorrupt: MergeReason = { ...repairOffline, repair: { ...repairOffline.repair!, cause: "corrupt" } };
+  assert.equal(mergeReasonsLeft([repairOffline], [mergeLift("p1", [repairOffline])]).left.length, 0);
+  assert.equal(mergeReasonsLeft([repairCorrupt], [mergeLift("p1", [repairOffline])]).left.length, 1);
+
+  for (const unliftable of [
+    { kind: "conflict", missing: "Resolve the merge conflict", owner: "pull-request-agent" },
+    { kind: "mergeable-unknown", missing: "GitHub is still determining whether the pull request can merge", owner: "github-ci" },
+    { kind: "in-merge-queue", missing: "GitHub is processing the pull request in the merge queue", owner: "github-ci" },
+    { kind: "required-checks-not-read", missing: "Could not read branch rules", owner: "github-ci" },
+    { kind: "checks-not-read", missing: "Could not read required checks", owner: "github-ci" },
+    { kind: "review", missing: "Could not read the review store (offline)", owner: "orchestrator" },
+    { kind: "required-check", missing: "GitHub is still determining", owner: "github-ci", check: { name: "ci-result", app: 17, answer: "running", reason: "mergeable-unknown" } },
+  ] satisfies MergeReason[]) {
+    assert.deepEqual(mergeStopReasonsOf(unliftable), [], unliftable.kind);
+  }
+
+  const subject = (overrides: Partial<MergeStopSubject> = {}): MergeStopSubject => ({
+    kind: "merge", repository: "Trig-Point/Cairn", number: 7, targetBranch: "main", commit: head, ...overrides,
+  });
+  assert.equal(stopSubjectKey(subject()), stopSubjectKey(subject({ repository: "trig-point/cairn" })));
+  assert.notEqual(stopSubjectKey(subject()), stopSubjectKey(subject({ commit: otherHead })));
+  assert.notEqual(stopSubjectKey(subject()), stopSubjectKey(subject({ targetBranch: "release" })));
+  assert.notEqual(stopSubjectKey(subject()), stopSubjectKey(subject({ number: 8 })));
+
+  assert.equal(liftRequestSchema.safeParse({ subject: subject(), digest: "d", why: "approved" }).success, true);
+  assert.equal(liftRequestSchema.safeParse({ subject: subject(), digest: "d", why: "   " }).success, false);
+  assert.equal(pullRequestStopsSchema.safeParse({
+    repository: "trig-point/cairn", number: 7, subject: subject({ repository: "trig-point/cairn" }), digest: "d",
+    holds: [{ text: "ci-result failed", liftable: true }], unread: [], lifted: [],
+  }).success, true);
 });

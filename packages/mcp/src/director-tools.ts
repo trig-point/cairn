@@ -1413,8 +1413,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("lifted_stops", {
 		roles: LANE_STARTERS,
 		title: "Read the lifted stops",
-		description: "Returns as JSON every stop the operator lifted, newest first, with who, when, why, what it covers and whether it was taken back, " +
-			"the tickets whose newest start waits, and startStops with whether the start switch is on, off or not-read and since when. " +
+		description: "Returns as JSON every stop the operator lifted (for ticket starts and pull request commits), newest first, with who, when, why, what it covers and whether it was taken back, " +
+			"the tickets whose newest start waits, the pull requests waiting to merge, and startStops with whether the start switch is on, off or not-read and since when. " +
 			"liftsState not-read means the lifts could not be read and an empty lifts list says nothing. Only the operator can lift a stop, take a lift back or change the switch.",
 		inputSchema: agentRestartsRequestSchema.pick({}),
 		annotations: {readOnlyHint: true},

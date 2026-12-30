@@ -3,12 +3,17 @@ import test, { before } from "node:test";
 import { createElement } from "react";
 import { MutationObserver, onlineManager, QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { START_STOPS_SWITCH_API_PATH, type LiftedStops, type StartStopsSwitch } from "@cairn/contract/lifted-stops";
+import {
+  LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, START_STOPS_SWITCH_API_PATH,
+  type LiftedStops, type PullRequestStops, type StartStopsSwitch,
+} from "@cairn/contract/lifted-stops";
 
 import type { Stops } from "../src/features/lifted-stops/index.tsx";
 import type {
   liftKeys as LiftKeys,
+  liftPullRequestStop as LiftPullRequestStop,
   liftedStopsQueryOptions as LiftedStopsQueryOptions,
+  readPullRequestStops as ReadPullRequestStops,
   setStartStops as SetStartStops,
 } from "../src/features/lifted-stops/requests.ts";
 import type {
@@ -23,6 +28,8 @@ let mutationOptions: typeof StartStopsMutationOptions;
 let stopQueryKeys: typeof LiftKeys;
 let stopQueryOptions: typeof LiftedStopsQueryOptions;
 let saveStartStops: typeof SetStartStops;
+let loadPullStops: typeof ReadPullRequestStops;
+let savePullLift: typeof LiftPullRequestStop;
 
 before(async () => {
   const [stops, section, requests] = await loadWebSsrModules([
@@ -42,10 +49,14 @@ before(async () => {
     liftKeys: stopQueryKeys,
     liftedStopsQueryOptions: stopQueryOptions,
     setStartStops: saveStartStops,
+    readPullRequestStops: loadPullStops,
+    liftPullRequestStop: savePullLift,
   } = requests as {
     liftKeys: typeof LiftKeys;
     liftedStopsQueryOptions: typeof LiftedStopsQueryOptions;
     setStartStops: typeof SetStartStops;
+    readPullRequestStops: typeof ReadPullRequestStops;
+    liftPullRequestStop: typeof LiftPullRequestStop;
   });
 });
 
@@ -58,6 +69,7 @@ function stopsPayload(overrides: Partial<LiftedStops> = {}): LiftedStops {
     liftsState: "read",
     startStops: { state: "off", by: null, at: null },
     waiting: [],
+    waitingPullRequests: [],
     lifts: [],
     ...overrides,
   };
@@ -277,4 +289,56 @@ void test("a switch change while offline ends with Change not confirmed and is n
   } finally {
     onlineManager.setOnline(true);
   }
+});
+
+void test("Stops renders waiting pull requests and merge lifts beside tickets, and pull request stop helpers send the expected requests", async (context) => {
+  const realFetch = globalThis.fetch;
+  context.after(() => { globalThis.fetch = realFetch; });
+
+  const commit = "a".repeat(40);
+  const emptyMarkup = renderWithStops(renderStops, stopsPayload());
+  assert.match(emptyMarkup, /No pull request waits/u);
+  assert.match(emptyMarkup, /aria-label="Pull request"/u);
+
+  const populated = renderWithStops(renderStops, stopsPayload({
+    waiting: [{ ticket: "CAI-1", outcome: "not-sent", reasons: ["Blocked by CAI-2"], liftedSince: false, refused: true, workBegan: false }],
+    waitingPullRequests: [{ repository: "trig-point/cairn", number: 7, targetBranch: "main", commit, reasons: ["ci-result failed"], factsAt: WHEN }],
+    lifts: [{
+      id: "merge-lift-1",
+      subject: { kind: "merge", repository: "trig-point/cairn", number: 8, targetBranch: "release", commit },
+      reasons: [{ reason: { kind: "required-check", name: "ci-result", app: 17, checkRun: 101, workflowRun: 500, answer: "failed" }, text: "ci-result failed" }],
+      why: "verified flake", by: OPERATOR, at: WHEN, agentStarted: null,
+    }],
+  }));
+  assert.match(populated, /<strong>CAI-1<\/strong>/u);
+  assert.match(populated, /<strong>trig-point\/cairn#7<\/strong>/u);
+  assert.match(populated, /main, aaaaaaa/u);
+  assert.match(populated, /<strong>trig-point\/cairn#8<\/strong>/u);
+  assert.match(populated, /release, aaaaaaa/u);
+  assert.match(populated, /Take back/u);
+  assert.doesNotMatch(populated, /No agent started with it|Not known whether an agent started/u);
+
+  const samplePull: PullRequestStops = {
+    repository: "trig-point/cairn", number: 7,
+    subject: { kind: "merge", repository: "trig-point/cairn", number: 7, targetBranch: "main", commit },
+    digest: "digest-1", holds: [{ text: "ci-result failed", liftable: true }], unread: [], lifted: [],
+  };
+  const seen: Array<{ url: string; init: RequestInit | undefined }> = [];
+  globalThis.fetch = (input, init) => {
+    seen.push({ url: requestUrl(input), init });
+    if (requestUrl(input).startsWith(LIFT_PULL_REQUEST_API_PATH)) {
+      return Promise.resolve(new Response(JSON.stringify(samplePull), { status: 200, headers: { "content-type": "application/json" } }));
+    }
+    return Promise.resolve(new Response(JSON.stringify({ lift: {} }), { status: 200, headers: { "content-type": "application/json" } }));
+  };
+  const readResult = await loadPullStops("trig-point/cairn", 7, new AbortController().signal);
+  assert.deepEqual(readResult, samplePull);
+  assert.equal(seen[0]?.url, `${LIFT_PULL_REQUEST_API_PATH}?repository=trig-point%2Fcairn&number=7`);
+
+  await savePullLift(samplePull, "verified flake");
+  assert.equal(seen[1]?.url, LIFT_STOP_API_PATH);
+  assert.equal(seen[1]?.init?.body, JSON.stringify({ subject: samplePull.subject, digest: "digest-1", why: "verified flake" }));
+
+  globalThis.fetch = () => Promise.resolve(new Response(JSON.stringify({ refused: "changed" }), { status: 409 }));
+  await assert.rejects(savePullLift(samplePull, "verified flake"), { message: "The stops changed, check them again" });
 });

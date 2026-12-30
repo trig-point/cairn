@@ -318,6 +318,7 @@ export class ReadinessStartStore {
         WHERE ticket IS NOT NULL AND (outcome IS NULL OR outcome IN ('started', 'unconfirmed'))
           AND answer IS NOT 'clear' AND answer IS NOT 'waits' GROUP BY ticket`).all().map(({ ticket, newest }) => [String(ticket), Number(newest)]));
       for (const lift of lifts) {
+        if (lift.subject.kind !== "start" || lift.ticket === undefined) continue;
         const newest = unknown.get(lift.ticket);
         if (newest !== undefined && newest >= Date.parse(lift.at) && !started.has(lift.id)) started.set(lift.id, null);
       }
