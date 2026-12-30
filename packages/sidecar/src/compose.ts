@@ -89,7 +89,7 @@ import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
-import { apiErrorRetries, type ApiErrorRetries } from "./api-error-retries.ts";
+import { apiErrorRetries, observeQuestionAnswers, type ApiErrorRetries } from "./api-error-retries.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -1621,11 +1621,15 @@ async function composeStartedSidecar(
   // across a restart, so the startup reconciliation can compute the removal of a machine that was
   // never live here; tearing down feed state it never built is what the consumer refuses (F5).
   const locallyRegisteredMachines = new Set<string>();
+  const retries: { current?: ApiErrorRetries } = {};
+  const removedBeforeRetries = new Set<string>();
   const startupAsks: { current?: StartupAsks | undefined } = {};
   const fleetReloadEffects: FleetReloadEffects = {
     reconcileLaunches: reconcileRegistryLaunches,
     removeMachine: (nodeId) => {
       startupAsks.current?.removeMachine(nodeId);
+      if (retries.current === undefined) removedBeforeRetries.add(nodeId);
+      else retries.current.removeMachine(nodeId);
       if (!locallyRegisteredMachines.delete(nodeId)) {
         // Revoked before this process registered it: only its saved turn state is left to delete. The local
         // daemon's feed is never registered here and keeps its turns.
@@ -1788,7 +1792,7 @@ async function composeStartedSidecar(
     reader: consumer,
     leases,
     // Answer daemon calls share the kill timeout until answer-specific config exists.
-    port: answerPort,
+    port: observeQuestionAnswers(answerPort, (...args) => retries.current?.onAnswer(...args)),
     identityTracker: questionIdentityTracker,
     readLines: config.question.paneReadLines,
     confirmationTimeoutMs: config.input.deliveryTimeoutMilliseconds,
@@ -1814,8 +1818,6 @@ async function composeStartedSidecar(
       targetSessionId: message.sessionId,
       ...(message.occurrenceId === undefined ? {} : { targetOccurrenceId: message.occurrenceId }),
     }, consumer.getRoster());
-  // Built after the input handler, which the port under it must be able to tell of a write.
-  const retries: { current?: ApiErrorRetries } = {};
   const inputHandler = new SessionInputHandler({
     questionNeedsOpen: (nodeId, sessionId, agentId) => consumer.questionNeedsOpen(nodeId, sessionId, agentId),
     onFollowUpWritten: (nodeId, occurrenceId, startedAfterWrite) => laneAutoClose?.inputWritten(nodeId, occurrenceId, startedAfterWrite),
@@ -1837,7 +1839,7 @@ async function composeStartedSidecar(
       config,
       uplink,
       machineAuthority,
-      onWrite: (write, keys) => retries.current?.onWrite(write, keys),
+      onWrite: (write, keys, at) => retries.current?.onWrite(write, keys, at),
     })),
     observer: composedInputObserver({
       config,
@@ -2170,7 +2172,8 @@ async function composeStartedSidecar(
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
-    messageWaiting, timer: options.fenceReadinessTimer });
+    messageWaiting, timer: options.fenceReadinessTimer,
+    readApiErrorTurn: (nodeId, occurrenceId) => retries.current?.finishedTurn(nodeId, occurrenceId) ?? "fine" });
   let acceptingUsage = true;
   const pageOrigin = configuredPageOrigin(config.sidecar, config.tunnel?.browserHostname);
   const publicPageOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
@@ -2716,6 +2719,10 @@ async function composeStartedSidecar(
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
     log: line => diagnostics(line),
+    notices: {
+      reports: reportPrompts, asks, machineName: machineNameFor,
+      parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
+    },
   });
   let resetNewsTimer: ReturnType<typeof setTimeout> | undefined;
   const pollResetNews = async (): Promise<void> => {
@@ -2723,6 +2730,8 @@ async function composeStartedSidecar(
     if (!shuttingDown) resetNewsTimer = setTimeout(() => { void pollResetNews(); }, resetNews.nextPollDelay()).unref();
   };
   void pollResetNews();
+  removedBeforeRetries.forEach(retries.current.removeMachine);
+  removedBeforeRetries.clear();
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -3004,11 +3013,25 @@ function composedCorpusHandlers(options: Readonly<{
   };
 }
 
+export function apiErrorNoticeParent(
+  feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "parentRosterUnread" | "rosterGenerationFor" | "locateSession" | "subscribe">,
+  row: Parameters<NonNullable<Parameters<typeof apiErrorRetries>[0]["notices"]>["parentOf"]>[0],
+  readDirector: () => DirectorDesignation | null,
+): ReturnType<typeof LaneFinishedNotices.parentOf> {
+  if (row.role === "lane" && (row.parentLinksUnavailable === true || feed.parentRosterUnread(row.nodeId, row.agentId))) return { kind: "wait" };
+  if (row.role !== "orchestrator") return LaneFinishedNotices.parentOf(feed, row);
+  const director = readDirector();
+  if (director === null) return { kind: "none" };
+  const target = directorNoticeTarget(feed, director);
+  if (target !== undefined) return { kind: "found", target };
+  return feed.absenceProvenFor(director.ref.node) ? { kind: "none" } : { kind: "wait" };
+}
+
 function composedInputPort(options: Readonly<{
   config: CairnConfig;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
-  onWrite: (write: InputAdmissionValidator, keys?: readonly string[]) => void;
+  onWrite: (write: InputAdmissionValidator, keys: readonly string[] | undefined, at: number) => void;
 }>): DaemonInputPort {
   return createRemoteInputPort({
     onWrite: options.onWrite,
@@ -3017,6 +3040,7 @@ function composedInputPort(options: Readonly<{
     promptAttachmentsFor: (nodeId) => options.uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId) => options.uplink?.guardedStopFor(nodeId) === true,
     clearLineFor: (nodeId) => options.uplink?.clearLineFor(nodeId) === true,
+    strictInputLineFor: (nodeId) => options.uplink?.strictInputLineFor(nodeId) === true,
     sessionCommandsFor: (nodeId) => options.uplink?.sessionCommandsFor(nodeId) === true,
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),

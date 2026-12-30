@@ -2,13 +2,13 @@ import { harmlessPath } from "./risk/decide.ts";
 import { generalRiskEntries } from "./risk/risk-map.ts";
 import { PRODUCED } from "./risk/diff-facts.ts";
 import { GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS } from "@cairn/contract";
-import { oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
+import { museEmberReviewSeatId, oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
 import type { CompaniesNow, FindingMarks } from "@cairn/contract/review-history-tools";
-import { pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import { optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
-const REVIEW_COUNT_VERSION = 3;
+const REVIEW_COUNT_VERSION = 4;
 
 /** `ids` keeps replaced seat IDs, so an older one counts as the same reviewer. `commit` seats read the commit, not the folder. */
 type Reviewer = Readonly<{ company: ReviewCompany; commit?: readonly string[]; folder?: readonly string[]; aside?: true }>;
@@ -32,6 +32,7 @@ const REVIEWERS: Readonly<Record<string, Reviewer>> = {
   ember: { company: "ember", folder: ["ember1-gw", "ergo-1.0-gw"] },
   qwen: { company: "alibaba", folder: ["qwen3.8-gw"] },
   muse: { company: "meta", commit: ["musewonder-1.0", "musewonder-full-1.0"], folder: ["musespark", "musespark-1.2", "musespark-1.2-contributor", "musespark-1.3-contributor"] },
+  "muse-ember": { company: "meta", commit: [museEmberReviewSeatId] },
   grok: { company: "xai", commit: ["grok", "grok-4.6", "grok-4.7"], folder: ["grok-4.7-gw"] },
   mimo: { company: "xiaomi", folder: ["mimo-v2.6-pro-rl"] },
 };
@@ -151,7 +152,7 @@ function newestAnswers(reports: readonly CountSetUp[]) {
     const answers = new Map<string, { company: ReviewCompany; setUp: boolean }>();
     for (const { seatId, state } of report.reviewers) {
       const known = bySeat.get(seatId);
-      if (!known || state === "unknown") continue;
+      if (!known || state === "unknown" || optInReviewSeatIds.has(seatId)) continue;
       answers.set(known.name, { company: known.company, setUp: state === "set-up" || answers.get(known.name)?.setUp === true });
     }
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
@@ -182,7 +183,7 @@ export function companiesNowOf(reports: readonly CountSetUp[], offered = offered
   const { reported, companies } = newestAnswers(reports);
   if (!reported) return { state: "unknown" };
   // A computer that could not tell for any reviewer may be the one with the second company.
-  const told = new Set(reports.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && bySeat.has(seatId)))
+  const told = new Set(reports.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && bySeat.has(seatId) && !optInReviewSeatIds.has(seatId)))
     .map((report) => report.machine));
   if (companies.size < 2 && reports.some((report) => report.reviewers.length > 0 && !told.has(report.machine))) return { state: "unknown" };
   const [only, ...rest] = companies;

@@ -63,7 +63,7 @@ import { RestoredWorkspaces } from "./restored-workspaces.ts";
 import { readWindowsProcessTable } from "./windows-process-end.ts";
 import { SpawnRelayRequester } from "./spawn-relay.ts";
 import { startOnlyFailure, type SpawnReadiness } from "./spawn-relay-client.ts";
-import type { SpawnRelayRequest, SpawnRelayReply } from "@cairn/contract/fleet";
+import type { SpawnRelayRequest, SpawnRelayReply, UplinkActionName } from "@cairn/contract/fleet";
 import type { SlashCommandReader } from "./slash-commands.ts";
 import type { LivePermissionModeReader } from "./live-permission-mode.ts";
 import type { SessionSettingsReader } from "./session-settings.ts";
@@ -2470,6 +2470,7 @@ export class FleetConnector {
       ...launchModels,
       ...launchStatus,
       ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const, clearLine: true as const } : {}),
+      ...this.strictInputLineHello(capabilities),
       ...attachments,
       ...gatewayKey,
       ...gatewayCa,
@@ -2593,6 +2594,10 @@ export class FleetConnector {
 
   private commandProofHello(): Readonly<{ agentCommandProof?: true; sessionCommands?: true }> {
     return this.options.daemonClient === undefined || this.options.commandProof === undefined ? {} : { agentCommandProof: true, sessionCommands: true };
+  }
+
+  private strictInputLineHello(capabilities: readonly UplinkActionName[]): Readonly<{ strictInputLine?: true }> {
+    return capabilities.some(action => action === "agent.prompt") ? { strictInputLine: true } : {};
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {

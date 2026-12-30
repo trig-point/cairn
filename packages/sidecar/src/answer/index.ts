@@ -22,6 +22,7 @@
 import { dimSuggestionGlyph } from "@cairn/contract";
 import { createHash, randomUUID } from "node:crypto";
 import { DEFAULT_PANE_READ_LINES } from "@cairn/contract/config";
+import { readMusePrompt } from "@cairn/contract/fleet";
 import { CODEX_ELAPSED_SOURCE, CODEX_WIDGET_SUBMIT_PATTERN, CODEX_QUEUE_HEADING_PATTERN, CODEX_QUEUE_COUNT_PATTERN, CODEX_QUEUE_OPEN_HINT_PATTERN, CODEX_QUEUE_SUBMIT_PATTERN, CODEX_STATUS_PARAGRAPH_PATTERN, CODEX_APPROVAL_FOOTER, Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { CODEX_PROMPT_GLYPH, CODEX_TAIL_ROWS, lastCodexPromptRow, PLAIN_RULE_PATTERN } from "../codex-composer.ts";
 import { GEMINI_TASK_ROW, geminiActivity, isGeminiTurnFooter } from "@cairn/connector";
@@ -1548,28 +1549,6 @@ function isCodexEmptyPrompt(rows: readonly PromptRow[]): boolean {
   return classifyCodexComposer(rows.map((row) => row.raw))?.idle === true;
 }
 
-// The hint names the key of its platform; after a tool run Muse appends the expand shortcut.
-const MUSE_COMPOSER_RULE = /^─{2,} Voice input \((?:⌥ \+ v|Alt\+V) to start\)(?: · ctrl\+o to expand)? ─{10,}$/u;
-// The last part names the permission mode. Any word passes; the rest of the box says whether it is empty.
-const MUSE_FOOTER = /^[^·]+(?: · [^·]+){3,}$/u;
-const MUSE_ACTIVITY = /^[◈◇◆] .+ \((?:[^()]+ · )?esc to interrupt\)$/u;
-
-function isMuseEmptyPrompt(rows: readonly PromptRow[]): boolean {
-  const footer = rows.at(-1);
-  const lowerRule = rows.at(-2);
-  const upperRule = rows.at(-4);
-  if (footer === undefined || !MUSE_FOOTER.test(footer.text)
-    || lowerRule === undefined || !PLAIN_RULE_PATTERN.test(lowerRule.text)
-    || rows.at(-3)?.text !== CHEVRON_PROMPT_GLYPH
-    || upperRule === undefined || !MUSE_COMPOSER_RULE.test(upperRule.text)) {
-    return false;
-  }
-
-  // Muse keeps an empty composer visible while a turn is running.
-  const activity = rows.slice(0, -4).findLast(({ text }) => text !== "" && !text.startsWith("⚠ Usage low"));
-  return activity === undefined || !MUSE_ACTIVITY.test(activity.text);
-}
-
 const GEMINI_IDLE_FOOTER = /^\? for shortcuts\s+\S/u;
 const GEMINI_MODEL_EFFORT_FOOTER = /^Gemini \d+(?:\.\d+)*(?: [A-Za-z][A-Za-z0-9-]*)+ · (?:none|low|medium|high|xhigh|max)$/u;
 const MAX_GEMINI_TASK_ROWS = 8;
@@ -1657,7 +1636,7 @@ export function recognizeEmptyPrompt(
     const frame = parseGeminiComposer(rows);
     return frame !== undefined && frame.composer === ">" && GEMINI_IDLE_FOOTER.test(frame.footer) && !frame.hasSpinner;
   }
-  return agentKind === "muse" && isMuseEmptyPrompt(rows);
+  return agentKind === "muse" && readMusePrompt(rows.map(row => row.text)) === "empty";
 }
 
 function isClaudeDraftRow(row: PromptRow | undefined, draft: string): boolean {
