@@ -205,7 +205,7 @@ export function providerTupleValue(tuple: ProviderTuple): string {
   return isResumeSessionId(folded) ? folded : tuple.value;
 }
 
-function sameProviderTuple(left: ProviderTuple, right: ProviderTuple): boolean {
+export function sameProviderTuple(left: ProviderTuple, right: ProviderTuple): boolean {
   return left.agent === right.agent
     && left.source === right.source
     && left.kind === right.kind
@@ -462,7 +462,7 @@ export async function recordSessionRotations(
         || [...records.values()].some((other) => sameProviderTuple(other.tuple, update.tuple))) {
         continue;
       }
-      records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple }, ...changedSettings(current, update.changed),
+      records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple, value: providerTupleValue(update.tuple) }, ...changedSettings(current, update.changed),
         ...switchLeftBehind(current), ...geminiMark(current, update) });
       changed = true;
     }

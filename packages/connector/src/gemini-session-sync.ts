@@ -34,7 +34,7 @@ export interface GeminiSessionSyncOptions {
   readonly readHeld: (
     pids: readonly number[], onDiagnostic: (message: string, error: unknown) => void, signal?: AbortSignal,
   ) => Promise<ReadonlyMap<number, HeldConversation>>;
-  /** Conversations with saved turns, keyed by lowercase UUID on Windows. Undefined when unread. */
+  /** Conversations with saved turns, keyed by lowercase UUID. Undefined when unread. */
   readonly saved: () => Pick<ReadonlySet<string>, "has"> | undefined;
   /** False when the conversation's route is not known, so Herdr is not told of it. */
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
@@ -171,13 +171,13 @@ export class GeminiSessionSync {
 
   /** When the agy last seen holding that conversation started. */
   public startedAt(conversation: string): number | undefined {
-    const starts = [...this.started.values()].filter((start) => this.sameSession(start.conversation, conversation)).map((start) => start.atMs);
+    const starts = [...this.started.values()].filter((start) => sameGeminiConversation(start.conversation, conversation)).map((start) => start.atMs);
     return starts.length === 0 ? undefined : Math.max(...starts);
   }
 
   /** True once this terminal's agy was seen holding that conversation's lock. */
   public proven(terminalId: string, conversation: string): boolean {
-    return this.sameSession(this.held.get(terminalId), conversation);
+    return sameGeminiConversation(this.held.get(terminalId), conversation);
   }
 
   /** Windows keeps binding the listed session even while its lock is unread. */
@@ -220,9 +220,9 @@ export class GeminiSessionSync {
 
   private hold(terminalId: string, conversation: string | null): void {
     this.unread.delete(terminalId);
-    if (!this.sameSession(this.started.get(terminalId)?.conversation, conversation)) this.started.delete(terminalId);
+    if (!sameGeminiConversation(this.started.get(terminalId)?.conversation, conversation)) this.started.delete(terminalId);
     this.last.set(terminalId, conversation);
-    if (this.sameSession(this.held.get(terminalId), conversation)) return;
+    if (sameGeminiConversation(this.held.get(terminalId), conversation)) return;
     this.held.set(terminalId, conversation);
     // The record's mark follows this, and a quit can come before the next list.
     this.options.refresh();
@@ -335,17 +335,13 @@ export class GeminiSessionSync {
 
   private changedListing(agent: GeminiListedAgent): boolean {
     const state = this.panes.get(agent.paneId);
-    return state?.terminalId !== agent.terminalId || !this.sameSession(state.session, agent.session);
-  }
-
-  private sameSession(left: string | null | undefined, right: string | null | undefined): boolean {
-    return this.options.windowsRoute === undefined ? left === right : sameGeminiConversation(left, right);
+    return state?.terminalId !== agent.terminalId || !sameGeminiConversation(state.session, agent.session);
   }
 
   private paneDue(agent: GeminiListedAgent, written: boolean): boolean {
     const state = this.panes.get(agent.paneId);
     if (state === undefined || this.changed.has(agent.paneId) || state.again || state.emptyLeft > 0) return true;
-    if (state.terminalId !== agent.terminalId || state.session !== agent.session) return true;
+    if (this.changedListing(agent)) return true;
     // agy can save the row after the pane's last status change.
     if (!written || state.unsaved === undefined) return false;
     const saved = this.saved();
@@ -518,7 +514,7 @@ export class GeminiSessionSync {
     this.hold(pane.terminalId, lock.conversation);
     this.started.set(pane.terminalId, { conversation: lock.conversation, atMs: pane.startedAtMs, pid: pane.pid });
     try {
-      if (lock.conversation === pane.session) {
+      if (sameGeminiConversation(lock.conversation, pane.session)) {
         if (lock.holderPids !== undefined) await this.options.report(pane.paneId, lock.conversation, lock.holderPids);
         await this.remember(pane, lock.conversation);
         return false;
@@ -539,7 +535,7 @@ export class GeminiSessionSync {
 
   /** A conversation Herdr lists already, from its own hook or a start, has its route remembered too. */
   private async remember(pane: GeminiForeground & { paneId: string }, conversation: string): Promise<void> {
-    const key = `${pane.terminalId} ${conversation}`;
+    const key = `${pane.terminalId} ${conversation.toLowerCase()}`;
     if (this.remembered.has(key)) return;
     if (await this.options.record(pane, conversation)) this.remembered.add(key);
     else this.onDiagnosticOnce(notReported(this.label, pane, conversation), new Error("Its route is not known."));
@@ -548,14 +544,15 @@ export class GeminiSessionSync {
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */
   private async move(pane: GeminiForeground & { paneId: string }, lock: Exclude<HeldConversation, string>, state: PaneState): Promise<boolean> {
     const { conversation, holderPids } = lock;
+    const id = conversation.toLowerCase();
     const epoch = this.epoch;
     const saved = this.saved();
     if (saved === undefined) {
       state.again = true;
       return false;
     }
-    if (!saved.has(conversation)) {
-      state.unsaved = conversation;
+    if (!saved.has(id)) {
+      state.unsaved = id;
       return false;
     }
     const now = await this.options.foreground(pane.paneId);
@@ -571,7 +568,7 @@ export class GeminiSessionSync {
     const name = await this.options.listedName(pane.paneId, pane.terminalId);
     await this.reportNamed(pane, conversation, name, holderPids);
     const listed = (await this.options.foreground(pane.paneId))?.session;
-    if (listed !== conversation) {
+    if (!sameGeminiConversation(listed, conversation)) {
       // Herdr answers ok to a report it ignored.
       state.again = true;
       return false;
@@ -601,7 +598,8 @@ export class GeminiSessionSync {
         stillThat: async () => {
           if (epoch !== undefined) return await this.stillWindows(paneId, pane, conversation, epoch, conversation);
           const now = await this.options.foreground(paneId);
-          return now?.terminalId === pane.terminalId && now.pid === pane.pid && now.startedAtMs === pane.startedAtMs && now.session === conversation;
+          return now?.terminalId === pane.terminalId && now.pid === pane.pid && now.startedAtMs === pane.startedAtMs
+            && sameGeminiConversation(now.session, conversation);
         },
         listedName: async () => await this.options.listedName(paneId, pane.terminalId),
         rename: async () => {

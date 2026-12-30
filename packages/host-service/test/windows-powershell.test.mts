@@ -118,6 +118,7 @@ void test("Windows presence returns one row and one lock path for a real byte-ze
   writeFileSync(lock, "");
   const holder = presenceFileSession(lock);
   const opener = presenceFileSession(lock);
+  let openerClosed = false;
   try {
     const locked = await holder.request({ exclusive: true }, context.signal);
     assert.ok("answer" in locked && !("failure" in locked), JSON.stringify(locked));
@@ -132,9 +133,10 @@ void test("Windows presence returns one row and one lock path for a real byte-ze
     assert.notEqual(other.answer.pid, pid);
     assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: "", Paths: [] }] } });
     await opener.close();
+    openerClosed = true;
     assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
   } finally {
-    await Promise.all([holder.close(), opener.close()]);
+    await Promise.all([holder.close(), openerClosed ? undefined : opener.close()]);
     rmSync(folder, { recursive: true, force: true });
   }
 });

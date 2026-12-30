@@ -206,7 +206,7 @@ import type {
   SavedLaunchSettings,
   SessionSettings,
 } from "../agent-identities.ts";
-import { switchOpen } from "../agent-identities.ts";
+import { providerTupleValue, switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import type { MuseLaunch } from "../muse-launch-env.ts";
 import { MuseSessionError, type OpenMuseSession } from "../muse-session.ts";
@@ -1641,7 +1641,8 @@ export class ActionExecutor {
   }
 
   private async resumeRequestedPane(request: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
-    const target = { ...request, cwd: request.cwd ?? await this.paneFolder(request.paneId) };
+    const target = { ...request, sessionId: request.kind === "gemini" ? request.sessionId.toLowerCase() : request.sessionId,
+      cwd: request.cwd ?? await this.paneFolder(request.paneId) };
     const connection = this.currentLaunchConnection?.();
     if (!this.accepting || connection === undefined) {
       throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
@@ -7123,7 +7124,7 @@ export class ActionExecutor {
     } else {
       const stored = await this.identities?.read();
       const recorded = stored?.kind !== "ok" || stored.records.some(({ tuple, githubRepo }) => githubRepo !== undefined
-        && tuple.kind === "id" && tuple.value === sessionId && tuple.agent === herdrAgentKindFor(kind)
+        && tuple.kind === "id" && providerTupleValue(tuple) === sessionId && tuple.agent === herdrAgentKindFor(kind)
         && tuple.source === herdrSessionSourceFor(kind));
       if (recorded) this.requireGitHubLaneReady();
     }
@@ -10794,7 +10795,8 @@ function ranInPane(record: AgentIdentityRecord, stored: AgentIdentityStoreRead |
 
 function sessionRecords(records: readonly AgentIdentityRecord[], target: ResumeTarget): AgentIdentityRecord[] {
   return records.filter(record => record.agentKind === target.kind && record.tuple.agent === herdrAgentKindFor(target.kind)
-    && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind) && record.tuple.value === target.sessionId);
+    && record.tuple.kind === "id" && record.tuple.source === herdrSessionSourceFor(target.kind)
+    && providerTupleValue(record.tuple) === target.sessionId);
 }
 
 /** An upgrade's record counts only if the upgrade matched it: another one may describe an earlier launch. */

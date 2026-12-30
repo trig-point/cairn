@@ -603,11 +603,12 @@ export function stampFeedEvent(
       const latest = view?.geminiHeldNow?.();
       const { judged, updates } = judge(bindable(current, herdrSession, museRead), (record, terminalId) => {
         const held = latest?.get(terminalId);
-        if (held !== undefined) return held;
+        const captured = view?.geminiHeld?.get(terminalId);
         const before = recordsById.get(record.cairnAgentId);
-        // A quit can clear the live reading before its list is written. Only the same tuple can use that list's reading.
-        return before !== undefined && tupleKey(before.tuple) === tupleKey(record.tuple)
-          ? view?.geminiHeld?.get(terminalId) : undefined;
+        // A quit can erase the reading. A rotation can leave an older reading visible until the next sync.
+        if (before !== undefined && tupleKey(before.tuple) === tupleKey(record.tuple)) return held === undefined ? captured : held;
+        if (sameGeminiConversation(held, record.tuple.value)) return held;
+        return sameGeminiConversation(held, captured) || sameGeminiConversation(held, before?.tuple.value) ? undefined : held;
       });
       if (view !== undefined && judged.attachment !== undefined) view.counts.since = judged.attachment.goneSince;
       return updates;

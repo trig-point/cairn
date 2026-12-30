@@ -879,6 +879,34 @@ void test("a Gemini hint waiting behind another write uses the lock after a sess
     assert.deepEqual(final.records.map(entry => [entry.tuple.value, entry.attached?.otherSession]), [[CLEARED, undefined]]);
   });
 
+void test("a queued Gemini hint ignores an older in-flight lock after rotation", () => {
+  const before = geminiRecord(CLAUDE_ID, { lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1",
+    attached: { cwd: FOLDER, working: false } });
+  const after = { ...before, tuple: geminiTuple(CLEARED) };
+  const oldLock = new Map([["term-1", MINE]]);
+  let latest = oldLock;
+  const { decide } = stampFeedEvent({ event: "agent.list", agents: [agy(CLEARED)] }, { kind: "ok", records: [before] }, "default",
+    undefined, { panes: [paneOf()], run: undefined, counts: { since: new Map() }, nowMs: 0,
+      geminiHeld: oldLock, geminiHeldNow: () => latest });
+  assert.ok(decide);
+  const mark = () => decide([after]).flatMap(update => "attached" in update ? [update.attached] : []);
+  assert.deepEqual(mark(), [], "sync still holds the old conversation while the newer read is in flight");
+  latest = new Map([["term-1", THEIRS]]);
+  assert.deepEqual(mark(), [{ cwd: FOLDER, working: false, otherSession: true }], "a fresh, different lock still marks the record");
+});
+
+void test("a queued Gemini hint after quit uses its saved lock only for the original tuple", () => {
+  const before = geminiRecord(CLAUDE_ID, { lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1",
+    attached: { cwd: FOLDER, working: false } });
+  const { decide } = stampFeedEvent({ event: "agent.list", agents: [] }, { kind: "ok", records: [before] }, "default",
+    undefined, { panes: [paneOf()], run: undefined, counts: { since: new Map() }, nowMs: 0,
+      geminiHeld: new Map([["term-1", THEIRS]]), geminiHeldNow: () => undefined });
+  assert.ok(decide);
+  const mark = (entry: AgentIdentityRecord) => decide([entry]).flatMap(update => "attached" in update ? [update.attached] : []);
+  assert.deepEqual(mark(before), [{ cwd: FOLDER, working: false, otherSession: true }]);
+  assert.deepEqual(mark({ ...before, tuple: geminiTuple(CLEARED) }), []);
+});
+
 void test("a Gemini rotation clears the away mark when its lock UUID differs only in case", async (context) => {
   const directory = await mkdtemp(join(tmpdir(), "cairn-gemini-mark-case-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -892,10 +920,10 @@ void test("a Gemini rotation clears the away mark when its lock UUID differs onl
     launchTerminalId: "term-1", launchId: undefined, judgedSwitch: null, heldNow: () => CLEARED }]);
   const rotated = await readAgentIdentities(path);
   assert.ok(rotated.kind === "ok");
-  assert.deepEqual(rotated.records.map(entry => [entry.tuple.value, entry.attached?.otherSession]), [[tuple.value, undefined]]);
+  assert.deepEqual(rotated.records.map(entry => [entry.tuple.value, entry.attached?.otherSession]), [[CLEARED, undefined]]);
 
-  const stamped = stampFeedEvent({ event: "agent.list", agents: [agy(CLEARED)] }, rotated, "default",
-    () => ({ process: LAUNCH_PROCESS, listedSession: CLEARED }),
+  const stamped = stampFeedEvent({ event: "agent.list", agents: [agy(tuple.value)] }, rotated, "default",
+    () => ({ process: LAUNCH_PROCESS, listedSession: tuple.value }),
     { panes: [paneOf()], run: undefined, counts: { since: new Map() }, nowMs: 0, geminiHeld: new Map([["term-1", CLEARED]]) });
   assert.deepEqual(stamped.attachments, []);
   assert.deepEqual(stamped.sessionRotations, []);

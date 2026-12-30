@@ -414,6 +414,25 @@ void test("a row agy saves after the last status change is found when its databa
   assert.deepEqual(await list(), ["read", `record ${SECOND}`, `report ${SECOND}`, "refresh"]);
 });
 
+void test("POSIX Gemini session sync wakes for a saved UUID and settles across spelling differences", async () => {
+  const { state, list, herdr } = pane(false, true);
+  const conversation = SECOND.toUpperCase();
+  await list();
+  state.held = { conversation };
+  state.folder += 1;
+  state.saved = false;
+  assert.deepEqual(await list(), ["read", "refresh"]);
+
+  herdr.name = "gem";
+  state.saved = true;
+  state.summaries += 1;
+  state.afterReport = () => { state.listed = SECOND; };
+  assert.deepEqual(await list(), ["read", `record ${conversation}`, `report ${conversation}`, "rename gem", "refresh"]);
+  assert.equal(herdr.name, "gem");
+  assert.deepEqual(await list(), ["read", `record ${conversation}`]);
+  assert.deepEqual(await list(), []);
+});
+
 void test("a lock reading that throws is made again on the next list", async () => {
   const { state, list, cleared } = pane();
   await list();
