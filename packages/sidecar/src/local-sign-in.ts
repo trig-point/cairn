@@ -116,7 +116,7 @@ async function readStored(path: string): Promise<Reading> {
 }
 
 export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
-  withoutAuthenticator?: boolean;
+  withoutAuthenticator?: boolean | undefined;
   authToken: SecretValue | undefined;
   requirePersonAtSignIn?: boolean;
   /** Where the page is served, e.g. http://localhost:4319; absent while another program may answer there. */
@@ -128,7 +128,8 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
 }>): Promise<LocalSignIns> {
   const now = options.now ?? Date.now;
   const report = (message: string): void => options.onDiagnostic?.(message);
-  const personChecks = options.personCheckPath === undefined ? undefined : openPersonChecks(options.personCheckPath, now, report, options.withoutAuthenticator);
+  const withoutAuthenticator = options.requirePersonAtSignIn === true && options.withoutAuthenticator === true;
+  const personChecks = options.personCheckPath === undefined ? undefined : openPersonChecks(options.personCheckPath, now, report, withoutAuthenticator);
   const permitPath = options.personCheckPath;
   const permittedRecovery = (code: string) => permitPath === undefined ? Promise.resolve(false) :
     hasPersonRecoveryPermit(permitPath, code).catch((error: unknown) => {

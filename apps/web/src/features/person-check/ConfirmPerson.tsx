@@ -22,6 +22,17 @@ async function credential(prompt: Question, enroll: boolean, signal: AbortSignal
   return result instanceof PublicKeyCredential ? { id: prompt.id, response: result.toJSON() as object } : undefined;
 }
 
+async function enrollKey(permit: string, signal: AbortSignal): Promise<string | undefined> {
+  const registration = question(await requestPersonCheck({ permit }));
+  if (signal.aborted) return undefined;
+  if (registration === undefined) return "Setup permit refused.";
+  const proof = await credential(registration, true, signal);
+  if (signal.aborted) return undefined;
+  if (proof === undefined) return PERSON_CHECK_UNCHANGED;
+  const saved = await requestPersonCheck({ permit, proof });
+  return saved.outcome === "verified" ? undefined : "Device key setup refused.";
+}
+
 function ConfirmPerson({ text, first, start, finish }: Readonly<{
   text: string; first: PersonCheckReply; start: () => Promise<PersonCheckReply>; finish: (result: Result) => void;
 }>) {
@@ -49,15 +60,9 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
     setError(undefined);
     try {
       if (enroll) {
-        const registration = question(await requestPersonCheck({ permit }));
+        const refusal = await enrollKey(permit, abort.signal);
         if (abort.signal.aborted) return;
-        if (registration === undefined) { setError("Setup permit refused."); return; }
-        const proof = await credential(registration, true, abort.signal);
-        if (abort.signal.aborted) return;
-        if (proof === undefined) return finish(cancelled);
-        const saved = await requestPersonCheck({ permit, proof });
-        if (abort.signal.aborted) return;
-        if (saved.outcome !== "verified") { setError("Device key setup refused."); return; }
+        if (refusal !== undefined) { setError(refusal); return; }
         setPermit("");
         setReply(await start());
       } else if (assertion !== undefined) {

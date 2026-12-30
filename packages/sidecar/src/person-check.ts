@@ -142,6 +142,20 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     return VERIFIED;
   }
 
+  function markActive(state: PersonState, caller: LocalCaller, key: PersonState["keys"][number], at: number) {
+    if (state.pending !== undefined) state.events.push({ kind: "cancelled", at, ...eventSignIn(caller) });
+    state.keys.push(key);
+    state.everActive = true;
+    delete state.pending;
+    delete state.setup;
+    state.events.push({ kind: "activated", at, ...eventSignIn(caller) });
+  }
+
+  function registrationBinding(replacing: boolean, firstByTerminal: boolean): string {
+    if (firstByTerminal) return terminalSetup;
+    return replacing ? replacement : registration;
+  }
+
   return {
     async signIn(caller: LocalCaller, proof: PersonCheckProof | undefined, issue: (keepHeld: boolean) => Promise<string | undefined>, hasHeld: boolean, recoveryPermitted: boolean) {
       const answer = authentication(proof);
@@ -215,8 +229,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
       return run(async (state, save) => {
         const replacing = saveReplacement !== undefined;
         const firstByTerminal = replacing && !state.everActive;
-        const binding = firstByTerminal ? terminalSetup : replacing ? replacement : registration;
-        const entry = match(submitted, caller, binding);
+        const entry = match(submitted, caller, registrationBinding(replacing, firstByTerminal));
         if (entry === undefined) return REFUSED;
         const additional = state.everActive && state.recoveryAt === undefined && !replacing;
         if (additional && entry.approved !== caller.signIn) return REQUIRED;
@@ -236,16 +249,8 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         const key = { id: credential.id, rpId: LOCAL_RP, publicKey: Buffer.from(credential.publicKey).toString("base64url"), counter: credential.counter };
         if (immediate && state.setup !== undefined && now() >= state.setup.expiresAt) return REFUSED;
         const registeredAt = Math.max(now(), state.events.at(-1)?.at ?? 0);
-        if (additional || immediate || firstByTerminal) {
-          if (state.pending !== undefined) state.events.push({ kind: "cancelled", at: registeredAt, ...eventSignIn(caller) });
-          state.keys.push(key);
-          state.everActive = true;
-          delete state.pending;
-          delete state.setup;
-          state.events.push({ kind: "activated", at: registeredAt, ...eventSignIn(caller) });
-        } else {
-          pendingRegistration(state, caller, key, registeredAt, replacing);
-        }
+        if (additional || immediate || firstByTerminal) markActive(state, caller, key, registeredAt);
+        else pendingRegistration(state, caller, key, registeredAt, replacing);
         const result = await saveRegistration(save, entry, saveReplacement);
         return firstByTerminal && result.outcome === "verified" ? FIRST_KEY_SAVED : result;
       });

@@ -195,7 +195,7 @@ export async function startSidecar(
   const localHost = validatedConfig.hostMode === "local";
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
     { authToken: configuredToken, requirePersonAtSignIn: localHost,
-      withoutAuthenticator: localHost && validatedConfig.localPersonCheckWithoutAuthenticator === true,
+      withoutAuthenticator: validatedConfig.localPersonCheckWithoutAuthenticator,
       origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
@@ -243,14 +243,6 @@ export async function startSidecar(
     const accessEmail = readAccessEmail(request);
     const { [SETUP_HOST_PROPERTY]: setupHostCurrent, [OPERATOR_ACCESS_PROPERTY]: operatorAccess, [LOCAL_SIGN_IN_PROPERTY]: localSignIn,
       [AUTOMATION_EXPIRY_PROPERTY]: automationExpiresAt } = request as AccessTaggedRequest;
-    const origin = request.headers.origin;
-    const caller = localSignIn === undefined || origin === undefined ? undefined : {
-      origin, signIn: localSignIn.ownerId,
-      live: () => local.host?.origin() === origin && !localSignIn.revoked.aborted && webSocket.readyState === webSocket.OPEN
-        && Date.now() < localSignIn.operatorAccess.expiresAt,
-    };
-    const personWriteCheck: PersonWriteCheck = (action, content, proof, write) =>
-      requirePersonForCaller(accessVerifier?.personChecks, caller, action, content, proof, write);
     // Before the keepalive and the hello, so every close they make is seen.
     if (setupHostCurrent === undefined) {
       logPageConnectionEnd(webSocket, request.headers["user-agent"], automationExpiresAt !== undefined ? "automation"
@@ -265,9 +257,8 @@ export async function startSidecar(
       ...(options.onConnection === undefined ? {} : { onConnection: options.onConnection }),
       ...(accessEmail === undefined ? {} : { accessEmail }),
       ...(operatorAccess === undefined ? {} : { operatorAccess }),
-      ...(localHost ? { personWriteCheck } : {}),
       ...(automationExpiresAt === undefined ? {} : { automationExpiresAt }),
-      ...signedInSocket(webSocket, localSignIn, localSignIns?.onChange),
+      ...signedInSocket(webSocket, localSignIn, localSignIns, request.headers.origin),
       localSignInHosted: localSignIns !== undefined,
       operatorEmailMissing: operatorEmailMissing && accessEmail !== undefined && automationExpiresAt === undefined && setupHostCurrent === undefined,
       railGroupsHosted: options.railGroupsHosted === true,
@@ -281,7 +272,6 @@ export async function startSidecar(
 
   const verification = accessVerification(accessConfigured, localSignIns);
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
-    if (servePersonCheck(request, response, accessVerifier, localHost, options.localSignIns?.onDiagnostic)) return;
     const path = requestPath(request.url);
     if (path === LANE_COUNT_PATH) {
       serveLoopbackReading(request, response, options.readLaneCounts ?? (() => ({ machines: [], total: null })));
@@ -313,7 +303,10 @@ export async function startSidecar(
       ready: options.readReady ?? (() => true),
     });
   };
-  const serveSignIn = signInRoutesFirst(localSignIns, cloudflareVerifier, options.localSignIns?.onDiagnostic, handleRequest);
+  const reportSignIn = options.localSignIns?.onDiagnostic;
+  const serveSignIn = signInRoutesFirst(localSignIns, cloudflareVerifier, reportSignIn, (request, response) => {
+    if (!servePersonCheck(request, response, accessVerifier, localHost, reportSignIn)) handleRequest(request, response);
+  });
   const serve = (request: IncomingMessage, response: ServerResponse): void => {
     if (!accessConfigured && serveLocalRequest(request, response, local.host?.origin())) return;
     serveSignIn(request, response);
@@ -521,11 +514,19 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
 
 /** A local sign-in's end must reach every check, as an Access session's does. */
 function signedInSocket(
-  webSocket: WebSocket, localSignIn: LocalSignIn | undefined, onChange: LocalSignIns["onChange"] | undefined,
-): Pick<BrowserSocketOptions, "identity" | "revoked" | "onLocalSignInsChanged"> {
+  webSocket: WebSocket, localSignIn: LocalSignIn | undefined, localSignIns: LocalSignIns | undefined, origin: string | undefined,
+): Pick<BrowserSocketOptions, "identity" | "revoked" | "onLocalSignInsChanged" | "personWriteCheck"> {
   if (localSignIn === undefined) return {};
   closeWhenEnded(webSocket, localSignIn.revoked);
-  return { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked,
+  const { verifier, onChange } = localSignIns ?? {};
+  const caller = origin === undefined ? undefined : {
+    origin, signIn: localSignIn.ownerId,
+    live: () => verifier?.ownOrigin?.() === origin && !localSignIn.revoked.aborted
+      && webSocket.readyState === webSocket.OPEN && Date.now() < localSignIn.operatorAccess.expiresAt,
+  };
+  const personWriteCheck: PersonWriteCheck = (action, content, proof, write) =>
+    requirePersonForCaller(verifier?.personChecks, caller, action, content, proof, write);
+  return { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked, personWriteCheck,
     ...(onChange === undefined ? {} : { onLocalSignInsChanged: onChange }) };
 }
 

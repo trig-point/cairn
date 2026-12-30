@@ -91,6 +91,18 @@ export function createOperatorPostHandler<
   const refused = { error: `${label} request refused` };
   const diagnosticName = label.toLowerCase();
 
+  async function dispatchGuarded(request: IncomingMessage, input: Request, live: () => boolean) {
+    const action = config.hostMode === "local" ? guardedAction?.(input) : undefined;
+    if (action === undefined) return { result: await dispatch(input, live) };
+    const header = request.headers[PERSON_CHECK_PROOF_HEADER];
+    const proof = parsePersonProof(typeof header === "string" ? header : undefined);
+    if (header !== undefined && proof === undefined) return { refusal: "refused" };
+    let result: Result | undefined;
+    const checked = await requirePersonFor(request, verifier, action, personCheckContentDigest(input), proof,
+      async () => { result = await dispatch(input, live); });
+    return personCheckCompleted(checked) ? { result } : { refusal: checked.outcome };
+  }
+
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const live = await verifySettingsOperator(request, verifier);
     if (!live()) return replySettings(response, 403, { error: "Operator sign-in required" });
@@ -104,17 +116,8 @@ export function createOperatorPostHandler<
     let outcome = "failed";
     let ended = false;
     try {
-      let result: Result | undefined;
-      const write = async () => { result = await dispatch(parsed.data, live); };
-      const action = config.hostMode === "local" ? guardedAction?.(parsed.data) : undefined;
-      if (action === undefined) await write();
-      else {
-        const header = request.headers[PERSON_CHECK_PROOF_HEADER];
-        const proof = parsePersonProof(typeof header === "string" ? header : undefined);
-        if (header !== undefined && proof === undefined) return replySettings(response, 403, refused);
-        const checked = await requirePersonFor(request, verifier, action, personCheckContentDigest(parsed.data), proof, write);
-        if (!personCheckCompleted(checked)) { outcome = checked.outcome; return replySettings(response, 403, refused); }
-      }
+      const { result, refusal } = await dispatchGuarded(request, parsed.data, live);
+      if (refusal !== undefined) { outcome = refusal; return replySettings(response, 403, refused); }
       if (result === undefined || !live()) {
         outcome = "operator session ended";
         // 400 and 403 say nothing was sent. After a result it may have been, so the answer is 401.
