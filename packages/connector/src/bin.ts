@@ -137,7 +137,7 @@ import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
 import { identityPlatformFor } from "./process-capture.ts";
-import { MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
+import { hasMuseProofReader, MuseDaemonClient, MuseSessions } from "./muse-sessions.ts";
 import { MUSE_LIST_LAUNCH } from "./muse-launch-env.ts";
 import { machineDiskReader } from "./machine-disks.ts";
 import { updateNeedsPassword } from "./system-service.ts";
@@ -1103,9 +1103,9 @@ function withGatewayCa(report: (() => string | undefined) | undefined): Readonly
   return report === undefined ? {} : { gatewayCa: report };
 }
 
-// A Mac only, until somebody has seen Muse hold its registry file elsewhere: an unread row raises a false ask.
 function readMuseSessions(): MuseSessions | undefined {
-  return process.platform === "darwin" || process.platform === "win32" ? new MuseSessions(undefined, undefined, process.platform) : undefined;
+  return process.platform === "win32" || hasMuseProofReader(process.platform)
+    ? new MuseSessions(undefined, undefined, process.platform) : undefined;
 }
 
 function museDaemonClient(muse: MuseSessions | undefined, options: ConstructorParameters<typeof HerdrDaemonClient>[0]): HerdrDaemonClient {

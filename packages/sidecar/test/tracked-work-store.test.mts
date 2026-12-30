@@ -390,6 +390,22 @@ void test("CAI-5370: a link generation carries forward only within the current l
   store.close();
 });
 
+void test("membership wait kind survives reopening and remains optional on older rows", (context) => {
+  const path = scratch(context);
+  const subject = ref("PROJ-1");
+  const store = openStore(path);
+  store.commitRefresh(begin(store, subject, { role: "membership" }), read({ members: [completedMember] }));
+  const old = stored(store.readObservation(subject, { role: "membership" })).confirmed?.snapshot.members[0];
+  assert.ok(old?.presence === "present" && old.descriptionWaitKind === undefined);
+  store.commitRefresh(begin(store, subject, { role: "membership" }), read({ members: [{ ...completedMember, descriptionWait: "demand", descriptionWaitKind: "trigger" }] }));
+  store.close();
+  const reopened = openStore(path);
+  const fresh = stored(reopened.readObservation(subject, { role: "membership" })).confirmed?.snapshot.members[0];
+  assert.ok(fresh?.presence === "present");
+  assert.deepEqual([fresh.descriptionWait, fresh.descriptionWaitKind], ["demand", "trigger"]);
+  reopened.close();
+});
+
 void test("CAI-5370: a completion keeps its identity across polls and gets a new one after the member leaves", (context) => {
   const store = openStore(scratch(context));
   const project = ref("PROJ-1");

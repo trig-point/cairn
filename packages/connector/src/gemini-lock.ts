@@ -257,7 +257,7 @@ export async function readProcessParents(
   switch (options.platform ?? process.platform) {
     case "darwin": {
       const { stdout } = await run("/bin/ps", ["-axo", "pid=,ppid=,uid="], {
-        timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL",
+        timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL", signal: options.signal,
         env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, windowsHide: true,
       });
       for (const line of stdout.trim().split("\n")) {
@@ -304,7 +304,7 @@ export function processSubtree(root: number, parents: ReadonlyMap<number, number
 
 /**
  * Whether anyone holds this conversation's lock, suspended or outside Herdr; undefined where it cannot
- * be told. The caller's own children are left out: they are the connector's readers, not an agent.
+ * be told. The connector's readers are excluded from the result.
  */
 export async function readLockHeld(conversation: string, options: GeminiLockOptions = {}): Promise<boolean | undefined> {
   const platform = options.platform ?? process.platform;
@@ -319,14 +319,21 @@ export async function readLockHeld(conversation: string, options: GeminiLockOpti
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
       throw error;
     }
-    return platform === "linux" ? await heldInProc(file, options) : await heldByLsof(file, options);
+    const excluded = options.includeDescendants ? await connectorSubtree(options) : undefined;
+    return platform === "linux" ? await heldInProc(file, options, excluded) : await heldByLsof(file, options, excluded);
   } catch (error: unknown) {
     options.onDiagnostic?.(options.conversations === undefined ? "Gemini conversation lock not read." : "Conversation holders not read.", error);
     return undefined;
   }
 }
 
-async function heldByLsof(file: string, options: GeminiLockOptions): Promise<boolean> {
+async function connectorSubtree(options: GeminiLockOptions): Promise<ReadonlySet<number>> {
+  const subtree = processSubtree(process.pid, await readProcessParents(options));
+  if (subtree.length === 0) throw new Error("Connector process not found");
+  return new Set(subtree);
+}
+
+async function heldByLsof(file: string, options: GeminiLockOptions, excluded: ReadonlySet<number> | undefined): Promise<boolean> {
   let output: string;
   try {
     ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-FpR", "--", file], {
@@ -338,16 +345,18 @@ async function heldByLsof(file: string, options: GeminiLockOptions): Promise<boo
     if (code !== 1 || stderr !== "" || stdout !== "") throw error;
     return false;
   }
-  return output.split(/^p/mu).slice(1).some((record) => Number(/^R(\d+)$/mu.exec(record)?.[1]) !== process.pid);
+  return output.split(/^p/mu).slice(1).some((record) => excluded === undefined
+    ? Number(/^R(\d+)$/mu.exec(record)?.[1]) !== process.pid
+    : !excluded.has(processNumber(/^\d+/u.exec(record)?.[0])));
 }
 
 const gone = (error: unknown) => ["ENOENT", "ESRCH"].includes(String((error as NodeJS.ErrnoException).code));
 
-async function heldInProc(file: string, options: GeminiLockOptions): Promise<boolean> {
+async function heldInProc(file: string, options: GeminiLockOptions, excluded: ReadonlySet<number> | undefined): Promise<boolean> {
   const root = options.procRoot ?? "/proc";
   for (const pid of (await readdir(root)).filter((name) => /^\d+$/u.test(name))) {
     try {
-      if (await processHolds(join(root, pid), file)) return true;
+      if (!excluded?.has(Number(pid)) && await processHolds(join(root, pid), file, excluded !== undefined)) return true;
     } catch (error: unknown) {
       if (gone(error)) continue;
       // sd-pam and ssh-agent hide their files from their own user. Only a hidden agy could hold the lock.
@@ -363,7 +372,7 @@ async function heldInProc(file: string, options: GeminiLockOptions): Promise<boo
   return false;
 }
 
-async function processHolds(folder: string, file: string): Promise<boolean> {
+async function processHolds(folder: string, file: string, parentChecked: boolean): Promise<boolean> {
   // Another user's processes cannot be read, and cannot be in this user's conversation.
   if ((await stat(folder)).uid !== process.getuid?.()) return false;
   for (const entry of await readdir(join(folder, "fd"))) {
@@ -372,6 +381,7 @@ async function processHolds(folder: string, file: string): Promise<boolean> {
       throw error;
     });
     if (target !== file) continue;
+    if (parentChecked) return true;
     const status = await readFile(join(folder, "status"), "utf8");
     if (Number(/^PPid:\s+(\d+)$/mu.exec(status)?.[1]) !== process.pid) return true;
   }
@@ -423,7 +433,7 @@ async function openFilesFromLsof(pids: readonly number[], options: GeminiLockOpt
   let output: string;
   try {
     ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-p", pids.join(","), "-Fpn"], {
-      timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL", maxBuffer: 4 * 1_048_576,
+      timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL", signal: options.signal, maxBuffer: 4 * 1_048_576,
       env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, windowsHide: true,
     }));
   } catch (error: unknown) {

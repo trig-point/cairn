@@ -13,7 +13,7 @@ import type { TeamKeysRead } from "./linear-team-keys.ts";
 import type { WebhookRead } from "./linear-webhook-registry.ts";
 import type { KeelLink, ProjectLinkReads, TicketRead, TicketStart } from "./linear-ticket-lookup.ts";
 import type { OutsideBlocker, OutsideReads, OutsideTicket } from "./tracked-work-outside-tickets.ts";
-import { parseDescriptionWait } from "./tracked-work-readiness.ts";
+import { descriptionWaitFields, parseDescriptionWait } from "./tracked-work-readiness.ts";
 import type { DescriptionReads } from "./tracked-work-ticket-requirements.ts";
 import { linearUuid } from "./tracked-work-keys.ts";
 import { isOpen } from "./tracked-work-state.ts";
@@ -317,7 +317,7 @@ function unchanged(issue: Fields, prior: StoredMember, states: ReadonlySet<strin
       && states.has(move.toStateId) && (move.fromCategory === null || states.has(move.fromStateId ?? "")));
 }
 
-type BlockerRead = Readonly<{ blockedBy: readonly Blocker[]; descriptionWait: string | null }>;
+type BlockerRead = Readonly<{ blockedBy: readonly Blocker[] } & ReturnType<typeof descriptionWaitFields>>;
 
 /** The stored member back in the source shape, so the store stamps its completion and retained history again; its blockers and description wait are this read's. */
 function reuse(prior: StoredMember, read: BlockerRead | typeof MISSING | undefined): Member {
@@ -325,7 +325,10 @@ function reuse(prior: StoredMember, read: BlockerRead | typeof MISSING | undefin
   const { completion, retainedHistory, ...member } = prior;
   void completion;
   void retainedHistory;
-  return read === undefined ? member : { ...member, blockedBy: [...read.blockedBy], descriptionWait: read.descriptionWait };
+  if (read === undefined) return member;
+  const { descriptionWaitKind: priorKind, ...withoutKind } = member;
+  void priorKind;
+  return { ...withoutKind, ...read, blockedBy: [...read.blockedBy] };
 }
 
 /** The class names of label IDs, sorted and deduplicated; other labels, `clerical` among them, are not classes. */
@@ -965,7 +968,7 @@ export class LinearDriver implements TrackerDriver {
     for (const [id, reply] of await this.#readAll(session, BLOCKER_BATCH_SHAPE, ids)) {
       reads.set(id, reply === MISSING ? MISSING : {
         blockedBy: this.#blockedBy(await this.#morePages(session, id, RELATIONS_QUERY, "inverseRelations", reply.inverseRelations)),
-        descriptionWait: parseDescriptionWait(descriptionText(reply.description)),
+        ...descriptionWaitFields(descriptionText(reply.description)),
       });
     }
     return reads;
@@ -1101,7 +1104,7 @@ export class LinearDriver implements TrackerDriver {
       completedAt: completed.completedAt,
       classLabels: classesOf(issue.labelIds, classes),
       ...classChanges.length > 0 ? { classChanges } : {},
-      descriptionWait: parseDescriptionWait(descriptionText(detail.description)),
+      ...descriptionWaitFields(descriptionText(detail.description)),
     };
   }
 

@@ -41,7 +41,8 @@ import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini } from "../src/actions/unrouted-gemini.ts";
 import { geminiRefusalVerdict } from "../src/gemini-restart.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
-import { LocalResumeRefusal, requestLocalResume } from "../src/local-resume.ts";
+import { LocalResumeRefusal, parseLocalResume, requestLocalResume } from "../src/local-resume.ts";
+import { checkRunTrust } from "../src/trust/muse-trust.ts";
 import { seedCodexTrust } from "../src/trust/codex-trust.ts";
 import { RestartSweep } from "../src/restart-sweep.ts";
 import { deriveLaneStartKey } from "../src/local-socket.ts";
@@ -298,6 +299,7 @@ async function world(t: test.TestContext, options: Readonly<{
   consumedBeforeStartMs?: number;
   windowsLane?: typeof windowsLaneOptions;
   recordRoster?: boolean;
+  museRoute?: "absent" | "unverified";
   museOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
   geminiOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
 }> = {}) {
@@ -424,9 +426,10 @@ async function world(t: test.TestContext, options: Readonly<{
         route: gateway,
         probe: () => Promise.resolve(options.gatewayFailureDetail === undefined ? { reachable: true }
           : { reachable: false, hop: "relay", detail: options.gatewayFailureDetail }),
-      }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway))),
+      }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway)), options.museRoute),
     ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
     ...givenMachine(options),
+    ...(options.museProof?.back === undefined ? {} : { museRead: true, environment: { XDG_DATA_HOME: directory } }),
     githubLaneReady: options.githubLaneReady,
     readGithubWithoutRepository: options.readGithubWithoutRepository,
     ...options.windowsLane?.(laneBin),
@@ -510,9 +513,12 @@ function shellProcessTable(daemon: ResumeDaemon) {
 const MUSE_LAUNCH = museLaunch("http://127.0.0.1:18317");
 
 /** Muse's route is the gateway's own; its checks are the gateway route's tests. */
-function withMuseRoute(inner: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["launchRoute"]>): typeof inner {
+function withMuseRoute(inner: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["launchRoute"]>,
+  mode: "absent" | "unverified" | undefined): typeof inner {
   return (...args) => args[1] === "muse"
-    ? { accepted: true, flags: MUSE_LAUNCH.flags, muse: MUSE_LAUNCH, managedRoute: { label: "Muse gateway", revision: "fixture" } }
+    ? { accepted: true, flags: MUSE_LAUNCH.flags, managedRoute: { label: "Muse gateway", revision: "fixture" },
+      ...(mode === "absent" ? {} : { muse: MUSE_LAUNCH }),
+      ...(mode === "unverified" ? {} : { verify: () => Promise.resolve(undefined) }) }
     : inner(...args);
 }
 
@@ -4317,4 +4323,154 @@ void test("a Codex resumed for a new role is recorded as started with that role"
   context.mock.method(reads, "paneReadingTarget", () => Promise.resolve(read));
   await harness.resume({ ...restoreTarget(harness.directory), unasked: true, agentRole: "orchestrator" }, 0);
   assert.equal((await harness.records())[0]?.launchSettings?.startedRole, "orchestrator");
+});
+
+async function museRestartWorld(context: test.TestContext, options: Parameters<typeof world>[1] = {}, mode: "bypass" | "default" | "unread" | "empty" | "missing" = "default") {
+  const harness = await world(context, { githubLane: true, platform: "darwin", trustWorkspace: true,
+    museProof: { held: () => Promise.resolve(false), paneRuns: () => Promise.resolve(false), back: () => Promise.resolve(SESSION) },
+    ...options });
+  harness.daemon.cwd = harness.directory;
+  await recordAgentIdentity(harness.path, keptIdentity("muse", { launchId: "previous-launch", launchTerminalId: "old-pane",
+    launchPaneId: "w1:p1", permissionMode: "bypass", launchSettings: { permissionMode: "bypass" } }), []);
+  if (mode !== "missing") {
+    const logs = join(harness.directory, "muse", "sessions", "2026", "12", "29", SESSION);
+    await mkdir(logs, { recursive: true });
+    const snapshot = mode === "unread" ? {} : { filesystem: { mode: mode === "bypass" ? "unrestricted" : "managed" },
+      approval: mode === "bypass" ? "allow_all" : "on_request" };
+    await writeFile(join(logs, "session.jsonl"), JSON.stringify(mode === "empty" ? { payload_type: "runtime.session.metadata" }
+      : { payload_type: "runtime.session.permission_profile_committed", payload: { resolved_snapshot: snapshot } }) + "\n");
+  }
+  return { harness, target: { ...restoreTarget(harness.directory), kind: "muse", sessionId: SESSION, unasked: true } as const };
+}
+
+void test("Windows Muse local resume ignores an injected macOS proof reader", async context => {
+  const { harness, target } = await museRestartWorld(context, { platform: "win32" });
+  await assert.rejects(() => harness.resume(target, 0), /Muse pane resume is unavailable on this machine/u);
+  assert.deepEqual(harness.daemon.starts, []);
+});
+
+void test("Muse pane resume records the committed permission mode and sends yolo only for explicit bypass", async context => {
+  for (const [mode, allowBypass, permissionMode, duringUpgrade, yolo] of [
+    ["default", false, undefined, true, false],
+    ["bypass", true, undefined, false, false],
+    ["default", true, "bypass", false, true],
+  ] as const) {
+    const { harness, target } = await museRestartWorld(context, { allowBypass }, mode);
+    assert.equal(await harness.resume({ ...target, ...(duringUpgrade ? { duringUpgrade: true } : {}),
+      ...(permissionMode === undefined ? {} : { permissionMode }) }, 0), undefined);
+    assert.equal(harness.daemon.starts.length, 1);
+    const start = harness.daemon.starts[0]!;
+    assert.equal(start.name, target.name);
+    const args = start.args as readonly string[];
+    assert.deepEqual(args.slice(0, 2), ["resume", SESSION]);
+    assert.equal(args.includes("--yolo"), yolo);
+    const effective = permissionMode ?? mode;
+    const [saved] = await harness.records();
+    assert.equal(saved?.permissionMode, effective === "bypass" ? "bypass" : undefined);
+    assert.equal(saved?.launchSettings?.permissionMode, effective);
+    assert.deepEqual(harness.daemon.sessionReports, []);
+  }
+});
+
+void test("Muse pane resume refuses unsafe or unproved modes before typing", async context => {
+  for (const [mode, permissionMode, allowBypass, reason] of [
+    ["bypass", undefined, false, "bypass-not-allowed"],
+    ["bypass", "default", true, "launch-precondition-failed"],
+    ["missing", undefined, true, "session-not-found"],
+    ["unread", undefined, true, "launch-precondition-failed"],
+    ["empty", undefined, true, "launch-precondition-failed"],
+  ] as const) {
+    const { harness, target } = await museRestartWorld(context, { allowBypass }, mode);
+    await assert.rejects(harness.resume({ ...target, ...(permissionMode === undefined ? {} : { permissionMode }) }, 0),
+      { code: reason, unwritten: true });
+    assert.deepEqual(harness.daemon.starts, []);
+    assert.deepEqual(harness.daemon.shellInputs, []);
+  }
+});
+
+void test("Muse unasked resume needs trust inside the spawn root and waits on outside or home folders", async context => {
+  for (const placement of ["inside", "outside", "home"]) {
+    const { harness, target } = await museRestartWorld(context, {
+      seedTrust: ({ workingDirectory, kind }) => checkRunTrust({ workingDirectory, kind,
+        spawnRoot: join(harness.directory, "root"), homeDirectory: join(harness.directory, "home") }),
+    });
+    const cwd = join(harness.directory, placement === "inside" ? "root/lane" : placement);
+    await Promise.all([mkdir(cwd, { recursive: true }), mkdir(join(harness.directory, "root"), { recursive: true }),
+      mkdir(join(harness.directory, "home"), { recursive: true })]);
+    harness.daemon.cwd = cwd;
+    const outcome = harness.resume({ ...target, cwd }, 0);
+    if (placement === "inside") {
+      await outcome;
+      assert.ok((harness.daemon.starts[0]?.args as readonly string[]).includes("--trust-workspace"));
+    } else {
+      await assert.rejects(outcome, { asks: true, unwritten: true });
+      assert.deepEqual(harness.daemon.starts, []);
+      assert.deepEqual(harness.daemon.shellInputs, []);
+    }
+  }
+});
+
+void test("Muse pane resume stays unconfirmed after a written start without a held-file proof",
+  { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+  const watched = Promise.withResolvers<number>();
+  const { harness, target } = await museRestartWorld(context, { museProof: { held: () => Promise.resolve(false),
+    paneRuns: () => Promise.resolve(false), back: (_info, _endpoint, budget) => {
+      watched.resolve(budget);
+      return new Promise(() => undefined);
+    } } });
+  harness.daemon.runStart = () => { harness.clock.advance(0.5); return Promise.resolve(); };
+  const outcome = harness.resume(target, 0);
+  const budget = await watched.promise;
+  harness.passDeadline();
+  await assert.rejects(outcome, /Session resume is unconfirmed/u);
+  assert.ok(Number.isInteger(budget));
+  assert.equal(harness.daemon.starts.length, 1);
+  assert.deepEqual(harness.daemon.sessionReports, []);
+});
+
+void test("Muse reads the conversation again just before the agent write", async context => {
+  let held: boolean | undefined = false;
+  const { harness, target } = await museRestartWorld(context, { museProof: { held: () => Promise.resolve(held),
+    paneRuns: () => Promise.resolve(false), back: () => Promise.resolve(SESSION) } });
+  harness.daemon.beforeShellSetup = () => { held = undefined; };
+  await assert.rejects(harness.resume(target, 0), /Could not check whether that Muse conversation is running/u);
+  assert.deepEqual(harness.daemon.starts, []);
+});
+
+void test("Muse local resume parses normally and refuses before touching the pane without a reader", async context => {
+  const harness = await world(context, { platform: "win32" });
+  const target = parseLocalResume({ ...restoreTarget(harness.directory), kind: "muse", sessionId: SESSION });
+  assert.equal(target?.kind, "muse");
+  assert.ok(target);
+  await assert.rejects(harness.resume(target, 0), { code: "reader-unavailable", unwritten: true });
+  assert.deepEqual(harness.log, []);
+});
+
+void test("Muse pane resume refuses a missing or unverified gateway route before typing", async context => {
+  for (const museRoute of ["absent", "unverified"] as const) {
+    const { harness, target } = await museRestartWorld(context, { museRoute, ownLogins: true });
+    await assert.rejects(harness.resume(target, 0), { message: "Gateway route missing.", unwritten: true });
+    assert.deepEqual(harness.daemon.starts, []);
+    assert.deepEqual(harness.daemon.shellInputs, []);
+  }
+});
+
+void test("Muse refuses a permission mode change just before the agent write", async context => {
+  for (const [before, after, allowBypass, refusal] of [
+    ["default", "bypass", false, "bypass-not-allowed"],
+    ["bypass", "default", true, "busy"],
+  ] as const) {
+    const { harness, target } = await museRestartWorld(context, { allowBypass }, before);
+    const saved = await harness.records();
+    harness.daemon.beforeShellSetup = async () => {
+      const bypass = after === "bypass";
+      await writeFile(join(harness.directory, "muse", "sessions", "2026", "12", "29", SESSION, "session.jsonl"),
+        JSON.stringify({ payload_type: "runtime.session.permission_profile_committed", payload: { resolved_snapshot: {
+          filesystem: { mode: bypass ? "unrestricted" : "managed" }, approval: bypass ? "allow_all" : "on_request",
+        } } }) + "\n", { flag: "a" });
+    };
+    await assert.rejects(harness.resume(target, 0), { code: refusal, unwritten: true });
+    assert.equal(harness.daemon.starts.length, 0);
+    assert.deepEqual(await harness.records(), saved);
+  }
 });

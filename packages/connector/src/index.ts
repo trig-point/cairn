@@ -306,3 +306,5 @@ export { PaidPaneReader } from "./model-gateway/paid-panes.ts";
 export { GIT_RELAY_PATH } from "./github-git-relay.ts";
 
 export { laneCopiesPath, readLaneCopyRemoval } from "./lane-copies/store.ts";
+
+export { hasMuseProofReader, museBack } from "./muse-sessions.ts";

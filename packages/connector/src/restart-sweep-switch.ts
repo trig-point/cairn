@@ -1,3 +1,4 @@
+import { museRefusalVerdict } from "./muse-restart.ts";
 import { geminiRefusalVerdict } from "./gemini-restart.ts";
 import { AGENT_SWITCH_REFUSALS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import type { RawAgentSnapshot } from "@cairn/contract/fleet";
@@ -38,6 +39,7 @@ export type SwitchStartOptions = Readonly<{
   readMode(sessionId: string, processStartedAt: number): Promise<string | undefined>;
   /** The mode a Codex session's newest record says; undefined where none is read. */
   readCodexMode(sessionId: string): Promise<string | undefined>;
+  readMuseMode?(sessionId: string): Promise<string | undefined>;
   /** Whether the settings these arguments and this folder give Claude start it in bypass. */
   settingsBypass(argv: readonly string[], cwd: string): Promise<SettingsBypass>;
 }>;
@@ -77,6 +79,7 @@ const BUSY = "Pane busy";
 const UNPROVED = "Prompt not proved";
 /** A reading that failed: asked again like busy, on a tap too, and shown as unproved once the time is out. */
 const UNREAD = "Prompt not read";
+const MUSE_LOCK_UNREADABLE = "lock unreadable";
 
 type Look = Readonly<{ reason: NonNullable<SavedSwitch["reason"]>; detail?: string }>;
 /** `since` is when the row began to say "starting"; `look` is what the last judging saw. */
@@ -155,7 +158,7 @@ export class SwitchStarts {
       if (saved.reason === "mode-unread") await this.stop(saved, "start-unconfirmed");
       return;
     }
-    const other = home === undefined ? undefined : otherInPane(home.pane, lists.agents, saved.sessionId);
+    const other = home === undefined ? undefined : otherInPane(home.pane, lists.agents, saved.sessionId, record.agentKind === "muse");
     if (other === "conversation-changed") return await this.stop(saved, other);
     // A start may still be on its way, so nothing is typed again.
     if (saved.state === "starting") return;
@@ -256,7 +259,7 @@ export class SwitchStarts {
     if (pane === undefined) {
       progress.look = waited;
       const shown = [...lists.agents.map((agent) => listedTuple(agent)?.value), ...lists.panes.map((other) => other.session?.value)];
-      if (shown.includes(saved.sessionId)) await this.close(saved, "other-process");
+      if (record.agentKind === "muse" || shown.includes(saved.sessionId)) await this.close(saved, "other-process");
       return;
     }
     const here = await this.sweep.holds(record, pane.paneId);
@@ -326,14 +329,14 @@ export class SwitchStarts {
   /** agy has no other record of its mode than the arguments just read. */
   private async recordsWantedMode(agentKind: string, saved: SavedSwitch, progress: Progress, info: unknown, argv: readonly string[],
     startedAtMs: number): Promise<boolean> {
-    if (agentKind === "codex") return await this.codexRunsInWantedMode(saved, progress);
+    if (agentKind === "codex" || agentKind === "muse") return await this.runsInCommittedMode(agentKind, saved, progress);
     return agentKind !== "claude" || await this.runsInWantedMode(saved, progress, info, argv, startedAtMs);
   }
 
-  /** Codex brings its own mode back, so its record says which one that is. */
-  private async codexRunsInWantedMode(saved: SavedSwitch, progress: Progress): Promise<boolean> {
-    const mode = await this.sweep.switches.readCodexMode(saved.sessionId).catch((error: unknown) => {
-      this.sweep.log(`switch ${saved.id}: Codex mode unread`, error);
+  private async runsInCommittedMode(kind: "codex" | "muse", saved: SavedSwitch, progress: Progress): Promise<boolean> {
+    const mode = await (kind === "muse" ? this.sweep.switches.readMuseMode?.(saved.sessionId)
+      : this.sweep.switches.readCodexMode(saved.sessionId))?.catch((error: unknown) => {
+      this.sweep.log(`switch ${saved.id}: ${kind} mode unread`, error);
       return undefined;
     });
     if (mode !== "default" && mode !== "bypass") {
@@ -375,7 +378,7 @@ export class SwitchStarts {
             held = undefined;
             return "unproved";
           }
-          return held === BUSY || held === UNREAD ? "busy" : "refused";
+          return held === BUSY || held === UNREAD || held === MUSE_LOCK_UNREADABLE ? "busy" : "refused";
         } });
     } catch (error: unknown) {
       this.sweep.log(`restart sweep: switch start not confirmed${held === undefined ? "" : `: ${held}`}`, error);
@@ -387,17 +390,18 @@ export class SwitchStarts {
         this.pause(progress);
         return await this.takeBack(saved, held);
       }
-      await this.refusedStart(saved, progress, error, held, record.agentKind === "gemini");
+      await this.refusedStart(saved, progress, error, held, record.agentKind);
     }
   }
 
   private async refusedStart(saved: SavedSwitch, progress: Progress, error: unknown, held: string | undefined,
-    gemini: boolean): Promise<void> {
+    agentKind: string): Promise<void> {
     // Anything that may have reached the pane is looked for, never typed again.
     if (!(error instanceof LocalResumeRefusal) || !error.unwritten) return;
     progress.failures = (progress.failures ?? 0) + 1;
     // A Gemini refusal that passes by itself is judged as for a restart.
-    const verdict = !gemini ? undefined : geminiRefusalVerdict(error.code, error.refusalCause);
+    const verdict = agentKind === "muse" ? museRefusalVerdict(error.code, error.refusalCause)
+      : agentKind === "gemini" ? geminiRefusalVerdict(error.code, error.refusalCause) : undefined;
     const passes = verdict?.retry ?? this.sweep.passes(error);
     if (!passes || progress.failures >= REFUSALS_BEFORE_STOPPING) {
       return await this.stop({ ...saved, state: "starting" }, "start-refused", held ?? verdict?.reason ?? this.sweep.refusalWords(error));
@@ -410,11 +414,12 @@ export class SwitchStarts {
     try {
       const now = await this.sweep.switches.readPane(paneId);
       if (now?.terminalId !== terminalId) return "Terminal changed";
-      if (now.session !== undefined && now.session.value !== saved.sessionId) return "Pane taken";
+      if (record.agentKind !== "muse" && now.session !== undefined && now.session.value !== saved.sessionId) return "Pane taken";
       // Without a session it may be the ended agent, still named.
       if (now.agent !== undefined) return now.session === undefined ? BUSY : "Pane taken";
       const live = await this.sweep.runningElsewhere(record);
       if (live === "another agy") return AGENT_SWITCH_REFUSALS.geminiElsewhere;
+      if (live === undefined && record.agentKind === "muse") return MUSE_LOCK_UNREADABLE;
       if (live !== false) return "Conversation open elsewhere";
       // Last, because the question before it is slow and Ctrl+C would reach a program begun meanwhile.
       const prompt = await this.prompt(paneId, await this.sweep.shellState(paneId));
@@ -489,19 +494,21 @@ export class SwitchStarts {
 }
 
 function resumeKind(agentKind: string): LocalResume["kind"] {
-  return agentKind === "claude" || agentKind === "codex" ? agentKind : "gemini";
+  return agentKind === "claude" || agentKind === "codex" || agentKind === "muse" ? agentKind : "gemini";
 }
 
 function otherArgvMode(agentKind: string, argv: readonly string[], wanted: SavedSwitch["permissionMode"]): boolean {
-  if (agentKind === "codex") return false;
+  if (agentKind === "codex" || agentKind === "muse") return false;
   const bypass = agentKind === "gemini" ? geminiArgvBypass(argv) : claudeArgvBypass(argv);
   return (bypass ? "bypass" : "default") !== wanted;
 }
 
 /** Why the pane is another agent's now, going by a list. */
-function otherInPane(pane: ListedPane, agents: readonly RawAgentSnapshot[], sessionId: string):
+function otherInPane(pane: ListedPane, agents: readonly RawAgentSnapshot[], sessionId: string, useHeldFile: boolean):
   "conversation-changed" | "other-process" | undefined {
-  const listed = agents.filter((agent) => agent.terminal_id === pane.terminalId).map((agent) => listedTuple(agent)?.value);
+  const inPane = agents.filter((agent) => agent.terminal_id === pane.terminalId);
+  if (useHeldFile) return pane.agent !== undefined || inPane.length > 0 ? "other-process" : undefined;
+  const listed = inPane.map((agent) => listedTuple(agent)?.value);
   if ([...listed, pane.session?.value].some((value) => value !== undefined && value !== sessionId)) return "conversation-changed";
   return listed.includes(undefined) || (pane.agent !== undefined && pane.session === undefined) ? "other-process" : undefined;
 }

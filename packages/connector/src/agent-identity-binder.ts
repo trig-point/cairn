@@ -376,6 +376,7 @@ function attachmentUpdates(
   view: AttachmentView,
   rotating: ReadonlySet<string>,
   geminiHeld: GeminiHeld,
+  windowsMuse: boolean,
 ): Readonly<{ updates: readonly (AttachmentUpdate | IdentityHintUpdate)[]; goneSince: GoneSince }> {
   const bound = new Map(stamps.flatMap((entry, index) => {
     const agent = agents[index];
@@ -384,9 +385,9 @@ function attachmentUpdates(
   const boundPanes = new Set([...bound.values()].map((agent) => agent.pane_id));
   const updates: (AttachmentUpdate | IdentityHintUpdate)[] = [];
   const goneSince = new Map<string, number>();
-  // The restart leaves Muse out, so a Muse gets no mark of where it was.
-  for (const record of records.filter(({ agentKind }) => agentKind !== "muse")) {
+  for (const record of records) {
     const { cairnAgentId, attached } = record;
+    if (windowsMuse && record.agentKind === "muse") continue;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
       if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, geminiHeld));
@@ -438,7 +439,7 @@ function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, geminiH
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
   const marked = attached?.otherSession === true;
-  const away = record.agentKind === "gemini" && (geminiAway(record, agent.terminal_id, geminiHeld, true) ?? marked);
+  const away = (record.agentKind === "gemini" || record.agentKind === "muse") && (geminiAway(record, agent.terminal_id, geminiHeld, true) ?? marked);
   const { cwd, agentFolder } = markFolders(record.agentKind, agent, attached);
   if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && away === marked)) return [];
   const tried = attached?.tried;
@@ -456,7 +457,7 @@ function paneMove(record: AgentIdentityRecord, paneId: string | undefined): read
 function otherSessionNote(record: AgentIdentityRecord, attached: NonNullable<AgentIdentityRecord["attached"]>,
   agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>, geminiHeld: GeminiHeld): readonly AttachmentUpdate[] {
   const { cairnAgentId } = record;
-  const otherSession = record.agentKind === "gemini" ? geminiAway(record, record.lastBoundTerminalId, geminiHeld, false)
+  const otherSession = record.agentKind === "gemini" || record.agentKind === "muse" ? geminiAway(record, record.lastBoundTerminalId, geminiHeld, false)
     : !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
   if (otherSession === undefined || otherSession === (attached.otherSession === true)) return [];
   const mark = { ...attached };
@@ -491,11 +492,11 @@ function bindable(records: readonly AgentIdentityRecord[], herdrSession: string,
 
 /** The hints and attached marks a list changes in these records. */
 function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[], view: AttachmentView | undefined,
-  readings: ProcessReadings, geminiHeld: GeminiHeld = (_record, terminalId) => view?.geminiHeld?.get(terminalId)) {
+  readings: ProcessReadings, windowsMuse: boolean, geminiHeld: GeminiHeld = (_record, terminalId) => view?.geminiHeld?.get(terminalId)) {
   const stamps = stamp(agents, records);
   const rotating = new Set(sessionRotations(agents, records, readings).map((rotation) => rotation.cairnAgentId));
   // Without a pane list nothing can be told gone, so no count runs.
-  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view, rotating, geminiHeld);
+  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view, rotating, geminiHeld, windowsMuse);
   return { hints: hintUpdates(agents, records, stamps), attachment };
 }
 
@@ -571,12 +572,12 @@ export function stampFeedEvent(
   const labels = label(agents, records, stamps);
   const marks = bypassMarks(event.agents, records, readings, windowsMuse);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
-  const { hints, attachment } = recordChanges(agents, records, view, readings);
+  const { hints, attachment } = recordChanges(agents, records, view, readings, windowsMuse);
   // A queued write reads the store later, where a switch may be newer than this list.
   const onArrival = new Map(records.map((record) => [record.cairnAgentId, standingSwitch(record)]));
   // The one place a list's changes are put together, so a new kind of change is written like the others.
   const judge = (now: readonly AgentIdentityRecord[], geminiHeld?: GeminiHeld) => {
-    const judged = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings, geminiHeld);
+    const judged = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings, windowsMuse, geminiHeld);
     return { judged, updates: [...judged.hints, ...judged.attachment?.updates ?? [], // Only a fresh list has panes; an older one, stamped again, decides nothing about a switch.
       ...view === undefined ? [] : switchUpdates(event.agents, now, onArrival)] };
   };
