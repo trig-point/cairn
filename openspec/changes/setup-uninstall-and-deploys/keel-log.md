@@ -217,3 +217,13 @@
 - 2026-12-28 | 15.12 | added | operator | Add the document approval ticket, CAI-7770.
 - 2026-12-28 | 16.6 | added | operator | Add the Windows uninstall check, CAI-7725.
 - 2026-12-28 | 22.1 | dependency | operator | Remove CAI-4221, which no longer blocks CAI-3200 in Linear.
+- 2026-12-29 | 3.23 | added | operator | Add CAI-7936 for Gemini tool registration checks.
+- 2026-12-29 | 11.42 | added | split | Add CAI-7910 split from CAI-7339.
+- 2026-12-29 | 11.43 | added | operator | Add CAI-7913 for local host update check after CAI-7339.
+- 2026-12-29 | 11.21 | dependency | operator | Wait for CAI-7913.
+- 2026-12-29 | 12.24 | added | operator | Add CAI-7889 for move recovery after CAI-7385.
+- 2026-12-29 | 12.25 | added | split | Add CAI-7942 split from CAI-7650.
+- 2026-12-29 | 12.23 | dependency | operator | Wait for CAI-7889 and CAI-7942.
+- 2026-12-29 | 15.6 | dependency | operator | Wait for CAI-7584.
+- 2026-12-29 | 15.13 | added | split | Add CAI-7911 split from CAI-7552.
+- 2026-12-29 | 15.14 | added | operator | Add CAI-7933 OPS check for GitHub checks app localhost return URL.
