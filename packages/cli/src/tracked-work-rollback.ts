@@ -64,7 +64,8 @@ const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze
 });
 
 const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
-  host_notices: "The host records which reset notices it queued. A restore can make a notice eligible again.",
+  host_notices: "The host records which reset notices it queued.",
+  reset_notice_entries: "The host associates reset confirmations with their inbox entries.",
   inbox_notices: "The host keeps the latest completion per lane and notice kind.",
   sqlite_sequence: "SQLite assigns the next inbox sequence. Agents do not write it.",
   "entries.record.readAt": "Each read stamps the open entries. A restore puts back the older time, and the director is reminded again.",

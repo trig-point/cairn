@@ -10,7 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, MESSAGE_KEPT_MS, PERSON_CHECK_LATCH_FILE_NAME, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, DIRECTOR_RESET_NOTICE_SENDER, fleetParentRefFromWire, fleetParentRefKey, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, MESSAGE_KEPT_MS, PERSON_CHECK_LATCH_FILE_NAME, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
@@ -310,6 +310,54 @@ cases.push(suite.test("replace-changed restores a page-damaged inbox and keeps i
   assert.ok(lines.some(line => line.includes("Could not carry over live inbox notices and completion marks")));
   assert.deepEqual(readFileSync(`${path}.changed-1`), damaged);
   assert.deepEqual(query(path, "PRAGMA quick_check"), [{ quick_check: "ok" }]);
+}));
+
+cases.push(suite.test("guarded restore keeps the bytes of an inbox with an invalid pending notice", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  assert.equal(await saveHostState(saved, folder), 0);
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const db = openInbox(path);
+  try {
+    const inbox = hostInboxStorage(() => db, error => assert.fail(String(error)));
+    assert.equal(inbox.upsertNotice({ ref }, { subjectLaneRef: { ...ref, value: randomUUID() }, noticeKind: "turn",
+      completionIdentity: { generation: 1, sequence: 1 }, text: "A turn finished" }).kind, "stored");
+    db.exec("UPDATE inbox_entries SET posted_at = 'invalid timestamp'");
+  } finally { db.close(); }
+  const damaged = readFileSync(path);
+  assert.deepEqual(query(path, "PRAGMA quick_check"), [{ quick_check: "ok" }]);
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.ok(lines.some(line => line.includes("Could not carry over live inbox notices and completion marks")));
+  assert.deepEqual(readFileSync(`${path}.changed-1`), damaged);
+  assert.deepEqual(query(path, "SELECT * FROM inbox_entries"), []);
+}));
+
+cases.push(suite.test("guarded restore keeps unread reset notices and their confirmation links", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  const director = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const owner = fleetParentRefKey(fleetParentRefFromWire(director));
+  const postReset = (key: string, text: string) => {
+    const id = randomUUID(), database = openInbox(path);
+    try {
+      database.prepare("INSERT INTO entries (id, director, ask_key, record) VALUES (?, ?, ?, ?)").run(id, owner, randomUUID(),
+        JSON.stringify({ id, director, sender: { ...director, value: DIRECTOR_RESET_NOTICE_SENDER }, postedAt: new Date().toISOString(),
+          body: { kind: "message", text, from: { name: "Cairn", machine: director.node } }, acknowledgedAt: null, askId: null }));
+      database.prepare("INSERT INTO host_notices VALUES (?)").run(key);
+      database.prepare("INSERT INTO reset_notice_entries VALUES (?, ?, 0)").run(key, id);
+    } finally { database.close(); }
+    return id;
+  };
+  const first = postReset("first-reset", "Reset reported");
+  assert.equal(await saveHostState(saved, folder), 0);
+  run(path, "UPDATE entries SET record = json_set(record, '$.body.text', 'Reset confirmed'); UPDATE reset_notice_entries SET confirmed = 1");
+  const second = postReset("second-reset", "Reset reported after save");
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(path, `SELECT id, json_extract(record, '$.body.text') AS text FROM entries WHERE unread = 1 ORDER BY sequence`),
+    [{ id: first, text: "Reset confirmed" }, { id: second, text: "Reset reported after save" }]);
+  assert.deepEqual(query(path, "SELECT key, entry_id, confirmed FROM reset_notice_entries ORDER BY key"),
+    [{ key: "first-reset", entry_id: first, confirmed: 1 }, { key: "second-reset", entry_id: second, confirmed: 0 }]);
+  assert.deepEqual(query(path, "SELECT key FROM host_notices ORDER BY key"), [{ key: "first-reset" }, { key: "second-reset" }]);
 }));
 
 cases.push(suite.test("restore prefers the newer inbox moved aside during an earlier attempt", async context => {

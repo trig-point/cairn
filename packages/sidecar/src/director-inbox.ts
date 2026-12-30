@@ -140,6 +140,9 @@ const inboxSchema = `
       ) STRICT, WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS inbox_notices_subject ON inbox_notices (subject);
   `;
+export const PENDING_RESET_NOTICE_SQL = `unread = 1 AND json_extract(record, '$.body.kind') = 'message'
+  AND json_extract(record, '$.sender.kind') = 'cairn' AND json_extract(record, '$.sender.value') = ?`;
+
 const directorTables = ["entries", "host_notices", "snapshots", "aliases"];
 const hostInboxTables = ["inbox_entries", "inbox_receipts", "inbox_notices", "sqlite_sequence"];
 
@@ -253,12 +256,12 @@ function bindInboxAlias(db: DatabaseSync, primary: AgentRoleRef, alternate: Agen
   return bindInboxKeys(db, refKey(primary), refKey(alternate));
 }
 
-function bindInboxKeys(db: DatabaseSync, key: string, proven: string): boolean {
+function bindInboxKeys(db: DatabaseSync, key: string, proven: string, collapseNotices = true): boolean {
   if (key === proven) return true;
   const owners = new Set([...aliasComponent(db, key, true), ...aliasComponent(db, proven, true)].filter(cairnKey));
   if (owners.size > 1) return false;
   const changed = db.prepare("INSERT INTO aliases VALUES (?, ?), (?, ?) ON CONFLICT DO NOTHING").run(key, proven, proven, key);
-  if (changed.changes !== 0) mergeNoticeAliases(db, inboxKeys(db, key));
+  if (changed.changes !== 0 && collapseNotices) mergeNoticeAliases(db, inboxKeys(db, key));
   return true;
 }
 
@@ -387,7 +390,9 @@ function acknowledgeInbox(db: DatabaseSync, keys: string, target: HostInboxAddre
         WHERE id = ? AND ${inKeys}`).run(at, target.id, keys)
     : db.prepare(`UPDATE inbox_entries SET acked_at = coalesce(acked_at, ?) WHERE id = ? AND recipient IN ${forKeys}`)
       .run(at, target.id, keys);
-  return { target, kind: changed.changes === 0 ? "not-found" : "acked" };
+  if (changed.changes === 0) return { target, kind: "not-found" };
+  if (target.store === "orchestrator") db.prepare("UPDATE inbox_notices SET entry_id = NULL WHERE entry_id = ?").run(target.id);
+  return { target, kind: "acked" };
 }
 
 function receiptFor(db: DatabaseSync, request: HostInboxSend, text: string | undefined): SendResult | undefined {
@@ -407,7 +412,7 @@ function hasSpace(db: DatabaseSync, keys: string, box: HostInboxBox, record: str
       SELECT record FROM inbox_entries WHERE recipient IN (SELECT value FROM json_each(?1)) AND box = ?2 AND acked_at IS NULL AND id IS NOT ?3
       UNION ALL
       SELECT json_remove(record, '$.readAt', '$.wakeProblem') FROM entries
-        WHERE director IN (SELECT value FROM json_each(?1)) AND ?2 = 'orchestrators' AND unread = 1
+        WHERE director IN (SELECT value FROM json_each(?1)) AND ?2 = 'orchestrators' AND open = 1
     ) SELECT count(*) AS entries, coalesce(sum(length(CAST(record AS BLOB))), 0) AS bytes FROM waiting`).get(keys, box, replacing);
   return Number(used?.entries) < HOST_INBOX_LIMITS.boxEntries && Number(used?.bytes) + Buffer.byteLength(record) <= HOST_INBOX_LIMITS.boxBytes;
 }
@@ -435,6 +440,8 @@ export function purgeExpiredInboxRows(db: DatabaseSync, at: Date, schema: "main"
   const missingLive = (table: "inbox_entries" | "inbox_receipts") => schema === "main" ? ""
     : `AND id NOT IN (SELECT id FROM main.${table})`;
   // Legacy entries are also the only receipts for director post IDs.
+  db.prepare(`UPDATE ${schema}.inbox_notices SET entry_id = NULL WHERE entry_id IN (
+    SELECT id FROM ${schema}.inbox_entries WHERE acked_at < ? ${missingLive("inbox_entries")})`).run(before);
   db.prepare(`DELETE FROM ${schema}.inbox_entries WHERE acked_at < ? ${missingLive("inbox_entries")}`).run(before);
   db.prepare(`DELETE FROM ${schema}.inbox_receipts WHERE created_at < ? ${missingLive("inbox_receipts")}
     AND NOT EXISTS (SELECT 1 FROM ${schema}.inbox_entries WHERE id = inbox_receipts.entry_id AND acked_at IS NULL)`).run(before);
@@ -468,58 +475,144 @@ function removePendingNotice(db: DatabaseSync, id: string | null): void {
   db.prepare("DELETE FROM inbox_entries WHERE id = ? AND acked_at IS NULL").run(id);
 }
 
-/** Read all live notice state before changing the staged backup. */
-export function readInboxNoticeSnapshot(live: DatabaseSync) {
-  const checked = live.prepare("PRAGMA quick_check").all();
-  if (checked.length !== 1 || checked[0]?.quick_check !== "ok") throw new Error("The live inbox failed its integrity check");
-  if (!hasHostInboxTables(live)) return undefined;
-  const notices = live.prepare("SELECT * FROM inbox_notices").all().map(noticeState);
-  const aliases = new Map<string, DirectorKeys>();
-  for (const key of new Set(notices.flatMap(({ recipient, subject }) => [recipient, subject]))) {
-    aliases.set(key, inboxKeys(live, key));
-  }
-  const pending = new Map<string, { recipient: string; entry: Extract<HostInboxEntry, { kind: "notice" }> }>();
-  for (const row of live.prepare(`SELECT *, 'orchestrator' AS origin FROM inbox_entries
+type PendingNotice = Readonly<{ entry: Extract<HostInboxEntry, { kind: "notice" }>; recipient: string }>;
+
+export type RestoredNoticeState =
+  | Readonly<{ kind: "absent" }>
+  | (Readonly<{ kind: "pending"; completion: TurnCompletionIdentity }> & PendingNotice)
+  | Readonly<{ kind: "settled"; completion: TurnCompletionIdentity }>;
+
+const absent: RestoredNoticeState = { kind: "absent" };
+
+/** Equal completions stay settled, or keep the saved pending entry and its place in the queue. */
+export function reconcileNoticeState(saved: RestoredNoticeState, live: RestoredNoticeState): RestoredNoticeState {
+  if (saved.kind === "absent") return live;
+  if (live.kind === "absent") return saved;
+  const order = compareCompletion(live.completion, saved.completion);
+  if (order > 0 || (order === 0 && live.kind === "settled" && saved.kind === "pending")) return live;
+  return saved;
+}
+
+function readTurnNotices(db: DatabaseSync) {
+  const notices = db.prepare("SELECT * FROM inbox_notices ORDER BY recipient, subject, kind").all().map(noticeState);
+  const pending = new Map<string, PendingNotice>();
+  for (const row of db.prepare(`SELECT *, 'orchestrator' AS origin FROM inbox_entries
     WHERE acked_at IS NULL AND json_extract(record, '$.source') = 'host' ORDER BY seq`).all()) {
     const item = itemFrom(row);
     if (item.store !== "orchestrator" || item.entry.kind !== "notice") throw new Error("Invalid pending inbox notice");
     pending.set(item.entry.id, { recipient: String(row.recipient), entry: item.entry });
   }
-  return { notices, aliases, pending };
+  return { notices, pending };
 }
 
-export type InboxNoticeSnapshot = NonNullable<ReturnType<typeof readInboxNoticeSnapshot>>;
+/** Read all live notice state before changing the staged backup. */
+export function readInboxNoticeSnapshot(live: DatabaseSync) {
+  const checked = live.prepare("PRAGMA quick_check").all();
+  if (checked.length !== 1 || checked[0]?.quick_check !== "ok") throw new Error("The live inbox failed its integrity check");
+  const turns = hasHostInboxTables(live) ? readTurnNotices(live) : { notices: [], pending: new Map<string, PendingNotice>() };
+  const resets = live.prepare(`SELECT id, director, crew, ask_key, record FROM entries WHERE ${PENDING_RESET_NOTICE_SQL} ORDER BY sequence`)
+    .all(DIRECTOR_RESET_NOTICE_SENDER);
+  for (const { record } of resets) entrySchema.parse(JSON.parse(String(record)));
+  const resetKeys = live.prepare("SELECT key FROM host_notices").all();
+  const resetEntries = live.prepare("SELECT name FROM sqlite_schema WHERE name = 'reset_notice_entries'").get() === undefined
+    ? [] : live.prepare("SELECT key, entry_id, confirmed FROM reset_notice_entries").all();
+  const aliases = new Map<string, DirectorKeys>();
+  const keys = turns.notices.flatMap(({ recipient, subject }) => [recipient, subject]);
+  keys.push(...[...turns.pending.values()].map(({ recipient }) => recipient), ...resets.map(row => String(row.director)));
+  for (const key of new Set(keys)) aliases.set(key, inboxKeys(live, key));
+  return { ...turns, aliases, resets, resetKeys, resetEntries };
+}
 
-function removeMissingPendingNotices(staged: DatabaseSync, pending: InboxNoticeSnapshot["pending"]): void {
-  for (const { id } of staged.prepare("SELECT id FROM inbox_entries WHERE acked_at IS NULL AND json_extract(record, '$.source') = 'host'").all()) {
-    if (!pending.has(String(id))) removePendingNotice(staged, String(id));
+export type InboxNoticeSnapshot = ReturnType<typeof readInboxNoticeSnapshot>;
+type NoticeKey = Pick<NoticeState, "recipient" | "subject" | "kind">;
+type PresentNotice = Exclude<RestoredNoticeState, { kind: "absent" }>;
+type NoticeGroup = { key: NoticeKey; rows: NoticeState[]; state: PresentNotice };
+const pendingId = (state: RestoredNoticeState): string | null => state.kind === "pending" ? state.entry.id : null;
+
+function groupRestoredNotices({ notices, pending }: Pick<InboxNoticeSnapshot, "notices" | "pending">,
+  canonical: (key: string) => string): Map<string, NoticeGroup> {
+  const groups = new Map<string, NoticeGroup>();
+  const seq = ({ entryId }: NoticeState) => entryId === null ? 0 : pending.get(entryId)?.entry.seq ?? 0;
+  for (const row of notices.toSorted((left, right) => seq(left) - seq(right))) {
+    const key = { recipient: canonical(row.recipient), subject: canonical(row.subject), kind: row.kind };
+    const id = JSON.stringify([key.recipient, key.subject, key.kind]);
+    const notice = row.entryId === null ? undefined : pending.get(row.entryId);
+    const state: PresentNotice = notice === undefined ? { kind: "settled", completion: row.completion }
+      : { kind: "pending", completion: row.completion, entry: notice.entry, recipient: canonical(notice.recipient) };
+    const group = groups.get(id);
+    if (group === undefined) groups.set(id, { key, rows: [row], state });
+    else {
+      group.rows.push(row);
+      const winner = reconcileNoticeState(group.state, state);
+      if (winner === state) group.state = state;
+    }
+  }
+  return groups;
+}
+
+function mergeRestoredResetNotices(db: DatabaseSync, live: InboxNoticeSnapshot, canonical: (key: string) => string): void {
+  const insert = db.prepare(`INSERT INTO entries (id, director, crew, ask_key, record) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET record = excluded.record WHERE entries.unread = 1`);
+  for (const { id, director, crew, ask_key, record } of live.resets) {
+    insert.run(id!, canonical(String(director)), crew!, ask_key!, record!);
+  }
+  const rememberKey = db.prepare("INSERT INTO host_notices VALUES (?) ON CONFLICT DO NOTHING");
+  for (const { key } of live.resetKeys) rememberKey.run(key!);
+  const rememberEntry = db.prepare(`INSERT INTO reset_notice_entries SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM entries WHERE id = ?)
+    ON CONFLICT(key) DO UPDATE SET entry_id = excluded.entry_id, confirmed = excluded.confirmed`);
+  for (const { key, entry_id, confirmed } of live.resetEntries) rememberEntry.run(key!, entry_id!, confirmed!, entry_id!);
+}
+
+function normalizeSavedNotices(staged: DatabaseSync, saved: ReadonlyMap<string, NoticeGroup>): void {
+  const drop = staged.prepare("DELETE FROM inbox_notices WHERE recipient = ? AND subject = ? AND kind = ?");
+  for (const { key: canonical, rows, state } of saved.values()) {
+    for (const row of rows) {
+      if (row.recipient !== canonical.recipient || row.subject !== canonical.subject) drop.run(row.recipient, row.subject, row.kind);
+      if (row.entryId !== pendingId(state)) removePendingNotice(staged, row.entryId);
+    }
+    if (rows.length !== 1 || rows[0]!.recipient !== canonical.recipient || rows[0]!.subject !== canonical.subject || rows[0]!.entryId !== pendingId(state)) {
+      saveNoticeState(staged, { ...canonical, completion: state.completion, entryId: pendingId(state) });
+    }
   }
 }
 
-/** Carry pending notices and the completion marks of notices that have already closed. */
-export function mergeRestoredInboxNotices(staged: DatabaseSync, { notices, aliases, pending }: InboxNoticeSnapshot): void {
-  for (const [key, [, ...related]] of aliases) for (const alias of related) bindInboxKeys(staged, key, alias);
-  const find = staged.prepare("SELECT * FROM inbox_notices WHERE recipient = ? AND subject = ? AND kind = ?");
+/** Carry notices across restore without losing a pending entry or reopening a settled completion. */
+export function mergeRestoredInboxNotices(staged: DatabaseSync, live: InboxNoticeSnapshot): void {
+  for (const [key, [, ...related]] of live.aliases) for (const alias of related) bindInboxKeys(staged, key, alias, false);
+  const savedKey = (key: string) => canonicalKey(staged, key);
+  const liveKey = (key: string) => savedKey(live.aliases.get(key)?.find(cairnKey) ?? key);
+  const saved = groupRestoredNotices(readTurnNotices(staged), savedKey);
+  const current = groupRestoredNotices(live, liveKey);
+  normalizeSavedNotices(staged, saved);
   const insert = staged.prepare(`INSERT INTO inbox_entries (id, recipient, box, priority, record, posted_at, read_at, wake_problem)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
-  const sequenceOf = ({ entryId }: NoticeState) => entryId === null ? 0 : pending.get(entryId)?.entry.seq ?? 0;
-  for (const { recipient, subject, kind, completion, entryId } of notices.toSorted((left, right) => sequenceOf(left) - sequenceOf(right))) {
-    const savedRecipient = canonicalKey(staged, recipient), savedSubject = canonicalKey(staged, subject);
-    const found = find.get(savedRecipient, savedSubject, kind);
-    const previous = found === undefined ? undefined : noticeState(found);
-    const order = previous === undefined ? 1 : compareCompletion(completion, previous.completion);
-    const liveNotice = entryId === null ? undefined : pending.get(entryId);
-    const savedId = previous?.entryId ?? null;
-    const savedSettled = savedId === null || pendingNotice(staged, savedId) === undefined;
-    if (order < 0 || (order === 0 && liveNotice !== undefined && (savedSettled || pending.has(savedId)))) continue;
-    if (savedId !== entryId || liveNotice === undefined) removePendingNotice(staged, savedId);
-    if (liveNotice !== undefined && pendingNotice(staged, entryId) === undefined) {
-      const { recipient, entry } = liveNotice;
-      insert.run(entry.id, recipient, entry.box, priorityOf(entry.priority), storedRecord(entry), entry.postedAt, entry.readAt, entry.wakeProblem);
+  const replace = staged.prepare(`UPDATE inbox_entries SET id = ?, recipient = ?, box = ?, priority = ?, record = ?,
+    posted_at = ?, read_at = ?, wake_problem = ? WHERE id = ?`);
+  const queueOrder = ({ state }: NoticeGroup) => state.kind === "pending" ? state.entry.seq : 0;
+  const keys = new Set([...current.keys(), ...saved.keys()]);
+  const seq = (key: string) => current.has(key) ? queueOrder(current.get(key)!) : 0;
+  for (const id of [...keys].sort((left, right) => seq(left) - seq(right))) {
+    const key = (current.get(id) ?? saved.get(id)!).key;
+    const previous = saved.get(id)?.state ?? absent;
+    const result = reconcileNoticeState(previous, current.get(id)?.state ?? absent);
+    if (result === previous) continue;
+    switch (result.kind) {
+      case "absent": break;
+      case "settled":
+        removePendingNotice(staged, pendingId(previous));
+        saveNoticeState(staged, { ...key, completion: result.completion, entryId: null });
+        break;
+      case "pending": {
+        const { entry, recipient } = result;
+        const fields = [entry.id, recipient, entry.box, priorityOf(entry.priority), storedRecord(entry), entry.postedAt, entry.readAt, entry.wakeProblem] as const;
+        if (previous.kind === "pending") replace.run(...fields, previous.entry.id);
+        else insert.run(...fields);
+        saveNoticeState(staged, { ...key, completion: result.completion, entryId: entry.id });
+        break;
+      }
     }
-    saveNoticeState(staged, { recipient: savedRecipient, subject: savedSubject, kind, completion, entryId: liveNotice?.entry.id ?? null });
   }
-  removeMissingPendingNotices(staged, pending);
+  mergeRestoredResetNotices(staged, live, liveKey);
 }
 
 function mergeNoticeAliases(db: DatabaseSync, keys: DirectorKeys): void {
@@ -684,7 +777,7 @@ function post(db: DatabaseSync, operation: Extract<Operation, { action: "post" }
 
 function inboxEntryProblem(entry: Entry, askKey: string): Refusal | undefined {
   const fullest = { ...entry, askId: askKey, readAt: entry.postedAt, wakeProblem: "x".repeat(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS) };
-  if (jsonBytes([fullest]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) {
+  if (inboxJsonBytes([fullest]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) {
     return refuse("invalid", entry.body.kind === "message"
       ? "This message is too large once quoted for the inbox. Shorten it, or use cairn director post" : "Entry exceeds unread limit");
   }

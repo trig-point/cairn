@@ -61,7 +61,7 @@ export {
 } from "./sidecar.ts";
 export { createNodeRevocationStateFilesystem, DurableRevocationStore, nodeRevocationStateFilesystem, RevocationStateLockedError, UNNAMED_STATE_HOLDER } from "./connector-uplink/revocation-store.ts";
 export {
-  hasHostInboxTables, hostInboxStorage, mergeRestoredInboxNotices, openInbox, purgeExpiredInboxRows, readInboxNoticeSnapshot,
+  hasHostInboxTables, hostInboxStorage, mergeRestoredInboxNotices, openInbox, PENDING_RESET_NOTICE_SQL, purgeExpiredInboxRows, readInboxNoticeSnapshot,
   type HostInboxAddress, type HostInboxCursor, type HostInboxItem, type HostInboxNoticeKey,
   type HostInboxOwner, type HostInboxReceipt, type HostInboxSend, type InboxNoticeSnapshot,
 } from "./director-inbox.ts";

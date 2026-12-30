@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 import { DIRECTOR_RESET_NOTICE_SENDER } from "@cairn/contract";
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
-import { existingDatabaseUri, hasHostInboxTables, mergeRestoredInboxNotices, openInbox, purgeExpiredInboxRows, type InboxNoticeSnapshot } from "@cairn/sidecar";
+import { mergeRestoredInboxNotices, openInbox, PENDING_RESET_NOTICE_SQL, purgeExpiredInboxRows, type InboxNoticeSnapshot } from "@cairn/sidecar";
 
 type Json = Record<string, unknown>;
 const SIDES = ["main", "saved"] as const;
@@ -54,8 +54,7 @@ function leaveOutOfInbox(database: DatabaseSync): void {
   for (const side of SIDES) {
     // Pending host notices are automatic. An acknowledgement is an agent write and stays in the comparison.
     database.exec(`DELETE FROM ${side}.inbox_entries WHERE json_extract(record, '$.source') = 'host' AND acked_at IS NULL`);
-    database.prepare(`DELETE FROM ${side}.entries WHERE unread = 1 AND json_extract(record, '$.body.kind') = 'message'
-      AND json_extract(record, '$.sender.kind') = 'cairn' AND json_extract(record, '$.sender.value') = ?`).run(DIRECTOR_RESET_NOTICE_SENDER);
+    database.prepare(`DELETE FROM ${side}.entries WHERE ${PENDING_RESET_NOTICE_SQL}`).run(DIRECTOR_RESET_NOTICE_SENDER);
     database.exec(`WITH RECURSIVE owners(key) AS MATERIALIZED (
       SELECT director FROM ${side}.entries UNION SELECT director FROM ${side}.snapshots
       UNION SELECT recipient FROM ${side}.inbox_entries UNION SELECT sender FROM ${side}.inbox_receipts
@@ -67,14 +66,8 @@ function leaveOutOfInbox(database: DatabaseSync): void {
 
 /** Install the saved mail and carry the live notice state across the restore. */
 export function prepareRestoredInbox(stagedPath: string, live: InboxNoticeSnapshot | undefined): void {
-  let staged = new DatabaseSync(existingDatabaseUri(stagedPath, "rw"));
+  const staged = openInbox(stagedPath);
   try {
-    if (!hasHostInboxTables(staged)) {
-      if (live === undefined || live.notices.length === 0) return;
-      const upgraded = openInbox(stagedPath);
-      staged.close();
-      staged = upgraded;
-    }
     staged.exec("BEGIN IMMEDIATE");
     if (live !== undefined) mergeRestoredInboxNotices(staged, live);
     purgeExpiredInboxRows(staged, new Date());

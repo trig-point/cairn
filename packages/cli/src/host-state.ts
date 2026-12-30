@@ -404,7 +404,7 @@ type Plan = Readonly<Record<"back" | "extra" | "inPlace", readonly Omit<StateFil
   from: string | null;
   found: Readonly<Record<string, readonly (string | null)[]>>;
   /** The staged inbox can differ from the backup after retention and notice reconciliation. */
-  preparedInbox?: Readonly<{ live: string; sha256: string }>;
+  preparedInbox?: Readonly<{ live: string; sha256: string; damagedOriginal?: string }>;
   /** The tasks and variables that go back. */
   settings: readonly string[];
   lines: readonly string[];
@@ -763,18 +763,20 @@ function missingOnlyLines(plan: Plan, kept: readonly StateFile[]): readonly stri
   return [...lines, ...kept.map(({ live }) => `Kept existing ${live}.`)];
 }
 
-async function readPriorInbox(inbox: StateFile, kept: string | undefined): Promise<{
-  notices?: InboxNoticeSnapshot | undefined; problem?: string;
-}> {
+type PriorInbox = Readonly<{ kind: "missing" }>
+  | Readonly<{ kind: "read"; notices: InboxNoticeSnapshot }>
+  | Readonly<{ kind: "damaged"; source: string; detail: string }>;
+
+async function readPriorInbox(inbox: StateFile, kept: string | undefined): Promise<PriorInbox> {
   const source = [inbox.live, inbox.live + ORIGINAL_SUFFIX, kept].find(path => path !== undefined && existsSync(path));
-  if (source === undefined) return {};
+  if (source === undefined) return { kind: "missing" };
   try {
     const notices = await withLiveStore({ ...inbox, live: source }, ALONE, readInboxNoticeSnapshot);
-    return { notices };
+    return { kind: "read", notices };
   } catch (error) {
     if (error instanceof StoreBusyError) throw error;
     const detail = error instanceof Error ? error.message : String(error);
-    return { problem: `Could not carry over live inbox notices and completion marks from ${source} (${detail}).` };
+    return { kind: "damaged", source, detail };
   }
 }
 
@@ -793,10 +795,20 @@ async function prepareInboxPlan(inbox: StateFile, plan: Plan, folder: string): P
   for (const side of SIDE_SUFFIXES) rmSync(target + side, { force: true });
   rmSync(target, { force: true });
   copyStagedFile(inbox, folder, target);
-  const { notices, problem } = await readPriorInbox(inbox, plan.kept?.[inbox.live]);
-  prepareRestoredInbox(target, notices);
-  return { ...plan, lines: problem === undefined ? plan.lines : [...plan.lines, problem],
-    preparedInbox: { live: inbox.live, sha256: sha256(target) } };
+  const live = inbox.live;
+  const prior = await readPriorInbox(inbox, plan.kept?.[live]);
+  prepareRestoredInbox(target, prior.kind === "read" ? prior.notices : undefined);
+  const preparedInbox = { live, sha256: sha256(target) };
+  if (prior.kind !== "damaged") return { ...plan, preparedInbox };
+  const { source, detail } = prior;
+  const lines = [...plan.lines, `Could not carry over live inbox notices and completion marks from ${source} (${detail}).`];
+  if (source === plan.kept?.[live]) return { ...plan, lines, preparedInbox };
+  const existing = plan.kept?.[live];
+  const own = existing !== undefined && ["", ...SIDE_SUFFIXES].every(side => !existsSync(existing + side))
+    ? existing : nextKeptPath(live);
+  if (own !== existing) lines.push(`${source} is kept as ${own}`);
+  return source === live ? { ...plan, lines, preparedInbox, kept: { ...plan.kept, [live]: own } }
+    : { ...plan, lines, preparedInbox: { ...preparedInbox, damagedOriginal: own } };
 }
 
 function inboxAlreadyPrepared(live: string, plan: Plan): boolean {
@@ -815,11 +827,21 @@ async function restoreInPlace(files: readonly StateFile[], folder: string, kept:
   }
 }
 
+async function keepDamagedOriginal(live: string, own: string, renamer: Renamer): Promise<void> {
+  for (const side of ["", ...SIDE_SUFFIXES]) {
+    const original = live + side + ORIGINAL_SUFFIX;
+    if (existsSync(original) && !existsSync(own + side)) await renamer.renameTemporaryDocument(original, own + side);
+  }
+}
+
 async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<Plan> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
   picturesSince(set, plan.kept ?? {}).forEach(linkOrCopy);
   for (const file of back.filter(each => each.entry.name !== "director-inbox")) await stage(file, folder);
   const prepared = plan.preparedInbox;
+  if (prepared?.damagedOriginal !== undefined) {
+    await keepDamagedOriginal(prepared.live, prepared.damagedOriginal, renamer);
+  }
   const kept: StateFile[] = [];
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {

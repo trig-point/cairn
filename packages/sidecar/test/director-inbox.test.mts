@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import fs, { readFileSync, writeFileSync } from "node:fs";
+import fs, { copyFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import fc from "fast-check";
 import WebSocket from "ws";
 import {
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN as version, fleetParentRefFromWire, fleetParentRefKey, directorInboxRequestSchema, LINEAR_WEB_ORIGIN, parseServerMessage,
@@ -18,7 +19,8 @@ import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { directorGatewayDisposition } from "../src/director-gateway.ts";
-import { directorInboxDisposition, hostInboxStorage, openInbox, type DirectorInboxMessage } from "../src/director-inbox.ts";
+import { directorInboxDisposition, hostInboxStorage, inTransaction, mergeRestoredInboxNotices, openInbox, readInboxNoticeSnapshot,
+  reconcileNoticeState, type DirectorInboxMessage, type RestoredNoticeState } from "../src/director-inbox.ts";
 import { directorStartupAsksDisposition } from "../src/director-startup-asks.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
@@ -409,10 +411,12 @@ void test("open and unread caps refuse new posts while leaving existing entries 
   const first = posts[0]!;
   assert.equal((await request(first, "entry")).entry.id, first.id);
   for (const { id } of posts) await request({ action: "escalate", id }, "entry", member);
-  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Inbox box is full" });
+  const more = Array.from({ length: posts.length }, () => report());
+  for (const post of more) await request(post, "entry");
+  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Too many unread entries" });
   const open = await request({ action: "read" }, "unread", member);
   assert.equal(open.entries[0]?.id, first.id);
-  await request({ action: "ack", id: first.id }, "entry", member);
+  await request({ action: "ack", id: more[0]!.id }, "entry", member);
   await request(report(), "entry");
 });
 
@@ -1112,4 +1116,212 @@ void test("reset notices report alias write failures and a closed host inbox ref
   } finally { control.close(); }
   closeInbox();
   assert.equal(hostInbox().read(owner, "lanes").kind, "error");
+});
+
+function checkNoticeReferences(db: DatabaseSync): void {
+  assert.deepEqual(db.prepare(`SELECT entry_id FROM inbox_notices
+    WHERE entry_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM inbox_entries WHERE id = entry_id AND acked_at IS NULL)
+    UNION ALL SELECT id FROM inbox_entries
+    WHERE acked_at IS NULL AND json_extract(record, '$.source') = 'host'
+      AND NOT EXISTS (SELECT 1 FROM inbox_notices WHERE entry_id = id)`).all(), []);
+}
+
+const noNotice = { kind: "absent" } as const;
+type NoticeSample = Readonly<{ sequence: number; kind: "absent" | "pending" | "settled" }>;
+
+function seedRestoreNotice(db: DatabaseSync, sample: NoticeSample, text: string): RestoredNoticeState {
+  if (sample.kind === "absent") return noNotice;
+  const notice = noticeFor(sample.sequence, text);
+  const inbox = hostInboxStorage(() => db, error => assert.fail(String(error)), () => new Date(now));
+  if (sample.kind === "settled") {
+    assert.equal(inbox.withdrawNotice(owner, notice).kind, "withdrawn");
+    return { kind: "settled", completion: notice.completionIdentity };
+  }
+  assert.equal(inbox.upsertNotice(owner, notice).kind, "stored");
+  const found = [...readInboxNoticeSnapshot(db).pending.values()][0]!;
+  return { kind: "pending", ...found, completion: notice.completionIdentity };
+}
+
+void test("notice reconciliation covers every saved and live state pair in SQLite", async context => {
+  const saved = await hostFixture(context), live = await hostFixture(context);
+  const cases: readonly NoticeSample[] = [{ sequence: 0, kind: "absent" },
+    { sequence: 1, kind: "pending" }, { sequence: 1, kind: "settled" },
+    { sequence: 2, kind: "pending" }, { sequence: 2, kind: "settled" }];
+  const rank = (sample: NoticeSample) => sample.sequence * 2 + Number(sample.kind === "settled");
+  for (const before of cases) for (const after of cases) {
+    const label = JSON.stringify([before, after]);
+    for (const db of [saved.database(), live.database()]) db.exec("DELETE FROM inbox_notices; DELETE FROM inbox_entries");
+    const original = seedRestoreNotice(saved.database(), before, "Saved body");
+    const newer = seedRestoreNotice(live.database(), after, "Live body");
+    const expected = rank(after) > rank(before) ? newer : original;
+    const joined = reconcileNoticeState(original, newer);
+    assert.strictEqual(joined, expected, label);
+    assert.strictEqual(reconcileNoticeState(joined, newer), joined, label);
+    if (original.kind !== "absent") assert.strictEqual(reconcileNoticeState(original, noNotice), original, label);
+    if (newer.kind !== "absent") assert.strictEqual(reconcileNoticeState(noNotice, newer), newer, label);
+
+    const unrelated = saved.inbox.upsertNotice(owner, { ...noticeFor(1), noticeKind: "other-turn" });
+    assert.equal(unrelated.kind, "stored");
+    const snapshot = readInboxNoticeSnapshot(live.database());
+    inTransaction(saved.database(), () => mergeRestoredInboxNotices(saved.database(), snapshot));
+    saved.reopen();
+    checkNoticeReferences(saved.database());
+    const actual = readInboxNoticeSnapshot(saved.database());
+    const turn = actual.notices.find(row => row.kind === "turn");
+    if (expected.kind === "absent") assert.equal(turn, undefined, label);
+    else {
+      assert.deepEqual(turn?.completion, expected.completion, label);
+      assert.equal(turn?.entryId, expected.kind === "pending" ? expected.entry.id : null, label);
+    }
+    if (expected.kind === "pending") {
+      const persisted = actual.pending.get(expected.entry.id)?.entry;
+      assert.equal(persisted?.postedAt, expected.entry.postedAt, label);
+      assert.equal(persisted?.text, expected.entry.text, label);
+      if (original.kind === "pending") {
+        assert.equal(persisted?.seq, original.entry.seq, label);
+        assert.deepEqual([...actual.pending.keys()], [expected.entry.id, unrelated.id], label);
+      }
+    }
+  }
+});
+
+void test("restore joins aliased recipient and subject notices by completion", async context => {
+  const saved = await hostFixture(context), live = await hostFixture(context);
+  const recipient = cairnDirector(randomUUID()), subject = { ...recipient, node: host, value: randomUUID() };
+  const older = saved.inbox.upsertNotice(owner, noticeFor(1));
+  const newer = saved.inbox.upsertNotice({ ref: recipient }, { ...noticeFor(2), subjectLaneRef: subject });
+  assert.equal(older.kind, "stored");
+  assert.equal(newer.kind, "stored");
+  assert.equal(live.inbox.bindAlias({ ref: recipient, provenAlias: director }).kind, "bound");
+  assert.equal(live.inbox.bindAlias({ ref: subject, provenAlias: sender }).kind, "bound");
+  assert.equal(live.inbox.withdrawNotice({ ref: recipient }, { ...noticeFor(1), subjectLaneRef: subject }).kind, "withdrawn");
+
+  inTransaction(saved.database(), () => mergeRestoredInboxNotices(saved.database(), readInboxNoticeSnapshot(live.database())));
+  checkNoticeReferences(saved.database());
+  assert.deepEqual(readInboxNoticeSnapshot(saved.database()).notices.map(row => row.entryId), [newer.id]);
+  assert.equal(saved.inbox.upsertNotice(owner, noticeFor(2)).kind, "replayed");
+});
+
+const restoreOperation = fc.record({
+  action: fc.constantFrom("notice", "mail", "ack", "purge", "save", "alias", "rollback", "empty-live", "interrupted-open"),
+  key: fc.integer({ min: 0, max: 2 }),
+});
+type RestoreOperation = typeof restoreOperation extends fc.Arbitrary<infer Operation> ? Operation : never;
+type ModelNotice = Readonly<{ sequence: number; id: string | null }>;
+type InboxModel = { notices: Map<number, ModelNotice>; mail: Map<string, boolean>; bound: boolean };
+const blankModel = (): InboxModel => ({ notices: new Map(), mail: new Map(), bound: false });
+
+function exerciseInboxRestore(path: string, steps: readonly RestoreOperation[]): void {
+  const backup = path + ".backup";
+  let db = openInbox(path), at = Date.parse(now), sequence = 0;
+  let current = blankModel(), saved = blankModel();
+  const inbox = hostInboxStorage(() => db, error => assert.fail(String(error)), () => new Date(at));
+  const bound = cairnDirector(randomUUID()), other = cairnDirector(randomUUID());
+  const replace = (from?: string) => {
+    db.close();
+    rmSync(path);
+    if (from !== undefined) copyFileSync(from, path);
+    db = openInbox(path);
+  };
+  try {
+    for (const { action, key } of steps) {
+      const notice = { ...noticeFor(sequence), noticeKind: String(key) };
+      switch (action) {
+        case "notice": {
+          sequence += 1;
+          const stored = inbox.upsertNotice(owner, { ...notice, completionIdentity: { generation: 1, sequence } });
+          assert.equal(stored.kind, "stored");
+          current.notices.set(key, { sequence, id: stored.id });
+          break;
+        }
+        case "mail": current.mail.set(storedId(inbox.send(owner, sendRequest(), laneMail)), false); break;
+        case "ack": {
+          const pending = current.notices.get(key);
+          if (pending?.id != null) {
+            const target = hostTarget(pending.id);
+            assert.deepEqual(inbox.ack(owner, [target]), { kind: "acks", results: [{ kind: "acked", target }] });
+            current.notices.set(key, { ...pending, id: null });
+          } else {
+            const mail = [...current.mail].find(([, acked]) => !acked);
+            if (mail !== undefined) {
+              const target = hostTarget(mail[0]);
+              assert.deepEqual(inbox.ack(owner, [target]), { kind: "acks", results: [{ kind: "acked", target }] });
+              current.mail.set(mail[0], true);
+            }
+          }
+          break;
+        }
+        case "purge":
+          at += MESSAGE_KEPT_MS + 1;
+          assert.equal(inbox.purge().kind, "purged");
+          for (const [id, acked] of current.mail) if (acked) current.mail.delete(id);
+          break;
+        case "save":
+          db.close();
+          copyFileSync(path, backup);
+          db = openInbox(path);
+          saved = { notices: new Map(current.notices), mail: new Map(current.mail), bound: current.bound };
+          break;
+        case "alias":
+          assert.equal(inbox.bindAlias({ ref: bound, provenAlias: director }).kind, "bound");
+          current.bound = true;
+          break;
+        case "empty-live":
+          replace();
+          current = blankModel();
+          break;
+        case "rollback": {
+          const snapshot = readInboxNoticeSnapshot(db);
+          replace(backup);
+          inTransaction(db, () => mergeRestoredInboxNotices(db, snapshot));
+          const notices = new Map(saved.notices);
+          for (const [kind, after] of current.notices) {
+            const before = notices.get(kind);
+            if (before === undefined || after.sequence > before.sequence || (after.sequence === before.sequence && after.id === null)) {
+              notices.set(kind, after);
+            }
+          }
+          const aliasCarried = current.bound && current.notices.size > 0;
+          current = { notices, mail: new Map(saved.mail), bound: saved.bound || aliasCarried };
+          break;
+        }
+        case "interrupted-open":
+          db.exec("BEGIN IMMEDIATE; DELETE FROM inbox_notices");
+          db.close();
+          db = openInbox(path);
+          break;
+      }
+      checkNoticeReferences(db);
+      const snapshot = readInboxNoticeSnapshot(db);
+      assert.deepEqual(new Map(snapshot.notices.map(row => [Number(row.kind), { sequence: row.completion.sequence, id: row.entryId }])), current.notices);
+      const open = inbox.openEntries(owner, "lanes");
+      assert.equal(open.kind, "open");
+      assert.deepEqual(new Set(open.entries.filter(item => item.entry.kind === "message").map(item => item.entry.id)),
+        new Set([...current.mail].filter(([, acked]) => !acked).map(([id]) => id)));
+      for (const [kind, accepted] of current.notices) {
+        assert.equal(inbox.upsertNotice(owner, { ...noticeFor(accepted.sequence), noticeKind: String(kind) }).kind, "replayed");
+      }
+      assert.deepEqual(inbox.holds(bound, director), { kind: "ownership", same: current.bound });
+      assert.deepEqual(inbox.holds(bound, other), { kind: "ownership", same: false });
+      if (current.bound) {
+        const checkCollision = hostInboxStorage(() => db, () => undefined);
+        assert.equal(checkCollision.bindAlias({ ref: other, provenAlias: director }).kind, "error");
+        assert.deepEqual(checkCollision.holds(other, director), { kind: "ownership", same: false });
+      }
+    }
+  } finally { db.close(); }
+}
+
+void test("notice state survives sends, acknowledgements, purge, alias binds and interrupted restores", async context => {
+  const { path } = await hostFixture(context);
+  fc.assert(fc.property(fc.array(restoreOperation, { maxLength: 36 }), steps => {
+    rmSync(path, { force: true });
+    const setup: RestoreOperation[] = [
+      { action: "notice", key: 0 }, { action: "notice", key: 1 }, { action: "mail", key: 0 }, { action: "save", key: 0 },
+      { action: "empty-live", key: 0 }, { action: "rollback", key: 0 }, { action: "alias", key: 0 },
+      { action: "ack", key: 1 }, { action: "purge", key: 0 }, { action: "notice", key: 0 },
+      { action: "interrupted-open", key: 0 }, { action: "rollback", key: 0 },
+    ];
+    exerciseInboxRestore(path, [...setup, ...steps]);
+  }), { seed: 7956, numRuns: 40 });
 });
