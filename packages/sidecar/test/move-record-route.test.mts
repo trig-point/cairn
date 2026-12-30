@@ -129,6 +129,7 @@ void test("the new host takes the end only from the old host for its own move an
     direction: "forward", end: "completed", reason: null };
   const ended = { kind: "end", entry: { ...entry, outcome: "done" }, journal };
   await assert.rejects(old.take(JSON.stringify({ ...ended, entry: { ...ended.entry, number: 8 } })), /does not own/u);
+  await assert.rejects(old.take(JSON.stringify({ ...ended, entry: { ...ended.entry, at: "2027-01-15T18:31:00Z" } })), /does not own/u);
   const { recordPath } = resolveHostRecordPaths(environment);
   const oldEnough = new Date(Date.now() - 2 * PROGRAM_RUN_SILENT_AFTER_MILLISECONDS);
   await utimes(recordPath, oldEnough, oldEnough);
@@ -146,7 +147,7 @@ void test("the new host takes the end only from the old host for its own move an
     assert.equal(await send("old"), true);
   });
   assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "done");
-  assert.deepEqual(await readProgramRun("role-move", environment), { kind: "run", run: journal });
+  assert.deepEqual(await readProgramRun("role-move", environment), { kind: "run", run: { ...journal, recordAt: entry.at } });
   assert.equal(readUpdatesHeldSync(environment), undefined);
 });
 
