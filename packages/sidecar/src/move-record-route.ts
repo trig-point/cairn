@@ -2,20 +2,17 @@ import { loadConfig, resolveFleetStatePath, type CairnConfig, type ConfigEnviron
 import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import { isSameMove, readHostStanding, readRecordEntries, readRunningMove } from "@cairn/contract/host-record";
 import { heardRemoteMoveProgram, moveProgramReportSchema, readProgramRun, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
-import { isMoveReplaced, moveAnswerMessageSchema, readHostMove, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, writeHostMove, type MoveQuestionMessage } from "@cairn/contract/host-move";
+import { isMoveReplaced, moveAnswerMessageSchema, readHostMove, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, writeHostMove } from "@cairn/contract/host-move";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { machineSecretHash, RevocableMachineRegistry } from "./connector-uplink/registry.ts";
 import { readMachineRegistryCredential } from "./connector-uplink/registry-reload.ts";
+import type { MoveRecordRoute, MoveRecordTurn } from "./connector-uplink/server.ts";
 
 type RecoveryConfig = {
   daemon: Pick<CairnConfig["daemon"], "nodeId">;
   sidecar: Pick<CairnConfig["sidecar"], "fleet" | "helloTimeoutMilliseconds">;
   connector?: CairnConfig["connector"];
 };
-
-export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; awaitsReply?: true; take(answer: string): Promise<unknown> }>;
-/** Undefined for a machine that takes no part in an open move. */
-export type MoveRecordRoute = (nodeId: string, program?: boolean) => Promise<MoveRecordTurn | undefined>;
 
 const nothingAsked: MoveRecordTurn = { message: { question: null }, take: () => Promise.resolve() };
 

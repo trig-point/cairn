@@ -151,9 +151,8 @@ import {
 } from "./action-dispatcher.ts";
 import { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import type { Deadline } from "@cairn/herdr-client";
-import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH, MOVE_RECORD_PATH } from "@cairn/contract/host-move";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH, MOVE_RECORD_PATH, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import type { JoinMovePipe, MovePipe } from "../move-pipe.ts";
-import type { MoveRecordRoute, MoveRecordTurn } from "../move-record-route.ts";
 import { MOVE_PROGRAM_REPORT_PARAMETER } from "@cairn/contract/program-run";
 import { MachineAuthorityRegistry, type AuthorityCaller } from "./machine-authority.ts";
 import { launchStatusChanged } from "./launch-status.ts";
@@ -162,6 +161,10 @@ import type { CorpusPublicationObserver } from "../corpus-publication/store.ts";
 import type { CorpusReadHost, CorpusReadRouter } from "../corpus-read/index.ts";
 
 export { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
+
+export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; awaitsReply?: true; take(answer: string): Promise<unknown> }>;
+/** Undefined for a machine that takes no part in an open move. */
+export type MoveRecordRoute = (nodeId: string, program?: boolean) => Promise<MoveRecordTurn | undefined>;
 
 const CLOSE_PROTOCOL_VIOLATION = 1002;
 const CLOSE_NORMAL = 1000;
