@@ -411,10 +411,10 @@ async function removeLaunchdServices(services: ReplayPlan["services"], launchd: 
 export async function removeRecordedWindowsHolder(loaded: LoadedReceipt, context: ReplayContext, retained: RetainedOwnership | undefined): Promise<void> {
   if (retained?.service(WSL_HOLDER_TASK) || !loaded.receipt?.entries.some(entry => isWindowsHolder(entry, context.platform))) return;
   if (context.windowsHolder === undefined) throw new Error("Task Scheduler unavailable");
-  if (await removeWindowsHolder(context.windowsHolder(), retained)) context.print(`Removed service ${WSL_HOLDER_TASK}.`);
+  if (await removeWindowsHolder(context.windowsHolder(), retained, context.keeping?.beforeWslRemoval)) context.print(`Removed service ${WSL_HOLDER_TASK}.`);
 }
 
-async function removeWindowsHolder({ manager, spec }: ReturnType<NonNullable<ReplayContext["windowsHolder"]>>, retained: RetainedOwnership | undefined): Promise<boolean> {
+async function removeWindowsHolder({ manager, spec }: ReturnType<NonNullable<ReplayContext["windowsHolder"]>>, retained: RetainedOwnership | undefined, beforeRemove?: () => Promise<void>): Promise<boolean> {
   const current = await manager.inspect(spec.target);
   if (current.status === "absent") return false;
   const expected = await manager.render(spec);
@@ -424,6 +424,11 @@ async function removeWindowsHolder({ manager, spec }: ReturnType<NonNullable<Rep
   if (!isDeepStrictEqual(live, enabledTaskDefinitions(expected.definitions))
     && (legacy === undefined || !isDeepStrictEqual(live, enabledTaskDefinitions(legacy)))) throw new Error(`Cannot verify ${WSL_HOLDER_TASK} ownership`);
   if (retained !== undefined && (await Promise.all(current.definitions.filter(({ path }) => !path.startsWith("windows-task:")).map(({ path }) => retained.protects(path)))).includes(true)) return false;
+  try { await beforeRemove?.(); }
+  catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    throw new Error(`Kept service ${WSL_HOLDER_TASK}. Could not hand over the WSL holder: ${detail}`, { cause });
+  }
   const removed = await manager.remove(spec.target, current.definitions);
   if (removed.outcome !== "removed" || (await manager.inspect(spec.target)).status !== "absent") throw new Error(`Cannot confirm ${WSL_HOLDER_TASK} removal`);
   return true;

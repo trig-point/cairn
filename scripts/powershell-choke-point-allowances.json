@@ -3434,8 +3434,8 @@
       "reason": "claudeRegistrationDrift in registerInstalledCorpus; finish in runInstallOperation (2); planMemberHerdrTakeOver in runInstallCommand; registerInstalledCorpus in finish; resolveMemberContext in runInstallCommand; runHostInstall in runInstallOperation (3); runInstallOperation in prepareHostInstallConfig; runInstallOperation in runInstall; runInstallOperation in runInstallCommand; runMcpCommand in registerInstalledCorpus; runMemberInstall in runInstallOperation"
     },
     "packages/cli/src/kept-gateways.ts": {
-      "count": 10,
-      "reason": "createWindowsConfigWriteOperations in writeKeptFolder; inspectNativeFile in isPrivate; isPrivate in readKeptFolder (2); keepingOf in decideKeeping (2); readKeptFolder in decideKeeping; readKeptFolder in writeKeptFolder; securePrivateDirectory in writeKeptFolder; writeKeptFolder in save"
+      "count": 9,
+      "reason": "createWindowsConfigWriteOperations in writeKeptFolder; inspectNativeFile in isPrivate; isPrivate in readKeptFolder; keepingOf in decideKeeping (2); readKeptFolder in decideKeeping; readKeptFolder in writeKeptFolder; securePrivateDirectory in writeKeptFolder; writeKeptFolder in save"
     },
     "packages/cli/src/lane-direct-runtime.ts": {
       "count": 5,
@@ -3750,8 +3750,8 @@
       "reason": "runUninstallTool in runLaunchdListing"
     },
     "packages/cli/src/uninstall.ts": {
-      "count": 30,
-      "reason": "applyPlan in underInstallLock; clearTunnelStrays in applyPlan; confirmUninstall in uninstallWithCommands; createCorpusSyncWindowsServiceManager in discoverUninstall; createSetupCommandRunner in discoverUninstall (4); createSetupCommandRunner in replayContext; createSetupCommandRunner in windowsHolder; createWindowsTaskServiceManager in discoverUninstall; createWslHolderManager in windowsHolder; decideKeeping in discoverUninstall; discoverUninstall in uninstallWithCommands; idleWithoutReplay in confirmUninstall; idleWithoutReplay in removeInstalled; installedMember in revokeBeforeUninstall; prepare in removeInstalled; prepareUninstall in apply; prepareUninstall in prepare; removeInstalled in uninstallWithCommands; removeRecordedWindowsHolder in prepareUninstall; replayContext in idleWithoutReplay; replayContext in prepareUninstall (2); replayContext in uninstallWithCommands; revokeBeforeUninstall in applyPlan; underInstallLock in apply; uninstallWithCommands in runUninstallCommand; withLoggedServiceCommands in runUninstallCommand"
+      "count": 34,
+      "reason": "applyPlan in underInstallLock; clearTunnelStrays in applyPlan; confirmUninstall in uninstallWithCommands; createCorpusSyncWindowsServiceManager in discoverUninstall; createSetupCommandRunner in discoverUninstall (4); createSetupCommandRunner in manager; createSetupCommandRunner in replayContext; createSetupCommandRunner in windowsWslHolder; createWindowsTaskServiceManager in discoverUninstall; createWslHolderManager in manager; decideKeeping in discoverUninstall; discoverUninstall in uninstallWithCommands; idleWithoutReplay in confirmUninstall; idleWithoutReplay in removeInstalled; installedMember in revokeBeforeUninstall; prepare in removeInstalled; prepareUninstall in apply; prepareUninstall in prepare; removeInstalled in uninstallWithCommands; removeRecordedWindowsHolder in prepareUninstall; replayContext in idleWithoutReplay; replayContext in prepareUninstall (2); replayContext in uninstallWithCommands; revokeBeforeUninstall in applyPlan; runUninstallTool in run; underInstallLock in apply; uninstallWithCommands in runUninstallCommand; windowsWslHolder in discoverUninstall; windowsWslHolder in windowsHolder; withLoggedServiceCommands in runUninstallCommand"
     },
     "packages/cli/src/windows-codex-config.ts": {
       "count": 1,

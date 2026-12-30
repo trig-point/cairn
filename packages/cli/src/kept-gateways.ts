@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
-import { nodeConfigWriteOperations, writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { ConfigPublicationError, nodeConfigWriteOperations, readConfigFileSnapshot, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
 import type { ReceiptEntry } from "@cairn/contract/install-receipt";
 import { createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, securePrivateDirectory } from "@cairn/host-service";
@@ -19,6 +19,7 @@ import { readOptionalText } from "./optional-text.ts";
 import { entryAt } from "./uninstall-files.ts";
 import { quoted, removalCommand } from "./uninstall-state.ts";
 import { findRecordedContainer } from "./uninstall-docker.ts";
+import { keptWslDockerCommand, keptWslRemoval, keepWslHolder, validKeptWslTask, type KeptWslRuntime, type KeptWslTask } from "./uninstall-wsl-holder.ts";
 
 // Stays through the product's rename: a fresh install under other names finds it.
 const KEPT_GATEWAYS_FOLDER = ".kept-model-gateways";
@@ -36,6 +37,7 @@ type KeptManifest = Readonly<{
   containers: readonly KeptContainer[]; volumes: readonly Readonly<{ name: string; created: boolean }>[];
   receiptImages: readonly Readonly<{ name: string; id?: string; ownership: string; removable?: boolean }>[];
   files: readonly Readonly<{ name: string; sha256: string }>[];
+  wslHolder?: KeptWslTask;
 }>;
 
 export type Keeping = Readonly<{
@@ -47,13 +49,23 @@ export type Keeping = Readonly<{
   /** Lines for the "Kept:" list. */
   stays: readonly string[];
   save: () => Promise<void>;
+  beforeWslRemoval?: () => Promise<void>;
   closing: () => readonly string[];
 }>;
 
 type KeepInputs = Readonly<{
   requested: boolean; home: string; cairnState: string; configPath: string; platform: NodeJS.Platform;
   record: InstallRecord; receipt: readonly ReceiptEntry[]; docker: ModelGatewayDockerAdapter; address: string | undefined; environment: NodeJS.ProcessEnv;
+  wsl?: KeptWslRuntime | undefined;
+  folderIO?: KeptFolderIO;
 }>;
+
+type KeptFolderIO = Readonly<{
+  secure: (folder: string) => Promise<void>;
+  isPrivate: (path: string) => Promise<boolean>;
+  operations: ConfigWriteOperations;
+}>;
+type PublishKeptFolder = (manifest: Omit<KeptManifest, "files">, notes: string) => Promise<void>;
 
 const keptGatewaysFolder = (home: string): string => join(home, KEPT_GATEWAYS_FOLDER);
 
@@ -73,13 +85,17 @@ export function withoutKept(gateway: ModelGatewayInstallRecord | undefined, keep
 /** Undefined when nothing is kept; a refusal stops the uninstall before it changes anything. */
 export async function decideKeeping(inputs: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ keeping: Keeping | undefined }>> {
   const folder = keptGatewaysFolder(inputs.home);
-  const found = await readKeptFolder(folder, inputs.platform);
+  const found = await readKeptFolder(folder, inputs.platform, inputs.folderIO?.isPrivate);
   if (found.kind === "newer") return refusal(`${folder} was written by a newer Cairn. Update Cairn.`);
   if (found.kind === "exposed") return refusal(`${folder} can't be read: it is not private to you. Make it private to you, or delete that folder, then run: ${COMMAND}`);
   if (found.kind === "damaged") return refusal(`${folder} can't be read: it is damaged. Restore it, or delete that folder, then run: ${COMMAND}`);
   if (found.kind === "complete") return { keeping: keepingOf(found.manifest, folder, inputs, true) };
-  if (!inputs.requested) return found.kind === "absent" ? { keeping: undefined }
-    : refusal(`${folder} is incomplete. To keep the gateways, run: ${COMMAND} ${KEEP_OPTION}. To delete them, delete that folder, then run: ${COMMAND}`);
+  if (!inputs.requested) {
+    if (found.kind === "absent") return { keeping: undefined };
+    const notes = join(folder, REMOVE_NOTES);
+    const recover = inputs.platform === "win32" && (await entryAt(notes))?.isFile() === true ? ` If a replacement WSL task was created, see ${notes} before deleting the folder.` : "";
+    return refusal(`${folder} is incomplete. To keep the gateways, run: ${COMMAND} ${KEEP_OPTION}.${recover} To delete them, delete that folder, then run: ${COMMAND}`);
+  }
   const planned = await planKept(inputs);
   return "refusal" in planned ? planned : { keeping: keepingOf(planned.manifest, folder, inputs, false, planned.sources) };
 }
@@ -102,7 +118,7 @@ function configReadable(environment: NodeJS.ProcessEnv): boolean {
 }
 
 /** The gateway this record and this Docker allow to be kept. */
-async function keepable({ record, docker, environment, configPath }: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ gateway: ModelGatewayInstallRecord }>> {
+async function keepable({ record, docker, environment, configPath, wsl }: KeepInputs): Promise<Readonly<{ refusal: string }> | Readonly<{ gateway: ModelGatewayInstallRecord }>> {
   if (record.member !== undefined) return refusal(`${KEEP_OPTION} works only on the host.`);
   const gateway = record.modelGateway;
   if (gateway === undefined) return record.movedGateways === undefined ? refusal("There are no model gateways to keep.")
@@ -112,9 +128,11 @@ async function keepable({ record, docker, environment, configPath }: KeepInputs)
   if (!await dockerAvailable(docker)) return refusal(configReadable(environment)
     ? `Docker did not answer. Start it, then run: ${COMMAND} ${KEEP_OPTION}. If Docker is gone for good, run: ${COMMAND}`
     : `${configPath} can't be read. Fix it, then run: ${COMMAND} ${KEEP_OPTION}`);
-  if (docker.commandPrefix?.startsWith("wsl.exe") === true) return refusal(`${KEEP_OPTION} doesn't work with Docker in WSL yet.`);
+  if (usesWsl(docker) && wsl === undefined) return refusal("Windows Task Scheduler is required to keep gateways in WSL.");
   return { gateway };
 }
+
+const usesWsl = (docker: ModelGatewayDockerAdapter): boolean => docker.commandPrefix?.startsWith("wsl.exe") === true;
 
 type Objects = Readonly<{ containers: readonly KeptContainer[]; volumes: KeptManifest["volumes"] }>;
 
@@ -243,14 +261,32 @@ function keepingOf(manifest: KeptManifest | Omit<KeptManifest, "files">, folder:
       .map((container) => `  ${container.name} will not start again by itself after a restart.`),
   ];
   let saved = false;
-  return { folder, objects, earlier, stays,
-    save: async () => {
-      if (earlier || saved) return;
-      const logins = sources.some((source) => source.name === "codex-lb-logins.json");
-      removal = removalLines(manifest, folder, inputs.platform, inputs.docker, { logins, writtenFor: manifest.dockerHost ?? await dockerContext(inputs.docker) });
-      await writeKeptFolder(folder, manifest, sources, `${removal.join("\n")}\n`, inputs.platform);
-      saved = true;
-    },
+  const wsl = manifest.wslHolder !== undefined || !earlier && usesWsl(inputs.docker);
+  const handover = async (publish?: (task: KeptWslTask) => Promise<void>) => {
+    if (inputs.wsl === undefined) throw new Error("Windows Task Scheduler is required to keep gateways in WSL.");
+    await keepWslHolder(inputs.wsl, folder, manifest.containers, manifest.wslHolder, publish);
+  };
+  const save = async () => {
+    if (earlier || saved) return;
+    await writeKeptFolder(folder, sources, inputs.platform, async (publish) => {
+      const finish = async (holder?: KeptWslTask) => {
+        const complete = holder === undefined ? manifest : { ...manifest, wslHolder: holder };
+        const logins = sources.some((source) => source.name === "codex-lb-logins.json");
+        const writtenFor = holder === undefined ? complete.dockerHost ?? await dockerContext(inputs.docker) : `in WSL distribution ${holder.distribution}`;
+        removal = removalLines(complete, folder, inputs.platform, inputs.docker, { logins, writtenFor });
+        await publish(complete, `${removal.join("\n")}\n`);
+      };
+      if (!wsl) { await finish(); return; }
+      try { await handover(finish); }
+      catch (cause) {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        throw new Error(`${detail}. If the replacement task remains, see ${join(folder, REMOVE_NOTES)}`, { cause });
+      }
+    }, wsl, inputs.folderIO);
+    saved = true;
+  };
+  return { folder, objects, earlier, stays, save,
+    ...(wsl ? { beforeWslRemoval: earlier ? () => handover() : save } : {}),
     closing: () => saved ? ["Model gateways kept. To delete them for good:", ...removal.map((line) => `  ${line}`), `These commands are also in ${join(folder, REMOVE_NOTES)}.`] : [],
   };
 }
@@ -265,11 +301,12 @@ async function dockerContext(docker: ModelGatewayDockerAdapter): Promise<string 
 /** Commands for what Cairn made; what it only uses is named and left to its owner. */
 function removalLines(manifest: Omit<KeptManifest, "files">, folder: string, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter,
   notes: Readonly<{ logins: boolean; writtenFor: string | undefined }>): string[] {
-  const command = manifest.dockerHost === undefined ? docker.commandPrefix ?? "docker" : `docker --host ${quoted(manifest.dockerHost, platform)}`;
+  const command = manifest.wslHolder !== undefined ? keptWslDockerCommand(manifest.wslHolder)
+    : manifest.dockerHost === undefined ? docker.commandPrefix ?? "docker" : `docker --host ${quoted(manifest.dockerHost, platform)}`;
   const borrowed = manifest.containers.filter((container) => !container.created);
   const borrowedVolumes = new Set(borrowed.map((container) => container.volume));
   const borrowedImages = new Set(borrowed.map((container) => container.image));
-  const containers = manifest.containers.filter((container) => container.created).map((container) => container.name);
+  const containers = manifest.containers.filter((container) => container.created).map((container) => manifest.wslHolder === undefined ? container.name : container.id);
   const volumes = manifest.volumes.filter((volume) => volume.created && !borrowedVolumes.has(volume.name)).map((volume) => volume.name);
   // An update leaves the earlier image, which only the receipt still names.
   // Only the receipt says whether Cairn pulled a CLIProxyAPI image.
@@ -280,18 +317,27 @@ function removalLines(manifest: Omit<KeptManifest, "files">, folder: string, pla
   const line = (kind: string, names: readonly string[]) => names.length === 0 ? [] : [`${command} ${kind} ${names.map((name) => quoted(name, platform)).join(" ")}`];
   const password = notes.logins && !volumes.includes(CODEX_LB_VOLUME)
     ? [`# This folder holds the only saved password for volume ${CODEX_LB_VOLUME}.`] : [];
+  const removeFolder = removalCommand([folder], platform);
+  const cleanup = manifest.wslHolder === undefined ? [removeFolder] : [...keptWslRemoval,
+    "for ($attempt = 1; $attempt -le 20; $attempt++) {",
+    `  try { ${removeFolder} -ErrorAction Stop; break }`,
+    "  catch { if ($attempt -eq 20) { throw }; Start-Sleep -Milliseconds 250 }",
+    "}"];
   return [...notes.writtenFor === undefined ? [] : [`# Written for Docker ${notes.writtenFor}.`], ...line("container rm --force", containers), ...line("volume rm", volumes), ...line("image rm", images),
     ...foreign.length === 0 ? [] : [`# Not made by Cairn, so not listed: ${foreign.join(", ")}`],
-    ...password, "# Only after the commands above worked:", removalCommand([folder], platform)];
+    ...password, "# Only after the commands above worked:", ...cleanup];
 }
 
-async function writeKeptFolder(folder: string, manifest: Omit<KeptManifest, "files">, sources: readonly Source[], notes: string, platform: NodeJS.Platform): Promise<void> {
+async function writeKeptFolder(folder: string, sources: readonly Source[], platform: NodeJS.Platform,
+  finish: (publish: PublishKeptFolder) => Promise<void>, wsl: boolean, folderIO?: KeptFolderIO): Promise<void> {
   await mkdir(folder, { recursive: true, mode: 0o700 });
   if (!(await lstat(folder)).isDirectory()) throw new Error(`${folder} is not a folder`);
-  if (platform === "win32") await securePrivateDirectory(folder, { platform });
+  if (folderIO !== undefined) await folderIO.secure(folder);
+  else if (platform === "win32") await securePrivateDirectory(folder, { platform });
   else await chmod(folder, 0o700);
-  const operations = platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations;
+  const operations = folderIO?.operations ?? (platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations);
   const write = (name: string, text: string) => writeConfigFileAtomically(join(folder, name), text, { replaceExisting: true, flushFolder: true }, operations);
+  if (wsl) await write(REMOVE_NOTES, `# If the replacement WSL task was created, remove it before deleting this folder.\n${keptWslRemoval.join("\n")}\n`);
   const files: { name: string; sha256: string }[] = [];
   for (const { name, path, required } of sources) {
     // An optional file may have been written, or not, while the question was open.
@@ -300,10 +346,35 @@ async function writeKeptFolder(folder: string, manifest: Omit<KeptManifest, "fil
     await write(name, text);
     files.push({ name, sha256: sha256(text) });
   }
-  await write(REMOVE_NOTES, notes);
-  // Last: only a complete folder holds it, and no gateway object goes before this.
-  await write(MANIFEST, `${JSON.stringify({ ...manifest, files })}\n`);
-  if ((await readKeptFolder(folder, platform)).kind !== "complete") throw new Error(`${folder} could not be read back`);
+  await finish(async (manifest, notes) => {
+    await write(REMOVE_NOTES, notes);
+    const manifestPath = join(folder, MANIFEST), text = `${JSON.stringify({ ...manifest, files })}\n`;
+    let written = false;
+    try {
+      // The manifest comes last so a failed copy remains incomplete.
+      await writeConfigFileAtomically(manifestPath, text, { replaceExisting: !wsl, flushFolder: true }, operations);
+      written = true;
+      const readback = await readKeptFolder(folder, platform, folderIO?.isPrivate);
+      if (readback.kind !== "complete") throw new Error(`${folder} could not be read back`);
+    } catch (cause) {
+      if (wsl && (written || cause instanceof ConfigPublicationError && cause.outcome === "unconfirmed")) {
+        await discardKeptManifest(manifestPath, text, operations, cause);
+      }
+      throw cause;
+    }
+  });
+}
+
+async function discardKeptManifest(path: string, text: string, operations: ConfigWriteOperations, cause: unknown): Promise<void> {
+  try {
+    const current = await readConfigFileSnapshot(path, undefined, operations);
+    if (current.baseline === null) return;
+    if (current.text !== text || current.links !== 1) throw new Error(`${path} changed before cleanup`);
+    await operations.removeFile(path);
+  } catch (cleanup) {
+    const detail = (error: unknown) => error instanceof Error ? error.message : String(error);
+    throw new AggregateError([cause, cleanup], `${detail(cause)}. Could not discard the kept manifest: ${detail(cleanup)}`, { cause: cleanup });
+  }
 }
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -319,13 +390,13 @@ async function isPrivate(path: string, platform: NodeJS.Platform): Promise<boole
   return user === undefined || entry.uid === BigInt(user) && (entry.mode & 0o077n) === 0n;
 }
 
-async function readKeptFolder(folder: string, platform: NodeJS.Platform): Promise<KeptFolder> {
+async function readKeptFolder(folder: string, platform: NodeJS.Platform, privateFile = (path: string) => isPrivate(path, platform)): Promise<KeptFolder> {
   const entry = await entryAt(folder);
   if (entry === undefined) return { kind: "absent" };
   if (!entry.isDirectory()) return { kind: "damaged" };
   const path = join(folder, MANIFEST);
   if (await entryAt(path) === undefined) return { kind: "incomplete" };
-  if (!await isPrivate(path, platform)) return { kind: "exposed" };
+  if (!await privateFile(path)) return { kind: "exposed" };
   let manifest: Partial<KeptManifest> | null;
   try { manifest = JSON.parse(await readFile(path, "utf8")) as Partial<KeptManifest> | null; }
   catch (error) {
@@ -334,9 +405,10 @@ async function readKeptFolder(folder: string, platform: NodeJS.Platform): Promis
   }
   if (typeof manifest?.version === "number" && manifest.version > VERSION) return { kind: "newer" };
   if (manifest?.version !== VERSION || ![manifest.containers, manifest.volumes, manifest.receiptImages, manifest.files, manifest.kinds].every(Array.isArray)) return { kind: "damaged" };
+  if (manifest.wslHolder !== undefined && !validKeptWslTask(manifest.wslHolder, folder)) return { kind: "damaged" };
   for (const file of manifest.files!) {
     const held = join(folder, file.name);
-    if (await entryAt(held) === undefined || !await isPrivate(held, platform) || sha256(await readFile(held, "utf8")) !== file.sha256) return { kind: "damaged" };
+    if (await entryAt(held) === undefined || !await privateFile(held) || sha256(await readFile(held, "utf8")) !== file.sha256) return { kind: "damaged" };
   }
   return { kind: "complete", manifest: manifest as KeptManifest };
 }
