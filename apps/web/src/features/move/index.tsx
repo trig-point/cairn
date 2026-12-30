@@ -217,7 +217,7 @@ function moveHasSwitched(view: MoveView | undefined): boolean {
   return view.progress?.started === true || view.progress?.end === "moved";
 }
 
-const stopFor = (view: MoveView | undefined) => view !== undefined && "stop" in view ? view.stop : undefined;
+const stopFor = (view: MoveView | undefined, error: Error | null) => error === null && view !== undefined && "stop" in view ? view.stop : undefined;
 
 function useMoveStop(stop: MoveStop | undefined, switched: boolean) {
   const queryClient = useQueryClient();
@@ -238,6 +238,14 @@ function useMoveStop(stop: MoveStop | undefined, switched: boolean) {
     else if (state?.failure !== undefined) message = switched ? stopMessages["too-late"] : "Stop request unconfirmed";
   }
   return { sendStop, sending: state?.sending === true, answered: sameMove && state?.result !== undefined, message };
+}
+
+function StopButton({ move, stopping, approving }: {
+  move: MoveStop | undefined; stopping: ReturnType<typeof useMoveStop>; approving: boolean;
+}): React.JSX.Element | null {
+  if (move === undefined || stopping.answered) return null;
+  return <Button type="button" variant="outline" className="min-h-11" disabled={approving || stopping.sending}
+    onClick={() => { void stopping.sendStop(move); }}>Stop and go back</Button>;
 }
 
 export function MoveScreen(): React.JSX.Element {
@@ -262,7 +270,7 @@ export function MoveScreen(): React.JSX.Element {
     refetchInterval: ({ state: { data } }) => (data?.kind === "given" || data?.kind === "handoff" || data?.kind === "journal") && data.progress?.end == null ? WHILE_MOVING_MILLISECONDS : WHILE_READY_MILLISECONDS,
   });
   const { sending, attempt, result, give } = useMoveYes(view);
-  const stop = stopFor(view);
+  const stop = stopFor(view, error);
   const stopping = useMoveStop(stop, moveHasSwitched(view));
   const replaced = usePlanReplaced(view?.kind === "ready" ? view.digest : undefined);
   const plan = planOf(view);
@@ -295,10 +303,7 @@ export function MoveScreen(): React.JSX.Element {
           <a href="/" className="grid min-h-11 place-items-center text-ink-2">Not now</a>
         </div>
       )}
-      {stop === undefined || error !== null || stopping.answered ? null :
-        <Button type="button" variant="outline" className="min-h-11" disabled={sending || stopping.sending} onClick={() => { void stopping.sendStop(stop); }}>
-          Stop and go back
-        </Button>}
+      <StopButton move={stop} stopping={stopping} approving={sending} />
     </main>
   );
 }
