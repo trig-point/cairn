@@ -16,7 +16,7 @@ import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, reso
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { readHostStanding, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, writeHostFault } from "@cairn/contract/host-record";
 import { endMoveByHand } from "@cairn/contract/program-run";
-import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { parseInstallArguments } from "../src/cli-main.ts";
 import type { ReadinessInputs } from "../src/host-install-readiness.ts";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -1546,4 +1546,151 @@ void test("a host update after adding agy keeps a reordered recorded Herdr and r
   const consented = await runInstall({ ...rerun, restartHerdr: true }, context);
   assert.equal(consented.status, "written", consented.status === "refused" ? consented.reason : "");
   assert.match(await readFile(definition.path, "utf8"), /CAIRN_AGY_PATH/u);
+}));
+
+void test("a local host installs, checks, and reruns without cloudflared or a tunnel service", launchdOnly, async () => sandbox(async (fixture) => {
+  const resolveWithoutCloudflared: AgentCliResolver = (command) =>
+    command === "cloudflared" ? Promise.resolve({ found: false, command, absent: true, detail: "cloudflared not installed" }) : fixtureCliResolver(command);
+  const context = { ...fixture.context, host: { ...fixture.context.host, resolveCli: resolveWithoutCloudflared } };
+  const localRequest: HostInstallRequest = { role: "host", nodeId: request.nodeId, local: true, overwrite: false };
+
+  assert.equal((await checkSetupHost(localRequest, { ...context, servicePrefix: fixture.context.host!.servicePrefix! }, new AbortController().signal)).state, "absent");
+  const outcome = await runInstall(localRequest, context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  const saved = configSchema.parse(await rawConfig(fixture));
+  assert.equal(hostInstallMode(saved), "local");
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  assert.deepEqual(Object.keys(record.services).sort(), expectedHostCompletion("local").requiredServices.map(fixture.service).sort());
+  assert.equal(fixture.launchctl.loaded.has(fixture.service("tunnel")), false);
+  assert.ok(fixture.output.includes("access: local only (this computer)"), fixture.output.join("\n"));
+  assert.deepEqual(
+    fixture.output.filter(line => /^[1-5]\. /u.test(line)),
+    [
+      "1. Run cairn corpus init.",
+      "2. Rerun cairn install --role host after corpus init.",
+      "3. Run cairn open to open Cairn on this computer.",
+      `4. Review and research MCP host: ${request.nodeId}.`,
+    ],
+  );
+  assert.equal(fixture.output.some(line => line.includes("cloudflared") || line.includes("setup connect")), false, fixture.output.join("\n"));
+
+  assert.equal((await checkSetupHost(rerun, { ...context, servicePrefix: fixture.context.host!.servicePrefix! }, new AbortController().signal)).state, "done-and-ours");
+  const rerunOutcome = await runInstall(rerun, context);
+  assert.equal(rerunOutcome.status, "written", rerunOutcome.status === "refused" ? rerunOutcome.reason : "");
+  assert.equal(hostInstallMode(configSchema.parse(await rawConfig(fixture))), "local");
+}));
+
+void test("first install without --local or domain still requires cloudflared", launchdOnly, async () => sandbox(async (fixture) => {
+  const resolveWithoutCloudflared: AgentCliResolver = (command) =>
+    command === "cloudflared" ? Promise.resolve({ found: false, command, absent: true, detail: "cloudflared not installed" }) : fixtureCliResolver(command);
+  const context = { ...fixture.context, host: { ...fixture.context.host, resolveCli: resolveWithoutCloudflared } };
+  const outcome = await runInstall({ role: "host", nodeId: request.nodeId, overwrite: false }, context);
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.reason, /cannot resolve cloudflared; CLI status is present only, never logged in/u);
+}));
+
+void test("a web-address host install writes no hostMode and keeps its full service list", launchdOnly, async () => sandbox(async (fixture) => {
+  const credentials = join(fixture.root, "tunnel-creds.json");
+  await writeFile(credentials, "{}\n", { mode: 0o600 });
+  const outcome = await runInstall({ ...request, tunnelId: randomUUID(), tunnelCredentialsFile: credentials }, fixture.context);
+  assert.equal(outcome.status, "written", outcome.status === "refused" ? outcome.reason : "");
+  const raw = await rawConfig(fixture);
+  assert.equal(Object.hasOwn(raw.sidecar, "hostMode"), false);
+  const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
+  assert.deepEqual(Object.keys(record.services).sort(), expectedHostCompletion("web-address").requiredServices.map(fixture.service).sort());
+}));
+
+void test("host install fails closed if a web-address tunnel config appears after a local preflight without cloudflared", launchdOnly, async () => sandbox(async (fixture) => {
+  const credentials = join(fixture.root, "tunnel-creds.json");
+  await writeFile(credentials, "{}\n", { mode: 0o600 });
+  await installed(fixture, { ...request, tunnelId: randomUUID(), tunnelCredentialsFile: credentials });
+  const webConfigText = await readFile(fixture.paths.configPath, "utf8");
+  const webConfig = JSON.parse(webConfigText) as Record<string, unknown>;
+  const localConfig = structuredClone(webConfig) as { sidecar: Record<string, unknown>; tunnel: Record<string, unknown> };
+  localConfig.sidecar.hostMode = "local";
+  delete localConfig.sidecar.access;
+  localConfig.tunnel = { name: "cairn-host-no-tunnel" };
+  await writeFile(fixture.paths.configPath, JSON.stringify(localConfig));
+
+  let swapped = false;
+  const racingResolver: AgentCliResolver = async (command) => {
+    if (command === "cloudflared") return { found: false, command, absent: true, detail: "cloudflared not installed" };
+    if (!swapped) {
+      swapped = true;
+      await writeFile(fixture.paths.configPath, webConfigText);
+    }
+    return fixtureCliResolver(command);
+  };
+  const context = { ...fixture.context, host: { ...fixture.context.host, resolveCli: racingResolver } };
+  const outcome = await runInstall(rerun, context);
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.reason, /cannot register tunnel service without cloudflared/u);
+}));
+
+void test("checkedHostServicePlans still reports service conflicts when an earlier config problem is present", launchdOnly, async () => sandbox(async (fixture) => {
+  const credentials = join(fixture.root, "tunnel-creds.json");
+  await writeFile(credentials, "{}\n", { mode: 0o600 });
+  await installed(fixture, { ...request, tunnelId: randomUUID(), tunnelCredentialsFile: credentials });
+  await writeFile(fixture.paths.tunnelConfigPath, "# modified outside installer\n", { mode: 0o600 });
+  await writeFile(fixture.sidecarDefinitionPath, "foreign definition", { mode: 0o600 });
+  const outcome = await runInstall(rerun, fixture.context);
+  assert.equal(outcome.status, "refused");
+  assert.match(outcome.reason, /modified tunnel config requires --overwrite/u);
+  assert.match(outcome.reason, new RegExp(`service-modified ${fixture.service("sidecar").replaceAll(".", "\\.")}`, "u"));
+}));
+
+void test("checkSetupHost for --local flags an existing tunnel service when config and record are absent", launchdOnly, async () => sandbox(async (fixture) => {
+  const registered = await fixture.launchctl.manager.register({
+    target: { kind: "launchd", label: fixture.service("tunnel") },
+    program: process.execPath,
+    arguments: ["tunnel"],
+    workingDirectory: fixture.paths.home,
+    environment: {},
+    agentCommands: [],
+    run: { kind: "always" },
+  });
+  assert.equal(registered.outcome, "registered");
+  const checked = await checkSetupHost(
+    { role: "host", nodeId: request.nodeId, local: true, overwrite: false },
+    { ...fixture.context, servicePrefix: fixture.context.host!.servicePrefix! },
+    new AbortController().signal,
+  );
+  assert.deepEqual(checked, { state: "conflicting", reason: "Host services exist without an owned configuration." });
+}));
+
+void test("checkSetupHost returns unknown if a web-address tunnel plan lacks cloudflared", launchdOnly, async () => sandbox(async (fixture) => {
+  const credentials = join(fixture.root, "tunnel-creds.json");
+  await writeFile(credentials, "{}\n", { mode: 0o600 });
+  await installed(fixture, { ...request, tunnelId: randomUUID(), tunnelCredentialsFile: credentials });
+  const webConfigText = await readFile(fixture.paths.configPath, "utf8");
+  const webConfig = JSON.parse(webConfigText) as Record<string, unknown>;
+  const localConfig = structuredClone(webConfig) as { sidecar: Record<string, unknown>; tunnel: Record<string, unknown> };
+  localConfig.sidecar.hostMode = "local";
+  delete localConfig.sidecar.access;
+  localConfig.tunnel = { name: "cairn-host-no-tunnel" };
+  await writeFile(fixture.paths.configPath, JSON.stringify(localConfig));
+
+  let swapped = false;
+  const resolveWithoutCloudflared: AgentCliResolver = (command) =>
+    command === "cloudflared" ? Promise.resolve({ found: false, command, absent: true, detail: "cloudflared not installed" }) : fixtureCliResolver(command);
+  const checked = await checkSetupHost(
+    rerun,
+    {
+      ...fixture.context,
+      servicePrefix: fixture.context.host!.servicePrefix!,
+      host: { ...fixture.context.host, resolveCli: resolveWithoutCloudflared },
+      phases: {
+        mark: () => undefined,
+        record: (name) => {
+          if (!swapped && name.startsWith("host check: protected config read")) {
+            swapped = true;
+            writeFileSync(fixture.paths.configPath, webConfigText);
+          }
+        },
+        end: () => undefined,
+      },
+    },
+    new AbortController().signal,
+  );
+  assert.deepEqual(checked, { state: "unknown", reason: "Cannot verify the host install." });
 }));

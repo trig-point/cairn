@@ -15,7 +15,7 @@ import {
 import { existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { BACKUP_GITHUB_SSH_HOST, parseExistingConfig, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
-import { HOST_INSTALL_SERVICE_PREFIX, herdrSocketPaths, resolveHostInstallPaths, resolveMemberInstallPaths } from "@cairn/contract/install-config";
+import { expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, herdrSocketPaths, hostInstallMode, resolveHostInstallPaths, resolveMemberInstallPaths } from "@cairn/contract/install-config";
 import { parseCorpusConfig } from "@cairn/corpus-core/corpus-write-guard";
 import { runDarwinLaunchctl, BACKUP_ROLES, checkWindowsTaskTimeLimits, PLANE_SERVICES, parseWindowsTaskName, serviceName, verifyDarwinStandalonePublisher, type DarwinConnectorInspectionOptions, type ServiceManager, type ServiceTarget } from "@cairn/host-service";
 import { readOptionalText } from "./host-install-config.ts";
@@ -829,8 +829,11 @@ async function ownedArtifactPlan(inputs: ArtifactInputs, manager: ServiceManager
   services.push(...setupJobs);
   const producerStopped = registeredProducers.length === 0;
   for (const label of registeredProducers) problems.push(`snapshot producer ${label} remains registered`);
-  const files = retainedService ? [] : [paths.tunnelConfigPath];
-  if (retainedService) inputs.keptPaths.push(paths.tunnelConfigPath);
+  const includeTunnelConfig = inputs.config === undefined
+    || expectedHostCompletion(hostInstallMode(inputs.config)).requiresCloudflareCleanup
+    || await entryAt(paths.tunnelConfigPath) !== undefined;
+  const files = retainedService || !includeTunnelConfig ? [] : [paths.tunnelConfigPath];
+  if (retainedService && includeTunnelConfig) inputs.keptPaths.push(paths.tunnelConfigPath);
   const material = await machineArtifacts(inputs, retainedService);
   files.push(...material.files);
   const keys = removableKeys(inputs, material.keys, producerStopped);
