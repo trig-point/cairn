@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { StartAttempts } from "./actions/start-attempts.ts";
-import { geminiPresenceFolder, type HeldConversation } from "./gemini-lock.ts";
+import { geminiPresenceFolder, sameGeminiConversation, type HeldConversation } from "./gemini-lock.ts";
 import { harnessArgv } from "./launch-readback.ts";
 import { argvDigest, markedProcess, type LaunchMarker } from "./managed-pane-launch.ts";
 
@@ -34,7 +34,7 @@ export interface GeminiSessionSyncOptions {
   readonly readHeld: (
     pids: readonly number[], onDiagnostic: (message: string, error: unknown) => void, signal?: AbortSignal,
   ) => Promise<ReadonlyMap<number, HeldConversation>>;
-  /** The conversations agy has saved a turn of; undefined when that cannot be read just now. */
+  /** Conversations with saved turns, keyed by lowercase UUID on Windows. Undefined when unread. */
   readonly saved: () => Pick<ReadonlySet<string>, "has"> | undefined;
   /** False when the conversation's route is not known, so Herdr is not told of it. */
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
@@ -171,13 +171,13 @@ export class GeminiSessionSync {
 
   /** When the agy last seen holding that conversation started. */
   public startedAt(conversation: string): number | undefined {
-    const starts = [...this.started.values()].filter((start) => start.conversation === conversation).map((start) => start.atMs);
+    const starts = [...this.started.values()].filter((start) => this.sameSession(start.conversation, conversation)).map((start) => start.atMs);
     return starts.length === 0 ? undefined : Math.max(...starts);
   }
 
   /** True once this terminal's agy was seen holding that conversation's lock. */
   public proven(terminalId: string, conversation: string): boolean {
-    return this.held.get(terminalId) === conversation;
+    return this.sameSession(this.held.get(terminalId), conversation);
   }
 
   /** Windows keeps binding the listed session even while its lock is unread. */
@@ -185,7 +185,7 @@ export class GeminiSessionSync {
     return this.options.windowsRoute !== undefined || this.proven(terminalId, conversation);
   }
 
-  /** What each terminal's agy holds now, for the list that is being judged. */
+  /** What each terminal's agy was last seen holding, excluding unread locks. */
   public heldNow(): ReadonlyMap<string, string | null> {
     return new Map([...this.held].filter(([terminalId]) => !this.unread.has(terminalId)));
   }
@@ -203,11 +203,10 @@ export class GeminiSessionSync {
   /** A queued rotation can outlive the process whose conversation it records. */
   public holdForRotation(terminalId: string, launch: Pick<GeminiForeground, "pid" | "startedAtMs">, fromConversation: string): () => string | undefined {
     const epoch = this.epoch;
-    const from = fromConversation.toLowerCase();
     const current = () => {
       const reading = this.lastWindows.get(terminalId);
       if (reading?.pid !== launch.pid || reading.startedAtMs !== launch.startedAtMs) return undefined;
-      return reading.conversation.toLowerCase() === from ? undefined : reading.conversation;
+      return sameGeminiConversation(reading.conversation, fromConversation) ? undefined : reading.conversation;
     };
     const confirmed = current();
     return () => epoch === this.epoch ? current() ?? confirmed : undefined;
@@ -221,9 +220,9 @@ export class GeminiSessionSync {
 
   private hold(terminalId: string, conversation: string | null): void {
     this.unread.delete(terminalId);
-    if (this.started.get(terminalId)?.conversation !== conversation) this.started.delete(terminalId);
+    if (!this.sameSession(this.started.get(terminalId)?.conversation, conversation)) this.started.delete(terminalId);
     this.last.set(terminalId, conversation);
-    if (this.held.get(terminalId) === conversation) return;
+    if (this.sameSession(this.held.get(terminalId), conversation)) return;
     this.held.set(terminalId, conversation);
     // The record's mark follows this, and a quit can come before the next list.
     this.options.refresh();
@@ -336,7 +335,11 @@ export class GeminiSessionSync {
 
   private changedListing(agent: GeminiListedAgent): boolean {
     const state = this.panes.get(agent.paneId);
-    return state?.terminalId !== agent.terminalId || state.session !== agent.session;
+    return state?.terminalId !== agent.terminalId || !this.sameSession(state.session, agent.session);
+  }
+
+  private sameSession(left: string | null | undefined, right: string | null | undefined): boolean {
+    return this.options.windowsRoute === undefined ? left === right : sameGeminiConversation(left, right);
   }
 
   private paneDue(agent: GeminiListedAgent, written: boolean): boolean {
@@ -369,7 +372,7 @@ export class GeminiSessionSync {
     this.changed.delete(paneId);
     const before = this.panes.get(paneId);
     const windows = this.options.windowsRoute !== undefined;
-    const same = before?.terminalId === terminalId && (!windows || before.session === session);
+    const same = before?.terminalId === terminalId && (!windows || sameGeminiConversation(before.session, session));
     const state: PaneState = { terminalId, session, emptyLeft: same ? before.emptyLeft : EMPTY_READINGS, again: false };
     this.panes.set(paneId, state);
     if (windows) {
@@ -383,7 +386,7 @@ export class GeminiSessionSync {
         this.held.delete(terminalId);
         if (windows) this.started.delete(terminalId);
         else state.emptyLeft = Math.max(0, state.emptyLeft - 1);
-      } else if (!windows || pane.terminalId === terminalId && pane.session === session) return pane;
+      } else if (!windows || pane.terminalId === terminalId && sameGeminiConversation(pane.session, session)) return pane;
       else this.unread.add(terminalId);
     } catch (error: unknown) {
       if (epoch !== this.epoch) return undefined;
@@ -414,9 +417,11 @@ export class GeminiSessionSync {
   private async stillWindows(paneId: string, pane: GeminiForeground, conversation: string, epoch: number, session = pane.session): Promise<boolean> {
     if (epoch !== this.epoch) return false;
     const now = await this.options.foreground(paneId);
-    if (epoch !== this.epoch || now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.session !== session) return false;
+    if (epoch !== this.epoch || now?.terminalId !== pane.terminalId || now.pid !== pane.pid
+      || !sameGeminiConversation(now.session, session)) return false;
     const lock = (await this.readLocks([{ ...now, paneId }], epoch)).get(now.pid);
-    return epoch === this.epoch && typeof lock === "object" && lock.startedAtMs === pane.startedAtMs && lock.conversation === conversation;
+    return epoch === this.epoch && typeof lock === "object" && lock.startedAtMs === pane.startedAtMs
+      && sameGeminiConversation(lock.conversation, conversation);
   }
 
   private async applyWindows(read: ForegroundReading & { paneId: string }, lock: HeldConversation, epoch: number): Promise<boolean> {
@@ -440,9 +445,11 @@ export class GeminiSessionSync {
   private async writeWindowsConversation(pane: GeminiForeground & { paneId: string }, conversation: string, state: PaneState, epoch: number): Promise<boolean> {
     const { paneId, terminalId, pid, startedAtMs } = pane;
     const settle = () => { state.emptyLeft = 0; };
-    const key = JSON.stringify([terminalId, pid, startedAtMs, conversation]);
+    const id = conversation.toLowerCase();
+    const key = JSON.stringify([terminalId, pid, startedAtMs, id]);
     const pending = this.pendingName(terminalId, key);
-    if (conversation === pane.session && pending !== undefined) {
+    const listed = sameGeminiConversation(conversation, pane.session);
+    if (listed && pending !== undefined) {
       if (await this.restoreWindowsName(pane, conversation, pending, epoch)) settle();
       return false;
     }
@@ -451,21 +458,21 @@ export class GeminiSessionSync {
       if (!same && epoch === this.epoch) this.unread.add(terminalId);
       return same;
     };
-    if (conversation !== pane.session) {
+    if (!listed) {
       const saved = this.saved();
       if (saved === undefined) return false;
-      if (!saved.has(conversation)) { settle(); return false; }
+      if (!saved.has(id)) { settle(); return false; }
     } else if (this.remembered.has(key)) { settle(); return false; }
     const route = await this.options.windowsRoute!(pane, conversation);
     if (route === "pending") return false;
     if (route === "other") { settle(); return false; }
     if (!await still()) return false;
     if (!route()) { settle(); return false; }
-    if (conversation === pane.session) { this.remembered.add(key); settle(); return false; }
+    if (listed) { this.remembered.add(key); settle(); return false; }
     const name = await this.options.listedName(paneId, terminalId) ?? pending;
     if (!await still()) return false;
     await this.reportWindows(pane, conversation, key, name, epoch);
-    if (epoch !== this.epoch || (await this.options.foreground(paneId))?.session !== conversation) return false;
+    if (epoch !== this.epoch || !sameGeminiConversation((await this.options.foreground(paneId))?.session, conversation)) return false;
     this.remembered.add(key);
     if (!this.pendingNames.has(terminalId)) settle();
     return true;
@@ -642,7 +649,7 @@ export function savedGeminiConversations(
       database = new DatabaseSync(join(geminiHome, "conversation_summaries.db"), { readOnly: true });
       database.exec("PRAGMA busy_timeout = 0");
       const rows = database.prepare("SELECT conversation_id FROM conversation_summaries WHERE step_count > 0").all();
-      return new Set(rows.map((row) => String(row.conversation_id)));
+      return new Set(rows.map((row) => String(row.conversation_id).toLowerCase()));
     } catch (error: unknown) {
       if (!reported) onDiagnostic("Gemini conversation summaries could not be read.", error);
       reported = true;

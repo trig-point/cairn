@@ -47,7 +47,11 @@ function pane(windows = false, parseSession = false) {
       if (state.lockReadThrows) throw new Error("presence unreadable");
       return new Map([[state.pid, held]]);
     },
-    saved: () => { state.dbReads += 1; return state.busy ? undefined : new Set(state.saved ? [FIRST, state.savedId] : []); },
+    saved: () => {
+      state.dbReads += 1;
+      const ids = state.saved ? [FIRST, state.savedId] : [];
+      return state.busy ? undefined : new Set(windows ? ids.map(id => id.toLowerCase()) : ids);
+    },
     record: (_pane, conversation) => {
       calls.push(`record ${conversation}`);
       return Promise.resolve(state.routed);
@@ -202,6 +206,25 @@ void test("Windows session sync recognizes an uppercase Herdr echo and restores 
   assert.equal(state.listed, conversation);
   assert.equal(herdr.name, "gem");
   assert.ok(!(await list()).includes(`report ${conversation}`));
+});
+
+void test("Windows session sync restores the name and settles after a differently cased Herdr echo", async () => {
+  const { state, list, cleared, herdr } = pane(true, true);
+  herdr.name = "gem";
+  cleared();
+  state.afterReport = () => {
+    state.listed = SECOND.toUpperCase();
+    state.held = { conversation: SECOND.slice(0, 8).toUpperCase() + SECOND.slice(8) };
+  };
+  const first = await list();
+  assert.equal(herdr.name, "gem");
+  assert.deepEqual(first.filter(call => !["refresh", "read"].includes(call)), [
+    `record ${SECOND}`, `report ${SECOND}`, "rename gem",
+  ]);
+  assert.equal(first.at(-1), "refresh");
+  const next = await list();
+  assert.ok(!next.some(call => call.startsWith("report ") || call.startsWith("record ")));
+  assert.deepEqual(await list(), []);
 });
 
 void test("Windows session sync shares five lists across failures until a change refills them", async () => {
@@ -507,7 +530,7 @@ void test("a conversation is saved once agy's database holds a step for it, and 
     assert.equal(diagnoses.length, 1);
     const database = new DatabaseSync(join(geminiHome, "conversation_summaries.db"));
     database.exec("CREATE TABLE conversation_summaries (conversation_id text PRIMARY KEY, step_count integer)");
-    database.prepare("INSERT INTO conversation_summaries VALUES (?, 2), (?, 0)").run(FIRST, SECOND);
+    database.prepare("INSERT INTO conversation_summaries VALUES (?, 2), (?, 0)").run(FIRST.toUpperCase(), SECOND);
     database.close();
     assert.deepEqual([...saved() ?? []], [FIRST]);
     const writer = new DatabaseSync(join(geminiHome, "conversation_summaries.db"));

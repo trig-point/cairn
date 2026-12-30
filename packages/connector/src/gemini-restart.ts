@@ -4,7 +4,7 @@ import { GATEWAY_UNREACHABLE_REASON, type GeminiWaitingReason } from "@cairn/con
 
 import type { StartAttempts } from "./actions/start-attempts.ts";
 import type { GeminiSentence } from "./herdr-run.ts";
-import { readHeldConversations, type GeminiLockOptions, type HeldConversation } from "./gemini-lock.ts";
+import { readHeldConversations, sameGeminiConversation, type GeminiLockOptions, type HeldConversation } from "./gemini-lock.ts";
 import type { GeminiRouteProcess } from "./gemini-session-sync.ts";
 import type { ProcessTableRead } from "./process-table.ts";
 import type { ProcessLine } from "./windows-command-lines.ts";
@@ -64,13 +64,14 @@ export async function geminiElsewhereOnWindows(look: AgyLook): Promise<"this" | 
   if (look.processes === undefined) return undefined;
   const others: number[] = [];
   const unexplained: number[] = [];
+  const otherSaved = new Set([...look.otherSaved].map(id => id.toLowerCase()));
   for (const { pid, line } of look.processes) {
     if (pid === look.own) continue;
     const words = line.replace(/["']/gu, "").split(/[\s=]+/u);
-    if (words.includes(look.conversation)) return "this";
+    if (words.some(word => sameGeminiConversation(word, look.conversation))) return "this";
     others.push(pid);
     const named = words.flatMap((word, index) => word === "--conversation" ? [words[index + 1] ?? ""] : []);
-    if (named.length !== 1 || !look.otherSaved.has(named[0]!)) unexplained.push(pid);
+    if (named.length !== 1 || !otherSaved.has(named[0]!.toLowerCase())) unexplained.push(pid);
   }
   if (others.length === 0) return "nobody";
   return await placedElsewhere(look, others, unexplained) ? "nobody" : "another";
@@ -83,7 +84,7 @@ export async function geminiElsewhereOnWindows(look: AgyLook): Promise<"this" | 
 async function placedElsewhere(look: AgyLook, others: readonly number[], unexplained: readonly number[]): Promise<boolean> {
   try {
     const panes = await look.panes();
-    const here = panes.filter((pane) => pane.conversation === look.conversation);
+    const here = panes.filter((pane) => sameGeminiConversation(pane.conversation, look.conversation));
     if (here.length === 0 && unexplained.length === 0) return true;
     const read = await look.table();
     if (read.kind !== "ok") return false;
@@ -104,7 +105,7 @@ async function placedElsewhere(look: AgyLook, others: readonly number[], unexpla
     let left = unexplained.filter(notOwn);
     for (const pane of panes) {
       if (left.length === 0) break;
-      if (pane.conversation === look.conversation) continue;
+      if (sameGeminiConversation(pane.conversation, look.conversation)) continue;
       const roots = paneRoots(await look.processInfo(pane.paneId));
       left = left.filter((pid) => !under(pid, roots));
     }
@@ -133,13 +134,15 @@ export async function geminiIsBack(
   const windows = (options.lock?.platform ?? process.platform) === "win32";
   const held = windows && options.windowsReading !== undefined ? options.windowsReading(pane.terminalId, pid)
     : (await readHeldConversations([pid], options.lock)).get(pid);
-  if (typeof held !== "object" || held.conversation !== conversation) return false;
+  if (typeof held !== "object" || !sameGeminiConversation(held.conversation, conversation)) return false;
   const { attempts } = options;
+  const routeId = windows ? held.conversation : conversation;
   // With no start store nothing here runs on the gateway.
-  if (attempts === undefined || attempts.geminiConversationRoute(conversation, pane.paneId) === "own-login") return true;
+  if (attempts === undefined || (attempts.geminiConversationRoute(routeId, pane.paneId) === "own-login"
+    && (routeId === conversation || attempts.geminiConversationRoute(conversation, pane.paneId) === "own-login"))) return true;
   if (windows) return held.startedAtMs !== undefined && await options.windowsGatewayBack?.({
     terminalId: pane.terminalId, pid, startedAtMs: held.startedAtMs, info,
-  }, conversation) === true;
+  }, routeId) === true;
   const identity = await options.daemonIdentity(pane.paneId);
   const lane = identity === undefined ? undefined : attempts.geminiTerminalLane(pane.terminalId, identity);
   return lane !== undefined && markedProcess(info, lane.marker) === pid;

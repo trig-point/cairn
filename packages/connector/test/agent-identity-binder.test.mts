@@ -834,6 +834,74 @@ void test("a rotation writes the Gemini mark with the new conversation, for an a
   }
 });
 
+void test("a Gemini hint waiting behind another write uses the lock after a session rotation",
+  { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+    const directory = await mkdtemp(join(tmpdir(), "cairn-gemini-hint-"));
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    const path = join(directory, "agent-identities.json");
+    const { cairnAgentId, ...stored } = geminiRecord(CLAUDE_ID, { launchTerminalId: "term-1", launchProcess: LAUNCH_PROCESS,
+      lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1", attached: { cwd: FOLDER, working: false } });
+    await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
+
+    const release = Promise.withResolvers<void>();
+    const hintWriter = new IdentityHintWriter(async (updates) => {
+      await release.promise;
+      await rewriteIdentityHints(path, updates);
+    }, (message, error) => assert.fail(`${message}: ${String(error)}`));
+    const rotations = new IdentityHintWriter<SessionRotation>(updates => recordSessionRotations(path, updates),
+      (message, error) => assert.fail(`${message}: ${String(error)}`));
+    let held = MINE;
+    try {
+      const { terminalId, paneId } = paneOf();
+      hintWriter.write([{ cairnAgentId, lastName: "gem", lastBoundTerminalId: terminalId, lastBoundPaneId: paneId }]);
+      assert.equal(hintWriter.busy, true);
+      const stamped = stampFeedEvent({ event: "agent.list", agents: [agy(CLEARED)] },
+        { kind: "ok", records: [{ cairnAgentId, ...stored }] }, "default",
+        () => ({ process: LAUNCH_PROCESS, listedSession: CLEARED }),
+        { panes: [paneOf()], run: undefined, counts: { since: new Map() }, nowMs: 0,
+          geminiHeld: new Map([["term-1", held]]), geminiHeldNow: () => new Map([["term-1", held]]) });
+      assert.ok(stamped.decide);
+      assert.equal(stamped.sessionRotations.length, 1);
+      hintWriter.write([stamped.decide]);
+
+      held = CLEARED;
+      rotations.write(stamped.sessionRotations.map(rotation => ({ ...rotation, heldNow: () => held })));
+      await rotations.idle();
+      const rotated = await readAgentIdentities(path);
+      assert.ok(rotated.kind === "ok");
+      assert.deepEqual(rotated.records.map(entry => [entry.tuple.value, entry.attached?.otherSession]), [[CLEARED, undefined]]);
+    } finally {
+      release.resolve();
+      await hintWriter.idle();
+    }
+    const final = await readAgentIdentities(path);
+    assert.ok(final.kind === "ok");
+    assert.deepEqual(final.records.map(entry => [entry.tuple.value, entry.attached?.otherSession]), [[CLEARED, undefined]]);
+  });
+
+void test("a Gemini rotation clears the away mark when its lock UUID differs only in case", async (context) => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-gemini-mark-case-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "agent-identities.json");
+  const { cairnAgentId, ...stored } = geminiRecord(CLAUDE_ID, { launchTerminalId: "term-1", launchProcess: LAUNCH_PROCESS,
+    lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1", attached: { cwd: FOLDER, working: false, otherSession: true } });
+  await writeFile(path, JSON.stringify({ version: 1, records: { [cairnAgentId]: stored } }));
+
+  const tuple = geminiTuple(CLEARED.toUpperCase());
+  await recordSessionRotations(path, [{ cairnAgentId, fromTuple: stored.tuple, tuple, launchProcess: LAUNCH_PROCESS,
+    launchTerminalId: "term-1", launchId: undefined, judgedSwitch: null, heldNow: () => CLEARED }]);
+  const rotated = await readAgentIdentities(path);
+  assert.ok(rotated.kind === "ok");
+  assert.deepEqual(rotated.records.map(entry => [entry.tuple.value, entry.attached?.otherSession]), [[tuple.value, undefined]]);
+
+  const stamped = stampFeedEvent({ event: "agent.list", agents: [agy(CLEARED)] }, rotated, "default",
+    () => ({ process: LAUNCH_PROCESS, listedSession: CLEARED }),
+    { panes: [paneOf()], run: undefined, counts: { since: new Map() }, nowMs: 0, geminiHeld: new Map([["term-1", CLEARED]]) });
+  assert.deepEqual(stamped.attachments, []);
+  assert.deepEqual(stamped.sessionRotations, []);
+  assert.equal(stamped.event.event === "agent.list" && stamped.event.agents[0]?.cairn_agent_id, cairnAgentId);
+});
+
 void test("a second Gemini in a pane takes it over from the first", () => {
   const first = geminiRecord(CLAUDE_ID, { attached: { cwd: FOLDER, otherSession: true }, lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" });
   const second = { ...geminiRecord(CODEX_ID), tuple: geminiTuple(THEIRS) };

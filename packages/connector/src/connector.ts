@@ -2679,6 +2679,8 @@ export class FleetConnector {
     processes?.reader.observe(event, store, identities.port.herdrSession, this.options.museSessions !== undefined);
     const generation = this.daemonGeneration;
     const run = this.restartSweep === undefined ? undefined : this.herdrRun;
+    const counts = this.goneCounts;
+    const gemini = this.geminiSessions;
     if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
       run?.observe(generation, panes, store.kind !== "ok" ? undefined
         : store.records.filter((record) => record.herdrSession === identities.port.herdrSession), event.agents);
@@ -2688,8 +2690,10 @@ export class FleetConnector {
       store,
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
-      panes === undefined ? undefined : { panes, run, counts: this.goneCounts, nowMs: (this.options.actionClock ?? monotonicNowMs)(),
-        ...(this.geminiSessions === undefined ? {} : { geminiHeld: this.geminiSessions.heldNow() }) },
+      panes === undefined ? undefined : { panes, run, counts, nowMs: (this.options.actionClock ?? monotonicNowMs)(),
+        ...(gemini === undefined ? {} : {
+          geminiHeld: gemini.heldNow(), geminiHeldNow: () => this.goneCounts === counts ? gemini.heldNow() : undefined,
+        }) },
       (terminalId, session) => this.geminiSessions?.allowsListedSession(terminalId, session) ?? true,
       this.options.museSessions !== undefined,
     );

@@ -14,6 +14,10 @@ const run = promisify(execFile);
 export type HeldConversation = Readonly<{ conversation: string; startedAtMs?: number; holderPids?: readonly number[] }>
   | "none" | "unknown" | "skipped";
 
+export function sameGeminiConversation(left: string | null | undefined, right: string | null | undefined): boolean {
+  return left === right || (typeof left === "string" && typeof right === "string" && left.toLowerCase() === right.toLowerCase());
+}
+
 export interface GeminiLockOptions {
   readonly geminiHome?: string;
   readonly platform?: NodeJS.Platform;

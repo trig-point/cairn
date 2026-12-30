@@ -451,6 +451,20 @@ void test("on Windows a Gemini is back when the pane's agy holds its conversatio
     await back(running(sessionOf(1)), sessionOf(9)), await back(SHELL, sessionOf(1))], [true, false, false, false]);
 });
 
+void test("on Windows mixed-case Gemini locks still require gateway proof", async () => {
+  const conversation = sessionOf(1);
+  const info = { shell_pid: 10, foreground_process_group_id: 20,
+    foreground_processes: [{ pid: 20, name: "agy.exe", argv: ["C:\\agy\\agy.exe", "--conversation", sessionOf(9)] }] };
+  const checked: string[] = [];
+  const back = await geminiIsBack({
+    attempts: { geminiConversationRoute: (id) => id === conversation ? "gateway" : "own-login", geminiTerminalLane: () => undefined },
+    daemonIdentity: () => undefined, lock: { platform: "win32" },
+    windowsReading: () => ({ conversation, startedAtMs: 30 }),
+    windowsGatewayBack: (_pane, id) => { checked.push(id); return Promise.resolve(true); },
+  }, { paneId: "w1:p1", terminalId: "new-1" }, info, conversation.toUpperCase());
+  assert.deepEqual([back, checked], [true, [conversation]]);
+});
+
 void test("the Windows restart sweep resumes the recorded conversation after a Gemini session change", async context => {
   const latest = { ...geminiTuple, value: sessionOf(2) };
   const restored = pane(1, { session: geminiTuple });

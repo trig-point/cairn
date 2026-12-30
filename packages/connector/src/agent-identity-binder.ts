@@ -1,7 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { shownSwitch, standingSwitch, switchOpen } from "./agent-identities.ts";
+import { providerTupleValue, shownSwitch, standingSwitch, switchOpen } from "./agent-identities.ts";
 import { supportedAgentKindFor } from "@cairn/contract";
 import type { RawAgentSnapshot, RawCairnAgentIdStatus, RawFeedEvent } from "@cairn/contract/fleet";
+import { sameGeminiConversation } from "./gemini-lock.ts";
 
 import type {
   AgentIdentityRecord,
@@ -39,7 +40,7 @@ export function listedTuple(agent: RawAgentSnapshot): ProviderTuple | undefined 
 }
 
 function tupleKey(tuple: ProviderTuple): string {
-  return JSON.stringify([tuple.agent, tuple.source, tuple.kind, tuple.value]);
+  return JSON.stringify([tuple.agent, tuple.source, tuple.kind, providerTupleValue(tuple)]);
 }
 
 /**
@@ -141,7 +142,10 @@ function bypassLaunches(records: readonly AgentIdentityRecord[]): readonly Agent
 /** A reading taken under another session may predate a replacement, so only one taken under the session listed now counts. */
 function currentReading(agent: RawAgentSnapshot, readings: ProcessReadings): ProcessReading | undefined {
   const reading = readings(agent.terminal_id);
-  return reading !== undefined && reading.listedSession === listedTuple(agent)?.value ? reading : undefined;
+  const listed = listedTuple(agent)?.value;
+  const same = supportedAgentKindFor(agent.agent) === "gemini"
+    ? sameGeminiConversation(reading?.listedSession, listed) : reading?.listedSession === listed;
+  return same ? reading : undefined;
 }
 
 /** The launch's own process once it is recorded and read; until then, or unread, the launch's session. */
@@ -347,9 +351,13 @@ export type AttachmentView = Readonly<{
   run: Pick<HerdrRun, "closed" | "missing" | "dismissed" | "pane"> | undefined;
   counts: GoneCounts;
   nowMs: number;
-  /** What each terminal's agy holds, as this list arrived. */
+  /** What each terminal's agy holds as the list arrives. */
   geminiHeld?: ReadonlyMap<string, string | null>;
+  /** A rotation can commit before the queued hint, so that record needs a new reading. */
+  geminiHeldNow?: () => ReadonlyMap<string, string | null> | undefined;
 }>;
+
+type GeminiHeld = (record: AgentIdentityRecord, terminalId: string) => string | null | undefined;
 
 /**
  * The attached marks a complete list changes. A mark is set where the record is bound. It goes at
@@ -363,6 +371,7 @@ function attachmentUpdates(
   stamps: readonly AgentIdentityStamp[],
   view: AttachmentView,
   rotating: ReadonlySet<string>,
+  geminiHeld: GeminiHeld,
 ): Readonly<{ updates: readonly (AttachmentUpdate | IdentityHintUpdate)[]; goneSince: GoneSince }> {
   const bound = new Map(stamps.flatMap((entry, index) => {
     const agent = agents[index];
@@ -376,7 +385,7 @@ function attachmentUpdates(
     const { cairnAgentId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
-      if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, view));
+      if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, geminiHeld));
       continue;
     }
     if (attached === undefined) continue;
@@ -390,7 +399,7 @@ function attachmentUpdates(
       updates.push({ cairnAgentId, attached: null });
       continue;
     }
-    updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating, view));
+    updates.push(...paneMove(record, paneId), ...otherSessionNote(record, attached, agents, rotating, geminiHeld));
     if (hasLeft(record, agents, view, missing)) {
       const since = view.counts.since.get(cairnAgentId) ?? view.nowMs;
       // Kept after the removal too, so a dropped write is made again by the next list.
@@ -410,22 +419,22 @@ export function markFolders(agentKind: string, agent: RawAgentSnapshot,
 }
 
 /** Whether the terminal's agy is away from the record's conversation; undefined leaves the mark as it is. */
-function geminiAway(record: AgentIdentityRecord, terminalId: string | undefined, { geminiHeld }: AttachmentView,
+function geminiAway(record: AgentIdentityRecord, terminalId: string | undefined, geminiHeld: GeminiHeld,
   bound: boolean): boolean | undefined {
-  const held = terminalId === undefined ? undefined : geminiHeld?.get(terminalId);
+  const held = terminalId === undefined ? undefined : geminiHeld(record, terminalId);
   // Cairn's own new lane holds no lock yet, so only an agent that is not listed is marked for holding none.
   if (held === null) return bound ? undefined : true;
-  return held === undefined ? undefined : held !== record.tuple.value;
+  return held === undefined ? undefined : !sameGeminiConversation(held, record.tuple.value);
 }
 
 /** The mark of a bound agent, when this list changes it. A bound agent lists the record's own session. */
-function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, view: AttachmentView): readonly AttachmentUpdate[] {
+function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, geminiHeld: GeminiHeld): readonly AttachmentUpdate[] {
   const { cairnAgentId, attached } = record;
   // Herdr lists unknown before it has read an agent's screen, which says nothing about its turn.
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
   const marked = attached?.otherSession === true;
-  const away = record.agentKind === "gemini" && (geminiAway(record, agent.terminal_id, view, true) ?? marked);
+  const away = record.agentKind === "gemini" && (geminiAway(record, agent.terminal_id, geminiHeld, true) ?? marked);
   const { cwd, agentFolder } = markFolders(record.agentKind, agent, attached);
   if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && away === marked)) return [];
   const tried = attached?.tried;
@@ -441,9 +450,9 @@ function paneMove(record: AgentIdentityRecord, paneId: string | undefined): read
 }
 
 function otherSessionNote(record: AgentIdentityRecord, attached: NonNullable<AgentIdentityRecord["attached"]>,
-  agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>, view: AttachmentView): readonly AttachmentUpdate[] {
+  agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>, geminiHeld: GeminiHeld): readonly AttachmentUpdate[] {
   const { cairnAgentId } = record;
-  const otherSession = record.agentKind === "gemini" ? geminiAway(record, record.lastBoundTerminalId, view, false)
+  const otherSession = record.agentKind === "gemini" ? geminiAway(record, record.lastBoundTerminalId, geminiHeld, false)
     : !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
   if (otherSession === undefined || otherSession === (attached.otherSession === true)) return [];
   const mark = { ...attached };
@@ -478,11 +487,11 @@ function bindable(records: readonly AgentIdentityRecord[], herdrSession: string,
 
 /** The hints and attached marks a list changes in these records. */
 function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly AgentIdentityRecord[], view: AttachmentView | undefined,
-  readings: ProcessReadings) {
+  readings: ProcessReadings, geminiHeld: GeminiHeld = (_record, terminalId) => view?.geminiHeld?.get(terminalId)) {
   const stamps = stamp(agents, records);
   const rotating = new Set(sessionRotations(agents, records, readings).map((rotation) => rotation.cairnAgentId));
   // Without a pane list nothing can be told gone, so no count runs.
-  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view, rotating);
+  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view, rotating, geminiHeld);
   return { hints: hintUpdates(agents, records, stamps), attachment };
 }
 
@@ -561,8 +570,8 @@ export function stampFeedEvent(
   // A queued write reads the store later, where a switch may be newer than this list.
   const onArrival = new Map(records.map((record) => [record.cairnAgentId, standingSwitch(record)]));
   // The one place a list's changes are put together, so a new kind of change is written like the others.
-  const judge = (now: readonly AgentIdentityRecord[]) => {
-    const judged = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings);
+  const judge = (now: readonly AgentIdentityRecord[], geminiHeld?: GeminiHeld) => {
+    const judged = recordChanges(withoutUnprovenSessions(event.agents, now, sessionProven), now, view, readings, geminiHeld);
     return { judged, updates: [...judged.hints, ...judged.attachment?.updates ?? [], // Only a fresh list has panes; an older one, stamped again, decides nothing about a switch.
       ...view === undefined ? [] : switchUpdates(event.agents, now, onArrival)] };
   };
@@ -591,7 +600,15 @@ export function stampFeedEvent(
     hints,
     changes: judge(records).updates,
     decide: (current) => {
-      const { judged, updates } = judge(bindable(current, herdrSession, museRead));
+      const latest = view?.geminiHeldNow?.();
+      const { judged, updates } = judge(bindable(current, herdrSession, museRead), (record, terminalId) => {
+        const held = latest?.get(terminalId);
+        if (held !== undefined) return held;
+        const before = recordsById.get(record.cairnAgentId);
+        // A quit can clear the live reading before its list is written. Only the same tuple can use that list's reading.
+        return before !== undefined && tupleKey(before.tuple) === tupleKey(record.tuple)
+          ? view?.geminiHeld?.get(terminalId) : undefined;
+      });
       if (view !== undefined && judged.attachment !== undefined) view.counts.since = judged.attachment.goneSince;
       return updates;
     },
