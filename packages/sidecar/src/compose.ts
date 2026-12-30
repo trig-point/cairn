@@ -49,7 +49,7 @@ import { LiftedStopStore } from "./lifted-stops.ts";
 import { KeptReads } from "./operator-lookup.ts";
 import { createReadPullNow } from "./tracked-work-read-pull.ts";
 import { createMoveRecordRoute, moveQuestionPending } from "./move-record-route.ts";
-import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
+import { memberReviewRoundPort, ReviewLookupUnavailable, selectReviewMembers } from "./operator-review-round.ts";
 import { createRulingWorkClosed, operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { ResetNews } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
@@ -2197,19 +2197,14 @@ async function composeStartedSidecar(
   };
   const currentAskOwner = (nodeId: string) => currentReviewAdmission(nodeId)?.owner;
   const readReviewHistory = hostReviewReadFor(uplink, config, hostNodeId);
-  const isReviewMember = (nodeId: string): boolean => {
-    const capabilities = uplink?.actionCapabilitiesFor(nodeId) ?? [];
-    return capabilities.includes("review-round.checkpoint") && capabilities.includes("review-round.write");
-  };
-  const reviewMembers = (postingMember: { nodeId: string; owner: string }) => {
-    if (isReviewMember(postingMember.nodeId)) return [postingMember];
-    if (admissionGate.availability() !== "available") return [];
-    const preferred = config.reviewHistory?.dataHostNodeId;
-    return machineRegistry.snapshot.admitted
-      .filter(candidate => isReviewMember(candidate.nodeId))
-      .sort((left, right) => (left.nodeId === preferred ? -1 : right.nodeId === preferred ? 1 : left.nodeId.localeCompare(right.nodeId)))
-      .map(candidate => ({ nodeId: candidate.nodeId, owner: askOwner(candidate)! }));
-  };
+  const reviewMembers = (postingMember: { nodeId: string; owner: string }) => selectReviewMembers(postingMember, {
+    hasConnection: nodeId => uplink?.controlProtocolFor(nodeId) !== undefined,
+    offeredCapabilitiesFor: nodeId => uplink?.offeredCapabilitiesFor(nodeId) ?? [],
+    admittedMembers: () => admissionGate.availability() === "available"
+      ? machineRegistry.snapshot.admitted.map(candidate => ({ nodeId: candidate.nodeId, owner: askOwner(candidate)! }))
+      : undefined,
+    preferredNodeId: config.reviewHistory?.dataHostNodeId,
+  });
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};
   const asks = operatorAskDisposition(asksPath, { origin: pageOrigin, hostNodeId }, configuredUplink !== undefined,
     askAnswerDelivery(consumer, leases, inputHandler, currentAskOwner,

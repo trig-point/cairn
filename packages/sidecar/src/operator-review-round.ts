@@ -36,15 +36,45 @@ export type MemberReviewRoundOptions = Readonly<{
   reviewMembers?: ReviewRoundPort["reviewMembers"] | undefined;
 }>;
 
+export type ReviewMemberSelection = Readonly<{
+  hasConnection(nodeId: string): boolean;
+  offeredCapabilitiesFor(nodeId: string): readonly string[];
+  admittedMembers(): readonly AskMember[] | undefined;
+  preferredNodeId?: string | undefined;
+}>;
+
+function supportsReviewRound(capabilities: readonly string[]): boolean {
+  return capabilities.includes("review-round.checkpoint") && capabilities.includes("review-round.write");
+}
+
+/**
+ * Selects candidate review members for a posting machine.
+ * A posting machine whose connector leg is absent (brief disconnect) or advertises review-round support
+ * (even while fenced) stays pinned to itself so it never silently redirects to another machine.
+ * Only a connected posting machine whose leg genuinely lacks review-round support (e.g. win32)
+ * falls back to admitted connected review-capable members.
+ */
+export function selectReviewMembers(
+  postingMember: AskMember,
+  fleet: ReviewMemberSelection,
+): readonly AskMember[] {
+  if (!fleet.hasConnection(postingMember.nodeId) || supportsReviewRound(fleet.offeredCapabilitiesFor(postingMember.nodeId))) {
+    return [postingMember];
+  }
+  const admitted = fleet.admittedMembers();
+  if (admitted === undefined) return [];
+  const preferred = fleet.preferredNodeId;
+  return admitted
+    .filter(candidate => fleet.hasConnection(candidate.nodeId) && supportsReviewRound(fleet.offeredCapabilitiesFor(candidate.nodeId)))
+    .sort((left, right) => (left.nodeId === preferred ? -1 : right.nodeId === preferred ? 1 : left.nodeId.localeCompare(right.nodeId)));
+}
+
 async function readHostReviewCheckpoint(
-  readHostReview: HostReviewRead | undefined,
+  readHostReview: HostReviewRead,
   scope: Pick<ReviewRoundCheckpointRequest, "repository" | "pr">,
   deadline: Deadline,
   onError: ReviewRoundPort["onError"],
 ): Promise<{ round: number; checkpoint: number } | ReviewRoundCheckpointRefusal> {
-  if (readHostReview === undefined) {
-    return { refused: "temporarily-unavailable", detail: "Review store unavailable" };
-  }
   const remainingMs = Math.max(0, Math.floor(deadline.remainingMs()));
   if (remainingMs === 0) {
     return { refused: "temporarily-unavailable", detail: "Review store timed out" };
@@ -170,8 +200,8 @@ export function memberReviewRoundPort(authority: MachineAuthorityRegistry, curre
         const current = currentAdmission(nodeId);
         if (current?.owner !== owner || current.generation !== member.generation) {
           result = { refused: "temporarily-unavailable", detail: "Original review credential could not be verified" };
-        } else if (!("refused" in result) && request.receipt === undefined) {
-          const stored = await readHostReviewCheckpoint(options?.readHostReview, request, queryDeadline, onError);
+        } else if (!("refused" in result) && request.receipt === undefined && options?.readHostReview !== undefined) {
+          const stored = await readHostReviewCheckpoint(options.readHostReview, request, queryDeadline, onError);
           if ("refused" in stored) {
             result = stored;
           } else {

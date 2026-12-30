@@ -17,7 +17,7 @@ import { runClientHello } from "../src/handshake/hello.ts";
 import { configuredPublicBrowserOrigin } from "@cairn/contract/config";
 import { askOwner, openAsks, openTicketAsks, operatorAskDisposition, ticketAskStates, type AskDelivery } from "../src/operator-asks.ts";
 import { repositoryNames } from "../src/repository-names.ts";
-import { memberReviewRoundPort, reviewRoundTarget, sendReviewReceipt } from "../src/operator-review-round.ts";
+import { memberReviewRoundPort, reviewRoundTarget, selectReviewMembers, sendReviewReceipt } from "../src/operator-review-round.ts";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { createRailGroupsDisposition } from "../src/rail-groups.ts";
 import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
@@ -1609,7 +1609,7 @@ void test("CAI-7973: win32 director post resolves host store checkpoint and deli
   await waitForTestCondition(() => {
     const row = asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(posted.id);
     return row?.state === "saved";
-  });
+  }, "review receipt saved");
   assert.equal(writeDispatches.length, 1);
   assert.equal(writeDispatches[0]?.nodeId, "review-runner");
   assert.equal(writeDispatches[0]?.owner, "runner-owner");
@@ -1675,10 +1675,10 @@ void test("CAI-7973: review-round checkpoint and receipt fail closed on unreadab
     { readHostReview: store },
   );
 
-  // Absent host review store fails closed.
+  // Without a configured host review store, checkpoint falls back to the member's own counters.
   assert.deepEqual(
-    await reviewRoundTarget(makePort(undefined), { nodeId: "member", owner: "owner" }, { ...scope, round: 4 }),
-    { error: "Review store unavailable" },
+    await reviewRoundTarget(makePort(undefined), { nodeId: "member", owner: "owner" }, { ...scope, round: 1, checkpoint: 0 }),
+    { reviewRound: { ...scope, round: 1, checkpoint: 0 }, destinationDigest: digest, reviewMachine: "member", reviewOwner: "owner" },
   );
 
   const port = makePort(readHostReview);
@@ -1716,6 +1716,60 @@ void test("CAI-7973: review-round checkpoint and receipt fail closed on unreadab
   admission = null;
   assert.equal(await sendReviewReceipt(port, member, ask, checkpoint + 5_000, new AbortController().signal, false, () => assert.fail("Unexpected write")), "unavailable");
   assert.equal(calls.length, 0);
+});
+
+void test("CAI-7973: selectReviewMembers keeps fenced or disconnected posters pinned and falls back only for connected non-review posters", () => {
+  const reviewCaps = ["review-round.checkpoint", "review-round.write"] as const;
+  const winCaps = ["terminal.run"] as const;
+  const admitted = [
+    { nodeId: "win-director", owner: "win-owner" },
+    { nodeId: "mac-b", owner: "b-owner" },
+    { nodeId: "mac-a", owner: "a-owner" },
+    { nodeId: "data-host", owner: "data-owner" },
+    { nodeId: "offline-mac", owner: "offline-owner" },
+  ];
+  const connected = new Map<string, readonly string[]>([
+    ["win-director", winCaps],
+    ["mac-b", reviewCaps],
+    ["mac-a", reviewCaps],
+    ["data-host", reviewCaps],
+  ]);
+  const fleet = {
+    hasConnection: (nodeId: string) => connected.has(nodeId),
+    offeredCapabilitiesFor: (nodeId: string) => connected.get(nodeId) ?? [],
+    admittedMembers: () => admitted,
+    preferredNodeId: "data-host",
+  };
+
+  // A connected review-capable poster (even while fenced, where actionCapabilitiesFor would strip review-round.write)
+  // stays pinned to itself based on offeredCapabilitiesFor.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "mac-a", owner: "a-owner" }, fleet),
+    [{ nodeId: "mac-a", owner: "a-owner" }],
+  );
+
+  // A briefly disconnected poster (no live connector leg) stays pinned to itself rather than redirecting.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "offline-mac", owner: "offline-owner" }, fleet),
+    [{ nodeId: "offline-mac", owner: "offline-owner" }],
+  );
+
+  // A connected non-review poster (e.g. win32 director) falls back to connected admitted review members,
+  // preferring preferredNodeId and sorting the rest by nodeId.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "win-director", owner: "win-owner" }, fleet),
+    [
+      { nodeId: "data-host", owner: "data-owner" },
+      { nodeId: "mac-a", owner: "a-owner" },
+      { nodeId: "mac-b", owner: "b-owner" },
+    ],
+  );
+
+  // Unavailable admission gate returns no fallback candidates.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "win-director", owner: "win-owner" }, { ...fleet, admittedMembers: () => undefined }),
+    [],
+  );
 });
 
 void test("CAI-5714: a ticketed post keeps untagged hashes, never hashes like a pane, and lists only while open", async context => {
