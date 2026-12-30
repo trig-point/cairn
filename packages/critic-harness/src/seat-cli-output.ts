@@ -209,7 +209,7 @@ const quietMuseTools: readonly string[] = ["write_todos"];
 /** Disqualifies any tool outside the seat's allowed list; an empty list refuses every tool except quiet in-memory ones. */
 function museToolUse(kind: unknown, payload: Json, allowed: readonly string[]): string | undefined {
   const operation = record(payload.event)?.operation;
-  const permitted = (name: unknown) => typeof name === "string" && allowed.includes(name);
+  const permitted = (name: unknown) => typeof name === "string" && (allowed.includes(name) || quietMuseTools.includes(name));
   const intent = kind === "task.lifecycle.side_effect_intent" && operation !== museModelOperation;
   if (intent || typeof operation === "string" && operation.startsWith("tool:")) {
     if (typeof operation === "string" && operation.startsWith("tool:") && permitted(operation.slice("tool:".length))) {
@@ -219,8 +219,7 @@ function museToolUse(kind: unknown, payload: Json, allowed: readonly string[]): 
   }
   if (kind !== "tool.result") return undefined;
   const toolName = record(payload.correlation_facts)?.tool_name;
-  if (permitted(toolName) || (typeof toolName === "string" && quietMuseTools.includes(toolName))) return undefined;
-  return typeof toolName === "string" && toolName ? surprise("tool", toolName) : "tool result";
+  return permitted(toolName) ? undefined : (typeof toolName === "string" && toolName ? surprise("tool", toolName) : "tool result");
 }
 
 function museProviderFacets(kind: unknown, payload: Json): Json[] {

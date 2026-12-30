@@ -4,7 +4,7 @@ import { PRODUCED } from "./risk/diff-facts.ts";
 import { GEMINI_HELIUM_MODEL, GEMINI_HELIUM_MODELS } from "@cairn/contract";
 import { museEmberReviewSeatId, oneCompanyLine, REVIEW_COMPANY_NAMES, type ReviewCompany } from "@cairn/contract/review-panel";
 import type { CompaniesNow, FindingMarks } from "@cairn/contract/review-history-tools";
-import { pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import { optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
@@ -152,7 +152,7 @@ function newestAnswers(reports: readonly CountSetUp[]) {
     const answers = new Map<string, { company: ReviewCompany; setUp: boolean }>();
     for (const { seatId, state } of report.reviewers) {
       const known = bySeat.get(seatId);
-      if (!known || state === "unknown") continue;
+      if (!known || state === "unknown" || optInReviewSeatIds.has(seatId)) continue;
       answers.set(known.name, { company: known.company, setUp: state === "set-up" || answers.get(known.name)?.setUp === true });
     }
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
@@ -183,7 +183,7 @@ export function companiesNowOf(reports: readonly CountSetUp[], offered = offered
   const { reported, companies } = newestAnswers(reports);
   if (!reported) return { state: "unknown" };
   // A computer that could not tell for any reviewer may be the one with the second company.
-  const told = new Set(reports.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && bySeat.has(seatId)))
+  const told = new Set(reports.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && bySeat.has(seatId) && !optInReviewSeatIds.has(seatId)))
     .map((report) => report.machine));
   if (companies.size < 2 && reports.some((report) => report.reviewers.length > 0 && !told.has(report.machine))) return { state: "unknown" };
   const [only, ...rest] = companies;

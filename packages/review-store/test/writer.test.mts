@@ -2224,6 +2224,21 @@ void test("countReview counts Muse Ember as a Meta reviewer distinct from Wonder
   assert.equal(sameReviewer("musewonder-1.0", "muse-ember-1.1"), false);
 });
 
+void test("opt-in Muse setup reports do not raise the two-company bar for later default panels", () => {
+  const withOptInMuse = [{
+    machine: "one", at: "2026-12-28T00:00:00.000Z", receivedAt: "2026-12-28T00:00:00.000Z",
+    reviewers: [
+      { seatId: sol, state: "set-up" as const },
+      { seatId: "muse-ember-1.1", state: "set-up" as const },
+      { seatId: "musewonder-1.0", state: "set-up" as const },
+    ],
+  }];
+  assert.equal(companiesNowOf(withOptInMuse).state, "one");
+  const codexOnly = counted([countRun("r1", [[sol, "SHIP"], ["codex-gpt-6.1-terra", "SHIP"]])], { setUp: withOptInMuse });
+  assert.equal(codexOnly.result, "passed", codexOnly.missing.join("; "));
+  assert.equal(codexOnly.oneCompany, true);
+});
+
 /** A store with receipts, and one call of its tools by a computer. */
 function storeCalls(context: TestContext) {
   const { options, open, sql } = fixture(context);

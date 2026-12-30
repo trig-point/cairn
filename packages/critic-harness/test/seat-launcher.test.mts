@@ -4139,9 +4139,12 @@ void test("Muse allows in-memory write_todos results without tallying them and s
     assert.equal(result.status, "reviewed", JSON.stringify(result));
     assert.equal(result.toolCalls, undefined);
   }
-  const intent = runStream(["read_file", "search"], [["task.lifecycle.side_effect_intent", { event: { operation: "tool:write_todos" } }]]);
-  assert.equal(intent.status, "unavailable");
-  assert.equal(intent.reason, "CLI tool configuration is unqualified: operation tool:write_todos");
+  const intent = runStream(["read_file", "search"], [["task.lifecycle.side_effect_intent", { event: { operation: "tool:write_todos" } }], todoResult]);
+  assert.equal(intent.status, "reviewed", JSON.stringify(intent));
+  assert.deepEqual(intent.toolCalls, {});
+  const disallowedIntent = runStream(["read_file", "search"], [["task.lifecycle.side_effect_intent", { event: { operation: "tool:write_file" } }]]);
+  assert.equal(disallowedIntent.status, "unavailable");
+  assert.equal(disallowedIntent.reason, "CLI tool configuration is unqualified: operation tool:write_file");
   for (const disallowed of ["write_file", "web_search"] as const) {
     const refused = runStream(["read_file", "search"], [["tool.result", { call_id: `call_${disallowed}`, correlation_facts: { outcome: "success", tool_name: disallowed }, text: "blocked" }]]);
     assert.equal(refused.status, "unavailable", disallowed);
@@ -4231,4 +4234,50 @@ void test("Muse read_file outside the committed view or on an unreadable path di
       chmodSync(locked, 0o700);
     }
   }
+});
+
+void test("Muse review stands when only a stripped metadata file like AGENTS.md is left out of its prompt", { skip: process.platform === "win32" }, async context => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-muse-stripped-omission-")));
+  const original = { PATH: process.env.PATH, MUSE_AUTH_PATH: process.env.MUSE_AUTH_PATH };
+  context.after(() => {
+    for (const [key, value] of Object.entries(original)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  const repo = join(root, "repo");
+  const bigAgents = "repository rule line for testing prompt omission\n".repeat(3_500);
+  const baseRef = checkout(repo, [["AGENTS.md", bigAgents, "100644"], ["src/app.ts", "export const v = 1;\n", "100644"]]);
+  const head = checkout(repo, [["AGENTS.md", bigAgents, "100644"], ["src/app.ts", "export const v = 2;\n", "100644"]], baseRef);
+  const bin = join(root, "bin");
+  const authority = join(root, "authority");
+  for (const directory of [bin, authority]) mkdirSync(directory, { mode: 0o700 });
+  const auth = join(authority, "auth.json");
+  writeFileSync(auth, JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+  const version = "1.6.0-R2.1";
+  writeFileSync(join(bin, "muse"), "", { mode: 0o700 });
+  writeFileSync(join(bin, ".muse-version"), `${version}\n`);
+  const executable = join(bin, `muse-bin-${version}`);
+  writeFileSync(executable, `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "--version") { console.log("Muse Code 1.6.0 (${version})"); process.exit(0); }
+const model = args[args.indexOf("--model") + 1];
+const workspace = args[args.indexOf("--workspace") + 1];
+if (fs.existsSync(path.join(workspace, "AGENTS.md"))) { console.error("AGENTS.md should be stripped"); process.exit(2); }
+const emit = (payload_type, payload) => console.log(JSON.stringify({ payload_type, payload }));
+emit("run.model.configured", { model_id: model });
+emit("task.lifecycle.side_effect_intent", { event: { operation: "model.meta.response" } });
+emit("task.lifecycle.status", { event: { details: { phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model, stream: { last_wire_event_type: "response.completed" } } }] } } });
+emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Checked src/app.ts directly in the prompt and found no defects in the change.\\nVERDICT: SHIP" });
+`, { mode: 0o700 });
+  symlinkSync("/usr/bin/git", join(bin, "git"));
+  symlinkSync(process.execPath, join(bin, "node"));
+  Object.assign(process.env, { PATH: bin, MUSE_AUTH_PATH: auth });
+  const result = await launchSignedInReviewSeat({
+    repo, head, baseRef, kind: "muse", model: "muse-ember-1.1", effort: "max", prompt: "Review fixture",
+    expectedLauncher: { path: executable, digest: reviewLauncherFingerprint(executable) },
+  });
+  assert.equal(result.outcome.status, "reviewed", JSON.stringify(result.outcome));
 });
