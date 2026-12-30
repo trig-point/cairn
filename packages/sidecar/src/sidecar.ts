@@ -107,7 +107,7 @@ export type SidecarConnection = Readonly<{
   /** Absent only for a connection built without a handshake, which no client ever sees. */
   ownerId?: string;
   operatorAccess?: VerifiedOperatorAccess;
-  personWriteCheck?: PersonWriteCheck;
+  personWriteCheck?: PersonWriteCheck | undefined;
   automationExpiresAt?: number;
   operatorEmailMissing?: boolean;
   /** How the upgrade authenticated. Absent means automation. */
@@ -141,7 +141,7 @@ export type StartSidecarOptions = Readonly<{
   liftedStops?: LiftedStopsRoute | undefined;
   workflowChanges?: WorkflowChangeRoute | undefined;
   githubAccess?: GitHubAccessRoutes | undefined;
-  personWebOrigin?: string;
+  personWebOrigin?: string | undefined;
   githubApps?: GitHubAppRoutes | undefined;
   linearConnections?: LinearConnectionRoutes | undefined;
   laneTemplatesPath?: string | undefined;
@@ -190,7 +190,7 @@ export async function startSidecar(
       "Tokenless sidecar configuration requires a literal loopback bind host.",
     );
   }
-  const cloudflareVerifier = buildAccessVerifier(validatedConfig, options.accessKeySet);
+  const cloudflareVerifier = buildAccessVerifier(validatedConfig, options);
   const accessConfigured = cloudflareVerifier !== undefined;
   // Set once the first listener has its port.
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
@@ -199,14 +199,7 @@ export async function startSidecar(
     { authToken: configuredToken, requirePersonAtSignIn: localHost,
       withoutAuthenticator: validatedConfig.localPersonCheckWithoutAuthenticator,
       origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
-  const personWebOrigin = options.personWebOrigin;
-  const personPath = options.localSignIns?.personCheckPath;
-  const accessVerifier = cloudflareVerifier === undefined ? localSignIns?.verifier : {
-    ...cloudflareVerifier, ...(personWebOrigin === undefined ? {} : { personWebOrigin }),
-    ...(personWebOrigin === undefined || personPath === undefined ? {} : {
-      personChecks: openPersonChecks(personPath, options.localSignIns?.now, options.localSignIns?.onDiagnostic, false, personWebOrigin),
-    }),
-  };
+  const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
   const laneModelSettings = options.laneModelSettings === undefined ? undefined
@@ -259,11 +252,8 @@ export async function startSidecar(
     }
     // Pinged here, not in serveBrowserSocket, because lane sockets reuse that function and are not pinged.
     keepBrowserSocketAlive(webSocket);
-    const webCaller = webPersonCaller(request.headers.origin, operatorAccess, accessVerifier, () => webSocket.readyState === webSocket.OPEN);
-    const personWriteCheck: PersonWriteCheck | undefined = accessVerifier?.personWebOrigin === undefined ? undefined
-      : (action, content, proof, write) => requirePersonForCaller(accessVerifier.personChecks, webCaller, action, content, proof, write);
     serveBrowserSocket(webSocket, {
-      ...(personWriteCheck === undefined ? {} : { personWriteCheck }),
+      personWriteCheck: webSocketPersonCheck(webSocket, request.headers.origin, operatorAccess, accessVerifier),
       helloTimeoutMilliseconds: validatedConfig.helloTimeoutMilliseconds,
       nodeId: options.nodeId,
       ...(options.resolveIdentity === undefined || setupHostCurrent !== undefined || automationExpiresAt !== undefined ? {} : { resolveIdentity: options.resolveIdentity }),
@@ -371,7 +361,7 @@ export type BrowserSocketOptions = Readonly<{
   resolveIdentity?: (presentedResumeToken: string | undefined) => HelloIdentity;
   accessEmail?: string;
   operatorAccess?: VerifiedOperatorAccess;
-  personWriteCheck?: PersonWriteCheck;
+  personWriteCheck?: PersonWriteCheck | undefined;
   automationExpiresAt?: number;
   operatorEmailMissing?: boolean;
   inputOrigin: InputOrigin;
@@ -523,6 +513,13 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
     );
   }
   return validationResult.data;
+}
+
+function webSocketPersonCheck(socket: WebSocket, origin: string | undefined, access: VerifiedOperatorAccess | undefined,
+  verifier: AccessAssertionVerifier | undefined): PersonWriteCheck | undefined {
+  if (verifier?.personWebOrigin === undefined) return undefined;
+  const caller = webPersonCaller(origin, access, verifier, () => socket.readyState === socket.OPEN);
+  return (action, content, proof, write) => requirePersonForCaller(verifier.personChecks, caller, action, content, proof, write);
 }
 
 /** A local sign-in's end must reach every check, as an Access session's does. */
@@ -793,18 +790,23 @@ function recordUpgradeAuth(
 
 function buildAccessVerifier(
   config: SidecarConfig,
-  keySet: StartSidecarOptions["accessKeySet"],
+  { accessKeySet: keySet, personWebOrigin, localSignIns }: StartSidecarOptions,
 ): AccessAssertionVerifier | undefined {
   const access = config.access;
   if (access === undefined) {
     return undefined;
   }
-  return createAccessAssertionVerifier({
+  const verifier = createAccessAssertionVerifier({
     teamDomain: access.teamDomain,
     audienceTag: access.audienceTag,
     ...(access.operatorEmail === undefined ? {} : { operatorEmail: access.operatorEmail }),
     ...(keySet === undefined ? {} : { keySet }),
   });
+  if (personWebOrigin === undefined) return verifier;
+  const path = localSignIns?.personCheckPath;
+  return { ...verifier, personWebOrigin, ...(path === undefined ? {} : {
+    personChecks: openPersonChecks(path, localSignIns.now, localSignIns.onDiagnostic, false, personWebOrigin),
+  }) };
 }
 
 type AccessTaggedRequest = IncomingMessage & { [ACCESS_EMAIL_PROPERTY]?: string; [OPERATOR_ACCESS_PROPERTY]?: VerifiedOperatorAccess; [AUTOMATION_EXPIRY_PROPERTY]?: number; [SETUP_HOST_PROPERTY]?: () => boolean; [LOCAL_SIGN_IN_PROPERTY]?: LocalSignIn };

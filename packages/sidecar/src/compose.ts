@@ -2616,7 +2616,7 @@ async function composeStartedSidecar(
         path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME),
         personCheckPath: join(cairnStateDirectory, PERSON_CHECK_FILE_NAME), onDiagnostic: diagnostics,
       },
-      ...(publicPageOrigin === undefined ? {} : { personWebOrigin: publicPageOrigin }),
+      personWebOrigin: publicPageOrigin,
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),

@@ -660,6 +660,13 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     const signedIn = operator && context.operatorAccess !== undefined;
     const access = { operator, signedIn, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine,
       repositoryNames: crews.repositoryNames, stillOperator: () => isLiveOperator(context) };
+    const outcome = await saveWithPerson(database, operation, context, access, current);
+    if ("code" in outcome) return fail(outcome.code, outcome.message);
+    send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context)), ...folder });
+  }
+
+  async function saveWithPerson(database: DatabaseSync, operation: StoredAskOperation, context: RouterHandlerContext,
+    access: AskAccess, current: () => boolean): Promise<AskOutcome> {
     const save = async (personLive?: () => boolean) => {
       const checkedAccess = { ...access, stillOperator: () => isLiveOperator(context) && (personLive?.() ?? true),
         personLive: context.personWriteCheck === undefined ? undefined : personLive ?? (() => false) };
@@ -676,13 +683,12 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     if (operation.action === "answer" && row !== undefined && readAsk(row.record).decision !== undefined && context.personWriteCheck !== undefined) {
       const { personProof, ...fields } = operation;
       const proof = parsePersonProof(personProof);
-      if (personProof !== undefined && proof === undefined) return fail("unauthorized", PERSON_CHECK_UNCHANGED);
+      if (personProof !== undefined && proof === undefined) return { code: "unauthorized", message: PERSON_CHECK_UNCHANGED };
       const checked = await context.personWriteCheck(END_DESIGN_DECISION, personCheckContentDigest(fields), proof,
         async live => { outcome = await save(live); });
-      if (!personCheckCompleted(checked) || outcome === undefined) return fail("unauthorized", PERSON_CHECK_UNCHANGED);
+      if (!personCheckCompleted(checked) || outcome === undefined) return { code: "unauthorized", message: PERSON_CHECK_UNCHANGED };
     } else outcome = await save();
-    if ("code" in outcome) return fail(outcome.code, outcome.message);
-    send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context)), ...folder });
+    return outcome;
   }
 
   function finishAskWrite(outcome: AskOutcome, retry: boolean): void {

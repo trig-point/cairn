@@ -101,30 +101,35 @@ export function servePersonCheck(
     const caller = await pagePersonCaller(request, verifier);
     const checks = verifier?.personChecks;
     if (caller === undefined || checks === undefined) return refused();
-    const body = await readSettingsJson(request, 16 * 1024) as {
-      action?: unknown; content?: unknown; permit?: unknown; proof?: unknown;
-    } | null | undefined;
-    if (!local && body?.action === "register-web-key") {
-      const proof = readAnswer(body.proof) as Parameters<PersonChecks["register"]>[1] | undefined;
-      if (body.proof !== undefined && proof === undefined) return refused();
-      return replySettings(response, 200, proof === undefined
-        ? await checks.webRegistration(caller) : await checks.register(caller, proof));
-    }
-    if (local && typeof body?.permit === "string" && body.permit.length <= 128) {
-      const proof = readAnswer(body.proof) as Parameters<PersonChecks["register"]>[1] | undefined;
-      if (body.proof !== undefined && proof === undefined) return refused();
-      const result = proof === undefined ? await checks.setupRegistration(caller, body.permit)
-        : await checks.register(caller, proof, body.permit, undefined, true);
-      return replySettings(response, 200, result);
-    }
-    if ((typeof body?.action !== "string" || !actions.has(body.action))
-      || typeof body.content !== "string" || !/^[a-f0-9]{64}$/u.test(body.content)) return refused();
-    const question = await checks.question(caller, body.action, body.content);
-    replySettings(response, 200, local && question.outcome === "closed"
-      ? { ...question, message: `Run ${LOCAL_SIGN_IN_COMMAND} ${PERSON_CHECK_RECOVERY_FLAG} to replace your key.` } : question);
+    await answerPersonCheck(request, response, checks, caller, local, refused);
   })().catch((error: unknown) => {
     report?.(`Person check request failed (${error instanceof Error ? error.name : "unknown error"})`);
     if (!response.headersSent && !response.destroyed) replySettings(response, 503, { outcome: "unavailable", message: PERSON_CHECK_REPAIR });
   });
   return true;
+}
+
+async function answerPersonCheck(request: IncomingMessage, response: ServerResponse, checks: PersonChecks,
+  caller: LocalCaller, local: boolean, refused: () => void) {
+  const body = await readSettingsJson(request, 16 * 1024) as {
+    action?: unknown; content?: unknown; permit?: unknown; proof?: unknown;
+  } | null | undefined;
+  const permit = local && typeof body?.permit === "string" && body.permit.length <= 128 ? body.permit : undefined;
+  if (permit !== undefined || (!local && body?.action === "register-web-key")) {
+    return serveRegistration(response, checks, caller, permit, body?.proof);
+  }
+  if ((typeof body?.action !== "string" || !actions.has(body.action))
+    || typeof body.content !== "string" || !/^[a-f0-9]{64}$/u.test(body.content)) return refused();
+  const question = await checks.question(caller, body.action, body.content);
+  replySettings(response, 200, local && question.outcome === "closed"
+    ? { ...question, message: `Run ${LOCAL_SIGN_IN_COMMAND} ${PERSON_CHECK_RECOVERY_FLAG} to replace your key.` } : question);
+}
+
+async function serveRegistration(response: ServerResponse, checks: PersonChecks, caller: LocalCaller, permit: string | undefined, answer: unknown) {
+  const proof = readAnswer(answer) as Parameters<PersonChecks["register"]>[1] | undefined;
+  if (answer !== undefined && proof === undefined) return replySettings(response, 403, { outcome: "refused" });
+  const result = proof === undefined
+    ? await (permit === undefined ? checks.webRegistration(caller) : checks.setupRegistration(caller, permit))
+    : await checks.register(caller, proof, permit, undefined, permit !== undefined);
+  replySettings(response, 200, result);
 }

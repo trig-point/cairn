@@ -22,16 +22,16 @@ async function credential(prompt: Question, enroll: boolean, signal: AbortSignal
   return result instanceof PublicKeyCredential ? { id: prompt.id, response: result.toJSON() as object } : undefined;
 }
 
-async function enrollKey(permit: string, signal: AbortSignal, pending: (value: boolean) => void): Promise<string | undefined> {
-  const reply = await requestPersonCheck({ permit });
+async function enrollKey(request: { permit: string } | { action: "register-web-key" }, signal: AbortSignal, pending: (value: boolean) => void): Promise<string | undefined> {
+  const reply = await requestPersonCheck(request);
   const registration = question(reply);
   if (signal.aborted) return undefined;
-  if (registration === undefined) return reply.message ?? "Setup permit refused.";
+  if (registration === undefined) return reply.message ?? ("permit" in request ? "Setup permit refused." : "Device key setup refused.");
   const proof = await credential(registration, true, signal);
   if (signal.aborted) return undefined;
   if (proof === undefined) return PERSON_CHECK_UNCHANGED;
   pending(true);
-  const saved = await requestPersonCheck({ permit, proof });
+  const saved = await requestPersonCheck({ ...request, proof });
   if (saved.outcome === "verified" || saved.outcome === "refused") pending(false);
   return saved.outcome === "verified" ? undefined : saved.message ?? "Device key setup refused.";
 }
@@ -72,25 +72,13 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
     setBusy(true);
     setError(undefined);
     try {
-      if (enroll) {
-        const refusal = await enrollKey(permit.trim(), abort.signal, pending => { setupPending.current = pending; });
+      if (enroll || webMissing) {
+        const setup = enroll ? { permit: permit.trim() } : { action: "register-web-key" } as const;
+        const refusal = await enrollKey(setup, abort.signal, pending => { setupPending.current = pending; });
         if (abort.signal.aborted) return;
         if (refusal !== undefined) { setError(refusal); return; }
         enrolled.current = true;
         setPermit("");
-        setReply(await start());
-      } else if (webMissing) {
-        const registration = question(await requestPersonCheck({ action: "register-web-key" }));
-        if (abort.signal.aborted) return;
-        if (registration === undefined) { setError("Device key setup refused."); return; }
-        const proof = await credential(registration, true, abort.signal);
-        if (abort.signal.aborted || proof === undefined) return;
-        setupPending.current = true;
-        const saved = await requestPersonCheck({ action: "register-web-key", proof });
-        if (abort.signal.aborted) return;
-        setupPending.current = false;
-        if (saved.outcome !== "verified") { setError(saved.message ?? "Device key setup refused."); return; }
-        enrolled.current = true;
         setReply(await start());
       } else if (assertion !== undefined) {
         const proof = await credential(assertion, false, abort.signal);

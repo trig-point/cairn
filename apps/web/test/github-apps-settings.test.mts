@@ -110,7 +110,6 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     const json = (status: number, body: object) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     const local = host.local === undefined ? undefined : serveLocal(route, path, host.local);
     if (local !== undefined) return local;
-    if (path === PERSON_CHECK_PATH) return json(200, { outcome: host.missingPersonKey ? "no-web-key" : "not-local" });
     if (path === GITHUB_APP_STATUS_PATH) {
       // As the real host: it has no key to ask GitHub about the workflow app.
       const statuses = host.apps.map(({ kind, appId }) => kind === "checks" ? { appId, status: "selected", url: page } : { appId, status: "unverified", url: pushPage });
@@ -142,6 +141,8 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     }
     return servePage(route, path);
   });
+  await tab.route(origin + PERSON_CHECK_PATH, route =>
+    route.fulfill({ json: { outcome: host.missingPersonKey ? "no-web-key" : "not-local" } }));
   const section = tab.locator("#github-apps");
   const form = (kind: string) => section.getByRole("form", { name: kind });
   const create = async (kind = CHECKS) => {
