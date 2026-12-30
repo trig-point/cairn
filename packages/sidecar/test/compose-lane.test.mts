@@ -180,7 +180,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   report?: {
     resetNewsIO?: NonNullable<Parameters<typeof composeSidecar>[1]>["resetNewsIO"];
     resetProvider?: "codex" | "gemini" | "musecode";
-    geminiResetReading?: () => import("@cairn/contract").ProviderAccountsResult;
+    geminiResetReading?: (includeAccountIds: boolean) => import("@cairn/contract").ProviderAccountsResult;
     reviewCheckpoint?: true;
     launchRoutes?: object;
     hostAgents?: readonly Record<string, unknown>[];
@@ -305,7 +305,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
       ...(matches ? { receiptState: "saved" } : {}) };
   }
   const geminiReply = (request: ConnectorActionRequestFrame) => request.action === "balancer.accounts"
-    ? report?.geminiResetReading?.() : undefined;
+    ? report?.geminiResetReading?.("resetAccountIds" in request.payload && request.payload.resetAccountIds === true) : undefined;
   const geminiCapabilities = report?.geminiResetReading === undefined ? [] : ["balancer.accounts" as const];
   let paneText = "lane target baseline";
   const openControl = async (legId: string, listless = report?.noFirstList === true): Promise<WebSocket> => {
@@ -3137,14 +3137,22 @@ async function resetNewsWorld(context: TestContext, provider: "codex" | "gemini"
         }] }));
       },
     },
-    ...(provider !== "gemini" ? {} : { geminiResetReading: () => ({
+    ...(provider !== "gemini" ? {} : { geminiResetReading: includeAccountIds => ({
       status: "usage",
       keys: { status: "read", rows: [] },
-      accounts: { status: "read", rows: [{ resetAccountId: id, state: "active", pausedUntil: null, counts: null,
+      accounts: { status: "read", rows: [{ ...(includeAccountIds ? { resetAccountId: id } : {}), state: "active", pausedUntil: null, counts: null,
         limits: { fiveHour: { status: "unavailable", reason: "not-asked" },
           weekly: { status: "read", percentUsed: used, resetAt: used === 0 ? null : nextReset, measuredAt: new Date(measured).toISOString(), after: null } } }] },
     }) }),
   });
+  if (provider === "gemini") {
+    world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "1", sentAtMilliseconds: 1, resetAccountIds: true }));
+    await waitFor(() => {
+      const uplink = world.sidecar.connectorUplink;
+      return uplink?.supportsResetAccountIds(LANE_NODE_ID) === true
+        && uplink.actionCapabilitiesFor(LANE_NODE_ID).includes("balancer.accounts");
+    }, "Gemini account read readiness");
+  }
   const statePath = world.config.sidecar.fleet!.statePath;
   const asks = new DatabaseSync(`${statePath}.operator-asks`);
   try {
@@ -3213,6 +3221,8 @@ void test("Codex account messages confirm a reported reset in one director entry
 void test("Gemini account replies report an early drop only after both sites are read", async context => {
   const fixture = await resetNewsWorld(context, "gemini");
   await fixture.poll();
+  const baseline = fixture.world.actionRequests.find(request => request.action === "balancer.accounts");
+  assert.partialDeepStrictEqual(baseline?.payload, { resetAccountIds: true });
   fixture.drop();
   fixture.whenUnavailable();
   await fixture.poll();
