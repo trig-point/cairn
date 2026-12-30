@@ -36,6 +36,7 @@ export type ReadinessVerdict =
 
 const WAIT_PREFIX = /^(?:waits for|trigger):(.*)$/iu;
 const LEAD_MARKS = /^(?:(?:[>#]+|[-*+]|\d{1,9}[.)])[ \t]+)+/u;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/u;
 
 const stripLine = (line: string): string => unmarked(line.trim().replace(LEAD_MARKS, "")).replace(LEAD_MARKS, "").trim();
 
@@ -44,25 +45,68 @@ function boundWords(raw: string): string {
   return singleLine === "" ? DESCRIPTION_WAIT_EMPTY : singleLine;
 }
 
+function afterMetadata(lines: readonly string[]): number {
+  let index = lines.findIndex((line) => line.trim() !== "");
+  while (index !== -1 && /^(?:dedupe_key|searched):/iu.test(unmarked(lines[index]!))) {
+    const next = lines.slice(index + 1).findIndex((line) => line.trim() !== "");
+    index = next === -1 ? -1 : index + next + 1;
+  }
+  return index;
+}
+
+function waitSectionIndex(lines: readonly string[], start: number): number {
+  let fence: string | null = null;
+  for (let index = start; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    if (fence !== null) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
+      if (close !== undefined && close[0] === fence[0] && close.length >= fence.length) fence = null;
+      continue;
+    }
+    const marker = FENCE_OPEN.exec(line)?.[1];
+    if (marker !== undefined) {
+      fence = marker;
+      continue;
+    }
+    if (/^ {0,3}#{1,6}[ \t]+/u.test(line) && WAIT_PREFIX.test(stripLine(line))) return index;
+    if (/^(?:\*\*(?:waits for|trigger)(?::\*\*|\*\*:)(?:[ \t]+.*)?|(?:waits for|trigger):)[ \t]*$/iu.test(line)) return index;
+  }
+  return -1;
+}
+
 /**
- * Words after a leading "Waits for:" or "Trigger:" (also bold or marked up) in a ticket description, or null when the
- * description does not begin with either. Takes the next non-empty line when the first line stops at the colon.
+ * Words after a leading wait or standalone wait label outside a code fence, or null when there is none.
+ * Takes the next non-empty line when the label stops at the colon.
  */
-export function parseDescriptionWait(description: string | null): string | null {
+function readDescriptionWait(description: string | null): Readonly<{ words: string; kind: "wait" | "trigger" }> | null {
   if (description === null) return null;
   const lines = description.split(/\r?\n/u);
-  const firstIndex = lines.findIndex((line) => line.trim() !== "");
+  let firstIndex = afterMetadata(lines);
   if (firstIndex === -1) return null;
-  const match = WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
-  if (match === null) return null;
-  const sameLine = match[1]!.trim();
-  if (sameLine !== "") return boundWords(sameLine);
-  for (const later of lines.slice(firstIndex + 1)) {
-    const cleaned = stripLine(later);
-    if (cleaned !== "") return boundWords(cleaned);
+  let match = FENCE_OPEN.test(lines[firstIndex]!) ? null : WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
+  if (match === null) {
+    firstIndex = waitSectionIndex(lines, firstIndex);
+    if (firstIndex === -1) return null;
+    match = WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
   }
-  return DESCRIPTION_WAIT_EMPTY;
+  if (match === null) return null;
+  const kind = /^trigger:/iu.test(match[0]) ? "trigger" : "wait";
+  const sameLine = match[1]!.trim();
+  if (sameLine !== "") return { words: boundWords(sameLine), kind };
+  for (const later of lines.slice(firstIndex + 1)) {
+    if (FENCE_OPEN.test(later) || /^ {0,3}#{1,6}[ \t]/u.test(later)) break;
+    const cleaned = stripLine(later);
+    if (cleaned !== "") return { words: boundWords(cleaned), kind };
+  }
+  return { words: DESCRIPTION_WAIT_EMPTY, kind };
 }
+
+export function descriptionWaitFields(description: string | null): Readonly<{ descriptionWait: string | null; descriptionWaitKind?: "wait" | "trigger" }> {
+  const wait = readDescriptionWait(description);
+  return wait === null ? { descriptionWait: null } : { descriptionWait: wait.words, descriptionWaitKind: wait.kind };
+}
+
+export const parseDescriptionWait = (description: string | null): string | null => descriptionWaitFields(description).descriptionWait;
 
 /** Wraps a stored optional wait text so no wait text can imitate unread. */
 export const descriptionWaitOf = (stored: string | null | undefined): DescriptionWait =>
