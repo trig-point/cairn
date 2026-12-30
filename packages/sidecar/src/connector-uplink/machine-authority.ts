@@ -636,6 +636,13 @@ export class MachineAuthorityRegistry {
     this.paneWriteAllowed = check;
   }
 
+  private heldDispatchRefusal(nodeId: string, caller: AuthorityCaller, action: UplinkActionName) {
+    const heldNode = this.updateHeldOn?.();
+    if (heldNode === undefined || (nodeId === heldNode && caller.startOnly === true
+      && ["workspace.create", "pane.readiness", "agent.start", "pane.close"].includes(action))) return undefined;
+    return { reason: "busy", diagnostic: "sidecar is still starting" } as const;
+  }
+
   /**
    * Authorizes and enqueues in one synchronous turn: nothing may be awaited between the check and
    * the dispatcher's send, or a fence raise could slip between them and the write would go out
@@ -663,11 +670,6 @@ export class MachineAuthorityRegistry {
       correlationId?: string;
     }>,
   ): AuthorityOutcome<TAction> {
-    const heldNode = this.updateHeldOn?.();
-    if (heldNode !== undefined && (nodeId !== heldNode || caller.startOnly !== true
-      || !["workspace.create", "pane.readiness", "agent.start", "pane.close"].includes(action))) {
-      return { kind: "refused", reason: "busy", diagnostic: "sidecar is still starting" };
-    }
     const dispatcher = this.dispatcher;
     if (dispatcher === undefined) {
       if (action === "agent.prompt") this.promptNotDispatched("not-connected", 0, options.correlationId);
@@ -679,7 +681,7 @@ export class MachineAuthorityRegistry {
     const switchEnd = action === "agent.switch" && (payload as { step?: string }).step === "end";
     const scope = switchEnd || options.operatorGrant !== undefined && OPERATOR_GRANT_ACTIONS.has(action) ? "operator" : rule.scope;
     const mutation = isActionMutation(action, payload) || options.mutation;
-    const refusal = this.refuseDispatch(
+    const refusal = this.heldDispatchRefusal(nodeId, caller, action) ?? this.refuseDispatch(
       nodeId,
       state,
       caller,

@@ -1273,6 +1273,13 @@ function laneRelayRoute(port: number | undefined, access: string | undefined): R
   return port === undefined || access === undefined ? undefined : { port, access };
 }
 
+function watchReviewHold(hold: Awaited<ReturnType<typeof readHostUpdateHold>>, signal: AbortSignal, report: (error: unknown) => void) {
+  let held = hold.kind === "hold";
+  if (hold.kind === "hold") void pollUpdateHoldOpen(hold, signal, undefined, report).then(() => { held = false; },
+    error => { if (!signal.aborted) report(error); });
+  return () => held;
+}
+
 async function runConnector(
   config: CairnConfig,
   nodeLockProvider?: ConnectorNodeLockProvider,
@@ -1385,16 +1392,11 @@ async function runConnector(
         const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), writeDiagnostic);
         const reportHold = (error: unknown) => writeDiagnostic("Host update hold", error);
         const hold = await readHostUpdateHold(dirname(resolveFleetStatePath(undefined)), releaseBuild, credential.nodeId, reportHold);
-        let updateHeld = hold.kind === "hold";
-        if (hold.kind === "hold") {
-          void pollUpdateHoldOpen(hold, localStarting.signal, undefined, reportHold).then(() => { updateHeld = false; }, error => {
-            if (!localStarting.signal.aborted) reportHold(error);
-          });
-        }
+        const updateHeld = watchReviewHold(hold, localStarting.signal, reportHold);
         await connector.startLocalReviewHistory((expected, signal) => startLocalReviewHistoryListener({
           stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
         }, expected, operation => connector.callReviewHistory(operation), {
-          signal, historyBusy: () => connector.reviewHistoryBusy, updateHeld: () => updateHeld,
+          signal, historyBusy: () => connector.reviewHistoryBusy, updateHeld,
           judge: (request, waiter) => connector.callLocalReviewJudge(request, waiter),
         }), localStarting.signal);
       }

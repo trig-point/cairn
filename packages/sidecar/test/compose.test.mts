@@ -606,12 +606,9 @@ void test("a configured Linear connection opens the tracked-work store on a side
 
 void test("the held sidecar serves only direct update probes until open", { timeout: COMPOSE_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const root = await mkdtemp(join(tmpdir(), "sidecar-update-"));
-  const address = socketFixtureAddress(process.platform, undefined, root);
-  const daemon = new CompositionFeedServer(address.socketPath, { respondToAgentList: false });
   await useTemporaryStateHome(context);
-  await daemon.ready();
   const decisionPath = join(root, "decision.json");
-  const base = compositionConfig(address);
+  const base = compositionConfig(socketFixtureAddress(process.platform, undefined, root));
   const host = base.daemon.nodeId, secret = "host-compose-secret-value";
   const revocationStore = new MemoryRevocationStore();
   await revocationStore.commit({ generation: 1, revokedHashes: [], admitted: [
@@ -638,8 +635,7 @@ void test("the held sidecar serves only direct update probes until open", { time
     const uplinkPort = sidecar.connectorUplink!.address().port;
     const member = await upgradeRefusal(uplinkPort, machineSubprotocols("member-compose-secret-value"));
     assert.equal(member.headers[FLEET_REFUSAL_HEADER], FLEET_REFUSAL_UNAVAILABLE);
-    const local = await openUplinkSocket(cleanup => context.after(cleanup), uplinkPort, machineSubprotocols(secret));
-    await closeWebSocket(local);
+    await openUplinkSocket(cleanup => context.after(cleanup), uplinkPort, machineSubprotocols(secret));
     assert.equal(commits.mock.callCount(), 0);
     assert.equal(actions.mock.callCount(), 0);
     assert.equal((await upgradeRefusal(sidecar.address.port, [], "/ws")).statusCode, 503);
@@ -652,7 +648,6 @@ void test("the held sidecar serves only direct update probes until open", { time
     assert.ok(!("updateHold" in await opened.json()));
   } finally {
     await sidecar.close();
-    await daemon.close();
     await rm(root, { recursive: true, force: true });
   }
 });

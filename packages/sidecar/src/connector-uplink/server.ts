@@ -998,8 +998,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.onCorpusTools = options.onCorpusTools;
     this.saveMachineName = options.saveMachineName;
     this.saveMachineReport = options.saveMachineReport;
-    this.modelGatewayFor = options.modelGatewayFor;
-    this.gatewaysMoving = options.gatewaysMoving;
+    this.modelGatewayFor = () => options.updateHeld?.() ? undefined : options.modelGatewayFor?.();
+    this.gatewaysMoving = () => options.updateHeld?.() ? undefined : options.gatewaysMoving?.();
     this.endedMove = options.endedMove;
     this.moveQuestionPending = options.moveQuestionPending;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
@@ -1799,7 +1799,12 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (frame.memberLaunchId !== undefined) leg.memberLaunch = { id: frame.memberLaunchId };
     leg.slashCommands = agentKindReportForPeer(frame.slashCommands, leg.geminiKind === true);
     acceptHello();
-    if (this.updateHeld?.()) { this.sendHelloAck(leg); return true; }
+    this.finishHello(leg, frame);
+    return true;
+  }
+
+  private finishHello(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.hello" }>): void {
+    if (this.updateHeld?.()) { this.sendHelloAck(leg); return; }
     this.onGatewayKeyState?.(leg.nodeId, frame.gatewayKey);
     leg.roles = frame.roles;
     const gatewayChanged = this.storeGatewayCa(leg.nodeId, frame.gatewayCa);
@@ -1810,7 +1815,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         if (member !== leg && member.helloAccepted) this.sendHelloAck(member);
       }
     }
-    return true;
   }
 
   private storeGatewayCa(nodeId: string, bundle: string | undefined): boolean {
@@ -1845,11 +1849,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   private sendHelloAck(leg: AdmittedLeg): void {
-    const modelGateway = this.updateHeld?.() ? undefined : this.modelGatewayFor?.();
+    const modelGateway = this.modelGatewayFor?.();
     leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
     leg.geminiGatewayAcknowledged = modelGateway?.mode === "gateway" && modelGateway.balancers?.includes("gemini") === true;
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
-    const moving = this.updateHeld?.() ? {} : this.tellMove(leg);
+    const moving = this.tellMove(leg);
     const sent = this.sendOn(leg, {
       type: "connector.hello.ack",
       ...moving,
@@ -2053,17 +2057,6 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       this.acceptLegHello(leg, frame, acceptHello);
       return;
     }
-    if (this.updateHeld?.()) {
-      if (frame.type === "connector.heartbeat") {
-        this.sendOn(leg, { type: "connector.heartbeat.ack", nonce: frame.nonce });
-        return;
-      }
-      if (frame.type !== "connector.agent.spawn" && frame.type !== "connector.action.reply" && frame.type !== "connector.fence.ack"
-        && frame.type !== "connector.feed" && frame.type !== "connector.feed.status") {
-        this.closeLeg(leg, 1013, "uplink server is still starting");
-        return;
-      }
-    }
     if (this.handleControlAdvisoryFrame(leg, frame)) return;
     if (frame.type === "connector.hello") {
       this.refuse(leg, "a connector leg sends its hello once");
@@ -2216,6 +2209,16 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   private handleControlAdvisoryFrame(leg: AdmittedLeg, frame: ConnectorToSidecarFrame): boolean {
+    if (this.updateHeld?.()) {
+      if (frame.type === "connector.heartbeat") {
+        this.sendOn(leg, { type: "connector.heartbeat.ack", nonce: frame.nonce });
+        return true;
+      }
+      if (!["connector.agent.spawn", "connector.action.reply", "connector.fence.ack", "connector.feed", "connector.feed.status"].includes(frame.type)) {
+        this.closeLeg(leg, 1013, "uplink server is still starting");
+        return true;
+      }
+    }
     switch (frame.type) {
       case PROVIDER_USAGE_FRAME: this.takeProviderUsage(leg, frame.envelope); return true;
       case "connector.heartbeat": this.takeHeartbeat(leg.nodeId, leg, frame); return true;
@@ -3396,6 +3399,10 @@ async function startHttpUplinkTransport(
   };
   /** Takes the paths that decide on admission themselves. */
   const upgradeSelfAdmitting = (path: string | undefined, request: IncomingMessage, socket: Duplex, head: Buffer): boolean => {
+    if (options.updateHeld?.() && path !== CONNECTOR_UPLINK_PATH && path !== LANE_UPLINK_PATH) {
+      refuseUpgrade(socket, UNAVAILABLE_UPGRADE_RESPONSE);
+      return true;
+    }
     if (options.moveRecordOnly && path !== MOVE_RECORD_PATH) { refuseUpgrade(socket, FORBIDDEN_UPGRADE_RESPONSE); return true; }
     if (path === JOIN_UPLINK_PATH) { join.upgrade(request, socket, head); return true; }
     if (path !== MOVE_PIPE_PATH || options.movePipe === undefined) return false;
@@ -3405,10 +3412,6 @@ async function startHttpUplinkTransport(
   httpServer.on("upgrade", (request, socket, head) => {
     const target = request.url;
     const path = target === undefined ? undefined : pathOf(target);
-    if (options.updateHeld?.() && path !== CONNECTOR_UPLINK_PATH && path !== LANE_UPLINK_PATH) {
-      refuseUpgrade(socket, UNAVAILABLE_UPGRADE_RESPONSE);
-      return;
-    }
     if (upgradeSelfAdmitting(path, request, socket, head)) return;
     const qualifyMember = path === MEMBER_QUALIFICATION_PATH ? options.qualifyMember : undefined;
     const onRoleFault = path === ROLE_FAULT_PATH ? options.onRoleFault : undefined;

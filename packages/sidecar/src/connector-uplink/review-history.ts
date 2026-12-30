@@ -113,7 +113,6 @@ export class ReviewHistoryRouter {
   readForHost(hostNodeId: string, operation: HostReviewOperation, signal?: AbortSignal): Promise<HostReviewResult> {
     const dataHost = this.dataHostNodeId;
     const host = dataHost === undefined ? undefined : this.currentLeg(dataHost);
-    if (this.updateHeld?.()) return Promise.resolve(reviewHistoryDeliveryFailure(false));
     if (dataHost === undefined || host === undefined || signal?.aborted) return Promise.resolve(reviewHistoryDeliveryFailure(false));
     if (this.pending.size + this.sendingReplies >= MAX_REVIEW_HISTORY_IN_FLIGHT) return Promise.resolve({ outcome: "busy" });
     const requester: ReviewHistoryLeg = { nodeId: hostNodeId, role: "control", current: true, protocolVersion: host.protocolVersion };

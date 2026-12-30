@@ -159,7 +159,6 @@ export type HostUpdateHold = Readonly<{ kind: "hold"; pointerPath: string }> & (
   | Readonly<{ digest: string; journalPath: string; decisionPath: string }>
   | Readonly<{ unreadableReason: string }>
 );
-type HoldReading = HostUpdateHold | Readonly<{ kind: "none" }>;
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const nonblank = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
 const fields = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
@@ -187,7 +186,7 @@ async function clearUpdateHold(pointerPath: string, onError: (error: unknown) =>
 }
 
 export async function readHostUpdateHold(stateDir: string, releaseBuild: string | undefined, nodeId: string,
-  onError: (error: unknown) => void = console.error): Promise<HoldReading> {
+  onError: (error: unknown) => void = console.error): Promise<HostUpdateHold | typeof noHold> {
   const pointerPath = join(stateDir, HOST_UPDATE_HOLD_FILE_NAME);
   const base = { kind: "hold", pointerPath } as const;
   const unreadable = (unreadableReason: string): HostUpdateHold => ({ ...base, unreadableReason });
@@ -213,9 +212,8 @@ export async function pollUpdateHoldOpen(hold: HostUpdateHold, signal: AbortSign
   onError: (error: unknown) => void = console.error): Promise<void> {
   let nextLog = 0;
   const report = (error: unknown) => {
-    if (performance.now() < nextLog) return;
-    nextLog = performance.now() + PROGRAM_RUN_SEEN_EVERY_MILLISECONDS;
-    onError(error);
+    const now = performance.now();
+    if (now >= nextLog) { nextLog = now + PROGRAM_RUN_SEEN_EVERY_MILLISECONDS; onError(error); }
   };
   while (!signal.aborted) {
     if ("decisionPath" in hold && await updateDecisionIsOpen(hold.decisionPath, report)) {

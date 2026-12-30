@@ -838,13 +838,12 @@ export class TrackedWorkRefresher {
     this.#suppressed.delete(item.itemId);
     const ref = item.projectRef;
     const signalled = this.#pendingSignals().find(({ projectRef }) => refKey(projectRef) === refKey(ref));
-    const catchUp = this.#catchUp !== undefined && !this.#catchUp.has(item.itemId);
+    const catchUp = this.#catchUp?.has(item.itemId) === false;
     const membership = await this.#readMembership(item, signal);
     if (membership !== undefined) {
       const { driver, stored } = membership;
       if (stored) this.#healthy.add(ref.connectionId);
-      const forced = catchUp ? { ids: new Set(this.#completedMembers(ref).keys()), refusal: undefined } : undefined;
-      const spent = driver !== undefined && stored ? addCost(membership.cost, await this.#readLinks(ref, driver, item.itemId, signal, forced)) : membership.cost;
+      const spent = await this.#passLinkCost(item, membership, catchUp, signal);
       this.#log(ref, membership.outcome, spent);
       // A connection that is gone sends nothing, not even to GitHub.
       if (driver !== undefined) await this.#readKeel(item, signal);
@@ -860,6 +859,14 @@ export class TrackedWorkRefresher {
     this.#asked.delete(refKey(ref));
     if (signalled !== undefined && !signal.aborted && membership?.accepted === true && this.#coversNamed(ref, new Set(signalled.forcedIssueIds), passAt)) this.#settleSignal(signalled, true);
     this.#evaluate(item.itemId);
+  }
+
+  async #passLinkCost(item: TrackedItem, membership: { driver: TrackerDriver | undefined; stored: boolean; cost: ReadCost },
+    catchUp: boolean, signal: AbortSignal): Promise<ReadCost> {
+    const { driver, stored, cost } = membership;
+    if (driver === undefined || !stored) return cost;
+    const forced = catchUp ? { ids: new Set(this.#completedMembers(item.projectRef).keys()), refusal: undefined } : undefined;
+    return addCost(cost, await this.#readLinks(item.projectRef, driver, item.itemId, signal, forced));
   }
 
   /**
@@ -1807,6 +1814,11 @@ const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
  * Config connections are read immediately; the vault is read after startup returns and retried until it responds.
  * `stop` hides the store from the routes, stops webhooks and the refresher, then closes the store and drops the hold.
  */
+function reportStoreOpenFailure(catchUp: boolean | undefined, connections: object, path: string, error: unknown, diagnostics: (message: string) => void): void {
+  if (catchUp) throw error;
+  if (Object.keys(connections).length > 0) diagnostics(`Tracked work reads are off: the store at ${path} could not open (${error instanceof Error ? error.message : String(error)}).`);
+}
+
 export async function startTrackedWork(options: Readonly<{
   afterOpen?: (start: () => void) => void;
   catchUp?: boolean;
@@ -1859,8 +1871,7 @@ export async function startTrackedWork(options: Readonly<{
     store = opened.store;
   } catch (error) {
     hold?.release();
-    if (options.catchUp) throw error;
-    if (Object.keys(connections).length > 0) diagnostics(`Tracked work reads are off: the store at ${path} could not open (${error instanceof Error ? error.message : String(error)}).`);
+    reportStoreOpenFailure(options.catchUp, connections, path, error, diagnostics);
   }
   const schedule = options.schedule ?? scheduleUnref;
   const intervalMs = () => {

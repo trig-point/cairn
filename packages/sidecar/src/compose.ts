@@ -1223,7 +1223,8 @@ async function composeStartedSidecar(
     console.error(error);
   });
   let hold = options.updateHold;
-  if (hold !== undefined && "unreadableReason" in hold) diagnostics(hold.unreadableReason);
+  const whileHeld = (read: (held: HostUpdateHold) => void | Promise<void>) => hold === undefined ? undefined : read(hold);
+  void whileHeld(held => { if ("unreadableReason" in held) diagnostics(held.unreadableReason); });
   const updateHeld = () => hold !== undefined;
   const holdStopping = new AbortController();
   const deferred: Array<() => void | Promise<void>> = [];
@@ -1298,11 +1299,12 @@ async function composeStartedSidecar(
     statePath,
     diagnostics,
   );
-  if (fleetStateReadable && updateHeld()) {
+  await whileHeld(async () => {
+    if (!fleetStateReadable) return;
     const snapshot = await revocationStore.read();
     machineRegistry.applySnapshot({ ...snapshot, admitted: snapshot.admitted.filter(member => member.nodeId === hostNodeId) });
     admissionGate.heldNode = hostNodeId;
-  }
+  });
   const admittedGeneration = (nodeId: string): number | undefined => {
     // The registry can revoke a credential before its control socket closes.
     if (admissionGate.availability() !== "available") return undefined;
@@ -1593,7 +1595,7 @@ async function composeStartedSidecar(
     path: `${statePath}.turn-completions.sqlite`,
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
-  if (updateHeld()) turnCheckpoint.load();
+  void whileHeld(() => { turnCheckpoint.load(); });
   const sessionTickets = new SessionTicketStore({
     path: `${statePath}.session-tickets.sqlite`,
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
@@ -2280,10 +2282,9 @@ async function composeStartedSidecar(
       ? { code: "validation-failed", message: UPDATE_RUNNING_CLOSE } : undefined,
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
-  let laneFinishedNotices: LaneFinishedNotices | undefined;
-  void afterOpen(() => { laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
+  const laneFinishedNotices = startAfterOpen(() => new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
     messageWaiting, timer: options.fenceReadinessTimer,
-    readApiErrorTurn: (nodeId, occurrenceId) => retries.current?.finishedTurn(nodeId, occurrenceId) ?? "fine" }); });
+    readApiErrorTurn: (nodeId, occurrenceId) => retries.current?.finishedTurn(nodeId, occurrenceId) ?? "fine" }));
   let acceptingUsage = true;
   const pageOrigin = configuredPageOrigin(config.sidecar, config.tunnel?.browserHostname);
   const publicPageOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
@@ -2305,7 +2306,7 @@ async function composeStartedSidecar(
       repositoryNames: () => storedRepositoryNames(trackedStore.current?.()) },
     terminalOperator.checkFolder,
     { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve(), afterOpen: start => { void afterOpen(start); } });
-  if (updateHeld() && configuredUplink !== undefined) asks.openOutputs();
+  void whileHeld(() => { asks.openOutputs(); });
   const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
   void afterOpen(() => { roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports); });
   gatewayRefusalAlerts.current = new GatewayRefusalAlerts({ ...faultReports, closedBy: judgeByHostRecord(statePath, options.stateEnvironment ?? process.env, () => machineReports.written()), announced: () => {
@@ -2912,7 +2913,7 @@ async function composeStartedSidecar(
         // The checkpoint freezes first, so a list arriving after the notices close cannot consume a finish that will not be delivered.
         consumer.freezeTurnCheckpoint();
         stopReviewStamps()?.();
-        laneFinishedNotices?.close();
+        laneFinishedNotices()?.close();
         reviewLine()?.close();
         inboxWake()?.close();
         stopResetNews()?.();

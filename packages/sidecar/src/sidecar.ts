@@ -316,18 +316,15 @@ export async function startSidecar(
       const build = options.build ?? RELEASE_BUILD_UNKNOWN;
       response.setHeader("cache-control", "no-store");
       if (request.method === "GET" && directLoopbackRequest(request)) {
-        if (path === SIDECAR_HEALTHZ_PATH) {
-          sendJson(response, 200, { status: "ok", build, ready: true, accessVerification: verification, updateHold: true,
-            ...(hold.unreadableReason === undefined ? {} : { updateHoldReason: hold.unreadableReason }) });
-          return;
-        }
+        if (path === SIDECAR_HEALTHZ_PATH) return sendJson(response, 200, {
+          status: "ok", build, ready: true, accessVerification: verification, updateHold: true, updateHoldReason: hold.unreadableReason,
+        });
         if (path === `/${SOURCE_REVISION_FILE_NAME}`) {
           response.writeHead(200, { "content-type": "text/plain" }).end(`${build}\n`);
           return;
         }
       }
-      sendJson(response, 503, { error: "The host is still starting" });
-      return;
+      return sendJson(response, 503, { error: "The host is still starting" });
     }
     if (!accessConfigured && serveLocalRequest(request, response, local.host?.origin())) return;
     serveSignIn(request, response);

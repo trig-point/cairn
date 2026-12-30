@@ -373,6 +373,11 @@ void test("a completed member's links are read under the completion its membersh
   assert.deepEqual([links.latest.outcome, links.lastGood?.snapshot], ["read", { links: [{ prRef: { connectionId: "github-work", externalId: "trig-point/cairn#2641" }, linkGeneration: 3 }] }]);
   assert.deepEqual([linkRows(store, "a"), linkRows(store, "b")], [[], []]);
   assert.deepEqual(calls.filter((call) => call.name === "IssueLinks").map((call) => call.variables.id0), ["c"]);
+  await refresher.stop();
+  const catchUp = linearRefresher(store, source, undefined, undefined, undefined, true);
+  await catchUp.refresher.start();
+  await catchUp.refresher.stop();
+  assert.deepEqual(askedIds(catchUp.calls, "IssueLinks"), ["c"]);
 });
 
 void test("the read log line carries the requests a read sent and their summed points, with points unknown once a request gets no reply or a reply has no cost", async () => {
@@ -4229,18 +4234,4 @@ void test("CAI-7434: a hold aborts the connection's required checks read", async
   assert.equal((signal.reason as Error).name, "AbortError");
   await passing;
   await run.refresher.stop();
-});
-
-void test("update catch-up rereads links before the hourly sweep", async () => {
-  const store = openStore();
-  const itemId = register(store);
-  const source = completedSource([done("a", X)]);
-  const initial = linearRefresher(store, source);
-  await initial.refresher.refreshItem(itemId);
-  await initial.refresher.stop();
-  assert.deepEqual(askedIds(initial.calls, "IssueLinks"), ["a"]);
-  const afterOpen = linearRefresher(store, source, undefined, undefined, undefined, true);
-  await afterOpen.refresher.start();
-  await afterOpen.refresher.stop();
-  assert.deepEqual(askedIds(afterOpen.calls, "IssueLinks"), ["a"]);
 });

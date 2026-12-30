@@ -148,7 +148,7 @@ void test("real lease transfers cover free, same-owner and superseded destinatio
 });
 
 void test("spawn actions ignore two session holders", () => {
-  const world = authorityWorld();
+  const world = authorityWorld(() => NODE_ID);
   claim(world, SESSION_A, "owner-a", "spawn-holder-a");
   claim(world, SESSION_B, "owner-b", "spawn-holder-b");
   world.acknowledge();
@@ -157,16 +157,17 @@ void test("spawn actions ignore two session holders", () => {
     ownerId: "creator",
     epoch: 0,
   };
+  assert.deepEqual(world.input(spawnCaller), { kind: "refused", reason: "busy", diagnostic: "sidecar is still starting" });
   const create = world.authority.dispatch(
     NODE_ID,
-    spawnCaller,
+    { ...spawnCaller, startOnly: true },
     "workspace.create",
     { workingDirectory: "/repo", label: "marker" },
     { deadline: Deadline.after(1_000, monotonicNowMs), mutation: true },
   );
   const start = world.authority.dispatch(
     NODE_ID,
-    spawnCaller,
+    { ...spawnCaller, startOnly: true },
     "agent.start",
     { paneId: "pane-1", name: "agent", kind: "codex", args: [] },
     { deadline: Deadline.after(1_000, monotonicNowMs), mutation: true },
@@ -174,15 +175,4 @@ void test("spawn actions ignore two session holders", () => {
   assert.equal(create.kind, "dispatched");
   assert.equal(start.kind, "dispatched");
   assert.deepEqual(world.dispatchedActions.slice(-2), ["workspace.create", "agent.start"]);
-});
-
-void test("held authority sends only host canary actions", () => {
-  const { authority, dispatchedActions, input } = authorityWorld(() => NODE_ID);
-  const caller = { sessionKey: SESSION_A, ownerId: "canary", epoch: 0 };
-  const send = (startOnly: boolean) => authority.dispatch(NODE_ID, startOnly ? { ...caller, startOnly: true } : caller,
-    "workspace.create", { workingDirectory: "/canary", label: "canary" }, { deadline: Deadline.after(1_000, monotonicNowMs), mutation: true });
-  assert.deepEqual(input(caller), { kind: "refused", reason: "busy", diagnostic: "sidecar is still starting" });
-  assert.equal(send(false).kind, "refused");
-  assert.equal(send(true).kind, "dispatched");
-  assert.deepEqual(dispatchedActions, ["workspace.create"]);
 });
