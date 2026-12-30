@@ -71,6 +71,12 @@ function readEnded(page: Page): Promise<unknown> {
   return Promise.any([page.waitForEvent("requestfinished", isRead), page.waitForEvent("requestfailed", isRead)]);
 }
 
+void test("the interrupted host move page warns about giving up a lost destination", async (context) => {
+  const { page } = await open(context, { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true });
+  await page.getByText(/only if the new machine is lost for good/iu).waitFor();
+  assert.match(await page.getByRole("main").innerText(), /blocked when it reconnects.*while offline/us);
+});
+
 /** Notes every status line and every lever that the page shows from now on, however briefly. */
 async function recordShown(page: Page): Promise<() => Promise<string>> {
   await page.evaluate(() => {

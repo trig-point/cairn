@@ -6,9 +6,9 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveView, removeMoveYes } from "@cairn/contract/host-move";
-import { configuredNodeId, isSameMove, readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
+import { configuredNodeId, isSameMove, moveRecordHolder, readRecordEntries, readRunningMove, recordGuide, recordLostMove, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
-import { archiveDamagedProgramRun, canStillStartASide, endMoveByHand, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, readRoleMoveDecision, removeProgramRun, removeRoleMoveDecision, ROLE_MOVE_RUN, roleMoveStarted, saveRoleMoveDecision, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
+import { archiveDamagedProgramRun, canStillStartASide, endMoveByHand, journalMatchesMove, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, readRoleMoveDecision, removeProgramRun, removeRoleMoveDecision, ROLE_MOVE_RUN, roleMoveStarted, saveRoleMoveDecision, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
 import {
   createLaunchdServiceManager, createWindowsTaskServiceManager, DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal,
   protectInstallLock, readRunLockHolder, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME, roleMoveId, roleMoveServiceTarget,
@@ -26,9 +26,11 @@ const ROLE_MOVE_END_COMMAND = "cairn role-move end";
 const ROLE_MOVE_STATUS_COMMAND = "cairn role-move status";
 const ROLE_MOVE_END_WAIT_COMMAND = "cairn role-move end-wait";
 const RECOVER_OPEN_FLAG = "--recover-open";
+const NEW_LOST_FLAG = "--new-lost";
+const lostMoveCommand = `${ROLE_MOVE_END_COMMAND} ${NEW_LOST_FLAG}`;
 const endWaitReference = ({ id, startedAt }: ProgramRun, recordAt: string): string => `${id}@${startedAt}@${recordAt}`;
 
-export const ROLE_MOVE_USAGE = `  cairn role-move <status|go-back|end-wait <move>|end [--give-up <move>|${RECOVER_OPEN_FLAG} <move>]|start --role <host|gateways> --to <machine>> (a move of the host or the gateways on this machine)`;
+export const ROLE_MOVE_USAGE = `  cairn role-move <status|go-back|end-wait <move>|end [--give-up <move>|${RECOVER_OPEN_FLAG} <move>|${NEW_LOST_FLAG} [<move>]]|start --role <host|gateways> --to <machine>> (a move of the host or the gateways on this machine)`;
 
 type Context = Output & Readonly<{
   environment: NodeJS.ProcessEnv;
@@ -100,6 +102,7 @@ function parseRoleMoveAction(args: readonly string[], warn: Context["warn"]) {
       break;
     case "end":
       if (args.length === 1 || (args.length === 3 && (flag === "--give-up" || flag === RECOVER_OPEN_FLAG))) return action;
+      if (flag === NEW_LOST_FLAG && (args.length === 2 || args.length === 3)) return action;
       break;
   }
   warn(ROLE_MOVE_USAGE);
@@ -297,7 +300,7 @@ async function unreadableJournalHint(context: Context, now: number): Promise<str
   if (lock.kind === "busy") return `Can't end it: ${lock.reason}`;
   if (lock.kind === "unreadable") return `Can't end it: can't read the move lock ${lock.path}: ${lock.cause}`;
   const recorded = await readRunningMove(context.environment);
-  if (recorded?.outcome === "started") return startedRecoveryRefusal(recorded);
+  if (recorded?.outcome === "started") return `${startedRecoveryRefusal(recorded)} ${lostMoveHint(recorded)}`;
   if ((!hasServiceManager(context) || recorded !== undefined) && await recentlyTouchedJournal(context.environment, now)) {
     return `Can't end it: the move program was at work in the last ${String(PROGRAM_RUN_SILENT_AFTER_MILLISECONDS / 1_000)} seconds.`;
   }
@@ -384,7 +387,8 @@ async function showMove(context: Context): Promise<number> {
 async function withoutProgram(environment: ConfigEnvironment, isAlone: boolean): Promise<string[]> {
   const move = await readRunningMove(environment);
   if (move === undefined) return isAlone ? ["No move is running.", "To clear leftover move files: cairn role-move end"] : [];
-  return [`Moving ${move.role} to ${move.machine} (number ${String(move.number)}) is ${move.outcome}. No move program journal here.`, endMoveByHand(environment)];
+  return [`Moving ${move.role} to ${move.machine} (number ${String(move.number)}) is ${move.outcome}. No move program journal here.`,
+    move.outcome === "started" ? lostMoveHint(move) : endMoveByHand(environment)];
 }
 
 type Entries = readonly HostRecordEntry[];
@@ -469,6 +473,7 @@ async function wayOut(run: ProgramRun, environment: ConfigEnvironment, showEndWa
     hints.push(`If ${entry.previousMachine} is gone, run ${ROLE_MOVE_END_WAIT_COMMAND} ${endWaitReference(run, entry.at)}.`);
   }
   if (pending !== undefined || findHalfway(run, entries) !== undefined) hints.push(`To give it up: cairn role-move end --give-up ${run.id}`);
+  if (entry?.outcome === "started" && !isReplaced(run, entries)) hints.push(lostMoveHint(entry));
   if (hints.length === 0 && await readRunningMove(environment) === undefined) hints.push("To end it: cairn role-move end");
   return hints;
 }
@@ -545,19 +550,24 @@ const decisionLockRefusal = (attempt: LockRefusal): string => attempt.kind === "
 const startedRecoveryRefusal = (move: HostRecordEntry) =>
   `Can't recover ${roleMoveId(move)} as open. The record says started and ${move.machine} may already run the role.`;
 
-function moveRecordHolder(move: HostRecordEntry, entries: Entries): string | null {
-  if (move.role === "host") return move.previousMachine;
-  const host = entries.findLast(({ role, outcome }) => role === "host" && outcome !== "went-back");
-  return host?.outcome === "done" ? host.machine : null;
-}
+const lostMoveHint = (move: HostRecordEntry) =>
+  `Only if ${move.machine} is lost for good, run ${lostMoveCommand} ${roleMoveId(move)} on the machine that holds the record.`;
+const lostMoveWarning = (move: HostRecordEntry) =>
+  `${move.machine} is blocked from the role when it reconnects and sees the newer record. It may still start while offline.`;
 
-async function confirmRecovery(context: Context, owner: string, move: HostRecordEntry, expected?: string): Promise<void> {
+async function confirmRecovery(context: Context, owner: string, move: HostRecordEntry, lost: boolean, expected?: string): Promise<void> {
   const id = roleMoveId(move);
+  if (lost) {
+    context.print(`Use this only if ${move.machine} is lost for good.`);
+    context.print(lostMoveWarning(move));
+  }
   if (expected === id) return;
   if (expected !== undefined) throw new Error(`You named ${expected}, but the move here is ${id}.`);
-  const question = `On ${owner}, record ${id} as went back and keep the damaged journal? [y/N] `;
+  const question = lost ? `On ${owner}, confirm that ${move.machine} is lost for good and return ${id} to ${move.previousMachine ?? "the old machine"}? [y/N] `
+    : `On ${owner}, record ${id} as went back and keep the damaged journal? [y/N] `;
   const ask = context.ask ?? (process.stdin.isTTY === true && process.stdout.isTTY === true ? askTerminal : undefined);
-  if (ask === undefined) throw new Error(`Run ${ROLE_MOVE_END_COMMAND} ${RECOVER_OPEN_FLAG} ${id} on ${owner} to confirm without a terminal.`);
+  const flag = lost ? NEW_LOST_FLAG : RECOVER_OPEN_FLAG;
+  if (ask === undefined) throw new Error(`Run ${ROLE_MOVE_END_COMMAND} ${flag} ${id} on ${owner} to confirm without a terminal.`);
   if (!await ask(question)) throw new Error("Recovery cancelled.");
 }
 
@@ -597,18 +607,26 @@ async function requireSameRecovery(move: HostRecordEntry, context: Context, owne
   }
 }
 
-async function prepareDamagedRecovery(context: Context, entries: Entries, manager: ServiceManager | undefined,
-  now: () => number, expected?: string): Promise<{ recorded: HostRecordEntry; owner: string } | undefined> {
+async function prepareRecovery(context: Context, entries: Entries, manager: ServiceManager | undefined,
+  now: () => number, lost: boolean, run: ProgramRun | undefined, expected?: string): Promise<{ recorded: HostRecordEntry; owner: string } | undefined> {
   const recorded = await readRunningMove(context.environment);
+  if (lost && (recorded?.outcome !== "started" || recorded.previousMachine === null || recorded.previousMachine === recorded.machine)) {
+    throw new Error("Lost machine recovery requires a started move with an old machine.");
+  }
   if (recorded === undefined) return undefined;
-  if (recorded.outcome === "started") throw new Error(startedRecoveryRefusal(recorded));
+  if (!lost && recorded.outcome === "started") throw new Error(startedRecoveryRefusal(recorded));
+  if (lost && run?.end === null) {
+    if (!journalMatchesMove(run, recorded)) throw new Error("The move journal belongs to a different move.");
+    const ahead = whoIsAhead(run, entries);
+    if (ahead !== undefined) throw new Error(`A machine has a newer record. ${ahead.join(" ")}`);
+  }
   const owner = moveRecordHolder(recorded, entries);
   if (owner === null) throw new Error("Can't tell which machine holds the host record.");
   if (await configuredNodeId(context.environment) !== owner) throw new Error(`Run ${ROLE_MOVE_END_COMMAND} on ${owner}.`);
   await requireRecoveryQuiet(context, now(), manager);
-  await confirmRecovery(context, owner, recorded, expected);
+  await confirmRecovery(context, owner, recorded, lost, expected);
   await requireRecoveryQuiet(context, now(), manager);
-  await requireSameRecovery(recorded, context, owner);
+  if (!lost) await requireSameRecovery(recorded, context, owner);
   return { recorded, owner };
 }
 
@@ -619,6 +637,18 @@ async function mayEndNormally(run: ProgramRun | undefined, entries: Entries, fla
   if (refusal === undefined) return true;
   for (const line of refusal) context.warn(line);
   return false;
+}
+
+async function writeRecovery(context: Context, { recorded, owner }: { recorded: HostRecordEntry; owner: string }, lost: boolean): Promise<void> {
+  const { environment, print, writeOperations } = context;
+  if (lost) {
+    const restored = await recordLostMove(recorded, environment, writeOperations);
+    print(`${restored.machine} holds ${restored.role} at number ${String(restored.number)}. Check its services and fleet routing. See ${recordGuide(restored.role)}`);
+    return;
+  }
+  await requireSameRecovery(recorded, context, owner);
+  await recordMoveOutcome(recorded, "went-back", environment, writeOperations);
+  print(`Check that ${recorded.previousMachine ?? "the old machine"} is running. Check ${recorded.machine} for an incomplete copy.`);
 }
 
 async function removeMoveServiceForEnd(
@@ -647,7 +677,7 @@ async function removeMoveServiceForEnd(
 
 /** Cleans up an ended or abandoned move under the move lock after confirming the OS job is absent. */
 async function endMove(context: Context, flag?: string, expected?: string): Promise<number> {
-  const { environment, print, warn, now = Date.now } = context;
+  const { environment, warn, now = Date.now } = context;
   const held = await acquireEndLock(environment, warn);
   if (held === undefined) return 1;
   let releaseDecision: (() => void) | undefined;
@@ -667,9 +697,10 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
     const damaged = reading.kind === "unreadable";
     const giveUp = flag === "--give-up" ? expected : undefined;
     const manager = hasServiceManager(context) ? serviceManagerFor(context) : undefined;
-    const recovery = damaged && giveUp === undefined ? await prepareDamagedRecovery(context, entries, manager, now, expected) : undefined;
+    const lost = flag === NEW_LOST_FLAG;
+    const recovery = lost || (damaged && giveUp === undefined) ? await prepareRecovery(context, entries, manager, now, lost, run, expected) : undefined;
     if (recovery === undefined && !await mayEndNormally(run, entries, flag, giveUp, context, now())) return 1;
-    const ifRegistered = await pendingEndRefusal(run, entries, giveUp, environment);
+    const ifRegistered = lost ? undefined : await pendingEndRefusal(run, entries, giveUp, environment);
     if (ifRegistered !== undefined && giveUp !== undefined) {
       warn(ifRegistered);
       return 1;
@@ -679,14 +710,9 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
       : endWithoutService(warn, ifRegistered);
     if (!serviceRemoval.ok) return 1;
     const own = run === undefined ? undefined : ownEntry(run, entries);
-    if (recovery !== undefined) {
-      const { recorded, owner } = recovery;
-      await requireSameRecovery(recorded, context, owner);
-      await recordMoveOutcome(recorded, "went-back", environment, context.writeOperations);
-      print(`Check that ${recorded.previousMachine ?? "the old machine"} is running. Check ${recorded.machine} for an incomplete copy.`);
-    }
-    if (own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
-    await clearEndedMove(context, entries, run, damaged, serviceRemoval.removed);
+    if (recovery !== undefined) await writeRecovery(context, recovery, lost);
+    if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
+    await clearEndedMove(context, entries, lost ? undefined : run, damaged, serviceRemoval.removed || lost);
     return 0;
   } finally {
     try { releaseDecision?.(); } finally { held.lock.release(); }

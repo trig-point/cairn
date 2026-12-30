@@ -470,6 +470,29 @@ void test("end checks the confirmed move again after removing its job", async (c
   assert.equal(await readFile(journal, "utf8"), "{");
 });
 
+void test("end replaces a started move to a lost machine with a newer entry for the old host", async (context) => {
+  for (const damaged of [false, true]) {
+    const { command, environment, move, warnings, lines, run, programSeen } = await damagedMove(context);
+    await recordMoveOutcome(move, "started", environment);
+    const before = await readRecordEntries(environment);
+    if (!damaged) {
+      await saveProgramRun({ ...run, id: "host-7", recordAt: before[1]!.at,
+        steps: [step("started", "finished"), step("started-new", "finished"), step("done", "waiting")] }, environment);
+      await programSeen(60);
+    }
+    assert.equal(await command("end", "--new-lost"), 1);
+    assert.match(warnings.join("\n"), /--new-lost host-7/u);
+    assert.equal(await command("end", "--new-lost", "host-6"), 1);
+    assert.deepEqual(await readRecordEntries(environment), before);
+    assert.equal(await command("end", "--new-lost", "host-7"), 0, warnings.join("\n"));
+    const entries = await readRecordEntries(environment);
+    assert.deepEqual(entries.slice(0, -1), [before[0], { ...before[1], outcome: "done" }]);
+    assert.partialDeepStrictEqual(entries.at(-1), { role: "host", number: 8, machine: "old", previousMachine: "new", how: "terminal", outcome: "done" });
+    assert.partialDeepStrictEqual(await readHostStanding(environment), { kind: "host", number: 8 });
+    assert.match(lines.join("\n"), /new.*blocked.*reconnect/us);
+  }
+});
+
 void test("role-move end removes the journal, the plan, the yes and a question left behind, also when one is damaged, and can be repeated", async (context) => {
   for (const damaged of ["nothing", "journal", "plan"] as const) {
     const made = await machine(context);

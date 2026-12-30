@@ -2808,7 +2808,7 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Saves state and move requests, keeps damaged journals",
+      "label": "Records move decisions and preserves damaged journals",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
