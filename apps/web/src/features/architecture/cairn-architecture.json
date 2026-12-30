@@ -2284,6 +2284,23 @@
       ]
     },
     {
+      "id": "reset-news-fleet-state",
+      "from": "sidecar-reset-news",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Stores reset readings and director inbox notices",
+      "pointers": [
+        {
+          "path": "packages/contract/src/host-state-list.ts",
+          "symbol": "export const RESET_NEWS_SUFFIX"
+        },
+        {
+          "path": "packages/sidecar/src/director-inbox.ts",
+          "symbol": "postResetNotice(key, node, text)"
+        }
+      ]
+    },
+    {
       "id": "sidecar-reads-reset-news",
       "from": "sidecar-reset-news",
       "to": "reset-trackers",

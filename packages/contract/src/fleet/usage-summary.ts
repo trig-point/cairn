@@ -193,7 +193,6 @@ export function usageSummary({ providers: { claude, codex }, gemini, resetNews }
   const format = timeFormat(now, timeZone);
   return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, now, format),
     ...(resetNews === undefined ? [] : [[resetNewsText(resetNews),
-      ...Object.entries(RESET_NEWS_SOURCES).flatMap(([id, source]) => id === "when" && resetNews.when === "not-applicable"
-        ? [] : [`Data from ${source.name}: ${source.url}`])].join(" · ")]),
+      ...Object.values(RESET_NEWS_SOURCES).map(source => `Data from ${source.name}: ${source.url}`)].join(" · ")]),
     `Times: ${zoneName(now, timeZone)}`].join("\n");
 }

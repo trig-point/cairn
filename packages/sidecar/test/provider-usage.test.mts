@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -225,8 +226,9 @@ void test("a Gemini read that hangs holds no answer back, and its result lands l
   const reply = Promise.withResolvers<ProviderAccountsResult>();
   world.answer = () => reply.promise;
   assert.deepEqual(read(), { status: "unavailable", reason: "reading" });
+  const presence = read.readAccountPresence();
   reply.resolve({ status: "usage", ...LISTS });
-  await setImmediate();
+  assert.equal((await presence).status, "available");
   assert.equal(read().status, "available");
   assert.equal(world.sent, 1);
 });
@@ -502,7 +504,7 @@ void test("Reset news joins two reports and survives a restart with independent 
   const errors: unknown[] = [];
   const create = () => new ResetNews({
     path: join(directory, "news.sqlite"), now: () => now, enabled: () => enabled,
-    accounts: () => ({ presence: hasCodex === undefined ? {} : { codex: hasCodex }, codexWeeks: ["Plan: 40% left"] }),
+    accounts: () => ({ presence: hasCodex === undefined ? {} : { codex: hasCodex }, codexWeeks: ["Plan: 40% left", ...Array.from({ length: 255 }, () => "界".repeat(80))] }),
     fetch: (url, init) => {
       reads++;
       assert.equal(new Headers(init?.headers).get("User-Agent"), "limit-reset-reader");
@@ -545,6 +547,8 @@ void test("Reset news joins two reports and survives a restart with independent 
   await news.poll();
   assert.equal(notices.size, 2);
   assert.match([...notices.values()][0]!, /Codex reset announced.*\n“Reset tomorrow”\nhttps:\/\/x.com\/provider\/status\/789\nPlan: 40% left/u);
+  assert.ok(Buffer.byteLength([...notices.values()][0]!) < 6000);
+  assert.match([...notices.values()][0]!, /and [1-9]\d* more/u);
   assert.match([...notices.values()][1]!, /Codex reset reported.*\nhttps:\/\/x.com\/provider\/status\/456\nData from SI Resets:.*\nData from WhenAIReset:/u);
   news.close();
   news = create();
@@ -552,10 +556,12 @@ void test("Reset news joins two reports and survives a restart with independent 
   await news.poll();
   assert.deepEqual(news.read(), { si: "read", when: "read", announced: ["codex"] });
   assert.equal(reads, 4);
-  now += hour;
+  now += 17;
+  assert.equal(news.nextPollDelay(), hour - 17);
+  now += hour - 17;
   throttled = true;
   await news.poll();
-  assert.deepEqual(news.read(), { si: "unread", when: "read", announced: ["codex"] });
+  assert.deepEqual(news.read(), { si: "unread", when: "read", announced: [] });
   now += hour;
   await news.poll();
   assert.equal(reads, 7);
@@ -605,4 +611,33 @@ void test("A recovered source reports a new reset and can add a claim deadline f
   await news.poll();
   assert.match([...notices.values()][1]!, /^Claim the Claude reset in Settings before Nov 23, 1:00 PM ET\./u);
   assert.equal(notices.size, 2);
+});
+
+void test("A corrupt stored reset reading is logged once and the other source is restored", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const path = join(directory, "news.sqlite");
+  const errors: unknown[] = [];
+  const create = () => new ResetNews({
+    path, enabled: () => true, now: () => Date.parse(observedAt),
+    accounts: () => ({ presence: { codex: true }, codexWeeks: [] }),
+    fetch: url => Promise.resolve(url.hostname === "si-resets.com"
+      ? Response.json({ data: [{ id: "codex", scheduled_reset: null, active_watch: null, latest_reset: null }] })
+      : Response.json({ providers: { openai: { latest_event: null } } })),
+    post: () => true, onError: error => { errors.push(error); },
+  });
+  let news = create();
+  context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
+  await news.poll();
+  news.close();
+  const database = new DatabaseSync(path);
+  database.prepare("UPDATE source_status SET data = '{}' WHERE id = 'si'").run();
+  database.close();
+  news = create();
+  await news.poll();
+  assert.deepEqual(news.read(), { si: "unread", when: "read", announced: [] });
+  news.close();
+  news = create();
+  await news.poll();
+  assert.equal(errors.length, 1);
 });

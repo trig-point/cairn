@@ -128,14 +128,14 @@ export const RESET_NEWS_SOURCES = {
   when: { name: "WhenAIReset", url: "https://whenaireset.com/" },
 };
 export const RESET_PROVIDER_NAMES: Record<ResetProvider, string> = {
-  claude: "Claude", codex: "Codex", gemini: "Gemini", musecode: "Muse Code",
+  claude: "Claude", codex: "Codex", gemini: "Gemini",
 };
-const resetProviderSchema = zod.enum(["claude", "codex", "gemini", "musecode"]);
+const resetProviderSchema = zod.enum(["claude", "codex", "gemini"]);
 export type ResetProvider = zod.infer<typeof resetProviderSchema>;
 const resetNewsSchema = zod.strictObject({
   si: zod.enum(["read", "unread"]),
-  when: zod.enum(["read", "unread", "not-applicable"]),
-  announced: zod.array(resetProviderSchema).max(4),
+  when: zod.enum(["read", "unread"]),
+  announced: zod.array(resetProviderSchema).max(resetProviderSchema.options.length),
 });
 export type ResetNewsStatus = zod.infer<typeof resetNewsSchema>;
 

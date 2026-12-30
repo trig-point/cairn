@@ -49,7 +49,7 @@ import { LiftedStopStore } from "./lifted-stops.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
-import { ResetNews, RESET_NEWS_ROUND_MS } from "./reset-news.ts";
+import { ResetNews } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -2255,23 +2255,17 @@ async function composeStartedSidecar(
     path: `${statePath}${RESET_NEWS_SUFFIX}`,
     enabled: () => configuredUplink !== undefined && config.sidecar.resetNews !== false,
     accounts: async () => {
-      const relay = config.modelRelay;
-      const hasGemini = relay?.balancers.includes("gemini") === true;
-      const gemini = hasGemini && uplink?.actionCapabilitiesFor(relay.gatewayNodeId).includes(geminiUsageAction) === true
-        ? await dispatchGeminiUsage({ balancer: "gemini", op: "usage" }).catch((error: unknown) => {
-          diagnostics(error);
-          return undefined;
-        }) : undefined;
+      const gemini = await readGeminiUsage.readAccountPresence();
       const { claude, codex } = providerUsage.read().providers;
       return {
         presence: {
           ...(claude.status === "fresh" ? { claude: claude.accounts.length > 0 } : {}),
           ...(codex.status === "fresh" ? { codex: codex.accounts.length > 0 } : {}),
-          ...(gemini?.status === "usage" && gemini.accounts.status === "read"
+          ...(gemini.status === "available" && gemini.accounts.status === "read" && !gemini.accounts.stale
             ? { gemini: gemini.accounts.rows.length > 0 } : {}),
           ...(claude.status === "unconfigured" ? { claude: false } : {}),
           ...(codex.status === "unconfigured" ? { codex: false } : {}),
-          ...(!hasGemini || (gemini?.status === "unavailable" && gemini.reason === "not-configured") ? { gemini: false } : {}),
+          ...(gemini.status === "not-installed" ? { gemini: false } : {}),
         },
         codexWeeks: codex.status === "fresh" ? codex.accounts.map(({ displayLabel, weekly }, index) => {
           const label = displayLabel ?? `Codex ${index + 1}`;
@@ -2723,8 +2717,12 @@ async function composeStartedSidecar(
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
     log: line => diagnostics(line),
   });
-  const resetNewsTimer = setInterval(() => { void resetNews.poll(); }, RESET_NEWS_ROUND_MS).unref();
-  void resetNews.poll();
+  let resetNewsTimer: ReturnType<typeof setTimeout> | undefined;
+  const pollResetNews = async (): Promise<void> => {
+    await resetNews.poll();
+    if (!shuttingDown) resetNewsTimer = setTimeout(() => { void pollResetNews(); }, resetNews.nextPollDelay()).unref();
+  };
+  void pollResetNews();
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -2756,7 +2754,7 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
-        clearInterval(resetNewsTimer);
+        clearTimeout(resetNewsTimer);
         resetNews.close();
         retries.current?.close();
         compactPresses.close();

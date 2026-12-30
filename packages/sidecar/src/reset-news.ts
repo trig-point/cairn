@@ -1,3 +1,4 @@
+import { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_MESSAGE_MAX_BYTES } from "@cairn/contract";
 import {
   RESET_NEWS_SOURCES, RESET_PROVIDER_NAMES, type ResetNewsStatus, type ResetProvider,
 } from "@cairn/contract/fleet";
@@ -150,6 +151,19 @@ const formatTime = (at: number) => new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
 }).format(at) + " ET";
 
+function boundedWeeklyUsage(weeks: string[]): string {
+  const budget = Math.min(DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_INBOX_MAX_UNREAD_BYTES) / 3;
+  const lines: string[] = [];
+  let bytes = 0;
+  for (const week of weeks) {
+    bytes += Buffer.byteLength(JSON.stringify(week)) + Buffer.byteLength(" · ");
+    if (bytes > budget) break;
+    lines.push(week);
+  }
+  if (lines.length < weeks.length) lines.push(`and ${weeks.length - lines.length} more`);
+  return lines.join(" · ");
+}
+
 const schema = `
   CREATE TABLE IF NOT EXISTS tracker_start (singleton INTEGER PRIMARY KEY, at INTEGER NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS source_status (id TEXT PRIMARY KEY, data TEXT NOT NULL, readable INTEGER NOT NULL) STRICT;
@@ -173,11 +187,12 @@ export class ResetNews {
   read(): ResetNewsStatus | undefined {
     const providers = this.providers;
     if (!this.options.enabled() || providers.length === 0) return undefined;
+    const si = this.readings.get("si");
     return {
-      si: this.readings.get("si")?.readable === true ? "read" : "unread",
-      when: providers.every(provider => provider === "musecode") ? "not-applicable" : this.readings.get("when")?.readable === true ? "read" : "unread",
-      announced: providers.filter(provider => this.readings.get("si")?.data.events.some(event =>
-        event.provider === provider && event.kind === "announced") === true),
+      si: si?.readable === true ? "read" : "unread",
+      when: this.readings.get("when")?.readable === true ? "read" : "unread",
+      announced: si?.readable === true ? providers.filter(provider => si.data.events.some(event =>
+        event.provider === provider && event.kind === "announced")) : [],
     };
   }
 
@@ -194,7 +209,8 @@ export class ResetNews {
       if (this.providers.length === 0) return;
       const start = database.prepare("SELECT at FROM tracker_start WHERE singleton = 1").get()?.at;
       if (typeof start !== "number") throw new Error("Missing reset tracker start time");
-      await Promise.all(SOURCES.map(source => this.pollSource(database, source, now)));
+      const fetchAt = (this.options.now ?? Date.now)();
+      await Promise.all(SOURCES.map(source => this.pollSource(database, source, fetchAt)));
       if (this.stop.signal.aborted) return;
       const results = SOURCES.flatMap(source => {
         const state = this.readings.get(source.id);
@@ -223,9 +239,14 @@ export class ResetNews {
       for (const source of SOURCES) {
         const stored = database.prepare("SELECT data, readable FROM source_status WHERE id = ?").get(source.id);
         if (stored === undefined) continue;
-        const data = source.parse(JSON.parse(String(stored.data)));
-        if (data === undefined) throw new Error("Invalid stored reset reading");
-        this.readings.set(source.id, { data, readable: stored.readable === 1 });
+        try {
+          const data = source.parse(JSON.parse(String(stored.data)));
+          if (data === undefined) throw new Error("Invalid stored reset reading");
+          this.readings.set(source.id, { data, readable: stored.readable === 1 });
+        } catch (error) {
+          database.prepare("DELETE FROM source_status WHERE id = ?").run(source.id);
+          this.options.onError(new Error(`Discarded stored ${RESET_NEWS_SOURCES[source.id].name} reading`, { cause: error }));
+        }
       }
       return database;
     } catch (error) {
@@ -299,11 +320,18 @@ export class ResetNews {
     const heading = event.kind === "announced" ? `${name} reset announced${date === undefined ? "" : ` for ${date}`}.`
       : event.kind === "banked" ? `Claim the ${name} reset in Settings before ${date}.`
       : `${name} reset reported.${event.unannounced ? " The provider has not posted about it." : ""}`;
-    const usage = event.kind === "announced" && event.provider === "codex" ? codexWeeks.join(" · ") : "";
+    const usage = event.kind === "announced" && event.provider === "codex" ? boundedWeeklyUsage(codexWeeks) : "";
     return [heading, event.text === undefined ? undefined : `“${event.text}”`, event.link, usage || undefined, ...[...sources].map(id => {
       const source = RESET_NEWS_SOURCES[id];
       return `Data from ${source.name}: ${source.url}`;
     })].filter(line => line !== undefined).join("\n");
+  }
+
+  nextPollDelay(): number {
+    if (this.providers.length === 0 || this.database === undefined || this.stop.signal.aborted) return RESET_NEWS_ROUND_MS;
+    const due = this.database.prepare("SELECT min(due) AS due FROM sources").get()?.due;
+    if (typeof due !== "number") return RESET_NEWS_ROUND_MS;
+    return Math.max(1000, Math.min(RESET_NEWS_ROUND_MS, due - (this.options.now ?? Date.now)()));
   }
 
   close(): void {
