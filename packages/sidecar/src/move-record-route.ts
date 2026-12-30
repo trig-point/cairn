@@ -34,7 +34,7 @@ export async function startHostMoveRecovery(config: CairnConfig, environment: Co
   const route = createMoveRecordRoute(environment);
   return ConnectorUplinkServer.start({ bindHost: uplink.bindHost, port: uplink.port,
     verifier: new RevocableMachineRegistry(snapshot.snapshot), moveRecordOnly: true, helloTimeoutMs: config.sidecar.helloTimeoutMilliseconds,
-    onDiagnostic: report, moveRecord: async (peer) => (await hostMoveRecovery(nodeId, environment))?.machine === peer ? route(peer) : undefined });
+    onDiagnostic: report, moveRecord: async (peer, program) => !program && (await hostMoveRecovery(nodeId, environment))?.machine === peer ? route(peer) : undefined });
 }
 
 export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeId?: string): MoveRecordRoute {

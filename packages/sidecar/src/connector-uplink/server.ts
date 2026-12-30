@@ -2653,14 +2653,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (frame.gatewayKey !== undefined) this.onGatewayKeyReport?.(nodeId, frame.gatewayKey);
     if (frame.roles !== undefined) this.onRoleReports?.(nodeId, frame.roles);
     if (currentControl && frame.corpusTools !== undefined) this.onCorpusTools?.(nodeId, frame.corpusTools);
-    const check = currentControl ? this.moveQuestionPending?.(leg.nodeId) : undefined;
-    if (check === undefined) this.acknowledgeHeartbeat(leg, frame, currentControl);
-    else void check.then((pending) => {
-      if (this.currentPairLeg(leg)) this.acknowledgeHeartbeat(leg, frame, true, pending);
-    }, (error: unknown) => {
-      this.onDiagnostic("Move record question unavailable", error);
-      if (this.currentPairLeg(leg)) this.acknowledgeHeartbeat(leg, frame, true);
-    });
+    this.acknowledgeHeartbeatWithMoveHint(leg, frame, currentControl);
     if (currentControl && (modelsChanged || !isDeepStrictEqual(presenceBefore, leg.agentCliPresence)
       || slashRevisionBefore !== leg.slashCommands?.revision || launchStatusChanged(launchStatusBefore, leg)
       || !isDeepStrictEqual(settingsBefore, this.lastFleetSettings.get(nodeId))
@@ -2741,6 +2734,17 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       : sendHeartbeat();
     if (currentControl && heartbeatSent) leg.laneCalibrationNegotiated = true;
     if (reviewProbe && heartbeatSent) leg.reviewCapacityNegotiated = true;
+  }
+
+  private acknowledgeHeartbeatWithMoveHint(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.heartbeat" }>, currentControl: boolean): void {
+    const check = currentControl ? this.moveQuestionPending?.(leg.nodeId) : undefined;
+    if (check === undefined) { this.acknowledgeHeartbeat(leg, frame, currentControl); return; }
+    void check.then((pending) => {
+      if (this.currentPairLeg(leg)) this.acknowledgeHeartbeat(leg, frame, true, pending);
+    }, (error: unknown) => {
+      this.onDiagnostic("Move record question unavailable", error);
+      if (this.currentPairLeg(leg)) this.acknowledgeHeartbeat(leg, frame, true);
+    });
   }
 
   private registerControlConnection(leg: AdmittedLeg): void {
@@ -3330,6 +3334,7 @@ async function startHttpUplinkTransport(
   };
   /** Takes the paths that decide on admission themselves. */
   const upgradeSelfAdmitting = (path: string | undefined, request: IncomingMessage, socket: Duplex, head: Buffer): boolean => {
+    if (options.moveRecordOnly && path !== MOVE_RECORD_PATH) { refuseUpgrade(socket, FORBIDDEN_UPGRADE_RESPONSE); return true; }
     if (path === JOIN_UPLINK_PATH) { join.upgrade(request, socket, head); return true; }
     if (path !== MOVE_PIPE_PATH || options.movePipe === undefined) return false;
     void upgradeMovePipe(request, socket, head, pipeWebSocketServer, () => authorizeOnce(request), options);
@@ -3338,7 +3343,6 @@ async function startHttpUplinkTransport(
   httpServer.on("upgrade", (request, socket, head) => {
     const target = request.url;
     const path = target === undefined ? undefined : pathOf(target);
-    if (options.moveRecordOnly && path !== MOVE_RECORD_PATH) { refuseUpgrade(socket, FORBIDDEN_UPGRADE_RESPONSE); return; }
     if (upgradeSelfAdmitting(path, request, socket, head)) return;
     const qualifyMember = path === MEMBER_QUALIFICATION_PATH ? options.qualifyMember : undefined;
     const onRoleFault = path === ROLE_FAULT_PATH ? options.onRoleFault : undefined;
@@ -3378,9 +3382,7 @@ async function startHttpUplinkTransport(
       return;
     }
     if (moveRecord !== undefined) {
-      void answerMoveRecord(request, socket, head, laneWebSocketServer, admitted.nodeId,
-        options.moveRecordOnly ? (nodeId, program) => program ? Promise.resolve(undefined) : moveRecord(nodeId) : moveRecord,
-        options.onDiagnostic, () => {
+      void answerMoveRecord(request, socket, head, laneWebSocketServer, admitted.nodeId, moveRecord, options.onDiagnostic, () => {
           const current = authorizeOnce(request);
           return current.kind === "admitted" && current.nodeId === admitted.nodeId && current.credentialGeneration === admitted.credentialGeneration;
         });
