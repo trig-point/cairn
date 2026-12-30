@@ -28,7 +28,7 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
   });
   const databasePath = existingDatabase ?? join(directory, "history.sqlite");
   if (existingDatabase === undefined) createReviewHistory(databasePath);
-  const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, cappedComparison: false,
+  const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, cappedComparison: false, stalePage: false,
     loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
@@ -43,7 +43,7 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     }
     if (url.includes("/commits/")) return [{ number: 1, state: "closed", head: { sha: url.split("/commits/")[1]!.slice(0, 40) } }];
     if (url.includes("/files?")) return [{ filename: changed, status: "modified", additions: 1, deletions: 0,
-      contents_url: new URL(`?ref=${head}`, url).href }];
+      contents_url: new URL(`?ref=${github.stalePage ? commit("b") : head}`, url).href }];
     if (url.includes("/pulls/")) return { number: Number(url.split("/").at(-1)), head: { sha: commit("a") },
       base: { sha: github.cappedComparison ? commit("d") : mergeBase, ref: "main" }, changed_files: 1 };
     const rows = url.includes(mergeBase) ? [] : [{ path: changed, mode: "100644", type: "blob", sha: "head" }];
@@ -178,6 +178,27 @@ void test("readiness risk backs off and stops after repeated unread inputs", asy
   assert.match(JSON.stringify(terminal), /could-not-decide/u);
   await new Promise(setImmediate);
   assert.equal(host.github.asked.length, 3);
+});
+
+void test("readiness risk retries a stale file page for the same pinned pull", async (context) => {
+  const host = setup(context);
+  host.github.cappedComparison = true;
+  host.github.stalePage = true;
+  const repository = "owner/repo", head = commit("a"), pr = 1;
+  const pull = { repository, number: pr, head, targetBranch: "main", mergeBase, baseTip: commit("d") };
+  const ask = () => host.send({ name: "host_merge_reviews", arguments: { pullRequests: [pull] } });
+  const reader = host.opened(openReviewHistory({ databasePath: host.databasePath, environment: {} }));
+  const exact = () => reader.readRiskAnswer({ repository, commit: head, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version,
+    scope: { pr, targetBranch: "main", mergeBase } });
+  await ask();
+  await host.until(() => exact() !== undefined);
+  assert.deepEqual(exact()?.answer.causes, ["head"]);
+  assert.ok(exact()?.answer.retryAt);
+  host.github.stalePage = false;
+  host.step(120_000);
+  await ask();
+  await host.until(() => exact()?.answer.attempts === 2);
+  assert.equal(exact()?.level, "quick");
 });
 
 void test("one commit has one answer, whoever asks and with whatever base, and another rules version its own", async (context) => {

@@ -21,7 +21,8 @@ const note = "Watching only.";
 
 export function readinessWait(missing: string, factsAt: string): MayMergeAnswer {
   return { answer: "waits", reasons: [{ kind: "readiness", missing, owner: "orchestrator" }],
-    ruleVersion, factsAt, watchingOnly: true, note, declaredWrong: [], declinedHolds: [], reviewNeed: reviewNeed(undefined) };
+    ruleVersion, factsAt, watchingOnly: true, note, declaredWrong: [], declinedHolds: [],
+    reviewNeed: { status: "could-not-decide", required: "full", reasons: ["Readiness has not been checked"] } };
 }
 const ownCheck = ({ name, app }: Pick<JudgedCheck, "name" | "app">, ownApp: Input["ownCheckAppId"]) =>
   ownApp != null && app === ownApp && READINESS_CHECK_NAMES.some((ownName) => ownName === name);
@@ -101,6 +102,7 @@ function reviewProblem(review: MergeReview, unrecorded: number): Readonly<{ stat
   if (unrecorded > 0 || result === "findings-not-recorded") return { state: "findings-not-recorded", missing: "Record the review findings" };
   if (result === "not-recorded" && review.basis === null) return { state: "not-recorded", missing: "There is no stored passing review" };
   if (result === "not-read") return { state: "not-read", missing: "Could not read the head review" };
+  if (review.mergeBase === undefined && result === "passed") return { state: "not-read", missing: "Could not verify the review merge base" };
   if (result === "no-result") return { state: "no-result", missing: `The head review has no result${missing.length === 0 ? "" : ` (${missing.join(", ")})`}` };
   return undefined;
 }
@@ -141,10 +143,10 @@ function reviewReasons(fact: Input["review"]): Reason[] {
 }
 
 function passingReceipt({ repository, number, head, targetBranch, mergeBase, basis, repair }: MergeReview) {
-  if (repair.result !== "pass") return undefined;
+  if (repair.result !== "pass" || mergeBase === undefined) return undefined;
   const { receipt } = repair;
   return receipt.repository.toLowerCase() === repository.toLowerCase() && receipt.pr === number && receipt.head === head && receipt.targetBranch === targetBranch
-    && (mergeBase === undefined || receipt.headDiff?.mergeBase === mergeBase)
+    && receipt.headDiff?.mergeBase === mergeBase
     && receipt.reviewed === basis?.reviewed && receipt.reviewDigest === basis.reviewDigest ? receipt : undefined;
 }
 
@@ -156,7 +158,7 @@ function reviewNeed(review: MergeReview | undefined): ReviewNeed {
   const unverified = review?.mergeBase === undefined ? "the review target could not be verified" : undefined;
   const { required, reason } = requiredReviewLevel(status === "answered" ? risk : undefined, unverified ??
     (status === "calculating" ? "the review service is calculating" : undefined));
-  const head = review?.headCount;
+  const head = review?.mergeBase === undefined ? undefined : review.headCount;
   const basis = review?.basis;
   const receipt = review === undefined ? undefined : passingReceipt(review);
   const useBasis = basis?.size !== undefined && receipt !== undefined
@@ -170,13 +172,12 @@ function reviewNeed(review: MergeReview | undefined): ReviewNeed {
 }
 
 function sizeReasons(need: ReviewNeed, review: MergeReview | undefined): Reason[] {
-  const { required, achieved, creditedBasis } = need;
-  if (required === "none") return [];
-  const head = review?.headCount;
+  const { required, achieved } = need;
+  if (review === undefined || required === "none") return [];
   const enough = achieved === "full" || achieved === "quick" && required === "quick";
-  if (enough && (head?.result === "passed" || creditedBasis !== undefined || head?.result === "held")) return [];
-  const deficits = required === "full" ? review?.headCount.fullMissing ?? [] : review?.headCount.missing ?? [];
-  const shortfall = review?.mergeBase === undefined ? undefined : {
+  if (enough) return [];
+  const deficits = required === "full" ? review.headCount.fullMissing ?? [] : review.headCount.missing;
+  const shortfall = review.mergeBase === undefined ? undefined : {
     repository: review.repository, pr: review.number, head: review.head, targetBranch: review.targetBranch,
     mergeBase: review.mergeBase, required, achieved: achieved ?? null, deficits: [...deficits],
   };

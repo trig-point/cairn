@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { requiredReviewLevel, type MergeReviewsInput } from "@cairn/contract/review-history-tools";
 import type { ReviewCompany } from "@cairn/contract/review-panel";
 import { readMergeReviews } from "../repair-checks.ts";
-import { readRiskAnswers } from "./answers.ts";
+import { readRiskAnswers, repositorySpelling } from "./answers.ts";
 
 type Merge = MergeReviewsInput["pullRequests"][number] & Readonly<{ mergedAt: string }>;
 const sizeRank = (size: string) => size === "full" ? 2 : size === "quick" ? 1 : 0;
@@ -10,9 +10,10 @@ const sizeRank = (size: string) => size === "full" ? 2 : size === "quick" ? 1 : 
 /** Replays only evidence the store held at each merge. The caller opens the copy read-only. */
 export function replayReadiness(database: DatabaseSync, merges: readonly Merge[], requiredCompanies: readonly ReviewCompany[] = []) {
   const risks = readRiskAnswers(database);
+  const spell = repositorySpelling(database, [...merges.map(({ repository }) => repository), ...risks.map(({ repository }) => repository)]);
   return merges.map(({ mergedAt, ...pull }) => {
     const at = Date.parse(mergedAt);
-    const risk = risks.find((entry) => entry.repository === pull.repository.toLowerCase() && entry.pr === pull.number
+    const risk = risks.find((entry) => spell(entry.repository) === spell(pull.repository) && entry.pr === pull.number
       && entry.commit === pull.head && entry.base === pull.targetBranch && entry.mergeBase === pull.mergeBase
       && entry.answer.fromHead !== true && Date.parse(entry.answeredAt) <= at);
     const need = requiredReviewLevel(risk === undefined ? undefined : { level: risk.level ?? undefined, reasons: [...risk.answer.reasons] },

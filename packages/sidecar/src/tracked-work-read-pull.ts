@@ -146,6 +146,22 @@ function displayReview(fact: Awaited<ReturnType<typeof review>>): Fact<Review> {
     : { kind: "none-for-this-commit", olderCommit: round?.commit ?? null }, fact.readAt);
 }
 
+async function pullChecks(github: GitHub, options: Options, address: HeadReading, required: Fact<Checks>,
+  ownApp: number | null, signal: AbortSignal, now: () => Date): Promise<Fact<ReadinessChecks>> {
+  const answer = await readReadinessChecks(
+    { ...github, wait: (milliseconds) => waitWithin(options.schedule, milliseconds, signal) },
+    address, required.kind === "read" ? { checks: required.value } : { failure: required.reason }, ownApp,
+  );
+  return answer.answer === "list-not-read" ? notRead(answer.reason) : read(answer, now().toISOString());
+}
+
+function verifyReread(pinned: VerifiedHead, verified: Fact<HeadReading>) {
+  if (verified.kind === "not-read") return verified;
+  const change = compareVerifiedHead(pinned, verified, undefined);
+  if (change.kind === "changed") return change;
+  return change.reuseReview ? verified : notRead("The target moved while rereading the checks");
+}
+
 function knownTickets(store: TrackedWorkStore, project: ExternalRef, members: SourceSnapshot<"membership">["members"], expected: readonly ExternalRef[]) {
   const known = new Map(members.flatMap((member) => member.presence === "present"
     ? [[refKey(member.issueRef), { issueRef: member.issueRef, identifier: member.identifier }] as const] : []));
@@ -281,18 +297,12 @@ export function createReadPullNow(options: Options): ReadPullNow {
         const answer = background?.required.value ?? await readRequiredBranch(github, present, number, address.base);
         return "failure" in answer ? notRead(answer.failure) : read(answer.checks, background?.required.readAt ?? now().toISOString());
       });
-      const checks = await within(async () => {
-        const answer = await readReadinessChecks(
-          { ...github, wait: (milliseconds) => waitWithin(options.schedule, milliseconds, sourceSignal) },
-          address,
-          required.kind === "read" ? { checks: required.value } : { failure: required.reason },
-          background?.ownApp ?? null,
-        );
-        return answer.answer === "list-not-read" ? notRead(answer.reason) : read(answer, now().toISOString());
-      });
+      const ownApp = background?.ownApp ?? null;
+      const checks = await within(() => pullChecks(github, options, address, required, ownApp, sourceSignal, now));
       const [reviewFact, ticketFact] = await Promise.all([readingReview, readingTicket]);
       cancelSources();
-      const last = await within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal, share) }, owner, name, number), signal);
+      const verify = () => within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal, share) }, owner, name, number), signal);
+      const last = await verify();
       if (last.kind === "not-read") return last;
       const verification = compareVerifiedHead(first, last, background);
       if (verification.kind === "changed") return verification;
@@ -300,16 +310,24 @@ export function createReadPullNow(options: Options): ReadPullNow {
         kind: "merge", repository: present, number: address.number, targetBranch: address.base, commit: address.head.toLowerCase(),
       };
       const lifts = readSubjectLifts(options.lifts, subject, options.diagnostics);
-      const currentReview = verification.reuseReview ? reviewFact :
-        await within(() => review(options, githubReader.freshSource(owner, signal, share), present, last.value, now, signal), signal);
+      const reread = async () => {
+        const current = githubReader.freshSource(owner, signal, share);
+        const [currentReview, currentChecks] = await Promise.all([
+          within(() => review(options, current, present, last.value, now, signal), signal),
+          within(() => pullChecks(current, options, last.value, required, ownApp, signal, now), signal),
+        ]);
+        return { currentReview, currentChecks, verified: verifyReread(last, await verify()) };
+      };
+      const { currentReview, currentChecks, verified } = verification.reuseReview
+        ? { currentReview: reviewFact, currentChecks: checks, verified: last } : await reread();
+      if (verified.kind !== "read") return verified;
       const evaluated = evaluateMayMerge({
-        headReadAt: first.readAt, required, checks, review: currentReview,
-        ownCheckAppId: background?.ownApp ?? null, lifts,
+        headReadAt: first.readAt, required, checks: currentChecks, review: currentReview, ownCheckAppId: ownApp, lifts,
       });
       const result: FreshPullReading = {
         kind: "reading", repository: present, ...verification.fields,
-        commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
-        required, checks, review: displayReview(currentReview), ticket: ticketFact,
+        commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: verified.readAt,
+        required, checks: currentChecks, review: displayReview(currentReview), ticket: ticketFact,
         mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,
       };
       options.onReading?.(repository, address.number, result);

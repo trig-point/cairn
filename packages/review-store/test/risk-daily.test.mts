@@ -83,6 +83,19 @@ function store(context: TestContext) {
   return { databasePath, writer, round, answer, report, risk, looks, numbered, callWrong };
 }
 
+void test("daily risk prefers scoped answers and the latest reading of the reviewed head", (context) => {
+  const { round, answer, risk } = store(context);
+  const pr = 1;
+  const mergeBase = "b".repeat(40);
+  const scoped = { mergeBase, scope: { pr, targetBranch: "main", mergeBase } };
+  answer(pr, "none", { answeredAt: noon("2026-12-25") });
+  answer(pr, "quick", scoped);
+  const next = "c".repeat(40);
+  answer(pr, "full", { ...scoped, mergeBase: next, scope: { ...scoped.scope, mergeBase: next }, answeredAt: noon("2026-12-23") });
+  round({ pr });
+  assert.equal(risk().day[0]?.level, "full");
+});
+
 void test("a serious finding only a gateway seat named is missed, and one Sonnet also named is not", (context) => {
   const { round, answer, risk } = store(context);
   answer(1, "quick");

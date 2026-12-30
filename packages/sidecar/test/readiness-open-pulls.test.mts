@@ -192,10 +192,10 @@ const stamp = (now = START) => new Date(now).toISOString();
 const goodAnswer = mayMerge({
   headReadAt: stamp(), required: { kind: "read", value: [], readAt: stamp() },
   checks: { kind: "read", value: { answer: "nothing-required" }, readAt: stamp() },
-  review: { kind: "read", readAt: stamp(), value: passingReview({ repository, number: 1, head: HEAD_ONE, targetBranch: "main" }) },
+  review: { kind: "read", readAt: stamp(), value: passingReview({ repository, number: 1, head: HEAD_ONE, targetBranch: "main", mergeBase: "9".repeat(40) }) },
 });
 
-function passingReview(pull: Pick<MergeReview, "repository" | "number" | "head" | "targetBranch">): MergeReview {
+function passingReview(pull: Pick<MergeReview, "repository" | "number" | "head" | "targetBranch" | "mergeBase">): MergeReview {
   return { ...pull, round: null, basis: { reviewed: pull.head }, repair: { result: "not-needed" },
     headCount: { result: "passed", size: "full", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] },
     newerRuns: [], findings: [], declinedHolds: [] };
@@ -359,7 +359,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   await step([1]);
   assert.equal(kept()?.reviewNeed?.required, "quick");
   baseTip = "d".repeat(40);
-  await step([1]);
+  await step([]);
   await step([]);
   displaced = true;
   attempt++; await step([1]);
@@ -420,6 +420,53 @@ void test("repositories take turns and an exhausted background share keeps their
   assert.notEqual(loop.answers(names[6]!)?.lastGoodAt, null);
 });
 
+void test("open-pull polling rotates a bounded set of comparisons", async (context) => {
+  const baseTip = "d".repeat(40);
+  const ids = Array.from({ length: 9 }, (_, index) => (index + 1).toString(16).repeat(40));
+  const world = await createWorld(context, () => pageReply(repository,
+    ids.map((head, index) => pullNode(index + 1, { head, baseTip }))));
+  const compared: string[] = [];
+  const tool = (body: unknown) => ({ outcome: "tool-result" as const, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
+  const loop = world.startLoop(world.openStore(), undefined, null, {
+    present: (name) => name,
+    installed: () => Promise.resolve({ repositories: new Map(), incomplete: false }),
+    reviews: (operation) => Promise.resolve(operation.name === "host_merge_reviews"
+      ? tool(operation.arguments.pullRequests.map(passingReview)) : tool([repository])),
+    github: { freshSource: () => ({
+      query: () => Promise.resolve({ failure: "fixture", record: false }),
+      readBranch: () => Promise.resolve({ failure: "fixture" }),
+      rest: (path) => {
+        compared.push(path.split("...")[1]!);
+        return Promise.resolve({ failure: "fixture" });
+      },
+    }) },
+    readPull: () => Promise.resolve({ kind: "not-read", reason: "fixture" }),
+  });
+  await loop.settled();
+  assert.deepEqual(compared, ids.slice(0, 4));
+  await world.stepTick(loop);
+  assert.deepEqual(compared, ids.slice(0, 8));
+});
+
+void test("a stored target tip change fences an in-flight readiness answer", async (context) => {
+  const firstTip = "c".repeat(40);
+  const nextTip = "d".repeat(40);
+  const world = await createWorld(context, () => assert.fail("unexpected GitHub call"));
+  const store = world.openStore();
+  const pull: ReadOpenPull = { number: 1, head: HEAD_ONE, branch: "work", base: "main", baseTip: firstTip,
+    conflict: "none", checks: [], checksComplete: true, checkCounts: null, bundle: false };
+  const observe = (next: ReadOpenPull) => store.saveRepository(repository, stamp(), (existing) =>
+    [compareOpenPull(existing.get(next.number), next, repository, stamp(), null).row]);
+  assert.equal(observe(pull), "saved");
+  assert.equal(store.observeReviews(repository, [{ number: pull.number, fingerprint: "review" }], START), "saved");
+  const generation = store.beginAnswer(repository, pull.number);
+  assert.ok(generation !== undefined);
+  assert.equal(observe({ ...pull, baseTip: nextTip }), "saved");
+  assert.equal(store.list(repository)?.[0]?.baseTip, nextTip);
+  store.saveAnswer(repository, pull.number, generation, goodAnswer, false, START, { baseTip: firstTip });
+  assert.equal(store.answers(repository, START)?.pulls[0]?.mayMerge?.answer, "waits");
+});
+
 void test("compareOpenPull counts each change, keeps last conflict on unknown, counts reruns, and ignores own app checks", () => {
   const buildPass: OpenPullCheck = { name: "build", app: 15368, run: 10, attempt: 1, result: "passed" };
   const lintPass: OpenPullCheck = { name: "lint", app: 15368, run: 10, attempt: 1, result: "passed" };
@@ -448,6 +495,7 @@ void test("compareOpenPull counts each change, keeps last conflict on unknown, c
     ["opened", undefined, baseRead, null, true, "none"],
     ["opened unknown", undefined, { ...baseRead, conflict: "unknown" }, null, true, null],
     ["unchanged", baseStored, baseRead, null, false, "none"],
+    ["target tip only", baseStored, { ...baseRead, baseTip: "c".repeat(40) }, null, false, "none"],
     ["another head", baseStored, { ...baseRead, head: HEAD_TWO }, null, true, "none"],
     ["another base", baseStored, { ...baseRead, base: "release" }, null, true, "none"],
     ["conflict came", baseStored, { ...baseRead, conflict: "conflict" }, null, true, "conflict"],

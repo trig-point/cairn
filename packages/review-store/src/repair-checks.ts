@@ -20,6 +20,14 @@ const definition = `CREATE TABLE ${table} (
   PRIMARY KEY (repository, pr, head)
 ) STRICT, WITHOUT ROWID`;
 const tableExists = (database: DatabaseSync) => exactTableExists(database, table, definition, "Repair receipt table is incompatible");
+const archive = "review_repair_receipt_history";
+const archiveDefinition = `CREATE TABLE ${archive} (
+  repository TEXT NOT NULL,
+  pr INTEGER NOT NULL,
+  head TEXT NOT NULL,
+  body_json TEXT NOT NULL
+) STRICT`;
+const archiveExists = (database: DatabaseSync) => exactTableExists(database, archive, archiveDefinition, "Repair receipt history is incompatible");
 
 export type RepairWriteResult = { readonly ok: true; readonly status: "recorded" | "already_recorded"; readonly result: "pass" | "fail"; readonly receipt: RepairReceipt }
   | { readonly ok: false; readonly code: "REPAIR_REFUSED"; readonly problems: string[] };
@@ -294,12 +302,20 @@ function readBasis(database: DatabaseSync, asked: BasisQuestion, required: reado
   return completeBasis(asked, selectBasis(asked, reading), stored.repository);
 }
 
-function readReceipts(database: DatabaseSync, names: readonly string[], heads: readonly string[]): RepairReceipt[] {
+function readReceipts(database: DatabaseSync, names: readonly string[], heads: readonly string[], at?: string): RepairReceipt[] {
   if (!tableExists(database)) return [];
-  const rows = database.prepare(`SELECT body_json FROM main.${table} WHERE repository IN (SELECT value FROM json_each(?))
+  const read = (source: string) => database.prepare(`SELECT repository, body_json FROM main.${source} WHERE repository IN (SELECT value FROM json_each(?))
     AND head IN (SELECT value FROM json_each(?)) ORDER BY pr`)
-    .all(JSON.stringify(names), JSON.stringify(heads)) as { body_json: string }[];
-  return rows.map(({ body_json }) => JSON.parse(body_json) as RepairReceipt);
+    .all(JSON.stringify(names), JSON.stringify(heads)).map(({ repository, body_json }) => {
+      const receipt = JSON.parse(body_json as string) as RepairReceipt;
+      if (receipt.repository !== repository) throw new Error("The repair receipt names a different repository");
+      return receipt;
+    });
+  const current = read(table);
+  if (at === undefined) return current;
+  return [...current, ...archiveExists(database) ? read(archive) : []]
+    .filter((receipt) => Date.parse(receipt.receivedAt) <= Date.parse(at))
+    .sort((left, right) => Date.parse(right.receivedAt) - Date.parse(left.receivedAt));
 }
 
 const receiptsOf = (database: DatabaseSync, repository: string, head: string) =>
@@ -325,14 +341,16 @@ function mergeFindings(rounds: readonly PullRequestRound[], basis: Basis, receip
   });
 }
 
-function repairForMerge(basis: Basis, receipt: RepairReceipt | undefined, failure: string | undefined): MergeReview["repair"] {
+function repairForMerge(basis: Basis, receipt: RepairReceipt | undefined, failure: string | undefined,
+  repository: string, mergeBase: string | undefined): MergeReview["repair"] {
   if (failure !== undefined) return { result: "not-read", cause: failure };
   if (basis.kind === "not-needed") return { result: "not-needed" };
   if (receipt === undefined) return { result: "not-checked", cause: basis.kind === "not-checked" ? basis.cause : "no check of this commit is stored" };
   const { reviewed, reviewDigest, result } = receipt;
-  const saved = { ...receipt, findings: [...(receipt.findings ?? [])], moved: [...(receipt.moved ?? [])] };
+  const saved = { ...receipt, repository, findings: [...(receipt.findings ?? [])], moved: [...(receipt.moved ?? [])] };
   if (basis.kind === "not-checked") return { result: "not-checked", cause: basis.cause, receipt: saved };
-  if (basis.reviewDigest !== reviewDigest || basis.reviewed !== reviewed || (receipt.headDiff !== undefined && receipt.basisMergeBase !== basis.mergeBase)) {
+  if (basis.reviewDigest !== reviewDigest || basis.reviewed !== reviewed || receipt.headDiff?.mergeBase !== mergeBase ||
+    (receipt.headDiff !== undefined && receipt.basisMergeBase !== basis.mergeBase)) {
     return { result: "not-checked", cause: "the review or its findings changed after the check", receipt: saved };
   }
   return { result, receipt: saved };
@@ -341,7 +359,8 @@ function repairForMerge(basis: Basis, receipt: RepairReceipt | undefined, failur
 function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullRequests"][number], stored: RepositoryReview,
   required: readonly ReviewCompany[], receipts: RepairReceipt[], failure: string | undefined): MergeReview {
   const { repository, head, number, targetBranch } = asked;
-  const receipt = receipts.find((item) => item.head === head && item.pr === number && item.targetBranch === targetBranch);
+  const candidates = receipts.filter((item) => item.head === head && item.pr === number && item.targetBranch === targetBranch);
+  const receipt = candidates.find((item) => item.headDiff?.mergeBase === asked.mergeBase) ?? candidates[0];
   const reading = pullReview(stored, asked, required);
   const { headReading, roundsFor } = reading;
   const headDiff = asked.mergeBase !== undefined && asked.headFiles !== undefined ? { mergeBase: asked.mergeBase, files: asked.headFiles } : undefined;
@@ -353,7 +372,7 @@ function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullReque
   const reviewRounds = reviewed === undefined ? reading.branchRounds : reading.reviewRounds(reviewed);
   const rounds = asked.mergeBase === undefined ? reviewRounds : [...new Map([...reviewRounds,
     ...reading.own.filter((round) => round.commit === head)].map((round) => [round.key, round])).values()];
-  const repair = repairForMerge(basis, receipt, failure);
+  const repair = repairForMerge(basis, receipt, failure, repository, asked.mergeBase);
   const basisCount = repair.result === "pass" ? reading.count(repair.receipt.reviewed).count : undefined;
   const size = basisCount?.result === "passed" && headDiff?.files.every((file) => basisCount.readFiles?.includes(file)) &&
     (basisCount.size === "full" || basisCount.size === "quick") ? basisCount.size : undefined;
@@ -380,8 +399,7 @@ export function readMergeReviews(database: DatabaseSync, { pullRequests }: Merge
     let receipts: RepairReceipt[] = [];
     let failure: string | undefined;
     try {
-      receipts = readReceipts(database, [...stored.spellings], [...new Set(group.map(({ head }) => head))]);
-      if (at !== undefined) receipts = receipts.filter((receipt) => Date.parse(receipt.receivedAt) <= Date.parse(at));
+      receipts = readReceipts(database, [...stored.spellings], [...new Set(group.map(({ head }) => head))], at);
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }
@@ -412,7 +430,8 @@ function checkReceipt(database: DatabaseSync, repository: string, commit: string
   const basis = readBasis(database, { repository, pr: receipt.pr, head: commit, targetBranch: receipt.targetBranch,
     moved: receipt.moved ?? [], headDiff: receipt.headDiff }, required);
   if (basis.kind === "not-checked") return { valid: false, cause: basis.cause, receipt };
-  if (basis.kind === "not-needed" || basis.reviewDigest !== receipt.reviewDigest) {
+  if (basis.kind === "not-needed" || basis.reviewDigest !== receipt.reviewDigest ||
+    (receipt.headDiff !== undefined && receipt.basisMergeBase !== basis.mergeBase)) {
     return { valid: false, cause: "the review or its findings changed after the check", receipt };
   }
   return { valid: true, receipt };
@@ -508,6 +527,11 @@ export function recordRepairWithin(database: DatabaseSync, machine: string, chec
     findings: receiptFindings(basis.findings), result: closing.result, machine, receivedAt,
   };
   if (!tableExists(database)) database.exec(definition);
+  if (stored !== undefined) {
+    if (!archiveExists(database)) database.exec(archiveDefinition);
+    changeOneReviewRow(database.prepare(`INSERT INTO main.${archive} SELECT * FROM main.${table} WHERE repository = ? AND pr = ? AND head = ?`),
+      stored.repository, stored.pr, stored.head);
+  }
   changeOneReviewRow(database.prepare(`INSERT OR REPLACE INTO main.${table} VALUES (?, ?, ?, ?)`), receipt.repository, receipt.pr, receipt.head, JSON.stringify(receipt));
   return { ok: true, status: "recorded", result: closing.result, receipt };
 }

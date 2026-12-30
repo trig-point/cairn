@@ -267,8 +267,11 @@ export class ReadinessOpenPullsStore {
     return result === "saved" ? generation : undefined;
   }
 
-  public saveAnswer(repository: string, number: number, generation: number, answer: MayMergeAnswer, retry: boolean, now: number): void {
+  public saveAnswer(repository: string, number: number, generation: number, answer: MayMergeAnswer, retry: boolean, now: number,
+    expected?: Readonly<{ baseTip: string | undefined }>): void {
     this.#write((database) => {
+      if (expected !== undefined && !database.prepare("SELECT 1 FROM open_pulls WHERE repository = ? AND number = ? AND base_tip IS ?")
+        .get(repository, number, expected.baseTip ?? null)) return;
       const row = database.prepare(`SELECT failures FROM ${MERGE_READINESS_ANSWERS_TABLE} WHERE repository = ? AND number = ? AND generation = ?`)
         .get(repository, number, generation);
       if (row === undefined) return;

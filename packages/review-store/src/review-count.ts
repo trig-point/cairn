@@ -46,6 +46,8 @@ for (const [name, reviewer] of Object.entries(REVIEWERS)) {
 
 /** The reviewer a seat ID or a reviewer's own name stands for. */
 const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEWERS, id) ? id : undefined);
+const soloVoters = new Set(reviewPanelRoster.filter((seat) => seat.whenAlone && seat.voteWeight === 0)
+  .flatMap(({ id }) => reviewerOf(id) ?? []));
 
 /** The model's name without its effort, tier, date and contributor mark. */
 export function modelName(model: string): string {
@@ -146,6 +148,7 @@ function voters(seats: readonly Seat[], standing: readonly Seat[], declined: rea
   });
 }
 type Voter = ReturnType<typeof voters>[number];
+const missingSetup = "a report of what is set up from the 30 days before";
 
 /** The companies the newest answer of each computer and reviewer names as set up. */
 function newestAnswers(reports: readonly CountSetUp[]) {
@@ -164,8 +167,9 @@ function newestAnswers(reports: readonly CountSetUp[]) {
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
   }
   const eligible = [...newest.values()].filter((answer) => answer.setUp);
-  return { reported: newest.size > 0, companies: new Set(eligible.map(({ company }) => company)),
-    reviewers: new Set(eligible.map(({ reviewer }) => reviewer)) };
+  const companies = new Set(eligible.map(({ company }) => company));
+  return { reported: newest.size > 0, companies,
+    reviewers: new Set(eligible.filter(({ reviewer }) => companies.size === 1 || !soloVoters.has(reviewer)).map(({ reviewer }) => reviewer)) };
 }
 
 function companiesSetUp({ setUp, at, runs }: CountInput) {
@@ -203,17 +207,19 @@ const modelsFor = (voters: readonly Voter[], path: string | undefined) => new Se
 
 /** What one file still lacks, or whether the votes pass it. `against` hold without having read it, so they fill no need. */
 function judgeFile(readers: readonly Voter[], against: readonly Voter[], companyMinimum: number,
-  required: readonly ReviewCompany[], path: string | undefined) {
+  required: readonly ReviewCompany[], path: string | undefined, reported: boolean) {
   const full = readers.filter((voter) => !voter.aside);
   const read = new Set(full.map((voter) => voter.company));
   const missing = [
     ...(full.length < 2 || modelsFor(full, path).size < 2 ? ["two reviewers with two different models"] : []),
-    ...(read.size < companyMinimum ? ["two companies"] : []),
+    ...(read.size < companyMinimum ? [companyDeficit(companyMinimum, reported)] : []),
     ...required.filter((company) => !read.has(company)).map((company) => `the required company ${company}`),
   ];
   const ship = readers.filter((voter) => voter.effective === "SHIP").length;
   return { missing, passes: ship > [...readers, ...against].filter((voter) => voter.effective === "HOLD").length };
 }
+
+const companyDeficit = (minimum: number, reported: boolean) => reported ? minimum === 1 ? "one company" : "two companies" : missingSetup;
 
 function fullDeficits(readers: readonly Voter[], setup: ReturnType<typeof companiesSetUp>, required: readonly ReviewCompany[], path: string | undefined): string[] {
   const eligible = readers.filter(({ aside, reviewer }) => !aside &&
@@ -238,10 +244,10 @@ function coverage(input: CountInput, seats: readonly Seat[], voted: readonly Vot
   const subjects = files.length ? files : [{ path: undefined, readers: voted.filter((voter) => voter.inGroup) }];
   const idle = voted.filter((voter) => !subjects.some(({ readers }) => readers.includes(voter)));
   const minimum = setup.reviewers.size === 0 || companies.size >= 2 ? 2 : 1;
-  const judged = subjects.map(({ readers, path }) => judgeFile(readers, idle, minimum, input.required, path));
+  const judged = subjects.map(({ readers, path }) => judgeFile(readers, idle, minimum, input.required, path, setup.reported));
   const deficits = subjects.flatMap(({ path, readers }) => fullDeficits(readers, setup, input.required, path).map((reason) => `${path ?? "whole change"}: ${reason}`));
   const size = judged.some(({ missing }) => missing.length > 0) ? "neither" as const : deficits.length > 0 ? "quick" as const : "full" as const;
-  const fullMissing = [...deficits, ...(setup.reviewers.size === 0 ? ["a report of what is set up from the 30 days before"] : [])];
+  const fullMissing = [...deficits, ...(setup.reviewers.size === 0 ? [missingSetup] : [])];
   return { files, judged, size, fullMissing, ...(setup.reported && { oneCompany: companies.size <= 1 }) };
 }
 

@@ -163,14 +163,15 @@ export function readChangeNumbers(database: DatabaseSync): Map<string, number> {
   return new Map(rows.map((row) => [`${row.repo}#${row.pr}`, row.number]));
 }
 
-/** Every stored answer: the newest versions first, then by cut-off. */
+/** Prefer answers scoped to a pull request, then the newest versions and answers. */
 export function readRiskAnswers(database: DatabaseSync): StoredRiskAnswer[] {
   if (!tableExists(database)) return [];
   const exact = scopedExists(database) ? database.prepare(`SELECT ${columns} FROM main.${scopedTable}`).all().map((row) => stored(row, {
     pr: row.pr as number, targetBranch: row.base as string, mergeBase: row.merge_base as string,
   })) : [];
   return [...database.prepare(`SELECT ${columns} FROM main.${table}`).all().map((row) => stored(row)), ...exact]
-    .sort((left, right) => right.scoreVersion - left.scoreVersion || right.rulesVersion - left.rulesVersion || (left.cutOff ?? "").localeCompare(right.cutOff ?? ""));
+    .sort((left, right) => Number(right.scope !== undefined) - Number(left.scope !== undefined) ||
+      right.scoreVersion - left.scoreVersion || right.rulesVersion - left.rulesVersion || Date.parse(right.answeredAt) - Date.parse(left.answeredAt));
 }
 
 export type WrongCall = Readonly<{ number: number; level: string; words: string; saidAt: string }>;

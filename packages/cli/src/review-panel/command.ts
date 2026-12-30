@@ -471,7 +471,7 @@ async function pickPanel(options: PanelOptions, commits: Commits, { billing, rou
     const mergeBase = await singleMergeBase(git, base, head);
     const scope = options.pr === undefined ? undefined : { pr: options.pr, mergeBase };
     const answer = await readRiskAnswer({ repo: repository, commit: head, base: options.targetBranch, baseCommit: base, ...scope }, signal, execution.askRisk, execution.riskLimit);
-    if (scope !== undefined && answer.pr !== scope.pr) return fullPanel("the risk level was read for another pull request");
+    if (scope !== undefined && answer.state !== "calculating" && answer.pr !== scope.pr) return fullPanel("the risk level was read for another pull request");
     const picked = decidePanel(answer, mergeBase, ids => availableQuickSeats(ids, options, billing, routes, config));
     if (picked.panel === "full") return picked;
     if (picked.panel === "quick") return await stillClean(options, head) ? picked : fullPanel("the checkout changed while asking for risk", picked.said);

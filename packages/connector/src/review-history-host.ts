@@ -194,8 +194,13 @@ export function createReviewHistoryHost(
       return hostToolError("Review history could not be read");
     }
   };
-  const loadMergeRisk = (operation: ReviewHistoryServeOperation, store: typeof import("@cairn/review-store")) =>
-    operation.name === "host_merge_reviews" && riskAccess !== undefined ? riskService(store, riskAccess) : undefined;
+  const loadMergeRisk = (operation: ReviewHistoryServeOperation, store: typeof import("@cairn/review-store")) => {
+    if (operation.name !== "host_merge_reviews" || riskAccess === undefined) return undefined;
+    return riskService(store, riskAccess).catch((cause: unknown) => {
+      riskAccess.report("Merge readiness risk service could not start", cause);
+      return undefined;
+    });
+  };
   const noteRecorded = (store: typeof import("@cairn/review-store"), operation: ReviewHistoryServeOperation,
     result: ReviewHistoryResult, built: BuiltRound | undefined) => {
     if (riskAccess === undefined) return;

@@ -22,10 +22,34 @@ const receipt = { pr: 1, head, targetBranch: "main", reviewed, reviewDigest: "di
   repository: address.repository, authors: ["person"], moved: [], askedModel: "gpt-6.2-sol", text: "REPAIR: PASS", machine: "host", receivedAt: at,
   headDiff: { mergeBase: address.mergeBase, files: ["reader.ts"] },
   findings: [{ name: "F1", commit: finding.commit, round: finding.round, id: finding.id }] };
-const repaired: MergeReview = { ...passed, headCount: { ...count, result: "not-recorded" }, findings: [finding],
+const absent: MergeReview["headCount"] = { result: "not-recorded", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] };
+const repaired: MergeReview = { ...passed, headCount: absent, findings: [finding],
   basis: { reviewed, reviewDigest: "digest", size: "full" }, repair: { result: "pass", receipt } };
 const base = { headReadAt: at, required: read([]), checks: read<ReadinessChecks>({ answer: "nothing-required" }), review: read(passed) };
 const kinds = (answer: ReturnType<typeof mayMerge>) => answer.reasons.map(({ kind }) => kind);
+
+void test("review-size describes a shortfall only when review evidence is available and undersized", () => {
+  const fullWithUnrecorded = { ...passed, headCount: { ...count, result: "findings-not-recorded" as const } };
+  assert.deepEqual(kinds(mayMerge({ ...base, review: read(fullWithUnrecorded) })), ["review"]);
+  assert.deepEqual(kinds(mayMerge({ ...base, review: unread })), ["review"]);
+});
+
+void test("readiness requires a verified merge base to credit a review or clear a serious finding", () => {
+  const unverified = { ...repaired };
+  delete unverified.mergeBase;
+  const missing = mayMerge({ ...base, review: read(unverified) });
+  assert.equal(missing.reviewNeed?.achieved, undefined);
+  assert.ok(kinds(missing).includes("serious-findings"));
+  const legacyReceipt: Extract<MergeReview["repair"], { result: "pass" | "fail" }>["receipt"] = { ...receipt };
+  delete legacyReceipt.headDiff;
+  const legacyBasis = { ...repaired, repair: { result: "pass" as const, receipt: legacyReceipt } };
+  const legacy = mayMerge({ ...base, review: read(legacyBasis) });
+  assert.ok(kinds(legacy).includes("serious-findings"));
+  const own = { ...passed };
+  delete own.mergeBase;
+  const answer = mayMerge({ ...base, review: read(own) });
+  assert.deepEqual([answer.answer, answer.reviewNeed?.achieved], ["waits", undefined]);
+});
 
 void test("readiness compares required and achieved review without waiving other stops", () => {
   const evaluate = (level: "none" | "quick" | "full" | undefined, size: MergeReview["headCount"]["size"], held = false) =>
@@ -82,8 +106,8 @@ void test("The merge answer gives one review reason in priority order alongside 
   for (const repair of [{ result: "not-checked", cause: "missing" }, { result: "not-read", cause: "offline" }] as const) {
     assert.equal(answer({ findings: [], repair }).reasons[1]?.repair?.result, repair.result);
   }
-  assert.deepEqual(kinds(answer({ headCount: { ...count, result: "not-recorded" }, basis: null })), ["required-check", "review", "review-size"]);
-  assert.deepEqual(kinds(mayMerge({ ...base, review: unread })), ["review", "review-size"]);
+  assert.deepEqual(kinds(answer({ headCount: { ...count, result: "not-recorded", size: "neither" }, basis: null })), ["required-check", "review", "review-size"]);
+  assert.deepEqual(kinds(mayMerge({ ...base, review: unread })), ["review"]);
 });
 
 void test("A serious finding needs a refutation or coverage on this pull request, head, branch and review digest", () => {

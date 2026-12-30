@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
 import { APPROACH_WORDS, noPanelHeadSchema, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
-import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict } from "./review-panel.ts";
+import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict, REVIEW_COMPANY_NAMES, type ReviewCompany } from "./review-panel.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
 export const dispositionSeverities = ["concurrency", "authorization", "data-loss", "cross-module"] as const;
@@ -427,7 +427,12 @@ const mergePull = reviewedPullRequest.extend({ head: commitId, targetBranch: tri
   baseTip: commitId.exactOptional(), headFiles: z.array(trimmedText).exactOptional() });
 export const mergeReviewsInput = z.strictObject({ pullRequests: z.array(mergePull).max(MAX_REVIEWS_PULL_REQUESTS) });
 export type MergeReviewsInput = z.infer<typeof mergeReviewsInput>;
-export const readinessReplayManifest = z.array(mergePull.extend({ mergedAt: z.iso.datetime() })).length(50);
+const replayCompanies = z.custom<ReviewCompany>((name) => typeof name === "string" && Object.hasOwn(REVIEW_COMPANY_NAMES, name));
+const replayMerges = z.array(mergePull.extend({ mergedAt: z.iso.datetime() })).length(50);
+export const readinessReplayManifest = z.union([
+  z.strictObject({ merges: replayMerges, requiredCompanies: z.array(replayCompanies).optional() }),
+  replayMerges.transform((merges) => ({ merges, requiredCompanies: undefined })),
+]);
 
 const findingRef = z.object({ commit: text, round: text, id: text });
 const mergeFinding = findingRef.extend({
