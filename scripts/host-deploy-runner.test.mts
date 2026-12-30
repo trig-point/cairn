@@ -202,9 +202,10 @@ void test("recovery starts the old tasks before switch intent and uses the finis
     if (scenario === "unreadable job") {
       writeFileSync(join(folder, "child.json"), JSON.stringify({ name: "Global\\cairn-update-" + "a".repeat(32), deadline: 100 }));
       const shell = io.powershell;
+      let reads = 0;
       io.powershell = (script, env, timeout) => env.CAIRN_DEPLOY_JOB === undefined ? shell(script, env, timeout)
-        : Promise.reject(new Error("job query unavailable"));
-      await assert.rejects(runner.recoverUpdate(paths, digest, io), /job query unavailable/u);
+        : Promise.reject(new Error(++reads === 1 ? "job query unavailable" : "job query still unavailable"));
+      await assert.rejects(runner.recoverUpdate(paths, digest, io), /job query unavailable; job query still unavailable$/u);
       assert.equal(existsSync(runner.runResultPath(paths, digest)), false);
       assert.equal((JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as RunJournal).end, null);
       io.powershell = shell;
@@ -213,7 +214,8 @@ void test("recovery starts the old tasks before switch intent and uses the finis
       const blockedReceipt = join(paths.receipts.run, `${digest}.json`);
       mkdirSync(blockedReceipt, { recursive: true });
       await assert.rejects(runner.recoverUpdate(paths, digest, io));
-      assert.equal(JSON.parse(readFileSync(runner.runResultPath(paths, digest), "utf8")).outcome, "ROLLED-BACK");
+      const result: unknown = JSON.parse(readFileSync(runner.runResultPath(paths, digest), "utf8"));
+      assert.partialDeepStrictEqual(result, { outcome: "ROLLED-BACK" });
       await assert.rejects(runner.scheduledUpdate(paths, true, io));
       assert.equal(fake.scripts.some(({ env }) => env.CAIRN_RECOVERY_ENABLE === "0"), false);
       rmSync(blockedReceipt, { recursive: true });

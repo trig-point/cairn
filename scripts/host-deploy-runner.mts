@@ -2736,7 +2736,7 @@ if((Active) -gt 0){ [CairnRunJob]::TerminateUntilEmpty($env:CAIRN_DEPLOY_JOB,1,1
 async function waitForUpdateChild(paths: Paths, digest: string, io: DeployIo): Promise<boolean> {
   const record = childRecordPath(paths, digest);
   if (!existsSync(record)) return false;
-  const firstRead: Record<string, unknown> = {};
+  const firstRead: { firstReadFailed?: string } = {};
   try {
     const { name, deadline } = readJson(record);
     if (typeof name !== "string" || !/^Global\\cairn-update-[a-f0-9]{32}$/u.test(name) || typeof deadline !== "number" || !Number.isFinite(deadline)) {
@@ -2748,7 +2748,7 @@ async function waitForUpdateChild(paths: Paths, digest: string, io: DeployIo): P
       return reading.active !== 0;
     });
   } catch (error) {
-    throw new UpdateChildBusy(`The update child could not be checked: ${firstRead.firstReadFailed === undefined ? "" : `${String(firstRead.firstReadFailed)}; `}${message(error)}`, { cause: error });
+    throw new UpdateChildBusy(`The update child could not be checked: ${firstRead.firstReadFailed === undefined ? "" : `${firstRead.firstReadFailed}; `}${message(error)}`, { cause: error });
   }
 }
 
