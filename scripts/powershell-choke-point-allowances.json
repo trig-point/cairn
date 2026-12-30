@@ -1809,6 +1809,14 @@
       "arguments": "launch",
       "reason": "LaunchModelProbe: a parameter reaches codexCatalogRunner"
     },
+    "packages/connector/src/launch-models.ts#museSkillsRunner": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "museSkillsRunner: a parameter reaches nativeAgentCommandRunner"
+    },
     "packages/connector/src/launch-models.ts#probeAgentCliKindPresence": {
       "value": [
         ""
@@ -3771,8 +3779,8 @@
       "reason": "codexAppServerFromConfig in createCodexAppServer"
     },
     "packages/connector/src/bin.ts": {
-      "count": 60,
-      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalApprovalOptions in buildConnector; canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; createWindowsAgentCliResolver in windowsAgyResolver (2); FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; prepareMemberClaudeResume in buildConnector; prepareMemberClaudeResume in launch; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in windows; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; windowsAgyResolver in buildConnector; windowsPublishPrivacy in canonicalApprovalOptions; withSharedPowerShell in module scope"
+      "count": 61,
+      "reason": "AgentCliPresenceProbe in buildConnector; agentSignedOut in probeAgentSignedOut; buildConnector in closeOperationStore; buildConnector in runConnector (2); canonicalApprovalOptions in buildConnector; canonicalPublicationReporter in buildConnector; claudeSessionStatusReaderFor in buildConnector; closeOperationStore in operationStoreClose; codexCatalogRunner in buildConnector; codexMcpRegistrationReader in corpusMcpFlags; createCodexAppServer in buildConnector; createCodexAppServer in runConnector; createCodexAppServer in startCodexThreadServer; createCodexLbAccounts in providerAccountOptions (2); createCodexLbUsageReader in buildConnector; createWindowsAgentCliResolver in providedPathCopies; createWindowsAgentCliResolver in serviceWindowsHarness; createWindowsAgentCliResolver in windowsAgyResolver (2); FleetConnector in buildConnector (3); FleetConnector in closeOperationStore; installGitHubLaneCommands in buildConnector; LaunchModelProbe in buildConnector; manageCodexProfile in verifySpawnProfile; museSkillsRunner in buildConnector; nodeLockProvider in buildConnector (2); nodeLockProvider in runConnector; nodeLockProvider in startConnector; openReviewClaudeRoute in buildConnector; openReviewCodexRoute in buildConnector; openTeamClaudeUsage in buildConnector; powershellPrivacy in buildConnector; prepareConnectorLocalListeners in runConnector; prepareMemberClaudeResume in buildConnector; prepareMemberClaudeResume in launch; providerAccountOptions in buildConnector; PublicationJobReader in buildConnector; readAgentSignIn in buildConnector; readAgentVersion in readServiceVersion; readAgentVersion in readVersion; readServiceVersion in buildConnector; readWindowsProcessStartedAtMs in windows; reconcileCodexHookRuntime in reconcileCodexHook; recordConnectorProcess in buildConnector; restartConnector in runCli; runConnector in runCli; runConnector in startConnector; scheduledGitFetch in runCli; securePrivateDirectory in createPrivateDirectory; serviceWindowsHarness in buildConnector; startLocalReviewHistoryListener in runConnector; stopUnsupervisedConnector in nodeLockProvider; systemCollectorDependencies in canonicalPublicationReporter; windowsAgyResolver in buildConnector; windowsPublishPrivacy in canonicalApprovalOptions; withSharedPowerShell in module scope"
     },
     "packages/connector/src/claude-profile-launch.ts": {
       "count": 2,
@@ -3835,8 +3843,8 @@
       "reason": "loadSpawnRelayKey in readGitHubTokenKind"
     },
     "packages/connector/src/launch-models.ts": {
-      "count": 12,
-      "reason": "AgentCliPresenceProbe in probeAgentCliPresence; agentCommandRunner in codexCommandRunner; agentCommandRunner in readAgentSignIn; agentCommandRunner in readAgentVersion; codexCatalogRunner in constructor; codexCommandRunner in codexCatalogRunner; createAgentCliResolver in agentCommandRunner; createAgentCliResolver in lookUp; probeAgentCliKindPresence in #probe; readAgentSignIn in agentSignedOut; readAgentVersion in probeAgentCliKindPresence; runResolvedAgentCli in agentCommandRunner"
+      "count": 18,
+      "reason": "AgentCliPresenceProbe in probeAgentCliPresence; agentCommandRunner in codexCommandRunner; agentCommandRunner in readAgentSignIn; agentCommandRunner in readAgentVersion; agyCatalogRunner in constructor; codexCatalogRunner in constructor; codexCommandRunner in codexCatalogRunner; createAgentCliResolver in agentCommandRunner; createAgentCliResolver in lookUp; nativeAgentCommandRunner in agentCommandRunner; nativeAgentCommandRunner in agyCatalogRunner; nativeAgentCommandRunner in museSkillsRunner; probeAgentCliKindPresence in #probe; readAgentSignIn in agentSignedOut; readAgentVersion in probeAgentCliKindPresence; runResolvedAgentCli in agentCommandRunner; runResolvedAgentCli in runWindowsNative; runWindowsNative in nativeAgentCommandRunner"
     },
     "packages/connector/src/local-listeners.ts": {
       "count": 2,
