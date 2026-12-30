@@ -362,10 +362,10 @@ function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["
   const { value } = checks;
   if (value.answer === "list-not-read") return { kind: "not-read", reason: value.reason };
   if (value.answer === "conflict") return { kind: "read", readAt: checks.readAt, value: { answer: "conflict" } };
+  if (value.answer === "nothing-required") return { kind: "read", readAt: checks.readAt, value };
   const inQueue = value.inQueue === true ? { inQueue: true as const } : {};
   const conflictUnknown = value.conflictUnknown === true ? { conflictUnknown: true as const } : {};
   const mergeCommitIncomplete = value.mergeCommitIncomplete === true ? { mergeCommitIncomplete: true as const } : {};
-  if (value.answer === "nothing-required") return { kind: "read", readAt: checks.readAt, value };
   return {
     kind: "read",
     readAt: checks.readAt,
