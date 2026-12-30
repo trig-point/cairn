@@ -48,7 +48,8 @@ export const LANE_START_USAGE = "  cairn lane start <name> [--template <id>] [--
   + "  Without --machine or --managed, a fresh start uses this machine. Muse runs with --bypass on a Mac only.\n"
   + "  --resume requires --machine.\n"
   + "  --one-shot closes the lane after its DONE report reaches its parent.\n"
-  + "  cairn lane resume <name> --kind claude|codex|gemini|agy --pane <id> --terminal <id> [--cwd <dir>] --session <uuid> [--permission-mode default|bypass]\n"
+  + "  cairn lane resume <name> --kind claude|codex|gemini|agy|muse --pane <id> --terminal <id> [--cwd <dir>] --session <uuid> [--permission-mode default|bypass]\n"
+  + "  Muse pane resume is available on macOS. On Linux and Windows, open it in a new pane.\n"
   + "  cairn lane recent\n"
   + `${LANE_REOPEN_USAGE}\n`
   + "  cairn lane templates\n"
