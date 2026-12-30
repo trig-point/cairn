@@ -510,3 +510,15 @@ void test("a Muse switch mode read excludes cached, older and untimed records", 
   await appendFile(file, JSON.stringify({ ...fresh, recorded_at: 1_600_000 }) + "\n");
   assert.equal((await read({ ...target, sinceMs })).mode, "default");
 });
+
+void test("a Muse switch mode read ignores a commit before the newest resume in the same second", async context => {
+  const { home, file } = await museFolder(context);
+  const read = museSessionLaunchReader({ museHome: join(home, "muse"), limit: () => new AbortController().signal, seeks: "mode" });
+  const target = { sessionId: MUSE_SESSION, sinceMs: 1_500, currentResume: true } as const;
+  const committed = JSON.parse(museMode("managed", "on_request")) as Record<string, unknown>;
+  const resumed = (recorded_at: number) => JSON.stringify({ recorded_at, payload_type: "session.resumed" }) + "\n";
+  await writeFile(file, resumed(1_600_000) + JSON.stringify({ ...committed, recorded_at: 1_700_000 }) + "\n" + resumed(1_800_000));
+  assert.equal((await read(target)).mode, undefined);
+  await appendFile(file, JSON.stringify({ ...committed, recorded_at: 1_900_000 }) + "\n");
+  assert.equal((await read(target)).mode, "default");
+});

@@ -1,5 +1,4 @@
 import { museInFront } from "./muse-sessions.ts";
-import { START_TIME_RESOLUTION_MS } from "./process-table.ts";
 import { museRefusalVerdict } from "./muse-restart.ts";
 import { geminiRefusalVerdict } from "./gemini-restart.ts";
 import { AGENT_SWITCH_REFUSALS, GATEWAY_ROUTE_LABEL, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
@@ -64,6 +63,7 @@ export type SwitchSweep = Readonly<{
     Promise<Readonly<{ reason: string }> | Readonly<{ folder: string }>>;
   shellState(paneId: string): Promise<"empty" | "not empty" | "not proved empty">;
   platform: NodeJS.Platform;
+  procRoot?: string | undefined;
   /** True while as many starts are under way as may be. */
   full(): boolean;
   /** False where no start may begin now. */
@@ -271,7 +271,12 @@ export class SwitchStarts {
     }
     if (!here) return await this.heldOutsidePane(record, saved, pane, lists, progress);
     const info = await this.sweep.processInfo(pane.paneId);
-    const pid = record.agentKind === "muse" ? await museInFront(info, {}) : agentProcessId(info);
+    const { platform, procRoot } = this.sweep;
+    const pid = record.agentKind === "muse" ? await museInFront(info, { platform, ...(procRoot === undefined ? {} : { procRoot }) })
+      .catch((error: unknown) => {
+        this.sweep.log(`switch ${saved.id}: foreground Muse unread`, error);
+        return undefined;
+      }) : agentProcessId(info);
     const birth = pid === undefined ? undefined : await this.sweep.switches.readBirth(pid);
     // The process the switch was asked for is still ending.
     if (birth === undefined || (birth.pid === saved.process.pid && birth.startedAtMs === saved.process.startedAtMs)) {
@@ -286,7 +291,7 @@ export class SwitchStarts {
       progress.look = waited;
       return;
     }
-    if (!await this.recordsWantedMode(record.agentKind, saved, progress, info, argv, birth.startedAtMs)) return;
+    if (!await this.recordsWantedMode(record, saved, progress, info, argv, birth)) return;
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
     await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
@@ -311,7 +316,7 @@ export class SwitchStarts {
       await this.close(saved, "other-mode");
       return false;
     }
-    if (saved.launch === undefined) return true;
+    if (kind !== "gemini" || saved.launch === undefined) return true;
     const runs = argv === undefined ? undefined : geminiPair(geminiLaunch(argv));
     if (runs !== undefined && sameGeminiPair(runs, saved.launch.to)) return true;
     await this.close(saved, "other-model");
@@ -350,12 +355,13 @@ export class SwitchStarts {
   }
 
   /** agy has no other record of its mode than the arguments just read. */
-  private async recordsWantedMode(agentKind: string, saved: SavedSwitch, progress: Progress, info: unknown, argv: readonly string[] | undefined,
-    startedAtMs: number): Promise<boolean> {
+  private async recordsWantedMode(record: AgentIdentityRecord, saved: SavedSwitch, progress: Progress, info: unknown,
+    argv: readonly string[] | undefined, { pid, startedAtMs }: ProcessIdentity): Promise<boolean> {
+    const { agentKind, launchProcess, launchedAtMs } = record;
     if (agentKind === "muse") {
-      // macOS reports process birth to the second. The old process was already gone after this mark.
-      const sinceMs = saved.goneAtMs === undefined ? startedAtMs + START_TIME_RESOLUTION_MS.posix
-        : Math.max(startedAtMs, saved.goneAtMs + 1);
+      const launchAt = launchProcess?.pid === pid && launchProcess.startedAtMs === startedAtMs ? launchedAtMs : undefined;
+      const afterEnd = saved.goneAtMs === undefined ? startedAtMs : saved.goneAtMs + 1;
+      const sinceMs = Math.max(startedAtMs, afterEnd, launchAt ?? startedAtMs);
       return await this.runsInCommittedMode(saved, progress, () => this.sweep.switches.readMuseMode?.(saved.sessionId, sinceMs));
     }
     if (agentKind === "codex") return await this.runsInCommittedMode(saved, progress,

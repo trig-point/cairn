@@ -2790,3 +2790,41 @@ void test("a Muse replacement needs a commit newer than the old process's end ev
   assert.equal((await made.stored()).switch, undefined);
   assert.deepEqual((await made.stored()).launchProcess, { pid: 21, startedAtMs: 500 });
 });
+
+void test("a Muse replacement ignores a commit from before its launch in the same second", async context => {
+  const tuple = { agent: "muse", source: "herdr:muse", kind: "id", value: sessionOf(1) };
+  const muse = record(1, { agentKind: "muse", lastBoundTerminalId: "new-1", tuple,
+    launchProcess: { pid: 21, startedAtMs: 500 }, launchedAtMs: 810 });
+  const made = await switchRig(context, goneSwitch({ state: "starting", goneAtMs: 650 }), {
+    muse: { held: () => Promise.resolve(true), back: () => Promise.resolve(tuple.value) },
+  }, [muse]);
+  made.state.processes.set("w1:p1", { foreground_processes: [{ pid: 21, argv: ["muse-bin-1.5.5-R11585.1"] }] });
+  let committedAtMs = 800;
+  made.state.museMode = sinceMs => Promise.resolve(committedAtMs < sinceMs ? undefined : "bypass");
+  const row = { ...agent(1), agent: "muse", agent_session: tuple };
+  await made.list([shellPane()], [row]);
+  assert.equal((await made.standing())[0], "starting");
+  committedAtMs = 820;
+  await made.list([shellPane()], [row]);
+  assert.equal((await made.stored()).switch, undefined);
+});
+
+void test("a Muse sweep waits on ambiguous foreground processes and can confirm a later reading", async context => {
+  const tuple = { agent: "muse", source: "herdr:muse", kind: "id", value: sessionOf(1) };
+  const muse = record(1, { agentKind: "muse", lastBoundTerminalId: "new-1", tuple });
+  const procRoot = await mkdtemp(join(tmpdir(), "cairn-muse-proc-"));
+  context.after(async () => await rm(procRoot, { recursive: true, force: true }));
+  const options = { platform: "linux" as const, procRoot,
+    muse: { held: () => Promise.resolve(true), back: () => Promise.resolve(tuple.value) } };
+  const made = await switchRig(context, goneSwitch({ state: "starting" }), options, [muse]);
+  const first = { pid: 21, argv: ["muse-bin-1.5.5-R11585.1"] };
+  made.state.processes.set("w1:p1", { foreground_processes: [first, { ...first, pid: 22 }] });
+  made.state.museMode = () => Promise.resolve("bypass");
+  const row = { ...agent(1), agent: "muse", agent_session: tuple };
+  await made.list([shellPane()], [row]);
+  assert.equal((await made.standing())[0], "starting");
+  assert.ok(made.state.lines.some(line => line.includes("foreground Muse")));
+  made.state.processes.set("w1:p1", { foreground_processes: [first] });
+  await made.list([shellPane()], [row]);
+  assert.equal((await made.stored()).switch, undefined);
+});

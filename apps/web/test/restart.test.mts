@@ -286,6 +286,34 @@ void test("Muse waits for the committed mode before reclaiming input", () => {
   }
 });
 
+void test("Muse adopts a saved switch that appears after reconnect and reclaims input on cancellation", () => {
+  const store = new RestartStateStore();
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  store.begin(target, "bypass", "muse", "scratch-lane", key);
+  store.markSending(target, "restart-1");
+  store.markConnectionLost();
+  store.settleSwitch(target, row());
+  store.settleSwitch(target, row({ agentSwitch: saved("waiting") }));
+  const cancelled = { ...saved("closed"), reason: "cancelled" } as const;
+  assert.deepEqual(store.settleSwitch(target, row({ agentSwitch: cancelled })), key);
+  assert.equal(store.get(target)?.cancelled, true);
+});
+
+void test("Muse ends an unread mode wait without another feed row", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "muse", "scratch-lane", { nodeId: target.nodeId, sessionId: SESSION_ID });
+  store.markSending(target, "restart-1");
+  store.markConnectionLost();
+  store.settleSwitch(target, row());
+  context.mock.timers.tick(14_999);
+  store.settleSwitch(target, row());
+  assert.equal(store.get(target)?.status, "switching");
+  context.mock.timers.tick(1);
+  assert.equal(store.get(target)?.status, "ended");
+  assert.equal(store.begin(target, "bypass", "muse", "scratch-lane"), true);
+});
+
 void test("Muse offers a permission switch only with live mode and the machine offer", () => {
   const muse = { machine: target.nodeId, id: target.agentId, occurrenceId: target.occurrenceId, sessionId: SESSION_ID,
     agentKind: "muse", feed: "live" } as const as AgentRow;

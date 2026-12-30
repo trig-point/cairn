@@ -30,13 +30,12 @@ import { afterTakeover, type LeaseRegistry, type LeaseTakeover } from "../lease/
 import { placementField, rolePlacement, type IdentityRead, type StoredRoleRead } from "../start-placement.ts";
 import { paidCodexModelAnswer } from "../paid-codex-model.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
-import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
+import type { RestartableKind, RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 import { runSavedSwitch, type SavedSwitchDependencies, type SavedSwitchOutcome, type SavedSwitchPort } from "./saved-switch.ts";
 import { type RestartAdmission, type RestartProcess } from "./holds.ts";
 
-export type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer };
+export type { RestartableKind, RestartCaller, RestartScreenRead, RestartStep, RestartTimer };
 
-export type RestartableKind = "claude" | "codex" | "gemini" | "muse";
 type ObservedRestartProcess = RestartProcess & Readonly<{
   permissionMode?: AgentPermissionMode;
   conversation?: GeminiConversationRoute;

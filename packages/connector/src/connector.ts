@@ -1222,7 +1222,7 @@ export class FleetConnector {
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
       readCodexMode: async (sessionId: string) => await this.options.livePermissionMode?.codex(sessionId),
       readMuseMode: async (sessionId: string, sinceMs: number) => {
-        const reading = await readMuseMode({ sessionId, sinceMs });
+        const reading = await readMuseMode({ sessionId, sinceMs, currentResume: true });
         return reading.cutOff || reading.missing ? undefined : reading.mode;
       },
       settingsBypass: async (argv: readonly string[], cwd: string) =>

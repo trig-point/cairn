@@ -73,6 +73,7 @@ export type RestartSweepOptions = Readonly<{
   folderExists(path: string): Promise<boolean>;
   allowBypass: boolean;
   platform: NodeJS.Platform;
+  procRoot?: string | undefined;
   now(): number;
   run: HerdrRun;
   log(message: string, error?: unknown): void;
@@ -605,7 +606,7 @@ export class RestartSweep {
         return assessed.kind === "reason" ? { reason: assessed.reason } : { folder: assessed.folder };
       },
       shellState: async (paneId) => await this.shellState(paneId),
-      platform: options.platform,
+      platform: options.platform, procRoot: options.procRoot,
       full: () => this.inFlight >= STARTS_AT_ONCE,
       launch: async (cairnAgentId, work) => await this.launch(cairnAgentId, this.epoch, work),
       current: (epoch) => epoch === this.epoch,

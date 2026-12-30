@@ -6,8 +6,7 @@ import {
   geminiTaskStripShowing, recognizeEmptyPrompt, recognizeGeminiWorkingEmptyPrompt, recognizeMuseWorkingEmptyPrompt,
 } from "../answer/index.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
-import type { RestartableKind } from "./index.ts";
-import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
+import type { RestartableKind, RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 
 export type SwitchStep =
   | Readonly<{ kind: "done"; switch: AgentSwitch }>

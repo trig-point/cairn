@@ -181,6 +181,8 @@ function waitingForRole(record: RestartRecord): boolean {
   return record.forRole !== undefined && record.shown !== true;
 }
 
+const MUSE_MODE_WAIT_MS = 15_000;
+
 function waitingForMode(record: RestartRecord, row: SwitchReading): boolean {
   return record.agentKind === "muse" && row.livePermissionMode === undefined;
 }
@@ -205,6 +207,7 @@ function recordKey(target: Pick<RestartTarget, "nodeId" | "agentId">): string {
  */
 export class RestartStateStore {
   private readonly records = new Map<string, RestartRecord>();
+  private readonly modeWaits = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly listeners = new Set<RestartStateListener>();
   private listed: readonly RestartRecord[] = [];
 
@@ -306,18 +309,23 @@ export class RestartStateStore {
     if (record?.status !== "switching" || record.sessionId === undefined) {
       return undefined;
     }
+    const { sessionId } = record;
+    record = this.adoptLateSwitch(record, row);
     const mine = saved !== undefined && saved.id === record.switchId;
     if ((mine && saved.state !== "closed") || row.away === true || row.sessionId === null) {
       if (record.forRole !== undefined && record.shown !== true && (mine || row.away === true)) this.set({ ...record, shown: true });
       return undefined;
     }
     // A cancelled switch ended nothing, so the input of the same conversation goes back too.
-    if (mine && saved.reason === "cancelled" && row.sessionId === record.sessionId) {
+    if (mine && saved.reason === "cancelled" && row.sessionId === sessionId) {
       this.set({ ...record, status: "ended", cancelled: true });
-      return { nodeId: record.nodeId, sessionId: record.sessionId };
+      return { nodeId: record.nodeId, sessionId };
     }
-    const same = row.sessionId === record.sessionId;
-    if (same && !mine && waitingForMode(record, row)) return undefined;
+    const same = row.sessionId === sessionId;
+    if (same && !mine && waitingForMode(record, row)) {
+      this.waitForMode(record);
+      return undefined;
+    }
     const done = same && tookEffect(record, row) && (record.forRole !== undefined || !mine);
     if (!done) {
       // Before the list has shown a restart for the role, the row still reads as before the click.
@@ -326,7 +334,20 @@ export class RestartStateStore {
       return undefined;
     }
     this.set({ ...record, status: "restarted" });
-    return { nodeId: record.nodeId, sessionId: record.sessionId };
+    return { nodeId: record.nodeId, sessionId };
+  }
+
+  private adoptLateSwitch(record: RestartRecord, row: SwitchReading): RestartRecord {
+    const saved = row.agentSwitch;
+    const key = recordKey(record);
+    if (saved === undefined || !this.modeWaits.has(key)) return record;
+    if (record.switchId === saved.id) this.clearModeWait(key);
+    if (record.switchId !== undefined || (row.sessionId !== null && row.sessionId !== record.sessionId)
+      || saved.permissionMode !== record.permissionMode) return record;
+    this.clearModeWait(key);
+    const adopted = { ...record, switchId: saved.id };
+    this.set(adopted);
+    return adopted;
   }
 
   /** A lost connection drops the answer, so the row is all that tells how the switch went. */
@@ -349,7 +370,9 @@ export class RestartStateStore {
   }
 
   public clear(target: Pick<RestartTarget, "nodeId" | "agentId">): void {
-    if (this.records.delete(recordKey(target))) {
+    const key = recordKey(target);
+    this.clearModeWait(key);
+    if (this.records.delete(key)) {
       this.publish();
     }
   }
@@ -377,8 +400,24 @@ export class RestartStateStore {
     return undefined;
   }
 
+  private waitForMode(record: RestartRecord): void {
+    const key = recordKey(record);
+    if (this.modeWaits.has(key)) return;
+    const timer = setTimeout(() => this.set({ ...record, status: "ended" }), MUSE_MODE_WAIT_MS);
+    this.modeWaits.set(key, timer);
+  }
+
+  private clearModeWait(key: string): void {
+    const timer = this.modeWaits.get(key);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.modeWaits.delete(key);
+  }
+
   private set(record: RestartRecord): void {
-    this.records.set(recordKey(record), record);
+    const key = recordKey(record);
+    if (record.status !== "switching") this.clearModeWait(key);
+    this.records.set(key, record);
     this.publish();
   }
 

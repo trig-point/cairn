@@ -1224,11 +1224,12 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg.bypass;
   }
 
-  /** False while no connector is attached or its hello did not say it reads Muse conversations. */
+  /** Whether the attached connector can switch Muse permission modes. */
   public museSwitchFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.museSwitch === true;
   }
 
+  /** False while no connector is attached or its hello did not say it reads Muse conversations. */
   public museReadFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.museRead === true;
   }
