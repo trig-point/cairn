@@ -41,15 +41,17 @@ export class MuseSessions {
   private readonly folder: string;
   private readonly isAlive: (pid: number) => boolean;
   public readonly platform: NodeJS.Platform;
+  public readonly clock: () => number;
   private socket: string | undefined;
   private unreadSaid = false;
   /** The connector's diagnostics, set where its sync is made. */
   public diagnose: (message: string, error: unknown) => void = () => undefined;
 
   public constructor(isAlive: (pid: number) => boolean = isProcessAlive, dataHome?: string,
-    platform: NodeJS.Platform = "darwin") {
+    platform: NodeJS.Platform = "darwin", clock: () => number = () => performance.now()) {
     this.isAlive = isAlive;
     this.platform = platform;
+    this.clock = clock;
     this.folder = museConversations(dataHome).folder;
   }
 
@@ -91,9 +93,9 @@ export class MuseSessions {
     return last?.pid === pane.pid && last.startedAtMs === pane.startedAtMs && last.conversation === conversation;
   }
 
-  public reportWindows(pane: MuseProcess, conversation: string | null): boolean {
+  public reportWindows(pane: MuseProcess, conversation: string | null, observedAt: number): boolean {
     const changed = !this.matchesWindows(pane, conversation);
-    this.windows.set(pane.terminalId, { ...pane, conversation, readAt: performance.now() });
+    this.windows.set(pane.terminalId, { ...pane, conversation, readAt: observedAt });
     return changed;
   }
 
@@ -112,7 +114,7 @@ export class MuseSessions {
   private current(terminalId: string): string | null | undefined {
     if (this.platform === "win32") {
       const last = this.windows.get(terminalId);
-      return last !== undefined && performance.now() - last.readAt <= WINDOWS_MUSE_ANSWER_AGE_MS
+      return last !== undefined && this.clock() - last.readAt <= WINDOWS_MUSE_ANSWER_AGE_MS
         ? this.shownWindows(terminalId) : undefined;
     }
     const entry = this.entries.get(terminalId);
@@ -154,7 +156,7 @@ export class MuseSessions {
 
   private stamp<Row>(row: Row, proven = (terminalId: string): string | null | undefined =>
     this.platform === "win32" ? this.shownWindows(terminalId) : this.conversation(terminalId)): Row {
-    return withMuseSession(row as never, proven) as Row;
+    return withMuseSession(row as never, proven, this.platform === "win32") as Row;
   }
 
   /** The one place an answer of Herdr's gains the conversation. */
@@ -258,7 +260,6 @@ export interface MuseSessionSyncOptions {
   readonly procRoot?: string;
   readonly windowsTable?: (signal?: AbortSignal) => Promise<readonly ProcessTableRow[]>;
   readonly windowsReader?: GeminiLockOptions["windowsReader"];
-  readonly clock?: () => number;
 }
 
 /** Gemini's sync for Muse: the same readings, with the report going to the connector's own map. */
@@ -322,8 +323,8 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
           return panes.map(pane => ({ pane, lock: locks.get(pane.pid) ?? "unknown" }));
         },
         matches: (pane, lock) => muse.matchesWindows(pane, lock),
-        publish: (pane, lock) => muse.reportWindows(pane, lock),
-        ...(options.clock === undefined ? {} : { clock: options.clock }),
+        publish: (pane, lock, observedAt) => muse.reportWindows(pane, lock, observedAt),
+        clock: muse.clock,
       },
     }),
     // Muse has no list of saved conversations, no route to record and no name that a report drops.

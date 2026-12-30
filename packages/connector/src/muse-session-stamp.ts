@@ -11,13 +11,18 @@ export function museTuple(conversation: string): ProviderTuple {
 /**
  * The listed agent with the session its Muse was proven to hold. Only a Muse row changes, and the
  * session is replaced rather than added, so applying this twice is applying it once. `null` is a
- * proven absence; `undefined` leaves the row as it is.
+ * proven absence. Windows callers omit the raw null until a presence read confirms it.
  */
 export function withMuseSession(
-  agent: RawAgentSnapshot, proven: (terminalId: string) => string | null | undefined,
+  agent: RawAgentSnapshot, proven: (terminalId: string) => string | null | undefined, omitUnprovenNull = false,
 ): RawAgentSnapshot {
   if (agent.agent !== herdrAgentKindFor("muse")) return agent;
   const conversation = proven(agent.terminal_id);
-  if (conversation === undefined) return agent;
+  if (conversation === undefined) {
+    if (!omitUnprovenNull || agent.agent_session !== null) return agent;
+    const unproven = { ...agent };
+    delete unproven.agent_session;
+    return unproven;
+  }
   return { ...agent, agent_session: conversation === null ? null : museTuple(conversation) };
 }

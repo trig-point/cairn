@@ -126,14 +126,17 @@ void test("two Windows Muse launch terminals share one CIM read and verify their
   const secondBirth = "2026-12-30T05:43:14.4369460Z";
   const rows = parseWindowsProcessTable(JSON.stringify([
     { ProcessId: 101, ParentProcessId: 1, Name: "pwsh.exe", CreationDate: "2026-12-30T05:43:01Z" },
-    { ProcessId: 102, ParentProcessId: 101, Name: "Muse-bin-1.5.5-R11585.1.EXE", CreationDate: firstBirth },
+    { ProcessId: 102, ParentProcessId: 101, Name: "Muse-bin-1.5.5-R11585.1.EXE", CreationDate: firstBirth, CommandLine: '"C:\\Program Files\\Muse\\Muse-bin-1.5.5.exe" --yolo' },
     { ProcessId: 201, ParentProcessId: 1, Name: "pwsh.exe", CreationDate: "2026-12-30T05:43:02Z" },
     { ProcessId: 202, ParentProcessId: 201, Name: "muse-bin-1.5.5-R11585.1.exe", CreationDate: secondBirth },
   ]));
   assert.ok(rows);
   let reads = 0;
   const reader = new AgentProcessReader({
-    readProcessInfo: paneId => Promise.resolve({ shell_pid: paneId === "w1:p1" ? 101 : 201 }),
+    readProcessInfo: paneId => {
+      const shellPid = paneId === "w1:p1" ? 101 : 201;
+      return Promise.resolve({ shell_pid: shellPid, foreground_processes: [{ pid: shellPid, argv: ["pwsh.exe"] }] });
+    },
     readStartedAtMs: pid => Promise.resolve(windowsStartTime(pid === 102
       ? "2026-12-30T05:43:13.4369469Z" : "2026-12-30T05:43:14.4369470Z")),
     readWindowsMuseTable: () => {
@@ -149,6 +152,7 @@ void test("two Windows Muse launch terminals share one CIM read and verify their
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(reads, 1);
   assert.deepEqual(reader.readingFor("term-1")?.process, { pid: 102, startedAtMs: windowsStartTime(firstBirth) });
+  assert.equal(reader.readingFor("term-1")?.bypassLaunch, true);
   assert.equal(reader.readingFor("term-2"), undefined);
 });
 

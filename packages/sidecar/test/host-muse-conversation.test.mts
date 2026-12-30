@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { AgentProcessReader, resolveAgentIdentitiesPath } from "@cairn/connector";
+import { parseHerdrAgentListResponse } from "@cairn/herdr-client";
+import { AgentProcessReader, MuseSessions, resolveAgentIdentitiesPath } from "@cairn/connector";
 import type {
   DaemonFeedSource,
   FeedEventListener,
@@ -114,7 +115,18 @@ void test("explicit no-session and a Herdr reconnect discard the host Muse conve
   const { herdr, connector, served } = await world(context);
   connector.list(row(FIRST));
   connector.dropLink();
-  connector.list({ ...row(), agent_session: null });
+  const restarted = new MuseSessions(() => true, undefined, "win32");
+  const parsed = parseHerdrAgentListResponse({ result: { type: "agent_list", agents: [row()] } });
+  assert.equal(parsed[0]?.agent_session, null);
+  const send = () => {
+    const event = restarted.shown({ event: "agent.list", agents: parsed });
+    assert.equal(event.event, "agent.list");
+    connector.list(...event.agents);
+  };
+  send();
+  assert.equal(served()?.sessionId, FIRST, "the first parsed list from a restarted connector has no proof");
+  restarted.reportWindows({ terminalId: row().terminal_id, pid: process.pid, startedAtMs: 1_000 }, null, performance.now());
+  send();
   assert.equal(served()?.sessionId, null);
   connector.list(row(SECOND));
   herdr.dropLink();

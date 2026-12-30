@@ -9,6 +9,7 @@ export type ProcessTableRow =
       /** The `ps` state letters; Windows has none. */
       state: string | undefined;
       basename: string;
+      commandLine?: string;
     }>
   | Readonly<{
       kind: "unread";
@@ -104,7 +105,8 @@ function parseWindowsRow(value: unknown): ProcessTableRow {
   if (basename === undefined) {
     return unread("Name is empty");
   }
-  return { kind: "valid", pid, parentPid, startedAtMs, state: undefined, basename };
+  return { kind: "valid", pid, parentPid, startedAtMs, state: undefined, basename,
+    ...(typeof record.CommandLine === "string" ? { commandLine: record.CommandLine } : {}) };
 }
 
 /** The `'o'` format of a UTC DateTime, `yyyy-MM-ddTHH:mm:ss.fffffffZ`, truncated to the microsecond. */

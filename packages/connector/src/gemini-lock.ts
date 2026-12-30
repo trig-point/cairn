@@ -141,7 +141,8 @@ async function readWindowsMuseLocks(pids: readonly number[], muse: { home: strin
   const classifications = new Map(await Promise.all([...unique].map(async path => {
     try {
       const components = win32.relative(folder, path).split(win32.sep);
-      const [year, month, day, sessionId, file] = components;
+      const [year, month, day, rawId, file] = components;
+      const sessionId = rawId?.toLowerCase();
       if (components.length !== 5 || !/^\d{4}$/u.test(year ?? "") || !/^\d{2}$/u.test(month ?? "")
         || !/^\d{2}$/u.test(day ?? "") || !isResumeSessionId(sessionId) || file !== ".session.lock") {
         throw new Error("Unexpected Muse presence path");
@@ -159,7 +160,7 @@ async function readWindowsMuseLocks(pids: readonly number[], muse: { home: strin
     const root = tree?.[0];
     if (tree === undefined || root === undefined || before === undefined) return [pid, "unknown"];
     if (typeof before === "string") return [pid, before];
-    if (confirmed !== undefined && before.length > 0) {
+    if (confirmed !== undefined) {
       const after = pathsFor(tree, confirmed);
       if (typeof after === "string") return [pid, after];
       if (after.length !== before.length || after.some((path, index) => path !== before[index])) return [pid, "unknown"];

@@ -615,7 +615,8 @@ function museProcessReader(config: CairnConfig, daemonClient: HerdrDaemonClient,
       maxBufferBytes: connector.uplink.processTableMaxBufferBytes,
     }),
     ...(platform === "win32" ? { readWindowsMuseTable: async () => {
-      const table = await readWindowsProcessTable(limit, connector.uplink.processTableMaxBufferBytes, new AbortController().signal);
+      const table = await readWindowsProcessTable(limit, connector.uplink.processTableMaxBufferBytes,
+        new AbortController().signal, { museCommandLines: true });
       if (table.kind === "failed") throw new Error(table.detail);
       return table.rows;
     } } : {}),

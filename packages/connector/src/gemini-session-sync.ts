@@ -43,7 +43,7 @@ export interface GeminiSessionSyncOptions {
   readonly windowsMuse?: {
     read: (agents: readonly GeminiListedAgent[], signal: AbortSignal) =>
       Promise<readonly { pane: GeminiForeground & { paneId: string }; lock: WindowsMuseLock }[]>;
-    publish: (pane: GeminiForeground, conversation: string | null) => boolean;
+    publish: (pane: GeminiForeground, conversation: string | null, observedAt: number) => boolean;
     matches: (pane: GeminiForeground, conversation: string | null) => boolean;
     clock?: () => number;
   };
@@ -332,18 +332,20 @@ export class GeminiSessionSync {
       this.panes.set(agent.paneId, { ...agent, again: false, emptyLeft: 0, recheckAt: next });
     }
     const { read, publish, matches } = this.options.windowsMuse;
+    const results = await read(agents, this.windowsRead.signal);
+    const observedAt = this.options.windowsMuse.clock?.() ?? performance.now();
     let reported = false;
-    for (const { pane, lock } of await read(agents, this.windowsRead.signal)) {
+    for (const { pane, lock } of results) {
       if (epoch !== this.epoch) return;
-      if (typeof lock === "string" || lock.startedAtMs !== pane.startedAtMs) continue;
-      const conversation = "kind" in lock ? null : lock.conversation;
+      if (typeof lock === "string" || "kind" in lock || lock.startedAtMs !== pane.startedAtMs) continue;
+      const { conversation } = lock;
       if (!matches(pane, conversation)) {
         const now = await this.options.foreground(pane.paneId);
         if (epoch !== this.epoch) return;
         if (now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.startedAtMs !== pane.startedAtMs) continue;
       }
       if (this.windowsMusePanes.get(pane.paneId) !== pane.terminalId) continue;
-      reported = publish(pane, conversation) || reported;
+      reported = publish(pane, conversation, observedAt) || reported;
       this.panes.set(pane.paneId, { terminalId: pane.terminalId, session: conversation ?? undefined,
         again: false, emptyLeft: 0, recheckAt: next });
     }

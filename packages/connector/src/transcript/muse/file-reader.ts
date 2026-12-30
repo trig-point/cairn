@@ -22,8 +22,15 @@ export async function museSessionLane(museHome: string, sessionId: string, folde
     const lines = buffer.toString("utf8", 0, bytesRead).split("\n");
     // Muse writes the side header as sequence 2, before the main session's start event can appear.
     for (const line of lines.slice(0, -1)) {
-      const record: unknown = JSON.parse(line);
-      if (!isRecord(record) || !isRecord(record.stream) || record.stream.id !== sessionId) continue;
+      let record: unknown;
+      try {
+        record = JSON.parse(line);
+      } catch (error: unknown) {
+        if (!(error instanceof SyntaxError)) throw error;
+        continue;
+      }
+      if (!isRecord(record) || !isRecord(record.stream) || typeof record.stream.id !== "string"
+        || record.stream.id.toLowerCase() !== sessionId) continue;
       if (record.sequence === 2 && record.record_type === "session.side.started" && isRecord(record.payload)
         && isRecord(record.payload.side_lane) && record.payload.side_lane.kind === "side") return "side_lane";
       if (record.payload_type === "session.started") return "main";

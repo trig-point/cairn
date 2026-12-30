@@ -1,5 +1,6 @@
 import type { RawAgentSnapshot, RawFeedEvent } from "@cairn/contract/fleet";
 import { supportedAgentKindFor } from "@cairn/contract";
+import { windowsCommandLineArguments } from "@cairn/host-service";
 
 import type { AgentIdentityStoreRead, ProcessIdentity } from "./agent-identities.ts";
 import { hasReadableLaunch, listedTuple, type ProcessReading } from "./agent-identity-binder.ts";
@@ -118,13 +119,16 @@ export class AgentProcessReader {
   async #readWindowsMuse(paneId: string, museTable: () => Promise<readonly ProcessTableRow[]>) {
     const info = await this.#options.readProcessInfo(paneId);
     if (typeof info !== "object" || info === null) return undefined;
-    const { shellPid, foreground } = paneProcessInfoFrom(info as Record<string, unknown>);
+    const { shellPid } = paneProcessInfoFrom(info as Record<string, unknown>);
     if (shellPid === undefined) return undefined;
-    const candidate = windowsMuseIdentity(await museTable(), shellPid);
+    const rows = await museTable();
+    const candidate = windowsMuseIdentity(rows, shellPid);
     if (candidate?.kind !== "identified") return undefined;
     const birth = await this.readBirth(candidate.pid);
     if (birth?.startedAtMs !== candidate.startedAtMs) return undefined;
-    const argv = foreground.find(row => row.pid === candidate.pid)?.argv;
+    const row = rows.find(row => row.pid === candidate.pid);
+    const commandLine = row?.kind === "valid" ? row.commandLine : undefined;
+    const argv = commandLine === undefined ? undefined : windowsCommandLineArguments(commandLine).slice(1);
     const flags = bypassLaunchFlags("muse");
     const bypassLaunch = argv !== undefined && flags !== undefined && flags.every(flag => argv.includes(flag));
     return { process: birth, bypassLaunch };

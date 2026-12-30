@@ -4112,7 +4112,7 @@
     },
     "scripts/host-deploy-go.mts": {
       "count": 20,
-      "reason": "encodedInvocation in hostJson (5); finish in main (2); hostJson in finish; hostJson in main (5); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
+      "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in finish; hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
       "count": 117,

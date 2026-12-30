@@ -25,15 +25,16 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
 }, async context => {
   const dataHome = await mkdtemp(join(tmpdir(), "muse-windows-sync-"));
   context.after(async () => await rm(dataHome, { recursive: true, force: true }));
-  const muse = new MuseSessions(() => true, dataHome, "win32");
+  let now = 0;
+  const muse = new MuseSessions(() => true, dataHome, "win32", () => now);
   const birth = "2026-12-30T05:43:13.4369460Z";
   const startedAtMs = windowsStartTime(birth)!;
   const raw = { agent: "muse", agent_status: "idle" as const, pane_id: "w1:p1", terminal_id: "t1", workspace_id: "w1" };
   const pane = { paneId: raw.pane_id, terminalId: raw.terminal_id };
   let reads = 0;
   let refreshes = 0;
-  let now = 0;
-  let active: string | undefined = FIRST;
+  let active: readonly string[] = [FIRST];
+  let foregroundDelay = 0;
   let fail = false;
   let replacement = false;
   const gate: { pending?: Promise<void> } = {};
@@ -47,8 +48,10 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   const sync = createMuseSessionSync(muse, {
     dataHome,
     read: method => Promise.resolve(method === "pane.get" ? { pane: raw } : { process_info: { shell_pid: 10 } }),
-    startedAt: () => Promise.resolve(replacement ? startedAtMs + 1 : startedAtMs),
-    clock: () => now,
+    startedAt: () => {
+      now += foregroundDelay;
+      return Promise.resolve(replacement ? startedAtMs + 1 : startedAtMs);
+    },
     refresh: () => { refreshes += 1; },
     onDiagnostic: () => undefined,
     windowsTable: async () => {
@@ -60,8 +63,7 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
       ];
     },
     windowsReader: (_pids, folder) => Promise.resolve(fail ? { failure: { step: "presence", message: "expired" } }
-      : { answer: { rows: [{ Pid: 11, Started: birth, Paths: active === undefined ? []
-        : [join(folder, "2026", "12", "30", active, ".session.lock")] }] } }),
+      : { answer: { rows: [{ Pid: 11, Started: birth, Paths: active.map(id => join(folder, "2026", "12", "30", id, ".session.lock")) }] } }),
   });
   const event = { event: "agent.list" as const, agents: [raw] };
   const shown = () => (muse.shown(event) as typeof event & { agents: Array<{ agent_session?: unknown }> }).agents[0]?.agent_session;
@@ -69,18 +71,25 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   const recheck = () => { now += 2_000; return observe(); };
   await observe();
   assert.deepEqual(shown(), museTuple(FIRST));
+  active = [FIRST, SECOND];
+  await recheck();
+  assert.deepEqual(shown(), museTuple(FIRST), "two main locks leave the proven binding intact");
   fail = true;
   await recheck();
   assert.deepEqual(shown(), museTuple(FIRST));
   fail = false;
-  active = SECOND;
+  active = [SECOND];
   replacement = true;
   await recheck();
   assert.deepEqual(shown(), museTuple(FIRST));
   replacement = false;
+  foregroundDelay = 10_001;
   await recheck();
+  foregroundDelay = 0;
   assert.deepEqual(shown(), museTuple(SECOND));
-  active = undefined;
+  assert.equal((muse.answer("agent.get", { agent: raw }).agent as typeof raw & { agent_session?: unknown }).agent_session,
+    undefined, "a scan can age out before the foreground recheck lets it publish");
+  active = [];
   await recheck();
   assert.equal(shown(), null);
   assert.equal((muse.answer("agent.get", { agent: raw }).agent as typeof raw & { agent_session?: unknown }).agent_session, null);
@@ -89,7 +98,7 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   assert.deepEqual({ reads, refreshes }, idle);
   const paused = Promise.withResolvers<void>();
   gate.pending = paused.promise;
-  active = FIRST;
+  active = [FIRST];
   const oldPass = recheck();
   const concurrent = observe();
   assert.equal(oldPass, concurrent, "a list during the recheck shares the in-flight pass");

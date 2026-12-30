@@ -463,6 +463,7 @@ export async function buildConnector(
   shutdown = new ShutdownBudget(undefined, (error) => writeDiagnostic("connector shutdown failed", error)),
   runtime: Readonly<{
     agentCli?: CodexCatalogRunnerOptions;
+    readHarnessVersion?: ConstructorParameters<typeof HarnessProbe>[0]["readVersion"];
     corpusApprovalAccessKeySet?: AccessVerifierOptions["keySet"];
     keepaliveTimer?: UplinkTimer;
     stopReviewGateway?: () => void | Promise<void>;
@@ -477,7 +478,7 @@ export async function buildConnector(
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
-  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute, onMoveQuestion, onMoveDisconnect,
+  const { agentCli, readHarnessVersion, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute, onMoveQuestion, onMoveDisconnect,
     reviewAdmissionService = installedReviewAdmissionService,
     verifyClaudeResume = verifyMemberClaudeResume,
     prepareClaudeResume = prepareMemberClaudeResume,
@@ -598,7 +599,7 @@ export async function buildConnector(
     releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     ...harnessHomes(connectorConfig.transcript, process.env, homedir()),
     routeSources: () => routeSourcesFrom(launchRouteTable, gatewayPorts),
-    readVersion: (kind, signal) => readAgentVersion(kind, { ...serviceProbeOptions, signal, shareLookup: true }),
+    readVersion: readHarnessVersion ?? ((kind, signal) => readAgentVersion(kind, { ...serviceProbeOptions, signal, shareLookup: true })),
     serviceEnvironment: environment,
     windowsHarnessPort,
     requestPaneProbe: () => { environmentProbe.refreshSoon(); },
@@ -670,7 +671,7 @@ export async function buildConnector(
   const processReader = createAgentProcessReader(processTablePlatform, readPaneProcessInfo, {
     readWindowsMuseTable: async () => {
       const table = await readWindowsProcessTable(config.input.daemonCallDeadlineMilliseconds,
-        connectorConfig.uplink.processTableMaxBufferBytes, new AbortController().signal);
+        connectorConfig.uplink.processTableMaxBufferBytes, new AbortController().signal, { museCommandLines: true });
       if (table.kind === "failed") throw new Error(table.detail);
       return table.rows;
     },
