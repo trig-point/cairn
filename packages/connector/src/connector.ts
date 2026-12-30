@@ -2709,11 +2709,10 @@ export class FleetConnector {
     }
     if (stamped.sessionRotations.length > 0) {
       processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
-        heldNow: () => {
-          if (process.platform !== "win32") return this.geminiSessions?.lastHeld(rotation.launchTerminalId);
-          const reading = this.geminiSessions?.readingFor(rotation.launchTerminalId, rotation.launchProcess.pid);
-          return typeof reading === "object" && reading.startedAtMs === rotation.launchProcess.startedAtMs ? reading.conversation : undefined;
-        } })));
+        heldNow: process.platform === "win32"
+          ? this.geminiSessions?.holdForRotation(rotation.launchTerminalId, rotation.launchProcess) ?? (() => undefined)
+          : () => this.geminiSessions?.lastHeld(rotation.launchTerminalId),
+      })));
     }
     // A process is called gone only on a fresh list whose own changes are in the store.
     if (event.event === "agent.list" && panes !== undefined && !early && store.kind === "ok") {

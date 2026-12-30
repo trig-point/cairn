@@ -830,7 +830,8 @@ async function readWithSharedPowerShell(operation: string, body: string, timeout
   const shared = currentSharedPowerShell();
   if (shared === undefined) return { failure: { step: operation, message: "The shared PowerShell helper is unavailable" } };
   const limit = new AbortController();
-  const cancellation = signal === undefined ? limit.signal : AbortSignal.any([limit.signal, signal]);
+  const scoped = currentWindowsScriptSignal();
+  const cancellation = AbortSignal.any([limit.signal, ...(scoped === undefined ? [] : [scoped]), ...(signal === undefined ? [] : [signal])]);
   let timer: NodeJS.Timeout | undefined;
   let expiresAt: number | undefined;
   try {
@@ -838,7 +839,7 @@ async function readWithSharedPowerShell(operation: string, body: string, timeout
       expiresAt = performance.now() + timeoutMs;
       timer = setTimeout(() => limit.abort(), timeoutMs);
     });
-    if ("failure" in result) return result.beforeDispatch && signal?.aborted ? "skipped" : result;
+    if ("failure" in result) return result.beforeDispatch && cancellation.aborted ? "skipped" : result;
     if (expiresAt === undefined || performance.now() >= expiresAt || cancellation.aborted) {
       return { failure: { step: operation, message: "The shared PowerShell read expired" } };
     }
@@ -856,6 +857,7 @@ public static class CairnPresenceFiles {
   const uint ReadAttributes = 0x80, ShareReadWriteDelete = 7, OpenExisting = 3, OpenReparsePoint = 0x00200000;
   const uint GenericRead = 0x80000000, FileTypeDisk = 1, QueryLimitedInformation = 0x1000;
   const int FileProcessIdsUsingFileInformation = 47, LockViolation = 33, HandleEof = 38;
+  const int FileNotFound = 2, PathNotFound = 3;
 
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
@@ -867,6 +869,8 @@ public static class CairnPresenceFiles {
   static extern bool GetProcessTimes(SafeFileHandle process, out long start, out long exited, out long kernel, out long user);
   [StructLayout(LayoutKind.Sequential)]
   struct IoStatus { public IntPtr Status; public UIntPtr Information; }
+  [StructLayout(LayoutKind.Sequential)]
+  struct FileProcessIds { public uint Count; public UIntPtr FirstPid; }
   [DllImport("ntdll.dll")]
   static extern int NtQueryInformationFile(SafeFileHandle file, out IoStatus io, byte[] buffer, uint length, int infoClass);
 
@@ -881,6 +885,7 @@ public static class CairnPresenceFiles {
     if (file.IsInvalid) {
       int error = Marshal.GetLastWin32Error();
       file.Dispose();
+      if (error == FileNotFound || error == PathNotFound) return null;
       throw new Win32Exception(error);
     }
     return file;
@@ -898,19 +903,21 @@ public static class CairnPresenceFiles {
 
   static void ReadFileOwners(string path, int helper, Dictionary<int, Reading> readings, byte[] buffer) {
     using (var contents = Open(path, GenericRead)) {
-      if (!Locked(contents)) return;
+      if (contents == null || !Locked(contents)) return;
       using (var file = Open(path, ReadAttributes)) {
+        if (file == null) return;
         IoStatus io;
         int status = NtQueryInformationFile(file, out io, buffer, (uint)buffer.Length, FileProcessIdsUsingFileInformation);
         if (status != 0) throw new System.IO.IOException("Presence PID query failed: " + status.ToString("X8"));
-        int count = BitConverter.ToInt32(buffer, 0);
+        uint count = BitConverter.ToUInt32(buffer, 0);
+        int firstPid = Marshal.OffsetOf(typeof(FileProcessIds), "FirstPid").ToInt32();
         ulong size = io.Information.ToUInt64();
-        if (count < 0 || ((ulong)count + 1) * (ulong)IntPtr.Size > size || size > (ulong)buffer.Length)
+        if ((ulong)firstPid + count * (ulong)IntPtr.Size > size || size > (ulong)buffer.Length)
           throw new System.IO.IOException("Incomplete presence PID list");
         if (!Locked(contents)) throw new System.IO.IOException("The presence lock moved during the read");
         var owners = new HashSet<int>();
         for (int index = 0; index < count; index++) {
-          int offset = (index + 1) * IntPtr.Size;
+          int offset = firstPid + index * IntPtr.Size;
           long pid = IntPtr.Size == 8 ? BitConverter.ToInt64(buffer, offset) : BitConverter.ToUInt32(buffer, offset);
           if (pid > 0 && pid <= Int32.MaxValue && pid != helper) owners.Add((int)pid);
         }
@@ -954,8 +961,10 @@ public static class CairnPresenceFiles {
 export function readWindowsPresence(pids: readonly number[], folder: string, ending: string, timeoutMs: number, signal?: AbortSignal): Promise<ScriptOutcome | "skipped"> {
   return readWithSharedPowerShell("presence-locks", `
 if (-not ('CairnPresenceFiles' -as [type])) { Add-CairnType -TypeDefinition '${PRESENCE_FILES}' }
-$rows = [CairnPresenceFiles]::Read(${quote(folder)}, ${quote(ending)}, $PID, [int[]]@(${pids.join(",")}))
-Emit @{ rows = @($rows) }`, timeoutMs, signal);
+$rows = @([CairnPresenceFiles]::Read(${quote(folder)}, ${quote(ending)}, $PID, [int[]]@(${pids.join(",")})) | ForEach-Object {
+  @{ Pid = $_.Pid; Started = $_.Started; Paths = @($_.Paths) }
+})
+Emit @{ rows = $rows }`, timeoutMs, signal);
 }
 
 // One definition for every script: Add-Type refuses a second, different definition of the same type in a shared session.

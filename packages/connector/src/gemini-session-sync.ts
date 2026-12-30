@@ -158,6 +158,7 @@ export class GeminiSessionSync {
   private missed = false;
   private readonly diagnosed = new Set<string>();
   private readonly remembered = new Set<string>();
+  private readonly pendingNames = new Map<string, { key: string; name: string }>();
   private epoch = 0;
   private windowsRead = new AbortController();
   private savedNow: { readonly ids: Pick<ReadonlySet<string>, "has"> | undefined } | undefined;
@@ -196,6 +197,17 @@ export class GeminiSessionSync {
   public readingFor(terminalId: string, pid: number): HeldConversation {
     const read = this.started.get(terminalId);
     return !this.unread.has(terminalId) && read?.pid === pid ? { conversation: read.conversation, startedAtMs: read.atMs } : "unknown";
+  }
+
+  /** A queued rotation can outlive the process whose conversation it records. */
+  public holdForRotation(terminalId: string, launch: Pick<GeminiForeground, "pid" | "startedAtMs">): () => string | undefined {
+    const epoch = this.epoch;
+    const current = () => {
+      const reading = this.readingFor(terminalId, launch.pid);
+      return typeof reading === "object" && reading.startedAtMs === launch.startedAtMs ? reading.conversation : undefined;
+    };
+    const confirmed = current();
+    return () => epoch === this.epoch ? current() ?? confirmed : undefined;
   }
 
   public async windowsGatewayBack(pane: GeminiRouteProcess, conversation: string): Promise<boolean> {
@@ -239,6 +251,7 @@ export class GeminiSessionSync {
     this.started.clear();
     this.diagnosed.clear();
     this.remembered.clear();
+    this.pendingNames.clear();
     this.folder = undefined;
     this.missed = false;
     this.summaries = undefined;
@@ -297,6 +310,7 @@ export class GeminiSessionSync {
     const terminals = new Set(agents.map((agent) => agent.terminalId));
     for (const terminalId of this.held.keys()) if (!terminals.has(terminalId)) this.held.delete(terminalId);
     for (const terminalId of this.started.keys()) if (!terminals.has(terminalId)) this.started.delete(terminalId);
+    for (const terminalId of this.pendingNames.keys()) if (!terminals.has(terminalId)) this.pendingNames.delete(terminalId);
   }
 
   /** The panes whose lock is read on this list. */
@@ -422,6 +436,11 @@ export class GeminiSessionSync {
     const { paneId, terminalId, pid, startedAtMs } = pane;
     const settle = () => { state.emptyLeft = 0; };
     const key = JSON.stringify([terminalId, pid, startedAtMs, conversation]);
+    const pending = this.pendingName(terminalId, key);
+    if (conversation === pane.session && pending !== undefined) {
+      if (await this.restoreWindowsName(pane, conversation, pending, epoch)) settle();
+      return false;
+    }
     const still = async () => {
       const same = await this.stillWindows(paneId, pane, conversation, epoch);
       if (!same && epoch === this.epoch) this.unread.add(terminalId);
@@ -438,12 +457,35 @@ export class GeminiSessionSync {
     if (!await still()) return false;
     if (!route()) { settle(); return false; }
     if (conversation === pane.session) { this.remembered.add(key); settle(); return false; }
-    const name = await this.options.listedName(paneId, terminalId);
+    const name = await this.options.listedName(paneId, terminalId) ?? pending;
     if (!await still()) return false;
-    await this.reportNamed(pane, conversation, name, { epoch });
+    await this.reportWindows(pane, conversation, key, name, epoch);
     if (epoch !== this.epoch || (await this.options.foreground(paneId))?.session !== conversation) return false;
     this.remembered.add(key);
-    settle();
+    if (!this.pendingNames.has(terminalId)) settle();
+    return true;
+  }
+
+  private pendingName(terminalId: string, key: string): string | undefined {
+    const pending = this.pendingNames.get(terminalId);
+    if (pending?.key === key) return pending.name;
+    this.pendingNames.delete(terminalId);
+    return undefined;
+  }
+
+  private async reportWindows(pane: GeminiForeground & { paneId: string }, conversation: string, key: string,
+    name: string | undefined, epoch: number): Promise<void> {
+    const { paneId, terminalId } = pane;
+    if (name !== undefined) this.pendingNames.set(terminalId, { key, name });
+    try { await this.options.report(paneId, conversation); }
+    finally {
+      if (name !== undefined && epoch === this.epoch) await this.restoreWindowsName(pane, conversation, name, epoch);
+    }
+  }
+
+  private async restoreWindowsName(pane: GeminiForeground & { paneId: string }, conversation: string, name: string, epoch: number): Promise<boolean> {
+    if (!await this.keepName(pane, conversation, name, epoch) || epoch !== this.epoch) return false;
+    this.pendingNames.delete(pane.terminalId);
     return true;
   }
 
@@ -515,7 +557,7 @@ export class GeminiSessionSync {
     }
     if (epoch !== this.epoch) return false;
     const name = await this.options.listedName(pane.paneId, pane.terminalId);
-    await this.reportNamed(pane, conversation, name, { holderPids });
+    await this.reportNamed(pane, conversation, name, holderPids);
     const listed = (await this.options.foreground(pane.paneId))?.session;
     if (listed !== conversation) {
       // Herdr answers ok to a report it ignored.
@@ -526,19 +568,19 @@ export class GeminiSessionSync {
   }
 
   private async reportNamed(pane: GeminiForeground & { paneId: string }, conversation: string, name: string | undefined,
-    { epoch, holderPids }: { epoch?: number; holderPids?: readonly number[] | undefined }): Promise<void> {
+    holderPids?: readonly number[]): Promise<void> {
     try {
       if (holderPids === undefined) await this.options.report(pane.paneId, conversation);
       else await this.options.report(pane.paneId, conversation, holderPids);
     }
     finally {
       // A report can throw after Herdr applied it, and the name is gone then too.
-      if (name !== undefined && (epoch === undefined || epoch === this.epoch)) await this.keepName(pane, conversation, name, epoch);
+      if (name !== undefined) await this.keepName(pane, conversation, name);
     }
   }
 
   /** Cairn finds an agent by this name. A failure is said once, and the report stands. */
-  private async keepName(pane: GeminiForeground & { paneId: string }, conversation: string, name: string, epoch?: number): Promise<void> {
+  private async keepName(pane: GeminiForeground & { paneId: string }, conversation: string, name: string, epoch?: number): Promise<boolean> {
     const { paneId } = pane;
     const lost = `${this.label} pane ${paneId}: the agent may not be listed as ${name} any more.`;
     try {
@@ -550,13 +592,23 @@ export class GeminiSessionSync {
           return now?.terminalId === pane.terminalId && now.pid === pane.pid && now.startedAtMs === pane.startedAtMs && now.session === conversation;
         },
         listedName: async () => await this.options.listedName(paneId, pane.terminalId),
-        rename: async () => await this.options.rename(paneId, name),
+        rename: async () => {
+          if (epoch === undefined || epoch === this.epoch) await this.options.rename(paneId, name);
+        },
       });
       // Its own sentence, so that a later failed rename is still logged.
-      if (done === "other") this.onDiagnosticOnce(`${this.label} pane ${paneId}: not renamed to ${name}.`, new Error("The pane does not show the reported agent and conversation."));
-      if (done === "renamed" && await this.options.listedName(paneId, pane.terminalId) !== name) this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
+      if (done === "other") {
+        this.onDiagnosticOnce(`${this.label} pane ${paneId}: not renamed to ${name}.`, new Error("The pane does not show the reported agent and conversation."));
+        return false;
+      }
+      if (done === "renamed" && await this.options.listedName(paneId, pane.terminalId) !== name) {
+        this.onDiagnosticOnce(lost, new Error("The listing did not follow the rename."));
+        return false;
+      }
+      return true;
     } catch (error: unknown) {
       this.onDiagnosticOnce(lost, error);
+      return false;
     }
   }
 }

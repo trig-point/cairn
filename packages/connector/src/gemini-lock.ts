@@ -79,17 +79,19 @@ async function readWindowsLocks(pids: readonly number[], options: GeminiLockOpti
     resolved, ".lock", options.timeoutMs ?? 2_000, options.signal);
   const held = new Map<number, HeldConversation>(pids.map(pid => [pid, result === "skipped" ? "skipped" : "unknown"]));
   if (result === "skipped") return held;
-  if ("failure" in result || !Array.isArray(result.answer.rows)) {
+  const rows = "answer" in result ? result.answer?.rows : undefined;
+  if ("failure" in result || typeof rows !== "object" || rows === null) {
     options.onDiagnostic?.("Gemini presence files not read.", "failure" in result ? result.failure : new Error("Incomplete Windows presence answer"));
     return held;
   }
   const seen = new Set<number>();
-  const rows: readonly unknown[] = result.answer.rows;
-  for (const row of rows) {
+  const entries: readonly unknown[] = Array.isArray(rows) ? rows : [rows];
+  for (const row of entries) {
     if (typeof row !== "object" || row === null) continue;
-    const { Pid: pid, Started: started, Paths: paths } = row as Record<string, unknown>;
+    const { Pid: pid, Started: started, Paths: rawPaths } = row as Record<string, unknown>;
     if (typeof pid !== "number" || !held.has(pid)) continue;
     const startedAtMs = windowsStartTime(started);
+    const paths = typeof rawPaths === "string" ? [rawPaths] : rawPaths;
     if (seen.has(pid) || startedAtMs === undefined || !Array.isArray(paths)
       || !paths.every((path: unknown) => typeof path === "string" && win32.isAbsolute(path))) held.set(pid, "unknown");
     else {
@@ -300,15 +302,17 @@ function heldIn(files: readonly string[], folder: string, ending: string, idsOnl
   const normalize = (path: string) => win32.normalize(path).toLowerCase();
   const path = windows ? win32 : { basename, dirname };
   const parent = windows ? normalize(folder) : folder;
-  const held = new Set<string>();
+  const held = new Map<string, string>();
   for (const entry of files) {
     const file = windows ? normalize(entry) : entry;
-    const name = path.basename(file, ending);
-    if (path.dirname(file) === parent && file.endsWith(ending) && (!idsOnly || isResumeSessionId(name))) held.add(name);
+    if (path.dirname(file) !== parent || !file.endsWith(ending) || held.has(file)) continue;
+    const leaf = path.basename(entry);
+    const name = leaf.slice(0, leaf.length - ending.length);
+    if (!idsOnly || isResumeSessionId(name)) held.set(file, name);
   }
-  const [conversation, second] = held;
+  const [conversation, second] = held.values();
   if (conversation === undefined) return "none";
-  return second === undefined && isResumeSessionId(conversation) ? { conversation } : "unknown";
+  return second === undefined && isResumeSessionId(windows ? conversation.toLowerCase() : conversation) ? { conversation } : "unknown";
 }
 
 /** A pid left out of the answer was not read. */

@@ -22,6 +22,7 @@ function pane(windows = false) {
     takes: true, startedAtMs: 1, terminalId: "term-1", pid: 11, folder: 1, restartAfterRead: false, summaries: 1, lockReadThrows: false,
     busy: false, inFront: true, looks: 0, diagnoses: 0, dbReads: 0, pending: false,
     beforeRead: undefined as (() => void) | undefined, afterRecord: undefined as (() => void) | undefined,
+    afterReport: undefined as (() => void) | undefined,
   };
   const calls: string[] = [];
   const herdr = { name: undefined as string | undefined, refusesRename: false, swaps: "" as "" | "start" | "terminal" | "pid" | "conversation", setByPerson: false, reportThrows: false, renamesTo: undefined as string | undefined };
@@ -57,6 +58,7 @@ function pane(windows = false) {
       if (herdr.swaps === "terminal") state.terminalId = "term-2";
       if (herdr.swaps === "pid") state.pid = 12;
       if (herdr.swaps === "conversation") state.listed = FIRST;
+      state.afterReport?.();
       return herdr.reportThrows ? Promise.reject(new Error("socket closed")) : Promise.resolve();
     },
     listedName: () => Promise.resolve(herdr.name),
@@ -98,6 +100,35 @@ void test("Windows session sync checks the lock and process birth again before w
     `record ${SECOND}`, `report ${SECOND}`, "rename gem",
   ]);
   assert.equal(herdr.name, "gem");
+});
+
+void test("Windows session sync retries a name lost after a successful report and a failed lock reread", async () => {
+  const { state, list, cleared, herdr } = pane(true);
+  herdr.name = "gem";
+  state.afterReport = () => { state.lockReadThrows = true; };
+  cleared();
+  assert.ok((await list()).includes(`report ${SECOND}`));
+  assert.equal(state.listed, SECOND);
+  assert.equal(herdr.name, undefined);
+  state.afterReport = undefined;
+  state.lockReadThrows = false;
+  assert.deepEqual((await list()).filter(call => call.startsWith("report") || call.startsWith("rename")), ["rename gem"]);
+  assert.equal(herdr.name, "gem");
+  assert.deepEqual(await list(), []);
+});
+
+void test("a queued Windows session rotation keeps its proof after agy quits", async () => {
+  const { sync, state, list, cleared } = pane(true);
+  cleared();
+  await list();
+  const launch = { pid: state.pid, startedAtMs: state.startedAtMs };
+  const queued = sync.holdForRotation(state.terminalId, launch);
+  assert.equal(sync.holdForRotation(state.terminalId, { ...launch, startedAtMs: launch.startedAtMs + 1 })(), undefined);
+  await sync.observe([]);
+  assert.equal(sync.readingFor(state.terminalId, launch.pid), "unknown");
+  assert.equal(queued(), SECOND);
+  sync.reset();
+  assert.equal(queued(), undefined);
 });
 
 void test("Windows session sync shares five lists across failures until a change refills them", async () => {

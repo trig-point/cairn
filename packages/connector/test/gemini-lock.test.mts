@@ -23,7 +23,7 @@ void test("the Windows batch normalizes paths and distinguishes incomplete readi
     const first = win32.join(folder, FIRST + ".lock");
     const second = win32.join(folder, SECOND + ".lock");
     return Promise.resolve({ answer: { rows: [
-      { Pid: 11, Started: started, Paths: [first.toUpperCase(), win32.join(folder.toUpperCase(), FIRST + ".lock"), win32.join(folder, "nested", SECOND + ".lock")] },
+      { Pid: 11, Started: started, Paths: [first, first.toUpperCase(), win32.join(folder, "nested", SECOND + ".lock")] },
       { Pid: 12, Started: started, Paths: [first, second] },
       { Pid: 13, Started: started, Paths: [] },
       { Pid: 14, Started: null, Paths: [first] },
@@ -37,6 +37,18 @@ void test("the Windows batch normalizes paths and distinguishes incomplete readi
   const failed = await readHeldConversations([11], { ...options, windowsReader: () => Promise.resolve({ failure: { step: "presence", message: "expired" } }) });
   const skipped = await readHeldConversations([11], { ...options, windowsReader: () => Promise.resolve("skipped") });
   assert.deepEqual([failed.get(11), skipped.get(11)], ["unknown", "skipped"]);
+});
+
+void test("Windows presence accepts singleton PowerShell fields and preserves the conversation ID case", async () => {
+  const conversation = FIRST.toUpperCase();
+  const started = "2026-12-29T16:00:00.1234567Z";
+  const read = await readHeldConversations([11], {
+    platform: "win32", geminiHome: "C:\\agy-test",
+    windowsReader: (_pids, folder) => Promise.resolve({
+      answer: { rows: { Pid: 11, Started: started, Paths: win32.join(folder.toUpperCase(), conversation + ".LOCK") } },
+    }),
+  });
+  assert.deepEqual(read.get(11), { conversation, startedAtMs: windowsStartTime(started) });
 });
 
 void test("the held conversation is the lock an agy keeps open, never a lock file left on disk", {

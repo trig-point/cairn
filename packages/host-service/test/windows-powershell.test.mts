@@ -95,6 +95,56 @@ void test("a boot probe that runs out of time is run once more and the answer is
 });
 
 const windowsOnly = { skip: process.platform !== "win32", timeout: ceiling };
+
+void test("Windows presence returns one row and one lock path for a real byte-zero locker", windowsOnly, async context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-presence-"));
+  const lock = join(folder, "conversation.lock");
+  writeFileSync(lock, "");
+  const script = `
+$handle = $null
+try {
+  while ($null -ne ($line = [Console]::ReadLine())) {
+    $request = ConvertFrom-Json $line
+    $requestId = $request.id
+    $handle = [IO.File]::Open(${powershell.quote(lock)}, 'Open', 'ReadWrite', 'ReadWrite, Delete')
+    if ($request.exclusive) { $handle.Lock(0, 1) }
+    Emit @{ pid = $PID; started = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); nativeBits = [IntPtr]::Size * 8 }
+  }
+} finally { if ($null -ne $handle) { $handle.Dispose() } }
+`;
+  const holder = powershell.openScriptSession("test-presence-locker", script);
+  const opener = powershell.openScriptSession("test-presence-opener", script);
+  try {
+    const locked = await holder.request({ exclusive: true }, context.signal);
+    assert.ok("answer" in locked && !("failure" in locked), JSON.stringify(locked));
+    const { pid, started, nativeBits } = locked.answer;
+    assert.ok(typeof pid === "number");
+    assert.match(String(started), /^\d{4}-\d{2}-\d{2}T.*Z$/u);
+    assert.equal(nativeBits, process.arch === "ia32" ? 32 : 64);
+    const read = () => powershell.readWindowsPresence([pid], folder, ".lock", ceiling, context.signal);
+    assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
+    const other = await opener.request({ exclusive: false }, context.signal);
+    assert.ok("answer" in other && !("failure" in other), JSON.stringify(other));
+    assert.notEqual(other.answer.pid, pid);
+    assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: "", Paths: [] }] } });
+    await opener.close();
+    assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
+  } finally {
+    await Promise.all([holder.close(), opener.close()]);
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+void test("a cancelled Windows presence read that never reaches the helper is skipped", windowsOnly, async () => {
+  const stop = new AbortController();
+  stop.abort();
+  await powershell.withSharedPowerShell(async () => {
+    const result = await powershell.withWindowsScriptSignal(stop.signal,
+      () => powershell.readWindowsPresence([process.pid], tmpdir(), ".lock", ceiling));
+    assert.equal(result, "skipped");
+  }, { report: result => assert.equal(result.starts, 0) });
+});
+
 type Who = Readonly<{ pid: number; file: string; folder: string; probe: string | null }>;
 const WHO = "Emit @{ pid = $PID; file = [Environment]::GetCommandLineArgs()[-1]; folder = [Environment]::CurrentDirectory; probe = $env:CAIRN_DEFAULT_PROBE }";
 
