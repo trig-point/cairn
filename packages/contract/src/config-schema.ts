@@ -26,8 +26,12 @@ import { LINEAR_CONNECTION_NAME_MAX, LINEAR_WORKSPACE_PATTERN } from "./linear-c
 import { TRACKED_STATES } from "./tracked-work.ts";
 import { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 import { isSafeLaneSkillName } from "./lane-skills.ts";
+import { isLoopbackBind } from "./protocol.ts";
 
 export { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
+
+export const HOST_INSTALL_MODES = ["local", "web-address"] as const;
+export type HostInstallMode = (typeof HOST_INSTALL_MODES)[number];
 
 /**
  * The projects whose tracked state Cairn writes back to Linear, by the project ref each item stores, and the Linear
@@ -484,6 +488,8 @@ export const configSchemaForHome = (home?: string) => zod
       .object({
         providerUsage: providerUsageSourcesSchema.optional(),
         resetNews: zod.boolean().optional(),
+        // "local" serves only http://localhost:<port> without a domain or tunnel; absent means "web-address".
+        hostMode: zod.enum(HOST_INSTALL_MODES).optional(),
         // Retired: accepted so an older config file still loads, and never read.
         laneAutoClose: zod.unknown().optional(),
         bindHost: zod.string().min(1),
@@ -1014,6 +1020,7 @@ export const configSchemaForHome = (home?: string) => zod
   .superRefine((config, context) => {
     validateGatewayPorts(config.connector, context);
     validateLocalUsageGateway(config, context);
+    validateLocalHostMode(config, context);
     const reviewHistory = config.reviewHistory;
     if (reviewHistory !== undefined) {
       if (!isGatewayKeyNodeId(config.daemon.nodeId)) {
@@ -1068,6 +1075,42 @@ export const configSchemaForHome = (home?: string) => zod
   });
 
 export const configSchema = configSchemaForHome();
+
+function validateLocalHostMode(config: CairnConfig, context: zod.RefinementCtx): void {
+  if (config.sidecar.hostMode !== "local") return;
+  const bindHosts = [
+    [["sidecar", "bindHost"], config.sidecar.bindHost],
+    [["sidecar", "fleet", "uplink", "bindHost"], config.sidecar.fleet?.uplink?.bindHost],
+    [["connector", "uplink", "bindHost"], config.connector?.uplink.bindHost],
+  ] as const;
+  for (const [path, value] of bindHosts) {
+    if (value === undefined || isLoopbackBind(value)) continue;
+    const field = path.join(".");
+    const rule = `sidecar.hostMode "local" requires a loopback ${field} (${value})`;
+    context.addIssue({ code: "custom", path: [...path], message: rule, params: { rule } });
+  }
+  const hostnames = [
+    ["tunnel", "browserHostname", config.tunnel.browserHostname],
+    ["tunnel", "uplinkHostname", config.tunnel.uplinkHostname],
+    ["tunnel", "relayHostname", config.tunnel.relayHostname],
+    ["tunnel", "webhookHostname", config.tunnel.webhookHostname],
+  ] as const;
+  for (const [section, key, value] of hostnames) {
+    if (value === undefined) continue;
+    const rule = `sidecar.hostMode "local" cannot be combined with ${section}.${key} (${value})`;
+    context.addIssue({ code: "custom", path: [section, key], message: rule, params: { rule } });
+  }
+  const fields = [
+    ["tunnel", "id", config.tunnel.id],
+    ["tunnel", "credentialsFile", config.tunnel.credentialsFile],
+    ["sidecar", "access", config.sidecar.access],
+  ] as const;
+  for (const [section, key, value] of fields) {
+    if (value === undefined) continue;
+    const rule = `sidecar.hostMode "local" cannot be combined with ${section}.${key}`;
+    context.addIssue({ code: "custom", path: [section, key], message: rule, params: { rule } });
+  }
+}
 
 function validateGatewayPorts(connector: CairnConfig["connector"], context: zod.RefinementCtx): void {
   const review = connector?.yoAdapter;

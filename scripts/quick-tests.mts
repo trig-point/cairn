@@ -7,6 +7,7 @@ import { resolveCommandLaunch } from "./command-launch.mts";
 import { readNightlyEntries, readTouchedNightlyFiles } from "./ci-nightly-selection.mts";
 import { readPackages, type WorkspacePackage } from "./ci-package-selection.mts";
 import { isMainModule } from "./main-module.mts";
+import { excludeSourceListTests } from "./source-list-tests.mts";
 
 type Launch = { command: string; args: string[]; directory: string };
 type PackageScripts = Record<string, string | undefined>;
@@ -27,7 +28,14 @@ export function planQuickTests(files: string[], packages: WorkspacePackage[], sc
   nightly: readonly string[] = [],
 ): { launches: Launch[]; deferred: Map<string, string> } {
   const deferred = new Map<string, string>(nightly.map(file => [file, "Windows touched nightly-only tests"]));
-  const byPackage = Map.groupBy(files.filter(file => !deferred.has(file)), file => {
+  // Route already ran source-list tests, so quick CI leaves them out rather than running them twice.
+  const candidates = files.filter(file => !deferred.has(file));
+  const runnable = excludeSourceListTests(candidates, "pr");
+  const runningHere = new Set(runnable);
+  for (const file of candidates) {
+    if (!runningHere.has(file)) deferred.set(file, "source list tests in route");
+  }
+  const byPackage = Map.groupBy(runnable, file => {
     const owner = packages.find(({ directory }) => file.startsWith(directory + "/"));
     if (!owner || file.split("/").includes("..") || !/^[\w./ -]+\.test\.[cm]?[jt]sx?$/u.test(file)) throw new Error(`Invalid quick test path: ${file}`);
     return owner;

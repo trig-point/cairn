@@ -471,6 +471,40 @@ async function boardSetting(context: ItemsContext, asked: BoardSettingChange | "
   return 0;
 }
 
+export type TrackedWorkItemsCommand =
+  | Readonly<{ verb: "list"; json: boolean }>
+  | Readonly<{ verb: "review-tokens"; json: boolean }>
+  | Readonly<{ verb: "show"; itemId: string; json: boolean }>
+  | Readonly<{ verb: "may-start"; key: string; json: boolean }>
+  | Readonly<{ verb: "pr-read"; repository: string; number: number; json: boolean }>
+  | Readonly<{ verb: "board-setting"; asked: BoardSettingChange | "read" }>;
+
+/** Parses tracked-work item subcommands that share the single-operand or flag-only shape; undefined when invalid. */
+export function parseTrackedWorkItemsCommand(args: readonly string[]): TrackedWorkItemsCommand | undefined {
+  const [verb, ...rest] = args;
+  if (verb === "board-setting") {
+    const asked = boardSettingChange(rest);
+    return asked === undefined ? undefined : { verb, asked };
+  }
+  if (verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start" && verb !== "pr-read") {
+    return undefined;
+  }
+  const json = rest.includes("--json");
+  const operands = rest.filter(argument => argument !== "--json");
+  const expectedOperands = verb === "list" || verb === "review-tokens" ? 0 : 1;
+  if (rest.length - operands.length > 1 || operands.length !== expectedOperands || operands.some(operand => operand.startsWith("-"))) {
+    return undefined;
+  }
+  if (verb === "list" || verb === "review-tokens") return { verb, json };
+  if (verb === "show") return { verb, itemId: operands[0]!, json };
+  if (verb === "may-start") {
+    const key = normalizeTicketKey(operands[0]!);
+    return key === undefined ? undefined : { verb, key, json };
+  }
+  const parsed = parsePullRequestRef(operands[0]!);
+  return parsed === undefined ? undefined : { verb, repository: parsed.repository, number: parsed.number, json };
+}
+
 /** Runs list, show, starts, review-tokens, may-start or board-setting, or points register at the web form; undefined means the arguments are not one of them. */
 export async function runTrackedWorkItems(args: readonly string[], context: ItemsContext, clock: MayStartClock = mayStartClock): Promise<number | undefined> {
   const [verb, ...rest] = args;
@@ -478,25 +512,15 @@ export async function runTrackedWorkItems(args: readonly string[], context: Item
     context.warn(REGISTER_LINE);
     return 1;
   }
-  const asked = verb === "board-setting" ? boardSettingChange(rest) : undefined;
-  if (verb === "board-setting" && asked === undefined) return undefined;
   if (verb === "starts") return startsCommand(context, rest);
-  if (verb !== "board-setting" && verb !== "list" && verb !== "show" && verb !== "review-tokens" && verb !== "may-start" && verb !== "pr-read") return undefined;
-  const json = rest.includes("--json");
-  const operands = rest.filter(argument => argument !== "--json");
-  if (asked === undefined && (rest.length - operands.length > 1 || operands.length !== (verb === "list" || verb === "review-tokens" ? 0 : 1) || operands.some(operand => operand.startsWith("-")))) return undefined;
-  if (verb === "may-start") {
-    const key = normalizeTicketKey(operands[0]!);
-    return key === undefined ? undefined : printMayStart(context, key, json, clock);
-  }
-  if (verb === "pr-read") {
-    const parsed = parsePullRequestRef(operands[0]!);
-    return parsed === undefined ? undefined : printPullRequestRead(context, parsed.repository, parsed.number, json, clock);
-  }
+  const parsed = parseTrackedWorkItemsCommand(args);
+  if (parsed === undefined) return undefined;
+  if (parsed.verb === "may-start") return printMayStart(context, parsed.key, parsed.json, clock);
+  if (parsed.verb === "pr-read") return printPullRequestRead(context, parsed.repository, parsed.number, parsed.json, clock);
   try {
-    if (asked !== undefined) return await boardSetting(context, asked);
-    if (verb === "review-tokens") return await showReviewTokens(context, json);
-    return verb === "list" ? await listItems(context, json) : await showItem(context, operands[0]!, json);
+    if (parsed.verb === "board-setting") return await boardSetting(context, parsed.asked);
+    if (parsed.verb === "review-tokens") return await showReviewTokens(context, parsed.json);
+    return parsed.verb === "list" ? await listItems(context, parsed.json) : await showItem(context, parsed.itemId, parsed.json);
   } catch (error) {
     return commandFailed(context, error);
   }

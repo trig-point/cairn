@@ -5,7 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { lookup } from "node:dns/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
-import { HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { expectedHostCompletion, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsTaskServiceManager, resolveAgentCliInLoginShell, createWindowsAgentCliResolver, measureNativeFileReads, serviceName, type NativeFileMeasurements, type ServiceManager } from "@cairn/host-service";
 import { createCairnLaunchdManager } from "./install-launchd.ts";
 import { readProtectedText } from "./admission-files.ts";
@@ -108,6 +108,24 @@ function checkedHerdrProgram(request: HostInstallRequest, context: HostInstallCo
   return context.platform === "win32" ? win32.join(lookup.directory, "herdr.exe") : join(lookup.directory, "herdr");
 }
 
+function checkedCloudflaredProgram(
+  request: HostInstallRequest,
+  context: HostInstallContext,
+  lookup: Readonly<{ found: false } | { found: true; directory: string }>,
+  requiresCloudflared: boolean,
+): { found: boolean; program: string | undefined } {
+  if (!requiresCloudflared) return { found: true, program: undefined };
+  if (request.cloudflared !== undefined) return { found: true, program: request.cloudflared };
+  if (!lookup.found) return { found: false, program: undefined };
+  const pathsFor = context.platform === "win32" ? win32 : { join };
+  return { found: true, program: pathsFor.join(lookup.directory, context.platform === "win32" ? "cloudflared.exe" : "cloudflared") };
+}
+
+function checkedTunnelService(text: string | undefined, program: string | undefined): Readonly<{ text: string; program: string }> | "missing-program" | undefined {
+  if (text === undefined) return undefined;
+  return program === undefined ? "missing-program" : { text, program };
+}
+
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal): Promise<SetupCheck> {
     const parsed = configSchema.safeParse(JSON.parse(configText));
     if (!parsed.success) return conflict();
@@ -121,12 +139,14 @@ async function checkInstalledHost(request: HostInstallRequest, context: HostInst
     const recorded = await checkedHerdr(request, context, manager);
     if (recorded?.state === "broken") return conflict(recorded.reason);
     const herdrLookup = recorded === undefined ? await resolver("herdr") : { found: false as const };
-    const tunnelLookup = await resolver("cloudflared");
-    const pathsFor = context.platform === "win32" ? win32 : { join };
+    const requiresCloudflared = expectedHostCompletion(hostInstallMode(parsed.data)).requiresCloudflared;
+    const tunnelLookup = requiresCloudflared && request.cloudflared === undefined ? await resolver("cloudflared") : { found: false as const };
     const herdr = checkedHerdrProgram(request, context, recorded, herdrLookup);
-    const cloudflared = request.cloudflared ?? (tunnelLookup.found ? pathsFor.join(tunnelLookup.directory, context.platform === "win32" ? "cloudflared.exe" : "cloudflared") : undefined);
-    if (herdr === undefined || cloudflared === undefined) return unknown();
-    const services = await requiredHostServices(parsed.data, configText, plan.tunnelText, paths, { ...context, ...context.host, resolveCli: resolver }, cloudflared, herdr, problems, record);
+    const cloudflared = checkedCloudflaredProgram(request, context, tunnelLookup, requiresCloudflared);
+    if (herdr === undefined || !cloudflared.found) return unknown();
+    const tunnel = checkedTunnelService(plan.tunnelText, cloudflared.program);
+    if (tunnel === "missing-program") return unknown();
+    const services = await requiredHostServices(parsed.data, configText, tunnel, paths, { ...context, ...context.host, resolveCli: resolver }, herdr, problems, record);
     if (problems.length > 0 || services.length === 0) {
       const pairingProblem = problems.find(problem => problem.startsWith("Antigravity:"));
       return pairingProblem === undefined ? unknown() : { state: "unknown", reason: pairingProblem };

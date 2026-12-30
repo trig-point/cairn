@@ -46,7 +46,7 @@ type Workflow = Readonly<{ "run-name"?: string; concurrency: { group: string; "c
 /** Every required job green, with route's quick checks as ci-result reads them. */
 const allGreen = () => ({
   ...Object.fromEntries(["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map(name => [name, { result: "success" }])),
-  route: { result: "success", outputs: { docs_only: "false", quick_checks: JSON.stringify(Object.fromEntries(QUICK_CHECKS.map(name => [name, "success"]))) } },
+  route: { result: "success", outputs: { docs_only: "false", source_list_tests: "success", quick_checks: JSON.stringify(Object.fromEntries(QUICK_CHECKS.map(name => [name, "success"]))) } },
 });
 const workflowRoot = process.env.CI_RUNNER_WORKFLOW_DIR ?? join(process.cwd(), ".github", "workflows");
 async function readWorkflow(name: string): Promise<{ source: string; workflow: Workflow }> {
@@ -231,7 +231,7 @@ void test("build-test-rest splits tests and typecheck into two legs without drop
 
   const legsRunning = (packages: string[]) => Object.fromEntries(job.steps.map(step => [step.name ?? step.uses!.split("@")[0]!, REST_PARTS.filter(part => {
     const outcome = packages.length === 0 ? "skipped" : "success";
-    return evaluateCondition(step.if ?? "${{ true }}", { matrix: { part }, env: { CI_SELECTION: JSON.stringify({ packages }) }, steps: { test_packages: { outcome, outputs: packages.length === 0 ? {} : { mode: "full" } } } });
+    return evaluateCondition(step.if ?? "${{ true }}", { github: sameRepoPullRequest(false), matrix: { part }, env: { CI_SELECTION: JSON.stringify({ packages }) }, steps: { test_packages: { outcome, outputs: packages.length === 0 ? {} : { mode: "full" } } } });
   }).join(" ")]));
   const selected = legsRunning(["@cairn/web"]);
   for (const name of ["Install", "actions/setup-dotnet", "Build packages before tests", "Test and typecheck selected packages"]) assert.equal(selected[name], "test typecheck", name);
@@ -495,6 +495,10 @@ void test("every Vitest config caps its workers with the test concurrency overri
 // Only ci.yml has a dispatch form; every other workflow with pull_request keeps the push one.
 const mainCiEvent = (workflow: Workflow, name: string): MainCiEvent =>
   name === "ci.yml" && "workflow_dispatch" in workflow.on ? "workflow_dispatch" : "push";
+const sameRepoPullRequest = (draft: boolean) => ({
+  event_name: "pull_request", repository: "trig-point/cairn",
+  event: { pull_request: { draft, head: { repo: { full_name: "trig-point/cairn" } } } },
+});
 const RUNS_ON_DRAFTS = new Set(["ci.yml ci-result"]);
 function assertDraftConditions(workflow: Workflow, name: string): void {
   if (!Object.hasOwn(workflow.on, "pull_request")) return;
@@ -502,6 +506,16 @@ function assertDraftConditions(workflow: Workflow, name: string): void {
     if (RUNS_ON_DRAFTS.has(`${name} ${jobName}`)) continue;
     if (name === "ci.yml" && jobName === "queue-result") {
       assert.equal(evaluateJob(job, { github: { event_name: "pull_request", event: { pull_request: { draft: true } } } }), false);
+      continue;
+    }
+    if (name === "ci.yml" && jobName === "test-results") {
+      const github = sameRepoPullRequest(true);
+      const route = workflow.jobs.route;
+      const message = `${name} ${jobName} must skip draft pull requests`;
+      assert.ok([job.needs ?? []].flat().includes("route"), message);
+      assert.equal(evaluateJob(route, { github }), false, message);
+      const needs = Object.fromEntries([job.needs ?? []].flat().map(dependency => [dependency, { result: dependency === "route" ? "skipped" : "success" }]));
+      assert.equal(evaluateJob(job, { github, needs }), false, message);
       continue;
     }
     if (name === "ci.yml" && jobName === "coverage") {
@@ -513,6 +527,15 @@ function assertDraftConditions(workflow: Workflow, name: string): void {
     assert.ok(job.if?.includes(draftCondition(mainCiEvent(workflow, name))), `${name} ${jobName} must skip draft pull requests`);
   }
 }
+void test("the upload draft guard requires both a skipped route and a condition that respects it", () => {
+  const fixture = (route: string, upload: string) => ({ on: { pull_request: {} }, jobs: {
+    route: { if: route }, "test-results": { needs: ["route"], if: upload },
+  } }) as unknown as Workflow;
+  const gated = "!cancelled() && needs.route.result == 'success'";
+  assert.doesNotThrow(() => assertDraftConditions(fixture(draftCondition("push"), gated), "ci.yml"));
+  assert.throws(() => assertDraftConditions(fixture(draftCondition("push"), "!cancelled()"), "ci.yml"), /must skip draft pull requests/u);
+  assert.throws(() => assertDraftConditions(fixture("true", gated), "ci.yml"), /must skip draft pull requests/u);
+});
 void test("only ci-result can run on drafts", async () => {
   const fixture = (condition?: string, jobName = "check") => ({ on: { pull_request: {} }, jobs: { [jobName]: { if: condition } } }) as unknown as Workflow;
   assert.throws(() => assertDraftConditions(fixture(), "fixture"), /must skip draft pull requests/u);
@@ -562,7 +585,7 @@ void test("config and install guide checks run once and remain required on docs-
   const heavySteps = checks.steps.slice(checks.steps.findIndex((step) => step.run === "node --test scripts/install-guide-commands.test.mts") + 1);
   const isSecretScan = (step: Step) => step.name?.toLowerCase().includes("gitleaks") === true;
   assert.ok(heavySteps.some((step) => !isSecretScan(step)));
-  assert.ok(heavySteps.filter((step) => !isSecretScan(step)).every((step) => step.if?.startsWith("needs.route.outputs.docs_only == 'false'")));
+  assert.ok(heavySteps.filter((step) => !isSecretScan(step) && step.name !== "Save test reports").every((step) => step.if?.startsWith("needs.route.outputs.docs_only == 'false'")));
   // A document can hold a secret too, and no later run scans it.
   for (const steps of [checks.steps, (await readWorkflow("fast-ci.yml")).workflow.jobs["fast-ci"]!.steps]) {
     const scanners = steps.filter(isSecretScan);
@@ -959,10 +982,10 @@ void test("a workflow directory reached through a link still matches the files g
 void test("a ready PR keeps the full job set when either quick switch is off", async () => {
   const { workflow } = await readWorkflow("ci.yml");
   const { jobs } = workflow;
-  const full = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "storybook", "checks", "windows", "macos", "coverage", "ci-result", "platform-result"];
+  const full = ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "storybook", "checks", "windows", "macos", "coverage", "ci-result", "platform-result", "test-results"];
   const paths = ["packages/cli/test/bin.test.mts", "packages/cli/test/macos-path.test.mts"];
   const start = (form: string, event_name = "pull_request") => {
-    const github = { event_name, ref: "refs/heads/mergify/merge-queue/example", event: { pull_request: { draft: false } } };
+    const github = { ...sameRepoPullRequest(false), event_name, ref: "refs/heads/mergify/merge-queue/example" };
     const outputs = { cli_test: "true", sidecar_test: "true", build_test: "true", web_tests: "true", windows: "true", macos: "true", form };
     const context = { github, vars: {}, needs: { route: { result: "success", outputs } } };
     return Object.keys(jobs).filter(job => evaluateJob(jobs[job], context)).sort();
@@ -976,9 +999,9 @@ void test("a ready PR keeps the full job set when either quick switch is off", a
   }
   if (jobs["queue-result"]) {
     const quick = selectCiForm(event, "on", paths, () => on);
-    const quickJobs = ["route", "checks", "quick-tests", "ci-result", "platform-result"];
+    const quickJobs = ["route", "checks", "quick-tests", "ci-result", "platform-result", "test-results"];
     assert.deepEqual(start(quick), quickJobs.toSorted());
-    assert.deepEqual(start("queue", "push"), [...full.filter(job => job !== "coverage"), "queue-result"].sort());
+    assert.deepEqual(start("queue", "push"), [...full.filter(job => job !== "coverage" && job !== "test-results"), "queue-result"].sort());
     const context = (form: string, event_name: string, ref: string) => ({
       github: { event_name, ref, event: { pull_request: { draft: false } } }, needs: { route: { result: "success", outputs: { form } } },
     });
@@ -987,6 +1010,27 @@ void test("a ready PR keeps the full job set when either quick switch is off", a
     assert.equal(evaluateExpression(jobs["ci-result"]!.name, context("queue", "push", "refs/heads/mergify/merge-queue/bundle")), "ci-result");
     assert.equal(evaluateExpression(jobs["queue-result"].name, context("quick", "pull_request", "refs/pull/7/merge")), "queue-result-off-queue");
   }
+});
+
+void test("test-results skips fork pull requests", async () => {
+  const { workflow } = await readWorkflow("ci.yml");
+  const github = sameRepoPullRequest(false);
+  github.event.pull_request.head.repo.full_name = "fork/cairn";
+  assert.equal(evaluateJob(workflow.jobs["test-results"], { github, needs: { route: { result: "success" } } }), false);
+});
+
+async function testResultsOnDispatch(branch: string): Promise<unknown> {
+  const { workflow } = await readWorkflow("ci.yml");
+  const github = { event_name: "workflow_dispatch", ref: `refs/heads/${branch}`, event: {} };
+  return evaluateJob(workflow.jobs["test-results"], { github, needs: { route: { result: "success" } } });
+}
+
+void test("test-results runs on a manual main run", async () => {
+  assert.equal(await testResultsOnDispatch("main"), true);
+});
+
+void test("test-results skips a manual run off main", async () => {
+  assert.equal(await testResultsOnDispatch("feature"), false);
 });
 
 void test("six macOS shards partition the package test files exactly once", () => {
