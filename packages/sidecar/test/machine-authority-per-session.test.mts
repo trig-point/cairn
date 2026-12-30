@@ -174,5 +174,7 @@ void test("spawn actions ignore two session holders", () => {
   );
   assert.equal(create.kind, "dispatched");
   assert.equal(start.kind, "dispatched");
-  assert.deepEqual(world.dispatchedActions.slice(-2), ["workspace.create", "agent.start"]);
+  world.authority.dispatch(NODE_ID, { ...spawnCaller, startOnly: true }, "pane.occupancy", { paneId: "pane-1" },
+    { deadline: Deadline.after(1_000, monotonicNowMs), mutation: false });
+  assert.deepEqual(world.dispatchedActions.slice(-3), ["workspace.create", "agent.start", "pane.occupancy"]);
 });

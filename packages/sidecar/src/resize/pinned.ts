@@ -32,6 +32,7 @@ type Keeping = { tries: number; cancel: (() => void) | undefined; heldSince?: nu
 
 export type PinnedSizesOptions = Readonly<{
   path: string;
+  afterOpen?: (start: () => void) => void;
   authority: Pick<MachineAuthorityRegistry, "dispatch">;
   callDeadlineMs: number;
   onDiagnostic: (message: string) => void;
@@ -73,6 +74,9 @@ export class PinnedSizes {
   public constructor(options: PinnedSizesOptions) {
     this.#options = options;
     this.#database = this.#open();
+    (options.afterOpen ?? (start => start()))(() => {
+      this.#database?.prepare("DELETE FROM pinned_sizes WHERE seen_ms < ?").run(this.#now() - PINNED_SIZE_KEEP_MS);
+    });
   }
 
   public get available(): boolean {
@@ -85,8 +89,7 @@ export class PinnedSizes {
       mkdirSync(dirname(this.#options.path), { recursive: true, mode: 0o700 });
       database = new DatabaseSync(this.#options.path);
       database.exec("CREATE TABLE IF NOT EXISTS pinned_sizes (node_id TEXT NOT NULL, cairn_agent_id TEXT NOT NULL, seen_ms INTEGER NOT NULL, PRIMARY KEY (node_id, cairn_agent_id)) STRICT");
-      database.prepare("DELETE FROM pinned_sizes WHERE seen_ms < ?").run(this.#now() - PINNED_SIZE_KEEP_MS);
-      for (const row of database.prepare("SELECT node_id, cairn_agent_id, seen_ms FROM pinned_sizes").all()) {
+      for (const row of database.prepare("SELECT node_id, cairn_agent_id, seen_ms FROM pinned_sizes WHERE seen_ms >= ?").all(this.#now() - PINNED_SIZE_KEEP_MS)) {
         this.#pinned.set(agentKey(String(row.node_id), String(row.cairn_agent_id)), Number(row.seen_ms));
       }
       return database;

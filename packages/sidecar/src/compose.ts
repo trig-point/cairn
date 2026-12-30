@@ -1229,12 +1229,12 @@ async function composeStartedSidecar(
   const holdStopping = new AbortController();
   const deferred: Array<() => void | Promise<void>> = [];
   const afterOpen = (start: () => void | Promise<void>) => {
-    if (updateHeld()) { deferred.push(start); return; }
-    return start();
+    return updateHeld() ? void deferred.push(start) : start();
   };
+  const defer = (start: () => void) => { void afterOpen(start); };
   const startAfterOpen = <Result>(start: () => Result) => {
     let result: Result | undefined;
-    void afterOpen(() => { result = start(); });
+    defer(() => { result = start(); });
     return () => result;
   };
   // Read off the config rather than by resolving the rows: resolving reads a credential file, and
@@ -1300,8 +1300,8 @@ async function composeStartedSidecar(
     diagnostics,
   );
   await whileHeld(async () => {
-    if (!fleetStateReadable) return;
-    const snapshot = await revocationStore.read();
+    const snapshot = fleetStateReadable ? await revocationStore.read() : undefined;
+    if (snapshot === undefined) return;
     machineRegistry.applySnapshot({ ...snapshot, admitted: snapshot.admitted.filter(member => member.nodeId === hostNodeId) });
     admissionGate.heldNode = hostNodeId;
   });
@@ -1600,7 +1600,7 @@ async function composeStartedSidecar(
     path: `${statePath}.session-tickets.sqlite`,
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
   });
-  const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics);
+  const starts = composeReadinessStarts(statePath, sessionTickets, reservations, diagnostics, updateHeld() ? defer : undefined);
   const readinessOpenPulls = new ReadinessOpenPullsStore({
     path: `${statePath}.readiness.sqlite`,
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),
@@ -1961,7 +1961,7 @@ async function composeStartedSidecar(
     activity: feedSessionActivity(consumer),
   });
   const pinnedSizes = new PinnedSizes({
-    path: `${statePath}.pinned-sizes.sqlite`,
+    path: `${statePath}.pinned-sizes.sqlite`, afterOpen: defer,
     authority: machineAuthority,
     callDeadlineMs: config.input.deliveryTimeoutMilliseconds,
     onDiagnostic: (message) => diagnostics(message),
@@ -1974,7 +1974,7 @@ async function composeStartedSidecar(
   pinnedSizes.onPaneReleased((nodeId, paneId) => paneSizing.sizeChanged(nodeId, paneId));
   pinnedSizes.onStateChange((nodeId, cairnAgentId, paneId) => consumer.restatePaneSize(nodeId, cairnAgentId, paneId));
   const paneSizing = composedPaneSizing({
-    pinned: pinnedSizes,
+    pinned: pinnedSizes, afterOpen: defer,
     machineAuthority,
     leases,
     consumer,
@@ -2196,7 +2196,7 @@ async function composeStartedSidecar(
     mayWrite: (message, target) => mayStillType(messageFleet, message, target),
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId), diagnostics,
-    machines: agentMessageMachines, afterOpen: start => { void afterOpen(start); },
+    machines: agentMessageMachines, afterOpen: defer,
   });
   const inboxAttempts = new ReportAttemptSource(diagnostics);
   // A message between agents counts as its lane's report, however the host delivers it.
@@ -2305,7 +2305,7 @@ async function composeStartedSidecar(
       knownRepositories: ticked => knownCrewRepositories(ticked, consumer, trackedStore.current?.(), error => diagnostics(error)),
       repositoryNames: () => storedRepositoryNames(trackedStore.current?.()) },
     terminalOperator.checkFolder,
-    { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve(), afterOpen: start => { void afterOpen(start); } });
+    { ready: () => sentImages?.waitUntilReady() ?? Promise.resolve(), afterOpen: defer });
   void whileHeld(() => { asks.openOutputs(); });
   const faultReports = { asks, admission: currentReviewAdmission, nameOf: (nodeId: string) => machineNameFor(nodeId) ?? nodeId, onError: diagnostics };
   void afterOpen(() => { roleFaultAlerts.current = startRoleFaultAlerts({ nodeId: hostNodeId, number: options.hostNumber, since: options.hostSince }, faultReports); });
@@ -2323,7 +2323,7 @@ async function composeStartedSidecar(
     onBusyChange: nodeId => consumer.restateStatuses([nodeId]),
     moving: updateHoldReader(options.stateEnvironment ?? process.env, diagnostics),
     onMoveChange: () => consumer.restateStatuses(consumer.availability().keys()),
-    admitted: () => fleetStateReadable ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
+    admitted: () => fleetStateReadable && !updateHeld() ? new Set(machineRegistry.admittedGenerations().keys()) : undefined,
     opensTerminals: nodeId => uplink?.actionCapabilitiesFor(nodeId).includes("terminal.run") === true,
     runsCommands: nodeId => uplink?.offeredCapabilitiesFor(nodeId).includes("terminal.run") === true,
     ...composeMachineCheck(hostNodeId, options.stateEnvironment ?? process.env, () => consumer.readFeedStatuses(), diagnostics) });
@@ -2415,7 +2415,7 @@ async function composeStartedSidecar(
     onError: error => diagnostics(error.message),
   }); });
   const railGroups = createRailGroupsDisposition(asks.openDatabase, consumer,
-    configuredUplink !== undefined, diagnostics);
+    configuredUplink !== undefined, diagnostics, defer);
   const vaultDirectory = cairnStateDirectory;
   const linearVault = linearConnectionsVault(vaultDirectory);
   const linearQuota = new LinearQuota(() => new Date());
@@ -2428,7 +2428,6 @@ async function composeStartedSidecar(
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const trackedWork = await startTrackedWork({ lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
-    afterOpen: start => { void afterOpen(start); }, catchUp: updateHeld(),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
       // A host without an uplink keeps no asks store, so no question can be open there.
@@ -2469,7 +2468,7 @@ async function composeStartedSidecar(
   const lookUpPullRequest = createPullRequestLookUp(githubLookups);
   const lookUpCommit = createCommitLookUp(githubLookups);
   const pullRequestAgents = new PullRequestAgents({
-    path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, hosted: configuredUplink !== undefined, feed: consumer,
+    path: `${statePath}${PULL_REQUEST_AGENTS_SUFFIX}`, afterOpen: defer, hosted: configuredUplink !== undefined, feed: consumer,
     fleet: readLanes, tracked: () => trackedWork.access, sessions: sessionTickets, lookUp: lookUpPullRequest,
     onError: error => diagnostics(error),
   });
@@ -2847,7 +2846,7 @@ async function composeStartedSidecar(
     sendLimitMs: config.input.deliveryTimeoutMilliseconds,
     timer: options.fenceReadinessTimer, diagnostics,
   }));
-  const retryOptions: Parameters<typeof apiErrorRetries>[0] = {
+  defer(() => { retries.current = apiErrorRetries({
     enabled: config.sidecar.continueAfterApiError === true,
     path: `${statePath}.api-error-retries.json`,
     feed: consumer, authority: machineAuthority, leases, input: inputHandler,
@@ -2858,9 +2857,7 @@ async function composeStartedSidecar(
       reports: reportPrompts, asks, machineName: machineNameFor,
       parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
     },
-  };
-  void afterOpen(() => {
-    retries.current = apiErrorRetries(retryOptions);
+  });
     consumer.setApiErrorRetry(retries.current.view);
     consumer.restateApiErrorRetry();
     removedBeforeRetries.forEach(retries.current.removeMachine);
@@ -2875,6 +2872,7 @@ async function composeStartedSidecar(
     if (!shuttingDown) {
       hold = undefined;
       admissionGate.heldNode = undefined;
+      updates.keepAdmitted();
       if (fleetStateReadable) admissionGate.openAfterReconciliation();
       uplink?.reconnectAfterUpdate(hostNodeId);
     }
@@ -3064,6 +3062,7 @@ function composedPaneSizing(options: Readonly<{
   onDiagnostic: NonNullable<PaneSizeReconcilerOptions["onDiagnostic"]>;
   onResizeStarted: NonNullable<PaneSizeReconcilerOptions["onResizeStarted"]>;
   pinned: PinnedSizes;
+  afterOpen: (start: () => void) => void;
 }>): Readonly<{ resizeHandler: PaneResizeHandler; forgetPane: PaneSizeReconciler["forgetPane"]; sizeChanged: PaneSizeReconciler["sizeChanged"]; removeSubscriptions: () => void }> {
   const { machineAuthority, leases, consumer } = options;
   const offeredCapabilitiesFor = (nodeId: string): readonly string[] =>
@@ -3078,7 +3077,8 @@ function composedPaneSizing(options: Readonly<{
     onResizeStarted: options.onResizeStarted,
     sizeFor: (nodeId, paneId, asked) => options.pinned.sizeFor(nodeId, paneId, asked),
   });
-  const removers = [
+  let removers: (() => void)[] = [];
+  options.afterOpen(() => { removers = [
     // Ahead of the reconciler, so a reading is known to the setting before a size is decided from it.
     consumer.subscribe((message) => options.pinned.observeFeed(message)),
     consumer.subscribe((message) => reconciler.observeFeed(message)),
@@ -3090,7 +3090,7 @@ function composedPaneSizing(options: Readonly<{
     }),
     machineAuthority.onFenceAcknowledged((nodeId) => { reconciler.readinessChanged(nodeId); options.pinned.retry(nodeId); }),
     machineAuthority.onControlAdmitted((nodeId) => { reconciler.readinessChanged(nodeId); options.pinned.retry(nodeId); }),
-  ];
+  ]; });
   return {
     resizeHandler: new PaneResizeHandler({ leases, feed: consumer, offeredCapabilitiesFor, reconciler }),
     sizeChanged: (nodeId, paneId) => reconciler.sizeChanged(nodeId, paneId),
@@ -3554,9 +3554,9 @@ function parentCandidates(consumer: FeedConsumer, readParentRoles: () => Readonl
 }
 
 function composeReadinessStarts(statePath: string, sessionTickets: SessionTicketStore, reservations: LaneReservations | undefined,
-  diagnostics: (message: string) => void): ReadinessStartStore {
+  diagnostics: (message: string) => void, afterOpen: ((start: () => void) => void) | undefined): ReadinessStartStore {
   const starts = new ReadinessStartStore({
-    path: `${statePath}.readiness-starts.sqlite`,
+    path: `${statePath}.readiness-starts.sqlite`, ...(afterOpen === undefined ? {} : { afterOpen }),
     lookup: resumeTicketLookup(sessionTickets, reservations),
     proofs: reservations === undefined ? undefined : () => reservations.attemptProofs(),
     onDiagnostic: (message, error) => diagnostics(`${message}: ${error instanceof Error ? error.message : "store error"}`),

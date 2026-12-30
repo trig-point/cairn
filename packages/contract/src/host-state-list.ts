@@ -157,7 +157,7 @@ export const HOST_UPDATE_HOLD_FILE_NAME = "host-update-hold.json";
 
 export type HostUpdateHold = Readonly<{ kind: "hold"; pointerPath: string }> & (
   | Readonly<{ digest: string; journalPath: string; decisionPath: string }>
-  | Readonly<{ unreadableReason: string }>
+  | Readonly<{ unreadableReason: string; reread: () => Promise<HostUpdateHold | typeof noHold> }>
 );
 const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const nonblank = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
@@ -166,9 +166,8 @@ const fields = (value: unknown, keys: readonly string[]): value is Record<string
 const noHold = { kind: "none" } as const;
 export const hostUpdateDecisionPath = (journalPath: string): string => join(dirname(journalPath), "decision.json");
 
-function hex(value: unknown, length: number): value is string {
-  return typeof value === "string" && value.length === length && /^[a-f0-9]+$/iu.test(value);
-}
+const hex = (value: unknown, length: number): value is string =>
+  typeof value === "string" && value.length === length && /^[a-f0-9]+$/iu.test(value);
 
 async function updateDecisionIsOpen(path: string, onError: (error: unknown) => void): Promise<boolean> {
   try {
@@ -186,24 +185,26 @@ async function clearUpdateHold(pointerPath: string, onError: (error: unknown) =>
 }
 
 export async function readHostUpdateHold(stateDir: string, releaseBuild: string | undefined, nodeId: string,
-  onError: (error: unknown) => void = console.error): Promise<HostUpdateHold | typeof noHold> {
+  onError: (error: unknown) => void = console.error, checkDecision = true): Promise<HostUpdateHold | typeof noHold> {
   const pointerPath = join(stateDir, HOST_UPDATE_HOLD_FILE_NAME);
   const base = { kind: "hold", pointerPath } as const;
-  const unreadable = (unreadableReason: string): HostUpdateHold => ({ ...base, unreadableReason });
+  const unreadable = (unreadableReason: string): HostUpdateHold => ({ ...base, unreadableReason, reread: () => readHostUpdateHold(stateDir, releaseBuild, nodeId, onError, false) });
   let pointer: unknown;
   try { pointer = JSON.parse(await readFile(pointerPath, "utf8")); }
   catch (error) { return errorCode(error) === "ENOENT" ? noHold : unreadable(`Cannot read the host update pointer: ${String(error)}`); }
   if (!fields(pointer, ["digest", "journalPath", "targetSha", "nodeId"]) || !hex(pointer.digest, 64)
     || !hex(pointer.targetSha, 40) || !nonblank(pointer.journalPath)
     || !nonblank(pointer.nodeId)) return unreadable("Invalid host update pointer");
-  if (pointer.nodeId !== nodeId || (hex(releaseBuild, 40) && pointer.targetSha.toLowerCase() !== releaseBuild.toLowerCase())) return noHold;
+  if (pointer.nodeId !== nodeId) return noHold;
+  if (!hex(releaseBuild, 40)) return unreadable("Host update build is unknown");
+  if (pointer.targetSha.toLowerCase() !== releaseBuild.toLowerCase()) return noHold;
   const { digest, journalPath } = pointer;
   const journal = await readRunJournal(journalPath);
   if (journal.kind !== "run") return unreadable(journal.kind === "unreadable" ? journal.cause : "Host update journal is missing");
-  if (journal.run.end !== null) return noHold;
   if (journal.run.run !== "host-update" || journal.run.id !== digest) return unreadable("Host update journal does not match the pointer");
+  if (journal.run.end !== null) return noHold;
   const decisionPath = hostUpdateDecisionPath(journalPath);
-  if (!await updateDecisionIsOpen(decisionPath, onError)) return { ...base, digest, journalPath, decisionPath };
+  if (!checkDecision || !await updateDecisionIsOpen(decisionPath, onError)) return { ...base, digest, journalPath, decisionPath };
   await clearUpdateHold(pointerPath, onError);
   return noHold;
 }
@@ -216,7 +217,8 @@ export async function pollUpdateHoldOpen(hold: HostUpdateHold, signal: AbortSign
     if (now >= nextLog) { nextLog = now + PROGRAM_RUN_SEEN_EVERY_MILLISECONDS; onError(error); }
   };
   while (!signal.aborted) {
-    if ("decisionPath" in hold && await updateDecisionIsOpen(hold.decisionPath, report)) {
+    const current = "unreadableReason" in hold ? await hold.reread() : hold;
+    if (current?.kind === "hold" && "decisionPath" in current && await updateDecisionIsOpen(current.decisionPath, report)) {
       if (signal.aborted) break;
       await clearUpdateHold(hold.pointerPath, onError);
       return;

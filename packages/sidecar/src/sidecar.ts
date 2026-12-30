@@ -1,4 +1,4 @@
-import { SOURCE_REVISION_FILE_NAME } from "@cairn/contract/config";
+import { SOURCE_REVISION_URL_PATH } from "@cairn/contract/config";
 import type { GitHubAccessRoutes } from "./github-access.ts";
 import type { GitHubAppRoutes } from "./github-app.ts";
 import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -316,10 +316,9 @@ export async function startSidecar(
       const build = options.build ?? RELEASE_BUILD_UNKNOWN;
       response.setHeader("cache-control", "no-store");
       if (request.method === "GET" && directLoopbackRequest(request)) {
-        if (path === SIDECAR_HEALTHZ_PATH) return sendJson(response, 200, {
-          status: "ok", build, ready: true, accessVerification: verification, updateHold: true, updateHoldReason: hold.unreadableReason,
-        });
-        if (path === `/${SOURCE_REVISION_FILE_NAME}`) {
+        if (path === SIDECAR_HEALTHZ_PATH) return void handleHttpRequest(request, response, startedAt, { verification, operatorEmailMissing }, staticWeb,
+          { build, ready: () => !operatorEmailMissing, hold });
+        if (path === SOURCE_REVISION_URL_PATH) {
           response.writeHead(200, { "content-type": "text/plain" }).end(`${build}\n`);
           return;
         }
@@ -686,7 +685,7 @@ async function handleHttpRequest(
   startedAt: number,
   access: Readonly<{ verification: "on" | "off" | "local"; operatorEmailMissing: boolean }>,
   staticWeb: Awaited<ReturnType<typeof createStaticWebHandler>>,
-  serving: Readonly<{ build: string; ready: () => boolean }>,
+  serving: Readonly<{ build: string; ready: () => boolean; hold?: { unreadableReason?: string } }>,
 ): Promise<void> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     sendJson(response, 404, { error: "not found" });
@@ -713,6 +712,7 @@ async function handleHttpRequest(
     uptimeSeconds: Math.floor((performance.now() - startedAt) / 1_000),
     // Deploy checks use this to distinguish a local host from a host behind Access.
     accessVerification: access.verification,
+    ...(serving.hold === undefined ? {} : { updateHold: true, updateHoldReason: serving.hold.unreadableReason }),
     ...(access.operatorEmailMissing ? { error: SIDECAR_OPERATOR_EMAIL_MISSING } : {}),
   });
 }

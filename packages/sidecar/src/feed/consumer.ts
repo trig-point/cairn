@@ -609,9 +609,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
-  /** Stops turn checkpoint comparisons and writes; called before the lane-finished notices close, so no finish is consumed without a notice. */
   public useTurnCheckpoint(store: TurnCheckpointStore): void { this.turns = new TurnCompletions(store); }
 
+  /** Stops turn checkpoint comparisons and writes; called before the lane-finished notices close, so no finish is consumed without a notice. */
   public freezeTurnCheckpoint(): void {
     this.turns.freeze();
   }

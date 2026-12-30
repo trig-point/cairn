@@ -639,7 +639,7 @@ export class MachineAuthorityRegistry {
   private heldDispatchRefusal(nodeId: string, caller: AuthorityCaller, action: UplinkActionName) {
     const heldNode = this.updateHeldOn?.();
     if (heldNode === undefined || (nodeId === heldNode && caller.startOnly === true
-      && ["workspace.create", "pane.readiness", "agent.start", "pane.close"].includes(action))) return undefined;
+      && ["workspace.create", "pane.readiness", "agent.start", "pane.close", "pane.occupancy"].includes(action))) return undefined;
     return { reason: "busy", diagnostic: "sidecar is still starting" } as const;
   }
 

@@ -88,7 +88,7 @@ function steppedSchedule(now = () => 0) {
   } };
 }
 
-function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota, catchUp = false) {
+function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota) {
   const current = typeof source === "function" ? source : () => source;
   const calls: Call[] = [];
   const diagnostics: unknown[] = [];
@@ -102,7 +102,7 @@ function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source
     attachmentPageSize: 2,
     quota: quota ?? new LinearQuota(now),
   });
-  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, catchUp, ...quota === undefined ? {} : { quota },
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota },
     diagnostics: (message) => diagnostics.push(message) });
   return { refresher, calls, diagnostics };
 }
@@ -373,11 +373,6 @@ void test("a completed member's links are read under the completion its membersh
   assert.deepEqual([links.latest.outcome, links.lastGood?.snapshot], ["read", { links: [{ prRef: { connectionId: "github-work", externalId: "trig-point/cairn#2641" }, linkGeneration: 3 }] }]);
   assert.deepEqual([linkRows(store, "a"), linkRows(store, "b")], [[], []]);
   assert.deepEqual(calls.filter((call) => call.name === "IssueLinks").map((call) => call.variables.id0), ["c"]);
-  await refresher.stop();
-  const catchUp = linearRefresher(store, source, undefined, undefined, undefined, true);
-  await catchUp.refresher.start();
-  await catchUp.refresher.stop();
-  assert.deepEqual(askedIds(catchUp.calls, "IssueLinks"), ["c"]);
 });
 
 void test("the read log line carries the requests a read sent and their summed points, with points unknown once a request gets no reply or a reply has no cost", async () => {

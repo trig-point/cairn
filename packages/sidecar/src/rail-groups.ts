@@ -144,7 +144,7 @@ function importGroups(db: DatabaseSync, { groups: kept, memory }: Stored, incomi
 }
 
 export function createRailGroupsDisposition(
-  openDatabase: () => DatabaseSync | undefined, feed: Feed, hosted: boolean, onError: (message: string) => void,
+  openDatabase: () => DatabaseSync | undefined, feed: Feed, hosted: boolean, onError: (message: string) => void, afterOpen: (start: () => void) => void = start => start(),
 ) {
   const subscribers = new Set<RouterHandlerContext>();
   const publish = (groups: Groups, except?: RouterHandlerContext) => {
@@ -153,7 +153,7 @@ export function createRailGroupsDisposition(
     }
   };
   // A host with no uplink serves no groups, and following would create its ask store.
-  if (hosted) feed.onRosterComplete(() => {
+  if (hosted) afterOpen(() => { feed.onRosterComplete(() => {
     try {
       const db = openDatabase();
       if (db === undefined) return;
@@ -162,7 +162,7 @@ export function createRailGroupsDisposition(
     } catch (error) {
       onError(`Rail groups did not follow the agent list: ${error instanceof Error ? error.message : String(error)}`);
     }
-  });
+  }); });
   const disposition: RouterDispositionTable["fleet.rail-groups.request"] = {
     kind: "handler",
     handle({ requestId, operation }, context) {

@@ -1657,7 +1657,7 @@ void test("start-only success, refusal and blocked startup close their panes wit
       });
       const readClock = steppedTimers();
       const readDeadline = new AbortController();
-      const relay = new SpawnRelay({ ...options, updateHeldOn: () => "target", canarySpawnRoot: root, spawn, timeoutSignal: milliseconds => {
+      const relay = new SpawnRelay({ ...options, canarySpawnRoot: root, spawn, timeoutSignal: milliseconds => {
         readClock.timer(() => readDeadline.abort(), milliseconds);
         return readDeadline.signal;
       }, observer: { readRecent: () => {

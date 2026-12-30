@@ -53,7 +53,6 @@ const withinLimit = <Asked>(first: readonly Asked[], more: readonly Asked[], lim
 export type MergePhase = Pick<GitHubMergeReader, "readMerges" | "readPrStatuses" | "readKeelFile" | "accessDecision" | "followRepositoryNames" | "repositoryNumber" | "sendCall" | "readBranch">;
 
 export type TrackedWorkRefresherOptions = Readonly<{
-  catchUp?: boolean | undefined;
   store: TrackedWorkStore;
   registry: TrackerDriverRegistry;
   /** Each configured connection's policy; an item on any other connection is never evaluated for follow-ups. */
@@ -165,7 +164,6 @@ export class TrackedWorkRefresher {
   readonly #queued = new Map<string, Promise<void>>();
   /** Connections with a pass queued that has not started; a tick joins it. */
   readonly #pending = new Set<string>();
-  readonly #catchUp: Set<string> | undefined;
   /** Connections held by a Settings replace or remove while their old driver's reads end. */
   readonly #held = new Set<string>();
   readonly #discover: () => void;
@@ -226,7 +224,6 @@ export class TrackedWorkRefresher {
     this.#quota = options.quota;
     this.#now = options.now ?? (() => new Date());
     this.#schedule = options.schedule ?? scheduleUnref;
-    this.#catchUp = options.catchUp ? new Set() : undefined;
     this.#diagnostics = options.diagnostics ?? (() => {});
     this.#merges = options.merges;
     this.#awaiting = options.awaitingConnections === true;
@@ -838,35 +835,25 @@ export class TrackedWorkRefresher {
     this.#suppressed.delete(item.itemId);
     const ref = item.projectRef;
     const signalled = this.#pendingSignals().find(({ projectRef }) => refKey(projectRef) === refKey(ref));
-    const catchUp = this.#catchUp?.has(item.itemId) === false;
     const membership = await this.#readMembership(item, signal);
     if (membership !== undefined) {
       const { driver, stored } = membership;
       if (stored) this.#healthy.add(ref.connectionId);
-      const spent = await this.#passLinkCost(item, membership, catchUp, signal);
+      const spent = driver !== undefined && stored ? addCost(membership.cost, await this.#readLinks(ref, driver, item.itemId, signal)) : membership.cost;
       this.#log(ref, membership.outcome, spent);
       // A connection that is gone sends nothing, not even to GitHub.
       if (driver !== undefined) await this.#readKeel(item, signal);
       if (driver !== undefined && stored) {
         await this.#readMerges(ref, driver.refreshIntervalMs, item.itemId, signal);
         if (this.#merges !== undefined) {
-          await this.#readOpenLinks(item, driver, signal, catchUp);
-          await this.#readClosedStatuses(item, signal, passAt, catchUp);
+          await this.#readOpenLinks(item, driver, signal);
+          await this.#readClosedStatuses(item, signal, passAt);
         }
       }
     }
-    if (membership?.accepted && membership.driver !== undefined) this.#catchUp?.add(item.itemId);
     this.#asked.delete(refKey(ref));
     if (signalled !== undefined && !signal.aborted && membership?.accepted === true && this.#coversNamed(ref, new Set(signalled.forcedIssueIds), passAt)) this.#settleSignal(signalled, true);
     this.#evaluate(item.itemId);
-  }
-
-  async #passLinkCost(item: TrackedItem, membership: { driver: TrackerDriver | undefined; stored: boolean; cost: ReadCost },
-    catchUp: boolean, signal: AbortSignal): Promise<ReadCost> {
-    const { driver, stored, cost } = membership;
-    if (driver === undefined || !stored) return cost;
-    const forced = catchUp ? { ids: new Set(this.#completedMembers(item.projectRef).keys()), refusal: undefined } : undefined;
-    return addCost(cost, await this.#readLinks(item.projectRef, driver, item.itemId, signal, forced));
   }
 
   /**
@@ -1682,12 +1669,12 @@ export class TrackedWorkRefresher {
   }
 
   /** A pass asks again about its closed pull requests, since one can be reopened, and about the open ones that no tick reads. */
-  async #readClosedStatuses(item: TrackedItem, signal: AbortSignal, passAt: number, catchUp = false): Promise<void> {
+  async #readClosedStatuses(item: TrackedItem, signal: AbortSignal, passAt: number): Promise<void> {
     if (this.#merges === undefined || signal.aborted) return;
     const startedAt = this.#now().toISOString();
     const linked = this.#linkedPrs([item]);
     const closed = [...linked].filter(([, { ref }]) => confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot.state === "closed");
-    const due = [...catchUp ? linked : closed, ...this.#leftOpenPrs(item, linked)].filter(([key]) => !this.#statusTicks.get(key)?.failures || this.#statusDue(key, passAt));
+    const due = [...closed, ...this.#leftOpenPrs(item, linked)].filter(([key]) => !this.#statusTicks.get(key)?.failures || this.#statusDue(key, passAt));
     if (due.length === 0) return;
     const { reads } = await this.#merges.readPrStatuses(due.map(([, { ref }]) => ref), signal);
     if (signal.aborted) return;
@@ -1814,14 +1801,7 @@ const LINEAR_WORKSPACE_URL = /^https:\/\/linear\.app\/([^/]+)\//u;
  * Config connections are read immediately; the vault is read after startup returns and retried until it responds.
  * `stop` hides the store from the routes, stops webhooks and the refresher, then closes the store and drops the hold.
  */
-function reportStoreOpenFailure(catchUp: boolean | undefined, connections: object, path: string, error: unknown, diagnostics: (message: string) => void): void {
-  if (catchUp) throw error;
-  if (Object.keys(connections).length > 0) diagnostics(`Tracked work reads are off: the store at ${path} could not open (${error instanceof Error ? error.message : String(error)}).`);
-}
-
 export async function startTrackedWork(options: Readonly<{
-  afterOpen?: (start: () => void) => void;
-  catchUp?: boolean;
   lifts?: Pick<LiftedStopStore, "list"> | undefined;
   onPullReading?: ((repository: string, number: number, reading: FreshPullReading) => void) | undefined;
   config: CairnConfig;
@@ -1849,13 +1829,8 @@ export async function startTrackedWork(options: Readonly<{
 }>): Promise<Readonly<{ stop: () => Promise<void>; access: TrackedWorkAccess | undefined; linear: LinearConnectionsControl | undefined; teamKeys: () => LinearTeamKeysResponse; lookUpTicket: LookUpTicket; stopLookups: () => void; lacksTeam: (teamKey: string) => Promise<boolean> }>> {
   const { quota, linearVault: vault, diagnostics } = options;
   const configured = options.config.sidecar.linear?.connections;
-  const afterOpen = options.afterOpen ?? ((start: () => void) => start());
-  let stopWebhooks = () => Promise.resolve();
   // Configured webhooks still report why they stay off.
-  if (configured === undefined && vault === undefined) {
-    afterOpen(() => { stopWebhooks = startWebhooks({ ...options, tracked: () => undefined }); });
-    return { stop: () => stopWebhooks(), access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {}, lacksTeam: () => Promise.resolve(false) };
-  }
+  if (configured === undefined && vault === undefined) return { stop: startWebhooks({ ...options, tracked: () => undefined }), access: undefined, linear: undefined, teamKeys: () => ({ teams: [], incomplete: null }), lookUpTicket: ticketsUnavailable, stopLookups: () => {}, lacksTeam: () => Promise.resolve(false) };
   const connections = configured ?? {};
   const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
   const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({ config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows }, quota, tuning });
@@ -1871,7 +1846,7 @@ export async function startTrackedWork(options: Readonly<{
     store = opened.store;
   } catch (error) {
     hold?.release();
-    reportStoreOpenFailure(options.catchUp, connections, path, error, diagnostics);
+    if (Object.keys(connections).length > 0) diagnostics(`Tracked work reads are off: the store at ${path} could not open (${error instanceof Error ? error.message : String(error)}).`);
   }
   const schedule = options.schedule ?? scheduleUnref;
   const intervalMs = () => {
@@ -1934,14 +1909,11 @@ export async function startTrackedWork(options: Readonly<{
     onLoaded: () => { for (const [connectionId] of snapshot.registry.connections()) refresher?.readWebhook(connectionId); },
   }, snapshot);
   const refresher = store === undefined ? undefined : new TrackedWorkRefresher({ store, registry: snapshot.registry, policies: snapshot.policies, quota, diagnostics,
-    schedule, catchUp: options.catchUp, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
-  let stopLaneLists: (() => void) | undefined;
-  afterOpen(() => {
-    stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
-    void refresher?.start();
-    discover();
-    webhooks?.load();
-  });
+    schedule, awaitingConnections: !settled, discover, ...(merges === undefined ? {} : { merges }), notices, waits, teamKeys, webhooks, ticketReads, onKeelSource: options.onKeelSource, onReviewsStored: options.onReviewsStored, readReviewHistory: options.readReviewHistory, buildTokens: options.buildTokens, board: boardPassesFor(store, options.board, teamKeys, diagnostics) });
+  const stopLaneLists = options.keelNotices?.onLaneList?.(() => refresher?.lanesListed());
+  void refresher?.start();
+  discover();
+  webhooks?.load();
   const linear: LinearConnectionsControl = {
     configured: connections,
     webhooks,
@@ -1980,10 +1952,10 @@ export async function startTrackedWork(options: Readonly<{
     },
   };
   // Until the vault answers, a Settings name is not known yet: the listener binds and its deliveries get 503.
-  afterOpen(() => { stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled, observe: (headers, status) => webhooks.observe(headers, status) }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
+  const stopWebhooks = startWebhooks({ ...options, stored: webhooks === undefined ? undefined : { signers: () => webhooks.signers(), loading: () => webhooks.loading || !settled, observe: (headers, status) => webhooks.observe(headers, status) }, onPending: (signals) => refresher?.readSignals(signals), connected: (name) => Object.hasOwn(connections, name) || (settled ? snapshot.policies.has(name) : undefined), tracked: () => (open && store !== undefined ? store.listItems().map((item) => {
     const observation = store.readObservation(item.projectRef, { role: "membership" });
     return { item, members: "confirmed" in observation && observation.confirmed?.outcome === "read" ? observation.confirmed.snapshot.members : [] };
-  }) : undefined) }); });
+  }) : undefined) });
   const choose = (teamKey: string) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey);
   return {
     linear,

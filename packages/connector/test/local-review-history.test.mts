@@ -65,7 +65,6 @@ async function fixture(context: TestContext) {
 void privateFixtureTest("local review history preserves fleet read and record replies, and turns away a fifth client as busy", options, async context => {
   const paths = await fixture(context);
   const seen: ReviewHistoryOperation[] = [];
-  let updateHeld = true;
   const recorded = { outcome: "tool-result", result: {
     content: [{ type: "text", text: "recorded" }],
     structuredContent: { ["__proto__"]: { source: "fixture" }, nullable: null },
@@ -75,14 +74,11 @@ void privateFixtureTest("local review history preserves fleet read and record re
   const listener = await startLocalReviewHistoryListener(paths, credential, operation => {
     seen.push(operation);
     return Promise.resolve(operation.name === "review_record" ? recorded : read);
-  }, { updateHeld: () => updateHeld });
+  });
   try {
-    assert.deepEqual(await requestLocalReviewHistory(paths, query), { kind: "fleet", result: read });
-    assert.deepEqual(await requestLocalReviewHistory(paths, record), { kind: "local-unavailable", reason: "busy" });
-    updateHeld = false;
     assert.deepEqual(await requestLocalReviewHistory(paths, operationWithMetadata), { kind: "fleet", result: recorded });
     assert.deepEqual(await requestLocalReviewHistory(paths, query), { kind: "fleet", result: read });
-    assert.deepEqual(seen, [query, operationWithMetadata, query]);
+    assert.deepEqual(seen, [operationWithMetadata, query]);
   } finally { await listener.close(); }
   const stopped: LocalReviewHistoryResult = { kind: "local-unavailable", reason: "stopped" };
   assert.deepEqual(await requestLocalReviewHistory(paths, query), stopped);

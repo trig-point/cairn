@@ -107,7 +107,7 @@ void test("healthz fails when Access lacks an operator email", async () => {
   const fixtureEmail = ["operator", config.access!.teamDomain].join("@");
   for (const operatorEmail of [fixtureEmail, undefined, ""]) {
     const access = { ...config.access!, ...(operatorEmail === undefined ? {} : { operatorEmail }) };
-    const handle = await startTestSidecar({ ...config, access });
+    const handle = await startHandshakeTestSidecar({ ...config, access }, { readUpdateHold: () => ({}) });
     try {
       const result = await fetch(`http://127.0.0.1:${handle.address.port}${SIDECAR_HEALTHZ_PATH}`);
       const body: unknown = await result.json();

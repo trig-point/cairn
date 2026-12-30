@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { pollUpdateHoldOpen, readHostUpdateHold } from "@cairn/contract/host-state-list";
 import { corpusToolsReader } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
@@ -52,7 +51,6 @@ import {
   loadConfig,
   readMachineName,
   readReleaseBuild,
-  resolveFleetStatePath,
   resolveConfigFilePath,
   resolveCorpusSyncPaths,
   resolveDispatchRosterPath,
@@ -1273,13 +1271,6 @@ function laneRelayRoute(port: number | undefined, access: string | undefined): R
   return port === undefined || access === undefined ? undefined : { port, access };
 }
 
-function watchReviewHold(hold: Awaited<ReturnType<typeof readHostUpdateHold>>, signal: AbortSignal, report: (error: unknown) => void) {
-  let held = hold.kind === "hold";
-  if (hold.kind === "hold") void pollUpdateHoldOpen(hold, signal, undefined, report).then(() => { held = false; },
-    error => { if (!signal.aborted) report(error); });
-  return () => held;
-}
-
 async function runConnector(
   config: CairnConfig,
   nodeLockProvider?: ConnectorNodeLockProvider,
@@ -1389,14 +1380,10 @@ async function runConnector(
           signal: localStarting.signal, log: writeDiagnostic });
       }
       if (config.reviewHistory?.dataHostNodeId !== undefined) {
-        const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), writeDiagnostic);
-        const reportHold = (error: unknown) => writeDiagnostic("Host update hold", error);
-        const hold = await readHostUpdateHold(dirname(resolveFleetStatePath(undefined)), releaseBuild, credential.nodeId, reportHold);
-        const updateHeld = watchReviewHold(hold, localStarting.signal, reportHold);
         await connector.startLocalReviewHistory((expected, signal) => startLocalReviewHistoryListener({
           stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
         }, expected, operation => connector.callReviewHistory(operation), {
-          signal, historyBusy: () => connector.reviewHistoryBusy, updateHeld,
+          signal, historyBusy: () => connector.reviewHistoryBusy,
           judge: (request, waiter) => connector.callLocalReviewJudge(request, waiter),
         }), localStarting.signal);
       }

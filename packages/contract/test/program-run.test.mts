@@ -368,9 +368,12 @@ void test("a host update waits for its open decision and ignores stale pointers"
   assert.ok("unreadableReason" in await read());
   await writeFile(pointerPath, JSON.stringify({ digest, journalPath, targetSha, nodeId }));
   assert.deepEqual(await readHostUpdateHold(root, "c".repeat(40), nodeId), { kind: "none" });
+  assert.match(String((await readHostUpdateHold(root, "unknown", nodeId) as { unreadableReason?: string }).unreadableReason), /build/iu);
   assert.ok("unreadableReason" in await read());
   const journal = { version: 1, run: "host-update", id: digest, startedAt: START, reason: null, direction: "forward",
     steps: [{ name: "start", state: "waiting", at: null, reason: null }] };
+  await writeFile(journalPath, JSON.stringify({ ...journal, id: "wrong", end: "completed" }));
+  assert.ok("unreadableReason" in await read());
   await writeFile(journalPath, JSON.stringify({ ...journal, end: "completed" }));
   assert.deepEqual(await read(), { kind: "none" });
   await writeFile(journalPath, JSON.stringify({ ...journal, end: null }));
@@ -382,7 +385,12 @@ void test("a host update waits for its open decision and ignores stale pointers"
   assert.equal((await read()).kind, "hold");
   await writeFile(decisionPath, "{");
   await assert.rejects(pollUpdateHoldOpen(hold, stopping.signal, 1, () => stopping.abort()), { name: "AbortError" });
+  await writeFile(journalPath, "{");
+  const damaged = await read();
+  assert.ok(damaged.kind === "hold" && "unreadableReason" in damaged);
+  const repaired = pollUpdateHoldOpen(damaged, AbortSignal.timeout(2_000), 1);
+  await writeFile(journalPath, JSON.stringify({ ...journal, end: null }));
   await writeFile(decisionPath, JSON.stringify({ word: "open" }));
-  await pollUpdateHoldOpen(hold, new AbortController().signal);
+  await repaired;
   await assert.rejects(readFile(pointerPath), { code: "ENOENT" });
 });

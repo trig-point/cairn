@@ -1584,15 +1584,15 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     }
   }
 
+  public reconnectAfterUpdate(nodeId: string): void {
+    for (const leg of this.legs) if (leg.nodeId === nodeId) this.closeLeg(leg, CLOSE_NORMAL, "host update opened");
+  }
+
   /**
    * Terminates every leg whose credential is not the generation its machine is now admitted under.
    * That is both a removed machine's legs and the legs a rotated machine opened with its old secret,
    * and it leaves a leg admitted between the store commit and this sweep alone.
    */
-  public reconnectAfterUpdate(nodeId: string): void {
-    for (const leg of this.legs) if (leg.nodeId === nodeId) this.closeLeg(leg, CLOSE_NORMAL, "host update opened");
-  }
-
   public closeRevokedLegs(admittedGenerations: ReadonlyMap<string, number>): void {
     const revokedLegs = [...this.legs].filter(
       (leg) => admittedGenerations.get(leg.nodeId) !== leg.credentialGeneration,
@@ -2210,13 +2210,17 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   private handleControlAdvisoryFrame(leg: AdmittedLeg, frame: ConnectorToSidecarFrame): boolean {
     if (this.updateHeld?.()) {
+      const reply = (answer: SidecarToConnectorFrame): true => { this.sendOn(leg, answer); return true; };
       if (frame.type === "connector.heartbeat") {
         this.sendOn(leg, { type: "connector.heartbeat.ack", nonce: frame.nonce });
         return true;
       }
-      if (!["connector.agent.spawn", "connector.action.reply", "connector.fence.ack", "connector.feed", "connector.feed.status"].includes(frame.type)) {
-        this.closeLeg(leg, 1013, "uplink server is still starting");
-        return true;
+      switch (frame.type) {
+        case "connector.agent-profile.request": return reply({ type: "connector.agent-profile.reply", requestId: frame.requestId, operation: frame.request.operation, result: { outcome: "refused", reason: "unavailable" } });
+        case "connector.github-token.request": return reply({ type: "connector.github-token.reply", requestId: frame.requestId, result: { kind: "unavailable" } });
+        case "connector.merged-pulls.request": return reply({ type: "connector.merged-pulls.reply", requestId: frame.requestId, result: { kind: "unread" } });
+        case "connector.lane-attempts.read": return reply({ type: "connector.lane-attempts.reply", requestId: frame.requestId, result: { kind: "store-unavailable" } });
+        default: return !["connector.agent.spawn", "connector.action.reply", "connector.fence.ack", "connector.feed", "connector.feed.status"].includes(frame.type);
       }
     }
     switch (frame.type) {
@@ -3399,7 +3403,7 @@ async function startHttpUplinkTransport(
   };
   /** Takes the paths that decide on admission themselves. */
   const upgradeSelfAdmitting = (path: string | undefined, request: IncomingMessage, socket: Duplex, head: Buffer): boolean => {
-    if (options.updateHeld?.() && path !== CONNECTOR_UPLINK_PATH && path !== LANE_UPLINK_PATH) {
+    if (options.updateHeld?.() && (!directLoopbackRequest(request) || (path !== CONNECTOR_UPLINK_PATH && path !== LANE_UPLINK_PATH))) {
       refuseUpgrade(socket, UNAVAILABLE_UPGRADE_RESPONSE);
       return true;
     }
