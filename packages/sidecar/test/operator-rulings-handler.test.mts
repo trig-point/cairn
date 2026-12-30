@@ -248,24 +248,40 @@ void test("a result sent with a ruling request is refused and nothing is written
   assert.deepEqual(resultOf(await send(list), "list").entries, []);
 });
 
-function seedTrackedProject(
+type SeedMember = Readonly<{
+  id: string;
+  identifier: string;
+  category: "started" | "completed" | "canceled";
+  pr?: Readonly<{ id: string; state: "open" | "merged" }>;
+}>;
+
+function commitMemberDelivery(
   store: TrackedWorkStore,
-  slugId: string,
-  members: Array<{ id: string; identifier: string; category: "started" | "completed" | "canceled" }>,
+  member: SeedMember,
+  issueRef: Readonly<{ connectionId: string; externalId: string }>,
+  completion: Readonly<{ sourceChangedAt: string; sequence: number; startedAt: string }>,
+  readAt: string,
 ): void {
-  const projectRef = { connectionId: "linear-main", externalId: slugId };
-  const registered = store.register({ projectRef, words: slugId, tier: "tier-1", doneCheck: { kind: "merged-prs" } });
-  if (registered.kind !== "registered") assert.fail(`unexpected register result: ${registered.kind}`);
-  const projectTicket = store.beginRefresh(projectRef, { role: "project" }, at, registered.itemId);
-  if (projectTicket.kind !== "begun") assert.fail(`unexpected project refresh: ${projectTicket.kind}`);
-  store.commitRefresh(projectTicket.ticket, {
-    outcome: "read", readAt: at, sourceChangedAt: at,
-    snapshot: { name: slugId, url: `https://localhost/project/${slugId}` },
+  const linksTicket = store.beginRefresh(issueRef, { role: "links", completion }, readAt);
+  if (linksTicket.kind !== "begun") assert.fail(`unexpected links refresh: ${linksTicket.kind}`);
+  const prRef = member.pr === undefined ? undefined : { connectionId: "github-main", externalId: member.pr.id };
+  store.commitRefresh(linksTicket.ticket, {
+    outcome: "read", readAt, sourceChangedAt: readAt,
+    snapshot: { links: prRef === undefined ? [] : [{ prRef }] },
   });
-  const membershipTicket = store.beginRefresh(projectRef, { role: "membership" }, at, registered.itemId);
+  if (member.pr === undefined || prRef === undefined) return;
+  const linkRow = store.listObservations("links", issueRef)[0]?.confirmed;
+  const linkGeneration = linkRow?.outcome === "read" ? linkRow.snapshot.links[0]?.linkGeneration : undefined;
+  if (linkGeneration === undefined) assert.fail("expected link generation");
+  commitPullRequestMerge(store, prRef, issueRef, completion, linkGeneration, member.pr.state, readAt);
+}
+
+function commitMembership(store: TrackedWorkStore, slugId: string, itemId: string, members: readonly SeedMember[], readAt = at): void {
+  const projectRef = { connectionId: "linear-main", externalId: slugId };
+  const membershipTicket = store.beginRefresh(projectRef, { role: "membership" }, readAt, itemId);
   if (membershipTicket.kind !== "begun") assert.fail(`unexpected membership refresh: ${membershipTicket.kind}`);
   store.commitRefresh(membershipTicket.ticket, {
-    outcome: "read", readAt: at, sourceChangedAt: at,
+    outcome: "read", readAt, sourceChangedAt: readAt,
     snapshot: {
       members: members.map(({ id, identifier, category }) => ({
         issueRef: { connectionId: "linear-main", externalId: id },
@@ -280,14 +296,56 @@ function seedTrackedProject(
         priorityRank: null,
         transitions: [],
         blockedBy: [],
-        sourceChangedAt: at,
-        completedAt: category === "completed" ? at : null,
+        sourceChangedAt: readAt,
+        completedAt: category === "completed" ? readAt : null,
       })),
     },
   });
+  const stored = store.listObservations("membership", projectRef)[0]?.confirmed;
+  if (stored?.outcome !== "read") assert.fail("expected stored membership");
+  for (const member of members) {
+    if (member.category !== "completed") continue;
+    const found = stored.snapshot.members.find(entry => entry.presence === "present" && entry.issueRef.externalId === member.id);
+    if (found?.presence !== "present" || found.completion === null) assert.fail("expected completion observation");
+    commitMemberDelivery(store, member, found.issueRef, found.completion, readAt);
+  }
 }
 
-void test("handler work-closed check clears a work-bound ruling only when Linear or tracked work read every item as closed", { timeout: ceiling }, async context => {
+function commitPullRequestMerge(
+  store: TrackedWorkStore,
+  prRef: Readonly<{ connectionId: string; externalId: string }>,
+  memberRef: Readonly<{ connectionId: string; externalId: string }>,
+  completion: Readonly<{ sourceChangedAt: string; sequence: number; startedAt: string }>,
+  linkGeneration: number,
+  state: "open" | "merged",
+  readAt = at,
+): void {
+  const mergeTicket = store.beginRefresh(prRef, { role: "merge", memberRef, completion, linkGeneration }, readAt);
+  if (mergeTicket.kind !== "begun") assert.fail(`unexpected merge refresh: ${mergeTicket.kind}`);
+  const repositoryRef = { connectionId: "github-main", externalId: prRef.externalId.split("#")[0]! };
+  store.commitRefresh(mergeTicket.ticket, {
+    outcome: "read", readAt, sourceChangedAt: readAt,
+    snapshot: state === "merged"
+      ? { repositoryRef, state: "merged", deliveredRevision: "a".repeat(40) }
+      : { repositoryRef, state: "open" },
+  });
+}
+
+function seedTrackedProject(store: TrackedWorkStore, slugId: string, members: readonly SeedMember[]): string {
+  const projectRef = { connectionId: "linear-main", externalId: slugId };
+  const registered = store.register({ projectRef, words: slugId, tier: "tier-1", doneCheck: { kind: "merged-prs" } });
+  if (registered.kind !== "registered") assert.fail(`unexpected register result: ${registered.kind}`);
+  const projectTicket = store.beginRefresh(projectRef, { role: "project" }, at, registered.itemId);
+  if (projectTicket.kind !== "begun") assert.fail(`unexpected project refresh: ${projectTicket.kind}`);
+  store.commitRefresh(projectTicket.ticket, {
+    outcome: "read", readAt: at, sourceChangedAt: at,
+    snapshot: { name: slugId, url: `https://localhost/project/${slugId}` },
+  });
+  commitMembership(store, slugId, registered.itemId, members);
+  return registered.itemId;
+}
+
+function openTracked(context: TestContext): TrackedWorkStore {
   const trackedDirectory = mkdtempSync(join(tmpdir(), "cairn-ruling-tracked-"));
   const opened = TrackedWorkStore.open(join(trackedDirectory, "tracked-work"));
   if (opened.kind !== "opened") assert.fail(`unexpected tracked store open: ${opened.kind}`);
@@ -296,6 +354,11 @@ void test("handler work-closed check clears a work-bound ruling only when Linear
     tracked.close();
     rmSync(trackedDirectory, { recursive: true, force: true });
   });
+  return tracked;
+}
+
+void test("handler work-closed check clears a work-bound ruling only when Linear or tracked work read every item as closed", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
   seedTrackedProject(tracked, "done-proj", [{ id: "issue-20", identifier: "CAI-20", category: "completed" }]);
   seedTrackedProject(tracked, "open-proj", [{ id: "issue-21", identifier: "CAI-21", category: "started" }]);
 
@@ -318,6 +381,8 @@ void test("handler work-closed check clears a work-bound ruling only when Linear
   for (const [id, work] of [
     ["ticket-live", ["CAI-10"]],
     ["ticket-stored", ["CAI-20"]],
+    ["ticket-lower", ["cai-20"]],
+    ["ticket-mixed", ["CAI-10", "CAI-21"]],
     ["ticket-unread", ["CAI-99"]],
     ["proj-done", ["done-proj"]],
     ["proj-open", ["open-proj"]],
@@ -333,10 +398,146 @@ void test("handler work-closed check clears a work-bound ruling only when Linear
     assert.match(refused.detail ?? "", /--message <id>.*--ask <id>/u, id);
   }
 
-  // Once the host reads CAI-10 as completed, clearing without a receipt succeeds.
+  // Once the host reads CAI-10 as completed, single closed items succeed while [closed, open] still fails.
   ticketCategory = "completed";
-  for (const id of ["ticket-live", "ticket-stored", "proj-done"]) {
+  assert.equal(resultOf(await send({ action: "clear", id: "ticket-mixed", setAt: at, clearedAt: later, clearedReason: "claimed done" }), "error").code, "invalid");
+  for (const id of ["ticket-live", "ticket-stored", "ticket-lower", "proj-done"]) {
     const cleared = resultOf(await send({ action: "clear", id, setAt: at, clearedAt: later, clearedReason: "closed" }), "entry");
     assert.equal(cleared.changed, true, id);
   }
+});
+
+void test("abandoned tracked project refuses receiptless clear", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
+  const itemId = seedTrackedProject(tracked, "abandoned-proj", [{ id: "issue-1", identifier: "CAI-1", category: "completed" }]);
+  const abandoned = tracked.updateInputs(itemId, 1, { abandoned: true });
+  if (abandoned.kind !== "updated") assert.fail(`unexpected update result: ${abandoned.kind}`);
+  const workClosed = createRulingWorkClosed({
+    lookUpTicket: ticketsUnavailable,
+    trackedStore: () => tracked,
+    connections: () => [{ connectionId: "linear-main" }],
+    onError: () => undefined,
+  });
+  const { connect, advance } = fixture(context, { workClosed });
+  const send = connect();
+  assert.equal(resultOf(await send({ action: "add", entry: ruling("abandoned", "work-bound", ["abandoned-proj"]), ...both }), "entry").changed, true);
+  advance();
+  assert.equal(resultOf(await send({ action: "clear", id: "abandoned", setAt: at, clearedAt: later }), "error").code, "invalid");
+});
+
+void test("failed Linear lookup and newer failed stored observations refuse receiptless clear", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
+  const itemId = seedTrackedProject(tracked, "stored-proj", [{ id: "issue-20", identifier: "CAI-20", category: "completed" }]);
+  tracked.saveOutsideTickets("linear-main", new Map([[
+    "CAI-30",
+    {
+      answer: { readAt: at, ticket: { issueId: "outside-30", key: "CAI-30", url: "https://localhost/issue/CAI-30", statusName: "Done", category: "completed" } },
+      failure: null,
+    },
+  ]]));
+
+  let mode: "throw" | "quota" | "failed" | "unavailable" = "throw";
+  const lookUpTicket: LookUpTicket = key => {
+    if (mode === "throw") return Promise.reject(new Error("linear crashed"));
+    if (mode === "unavailable") return ticketsUnavailable(key);
+    return Promise.resolve(() => ({ outcome: "refused", reason: mode }));
+  };
+  const workClosed = createRulingWorkClosed({
+    lookUpTicket,
+    trackedStore: () => tracked,
+    connections: () => [{ connectionId: "linear-main" }],
+    onError: () => undefined,
+  });
+  const { connect, advance } = fixture(context, { workClosed });
+  const send = connect();
+  for (const [id, work] of [["stored-member", ["CAI-20"]], ["outside-ticket", ["CAI-30"]]] as const) {
+    assert.equal(resultOf(await send({ action: "add", entry: ruling(id, "work-bound", [...work]), ...both }), "entry").changed, true);
+  }
+  advance();
+
+  // Throwing, quota, and failed Linear lookups never fall back to closed stored ticket data.
+  for (const refusalMode of ["throw", "quota", "failed"] as const) {
+    mode = refusalMode;
+    assert.equal(resultOf(await send({ action: "clear", id: "stored-member", setAt: at, clearedAt: later }), "error").code, "invalid", refusalMode);
+  }
+
+  // Newer failed membership attempt after an older closed read refuses clear even when live lookup is unavailable.
+  mode = "unavailable";
+  const failedMembership = tracked.beginRefresh({ connectionId: "linear-main", externalId: "stored-proj" }, { role: "membership" }, later, itemId);
+  if (failedMembership.kind !== "begun") assert.fail("expected membership refresh");
+  tracked.commitRefresh(failedMembership.ticket, { outcome: "failed", failure: "timeout", readAt: later });
+  assert.equal(resultOf(await send({ action: "clear", id: "stored-member", setAt: at, clearedAt: later }), "error").code, "invalid");
+
+  // Newer failed outside-ticket attempt after an older closed answer refuses clear; once cleared of failure it succeeds.
+  tracked.saveOutsideTickets("linear-main", new Map([[
+    "CAI-30",
+    {
+      answer: { readAt: at, ticket: { issueId: "outside-30", key: "CAI-30", url: "https://localhost/issue/CAI-30", statusName: "Done", category: "completed" } },
+      failure: { at: later, reason: "rate-limit" },
+    },
+  ]]));
+  assert.equal(resultOf(await send({ action: "clear", id: "outside-ticket", setAt: at, clearedAt: later }), "error").code, "invalid");
+  tracked.saveOutsideTickets("linear-main", new Map([[
+    "CAI-30",
+    {
+      answer: { readAt: later, ticket: { issueId: "outside-30", key: "CAI-30", url: "https://localhost/issue/CAI-30", statusName: "Done", category: "completed" } },
+      failure: null,
+    },
+  ]]));
+  assert.equal(resultOf(await send({ action: "clear", id: "outside-ticket", setAt: at, clearedAt: later }), "entry").changed, true);
+});
+
+void test("tracked project with open linked PR refuses receiptless clear until the PR is merged", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
+  const itemId = seedTrackedProject(tracked, "pr-proj", [{
+    id: "issue-40", identifier: "CAI-40", category: "completed", pr: { id: "org/repo#1", state: "open" },
+  }]);
+  const workClosed = createRulingWorkClosed({
+    lookUpTicket: ticketsUnavailable,
+    trackedStore: () => tracked,
+    connections: () => [{ connectionId: "linear-main" }],
+    onError: () => undefined,
+  });
+  const { connect, advance } = fixture(context, { workClosed });
+  const send = connect();
+  assert.equal(resultOf(await send({ action: "add", entry: ruling("pr-bound", "work-bound", ["pr-proj"]), ...both }), "entry").changed, true);
+  advance();
+
+  assert.equal(resultOf(await send({ action: "clear", id: "pr-bound", setAt: at, clearedAt: later }), "error").code, "invalid");
+  commitMembership(tracked, "pr-proj", itemId, [{
+    id: "issue-40", identifier: "CAI-40", category: "completed", pr: { id: "org/repo#1", state: "merged" },
+  }], later);
+  assert.equal(resultOf(await send({ action: "clear", id: "pr-bound", setAt: at, clearedAt: later }), "entry").changed, true);
+});
+
+void test("work-bound clear revalidates tracked-work state at commit time after an awaited Linear lookup", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
+  const itemId = seedTrackedProject(tracked, "race-proj", [{ id: "issue-50", identifier: "CAI-50", category: "completed" }]);
+  let reopenDuringLookup = true;
+  const lookUpTicket: LookUpTicket = async key => {
+    if (key !== "CAI-10") return await ticketsUnavailable(key);
+    await Promise.resolve();
+    if (reopenDuringLookup) {
+      commitMembership(tracked, "race-proj", itemId, [{ id: "issue-50", identifier: "CAI-50", category: "started" }], later);
+    }
+    return () => ({
+      outcome: "read", readAt: later,
+      ticket: { key, title: "Ticket 10", status: { name: "Done", category: "completed" }, project: null, updatedAt: later },
+    });
+  };
+  const workClosed = createRulingWorkClosed({
+    lookUpTicket,
+    trackedStore: () => tracked,
+    connections: () => [{ connectionId: "linear-main" }],
+    onError: () => undefined,
+  });
+  const { connect, advance } = fixture(context, { workClosed });
+  const send = connect();
+  assert.equal(resultOf(await send({ action: "add", entry: ruling("race-bound", "work-bound", ["CAI-10", "race-proj"]), ...both }), "entry").changed, true);
+  advance();
+
+  assert.equal(resultOf(await send({ action: "clear", id: "race-bound", setAt: at, clearedAt: later }), "error").code, "invalid");
+  reopenDuringLookup = false;
+  commitMembership(tracked, "race-proj", itemId, [{ id: "issue-50", identifier: "CAI-50", category: "completed" }], later);
+  assert.equal(resultOf(await send({ action: "clear", id: "race-bound", setAt: at, clearedAt: later }), "entry").changed, true);
 });

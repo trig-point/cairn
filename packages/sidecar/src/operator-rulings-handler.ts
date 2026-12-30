@@ -1,28 +1,37 @@
 import { isDeepStrictEqual } from "node:util";
 import type { OperatorRulingRequestMessage, OperatorRulingResultMessage } from "@cairn/contract";
 import { CONTROL_CHARACTER_PATTERN } from "@cairn/contract/operator-ruling";
-import { KEEL_TICKET_KEY, type TrackedItem } from "@cairn/contract/tracked-work";
+import { normalizeTicketKey, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { LookUpTicket } from "./linear-ticket-lookup.ts";
 import { openOperatorRulings } from "./operator-rulings.ts";
 import { checkReceipt, type ReceiptCheckOptions } from "./receipt-check.ts";
 import type { RouterDisposition, RouterHandlerContext } from "./router/router.ts";
 import { sameLinearProject } from "./tracked-work-keys.ts";
-import { newestConfirmed } from "./tracked-work-state.ts";
+import { loadItemEvidence } from "./tracked-work-read.ts";
+import { deriveTrackedWork } from "./tracked-work-state.ts";
 import type { TrackedWorkStore } from "./tracked-work-store.ts";
 
 type Disposition = Extract<RouterDisposition<"operator.ruling.request">, { kind: "handler" }> & { close(): void };
 type Mutation = Exclude<OperatorRulingRequestMessage["operation"], { action: "list" }>;
-type AsyncWorkClosed = (work: readonly string[]) => Promise<boolean>;
+type WorkClosedResolver = (work: readonly string[]) => Promise<() => boolean>;
 type RulingWorkSources = Readonly<{
   lookUpTicket: LookUpTicket;
   trackedStore: () => TrackedWorkStore | undefined;
   connections: () => readonly Readonly<{ connectionId: string }>[];
   onError: (error: unknown) => void;
 }>;
+type WorkItemCheck =
+  | Readonly<{ kind: "live-closed" | "refused" }>
+  | Readonly<{ kind: "store-ticket"; key: string }>
+  | Readonly<{ kind: "store-project"; target: string }>;
 
 const controlCharacters = new RegExp(CONTROL_CHARACTER_PATTERN.source, "gu");
 const SQLITE_BUSY = 5;
 const SQLITE_LOCKED = 6;
+const PROJECT_CLOSURE_POLICY = {
+  refreshIntervalMs: { project: Number.POSITIVE_INFINITY, membership: Number.POSITIVE_INFINITY },
+  reviewStates: new Map<string, ReadonlySet<string>>(),
+} as const;
 
 const isClosedCategory = (category: string): boolean => category === "completed" || category === "canceled";
 
@@ -32,13 +41,14 @@ function isSqliteContention(error: unknown): boolean {
   return primaryCode === SQLITE_BUSY || primaryCode === SQLITE_LOCKED;
 }
 
-function ticketStateInMembers(store: TrackedWorkStore, item: TrackedItem, key: string): "open" | "closed" | "unknown" {
-  const members = newestConfirmed(store.listObservations("membership", item.projectRef))?.snapshot?.members ?? [];
+function ticketStateInMembers(store: TrackedWorkStore, item: TrackedItem, key: string): "closed" | "refuse" | "unknown" {
+  const [latest] = store.listObservations("membership", item.projectRef);
+  if (latest === undefined || latest.confirmed?.outcome !== "read") return "unknown";
   let sawClosed = false;
-  for (const member of members) {
+  for (const member of latest.confirmed.snapshot.members) {
     if (member.presence !== "present") continue;
     if (member.identifier !== key && member.previousIdentifiers?.includes(key) !== true) continue;
-    if (!isClosedCategory(member.category)) return "open";
+    if (latest.latest.outcome === "failed" || !isClosedCategory(member.category)) return "refuse";
     sawClosed = true;
   }
   return sawClosed ? "closed" : "unknown";
@@ -50,11 +60,14 @@ function ticketClosedInStore(store: TrackedWorkStore, connectionIds: readonly st
   for (const item of store.listItems()) {
     seenConnections.add(item.projectRef.connectionId);
     const state = ticketStateInMembers(store, item, key);
-    if (state === "open") return false;
+    if (state === "refuse") return false;
     if (state === "closed") sawClosed = true;
   }
   for (const connectionId of seenConnections) {
-    const ticket = store.outsideTickets(connectionId).get(key)?.answer?.ticket;
+    const entry = store.outsideTickets(connectionId).get(key);
+    if (entry === undefined) continue;
+    if (entry.failure !== null) return false;
+    const ticket = entry.answer?.ticket;
     if (ticket == null) continue;
     if (!isClosedCategory(ticket.category)) return false;
     sawClosed = true;
@@ -64,8 +77,9 @@ function ticketClosedInStore(store: TrackedWorkStore, connectionIds: readonly st
 
 function matchesTrackedProject(store: TrackedWorkStore, item: TrackedItem, target: string): boolean {
   if (sameLinearProject([item.projectRef.externalId, item.canonicalProjectId], [target])) return true;
-  const projectRead = newestConfirmed(store.listObservations("project", item.projectRef));
-  return projectRead?.outcome === "read" && projectRead.snapshot.url.split("/").at(-1) === target;
+  const [latest] = store.listObservations("project", item.projectRef);
+  const confirmed = latest?.confirmed;
+  return confirmed?.outcome === "read" && confirmed.snapshot.url.split("/").at(-1) === target;
 }
 
 function projectClosedInStore(store: TrackedWorkStore, target: string): boolean {
@@ -73,40 +87,58 @@ function projectClosedInStore(store: TrackedWorkStore, target: string): boolean 
   for (const item of store.listItems()) {
     if (!matchesTrackedProject(store, item, target)) continue;
     matched = true;
-    if (item.abandonment !== null) continue;
-    const membership = newestConfirmed(store.listObservations("membership", item.projectRef));
-    if (membership?.outcome !== "read" || membership.snapshot.members.length === 0) return false;
-    const allClosed = membership.snapshot.members.every(
-      member => member.presence === "present" && isClosedCategory(member.category),
-    );
-    if (!allClosed) return false;
+    if (item.abandonment !== null) return false;
+    const derived = deriveTrackedWork({ item, evidence: loadItemEvidence(store, item), evaluatedAt: 0, policy: PROJECT_CLOSURE_POLICY });
+    if (derived.state !== "done" || derived.refreshRequests.some(request => request.reason === "failed")) return false;
   }
   return matched;
 }
 
-async function isWorkItemClosed(target: string, sources: RulingWorkSources): Promise<boolean> {
-  if (KEEL_TICKET_KEY.test(target)) {
-    try {
-      const response = (await sources.lookUpTicket(target))();
-      if (response.outcome === "read") return isClosedCategory(response.ticket.status.category);
-      if (response.reason === "not-found") return false;
-    } catch (error) { sources.onError(error); }
+async function resolveWorkItem(target: string, sources: RulingWorkSources): Promise<WorkItemCheck> {
+  const ticketKey = normalizeTicketKey(target);
+  if (ticketKey === undefined) return { kind: "store-project", target };
+  try {
+    const response = (await sources.lookUpTicket(ticketKey))();
+    if (response.outcome === "read") {
+      return { kind: isClosedCategory(response.ticket.status.category) ? "live-closed" : "refused" };
+    }
+    if (response.reason === "unavailable" || response.reason === "not-connected") {
+      return { kind: "store-ticket", key: ticketKey };
+    }
+    return { kind: "refused" };
+  } catch (error) {
+    sources.onError(error);
+    return { kind: "refused" };
   }
+}
+
+function confirmStoreChecks(checks: readonly WorkItemCheck[], sources: RulingWorkSources): boolean {
+  if (checks.length === 0 || checks.some(item => item.kind === "refused")) return false;
+  const storeChecks = checks.filter(
+    (item): item is Extract<WorkItemCheck, { kind: "store-ticket" | "store-project" }> =>
+      item.kind === "store-ticket" || item.kind === "store-project",
+  );
+  if (storeChecks.length === 0) return true;
   try {
     const store = sources.trackedStore();
     if (store === undefined) return false;
-    return KEEL_TICKET_KEY.test(target)
-      ? ticketClosedInStore(store, sources.connections().map(({ connectionId }) => connectionId), target)
-      : projectClosedInStore(store, target);
+    const connectionIds = sources.connections().map(({ connectionId }) => connectionId);
+    return storeChecks.every(item => item.kind === "store-ticket"
+      ? ticketClosedInStore(store, connectionIds, item.key)
+      : projectClosedInStore(store, item.target));
   } catch (error) {
     sources.onError(error);
     return false;
   }
 }
 
-/** Checks whether the host has read every named ticket or tracked project as closed. */
-export function createRulingWorkClosed(sources: RulingWorkSources): AsyncWorkClosed {
-  return async work => work.length > 0 && (await Promise.all(work.map(target => isWorkItemClosed(target, sources)))).every(Boolean);
+/** Checks whether the host has read every named ticket or tracked project as closed, revalidating stored reads at commit time. */
+export function createRulingWorkClosed(sources: RulingWorkSources): WorkClosedResolver {
+  return async work => {
+    if (work.length === 0) return () => false;
+    const checks = await Promise.all(work.map(target => resolveWorkItem(target, sources)));
+    return () => confirmStoreChecks(checks, sources);
+  };
 }
 
 function authenticated(context: RouterHandlerContext): Readonly<{ machine: string; owner: string }> | undefined {
@@ -115,29 +147,29 @@ function authenticated(context: RouterHandlerContext): Readonly<{ machine: strin
   return { machine, owner };
 }
 
-async function checkWorkClosed(work: readonly string[], check: AsyncWorkClosed, onError: (error: unknown) => void): Promise<boolean> {
+async function resolveWorkClosed(work: readonly string[], check: WorkClosedResolver, onError: (error: unknown) => void): Promise<() => boolean> {
   try { return await check(work); }
-  catch (error) { onError(error); return false; }
+  catch (error) { onError(error); return () => false; }
 }
 
 async function executeMutation(
   store: ReturnType<typeof openOperatorRulings>, operation: Mutation, actor: Readonly<{ machine: string; owner: string }>,
-  receivedAt: string, workClosed: AsyncWorkClosed, onError: (error: unknown) => void,
+  receivedAt: string, workClosed: WorkClosedResolver, onError: (error: unknown) => void,
   stillAllowed: () => "ok" | "closed" | "unauthenticated",
 ): Promise<OperatorRulingResultMessage["result"] | "closed"> {
   const work = operation.action === "clear" ? store.pendingWorkForClear(operation, receivedAt) : undefined;
   if (work === undefined) return store.mutate(operation, { ...actor, receivedAt });
-  const allClosed = await checkWorkClosed(work, workClosed, onError);
+  const confirmClosed = await resolveWorkClosed(work, workClosed, onError);
   const status = stillAllowed();
   if (status === "closed") return "closed";
   if (status === "unauthenticated") return { kind: "error", code: "unauthenticated" };
   return store.mutate(operation, { ...actor, receivedAt: new Date().toISOString() },
-    candidate => isDeepStrictEqual(candidate, work) && allClosed);
+    candidate => isDeepStrictEqual(candidate, work) && confirmClosed());
 }
 
 export function operatorRulingDisposition(
   statePath: string, isHost: boolean, receipts: ReceiptCheckOptions, openStore = openOperatorRulings,
-  workClosed: AsyncWorkClosed = () => Promise.resolve(false),
+  workClosed: WorkClosedResolver = () => Promise.resolve(() => false),
 ): Disposition {
   let store: ReturnType<typeof openOperatorRulings> | undefined;
   let closed = false;

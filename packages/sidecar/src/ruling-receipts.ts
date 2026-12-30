@@ -24,9 +24,12 @@ export function spokenWords({ raw }: OverrideEntry): string | undefined {
   return raw.words ?? raw.option;
 }
 
+const LINE_BREAKS = /[\r\n\u2028\u2029]+/gu;
+
 function refusalText(label: string, reason: string): string {
-  const cleaned = reason.trim().replace(/\.+$/u, "");
-  const full = `${label}: ${cleaned}. ${RECEIPT_WAYS}`;
+  const cleaned = reason.replace(LINE_BREAKS, " ").trim().replace(/\.+$/u, "");
+  const why = cleaned === "" ? "receipt not found" : cleaned;
+  const full = `${label}: ${why}. ${RECEIPT_WAYS}`;
   return full.length <= 300 ? full : `${label}: receipt not found. ${RECEIPT_WAYS}`;
 }
 

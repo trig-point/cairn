@@ -252,7 +252,7 @@ function importEntries(db: DatabaseSync, entries: OverrideEntry[], actor: Actor,
       continue;
     }
     if (isActive(entry, now)) {
-      return refusal("invalid", `Import cannot bring an active ruling into force without a found receipt. Use add instead. ${RECEIPT_WAYS}`);
+      return refusal("invalid", "Import cannot bring an active ruling into force without a found receipt. Use add instead.");
     }
     if (existing) {
       conflicts.add(entry.id);

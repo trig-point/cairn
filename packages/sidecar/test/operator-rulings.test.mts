@@ -508,6 +508,15 @@ void test("add refuses unfound raw or confirmation receipts and names the missin
   assert.deepEqual(resultKind(store.list(true, later), "list").entries, []);
 });
 
+void test("multiline receipt refusal collapses line breaks to stay valid on the wire", async context => {
+  const { open } = await sourced(context);
+  const store = open(() => ({ refused: "line one\nline two\r\nline three\u2028line four\u2029end" }));
+  const refused = resultKind(store.mutate({ action: "add", entry: ruling("multiline"), ...both }, creator), "error");
+  assert.equal(refused.code, "invalid");
+  assert.doesNotMatch(refused.detail ?? "", /[\r\n\u2028\u2029]/u);
+  assert.match(refused.detail ?? "", /line one line two line three line four end/u);
+});
+
 void test("retire, scope and clear refuse unfound receipts and name the missing text and both ways", async context => {
   const { store } = await sourced(context);
   const standing = ruling("standing");
@@ -573,7 +582,8 @@ void test("import refuses bringing an active ruling into force and keeps histori
   ]) {
     const refused = resultKind(store.mutate({ action: "import", entries: [historical, activeEntry] }, creator), "error");
     assert.equal(refused.code, "invalid");
-    assert.match(refused.detail ?? "", /--message <id>.*--ask <id>/u);
+    assert.match(refused.detail ?? "", /^Import cannot bring an active ruling into force/u);
+    assert.doesNotMatch(refused.detail ?? "", /--message|--ask/u);
   }
   assert.deepEqual(resultKind(store.list(true, later), "list").entries, []);
 
