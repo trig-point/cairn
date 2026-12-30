@@ -14,6 +14,12 @@ type Input = Readonly<{
 }>;
 
 const ruleVersion = 1;
+const note = "Watching only. Review need and size were not checked.";
+
+export function readinessWait(missing: string, factsAt: string): MayMergeAnswer {
+  return { answer: "waits", reasons: [{ kind: "readiness", missing, owner: "orchestrator" }],
+    ruleVersion, factsAt, watchingOnly: true, note, declaredWrong: [], declinedHolds: [] };
+}
 const ownCheck = ({ name, app }: Pick<JudgedCheck, "name" | "app">, ownApp: Input["ownCheckAppId"]) =>
   ownApp != null && app === ownApp && READINESS_CHECK_NAMES.some((ownName) => ownName === name);
 const includesResult = (result: JudgedCheck, required: Required[number]) =>
@@ -136,5 +142,5 @@ export function mayMerge(input: Input): MayMergeAnswer {
   const declaredWrong = stored?.findings.flatMap((finding) =>
     finding.declaredWrong === undefined ? [] : [{ ...findingDetails(finding), ...finding.declaredWrong }]) ?? [];
   return { answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion, factsAt, watchingOnly: true,
-    note: "Watching only. Review need and size were not checked.", declaredWrong, declinedHolds: stored?.declinedHolds ?? [] };
+    note, declaredWrong, declinedHolds: stored?.declinedHolds ?? [] };
 }

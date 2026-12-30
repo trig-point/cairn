@@ -162,6 +162,8 @@ export function dispatchReviewHistoryTool(
             : toolResult(store.queryLastReviews(asked)));
       case "host_merge_reviews":
         return withInput(mergeReviewsInput, input, (asked) => toolResult(store.queryMergeReviews(asked)));
+      case "host_reviewed_repositories":
+        return toolResult(store.reviewedRepositories());
       case "host_repository_link":
         return withInput(repositoryLinkInput, input, (change) => {
           if (store.changeRepositoryLink === undefined) return { outcome: "denied", reason: "operation-denied" };

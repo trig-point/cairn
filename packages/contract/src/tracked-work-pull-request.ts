@@ -3,7 +3,8 @@ import { githubPullRequestRequestSchema } from "./github-pull-request.ts";
 import { MAY_START_DEADLINE_MS } from "./tracked-work-may-start.ts";
 
 /** One pull request's fresh reading from the host. */
-export type PullRequestReadAnswer = TrackedWorkPullRequestResultMessage["answer"];
+export type OpenPullRequests = NonNullable<TrackedWorkPullRequestResultMessage["openPullRequests"]>;
+export type PullRequestReadAnswer = TrackedWorkPullRequestResultMessage["answer"] & { openPullRequests?: OpenPullRequests };
 export type MayMergeAnswer = Extract<PullRequestReadAnswer, { kind: "reading" }>["mayMerge"];
 export type PullRequestConnectFailure = "not-configured" | "refused" | "host-unreachable";
 
@@ -56,8 +57,8 @@ function normalizeFact<Value>(fact: { kind: "not-read"; reason: string } | { kin
 
 /** Applies plain wording for quota limits and missing review target branch across wire, CLI and MCP answers. */
 export function normalizePullRequestAnswer(answer: PullRequestReadAnswer): PullRequestReadAnswer {
-  if (answer.kind === "not-read") return pullRequestNotRead(pullRequestReasonText(answer.reason));
-  if (answer.kind === "changed") return answer;
+  if (answer.kind === "not-read") return { ...answer, reason: pullRequestReasonText(answer.reason) };
+  if (answer.kind !== "reading") return answer;
   const review: typeof answer.review = answer.review.kind === "not-read"
     ? pullRequestNotRead(pullRequestReasonText(answer.review.reason))
     : answer.review.value.kind === "none-for-this-commit"
@@ -96,7 +97,7 @@ export function normalizePullRequestAnswer(answer: PullRequestReadAnswer): PullR
 }
 
 /** The JSON shape shared by `cairn tracked-work pr-read --json` and `tracked_work_pull_request_read`. */
-export function pullRequestReadPayload(repository: string, number: number, answer: PullRequestReadAnswer) {
+export function pullRequestReadPayload(repository: string, number: number | undefined, answer: PullRequestReadAnswer) {
   const normalized = normalizePullRequestAnswer(answer);
   return {
     repository,
@@ -129,7 +130,10 @@ export async function askPullRequestRead(
 
 /** The host's answer. Every other reply, an older host's included, is `not-read`. */
 function pullRequestAnswerOf(reply: ServerMessage): PullRequestReadAnswer {
-  if (reply.type === "tracked-work.pull-request.result") return normalizePullRequestAnswer(reply.answer);
+  if (reply.type === "tracked-work.pull-request.result") {
+    const { answer, openPullRequests } = reply;
+    return normalizePullRequestAnswer(openPullRequests === undefined ? answer : { ...answer, openPullRequests });
+  }
   if (reply.type !== "error") return pullRequestNotRead("Unexpected reply from the host");
   if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return pullRequestNotRead("Update Cairn on the host");
   return pullRequestNotRead(reply.code === "too-soon" ? "Host is busy" : `Host answered ${reply.code}`);

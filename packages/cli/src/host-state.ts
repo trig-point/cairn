@@ -13,7 +13,7 @@ import { parse as parseToml } from "smol-toml";
 import { LANE_CANARY_NAME } from "@cairn/connector";
 import { isHerdrService } from "./host-install-record.ts";
 import { sessionTable } from "./member-herdr-restore.ts";
-import { ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, storeChanges, tableDefinitions, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
+import { ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, storeChanges, storeSchema, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
 import { retiredTaskMayBeAbsent } from "./uninstall-legacy-corpus.ts";
 import { HERDR_CONFIG_VARIABLE, HERDR_SOCKET_VARIABLE, type UserEnvironment } from "./windows-user-environment.ts";
 
@@ -363,15 +363,12 @@ async function stage({ entry, live, saved }: StateFile, folder: string): Promise
   if (entry.path === PERSON_CHECK_FILE_NAME) stripPendingPersonKey(target);
 }
 
-const schemaOf = (database: DatabaseSync): string =>
-  JSON.stringify([database.prepare("PRAGMA user_version").get()?.user_version, [...tableDefinitions(database, "main")]]);
-
 /** What the old release has to be able to read: a store's tables, a document's version, and Herdr's one setting that Cairn writes. */
 async function formOf(file: StateFile): Promise<string> {
   const { entry, live } = file;
   if (entry.linked === true) return "";
   if (entry.kind === "sqlite") {
-    try { return await withLiveStore(file, "", schemaOf); }
+    try { return await withLiveStore(file, "", (database) => storeSchema(database, entry.name)); }
     catch (error) {
       if (error instanceof StoreBusyError) throw error;
       return `unreadable: ${String(error)}`;

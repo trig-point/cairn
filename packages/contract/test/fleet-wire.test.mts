@@ -458,6 +458,7 @@ void test("the host's own review read is refused from a connector and from a com
   for (const operation of [
     { name: "host_reviews", arguments: { pullRequests: [pull] } },
     { name: "host_merge_reviews", arguments: { pullRequests: [{ ...pull, head: "a".repeat(40), targetBranch: "main" }] } },
+    { name: "host_reviewed_repositories", arguments: {} },
   ]) {
     const text = JSON.stringify(operation);
     assert.deepEqual([parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation })), parseReviewRequest(text), parseLocalReviewHistoryOperation(text)],
