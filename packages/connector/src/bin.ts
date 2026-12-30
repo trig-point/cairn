@@ -29,7 +29,7 @@ import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
-import { museSkillCommands, SlashCommandReader, type ReadMuseSkills } from "./slash-commands.ts";
+import { museSkillsReader, SlashCommandReader } from "./slash-commands.ts";
 import { describeStartupError } from "./startup-error.ts";
 import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
@@ -153,14 +153,6 @@ import {
   restartConnector,
   stopUnsupervisedConnector,
 } from "./restart.ts";
-
-function museSkillsReader(options: CodexCatalogRunnerOptions): ReadMuseSkills {
-  const run = museSkillsRunner(options);
-  return async () => {
-    const listed = await run();
-    return listed.kind === "output" ? museSkillCommands(listed.stdout) : undefined;
-  };
-}
 
 export class ConnectorStartupError extends Error {
   public constructor(message: string) {
@@ -688,7 +680,7 @@ export async function buildConnector(
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
-    readMuseSkills: museSkillsReader({ ...probeOptions, cwd: homedir() }),
+    readMuseSkills: museSkillsReader(museSkillsRunner({ ...probeOptions, cwd: homedir() })),
     onDiagnostic,
   });
   await slashCommands.refresh();

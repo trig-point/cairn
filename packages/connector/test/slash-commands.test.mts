@@ -621,3 +621,44 @@ void test("a hanging Muse skill read does not hold up the refresh", async () => 
     assert.deepEqual(reader.current()!.muse, skills);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
+
+void test("missing Muse clears skills for ten minutes and failures keep distinct safe diagnostics", async () => {
+  const { SlashCommandReader, museSkillsReader } = await import("../src/slash-commands.ts");
+  const root = await mkdtemp(join(tmpdir(), "slash-muse-missing-"));
+  let now = 0;
+  let calls = 0;
+  const diagnostics: string[] = [];
+  const responses = [
+    { kind: "output", stdout: '\uFEFF{"skills":[{"name":"plan","activation":"on"}]}' },
+    { kind: "missing", reason: "missing" },
+    { kind: "failed", reason: "deadline exceeded" },
+    { kind: "failed", reason: "deadline exceeded" },
+    { kind: "failed", reason: "output limit exceeded" },
+    { kind: "output", stdout: '{"private-output":' },
+  ] as const;
+  try {
+    const read = museSkillsReader(() => Promise.resolve(responses[calls++]!));
+    const reader = new SlashCommandReader({ homeDirectory: root, claudeHome: root, codexHome: join(root, "codex"),
+      now: () => now, readMuseSkills: read, onDiagnostic: (message) => diagnostics.push(message) });
+    await reader.refreshMuseSkills();
+    await reader.refresh();
+    assert.deepEqual(reader.current()!.muse.map((command) => command.name), ["/plan"]);
+    now = 10 * 60_000;
+    await reader.refreshMuseSkills();
+    await reader.refresh();
+    assert.deepEqual(reader.current()!.muse, []);
+    now += 9 * 60_000;
+    await reader.refreshMuseSkills();
+    assert.equal(calls, 2);
+    now += 60_000;
+    await reader.refreshMuseSkills();
+    await reader.refreshMuseSkills();
+    await reader.refreshMuseSkills();
+    await reader.refreshMuseSkills();
+    assert.deepEqual(diagnostics, [
+      "Slash commands: no Muse skills read (Error: deadline exceeded)",
+      "Slash commands: no Muse skills read (Error: output limit exceeded)",
+      "Slash commands: no Muse skills read (SyntaxError)",
+    ]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

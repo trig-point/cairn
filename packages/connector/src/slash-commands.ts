@@ -486,7 +486,7 @@ export async function discoverSlashCommands(options: DiscoveryOptions): Promise<
 
 /** The skills Muse lists as not off, as commands; undefined or a throw when the list cannot be read. */
 export function museSkillCommands(stdout: string): SlashCommand[] | undefined {
-  const listed = object(JSON.parse(stdout))?.skills;
+  const listed = object(JSON.parse(stdout.replace(/^\uFEFF/u, "")))?.skills;
   if (!Array.isArray(listed)) return undefined;
   const found = new Map<string, SlashCommand>();
   const valid = new RegExp(SLASH_COMMAND_NAME_PATTERN, "u");
@@ -501,6 +501,15 @@ export function museSkillCommands(stdout: string): SlashCommand[] | undefined {
 }
 
 export type ReadMuseSkills = () => Promise<SlashCommand[] | undefined>;
+
+export function museSkillsReader(run: import("./launch-models.ts").RunCodexCatalog): ReadMuseSkills {
+  return async () => {
+    const listed = await run();
+    if (listed.kind === "missing") return [];
+    if (listed.kind === "failed") throw new Error(listed.reason);
+    return museSkillCommands(listed.stdout);
+  };
+}
 
 /** Logs each distinct problem once per owner (the machine, or one project cwd) until that owner is forgotten. */
 class ProblemLog {
@@ -657,7 +666,7 @@ export class SlashCommandReader {
     };
     this.#museRead = read().then(
       (skills) => { if (skills === undefined) failed("unreadable list"); else this.#muse = skills; },
-      (error: unknown) => { failed(String(error)); },
+      (error: unknown) => { failed(error instanceof SyntaxError ? error.name : String(error)); },
     );
     return this.#museRead;
   }
