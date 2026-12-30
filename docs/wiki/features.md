@@ -750,6 +750,11 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   to 20 seconds, and each account's reading is kept for 30 minutes before it is asked again. The
   last line names the time zone. `cairn usage --json` prints every
   reading as JSON. A director or an orchestrator gets both through the `account_usage_read` tool.
+- `cairn usage` and `account_usage_read` show reset news for providers with accounts.
+  The director's inbox gets announcements, reset reports and instructions for claiming saved
+  resets. The sources are [SI Resets](https://si-resets.com/) and
+  [WhenAIReset](https://whenaireset.com/). Set `sidecar.resetNews` to `false` in the host config
+  to turn off reset news.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**, or

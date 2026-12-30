@@ -1,3 +1,7 @@
+import { DatabaseSync } from "node:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -222,8 +226,9 @@ void test("a Gemini read that hangs holds no answer back, and its result lands l
   const reply = Promise.withResolvers<ProviderAccountsResult>();
   world.answer = () => reply.promise;
   assert.deepEqual(read(), { status: "unavailable", reason: "reading" });
+  const presence = read.readAccountPresence();
   reply.resolve({ status: "usage", ...LISTS });
-  await setImmediate();
+  assert.equal((await presence).status, "available");
   assert.equal(read().status, "available");
   assert.equal(world.sent, 1);
 });
@@ -481,4 +486,158 @@ void test("the installed balancers and their machines come from the gateway and 
     assert.deepEqual(balancerMachines({ config: { modelRelay, sidecar: { providerUsage } }, recordedMachine: undefined,
       nameFor: (nodeId) => names.get(nodeId) }), expected, label);
   }
+});
+
+void test("Reset news joins two reports and survives a restart with independent source failures", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  let now = Date.parse(observedAt);
+  const hour = 3_600_000;
+  let enabled = true;
+  let hasCodex: boolean | undefined = false;
+  let reads = 0;
+  let event = "123";
+  let watch = false;
+  let throttled = false;
+  let malformed = false;
+  const notices = new Map<string, string>();
+  const errors: unknown[] = [];
+  const create = () => new ResetNews({
+    path: join(directory, "news.sqlite"), now: () => now, enabled: () => enabled,
+    accounts: () => ({ presence: hasCodex === undefined ? {} : { codex: hasCodex }, codexWeeks: ["Plan: 40% left", ...Array.from({ length: 255 }, () => "界".repeat(80))] }),
+    fetch: (url, init) => {
+      reads++;
+      assert.equal(new Headers(init?.headers).get("User-Agent"), "limit-reset-reader");
+      const link = `https://x.com/provider/status/${event}`;
+      if (url.hostname === "si-resets.com") {
+        if (throttled) return Promise.resolve(new Response(null, { status: 429, headers: { "Retry-After": "7200" } }));
+        if (malformed) return Promise.resolve(Response.json({ data: "invalid" }));
+        return Promise.resolve(Response.json({ data: [{
+          id: "codex", scheduled_reset: null,
+          active_watch: watch ? { tweet_id: "789", tweet_url: "https://x.com/provider/status/789",
+            reset_type: "full", text: "Reset tomorrow" } : null,
+          latest_reset: { id: event, kind: "reset", reset_type: "full", announced: true,
+            announced_at: new Date(event === "123" ? Date.parse(observedAt) : now).toISOString(), source: { url: link } },
+        }] }));
+      }
+      return Promise.resolve(Response.json({ providers: { openai: {
+        latest_event: { provider: "openai", type: "regular", occurred_at: new Date(event === "123" ? Date.parse(observedAt) : now).toISOString(), source_url: link },
+      } } }));
+    },
+    post: (key, text) => { if (!notices.has(key)) notices.set(key, text); return true; },
+    onError: error => { errors.push(error); },
+  });
+  let news = create();
+  context.after(() => {
+    news.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  await news.poll();
+  assert.equal(reads, 0);
+  hasCodex = true;
+  enabled = false;
+  await news.poll();
+  assert.equal(reads, 0);
+  enabled = true;
+  await news.poll();
+  assert.equal(notices.size, 0);
+  now += hour;
+  event = "456";
+  watch = true;
+  await news.poll();
+  assert.equal(notices.size, 2);
+  assert.match([...notices.values()][0]!, /Codex reset announced.*\n“Reset tomorrow”\nhttps:\/\/x.com\/provider\/status\/789\nPlan: 40% left/u);
+  assert.ok(Buffer.byteLength([...notices.values()][0]!) < 6000);
+  assert.match([...notices.values()][0]!, /and [1-9]\d* more/u);
+  assert.match([...notices.values()][1]!, /Codex reset reported.*\nhttps:\/\/x.com\/provider\/status\/456\nData from SI Resets:.*\nData from WhenAIReset:/u);
+  news.close();
+  news = create();
+  hasCodex = undefined;
+  await news.poll();
+  assert.deepEqual(news.read(), { si: "read", when: "read", announced: ["codex"] });
+  assert.equal(reads, 4);
+  now += 17;
+  assert.equal(news.nextPollDelay(), hour - 17);
+  now += hour - 17;
+  throttled = true;
+  await news.poll();
+  assert.deepEqual(news.read(), { si: "unread", when: "read", announced: [] });
+  now += hour;
+  await news.poll();
+  assert.equal(reads, 7);
+  throttled = false;
+  malformed = true;
+  now += hour;
+  await news.poll();
+  assert.equal(reads, 9);
+  assert.equal(errors.length, 2);
+  assert.equal(notices.size, 2);
+});
+
+void test("A recovered source reports a new reset and can add a claim deadline for the same post", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const hour = 3_600_000;
+  let now = Date.parse(observedAt);
+  let siAvailable = false;
+  const occurred = new Date(now + hour / 2).toISOString();
+  const link = "https://example.com/claimable";
+  const notices = new Map<string, string>();
+  const news = new ResetNews({
+    path: join(directory, "news.sqlite"), enabled: () => true, now: () => now,
+    accounts: () => ({ presence: { claude: true }, codexWeeks: [] }),
+    fetch: url => Promise.resolve(url.hostname === "si-resets.com"
+      ? siAvailable ? Response.json({ data: [{ id: "claude", active_watch: null, scheduled_reset: null,
+        latest_reset: { id: "claimable", kind: "reset", reset_type: "banked", announced: true,
+          usable_until: "2026-11-23T18:00:00.000Z", source: { url: link } },
+      }] }) : new Response(null, { status: 503 })
+      : Response.json({ providers: { anthropic: { latest_event: now < Date.parse(occurred) ? null : {
+        provider: "anthropic", type: "regular", occurred_at: occurred, source_url: link,
+      } } } })),
+    post: (key, text) => { if (!notices.has(key)) notices.set(key, text); return true; },
+    onError: error => assert.match(String(error), /SI Resets unread/u),
+  });
+  context.after(() => {
+    news.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  await news.poll();
+  assert.equal(notices.size, 0);
+  now += hour;
+  await news.poll();
+  assert.match([...notices.values()][0]!, /^Claude reset reported\./u);
+  now += hour;
+  siAvailable = true;
+  await news.poll();
+  assert.match([...notices.values()][1]!, /^Claim the Claude reset in Settings before Nov 23, 1:00 PM ET\./u);
+  assert.equal(notices.size, 2);
+});
+
+void test("A corrupt stored reset reading is logged once and the other source is restored", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const path = join(directory, "news.sqlite");
+  const errors: unknown[] = [];
+  const create = () => new ResetNews({
+    path, enabled: () => true, now: () => Date.parse(observedAt),
+    accounts: () => ({ presence: { codex: true }, codexWeeks: [] }),
+    fetch: url => Promise.resolve(url.hostname === "si-resets.com"
+      ? Response.json({ data: [{ id: "codex", scheduled_reset: null, active_watch: null, latest_reset: null }] })
+      : Response.json({ providers: { openai: { latest_event: null } } })),
+    post: () => true, onError: error => { errors.push(error); },
+  });
+  let news = create();
+  context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
+  await news.poll();
+  news.close();
+  const database = new DatabaseSync(path);
+  database.prepare("UPDATE source_status SET data = '{}' WHERE id = 'si'").run();
+  database.close();
+  news = create();
+  await news.poll();
+  assert.deepEqual(news.read(), { si: "unread", when: "read", announced: [] });
+  news.close();
+  news = create();
+  await news.poll();
+  assert.equal(errors.length, 1);
 });

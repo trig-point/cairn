@@ -2169,6 +2169,7 @@ export const wireMessageTable = {
       requestId: usageRequestIdField,
       version: { kind: "integer", min: 1, max: 2_147_483_647 },
       limits: { kind: "literal", value: true, optional: true },
+      resetNews: { kind: "literal", value: true, optional: true },
     },
   },
   "usage.snapshot": {
