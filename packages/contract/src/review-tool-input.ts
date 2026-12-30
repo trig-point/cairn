@@ -427,6 +427,7 @@ const mergePull = reviewedPullRequest.extend({ head: commitId, targetBranch: tri
   baseTip: commitId.exactOptional(), headFiles: z.array(trimmedText).exactOptional() });
 export const mergeReviewsInput = z.strictObject({ pullRequests: z.array(mergePull).max(MAX_REVIEWS_PULL_REQUESTS) });
 export type MergeReviewsInput = z.infer<typeof mergeReviewsInput>;
+export const readinessReplayManifest = z.array(mergePull.extend({ mergedAt: z.iso.datetime() })).length(50);
 
 const findingRef = z.object({ commit: text, round: text, id: text });
 const mergeFinding = findingRef.extend({
