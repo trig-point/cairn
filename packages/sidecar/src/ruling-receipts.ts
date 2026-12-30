@@ -12,6 +12,9 @@ type ListResult = Extract<OperatorRulingResultMessage["result"], { kind: "list" 
 type Shown = NonNullable<ListResult["entries"][number]["receipts"]>;
 
 export const NOT_CHECKED = { result: "not-checked" } as const;
+export const RECEIPT_WAYS = "Cite a message on the page (--message <id>) or a Cairn question (--ask <id>).";
+
+type FoundReceipt = Readonly<{ kept: Kept; words: string }> | Readonly<{ refused: string }>;
 
 export function isClosed(entry: OverrideEntry): boolean {
   return entry.clearedAt !== undefined || entry.retired !== undefined;
@@ -21,23 +24,38 @@ export function spokenWords({ raw }: OverrideEntry): string | undefined {
   return raw.words ?? raw.option;
 }
 
-/** Never refuses: a source that cannot be checked is stored as "not checked", and `notes` says why. */
-export function keptReceipt(
-  check: CheckWords, source: DesignDecisionReceipt | undefined, words: string | undefined, label: string, notes: string[],
-): Kept | undefined {
-  if (source === undefined) return undefined;
-  if (holdsKey(Object.values(source).join("\n"))) {
-    notes.push(`${label}: not checked. The source holds a key, so it is not stored`);
-    return NOT_CHECKED;
+function refusalText(label: string, reason: string): string {
+  const cleaned = reason.trim().replace(/\.+$/u, "");
+  const full = `${label}: ${cleaned}. ${RECEIPT_WAYS}`;
+  return full.length <= 300 ? full : `${label}: receipt not found. ${RECEIPT_WAYS}`;
+}
+
+function unfoundReason(answer: Exclude<ReturnType<CheckWords>, { refused: string } | { result: "found" }>): string {
+  switch (answer.result) {
+    case "not-in-words": return "words not in that message or answer";
+    case "not-from-operator": return "the operator did not send that message";
+    case "not-checked": return "the host could not read the source";
+    case "unreadable":
+      if (answer.reason === "no-message-id") return "no message or question ID";
+      if (answer.reason === "key") return "source withheld, it holds a key";
+      if (answer.reason === "before-version") return "message predates stored text";
+      return answer.reason === "sender-not-confirmed" ? "sender could not be confirmed" : "source could not be read";
   }
-  const answer = words === undefined ? { refused: "Give the operator's words" } : check(source, words);
-  if ("refused" in answer) {
-    notes.push(`${label}: not checked. ${answer.refused}`);
-    return { source, ...NOT_CHECKED };
-  }
+}
+
+/** Requires a receipt whose words the host found in the operator's message or answered question. */
+export function foundReceipt(
+  check: CheckWords, source: DesignDecisionReceipt | undefined, words: string | undefined, label: string,
+): FoundReceipt {
+  if (source === undefined) return { refused: refusalText(label, "receipt missing") };
+  if (holdsKey(Object.values(source).join("\n"))) return { refused: refusalText(label, "source holds a key") };
+  if (words === undefined) return { refused: refusalText(label, "give the operator's words") };
+  if (holdsKey(words)) return { refused: refusalText(label, "the words hold a key") };
+  const answer = check(source, words);
+  if ("refused" in answer) return { refused: refusalText(label, answer.refused) };
+  if (answer.result !== "found") return { refused: refusalText(label, unfoundReason(answer)) };
   const { result, how, reason } = answer;
-  if (result === "not-checked") notes.push(`${label}: not checked. The host could not read the source`);
-  return { source, result, ...(how === undefined ? {} : { how }), ...(reason === undefined ? {} : { reason }) };
+  return { kept: { source, result, ...(how === undefined ? {} : { how }), ...(reason === undefined ? {} : { reason }) }, words };
 }
 
 /** The message beside a result, read now, so a key pattern added since it was stored still withholds it. */
