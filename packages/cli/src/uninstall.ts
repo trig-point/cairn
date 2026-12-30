@@ -41,7 +41,7 @@ import { applyReplay, loadReceipt, planReplay, previewReplay, removeReceipt, rem
 import { createWslHolderManager, wslHolderSpec } from "./setup-readiness-runtime.ts";
 import { withOutsideCommands } from "./outside-command.ts";
 import { createSetupCommandRunner, withLoggedServiceCommands } from "./setup-command-runner.ts";
-import { uninstallCommandContext, withUninstallCommandContext } from "./uninstall-command.ts";
+import { runUninstallTool, uninstallCommandContext, withUninstallCommandContext } from "./uninstall-command.ts";
 export type { UninstallContext } from "./uninstall-plan.ts";
 
 export const UNINSTALL_USAGE = "  cairn uninstall [--yes] [--remove-agent-clis] [--keep-gateways]";
@@ -540,13 +540,20 @@ async function replayBase(plan: UninstallPlan, context: UninstallContext): Promi
     launchers: bootstrap === undefined ? undefined : { folder: bootstrap.bin, owned: await ownedLaunchers(bootstrap.tools, context.platform) } };
 }
 
+function windowsWslHolder(context: UninstallContext) {
+  const holder = { environment: context.environment, platform: context.platform, architecture: process.arch };
+  const taskRunner = createSetupCommandRunner(uninstallCommandContext());
+  return { spec: () => wslHolderSpec(holder), manager: (folder?: string) => createWslHolderManager(holder, taskRunner, undefined, folder),
+    run: (program: string, args: readonly string[], signal?: AbortSignal) => runUninstallTool(program, args, undefined, { closeStdin: true }, "local", signal) };
+}
+
 function replayContext(context: UninstallContext, removeAgentClis: boolean, interactive: boolean): ReplayContext {
   const launchd = context.platform !== "darwin" ? undefined
     : context.manager ?? createCairnLaunchdManager({ agentsDirectory: context.agentsDirectory ?? `${context.environment.HOME}/Library/LaunchAgents`, runTool: createSetupCommandRunner(uninstallCommandContext()) });
   return { environment: context.environment, platform: context.platform, print: context.print, launchd, docker: context.docker,
     ...(context.platform !== "win32" ? {} : { windowsHolder: () => {
-      const holder = { environment: context.environment, platform: context.platform, architecture: process.arch };
-      return { manager: context.manager ?? createWslHolderManager(holder, createSetupCommandRunner(uninstallCommandContext())), spec: wslHolderSpec(holder) };
+      const holder = windowsWslHolder(context);
+      return { manager: context.manager ?? holder.manager(), spec: holder.spec() };
     } }),
     reportedDockerLeftovers: new Set(), keeping: context.keeping,
     git: context.git, userPath: context.userPath, userEnvironment: context.userEnvironment, progress: context.progress, phases: context.phases, signal: context.signal,
@@ -810,8 +817,10 @@ async function discoverUninstall(argumentsList: readonly string[], context: Unin
     : createCairnLaunchdManager({ agentsDirectory: context.agentsDirectory ?? `${context.environment.HOME}/Library/LaunchAgents`, runTool }));
   const receiptPaths = (loaded.receipt?.entries ?? []).flatMap((entry) =>
     (entry.kind === "file" || entry.kind === "folder") && entry.ownership === "created" ? [entry.path] : []);
+  const wsl = context.platform === "win32" ? windowsWslHolder(context) : undefined;
   const decided = await decideKeeping({ requested: argumentsList.includes(KEEP_OPTION), home: paths.home, cairnState: paths.cairnState, configPath: paths.configPath,
-    platform: context.platform, record, receipt: loaded.receipt?.entries ?? [], docker: context.docker, address: ownAddress(context.docker), environment: context.environment });
+    platform: context.platform, record, receipt: loaded.receipt?.entries ?? [], docker: context.docker, address: ownAddress(context.docker), environment: context.environment,
+    wsl: wsl === undefined ? undefined : { ...wsl, program: () => wsl.spec().program } });
   if ("refusal" in decided) return decided;
   context = { ...context, keeping: decided.keeping };
   const initial = receiptOnly ? planReceiptOnlyUninstall(context) : await planUninstall(context, manager, receiptPaths);

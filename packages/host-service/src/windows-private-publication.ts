@@ -267,14 +267,23 @@ public static class CairnPrivateFile {
     if ((info.Attributes & 0x410u) != 0) throw new IOException("private file is a directory or reparse point");
     return info.Volume + ":" + info.IndexHigh + ":" + info.IndexLow;
   }
-  public static void Remove(string path, string identity, bool singleLink = false) {
-    using (SafeFileHandle handle = CreateFileW(path, 0x10080, 0, IntPtr.Zero, 3, 0x200000, IntPtr.Zero)) {
+  public static void Remove(string path, string identity, bool singleLink = false, string digest = "") {
+    uint access = digest.Length == 0 ? 0x10080u : 0x10081u;
+    using (SafeFileHandle handle = CreateFileW(path, access, 0, IntPtr.Zero, 3, 0x200000, IntPtr.Zero)) {
       if (handle.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
       Information info;
       if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception(Marshal.GetLastWin32Error());
       if (Identity(handle) != identity || (singleLink && info.Links != 1)) throw new IOException("cleanup refused because identity or link count changed");
-      int delete = 1;
-      if (!SetFileInformationByHandle(handle, 4, ref delete, 4)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      using (var stream = digest.Length == 0 ? null : new FileStream(handle, FileAccess.Read)) {
+        if (stream != null) {
+          using (var hash = System.Security.Cryptography.SHA256.Create()) {
+            string currentDigest = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+            if (!String.Equals(currentDigest, digest, StringComparison.OrdinalIgnoreCase)) throw new IOException("cleanup refused because file bytes changed");
+          }
+        }
+        int delete = 1;
+        if (!SetFileInformationByHandle(handle, 4, ref delete, 4)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      }
     }
   }
 }`;
@@ -559,6 +568,7 @@ export function createWindowsConfigWriteOperations(requested: WindowsPrivatePubl
   const now = timing.now ?? (() => performance.now());
   const after = timing.after ?? timing.wait;
   const owned = new Map<string, Exclude<ConfigFileBaseline, null>>();
+  const unconfirmed = new Map<string, Exclude<ConfigFileBaseline, null>>();
   const inspect = async (path: string, expected: Exclude<ConfigFileBaseline, null> | undefined) => {
     const current = await readPublicationFile(path, runner);
     if (current === null || expected === undefined || current.identity !== expected.identity || current.digest !== expected.digest) {
@@ -593,10 +603,14 @@ export function createWindowsConfigWriteOperations(requested: WindowsPrivatePubl
         },
       });
     } catch (error) {
+      if (baseline === null && staged !== undefined && error instanceof NativeMoveError && error.outcome === "unconfirmed") {
+        unconfirmed.set(destination, staged);
+      }
       throw await publicationFailure(source, destination, error, runner, timing);
     }
     owned.delete(source);
     owned.set(destination, staged);
+    unconfirmed.delete(destination);
   };
   const commit = (temporary: string, target: string, baseline?: ConfigFileBaseline) =>
     runner === defaultRunner && !hasSharedPowerShell() ? withSharedPowerShell(() => publish(temporary, target, baseline)) : publish(temporary, target, baseline);
@@ -654,13 +668,15 @@ try {
     async removeFile(path) {
       await lstat(path);
       const key = resolve(path);
-      const staged = owned.get(key);
+      const pending = unconfirmed.get(key);
+      const staged = pending ?? owned.get(key);
       if (staged === undefined) throw new WindowsPrivateFileNotOwnedError("Cleanup has no owned identity for " + path);
-      const answer = await privateFileCommand(`[CairnPrivateFile]::Remove(${quote(path)}, ${quote(staged.identity)}, $true)
+      const answer = await privateFileCommand(`[CairnPrivateFile]::Remove(${quote(path)}, ${quote(staged.identity)}, $true, ${quote(pending?.digest ?? "")})
 if (Test-Path -LiteralPath ${quote(path)}) { throw 'owned cleanup did not remove the path' }
 [Console]::Out.WriteLine('${RESULT_MARKER}' + (ConvertTo-Json @{status='secured';identity=${quote(staged.identity)}} -Compress))`, runner, undefined, true, "remove owned file");
       identityFrom(answer);
       owned.delete(key);
+      unconfirmed.delete(key);
     },
   };
 }

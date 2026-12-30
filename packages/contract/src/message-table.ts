@@ -3977,7 +3977,7 @@ export const wireMessageTable = {
         ],
         optional: true,
       },
-      // Sent only as true on running: the turn ended and Claude Code reports a background shell.
+      // Sent only as true on running: the turn ended and a background task is still running.
       background: { kind: "boolean", optional: true },
       // Sent only on waiting: the pane waits on a live run-and-notify run started at startedAt (CAI-6101).
       activeRun: {

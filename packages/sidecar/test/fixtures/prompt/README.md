@@ -233,6 +233,28 @@ The five `agy-1.5.27-*-plain.txt` files come from Herdr 0.9.1 visible-pane reads
 
 Three agy files come from Herdr 0.9.5 visible-pane reads on Windows taken while Herdr reported the pane `done` in the middle of a turn (CAI-6091). The text is shortened and the message content replaced; the bottom rows keep their layout. `agy-queued-turn-plain.txt` shows a running turn with a queued message, so its footer reads `Press up to edit queued messages`. `agy-turn-ending-plain.txt` shows the frame between turns, where the footer carries only the model. `agy-mid-redraw-plain.txt` shows a frame read while the answer was still being drawn, with no composer at the bottom.
 
+#### Gemini background task controls (CAI-7951)
+
+The table distinguishes the task-strip reading used by the feed from the empty-prompt reading used
+for input. The queued-turn capture still reads as foreground work.
+
+| File | Source or edit | Background task reading |
+| --- | --- | --- |
+| `agy-task-strip-plain.txt` | Existing timer capture from CAI-6071 | Passive |
+| `agy-task-strip-queued-turn-plain.txt` | Existing cron capture with foreground turn from CAI-6243 | No background reading |
+| `agy-background-command-derived-plain.txt` | Timer capture with a shell command containing `timer.sh` | Running |
+| `agy-background-subagent-derived-plain.txt` | Timer capture with a synthetic subagent label | Running |
+| `agy-background-clipped-derived-plain.txt` | Command with the status clipped mid-word | Unclear |
+| `agy-background-failed-derived-plain.txt` | Command with its status replaced by `failed` | Unclear |
+| `agy-background-draft-derived-plain.txt` | Command with a single-line draft and the model-effort footer from the typed-prompt shape | Running |
+| `agy-background-hidden-derived-plain.txt` | Timer with an additional task counted in the footer | Unclear |
+
+On M5-ghost, `agy --version` returned `1.6.6` and `agy login --status` returned
+`Error: not signed in; run 'agy login' to sign in`. The new screens are derived controls. They
+do not provide live captures of shell commands, subagents, truncation, completion, drafts with
+a strip, or overflow. Herdr status and sequence at task start and finish and Claude's passive
+schedule session-file status were unprobed.
+
 `codex-0.179.0-pasted-brief-ansi.txt` is a visible-viewport read (`herdr pane read <pane> --source visible --format ansi`, herdr 0.9.5) of a disposable `codex-cli 0.179.0` pane on native Windows, after a synthetic 3617-character brief was written to it as a bracketed paste and never submitted. Codex shows such a paste as `[Pasted Content 3617 chars]`, counting characters. The directory in the status row is replaced with `~\work\scratch`. Expected reading: the box holds a brief of that length.
 
 ## Claude compaction notice on its own row (CAI-6672)

@@ -31,7 +31,7 @@ export type ProgramRunOptions = Readonly<{
   operations?: ConfigWriteOperations;
   clock?: RetryClock;
   report?: (line: string) => void;
-  beforeTurnBack?: (journal: ProgramRun) => Promise<void>;
+  turnBack?: (journal: ProgramRun, saveDirection: (reason?: string) => Promise<void>) => Promise<void>;
   reportAlive?: (signal: AbortSignal) => Promise<void>;
 }>;
 
@@ -83,7 +83,7 @@ export async function continueProgramRun(options: ProgramRunOptions): Promise<Pr
   return whileShowingAlive(options, () => workThrough(started, options));
 }
 
-async function workThrough(started: ProgramRun, { steps, environment = process.env, operations, beforeTurnBack }: ProgramRunOptions): Promise<ProgramRunResult> {
+async function workThrough(started: ProgramRun, { steps, environment = process.env, operations, turnBack }: ProgramRunOptions): Promise<ProgramRunResult> {
   let journal = started;
 
   async function save(change: Partial<ProgramRun>): Promise<void> {
@@ -128,11 +128,18 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
       await recordFailure(index, "begun", failure);
       return "again";
     }
-    try { await beforeTurnBack?.(journal); } catch (error) {
+    const stepReason = text(failure);
+    let savingDirection = false;
+    const saveDirection = async (reason = stepReason) => {
+      savingDirection = true;
+      journal = await turnProgramRunBack(journal.run, reason, mark(index, "begun", stepReason, failure).steps, environment, operations);
+    };
+    if (turnBack === undefined) await saveDirection();
+    else try { await turnBack(journal, saveDirection); } catch (error) {
+      if (savingDirection) throw error;
       await recordFailure(index, "begun", error);
       return "again";
     }
-    journal = await turnProgramRunBack(journal.run, text(failure), mark(index, "begun", text(failure), failure).steps, environment, operations);
     return "back";
   }
 

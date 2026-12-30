@@ -1,6 +1,6 @@
 import type { AgentRow } from "./model.ts";
 
-/** Stop sends an interrupt to a turn in progress; a background shell outlives the turn, so it gets none. */
+/** Stop sends an interrupt to a turn in progress; a background task outlives the turn, so it gets none. */
 export function stopsWithInterrupt(row: Pick<AgentRow, "assignment" | "background">): boolean {
   return row.assignment === "working" && row.background !== true;
 }
