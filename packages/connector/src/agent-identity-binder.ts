@@ -376,7 +376,6 @@ function attachmentUpdates(
   view: AttachmentView,
   rotating: ReadonlySet<string>,
   geminiHeld: GeminiHeld,
-  windowsMuse: boolean,
 ): Readonly<{ updates: readonly (AttachmentUpdate | IdentityHintUpdate)[]; goneSince: GoneSince }> {
   const bound = new Map(stamps.flatMap((entry, index) => {
     const agent = agents[index];
@@ -387,7 +386,6 @@ function attachmentUpdates(
   const goneSince = new Map<string, number>();
   for (const record of records) {
     const { cairnAgentId, attached } = record;
-    if (windowsMuse && record.agentKind === "muse") continue;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
       if (!view.run?.dismissed.get(cairnAgentId)?.has(agent.terminal_id)) updates.push(...boundMark(record, agent, geminiHeld));
@@ -496,7 +494,8 @@ function recordChanges(agents: readonly RawAgentSnapshot[], records: readonly Ag
   const stamps = stamp(agents, records);
   const rotating = new Set(sessionRotations(agents, records, readings).map((rotation) => rotation.cairnAgentId));
   // Without a pane list nothing can be told gone, so no count runs.
-  const attachment = view === undefined ? undefined : attachmentUpdates(agents, records, stamps, view, rotating, geminiHeld, windowsMuse);
+  const restorable = windowsMuse ? records.filter(record => record.agentKind !== "muse") : records;
+  const attachment = view === undefined ? undefined : attachmentUpdates(agents, restorable, stamps, view, rotating, geminiHeld);
   return { hints: hintUpdates(agents, records, stamps), attachment };
 }
 
