@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveFleetStatePath, resolveMachineReportsPath } from "../src/config.ts";
@@ -15,6 +16,22 @@ const entry = (number: number, machine: string, rest: Partial<HostRecordEntry> =
 
 const MOVE = { role: "host", machine: "other", previousMachine: "this", by: "operator", how: "button" } as const;
 const entriesIn = async (path: string) => (JSON.parse(await readFile(path, "utf8")) as { entries: HostRecordEntry[] }).entries;
+
+void test("move refusal finds fleet reports with the system home when HOME is absent", async (context) => {
+  const { environment, recordPath, configPath, save } = await machine(context);
+  await save(configPath, { daemon: { nodeId: "this" } });
+  await save(recordPath, { version: 1, entries: [entry(1, "this")] });
+  await save(resolveMachineReportsPath(resolveFleetStatePath(undefined, environment)), { machines: [
+    { nodeId: "peer", credentialGeneration: 1, build: "test", roles: [{ role: "host", number: 2, machine: "other" }] },
+  ] });
+  const systemHome = context.mock.method(os, "homedir", () => environment.HOME);
+  syncBuiltinESMExports();
+  try { assert.match(await readMoveRefusal("host", undefined, {}) ?? "", /peer knows other.*number 2/u); }
+  finally {
+    systemHome.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 async function machine(context: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-host-record-")));
@@ -370,6 +387,20 @@ void test("an outcome changes only from open to started or went-back and from st
   await assert.rejects(recordMoveOutcome({ role: "host", number: 1 }, "started", environment), { message: "No host entry has number 1." });
   await save(recordPath, { version: 1, entries: [entry(1, "other", { outcome: "open" })] });
   await assert.rejects(recordMoveOutcome({ role: "gateways", number: 1 }, "started", environment), { message: "No gateways entry has number 1." });
+
+  const original = entry(1, "other", { outcome: "open" });
+  const replacement = { ...original, at: new Date(Date.parse(original.at) + 1_000).toISOString() };
+  await save(recordPath, { version: 1, entries: [replacement] });
+  await recordMoveOutcome(original, "went-back", environment);
+  assert.deepEqual(await entriesIn(recordPath), [{ ...replacement, outcome: "went-back" }]);
+  await save(recordPath, { version: 1, entries: [replacement] });
+  const expected = { role: original.role, number: original.number, expectedAt: original.at };
+  await assert.rejects(recordMoveOutcome(expected, "went-back", environment), /The host record changed/u);
+  assert.deepEqual(await entriesIn(recordPath), [replacement]);
+  await recordMoveOutcome({ ...expected, expectedAt: replacement.at }, "went-back", environment);
+  const newer = entry(2, "other", { outcome: "open" });
+  await save(recordPath, { version: 1, entries: [{ ...replacement, outcome: "went-back" }, newer] });
+  await assert.rejects(recordMoveOutcome({ ...expected, expectedAt: replacement.at }, "went-back", environment), /The host record changed/u);
 });
 
 void test("a copy takes the host's entries in one write, and one that says anything else is refused as it is", async (context) => {

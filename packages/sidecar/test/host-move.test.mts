@@ -221,6 +221,8 @@ void test("after yes the journal supplies steps, outcome and sign of life", asyn
     progress: { switchBegun: true, end: null, steps: [{ label: "Check installs", state: "done" }, { label: "Switch", state: "now" }, { label: "Done", state: "waiting" }] } });
   await utimes(journalPath, new Date(at(-60)), new Date(at(-60)));
   assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "given", programSilent: true });
+  await saveProgramRun({ ...run, steps: [...run.steps, { name: "started", state: "finished", at: at(-5), reason: null }] }, machine.environment);
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "given", progress: { started: true } });
   await saveProgramRun({ ...run, end: "completed", agentsWithoutHandoff: [{ name: "lane-one", machine: "node-one" }],
     summary: { awayMilliseconds: 15_000, connectedMachines: 3, oldCopyKept: true },
     steps: run.steps.map(step => ({ ...step, state: "finished" })) }, machine.environment);

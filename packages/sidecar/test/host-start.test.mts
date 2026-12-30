@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { joinDetailsBody, type JoinDetailsFetch } from "@cairn/contract/fleet";
-import { recordFirstHost, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { noteAnnouncedGateways, readAnnouncedRole, readGatewayStanding, readRecordEntries, readRunningMove, recordFirstHost, recordLostMove, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, saveRecordCopy } from "@cairn/contract/host-record";
 import { openProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import { NotHostError, requireHostStart } from "../src/host-start.ts";
 
@@ -78,6 +79,53 @@ void test("a fault outlives a restart without internet, which asks nobody", asyn
   await assert.rejects(start(), NotHostError);
   await assert.rejects(start(), /^NotHostError: Stopped: other answers as host \(number 1\)/u);
   assert.equal(asked(), 1);
+});
+
+async function lostDestination(context: TestContext, role: "host" | "gateways") {
+  const old = await host(context, [page("this", 3)]);
+  const returning = { HOME: join(old.environment.HOME, "returning") };
+  const configPath = resolveConfigFilePath(old.environment);
+  await mkdir(dirname(configPath), { recursive: true });
+  await writeFile(configPath, JSON.stringify({ daemon: { nodeId: "this" } }), { mode: 0o600 });
+  const entry = await recordOpenMove({ role, number: 2, previousMachine: "this", machine: "returning", by: "operator", how: "terminal" }, old.environment);
+  await recordMoveOutcome(entry, "started", old.environment);
+  await saveRecordCopy(await readRecordEntries(old.environment), entry, returning);
+  await recordLostMove(entry, old.environment);
+  assert.equal(await readRunningMove(old.environment), undefined);
+  const announcement = await readAnnouncedRole(role, old.environment);
+  assert.deepEqual(announcement, { role, machine: "this", number: 3 });
+  assert.ok(announcement);
+  return { old, returning, announcement };
+}
+
+void test("the lost new host is refused on startup or stopped on reconnect by the newer host number", async (context) => {
+  for (const connectsAtStartup of [true, false]) {
+    const { old, returning, announcement } = await lostDestination(context, "host");
+    assert.equal((await old.start()).number, 3);
+    const clock = new SteppedClock();
+    let fetch = connectsAtStartup ? page(announcement.machine, announcement.number) : offline;
+    const start = () => requireHostStart({ nodeId: "returning", environment: returning, uplinkHostname: UPLINK,
+      signal: new AbortController().signal, report: () => undefined, fetch: (url, init) => fetch(url, init), clock });
+    if (connectsAtStartup) await assert.rejects(start(), /Stopped: this answers as host \(number 3\)/u);
+    else {
+      const started = await start();
+      assert.equal(started.number, 2);
+      const stopped = started.untilAnswered();
+      fetch = page(announcement.machine, announcement.number);
+      await clock.step(5_000);
+      assert.match((await stopped)?.message ?? "", /Stopped: this answers as host \(number 3\)/u);
+    }
+    assert.equal(existsSync(resolveHostRecordPaths(returning).faultPath), true);
+    await assert.rejects(start(), NotHostError);
+  }
+});
+
+void test("the lost new gateway saves the newer announcement and stays closed", async (context) => {
+  const { old, returning, announcement } = await lostDestination(context, "gateways");
+  assert.deepEqual(await readGatewayStanding(old.environment, "this"), { kind: "serves" });
+  assert.equal(await noteAnnouncedGateways(announcement, "returning", returning), "stops");
+  assert.equal(existsSync(resolveHostRecordPaths(returning).gatewayFaultPath), true);
+  assert.deepEqual(await readGatewayStanding(returning, "returning"), { kind: "closed", machine: "this", number: 3 });
 });
 
 void test("standby recovery failure keeps the host startup refusal and its cause", async (context) => {
