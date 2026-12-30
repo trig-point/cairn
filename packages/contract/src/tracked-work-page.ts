@@ -294,6 +294,7 @@ export function reviewRoundText(review: PullRequestReview): string {
   switch (review.state) {
     case "not-read": return "Not read yet";
     case "none": return "No review yet";
+    case "not-needed": return "No review needed";
     case "failed": return review.lastGood === null ? "Could not be read" : `${reviewRoundText(review.lastGood.review)} (could not be read again)`;
     case "round": {
       const { number, result } = review.round;
