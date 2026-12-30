@@ -999,6 +999,8 @@ function keelNoteOnPage(note: KeelNote): Extract<PageNote, { code: KeelNote["cod
       return note;
     case "ticket-not-in-keel":
       return { code: note.code, subject: note.issueRef };
+    case "wait-missing-from-keel":
+      return { code: note.code, task: note.task, subject: note.issueRef };
     case "task-state-disagrees":
       return { code: note.code, task: note.task, subject: note.issueRef, checked: note.checked };
   }

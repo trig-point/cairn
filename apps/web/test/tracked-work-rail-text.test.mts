@@ -49,6 +49,11 @@ void test("CAI-5415: every read and note code has its own line, written out", ()
   ]);
 });
 
+void test("a ticket wait missing from the plan names the task and ticket", () => {
+  const subject = { connectionId: "linear", externalId: "issue-uuid-1" };
+  assert.equal(noteText({ code: "wait-missing-from-keel", task: "1.2", subject }, () => "CAI-1"), "Task 1.2 omits CAI-1's wait");
+});
+
 void test("CAI-5693: each reason code has its own text, written out pair by pair", () => {
   assert.equal(notReportingText("offline"), "Offline. Start the machine or its Cairn connector.");
   assert.equal(notReportingText("never-connected"), "Never connected. Finish setup on this machine.");

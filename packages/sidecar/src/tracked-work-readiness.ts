@@ -45,15 +45,36 @@ function boundWords(raw: string): string {
 }
 
 /**
- * Words after a leading "Waits for:" or "Trigger:" (also bold or marked up) in a ticket description, or null when the
- * description does not begin with either. Takes the next non-empty line when the first line stops at the colon.
+ * Words after a leading wait or standalone wait label outside a code fence, or null when there is none.
+ * Takes the next non-empty line when the label stops at the colon.
  */
 export function parseDescriptionWait(description: string | null): string | null {
   if (description === null) return null;
   const lines = description.split(/\r?\n/u);
-  const firstIndex = lines.findIndex((line) => line.trim() !== "");
+  let firstIndex = lines.findIndex((line) => line.trim() !== "");
+  while (firstIndex !== -1 && /^(?:dedupe_key|searched):/iu.test(lines[firstIndex]!.trim())) {
+    const next = lines.slice(firstIndex + 1).findIndex((line) => line.trim() !== "");
+    firstIndex = next === -1 ? -1 : firstIndex + next + 1;
+  }
   if (firstIndex === -1) return null;
-  const match = WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
+  let match = WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
+  if (match === null) {
+    let fence: string | null = null;
+    for (let index = firstIndex; index < lines.length; index += 1) {
+      const line = lines[index]!;
+      const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+      if (marker !== undefined) {
+        if (fence === null) fence = marker;
+        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+        continue;
+      }
+      if (fence === null && /^(?:\*\*(?:waits for|trigger):\*\*|(?:waits for|trigger):)\s*$/iu.test(line)) {
+        firstIndex = index;
+        match = WAIT_PREFIX.exec(stripLine(line));
+        break;
+      }
+    }
+  }
   if (match === null) return null;
   const sameLine = match[1]!.trim();
   if (sameLine !== "") return boundWords(sameLine);

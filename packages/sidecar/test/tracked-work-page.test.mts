@@ -787,6 +787,19 @@ void test("CAI-5430: keel notes reach the page and the summary by name, encode, 
   assert.deepEqual(full.rail[0]!.status, unkeeled.rail[0]!.status, "the keel notes change no status");
 });
 
+void test("a missing plan wait reaches the page and summary as an encodable note", () => {
+  const members = [member("CAI-1", "done"), { ...member("CAI-2", "todo"), descriptionWait: "deployment" }, member("CAI-3", "todo")];
+  const input = crossInput([{ item: keeled, evidence: withKeel(members) }]);
+  const full = buildTrackedWorkPage(input);
+  const summary = buildTrackedWorkSummary(input);
+  assert.ok(summary.selection.kind === "project");
+  const note = { code: "wait-missing-from-keel", task: "1.2", subject: ref("CAI-2") };
+  assert.ok(detail(full).notes.some((candidate) => JSON.stringify(candidate) === JSON.stringify(note)));
+  assert.ok(summary.selection.detail.notes.some((candidate) => JSON.stringify(candidate) === JSON.stringify(note)));
+  assert.deepEqual([detail(full).keel?.tasks[1]?.state, detail(full).keel?.tasks[1]?.waitsFor], ["waiting", "deployment"]);
+  assert.deepEqual([encodeTrackedWorkPage(full).ok, encodeTrackedWorkSummary(summary).ok], [true, true]);
+});
+
 void test("a ticket the plan calls ready while a link only Linear has holds it gets a line that names the link", () => {
   const plan = row(keelScope, { ...KEEL_SNAPSHOT, tasks: KEEL_SNAPSHOT.tasks.slice(0, 2).map((task) => ({ ...task, checked: false, dependsOn: [] })) });
   const body = keelOf([member("CAI-1", "todo"), member("CAI-2", "todo", [blockedByLink("CAI-1")])], [plan]);

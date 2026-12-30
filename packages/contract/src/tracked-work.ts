@@ -676,7 +676,7 @@ export type EvidenceNote =
 export const KEEL_CHECK_UNAVAILABLE_REASONS = ["unread", "absent", "failed", "stale", "behind-membership"] as const;
 
 /** Every keel note code; a reply to a client below the keel notes protocol leaves these out. */
-export const KEEL_NOTE_CODES = ["keel-check-unavailable", "ticket-not-in-keel", "task-without-ticket", "keel-ticket-not-member", "task-state-disagrees", "dependency-disagrees"] as const satisfies readonly KeelNote["code"][];
+export const KEEL_NOTE_CODES = ["keel-check-unavailable", "ticket-not-in-keel", "task-without-ticket", "keel-ticket-not-member", "task-state-disagrees", "dependency-disagrees", "wait-missing-from-keel"] as const satisfies readonly KeelNote["code"][];
 
 /**
  * Where a project's keel and its Linear project disagree, in the EvidenceNote shape. Tasks are keel task numbers and
@@ -689,6 +689,7 @@ export type KeelNote =
   | Readonly<{ code: "task-without-ticket"; task: string }>
   | Readonly<{ code: "keel-ticket-not-member"; task: string; ticket: string }>
   | Readonly<{ code: "task-state-disagrees"; task: string; issueRef: ExternalRef; checked: boolean }>
+  | Readonly<{ code: "wait-missing-from-keel"; task: string; issueRef: ExternalRef }>
   | Readonly<{ code: "dependency-disagrees"; task: string; ticket: string; blocker: string; planHasReverse: boolean }>;
 
 /** A read the item needs. `inconsistent` means current rows exist but contradict each other. */

@@ -244,6 +244,15 @@ const waitsForBlocker = { kind: "waits-for-blocker", blockers: ["CAI-8"] };
 const waitsForForm = { kind: "waits-for-event", event: "the signed form", heldBy: "ticket" };
 const planned: Rows = [{ task: "1.1", ticket: "CAI-1" }, { task: "1.2", ticket: "CAI-2", dependsOn: ["1.1"] }];
 
+void test("a ticket wait after metadata holds a planned task without waitsFor", async (context) => {
+  const run = setup(context, {
+    tickets: { "CAI-1": "completed", "CAI-2": "unstarted" },
+    plans: { "board-plan": planned },
+    holds: { "CAI-2": { description: "dedupe_key: verification\nSearched: existing issues\nWaits for: the signed form" } },
+  });
+  assert.deepEqual(await run.ask("CAI-2"), waitsForForm);
+});
+
 void test("a planned ticket also waits for its open Linear blockers and the words its description starts with", async (context) => {
   const done = { "CAI-1": "completed", "CAI-2": "unstarted" };
   const rows: readonly (readonly [string, World, unknown])[] = [

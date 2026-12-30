@@ -35,7 +35,9 @@ const keelBlockSchema = zod.strictObject({
     dependsOn: zod.array(taskId),
     complexity: ticketClassSchema.nullable(),
     gate: zod.enum(["mutation", "none"]).nullable(),
-    waitsFor: oneLine(KEEL_WAITS_FOR_MAX).nullish(),
+    waitsFor: oneLine(KEEL_WAITS_FOR_MAX).refine((value) => !/\btrigger\s*:/iu.test(value), {
+      message: "trigger-gated tickets belong in the Known issues project",
+    }).nullish(),
   }).transform(({ waitsFor, ...row }): typeof row & { waitsFor?: string } => (waitsFor == null ? row : { ...row, waitsFor }))),
 });
 type KeelBlockTask = zod.output<typeof keelBlockSchema>["tasks"][number];

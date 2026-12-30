@@ -1079,6 +1079,20 @@ void test("a review state added after a round first read the states is read agai
   assert.equal(calls.filter((call) => call.name === "WorkspaceStates").length, 3);
 });
 
+void test("description waits follow metadata and standalone labels outside quoted text and code", () => {
+  const cases: readonly (readonly [string, string | null])[] = [
+    ["dedupe_key: test\nSearched: existing issues\nWaits for: deploy", "deploy"],
+    ["dedupe_key: test\nTrigger: demand", "demand"],
+    ["Problem description.\n\n**Waits for:**\nDeploy", "Deploy"],
+    ["Problem description.\n\n**Trigger:**\nDemand", "Demand"],
+    ["Problem description.\n\nWaits for:\nDeploy", "Deploy"],
+    ["Problem mentions Waits for: deploy in a sentence.", null],
+    ["Problem description.\n> **Waits for:**\n> deploy", null],
+    ["Problem description.\n```md\n**Trigger:**\nDemand\n```", null],
+  ];
+  for (const [description, expected] of cases) assert.equal(parseDescriptionWait(description), expected, description);
+});
+
 void test("detail, blocker and outside batches parse leading Waits for and Trigger descriptions, reuse replaces descriptionWait, and outside batches paginate blockers", async () => {
   const longText = "x".repeat(250);
   const parsed: readonly (readonly [string | null, string | null])[] = [

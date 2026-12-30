@@ -67,6 +67,18 @@ void test("CAI-6069: a task without a ticket gives no note while it waits for an
   assert.deepEqual(check(tasks(), members), [{ code: "task-without-ticket", task: "1.3" }, unkeeled]);
 });
 
+void test("an open ticket wait missing from the plan gives a note", () => {
+  const waiting = { ...member("CAI-3", "unstarted"), descriptionWait: "deployment" };
+  const rows = [...AGREED_TASKS, task("1.3", "CAI-3")];
+  const members = [...AGREED_MEMBERS, waiting];
+  assert.deepEqual(check(rows, members), [{ code: "wait-missing-from-keel", task: "1.3", issueRef: ref("CAI-3") }]);
+  assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-3", { waitsFor: "deployment" })], members), []);
+  assert.deepEqual(check(rows, [...AGREED_MEMBERS, { ...waiting, descriptionWait: null }]), []);
+  assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-3", { checked: true })], [...AGREED_MEMBERS, { ...waiting, category: "completed" }]), []);
+  const resolved = new Map([[issueKeyOf(waiting.issueRef), { member: waiting, membership: membershipRead([waiting]) }]]);
+  assert.deepEqual(check(rows, AGREED_MEMBERS, { resolved }), [{ code: "wait-missing-from-keel", task: "1.3", issueRef: ref("CAI-3") }]);
+});
+
 void test("CAI-5430: a keel ticket that is not a project member gives keel-ticket-not-member naming the task and ticket", () => {
   assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-77")], AGREED_MEMBERS), [{ code: "keel-ticket-not-member", task: "1.3", ticket: "CAI-77" }]);
 });
