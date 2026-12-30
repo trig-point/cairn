@@ -2,7 +2,7 @@ import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import type { CairnConfig } from "@cairn/contract/config";
 import { describeLockRefusal, tryTakeRunLock } from "@cairn/host-service";
 import { isDeepStrictEqual } from "node:util";
-import { BUILD_TOKENS_SUBJECT, isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type RepositoryLink, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type TrackedItem } from "@cairn/contract/tracked-work";
+import { BUILD_TOKENS_SUBJECT, isFinalMergeSnapshot, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, type CompletionObservation, type EvidenceRole, type RepositoryLink, type ExternalRef, type KeelSource, type Observation, type RefreshRequest, type RefreshResult, type RefreshScope, type ScopeFor, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import { GITHUB_NO_ACCESS } from "@cairn/contract/tracked-work-page";
 import { MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, type ReviewsInput } from "@cairn/contract/review-history-tools";
 import { readReviews, readReviewTokens, type HostReviewRead } from "./host-review-reads.ts";
@@ -1352,12 +1352,20 @@ export class TrackedWorkRefresher {
       }
       open.push(...this.#openPullRequests(item, statusOf));
     }
-    const asked = new Map(open.map(({ externalId }) => [externalId.toLowerCase(), PULL_REQUEST_REF.exec(externalId)]));
+    const asked = new Map(open.map((ref) => [ref.externalId.toLowerCase(), ref]));
     const more = this.#boardReviewsToRead();
     const names = storedRepositoryNames(this.#store);
-    const pullsOf = (matches: Iterable<RegExpExecArray | null>) => [...matches].flatMap((match) => match === null ? [] : [{ repository: names.first(`${match[1]}/${match[2]}`), number: Number(match[3]) }]);
+    const pullOf = (id: string, status?: StoredSnapshot<"pr-status">) => {
+      const match = PULL_REQUEST_REF.exec(id);
+      if (match === null) return [];
+      const { baseBranch, headOid } = status ?? {};
+      return [{ repository: names.first(`${match[1]}/${match[2]}`), number: Number(match[3]),
+        ...(baseBranch === undefined || headOid === undefined ? {} : { noPanel: { head: headOid, targetBranch: baseBranch } }) }];
+    };
     return { tickets: withinLimit([...tickets], more.tickets.filter((key) => !tickets.has(key)), MAX_REVIEWS_TICKETS),
-      pullRequests: withinLimit(pullsOf(asked.values()), pullsOf(more.pullRequests.filter((id) => !asked.has(id.toLowerCase())).map((id) => PULL_REQUEST_REF.exec(id))), MAX_REVIEWS_PULL_REQUESTS) };
+      pullRequests: withinLimit([...asked.values()].flatMap((ref) => pullOf(ref.externalId,
+        confirmedPrStatus(this.#store.readObservation(ref, { role: "pr-status" }))?.snapshot)),
+      more.pullRequests.filter((id) => !asked.has(id.toLowerCase())).flatMap((id) => pullOf(id)), MAX_REVIEWS_PULL_REQUESTS) };
   }
 
   /** A board record that cannot be read never holds up the rest of the question. */

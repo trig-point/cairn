@@ -261,7 +261,8 @@ void test("the admitted control link reads only the requested GitHub owner's tok
   }, "GitHub owner token delivery");
 });
 
-void test("a token request the admitted link could not send logs not-sent, and one the dropped control link abandoned logs link-closed", async () => {
+// Test contract corrected because: a dropped control link leaves an in-flight token request pending until its caller's deadline.
+void test("a refused token send logs not-sent, and a token deadline while disconnected logs link-down", async () => {
   const member = { nodeId: "member", secret: "fixture-machine-credential" };
   const diagnostics: unknown[][] = [];
   let refuseTokenRequest = false;
@@ -296,11 +297,17 @@ void test("a token request the admitted link could not send logs not-sent, and o
     refuseTokenRequest = true;
     assert.deepEqual(await connector.requestGitHubToken("first", new AbortController().signal), { kind: "unavailable" });
     refuseTokenRequest = false;
-    const pending = connector.requestGitHubToken("first", new AbortController().signal);
+    const deadline = new AbortController();
+    const linkDown = Promise.withResolvers<void>();
+    const pending = connector.requestGitHubToken("first", deadline.signal, down => {
+      if (down) linkDown.resolve();
+    });
     await waitForUplinkCondition(() => heldReads === 1, "the host started the held read");
     assert.equal(memory.dropControlLink(), true);
+    await linkDown.promise;
+    deadline.abort();
     assert.deepEqual(await pending, { kind: "unavailable" });
-    assert.deepEqual(tokenLines(diagnostics, "github-token-request", CONNECTOR_TOKEN_KEYS).map(line => line.kind), ["not-sent", "link-closed"]);
+    assert.deepEqual(tokenLines(diagnostics, "github-token-request", CONNECTOR_TOKEN_KEYS).map(line => line.kind), ["not-sent", "link-down"]);
   }, "GitHub token request link outcomes");
 });
 

@@ -65,6 +65,7 @@ const MAX_VISITED_ENTRIES = 5_000;
 const MAX_LOGGED_PROBLEMS = 1_000;
 const MAX_SESSION_META_BYTES = 1_048_576;
 const REFRESH_MS = 60_000;
+const MUSE_SKILLS_REFRESH_MS = 10 * 60_000;
 const UUID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
 async function archivedCodexSessionFile(codexHome: string, sessionId: string): Promise<string | undefined> {
@@ -483,6 +484,33 @@ export async function discoverSlashCommands(options: DiscoveryOptions): Promise<
   return [...entries.values()].sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
 }
 
+/** The skills Muse lists as not off, as commands; undefined or a throw when the list cannot be read. */
+export function museSkillCommands(stdout: string): SlashCommand[] | undefined {
+  const listed = object(JSON.parse(stdout.replace(/^\uFEFF/u, "")))?.skills;
+  if (!Array.isArray(listed)) return undefined;
+  const found = new Map<string, SlashCommand>();
+  const valid = new RegExp(SLASH_COMMAND_NAME_PATTERN, "u");
+  for (const item of listed) {
+    const fields = object(item);
+    const name = `/${String(fields?.name)}`;
+    if (typeof fields?.name !== "string" || fields.activation === "off" || !valid.test(name)) continue;
+    const description = typeof fields.description === "string" ? fields.description.replace(/\s+/gu, " ").trim().slice(0, 240) : "";
+    if (found.size < MAX_SLASH_COMMANDS) found.set(name, { name, description });
+  }
+  return [...found.values()].sort((left, right) => left.name < right.name ? -1 : 1);
+}
+
+export type ReadMuseSkills = () => Promise<SlashCommand[] | undefined>;
+
+export function museSkillsReader(run: import("./launch-models.ts").RunCodexCatalog): ReadMuseSkills {
+  return async () => {
+    const listed = await run();
+    if (listed.kind === "missing") return [];
+    if (listed.kind === "failed") throw new Error(listed.reason);
+    return museSkillCommands(listed.stdout);
+  };
+}
+
 /** Logs each distinct problem once per owner (the machine, or one project cwd) until that owner is forgotten. */
 class ProblemLog {
   readonly #sink: (message: string) => void;
@@ -527,6 +555,11 @@ function projectKey(agentKind: ProjectCommandKind, cwd: string): string {
 const MACHINE_OWNER = "";
 export class SlashCommandReader {
   readonly #options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">;
+  readonly #readMuseSkills: ReadMuseSkills | undefined;
+  readonly #now: () => number;
+  #muse: SlashCommand[] = [];
+  #museReadAt: number | undefined;
+  #museRead: Promise<void> | undefined;
   readonly #problems: ProblemLog;
   readonly #machineRoots = new Map<string, RootRecord>();
   readonly #projectRoots = new Map<string, Map<string, RootRecord>>();
@@ -537,8 +570,10 @@ export class SlashCommandReader {
   #timer: ReturnType<typeof setInterval> | undefined;
   #refreshing: Promise<void> | undefined;
 
-  public constructor(options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly">) {
+  public constructor(options: Omit<DiscoveryOptions, "agentKind" | "cwd" | "projectOnly"> & Readonly<{ readMuseSkills?: ReadMuseSkills; now?: () => number }>) {
     this.#options = options;
+    this.#readMuseSkills = options.readMuseSkills;
+    this.#now = options.now ?? (() => performance.now());
     this.#problems = new ProblemLog((message) => { options.onDiagnostic(message); });
   }
   public subscribe(listener: (event: RawFeedEvent) => void): () => void {
@@ -594,8 +629,10 @@ export class SlashCommandReader {
     const claude = await this.#discover(MACHINE_OWNER, this.#machineRoots, { agentKind: "claude" });
     const codex = await this.#discover(MACHINE_OWNER, this.#machineRoots, { agentKind: "codex" });
     const gemini = await this.#discover(MACHINE_OWNER, this.#machineRoots, { agentKind: "gemini" });
-    const revision = createHash("sha256").update(JSON.stringify({ claude, codex, gemini })).digest("hex");
-    this.#current = { revision, claude, codex, muse: [], gemini };
+    void this.refreshMuseSkills();
+    const muse = this.#muse;
+    const revision = createHash("sha256").update(JSON.stringify({ claude, codex, gemini, muse })).digest("hex");
+    this.#current = { revision, claude, codex, muse, gemini };
     for (const key of this.#projects.keys()) {
       const separator = key.indexOf("\u0000");
       const agentKind = projectCommandKind(key.slice(0, separator));
@@ -613,6 +650,25 @@ export class SlashCommandReader {
       const event = this.apply(this.#lastListing);
       for (const listener of this.#listeners) listener(event);
     }
+  }
+  // Not awaited by a refresh: a slow or failing Muse never holds the connector's start.
+  public refreshMuseSkills(): Promise<void> {
+    const read = this.#readMuseSkills;
+    const now = this.#now();
+    if (read === undefined || (this.#museReadAt !== undefined && now - this.#museReadAt < MUSE_SKILLS_REFRESH_MS)) {
+      return this.#museRead ?? Promise.resolve();
+    }
+    this.#museReadAt = now;
+    // A failed read keeps the last list and is tried again at the next refresh.
+    const failed = (cause: string) => {
+      this.#museReadAt = undefined;
+      this.#problems.report(MACHINE_OWNER, `Slash commands: no Muse skills read (${cause})`, undefined);
+    };
+    this.#museRead = read().then(
+      (skills) => { if (skills === undefined) failed("unreadable list"); else this.#muse = skills; },
+      (error: unknown) => { failed(error instanceof SyntaxError ? error.name : String(error)); },
+    );
+    return this.#museRead;
   }
   public apply(event: RawFeedEvent): RawFeedEvent {
     if (event.event !== "agent.list") return event;

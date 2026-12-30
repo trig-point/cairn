@@ -554,3 +554,111 @@ void test("Codex root lookup reports a .git read error and thread lookup reads l
     reader.stop();
   } finally { context.mock.restoreAll(); syncBuiltinESMExports(); await rm(root, { recursive: true, force: true }); }
 });
+
+void test("Muse skills are listed without the disabled ones, and a failed read lists none", async () => {
+  const { SlashCommandReader, museSkillCommands } = await import("../src/slash-commands.ts");
+  const listed = museSkillCommands(JSON.stringify({ skills: [
+    { name: "plan", description: "Plan\n the change", activation: "on" },
+    { name: "blender", description: "Off", activation: "off" },
+    { name: "bad name", description: "Invalid", activation: "on" },
+  ] }));
+  assert.deepEqual(listed, [{ name: "/plan", description: "Plan the change" }]);
+  assert.deepEqual(museSkillCommands(JSON.stringify({ skills: [] })), []);
+  assert.throws(() => museSkillCommands("not json"), SyntaxError);
+  assert.equal(museSkillCommands("{}"), undefined);
+
+  const root = await mkdtemp(join(tmpdir(), "slash-muse-"));
+  try {
+    for (const [read, expected] of [[() => Promise.resolve(listed), listed], [() => Promise.reject(new Error("no muse")), []]] as const) {
+      const reader = new SlashCommandReader({ homeDirectory: root, claudeHome: root, codexHome: join(root, "codex"), readMuseSkills: read, onDiagnostic: () => undefined });
+      await reader.refresh();
+      await reader.refreshMuseSkills();
+      await reader.refresh();
+      assert.deepEqual(reader.current()!.muse, expected);
+    }
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+void test("a failed Muse skill read keeps the last list and is tried again at the next refresh", async () => {
+  const { SlashCommandReader } = await import("../src/slash-commands.ts");
+  const skill = (name: string) => [{ name, description: "" }];
+  const answer = (name: string) => () => Promise.resolve(skill(name));
+  let muse: () => Promise<ReturnType<typeof skill> | undefined> = answer("/first");
+  let now = 0;
+  const root = await mkdtemp(join(tmpdir(), "slash-muse-retry-"));
+  try {
+    const reader = new SlashCommandReader({ homeDirectory: root, claudeHome: root, codexHome: join(root, "codex"),
+      now: () => now, readMuseSkills: () => muse(), onDiagnostic: () => undefined });
+    const listed = async (afterMs: number, read: typeof muse) => {
+      now += afterMs;
+      muse = read;
+      await reader.refreshMuseSkills();
+      await reader.refresh();
+      return reader.current()!.muse.map(command => command.name);
+    };
+    assert.deepEqual(await listed(0, answer("/first")), ["/first"]);
+    assert.deepEqual(await listed(10 * 60_000, () => Promise.reject(new Error("timed out"))), ["/first"]);
+    assert.deepEqual(await listed(60_000, () => Promise.resolve(undefined)), ["/first"]);
+    assert.deepEqual(await listed(60_000, answer("/second")), ["/second"]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+void test("a hanging Muse skill read does not hold up the refresh", async () => {
+  const { SlashCommandReader } = await import("../src/slash-commands.ts");
+  const skills = [{ name: "/plan", description: "Plan the change" }];
+  const pending = Promise.withResolvers<typeof skills | undefined>();
+  let now = 0;
+  const root = await mkdtemp(join(tmpdir(), "slash-muse-hanging-"));
+  try {
+    const reader = new SlashCommandReader({ homeDirectory: root, claudeHome: root, codexHome: join(root, "codex"),
+      now: () => now, readMuseSkills: () => pending.promise, onDiagnostic: () => undefined });
+    await reader.refresh();
+    assert.deepEqual(reader.current()!.muse, []);
+    now += 60_000;
+    pending.resolve(skills);
+    await reader.refreshMuseSkills();
+    await reader.refresh();
+    assert.deepEqual(reader.current()!.muse, skills);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+void test("missing Muse clears skills for ten minutes and failures keep distinct safe diagnostics", async () => {
+  const { SlashCommandReader, museSkillsReader } = await import("../src/slash-commands.ts");
+  const root = await mkdtemp(join(tmpdir(), "slash-muse-missing-"));
+  let now = 0;
+  let calls = 0;
+  const diagnostics: string[] = [];
+  const responses = [
+    { kind: "output", stdout: '\uFEFF{"skills":[{"name":"plan","activation":"on"}]}' },
+    { kind: "missing", reason: "missing" },
+    { kind: "failed", reason: "deadline exceeded" },
+    { kind: "failed", reason: "deadline exceeded" },
+    { kind: "failed", reason: "output limit exceeded" },
+    { kind: "output", stdout: '{"private-output":' },
+  ] as const;
+  try {
+    const read = museSkillsReader(() => Promise.resolve(responses[calls++]!));
+    const reader = new SlashCommandReader({ homeDirectory: root, claudeHome: root, codexHome: join(root, "codex"),
+      now: () => now, readMuseSkills: read, onDiagnostic: (message) => diagnostics.push(message) });
+    await reader.refreshMuseSkills();
+    await reader.refresh();
+    assert.deepEqual(reader.current()!.muse.map((command) => command.name), ["/plan"]);
+    now = 10 * 60_000;
+    await reader.refreshMuseSkills();
+    await reader.refresh();
+    assert.deepEqual(reader.current()!.muse, []);
+    now += 9 * 60_000;
+    await reader.refreshMuseSkills();
+    assert.equal(calls, 2);
+    now += 60_000;
+    await reader.refreshMuseSkills();
+    await reader.refreshMuseSkills();
+    await reader.refreshMuseSkills();
+    await reader.refreshMuseSkills();
+    assert.deepEqual(diagnostics, [
+      "Slash commands: no Muse skills read (Error: deadline exceeded)",
+      "Slash commands: no Muse skills read (Error: output limit exceeded)",
+      "Slash commands: no Muse skills read (SyntaxError)",
+    ]);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
