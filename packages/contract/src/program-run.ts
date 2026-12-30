@@ -12,7 +12,9 @@ import { isJournalName, isRunJournal, journalSeenAt, PROGRAM_RUN_SILENT_AFTER_MI
 export { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress,
   type ProgramRunProgress } from "./run-journal.ts";
 
-export type ProgramRun = RunJournal & { direction: "forward" | "back"; end: "completed" | "went-back" | null };
+export type ProgramRun = RunJournal & { direction: "forward" | "back"; end: "completed" | "went-back" | null; recordAt?: string;
+  agentsWithoutHandoff?: readonly { name: string; machine: string }[];
+  summary?: { awayMilliseconds?: number; connectedMachines?: number; oldCopyKept?: boolean; stoppedAtStep?: string } };
 export type ProgramRunReading = JournalReading<ProgramRun>;
 
 function isMoveJournal(run: RunJournal): run is ProgramRun {

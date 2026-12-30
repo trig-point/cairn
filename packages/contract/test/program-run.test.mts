@@ -194,6 +194,57 @@ void test("the move refuses a journal with the failed end", async context => {
   assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path, cause: "Not a journal of a move" });
 });
 
+void test("a move journal keeps the record timestamp and rejects a malformed one", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-record-time-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["wait-for-yes"] }, environment);
+  const ended = { ...opened, end: "completed" as const, recordAt: START };
+  await saveProgramRun(ended, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: ended });
+  await saveProgramRun(opened, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: opened });
+  const path = resolveProgramRunPath(opened.run, environment);
+  await writeFile(path, JSON.stringify({ ...ended, recordAt: "invalid" }));
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path });
+});
+
+void test("a move journal keeps the agents that ended without a handoff", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-agents-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["wait-for-yes"] }, environment);
+  const ended = { ...opened, end: "completed" as const, agentsWithoutHandoff: [{ name: "lane-one", machine: "node-one" }] };
+  await saveProgramRun(ended, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: ended });
+  await saveProgramRun({ ...opened, agentsWithoutHandoff: [] }, environment);
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "run", run: { agentsWithoutHandoff: [] } });
+  await saveProgramRun(opened, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: opened });
+  const path = resolveProgramRunPath(opened.run, environment);
+  await writeFile(path, JSON.stringify({ ...ended, agentsWithoutHandoff: [{ name: "", machine: "node-one" }] }));
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path });
+});
+
+void test("a move journal keeps measured outcome details without inventing missing values", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-summary-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["wait-for-yes"] }, environment);
+  const ended = { ...opened, end: "completed" as const, summary: { awayMilliseconds: 15_000, connectedMachines: 3, oldCopyKept: true } };
+  await saveProgramRun(ended, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: ended });
+  await saveProgramRun({ ...opened, end: "completed", summary: {} }, environment);
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "run", run: { summary: {} } });
+  await saveProgramRun(opened, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: opened });
+  const path = resolveProgramRunPath(opened.run, environment);
+  for (const summary of [{ connectedMachines: -1 }, { awayMilliseconds: 1.5 }, { oldCopyKept: "yes" }, { stoppedAtStep: "" }]) {
+    await writeFile(path, JSON.stringify({ ...ended, summary }));
+    assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path });
+  }
+});
+
 void test("writeRunJournalAtomically retries replacement while the target is held with EPERM or EBUSY", async context => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-journal-held-")));
   context.after(() => rm(root, { recursive: true, force: true }));

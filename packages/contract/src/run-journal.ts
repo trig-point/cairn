@@ -67,9 +67,24 @@ function isStep(value: unknown): value is JournalStep {
     && (value.ahead === undefined || isAhead(value.ahead));
 }
 
+function isHandoffAgent(value: unknown): boolean {
+  return fields(value, ["name", "machine"]) && nonempty(value.name) && nonempty(value.machine);
+}
+
+function isMoveSummary(value: unknown): boolean {
+  return fields(value, ["awayMilliseconds", "connectedMachines", "oldCopyKept", "stoppedAtStep"])
+    && (value.awayMilliseconds === undefined || (Number.isSafeInteger(value.awayMilliseconds) && Number(value.awayMilliseconds) >= 0))
+    && (value.connectedMachines === undefined || (Number.isSafeInteger(value.connectedMachines) && Number(value.connectedMachines) >= 0))
+    && (value.oldCopyKept === undefined || typeof value.oldCopyKept === "boolean")
+    && (value.stoppedAtStep === undefined || isJournalName(value.stoppedAtStep));
+}
+
 export function isRunJournal(value: unknown): value is RunJournal {
-  return fields(value, ["version", "run", "id", "startedAt", "direction", "directionAt", "reason", "end", "steps"])
+  return fields(value, ["version", "run", "id", "startedAt", "direction", "directionAt", "reason", "end", "steps", "recordAt", "agentsWithoutHandoff", "summary"])
     && value.version === 1 && isJournalName(value.run) && nonempty(value.id) && timestamp(value.startedAt)
+    && (value.recordAt === undefined || timestamp(value.recordAt))
+    && (value.agentsWithoutHandoff === undefined || (Array.isArray(value.agentsWithoutHandoff) && value.agentsWithoutHandoff.every(isHandoffAgent)))
+    && (value.summary === undefined || isMoveSummary(value.summary))
     && ["forward", "open", "back"].some(direction => direction === value.direction)
     && (value.directionAt === undefined || timestamp(value.directionAt)) && reason(value.reason)
     && (value.end === null || JOURNAL_ENDS.some(end => end === value.end))

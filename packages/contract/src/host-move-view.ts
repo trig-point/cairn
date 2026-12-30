@@ -4,6 +4,7 @@ import { z } from "zod";
 export const MOVE_PATH = "/move";
 export const MOVE_VIEW_API_PATH = "/cairn/move";
 export const MOVE_YES_API_PATH = "/cairn/move/yes";
+export const HOST_MOVE_SWITCH_STEP = "switch";
 
 const lineSchema = z.string().trim().min(1).max(200);
 const machineSchema = z.strictObject({ nodeId: lineSchema, name: lineSchema });
@@ -39,16 +40,21 @@ export type MovePlan = z.infer<typeof movePlanSchema>;
 
 /** What the move program has done since the yes, in its own order and words. */
 const moveProgressSchema = z.strictObject({
-  steps: z.array(z.strictObject({ label: lineSchema, state: z.enum(["waiting", "now", "done", "undone", "failed"]), detail: lineSchema.optional() })),
+  steps: z.array(z.strictObject({ label: z.string().min(1), state: z.enum(["waiting", "now", "done", "undone", "failed"]), detail: z.string().min(1).optional() })),
   /** From here on the new machine is the one that has to answer. */
   switchBegun: z.boolean(),
   end: z.enum(["moved", "stayed"]).nullable(),
+  reason: z.string().min(1).optional(),
+  agentsWithoutHandoff: z.array(z.strictObject({ name: z.string().min(1), machine: z.string().min(1) })).optional(),
+  summary: z.strictObject({ awayMilliseconds: z.int().nonnegative().optional(), connectedMachines: z.int().nonnegative().optional(),
+    oldCopyKept: z.boolean().optional(), stoppedAtStep: z.string().min(1).optional() }).optional(),
 });
 export type MoveProgress = z.infer<typeof moveProgressSchema>;
 
 export const moveViewSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("none") }),
-  z.strictObject({ kind: z.literal("waiting"), plan: movePlanSchema, reason: z.enum(["program-silent", "time-over", "check-failed"]),
+  z.strictObject({ kind: z.literal("handoff"), from: z.string().min(1), to: z.string().min(1), at: z.iso.datetime(), pending: z.boolean(), progress: moveProgressSchema.optional() }),
+  z.strictObject({ kind: z.literal("waiting"), plan: movePlanSchema, reason: z.enum(["program-silent", "time-over", "check-failed", "checking-yes"]),
     /** What the move program said when its check failed. */
     because: z.string().optional() }),
   /** The time left is relative, so a phone with a wrong clock shows it right. */
@@ -63,7 +69,7 @@ export const moveYesSchema = z.strictObject({ digest: z.string().min(1) });
 
 /** Why a yes didn't count, with what the screen shows now. */
 export const moveYesRefusalSchema = z.strictObject({
-  refused: z.enum(["changed", "program-silent", "time-over", "check-failed", "already-given"]),
+  refused: z.enum(["changed", "program-silent", "time-over", "check-failed", "checking-yes", "already-given"]),
   view: moveViewSchema,
 });
 export type MoveYesRefusal = z.infer<typeof moveYesRefusalSchema>;

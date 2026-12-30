@@ -7,6 +7,7 @@ const REQUEST_TIMEOUT_MILLISECONDS = 8_000;
 /** Its message is the line on the screen. Any other error means only that the host didn't answer. */
 export class MoveProblem extends Error {}
 export class MoveSignInError extends MoveProblem {}
+export class MoveJournalError extends MoveProblem {}
 
 /** `manual` keeps a redirect to the sign-in page apart from a machine that doesn't answer. */
 async function send(path: string, signal: AbortSignal | undefined, body?: object): Promise<Response> {
@@ -22,7 +23,12 @@ async function send(path: string, signal: AbortSignal | undefined, body?: object
 export async function readMove(signal: AbortSignal): Promise<MoveView> {
   const response = await send(MOVE_VIEW_API_PATH, signal);
   // The tunnel's own errors are HTML; only the host answers in JSON.
-  if (response.status === 503 && response.headers.get("content-type")?.includes("json") === true) throw new MoveProblem("The move plan can't be read");
+  if (response.status === 503 && response.headers.get("content-type")?.includes("json") === true) {
+    const body: unknown = await response.json();
+    if (typeof body === "object" && body !== null && "error" in body
+      && (body.error === "The move journal can't be read" || body.error === "The move details can't be read")) throw new MoveJournalError(body.error);
+    throw new MoveProblem("The move plan can't be read");
+  }
   if (!response.ok) throw new Error(`The host answered ${String(response.status)}`);
   return moveViewSchema.parse(await response.json());
 }
