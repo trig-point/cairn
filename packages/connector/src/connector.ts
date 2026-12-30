@@ -463,7 +463,7 @@ export type FleetConnectorOptions = Readonly<{
   /** Where the host's word on a gateways move goes, and what holds new starts while it stands. */
   gatewayMove?: Pick<FleetGatewayFollower, "gatewaysMoving" | "hostMove" | "hostSaysMoving" | "moveHeard" | "starting">;
   /** The move that this machine's record has running, asked at every heartbeat, and the host's word on how it ended. */
-  recordedMove?: Readonly<{ open: () => RoleNumber | undefined; ended: (move: EndedMove) => void }>;
+  recordedMove?: Readonly<{ open: () => RoleNumber | undefined; ended: (move: EndedMove) => void; asked?: () => void; disconnected?: () => void }>;
   /** Read at every hello and heartbeat: what this machine answers the host about who holds a role. */
   roles?: (answer: boolean) => readonly RoleReport[] | undefined;
   geminiGatewayCoverage?: ConstructorParameters<typeof UnroutedGemini>[0]["coverage"];
@@ -1339,8 +1339,12 @@ export class FleetConnector {
   /** Only while the host is connected: what it said before the connection broke must not block a repair of this machine. */
   private hostMoveUnknown = false;
 
+  public controlConnected(): boolean {
+    return !this.stopped && this.receiptAdmittedLink !== undefined && this.receiptAdmittedLink === this.controlLink;
+  }
+
   public hostSaysMoving(): boolean | "move-unknown" {
-    if (this.receiptAdmittedLink === undefined || this.receiptAdmittedLink !== this.controlLink) return false;
+    if (!this.controlConnected()) return false;
     return this.hostMoveUnknown ? "move-unknown" : this.options.gatewayMove?.hostSaysMoving() === true;
   }
 
@@ -1920,6 +1924,7 @@ export class FleetConnector {
         this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
         this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
         if (frame.endedMove !== undefined) this.options.recordedMove?.ended(frame.endedMove);
+        if (matched === true && frame.moveQuestion === true) this.options.recordedMove?.asked?.();
         this.reconcileAgentProfile(link);
         if (matched === true) reviewCapacity?.acknowledge(frame);
         if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);
@@ -2533,6 +2538,7 @@ export class FleetConnector {
   }
 
   private scheduleReconnect(reason: string): void {
+    this.options.recordedMove?.disconnected?.();
     const backoffMs = this.backoff.nextDelayMs();
     const remaining = this.selfRevoke.remainingBudgetMs;
     // Leave time for the HTTP response before the local revoke request expires.

@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
-import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath } from "@cairn/contract/program-run";
+import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
 import type { ProgramStep } from "../src/program-run.ts";
 
@@ -92,6 +92,34 @@ void test("a move writes open on host, old and new before anything stops, and st
   const own = await move(await machines(context), { host: "old", old: "old", new: "new" });
   assert.equal(await own.start(), "completed");
   assert.deepEqual(own.log, ["prepare", "old: open", "new: open", "stop", "copy", "old: started", "new: started", "start-new", "new: done", "old: done", "forget plan"]);
+});
+
+void test("a post-open legacy journal binds before resuming and refuses a reused move number", async (context) => {
+  const home = await machines(context);
+  const made = await move(home, THREE);
+  const reading = await readProgramRun("role-move", made.environment);
+  assert.equal(reading.kind, "run");
+  const openIndex = reading.run.steps.findIndex(step => step.name === "open");
+  const journal = { ...reading.run, steps: reading.run.steps.map((step, index) => index <= openIndex
+    ? { ...step, state: "finished" as const, at: ENTRY.at } : step) };
+  for (const machine of Object.values(THREE)) await put(home(machine), [said("open")]);
+  await saveProgramRun(journal, made.environment);
+  made.state.during.stop = async () => {
+    const saved = await readProgramRun("role-move", made.environment);
+    assert.equal(saved.kind === "run" && saved.run.recordAt, ENTRY.at);
+  };
+  assert.equal(await made.start(), "completed");
+  const restored = { ...ENTRY, at: "2027-01-15T18:31:00.000Z" };
+  made.parts.entry = () => Promise.resolve(restored);
+  for (const machine of Object.values(THREE)) await put(home(machine), [said("open", restored)]);
+  await saveProgramRun(journal, made.environment);
+  assert.equal(await made.start(), "again");
+  assert.match((await made.waitsFor())?.reason ?? "", /another recorded yes/u);
+  made.parts.entry = () => Promise.resolve(ENTRY);
+  await put(home(THREE.host), [said("open", { machine: "third" })]);
+  await saveProgramRun(journal, made.environment);
+  assert.equal(await made.start(), "again");
+  assert.match((await made.waitsFor())?.reason ?? "", /another recorded yes/u);
 });
 
 void test("a move that fails writes went back on host, old and new, and only then may the old side start again", async (context) => {

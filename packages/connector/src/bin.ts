@@ -5,7 +5,6 @@ import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
-import { followEndedMove } from "@cairn/contract/program-run";
 import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
@@ -26,6 +25,7 @@ import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.t
 import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
 import { CorpusReader } from "./corpus/reader.ts";
 import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
+import { followMoveEnd, followMoveRecords } from "./move-record-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
@@ -223,13 +223,14 @@ export function providerAccountOptions(
 }
 
 /** A machine that a move's last steps left out would refuse installs for good, so it asks the host how its running move ended. */
-export function followHostOnMoves(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void): NonNullable<FleetConnectorOptions["recordedMove"]> {
+export function followHostOnMoves(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
+  localNodeId: string): NonNullable<FleetConnectorOptions["recordedMove"]> {
   return {
     open: () => {
       const move = readRunningMoveSync(environment);
       return move === undefined || move === "unread" ? undefined : { role: move.role, number: move.number };
     },
-    ended: (move) => void followEndedMove(move, environment).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
+    ended: (move) => void followMoveEnd(move, environment, localNodeId).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
   };
 }
 
@@ -464,6 +465,8 @@ export async function buildConnector(
     keepaliveTimer?: UplinkTimer;
     stopReviewGateway?: () => void | Promise<void>;
     windowsGitHubReady?: () => boolean;
+    onMoveQuestion?: () => void;
+    onMoveDisconnect?: () => void;
     /** The running GitHub relay and lane access, which only exist once the listeners are up. */
     githubRelayRoute?: () => Readonly<{ port: number; access: string }> | undefined;
     reviewAdmissionService?: (nodeId: string) => ReviewAdmissionService;
@@ -472,7 +475,7 @@ export async function buildConnector(
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
-  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute,
+  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute, onMoveQuestion, onMoveDisconnect,
     reviewAdmissionService = installedReviewAdmissionService,
     verifyClaudeResume = verifyMemberClaudeResume,
     prepareClaudeResume = prepareMemberClaudeResume,
@@ -953,7 +956,8 @@ export async function buildConnector(
       void leftovers.look();
     },
     gatewayMove: fleetGateway,
-    recordedMove: followHostOnMoves(environment, onDiagnostic),
+    recordedMove: { ...followHostOnMoves(environment, onDiagnostic, credential.nodeId), ...(onMoveQuestion === undefined ? {} : { asked: onMoveQuestion }),
+      ...(onMoveDisconnect === undefined ? {} : { disconnected: onMoveDisconnect }) },
     roles: (answer) => fleetGateway.roles(answer),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
@@ -1306,12 +1310,15 @@ async function runConnector(
     operationStoreClose: () => closeOperationStore(connector),
     relayClose: () => closeLocalListeners(), gatewayStop: () => modelGateway?.stop(), codexStop: () => codexAppServer.stop() });
   let githubRelayRoute: Readonly<{ port: number; access: string }> | undefined;
+  const moveRecords = followMoveRecords({ environment: process.env, uplinkUrl: listenerConfig.uplink.url, credential,
+    signal: localStarting.signal, log: writeDiagnostic, controlConnected: () => connector.controlConnected() });
   const connector = await buildConnector(config, (error) => {
     shutdown.arm(true);
     budget.attempt(() => writeLine(process.stderr, `${error.name}: ${error.message}`));
     announceStopped();
   }, undefined, nodeLockProvider, codexAppServer, process.env, modelGateway, budget,
-    { githubRelayRoute: () => githubRelayRoute, ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
+    { githubRelayRoute: () => githubRelayRoute, onMoveQuestion: () => { void moveRecords.asked(); }, onMoveDisconnect: () => { void moveRecords.resume(); },
+      ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
       ...(windows ? { windowsGitHubReady: () => windowsGitHubReady } : {}) });
   let stopPipe: WindowsStopListener | undefined;
   const shutDown = (signal: string): void => {
@@ -1364,6 +1371,7 @@ async function runConnector(
       await reviewGateway?.start(localStarting.signal);
       if (stopAnnounced) return;
       connector.start();
+      void moveRecords.resume();
       const { uplinkHostname } = config.tunnel;
       // Only a host's config names its own public address.
       if (uplinkHostname !== undefined) {
