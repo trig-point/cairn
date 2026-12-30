@@ -169,4 +169,9 @@ void test("Muse Ember keeps its own scorecard row and Muse pool apart from Wonde
     ["Muse Wonder 1.0", "updated"],
     ["Muse Ember 1.1", "added"],
   ]);
+  const costSection = renderCostPerFinding({ seats: [{
+    seat: "muse-ember-1.1", reviewMode: null, pool: null, costPerFindingUsd: null,
+    unmeteredCostRounds: 1, totalRounds: 1, unavailableRounds: 0, knownCostUsd: 0,
+  }] });
+  assert.match(costSection, /\*\*Agentic repo-reading \u2014 muse-cap\*\*/u);
 });

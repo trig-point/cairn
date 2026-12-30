@@ -62,7 +62,7 @@ function groupCosts(seats: readonly CostSeat[]): CostGroup[] {
     const rosterId = seat.seat.split(":", 1)[0] ?? "";
     const knownSeat = panelSeatLabels.has(rosterId);
     const reviewMode = seat.reviewMode ?? (knownSeat ? "agentic-repo" : null);
-    const pool = seat.pool ?? (knownSeat ? scorecardSeatPool(rosterId) : null);
+    const pool = seat.pool ?? (knownSeat ? scorecardSeatPool(rosterId, true) : null);
     const key = JSON.stringify([reviewMode, pool]);
     const group = groups.get(key);
     if (group === undefined) groups.set(key, { reviewMode, pool, seats: [seat] });

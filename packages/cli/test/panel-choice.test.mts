@@ -362,3 +362,9 @@ void test("--panel auto with named seats is refused before anything is asked", p
     assert.match(refused.said, /cannot be combined with --include or --exclude/u);
   }
 });
+
+void test("quickPanelSeats rejects opt-in reviewers", () => {
+  for (const id of ["muse-ember-1.1", "musewonder-1.0", "ember1-gw"] as const) {
+    assert.equal(quickPanelSeats(["sonnet", id]), `quick reviewer ${id} is opt-in`, id);
+  }
+});

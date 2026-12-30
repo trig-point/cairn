@@ -8,7 +8,7 @@ import { isMuseReviewSeatId, type ReviewPool, type SeatOutcome, type SeatUsage }
 import { pullRequestAgentRecord, type CompaniesNow, type NoPanelRecord, type PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
 import {
   recordReviewCredentials, reviewLauncherFingerprint, checkoutGit, checkoutGitEnvironment, classifyCompletedReview, credentialEndpoint, launchReviewSeat, launchSignedInReviewSeat, servedModelIdentity,
-  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
+  snapshotGitEnvironment, trustedSeatPath, launchNeonReviewSeat, neonReviewEffort, optInReviewSeatIds, reviewPanelProfile, reviewPanelRoster, readMuseContributorMode, resolveQualifiedMuse, resolveReviewExecutable, removeEndedSeatScratch, reviewSeatScratchRoot,
   readGatewayModels, findPatchRefusal, resolvePatchExclusion, resolveWindowsReviewGit, ReviewAdmission, ReviewRequestTaken, reviewSlotWaitMs,
   type ReviewRequestResult, type ReviewSeatResult, type ReviewSeatTools, type PatchExclusion, type ReviewSnapshotCache, type SeatProcessGate, type SeatProviderRoute, type SignedInReviewResult,
   reviewRanPastEnd,
@@ -327,7 +327,8 @@ export function joinAloneSeats(options: PanelOptions, config: ReviewConfig): Pan
   if (!candidates.some(seat => seat.whenAlone)) return options;
   // Read over the whole roster, so that what this round did not choose still counts as set up.
   const login = readSeatLogin(reviewPanelRoster, config);
-  const alone = new Set(candidates.filter(seat => seat.whenAlone && companyIsAlone(seat, login, options.codexCommand)));
+  const selected = new Set(options.seats.map(seat => seat.id));
+  const alone = new Set(candidates.filter(seat => seat.whenAlone && companyIsAlone(seat, login, options.codexCommand, undefined, undefined, selected)));
   const seats = candidates.filter(seat => !seat.whenAlone || alone.has(seat) || options.seats.includes(seat)).map(seat => {
     if (!alone.has(seat)) return seat;
     const voting: typeof seat & { voteWeight?: 0 } = { ...seat };
@@ -389,6 +390,13 @@ async function patchExclusion(options: PanelOptions, { head, base }: Commits): P
 const prFingerprint = (options: Pick<PanelOptions, "pr" | "prRepo">) =>
   options.pr === undefined ? [] : ["pr", options.pr, options.prRepo ?? null];
 
+const legacyCliEffort = new Map<string, string>([["codex", "xhigh"], ["sonnet", "high"], ["conventions", "high"], ["muse", "high"]]);
+const effortFingerprint = (seats: readonly Seat[]) => {
+  const changed = seats.flatMap(seat =>
+    seat.transport === "cli" && "effort" in seat && seat.effort !== legacyCliEffort.get(seat.kind) ? [[seat.id, seat.effort]] : []);
+  return changed.length > 0 ? ["seat-effort", ...changed] : [];
+};
+
 export function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
   routes: ApiRoutes, commits: Commits, login: SeatLogin): string {
   return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
@@ -402,7 +410,8 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
     ...(login.kind === "pool" && options.seats.some(usesCodex) ? ["codex-pool"] : []),
     ...(options.leftOutPaths ? ["leave-out", ...options.leftOutPaths] : []),
     ...(options.excludedSecondSeats ? ["excluded-second", ...options.excludedSecondSeats] : []),
-    ...prFingerprint(options)])).digest("hex");
+    ...prFingerprint(options),
+    ...effortFingerprint(options.seats)])).digest("hex");
 }
 
 function automaticFingerprint(options: StartOptions, prompt: string, calibration: string | undefined): string | undefined {
@@ -590,7 +599,9 @@ async function prepareStart(options: StartOptions, prompt: string, billing: Bill
   let commits = execution.commits;
   // The patch check and the run must measure with the same tools and rules.
   const enabled = execution.calibration === undefined;
-  const reviewerSetup = { setUp: reviewersSetUp(reviewPanelRoster, config, options.codexCommand), setUpAt };
+  const selectedIds = new Set(round.seats.map(seat => seat.id));
+  const setupRoster = reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id) || selectedIds.has(seat.id));
+  const reviewerSetup = { setUp: reviewersSetUp(setupRoster, config, options.codexCommand), setUpAt };
   // Decided once, so a seat never set up here neither refuses the patch for the round nor raises its bar.
   const notSetUp = new Map(round.seats.map(seat => [seat.id, seatNotSetUp(seat, login, round.codexCommand)]));
   let setup: Promise<SeatSetup> | undefined;
@@ -651,7 +662,7 @@ const briefContext = ({ promptFile }: PanelOptions, prompt: string) => ({ prompt
 
 async function patchRefusal(selected: readonly Seat[], checkout: string, brief: ReturnType<typeof briefContext>, commits: Commits | undefined, profile: ReturnType<typeof reviewPanelProfile>,
   seatSetup: (repo: string) => Promise<SeatSetup>, signal: AbortSignal, exclusion: PatchExclusion | undefined, snapshotCache: ReviewSnapshotCache) {
-  // A seat without its CLI ends alone, so it must not refuse the others. Muse opens no file and also ends alone, and Neon has its own size limit and ends alone.
+  // A seat without its CLI ends alone, so it must not refuse the others. Muse measures its own committed view and ends alone, and Neon has its own size limit and ends alone.
   const seats = selected.flatMap(seat => seat.kind === "gateway" || seat.kind === "direct" || seat.kind === "muse" || seat.kind === "neon" ||
     profile[seat.kind] === null ? [] : [{ id: seat.id, kind: seat.kind }]);
   const { head, base } = commits ?? {};
@@ -921,9 +932,12 @@ async function listedGatewayModels(reviewable: boolean, seats: readonly Seat[], 
 
 async function draftStoredRun(options: PanelOptions, context: { repo: string; head: string; baseRef: string; prompt: string },
   cleanBefore: boolean, filesNotInPatch: readonly string[], results: readonly PanelSeatResult[], reviewerSetup: ReviewerSetup, pullRequestAgent: PullRequestAgentRecord | undefined) {
-  const museSignedOut = results.some(result => isMuseReviewSeatId(result.seat.id) && result.outcome.status === "signed_out");
-  const setUp = museSignedOut
-    ? reviewerSetup.setUp.map(entry => isMuseReviewSeatId(entry.seatId) ? { ...entry, state: "not-set-up" as const } : entry)
+  const signedOutMuseSeats = new Set(results
+    .filter(result => isMuseReviewSeatId(result.seat.id) && result.outcome.status === "signed_out")
+    .map(result => result.seat.id));
+  const setUp = signedOutMuseSeats.size > 0
+    ? reviewerSetup.setUp.map(entry => entry.state !== "unknown" && signedOutMuseSeats.has(entry.seatId)
+      ? { ...entry, state: "not-set-up" as const } : entry)
     : reviewerSetup.setUp;
   try {
     return await draftPanelRun(reviewGit(context.repo), {

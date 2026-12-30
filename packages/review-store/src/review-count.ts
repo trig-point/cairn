@@ -8,7 +8,7 @@ import { pausedSeatIds, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/c
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
-const REVIEW_COUNT_VERSION = 3;
+const REVIEW_COUNT_VERSION = 4;
 
 /** `ids` keeps replaced seat IDs, so an older one counts as the same reviewer. `commit` seats read the commit, not the folder. */
 type Reviewer = Readonly<{ company: ReviewCompany; commit?: readonly string[]; folder?: readonly string[]; aside?: true }>;

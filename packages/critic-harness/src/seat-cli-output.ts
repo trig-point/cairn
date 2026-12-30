@@ -279,32 +279,68 @@ function stripExtendedPrefix(path: string): string {
 
 const missingPathCodes = new Set(["ENOENT", "ENOTDIR", "ELOOP", "EINVAL", "ENAMETOOLONG"]);
 
-// Both sides are resolved without any Windows \\?\ prefix so symlink aliases match while outside or missing files are ignored.
-function resolvedViewRelative(viewRoot: string, rawFound: string): string | undefined {
+type MuseReadPathResult =
+  | Readonly<{ kind: "inside"; path: string }>
+  | Readonly<{ kind: "missing" }>
+  | Readonly<{ kind: "outside" }>
+  | Readonly<{ kind: "unverified"; code: string }>;
+
+function errnoCode(error: unknown): string {
+  return (error as NodeJS.ErrnoException | undefined)?.code ?? "ERROR";
+}
+
+// Both sides are resolved without any Windows \\?\ prefix so symlink aliases match while outside or unreadable reads disqualify the seat.
+function resolveMuseReadPath(viewRoot: string, rawFound: string): MuseReadPathResult {
   const base = stripExtendedPrefix(viewRoot);
   const candidate = stripExtendedPrefix(rawFound);
   const target = isAbsolute(candidate) ? candidate : resolve(base, candidate);
+  let resolvedRoot: string;
   try {
-    const resolvedRoot = stripExtendedPrefix(realpathSync.native(base));
-    const resolvedTarget = stripExtendedPrefix(realpathSync.native(target));
-    if (!within(resolvedRoot, resolvedTarget)) return undefined;
-    return relative(resolvedRoot, resolvedTarget) || undefined;
+    resolvedRoot = stripExtendedPrefix(realpathSync.native(base));
   } catch (error) {
-    if (missingPathCodes.has((error as NodeJS.ErrnoException).code ?? "")) return undefined;
-    throw error;
+    return { kind: "unverified", code: errnoCode(error) };
+  }
+  try {
+    const resolvedTarget = stripExtendedPrefix(realpathSync.native(target));
+    if (!within(resolvedRoot, resolvedTarget)) return { kind: "outside" };
+    const rel = relative(resolvedRoot, resolvedTarget);
+    return rel ? { kind: "inside", path: rel } : { kind: "missing" };
+  } catch (error) {
+    const code = errnoCode(error);
+    if (missingPathCodes.has(code)) {
+      return within(resolvedRoot, target) || within(resolve(base), target) ? { kind: "missing" } : { kind: "outside" };
+    }
+    return { kind: "unverified", code };
   }
 }
 
 // Only line 1 is parsed, so file contents printed on later lines cannot match as a read header.
-function museReadFilePath(text: string, viewRoot?: string): string | undefined {
+function museReadFileHeader(text: string): string | undefined {
   const firstLine = text.split(/\r?\n/u, 1)[0] ?? "";
   const match = /^Read (?:(?:text )?file|lines? [^\n`]+? of(?: text file| file)?) `([^`]+)`/u.exec(firstLine);
-  if (!match) return undefined;
+  return match?.[1];
+}
+
+function museReadFilePath(text: string, viewRoot?: string): string | undefined {
+  const found = museReadFileHeader(text);
+  if (found === undefined) return undefined;
   if (viewRoot === undefined) {
-    const found = stripExtendedPrefix(match[1]!);
-    return isAbsolute(found) ? undefined : found;
+    const stripped = stripExtendedPrefix(found);
+    return isAbsolute(stripped) ? undefined : stripped;
   }
-  return resolvedViewRelative(viewRoot, match[1]!);
+  const resolved = resolveMuseReadPath(viewRoot, found);
+  return resolved.kind === "inside" ? resolved.path : undefined;
+}
+
+function museReadBoundarySurprise(kind: unknown, payload: Json, viewRoot: string | undefined): string | undefined {
+  if (kind !== "tool.result" || viewRoot === undefined) return undefined;
+  const facts = record(payload.correlation_facts);
+  if (facts?.tool_name !== "read_file" || typeof payload.text !== "string") return undefined;
+  const found = museReadFileHeader(payload.text);
+  if (found === undefined) return undefined;
+  const resolved = resolveMuseReadPath(viewRoot, found);
+  if (resolved.kind === "outside") return "read_file outside committed view";
+  return resolved.kind === "unverified" ? `read_file path could not be verified (${resolved.code})` : undefined;
 }
 
 // A call counts only when its own result says it succeeded; Claude reports that in a later event.
@@ -423,7 +459,7 @@ export function captureSeatOutput(cli: Cli, model: string, outputFile: string,
     const kind = event.payload_type;
     const payload = record(event.payload);
     if (!payload) { malformed = true; return; }
-    const toolUse = museToolUse(kind, payload, tools);
+    const toolUse = museToolUse(kind, payload, tools) ?? museReadBoundarySurprise(kind, payload, viewRoot);
     if (toolUse) surprises.add(toolUse);
     unexpectedTools ||= toolUse !== undefined;
     museModelRequested ||= kind === "task.lifecycle.side_effect_intent" && record(payload.event)?.operation === museModelOperation;

@@ -12,7 +12,7 @@ import { text } from "node:stream/consumers";
 import { type CairnConfig } from "@cairn/contract/config";
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import test, { type TestContext } from "node:test";
-import { classifyCompletedReview, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
+import { classifyCompletedReview, optInReviewSeatIds, pausedSeatIds, provisionReviewAdmission, ReviewAdmission, reviewPanelProfile, refusePausedSeats, createCredentialDirectory, writeOwnerCredential, reviewSeatScratchRoot, reviewPanelRoster, type ReviewAdmissionService, type ReviewProfileInput } from "@cairn/critic-harness";
 import { activateReviewAdmission, verifyReviewAdmissionCutover } from "../src/review-panel/activate.ts";
 import { parseApproachOptions } from "../src/review-panel/approach.ts";
 import { superviseReviewCalibration } from "../src/review-panel/calibration-supervisor.ts";
@@ -1704,8 +1704,9 @@ void test("a pull request panel stores each answer for the exact commit without 
   const qwen = defaultRun.arguments.seats.find(seat => seat.seatId === "qwen3.8-gw");
   assert.ok(qwen);
   assert.equal(qwen.askedEffort, "default");
-  // Every reviewer it knows is named, chosen or not.
-  assert.deepEqual(write.setUp!.map(entry => entry.seatId), reviewPanelRoster.map(seat => seat.id));
+  // Every non-opt-in reviewer it knows is named, chosen or not; unselected opt-in seats stay out.
+  assert.deepEqual(write.setUp!.map(entry => entry.seatId),
+    reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id)).map(seat => seat.id));
   assert.deepEqual(write.setUp!.filter(entry => ["codex-gpt-6.2-sol", "neon-agy"].includes(entry.seatId)).map(entry => entry.state), ["set-up", "not-set-up"]);
   assert.deepEqual(fixture.unsent(), []);
   // With Claude gone, Codex is alone here, so Terra joins the default choice and its stored seat has a vote.
@@ -1942,6 +1943,9 @@ void test("with another company set up the request and the profile are named as 
   assert.ok(excluding !== "help");
   assert.notEqual(requestFingerprint(excluding, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
     requestFingerprint(options, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
+  const changedEffort = { ...round, seats: round.seats.map(seat => seat.id === "sonnet" && "effort" in seat ? { ...seat, effort: "low" } : seat) };
+  assert.notEqual(requestFingerprint(changedEffort, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
+    requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
   const { key: profileName } = reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" });
   assert.equal(profileName, "review-panel-v1:3ddae1708c9764b5c10de30f76f6490de0412a7da23c736a913883265083ec30");
 });
@@ -2018,8 +2022,8 @@ void test("Muse Ember is not set up when absent or signed out, while a used-up l
     const stored = fixture.sent.find(({ arguments: run }) => run.runId === `muse-out-${seatId}`)!.arguments;
     const storedSeat = stored.seats.find(entry => entry.seatId === seatId)!;
     assert.deepEqual([storedSeat.cannotRunHere, storedSeat.votes, storedSeat.status], [true, false, "signed_out"], seatId);
-    assert.deepEqual(stored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1")
-      .map(entry => entry.state), ["not-set-up", "not-set-up"], seatId);
+    assert.deepEqual(stored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
+      [{ seatId, state: "not-set-up" }], seatId);
   }
 
   installStandInMuse(bin, `console.error("usage limit reached"); process.exit(1);`);
@@ -2032,4 +2036,76 @@ void test("Muse Ember is not set up when absent or signed out, while a used-up l
   const storedQuota = fixture.sent.find(({ arguments: run }) => run.runId === "muse-quota-ember")!.arguments;
   const storedQuotaSeat = storedQuota.seats.find(entry => entry.seatId === "muse-ember-1.1")!;
   assert.deepEqual([storedQuotaSeat.cannotRunHere, storedQuotaSeat.votes, storedQuotaSeat.status], [false, true, "quota_exhausted"]);
+});
+
+void test("unselected opt-in Muse seats do not block alone-company joining or enter default setUp, and signed_out updates only that seat", posix, async context => {
+  const fixture = await storedRunFixture(context);
+  const home = process.env.HOME!;
+  const museDir = join(process.env.XDG_CONFIG_HOME!, "muse");
+  mkdirSync(museDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(museDir, "auth.json"), JSON.stringify({ providers: { meta: { mechanism: "oauth", storage: "file" } } }), { mode: 0o600 });
+
+  const savedCodexHome = process.env.CODEX_HOME;
+  delete process.env.CODEX_HOME;
+  try {
+    for (const [name, files, args, expected] of [
+      ["Codex with Muse config present", { ".codex/auth.json": "{}" }, [], ["codex-gpt-6.1-terra:1"]],
+      ["Claude with Muse config present", { ".claude/projects/one": "" }, [], ["opus:1"]],
+      ["Codex with Muse explicitly included", { ".codex/auth.json": "{}" },
+        ["--include", "codex-gpt-6.2-sol,codex-gpt-6.1-terra,muse-ember-1.1"], ["codex-gpt-6.1-terra:0"]],
+    ] as const) {
+      rmSync(join(home, ".codex"), { recursive: true, force: true });
+      rmSync(join(home, ".claude"), { recursive: true, force: true });
+      for (const [file, body] of Object.entries(files)) {
+        mkdirSync(dirname(join(home, file)), { recursive: true });
+        writeFileSync(join(home, file), body);
+      }
+      const options = parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "opt-in-alone", ...args]);
+      assert.ok(options !== "help");
+      const joined = joinAloneSeats(options, {}).seats.filter(seat => seat.whenAlone);
+      assert.deepEqual(joined.map(seat => `${seat.id}:${seat.voteWeight ?? 1}`), expected, name);
+    }
+  } finally {
+    if (savedCodexHome === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = savedCodexHome;
+  }
+
+  // Default run with Muse config present must not include unselected opt-in seats in stored setUp.
+  rmSync(join(home, ".claude"), { recursive: true, force: true });
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  writeFileSync(join(home, ".codex", "auth.json"), "{}");
+  const defaultRun = await fixture.run("default-omits-opt-in");
+  assert.equal(defaultRun.exitCode, 0, fixture.errors.join(""));
+  const defaultStored = fixture.sent.find(({ arguments: run }) => run.runId === "default-omits-opt-in")!.arguments;
+  assert.deepEqual(defaultStored.setUp!.filter(entry => ["musewonder-1.0", "muse-ember-1.1", "ember1-gw"].includes(entry.seatId)), []);
+
+  // Mixed two-Muse run: only the seat that returned signed_out flips to not-set-up.
+  const bin = process.env.PATH!.split(delimiter)[0]!;
+  installStandInMuse(bin, `
+if (model === "muse-wonder-1.0") { console.error("missing meta credentials: run muse login"); process.exit(1); }
+const emit = (payload_type, payload) => console.log(JSON.stringify({ payload_type, payload }));
+emit("run.model.configured", { model_id: model });
+emit("task.lifecycle.side_effect_intent", { event: { operation: "model.meta.response" } });
+emit("task.lifecycle.status", { event: { details: { phase: "stream_succeeded", facets: [{ kind: "producer", detail: { kind: "provider", model, stream: { last_wire_event_type: "response.completed" } } }] } } });
+emit("run.terminal.completed", { terminal: "completed", reason: null, text: "Checked the committed change thoroughly with " + model + " at effort " + effort + ".\\nVERDICT: SHIP" });
+`);
+  const mixed = await fixture.run("mixed-two-muse", "--include", "musewonder-1.0,muse-ember-1.1");
+  assert.equal(mixed.exitCode, 0, fixture.errors.join(""));
+  const mixedStored = fixture.sent.find(({ arguments: run }) => run.runId === "mixed-two-muse")!.arguments;
+  assert.deepEqual(
+    mixedStored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
+    [{ seatId: "musewonder-1.0", state: "not-set-up" }, { seatId: "muse-ember-1.1", state: "set-up" }],
+  );
+
+  // Unreadable config yields unknown setup state, which signed_out must not overwrite to not-set-up.
+  const badConfig = join(process.env.XDG_CONFIG_HOME!, "cairn", "config.json");
+  mkdirSync(dirname(badConfig), { recursive: true });
+  writeFileSync(badConfig, "{not valid json");
+  context.after(() => rmSync(badConfig, { force: true }));
+  const unreadable = await fixture.run("unreadable-muse-out", "--include", "musewonder-1.0,muse-ember-1.1");
+  assert.equal(unreadable.exitCode, 0, fixture.errors.join(""));
+  const unreadableStored = fixture.sent.find(({ arguments: run }) => run.runId === "unreadable-muse-out")!.arguments;
+  assert.deepEqual(
+    unreadableStored.setUp!.filter(entry => entry.seatId === "musewonder-1.0" || entry.seatId === "muse-ember-1.1"),
+    [{ seatId: "musewonder-1.0", state: "unknown" }, { seatId: "muse-ember-1.1", state: "unknown" }],
+  );
 });

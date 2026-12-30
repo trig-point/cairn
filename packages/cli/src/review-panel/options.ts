@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { apiStageBudgetMs, defaultReviewPanelSeats, pausedSeatIds, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import { apiStageBudgetMs, defaultReviewPanelSeats, optInReviewSeatIds, pausedSeatIds, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 
@@ -50,7 +50,7 @@ Where one company alone is set up, a second model of it joins and votes:
 Opus for Claude, gpt-6.1-terra for Codex, Gemini 4 Hydrogen (hydrogen-agy) for Gemini.
 
 For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
-Muse also runs on Windows when named: --include muse-ember-1.1 or --include musewonder-1.0.
+Muse reviewers are opt-in on all platforms (Windows included): pass --include muse-ember-1.1 or --include musewonder-1.0.
 
 Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD:
 enough reviewers answered, not that they approved. Each reviewer's verdict is in the result.
@@ -199,7 +199,9 @@ export function quickPanelSeats(ids: readonly string[]): readonly ReviewPanelSea
   const seats: ReviewPanelSeat[] = [];
   for (const id of ids) {
     const seat = reviewPanelRoster.find(known => known.id === id);
-    if (!seat || !runsByDefaultHere(seat)) return `quick reviewer ${id} does not run here`;
+    if (!seat) return `quick reviewer ${id} does not run here`;
+    if (optInReviewSeatIds.has(seat.id)) return `quick reviewer ${id} is opt-in`;
+    if (!runsByDefaultHere(seat)) return `quick reviewer ${id} does not run here`;
     if (pausedSeatIds.includes(seat.callerId)) return `quick reviewer ${id} is paused`;
     seats.push(seat);
   }
