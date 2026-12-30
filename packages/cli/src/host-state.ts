@@ -8,7 +8,7 @@ import { parseRevocationDocument, RevocationStateError } from "@cairn/contract/f
 import { HOST_STATE, hostStatePath, LEFT_BY_A_RESTORE, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
 import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
 import { REVIEW_HISTORY_CHANGED_FROM } from "@cairn/review-store";
-import { existingDatabaseUri, nodeRevocationStateFilesystem } from "@cairn/sidecar";
+import { existingDatabaseUri, nodeRevocationStateFilesystem, readInboxNoticeSnapshot, type InboxNoticeSnapshot } from "@cairn/sidecar";
 import { parse as parseToml } from "smol-toml";
 import { LANE_CANARY_NAME } from "@cairn/connector";
 import { isHerdrService } from "./host-install-record.ts";
@@ -727,12 +727,19 @@ function missingOnlyLines(plan: Plan, kept: readonly StateFile[]): readonly stri
   return [...lines, ...kept.map(({ live }) => `Kept existing ${live}.`)];
 }
 
-async function prepareInboxRestore(inbox: StateFile, kept: string | undefined): Promise<void> {
-  const source = [inbox.live, kept, inbox.live + ORIGINAL_SUFFIX].find(path => path !== undefined && existsSync(path));
-  const staged = stagedPath({ livePath: inbox.live });
-  const prior = source === undefined ? undefined : { ...inbox, live: source };
-  if (prior === undefined || await checkClosed(prior) !== undefined) prepareRestoredInbox(staged, undefined);
-  else await withLiveStore(prior, "", database => prepareRestoredInbox(staged, database));
+async function readPriorInbox(inbox: StateFile, kept: string | undefined): Promise<{
+  notices?: InboxNoticeSnapshot | undefined; problem?: string;
+}> {
+  const source = [inbox.live, inbox.live + ORIGINAL_SUFFIX, kept].find(path => path !== undefined && existsSync(path));
+  if (source === undefined) return {};
+  try {
+    const notices = await withLiveStore({ ...inbox, live: source }, ALONE, readInboxNoticeSnapshot);
+    return { notices };
+  } catch (error) {
+    if (error instanceof StoreBusyError) throw error;
+    const detail = error instanceof Error ? error.message : String(error);
+    return { problem: `Could not carry over live inbox notices and completion marks from ${source} (${detail}).` };
+  }
 }
 
 function matchesPreparedInbox(path: string, expected: string | undefined): boolean {
@@ -746,8 +753,10 @@ function installedPreparedInbox(live: string, expected: string | undefined): boo
 
 async function recordPreparedInbox(inbox: StateFile, plan: Plan, folder: string): Promise<Plan> {
   const target = stagedPath({ livePath: inbox.live });
-  await prepareInboxRestore(inbox, plan.kept?.[inbox.live]);
-  return savePlan(folder, { ...plan, preparedInbox: { live: inbox.live, sha256: sha256(target) } });
+  const { notices, problem } = await readPriorInbox(inbox, plan.kept?.[inbox.live]);
+  prepareRestoredInbox(target, notices);
+  return savePlan(folder, { ...plan, lines: problem === undefined ? plan.lines : [...plan.lines, problem],
+    preparedInbox: { live: inbox.live, sha256: sha256(target) } });
 }
 
 function inboxAlreadyPrepared(live: string, plan: Plan): boolean {
@@ -795,7 +804,7 @@ async function putBack(set: SavedSet, plan: Plan, folder: string, { system, outp
   await restoreInPlace(planned(plan.inPlace), folder, plan.kept);
   if (system !== undefined) await putSettingsBack(set, system);
   for (const { live } of [...back, ...extra]) for (const side of ["", ...SIDE_SUFFIXES]) removeLeftover(`${live}${side}${ORIGINAL_SUFFIX}`, output);
-  return { ...staged, lines: kept.length > 0 ? missingOnlyLines(plan, kept) : plan.lines };
+  return { ...staged, lines: kept.length > 0 ? missingOnlyLines(staged, kept) : staged.lines };
 }
 
 /** Last, and `cairn.mjs` last of all: the old release's command may not know this restore. Each is replaced in one step, so `cairn` always starts. */

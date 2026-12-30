@@ -11,6 +11,7 @@ import {
   type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type TurnCompletionIdentity,
 } from "@cairn/contract";
 import { readCompletionReport } from "@cairn/contract/fleet";
+import { DIRECTOR_INBOX_STAGING_PREFIX } from "@cairn/contract/host-state-list";
 import type { FeedConsumer } from "./feed/index.ts";
 import { checkNamedDirector, type DirectorRefusal } from "./named-director.ts";
 import { isCurrentLane, UNNAMED_CREW, type operatorAskDisposition } from "./operator-asks.ts";
@@ -158,7 +159,7 @@ function makePrivate(path: string, existing: boolean): void {
 }
 
 function createInbox(path: string): void {
-  const directory = mkdtempSync(join(dirname(path), ".director-inbox-"));
+  const directory = mkdtempSync(join(dirname(path), DIRECTOR_INBOX_STAGING_PREFIX));
   try {
     const staged = join(directory, "inbox.sqlite");
     openWalStore(staged, "director inbox", `BEGIN IMMEDIATE;${inboxSchema}COMMIT;`).close();
@@ -464,24 +465,58 @@ function removePendingNotice(db: DatabaseSync, id: string | null): void {
   db.prepare("DELETE FROM inbox_entries WHERE id = ? AND acked_at IS NULL").run(id);
 }
 
-/** Carry the last accepted completion forward even when its live notice has already been purged. */
-export function mergeRestoredInboxNotices(staged: DatabaseSync, live: DatabaseSync): void {
+/** Read all live notice state before changing the staged backup. */
+export function readInboxNoticeSnapshot(live: DatabaseSync) {
+  const checked = live.prepare("PRAGMA quick_check").all();
+  if (checked.length !== 1 || checked[0]?.quick_check !== "ok") throw new Error("The live inbox failed its integrity check");
+  if (!hasHostInboxTables(live)) return undefined;
   const notices = live.prepare("SELECT * FROM inbox_notices").all().map(noticeState);
+  const aliases = new Map<string, DirectorKeys>();
   for (const key of new Set(notices.flatMap(({ recipient, subject }) => [recipient, subject]))) {
-    const [, ...aliases] = inboxKeys(live, key);
-    for (const alias of aliases) bindInboxKeys(staged, key, alias);
+    aliases.set(key, inboxKeys(live, key));
   }
+  const pending = new Map<string, { recipient: string; entry: Extract<HostInboxEntry, { kind: "notice" }> }>();
+  for (const row of live.prepare(`SELECT *, 'orchestrator' AS origin FROM inbox_entries
+    WHERE acked_at IS NULL AND json_extract(record, '$.source') = 'host' ORDER BY seq`).all()) {
+    const item = itemFrom(row);
+    if (item.store !== "orchestrator" || item.entry.kind !== "notice") throw new Error("Invalid pending inbox notice");
+    pending.set(item.entry.id, { recipient: String(row.recipient), entry: item.entry });
+  }
+  return { notices, aliases, pending };
+}
+
+export type InboxNoticeSnapshot = NonNullable<ReturnType<typeof readInboxNoticeSnapshot>>;
+
+function removeMissingPendingNotices(staged: DatabaseSync, pending: InboxNoticeSnapshot["pending"]): void {
+  for (const { id } of staged.prepare("SELECT id FROM inbox_entries WHERE acked_at IS NULL AND json_extract(record, '$.source') = 'host'").all()) {
+    if (!pending.has(String(id))) removePendingNotice(staged, String(id));
+  }
+}
+
+/** Carry pending notices and the completion marks of notices that have already closed. */
+export function mergeRestoredInboxNotices(staged: DatabaseSync, { notices, aliases, pending }: InboxNoticeSnapshot): void {
+  for (const [key, [, ...related]] of aliases) for (const alias of related) bindInboxKeys(staged, key, alias);
   const find = staged.prepare("SELECT * FROM inbox_notices WHERE recipient = ? AND subject = ? AND kind = ?");
-  for (const { recipient, subject, kind, completion, entryId } of notices) {
+  const insert = staged.prepare(`INSERT INTO inbox_entries (id, recipient, box, priority, record, posted_at, read_at, wake_problem)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const sequenceOf = ({ entryId }: NoticeState) => entryId === null ? 0 : pending.get(entryId)?.entry.seq ?? 0;
+  for (const { recipient, subject, kind, completion, entryId } of notices.toSorted((left, right) => sequenceOf(left) - sequenceOf(right))) {
     const savedRecipient = canonicalKey(staged, recipient), savedSubject = canonicalKey(staged, subject);
     const found = find.get(savedRecipient, savedSubject, kind);
     const previous = found === undefined ? undefined : noticeState(found);
     const order = previous === undefined ? 1 : compareCompletion(completion, previous.completion);
-    const stillPending = pendingNotice(live, entryId) !== undefined && pendingNotice(staged, entryId) !== undefined;
-    if (order < 0 || (order === 0 && stillPending)) continue;
-    if (!stillPending || previous?.entryId !== entryId) removePendingNotice(staged, previous?.entryId ?? null);
-    saveNoticeState(staged, { recipient: savedRecipient, subject: savedSubject, kind, completion, entryId: stillPending ? entryId : null });
+    const liveNotice = entryId === null ? undefined : pending.get(entryId);
+    const savedId = previous?.entryId ?? null;
+    const savedSettled = savedId === null || pendingNotice(staged, savedId) === undefined;
+    if (order < 0 || (order === 0 && liveNotice !== undefined && (savedSettled || pending.has(savedId)))) continue;
+    if (savedId !== entryId || liveNotice === undefined) removePendingNotice(staged, savedId);
+    if (liveNotice !== undefined && pendingNotice(staged, entryId) === undefined) {
+      const { recipient, entry } = liveNotice;
+      insert.run(entry.id, recipient, entry.box, priorityOf(entry.priority), storedRecord(entry), entry.postedAt, entry.readAt, entry.wakeProblem);
+    }
+    saveNoticeState(staged, { recipient: savedRecipient, subject: savedSubject, kind, completion, entryId: liveNotice?.entry.id ?? null });
   }
+  removeMissingPendingNotices(staged, pending);
 }
 
 function mergeNoticeAliases(db: DatabaseSync, keys: DirectorKeys): void {

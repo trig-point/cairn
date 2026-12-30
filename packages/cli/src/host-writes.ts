@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DIRECTOR_RESET_NOTICE_SENDER } from "@cairn/contract";
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
-import { existingDatabaseUri, hasHostInboxTables, mergeRestoredInboxNotices, openInbox, purgeExpiredInboxRows } from "@cairn/sidecar";
+import { existingDatabaseUri, hasHostInboxTables, mergeRestoredInboxNotices, openInbox, purgeExpiredInboxRows, type InboxNoticeSnapshot } from "@cairn/sidecar";
 
 type Json = Record<string, unknown>;
 const SIDES = ["main", "saved"] as const;
@@ -65,26 +65,18 @@ function leaveOutOfInbox(database: DatabaseSync): void {
   }
 }
 
-/** Install the saved mail, keeping retention and removing saved pending notices already gone from the live inbox. */
-export function prepareRestoredInbox(stagedPath: string, live: DatabaseSync | undefined): void {
-  const liveNotices = live !== undefined && hasHostInboxTables(live);
+/** Install the saved mail and carry the live notice state across the restore. */
+export function prepareRestoredInbox(stagedPath: string, live: InboxNoticeSnapshot | undefined): void {
   let staged = new DatabaseSync(existingDatabaseUri(stagedPath, "rw"));
   try {
     if (!hasHostInboxTables(staged)) {
-      if (!liveNotices || live.prepare("SELECT 1 FROM inbox_notices LIMIT 1").get() === undefined) return;
+      if (live === undefined || live.notices.length === 0) return;
       const upgraded = openInbox(stagedPath);
       staged.close();
       staged = upgraded;
     }
     staged.exec("BEGIN IMMEDIATE");
-    if (liveNotices) {
-      const pending = live.prepare("SELECT 1 FROM inbox_entries WHERE id = ? AND acked_at IS NULL");
-      const remove = staged.prepare("DELETE FROM inbox_entries WHERE id = ?");
-      for (const { id } of staged.prepare("SELECT id FROM inbox_entries WHERE acked_at IS NULL AND json_extract(record, '$.source') = 'host'").all()) {
-        if (typeof id === "string" && pending.get(id) === undefined) remove.run(id);
-      }
-      mergeRestoredInboxNotices(staged, live);
-    }
+    if (live !== undefined) mergeRestoredInboxNotices(staged, live);
     purgeExpiredInboxRows(staged, new Date());
     staged.exec("COMMIT");
   } finally { staged.close(); }
