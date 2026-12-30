@@ -1252,12 +1252,13 @@ void test("review asks pin a checkpoint and only option approval queues one dura
   }, ceiling, () => undefined, { readHostReview: hostReviews });
   const open = () => operatorAskDisposition(path, "https://127.0.0.1", true, undefined, {
     ...memberQuery,
-    checkpoint(member, request) {
+    checkpoint(member, request, options) {
       checkpointOwners.push(member.owner);
-      return memberQuery.checkpoint(member, request);
+      return memberQuery.checkpoint(member, request, options);
     },
     write: async (member, payload) => {
-      const { owner, ...destination } = member;
+      const { owner, hostCounters: _hostCounters, ...destination } = member;
+      void _hostCounters;
       assert.deepEqual(destination, target);
       receiptOwners.push(owner);
       const observer = new DatabaseSync(path, { readOnly: true });
@@ -1489,6 +1490,7 @@ void test("CAI-7973: review-round checkpoint reads global round count from host 
     destinationDigest: digest,
     reviewMachine: "member-a",
     reviewOwner: "member-owner",
+    hostCounters: true,
   });
   assert.deepEqual(
     await reviewRoundTarget(port, { nodeId: "member-a", owner: "member-owner" }, { ...scope, round: 2 }),
@@ -1511,7 +1513,6 @@ void test("CAI-7973: review-round checkpoint reads global round count from host 
 void test("CAI-7973: win32 director post resolves host store checkpoint and delivers approval receipt to review runner", { timeout: ceiling }, async context => {
   const directory = await mkdtemp(join(tmpdir(), "review-asks-director-"));
   const path = join(directory, "asks.sqlite");
-  context.after(() => rm(directory, { recursive: true, force: true }));
   const hostCheckpoint = Date.now() - 90_000;
   const runnerDigest = "d".repeat(64);
   const scope = { repository: "example/repo", pr: 55, round: 4 };
@@ -1576,7 +1577,7 @@ void test("CAI-7973: win32 director post resolves host store checkpoint and deli
       return result;
     },
   });
-  context.after(() => asks.close());
+  context.after(async () => { asks.close(); await rm(directory, { recursive: true, force: true }); });
   const send = async (operation: AskOperation, nodeId = "win-director", laneOwner = "director-owner") => {
     const reply = Promise.withResolvers<ServerMessage>();
     const lane = { laneNodeId: nodeId, laneAskOwner: laneOwner, revoked: new AbortController().signal, laneCredentialCurrent: () => true };
@@ -1678,7 +1679,7 @@ void test("CAI-7973: review-round checkpoint and receipt fail closed on unreadab
   // Without a configured host review store, checkpoint falls back to the member's own counters.
   assert.deepEqual(
     await reviewRoundTarget(makePort(undefined), { nodeId: "member", owner: "owner" }, { ...scope, round: 1, checkpoint: 0 }),
-    { reviewRound: { ...scope, round: 1, checkpoint: 0 }, destinationDigest: digest, reviewMachine: "member", reviewOwner: "owner" },
+    { reviewRound: { ...scope, round: 1, checkpoint: 0 }, destinationDigest: digest, reviewMachine: "member", reviewOwner: "owner", hostCounters: false },
   );
 
   const port = makePort(readHostReview);
@@ -1720,11 +1721,13 @@ void test("CAI-7973: review-round checkpoint and receipt fail closed on unreadab
 
 void test("CAI-7973: selectReviewMembers keeps fenced or disconnected posters pinned and falls back only for connected non-review posters", () => {
   const reviewCaps = ["review-round.checkpoint", "review-round.write"] as const;
+  const checkpointOnlyCaps = ["review-round.checkpoint"] as const;
   const winCaps = ["terminal.run"] as const;
   const admitted = [
     { nodeId: "win-director", owner: "win-owner" },
     { nodeId: "mac-b", owner: "b-owner" },
     { nodeId: "mac-a", owner: "a-owner" },
+    { nodeId: "checkpoint-only-mac", owner: "ckpt-owner" },
     { nodeId: "data-host", owner: "data-owner" },
     { nodeId: "offline-mac", owner: "offline-owner" },
   ];
@@ -1732,6 +1735,7 @@ void test("CAI-7973: selectReviewMembers keeps fenced or disconnected posters pi
     ["win-director", winCaps],
     ["mac-b", reviewCaps],
     ["mac-a", reviewCaps],
+    ["checkpoint-only-mac", checkpointOnlyCaps],
     ["data-host", reviewCaps],
   ]);
   const fleet = {
@@ -1748,14 +1752,20 @@ void test("CAI-7973: selectReviewMembers keeps fenced or disconnected posters pi
     [{ nodeId: "mac-a", owner: "a-owner" }],
   );
 
+  // A macOS/Linux poster that advertises checkpoint while write is temporarily withheld on reconnect stays pinned.
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "checkpoint-only-mac", owner: "ckpt-owner" }, fleet),
+    [{ nodeId: "checkpoint-only-mac", owner: "ckpt-owner" }],
+  );
+
   // A briefly disconnected poster (no live connector leg) stays pinned to itself rather than redirecting.
   assert.deepEqual(
     selectReviewMembers({ nodeId: "offline-mac", owner: "offline-owner" }, fleet),
     [{ nodeId: "offline-mac", owner: "offline-owner" }],
   );
 
-  // A connected non-review poster (e.g. win32 director) falls back to connected admitted review members,
-  // preferring preferredNodeId and sorting the rest by nodeId.
+  // A connected non-review poster (e.g. win32 director) falls back only to connected admitted members offering
+  // BOTH checkpoint and write (excluding checkpoint-only-mac), preferring preferredNodeId and sorting the rest by nodeId.
   assert.deepEqual(
     selectReviewMembers({ nodeId: "win-director", owner: "win-owner" }, fleet),
     [
@@ -1769,6 +1779,187 @@ void test("CAI-7973: selectReviewMembers keeps fenced or disconnected posters pi
   assert.deepEqual(
     selectReviewMembers({ nodeId: "win-director", owner: "win-owner" }, { ...fleet, admittedMembers: () => undefined }),
     [],
+  );
+});
+
+void test("CAI-7973: receipt reconciliation confirms saved after pending write when host-store counters differ from local counters", { timeout: ceiling }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "review-asks-reconcile-"));
+  const path = join(directory, "asks.sqlite");
+  const hostCheckpoint = Date.now() - 80_000;
+  const digest = "c".repeat(64);
+  const scope = { repository: "example/repo", pr: 61, round: 4 };
+  const readHostReview: HostReviewRead = () => Promise.resolve({
+    outcome: "tool-result",
+    result: {
+      content: [{
+        type: "text",
+        text: JSON.stringify({
+          pullRequests: [{
+            repository: scope.repository,
+            number: scope.pr,
+            round: { number: 3, result: "HOLD", commit: "2".repeat(40), at: new Date(hostCheckpoint).toISOString(), worst: "medium", touches: [] },
+          }],
+          tickets: [],
+        }),
+      }],
+    },
+  });
+  let writes = 0;
+  let lookups = 0;
+  const { authority } = recordingAuthority({ outcome: "unknown", cause: "leg-closed" });
+  const makePort = () => {
+    const base = memberReviewRoundPort(
+      authority,
+      () => ({ owner: "owner", generation: 1 }),
+      (nodeId, _caller, request) => {
+        if (request.receipt !== undefined) lookups++;
+        // Local member always reports its local counters (round 1, checkpoint 0), differing from host store (round 4).
+        return Promise.resolve({
+          nodeId,
+          round: 1,
+          checkpoint: 0,
+          destinationDigest: digest,
+          scope: { repository: request.repository, pr: request.pr },
+          ...(request.receipt === undefined ? {} : { receiptState: "saved" as const }),
+        });
+      },
+      ceiling,
+      error => assert.fail(String(error)),
+      { readHostReview },
+    );
+    return {
+      ...base,
+      write: (member: Parameters<typeof base.write>[0], payload: Parameters<typeof base.write>[1]) => {
+        writes++;
+        return base.write(member, payload);
+      },
+    };
+  };
+  let asks = operatorAskDisposition(path, "https://127.0.0.1", true, undefined, makePort());
+  context.after(async () => { asks.close(); await rm(directory, { recursive: true, force: true }); });
+  const send = async (operation: AskOperation) => {
+    const reply = Promise.withResolvers<ServerMessage>();
+    const lane = { laneNodeId: "member", laneAskOwner: "owner", revoked: new AbortController().signal, laneCredentialCurrent: () => true };
+    const caller: RouterHandlerContext = {
+      ownerId: "owner", nodeIdDefault: "host", version: PROTOCOL_VERSION_MAX, peerCapabilities: [],
+      ...(operation.action === "answer" || operation.action === "get" ? { operatorAccess: TEST_OPERATOR_ACCESS } : lane),
+      send: reply.resolve, sendWithCompletion: message => Promise.resolve(reply.resolve(message)), terminate: () => assert.fail("Unexpected termination"),
+    };
+    await asks.handle({ type: "operator.ask.request", requestId: randomUUID(), operation }, caller);
+    return parseServerMessage(JSON.parse(JSON.stringify(await reply.promise)));
+  };
+  const postReply = await send({
+    action: "post", id: randomUUID(), crew: "review", title: "Round 4", body: "Need round 4",
+    options: [], reviewRound: scope, reviewAnswers: ["No", "Different cause", "Checked head"],
+  });
+  assert.ok(postReply.type === "operator.ask.result" && postReply.result.kind === "detail");
+  assert.equal("reviewHostCounters" in postReply.result.ask, false);
+  const posted = postReply.result.ask;
+  const answerReply = await send({
+    action: "answer", id: posted.id, updatedAt: posted.updatedAt, answer: APPROVE_REVIEW_ROUND, option: APPROVE_REVIEW_ROUND,
+  });
+  assert.ok(answerReply.type === "operator.ask.result" && answerReply.result.kind === "detail");
+  await waitForTestCondition(() => writes === 1, "initial pending review write");
+  assert.equal(asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(posted.id)?.state, "pending");
+  asks.close();
+
+  // Reopen triggers flushReviewReceipts with reviewWriteStarted=true (receipt lookup) and settles as saved.
+  asks = operatorAskDisposition(path, "https://127.0.0.1", true, undefined, makePort());
+  await waitForTestCondition(() => {
+    const row = asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(posted.id);
+    return row?.state === "saved";
+  }, "reconciled review receipt saved");
+  assert.equal(writes, 1);
+  assert.equal(lookups, 1);
+});
+
+void test("CAI-7973: pre-upgrade pending ask without reviewHostCounters uses local counters and rotation during host-store read fails closed", { timeout: ceiling }, async context => {
+  const directory = await mkdtemp(join(tmpdir(), "review-asks-legacy-"));
+  const path = join(directory, "asks.sqlite");
+  const localCheckpoint = Date.now() - 120_000;
+  const hostCheckpoint = Date.now() - 60_000;
+  const digest = "e".repeat(64);
+  const scope = { repository: "example/repo", pr: 62, round: 2, checkpoint: localCheckpoint };
+  const askId = randomUUID();
+  const createdAt = new Date(localCheckpoint + 1_000).toISOString();
+  const answeredAt = localCheckpoint + 5_000;
+  const updatedAt = new Date(answeredAt).toISOString();
+
+  // Seed a pre-upgrade pending ask row (no reviewHostCounters field) whose pinned counters came from local gate.
+  const db = openAsks(path);
+  db.prepare("INSERT INTO asks VALUES (?, 1, ?)").run(askId, JSON.stringify({
+    id: askId, machine: "member", owner: "owner", postHash: "0".repeat(64), crew: "review",
+    title: "Legacy review round", body: "Pre-upgrade pending approval",
+    options: [APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND],
+    reviewRound: scope, reviewAnswers: ["No", "Different cause", "Checked head"],
+    reviewDestination: digest, reviewReceipt: "pending", reviewWriteStarted: false, reviewAnsweredAt: answeredAt,
+    status: "answered", createdAt, updatedAt, answer: APPROVE_REVIEW_ROUND, answeredOption: APPROVE_REVIEW_ROUND, answeredAt: updatedAt,
+  }));
+  db.close();
+
+  // Host review store reports a different round/checkpoint (round 5), while local gate matches the legacy ask (round 2).
+  let hostStoreCalls = 0;
+  const readHostReview: HostReviewRead = () => {
+    hostStoreCalls++;
+    return Promise.resolve({
+      outcome: "tool-result",
+      result: {
+        content: [{
+          type: "text",
+          text: JSON.stringify({
+            pullRequests: [{
+              repository: scope.repository,
+              number: scope.pr,
+              round: { number: 4, result: "HOLD", commit: "3".repeat(40), at: new Date(hostCheckpoint).toISOString(), worst: "low", touches: [] },
+            }],
+            tickets: [],
+          }),
+        }],
+      },
+    });
+  };
+  const { authority, calls } = recordingAuthority({ outcome: "ok", result: { state: "saved" } });
+  const port = memberReviewRoundPort(
+    authority,
+    () => ({ owner: "owner", generation: 1 }),
+    (nodeId, _caller, request) => Promise.resolve({
+      nodeId, round: scope.round, checkpoint: scope.checkpoint, destinationDigest: digest,
+      scope: { repository: request.repository, pr: request.pr },
+    }),
+    ceiling,
+    error => assert.fail(String(error)),
+    { readHostReview },
+  );
+  const asks = operatorAskDisposition(path, "https://127.0.0.1", true, undefined, port);
+  context.after(async () => { asks.close(); await rm(directory, { recursive: true, force: true }); });
+  await waitForTestCondition(() => {
+    const row = asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(askId);
+    return row?.state === "saved";
+  }, "legacy pending review receipt saved");
+  assert.equal(hostStoreCalls, 0);
+  assert.equal(calls.length, 1);
+
+  // Credential rotation during the async host-store read must fail closed.
+  let admission = { owner: "owner", generation: 1 };
+  const rotatingPort = memberReviewRoundPort(
+    authority,
+    () => admission,
+    (nodeId, _caller, request) => Promise.resolve({
+      nodeId, round: 1, checkpoint: 0, destinationDigest: digest,
+      scope: { repository: request.repository, pr: request.pr },
+    }),
+    ceiling,
+    error => assert.fail(String(error)),
+    {
+      readHostReview: () => {
+        admission = { owner: "rotated-owner", generation: 2 };
+        return readHostReview({ name: "host_reviews", arguments: { pullRequests: [{ repository: scope.repository, number: scope.pr }], tickets: [] } });
+      },
+    },
+  );
+  assert.deepEqual(
+    await reviewRoundTarget(rotatingPort, { nodeId: "member", owner: "owner" }, { repository: scope.repository, pr: scope.pr, round: 5 }),
+    { error: "Original review credential could not be verified" },
   );
 });
 

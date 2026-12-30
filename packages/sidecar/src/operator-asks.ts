@@ -53,6 +53,7 @@ const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postH
   /** The host's word about a press. Only the signed-in operator may change it. */
   pressNotice: askSchema.shape.retryableDelivery,
   reviewWriteStarted: askSchema.shape.retryableDelivery,
+  reviewHostCounters: askSchema.shape.retryableDelivery,
   reviewClaimConflict: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewAnsweredAt: askSchema.shape.reviewRound.unwrap().shape.checkpoint.optional(),
   reviewDestination: askSchema.shape.machine.regex(/^[0-9a-f]{64}$/u).optional(),
@@ -447,7 +448,9 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       const markWrite = (started: boolean) => database.prepare("UPDATE asks SET record = json_set(record, '$.reviewWriteStarted', json(?)) " +
         "WHERE id = ? AND json_extract(record, '$.reviewReceipt') = 'pending' AND json_extract(record, '$.reviewWriteStarted') = ?")
         .run(JSON.stringify(started), ask.id, Number(!started));
-      void sendReviewReceipt(review, { nodeId: reviewMachine, owner: reviewOwner, destinationDigest: ask.reviewDestination },
+      void sendReviewReceipt(review, {
+        nodeId: reviewMachine, owner: reviewOwner, destinationDigest: ask.reviewDestination, hostCounters: ask.reviewHostCounters === true,
+      },
         ask, ask.reviewAnsweredAt, lifetime.signal, ask.reviewWriteStarted !== false, () => {
           if (markWrite(true).changes !== 1) throw new Error("Review approval no longer pending");
         }).then(state => {
@@ -844,7 +847,7 @@ function claimReviewApproval(db: DatabaseSync, ask: StoredAsk, names: Repository
   if (known.some(name => claimed.get(name.toLowerCase(), scope.pr, scope.round) !== undefined)) ask.reviewReceipt = "already-approved";
 }
 
-type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string; reviewMachine: string; reviewOwner: string } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; decision?: string };
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string; reviewMachine: string; reviewOwner: string; hostCounters: boolean } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; decision?: string };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" | "list-decisions" } | AnswerOperation | DirectorOperation>;
@@ -1095,6 +1098,7 @@ function reviewFields(verified: AskAccess["verified"], reviewAnswers: Extract<As
   if (verified === undefined) return {};
   return {
     reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest,
+    ...(verified.hostCounters ? { reviewHostCounters: true } : {}),
     ...(verified.reviewMachine === machine ? {} : { reviewMachine: verified.reviewMachine }),
     ...(verified.reviewOwner === owner ? {} : { reviewOwner: verified.reviewOwner }),
   };
