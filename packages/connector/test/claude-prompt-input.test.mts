@@ -469,6 +469,9 @@ void test("promptStandsInLine and readDeliveryScreen accept agy +lines and chars
   assert.deepEqual(readDeliveryScreen("gemini", multiLineScreen), { state: "draft", rows: ["[Pasted text #1 +27 lines]"] });
   assert.equal(promptStandsInLine("gemini", multiLineScreen, multiLine28), "held");
   assert.equal(promptStandsInLine("gemini", multiLineScreen, multiLine28Crlf), "held");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +28 lines]"), multiLine28), "held");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +28 lines]"), multiLine28Crlf), "held");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +29 lines]"), `${multiLine28}\n`), "held");
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #2 +1 line]"), "first line\nsecond line"), "held");
 
   const singleLine1105 = "a".repeat(1105);
@@ -484,7 +487,7 @@ void test("promptStandsInLine and readDeliveryScreen accept agy +lines and chars
 
   // Negative controls: wrong line count, wrong char count, or extra text around placeholder stays unclear.
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +26 lines]"), multiLine28), "unclear");
-  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +28 lines]"), multiLine28), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +29 lines]"), multiLine28), "unclear");
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +0 lines]"), singleLine1105), "unclear");
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +1 line]"), singleLine1105), "unclear");
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1104 chars]"), singleLine1105), "unclear");
