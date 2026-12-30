@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock } from "@cairn/contract/connect-retry";
@@ -86,7 +86,7 @@ async function fixture(context: TestContext, route?: Route, elapsed: () => numbe
   }, item => reports.push(item));
   const send = (items = [FIRST, SECRET]) => sendMoveItems(options("sender"), [{
     name: ITEM,
-    chunks: (async function* () { yield* items; })(),
+    chunks: Readable.from(items),
   }]);
   return { root, record, receive, send, reports, network, handoffs: () => handoffs, open: () => network.dial("sender")(receiver.fingerprint, context.signal) };
 }
@@ -341,7 +341,7 @@ void test("plaintext and key material stay out of progress and plaintext stays o
   const options = { record: { ...move.record, receiverKey: receiver.fingerprint }, dial, signal: context.signal };
   const [saved] = await Promise.all([
     receiver.receive(options, [ITEM], move.root, ([item]) => buffer(item!.open()), event => reports.push(event)),
-    sendMoveItems(options, [{ name: ITEM, chunks: (async function* () { yield SECRET; })() }]),
+    sendMoveItems(options, [{ name: ITEM, chunks: Readable.from([SECRET]) }]),
   ]);
   assert.ok(saved.equals(SECRET));
   assert.ok(!Buffer.concat(wire).includes(SECRET));
