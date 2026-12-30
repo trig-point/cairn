@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { before } from "node:test";
-import { BALANCER_PAGES, type BalancerMachines, type ProviderAccountsResult } from "@cairn/contract";
+import { BALANCER_PAGES, PERSON_CHECK_PATH, SAVE_PROVIDER_KEY, type BalancerMachines, type ProviderAccountsResult } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
@@ -616,6 +616,13 @@ void test("No accounts stays away until the read after a change lists the accoun
   }
 });
 
+function serveWebAddressPersonCheck(page: Page, observe?: (check: { action: string; content: string }) => void) {
+  return page.route(`**${PERSON_CHECK_PATH}`, (route) => {
+    observe?.(route.request().postDataJSON() as { action: string; content: string });
+    return route.fulfill({ json: { outcome: "not-local" } });
+  });
+}
+
 void test("a pasted Gemini key is sent once, leaves the field, and the page claims only what the host says", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const browser = await chromium.launch({ headless: true });
   context.after(() => browser.close());
@@ -624,8 +631,10 @@ void test("a pasted Gemini key is sent once, leaves the field, and the page clai
   const canary = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
   const answers: (number | object)[] = [401, 403, { status: "added", fingerprint: "a".repeat(64) }];
   const sent: string[] = [];
+  const checks: { action: string; content: string }[] = [];
   let fingerprints: string[] = [];
   let debugOn = true;
+  await serveWebAddressPersonCheck(page, check => { checks.push(check); });
   await page.route("**/settings/provider-keys", (route) => {
     const request = route.request().postDataJSON() as { op: string; key?: string };
     if (request.op === "list") return route.fulfill({ json: debugOn ? { status: "unavailable", reason: "debug-on" } : { status: "available", fingerprints } });
@@ -674,6 +683,11 @@ void test("a pasted Gemini key is sent once, leaves the field, and the page clai
   }
   await page.getByText("a".repeat(64), { exact: true }).waitFor();
   assert.deepEqual(sent, [canary, canary, canary]);
+  assert.equal(checks.length, sent.length);
+  for (const check of checks) {
+    assert.match(check.content, /^[a-f0-9]{64}$/u);
+    assert.deepEqual(check, { action: SAVE_PROVIDER_KEY, content: checks[0]!.content });
+  }
   assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
 });
 
@@ -768,6 +782,7 @@ void test("paid keys are listed apart, added by name and key, and removed after 
   const handle = "h".repeat(43);
   const row = { handle, accountState: "active", displayLabel: "paid-work", paidKey: { switchedOn: true } };
   const sent: object[] = [];
+  await serveWebAddressPersonCheck(page);
   await page.route("**/settings/provider-accounts", (route) => {
     const request = route.request().postDataJSON() as { op: string };
     if (request.op !== "list") { sent.push(request); return route.fulfill({ json: { status: "done" } }); }
@@ -823,6 +838,7 @@ void test("Codex's paid key is added by name, listed, and removed after asking",
   const sent: object[] = [];
   let names: string[] = [];
   let gemini = false;
+  await serveWebAddressPersonCheck(page);
   await page.route("**/settings/provider-keys", (route) => {
     const request = route.request().postDataJSON() as { op: string; name: string };
     if (request.op === "list") return route.fulfill({ json: gemini ? { status: "paid", names } : { status: "unavailable", reason: "not-configured" } });
@@ -949,6 +965,7 @@ void test("a Google sign-in sends the pasted address once, reads the list before
     if (answers.length < 2) listed = [account];
     return route.fulfill({ json: answer });
   });
+  await serveWebAddressPersonCheck(page);
   await page.route("**/settings/provider-keys", (route) => route.fulfill({ json: { status: "available", fingerprints: [] } }));
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
