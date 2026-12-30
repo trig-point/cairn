@@ -134,7 +134,10 @@ function host(context: TestContext) {
   return { root, paths, live, tasks, off, running, variables, link, agents, lines, folder: join(root, "set"), host: { paths, system, output, machine: { nodeId: "host-a", computer: "computer-a" }, program: "cairn" } };
 }
 
-void test("undoing an update keeps the live open pull list and its additive readiness answers", async (context) => {
+// Each case has its own folder, so they overlap; one PowerShell session serves them all.
+void test("host state", { concurrency: 5 }, (suite) => withSharedPowerShell(async () => {
+const cases: Promise<void>[] = [];
+cases.push(suite.test("undoing an update keeps the live open pull list and its additive readiness answers", async (context) => {
   const { live, lines, folder, host: saved, link } = host(context);
   const readiness = live("readiness");
   run(readiness, "CREATE TABLE open_pulls (number INTEGER); INSERT INTO open_pulls VALUES (1); PRAGMA user_version = 1;");
@@ -146,11 +149,7 @@ void test("undoing an update keeps the live open pull list and its additive read
   assert.equal(link.release, "cairn-old");
   assert.deepEqual(query(readiness, "SELECT * FROM open_pulls ORDER BY number"), [{ number: 1 }, { number: 2 }]);
   assert.deepEqual(query(readiness, `SELECT * FROM ${MERGE_READINESS_ANSWERS_TABLE}`), [{ generation: 2 }]);
-});
-
-// Each case has its own folder, so they overlap; one PowerShell session serves them all.
-void test("host state", { concurrency: 5 }, (suite) => withSharedPowerShell(async () => {
-const cases: Promise<void>[] = [];
+}));
 cases.push(suite.test("a saved set holds every file on the list, and the tasks, variables and release link", async (context) => {
   const { live, lines, folder, host: saved } = host(context);
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
