@@ -1742,6 +1742,7 @@ void test("CAI-7973: selectReviewMembers keeps fenced or disconnected posters pi
     hasConnection: (nodeId: string) => connected.has(nodeId),
     offeredCapabilitiesFor: (nodeId: string) => connected.get(nodeId) ?? [],
     admittedMembers: () => admitted,
+    hostStoreConfigured: true,
     preferredNodeId: "data-host",
   };
 
@@ -1775,10 +1776,18 @@ void test("CAI-7973: selectReviewMembers keeps fenced or disconnected posters pi
     ],
   );
 
-  // Unavailable admission gate returns no fallback candidates.
+  // Unavailable admission gate or unconfigured host store returns no cross-machine fallback candidates.
   assert.deepEqual(
     selectReviewMembers({ nodeId: "win-director", owner: "win-owner" }, { ...fleet, admittedMembers: () => undefined }),
     [],
+  );
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "win-director", owner: "win-owner" }, { ...fleet, hostStoreConfigured: false }),
+    [],
+  );
+  assert.deepEqual(
+    selectReviewMembers({ nodeId: "mac-a", owner: "a-owner" }, { ...fleet, hostStoreConfigured: false }),
+    [{ nodeId: "mac-a", owner: "a-owner" }],
   );
 });
 
@@ -1788,6 +1797,8 @@ void test("CAI-7973: receipt reconciliation confirms saved after pending write w
   const hostCheckpoint = Date.now() - 80_000;
   const digest = "c".repeat(64);
   const scope = { repository: "example/repo", pr: 61, round: 4 };
+  let priorRounds = 3;
+  let latestAt = hostCheckpoint;
   const readHostReview: HostReviewRead = () => Promise.resolve({
     outcome: "tool-result",
     result: {
@@ -1797,7 +1808,7 @@ void test("CAI-7973: receipt reconciliation confirms saved after pending write w
           pullRequests: [{
             repository: scope.repository,
             number: scope.pr,
-            round: { number: 3, result: "HOLD", commit: "2".repeat(40), at: new Date(hostCheckpoint).toISOString(), worst: "medium", touches: [] },
+            round: { number: priorRounds, result: "HOLD", commit: "2".repeat(40), at: new Date(latestAt).toISOString(), worst: "medium", touches: [] },
           }],
           tickets: [],
         }),
@@ -1812,15 +1823,25 @@ void test("CAI-7973: receipt reconciliation confirms saved after pending write w
       authority,
       () => ({ owner: "owner", generation: 1 }),
       (nodeId, _caller, request) => {
-        if (request.receipt !== undefined) lookups++;
-        // Local member always reports its local counters (round 1, checkpoint 0), differing from host store (round 4).
+        if (request.receipt !== undefined) {
+          lookups++;
+          // Real review-round-checkpoint.ts echoes request.receipt's counters and destinationDigest on receipt lookup.
+          return Promise.resolve({
+            nodeId,
+            round: request.receipt.round,
+            checkpoint: request.receipt.checkpoint,
+            destinationDigest: request.receipt.destinationDigest,
+            scope: { repository: request.repository, pr: request.pr },
+            receiptState: "saved" as const,
+          });
+        }
+        // Local member has 0 local runs (round 1, checkpoint 0), differing from host store (round 4).
         return Promise.resolve({
           nodeId,
           round: 1,
           checkpoint: 0,
           destinationDigest: digest,
           scope: { repository: request.repository, pr: request.pr },
-          ...(request.receipt === undefined ? {} : { receiptState: "saved" as const }),
         });
       },
       ceiling,
@@ -1863,7 +1884,10 @@ void test("CAI-7973: receipt reconciliation confirms saved after pending write w
   assert.equal(asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(posted.id)?.state, "pending");
   asks.close();
 
-  // Reopen triggers flushReviewReceipts with reviewWriteStarted=true (receipt lookup) and settles as saved.
+  // Even after the approved round N is recorded in the host store (advancing it to N+1),
+  // receipt reconciliation must still confirm saved without wedging.
+  priorRounds = 4;
+  latestAt = hostCheckpoint + 10_000;
   asks = operatorAskDisposition(path, "https://127.0.0.1", true, undefined, makePort());
   await waitForTestCondition(() => {
     const row = asks.openDatabase()?.prepare("SELECT json_extract(record, '$.reviewReceipt') AS state FROM asks WHERE id = ?").get(posted.id);

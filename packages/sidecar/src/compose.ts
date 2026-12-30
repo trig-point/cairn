@@ -2203,6 +2203,7 @@ async function composeStartedSidecar(
     admittedMembers: () => admissionGate.availability() === "available"
       ? machineRegistry.snapshot.admitted.map(candidate => ({ nodeId: candidate.nodeId, owner: askOwner(candidate)! }))
       : undefined,
+    hostStoreConfigured: readReviewHistory !== undefined,
     preferredNodeId: config.reviewHistory?.dataHostNodeId,
   });
   const trackedStore: { current?: () => TrackedWorkStore | undefined } = {};

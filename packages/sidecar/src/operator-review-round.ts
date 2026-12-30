@@ -23,11 +23,11 @@ const skipFallbackRefusals = new Set<ReviewRoundCheckpointRefusal["refused"]>([
 
 type ReviewMemberAdmission = { owner: string; generation: number } | null | undefined;
 type ReviewMember = AskMember & { destinationDigest: string; hostCounters?: boolean | undefined };
-export type ReviewCheckpointOptions = Readonly<{
+type ReviewCheckpointOptions = Readonly<{
   /** True: use host review store counters; false: use member-local counters; undefined: host store when configured, else local. */
   hostCounters?: boolean | undefined;
 }>;
-export type PortCheckpointResult = ReviewRoundCheckpointRefusal | (Exclude<ReviewRoundCheckpointResult, ReviewRoundCheckpointRefusal> & Readonly<{
+type PortCheckpointResult = ReviewRoundCheckpointRefusal | (Exclude<ReviewRoundCheckpointResult, ReviewRoundCheckpointRefusal> & Readonly<{
   hostCounters?: boolean;
 }>);
 export type ReviewRoundPort = {
@@ -38,15 +38,16 @@ export type ReviewRoundPort = {
   reviewMembers?(postingMember: AskMember): readonly AskMember[];
 };
 
-export type MemberReviewRoundOptions = Readonly<{
+type MemberReviewRoundOptions = Readonly<{
   readHostReview?: HostReviewRead | undefined;
   reviewMembers?: ReviewRoundPort["reviewMembers"] | undefined;
 }>;
 
-export type ReviewMemberSelection = Readonly<{
+type ReviewMemberSelection = Readonly<{
   hasConnection(nodeId: string): boolean;
   offeredCapabilitiesFor(nodeId: string): readonly string[];
   admittedMembers(): readonly AskMember[] | undefined;
+  hostStoreConfigured: boolean;
   preferredNodeId?: string | undefined;
 }>;
 
@@ -73,6 +74,7 @@ export function selectReviewMembers(
   if (!fleet.hasConnection(postingMember.nodeId) || hasAnyReviewRoundCapability(fleet.offeredCapabilitiesFor(postingMember.nodeId))) {
     return [postingMember];
   }
+  if (!fleet.hostStoreConfigured) return [];
   const admitted = fleet.admittedMembers();
   if (admitted === undefined) return [];
   const preferred = fleet.preferredNodeId;
@@ -234,7 +236,7 @@ export function memberReviewRoundPort(authority: MachineAuthorityRegistry, curre
       } else {
         const stillAdmitted = () => admissionMatches(currentAdmission(nodeId), owner, member.generation);
         result = await readCheckpoint(nodeId, { ownerId: owner, epoch: 0, sessionKey: { nodeId, sessionId: "review-round.checkpoint" } }, request, queryDeadline, member.generation);
-        const useHostCounters = checkpointOptions?.hostCounters ?? (options?.readHostReview !== undefined);
+        const useHostCounters = request.receipt === undefined && (checkpointOptions?.hostCounters ?? (options?.readHostReview !== undefined));
         if (!stillAdmitted()) {
           result = { refused: "temporarily-unavailable", detail: "Original review credential could not be verified" };
         } else if (useHostCounters) {
