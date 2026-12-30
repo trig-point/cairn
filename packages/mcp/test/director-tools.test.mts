@@ -880,9 +880,11 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await server.connect(far);
 		await client.connect(near);
 		context.after(() => client.close());
-		const listed = (await client.listTools()).tools.map(tool => tool.name);
+		const {tools} = await client.listTools();
+		const listed = tools.map(tool => tool.name);
 		const director = kind === "lane" ? [] : DIRECTOR_TOOLS;
 		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
+		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /at a decision, not for watching\. The mayMerge answer is watching only/u);
 	}
 });
 

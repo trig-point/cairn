@@ -146,13 +146,13 @@ export function commitRunPullRequests(database: DatabaseSync, repository: string
 }
 
 /** Stored run keys ("[machine,runId]") whose stored pullRequest matches (repository, pr) across renames. */
-export function pullRequestRunKeys(database: DatabaseSync, repository: string, pr: number): ReadonlySet<string> {
+export function pullRequestRunKeys(database: DatabaseSync, repository: string, numbers: readonly number[]): ReadonlySet<string> {
   if (!tableExists(database)) return new Set();
   const spellings = new Set(runRepositories(database, repository));
   if (spellings.size === 0) return new Set();
   const rows = database.prepare(`SELECT node_id, run_id, json_extract(body_json, '$.pullRequest.repository') AS pr_repo
-    FROM main.${table} WHERE json_valid(body_json) AND json_extract(body_json, '$.pullRequest.number') = ?`)
-    .all(pr) as { node_id: string; run_id: string; pr_repo: string | null }[];
+    FROM main.${table} WHERE json_valid(body_json) AND json_extract(body_json, '$.pullRequest.number') IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(numbers)) as { node_id: string; run_id: string; pr_repo: string | null }[];
   return new Set(rows.filter((row) => typeof row.pr_repo === "string" && spellings.has(row.pr_repo))
     .map((row) => JSON.stringify([row.node_id, row.run_id])));
 }
@@ -273,12 +273,15 @@ function timedRun(row: Row) {
   return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
 }
 
-export function readRepositoryRuns(database: DatabaseSync, repository: string, commits?: readonly string[]) {
+export function readRepositoryRuns(database: DatabaseSync, repository: string, commits: readonly string[], numbers: readonly number[]) {
   const spellings = runRepositories(database, repository);
-  const rows = tableExists(database) ? database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
-      WHERE repository IN (SELECT value FROM json_each(?))
-      ${commits === undefined ? "" : "AND commit_id IN (SELECT value FROM json_each(?))"}`)
-    .all(JSON.stringify(spellings), ...commits === undefined ? [] : [JSON.stringify(commits)]) as Row[] : [];
+  const rows = tableExists(database) ? database.prepare(`WITH names AS (SELECT value FROM json_each(?)),
+      commits AS (SELECT value FROM json_each(?) UNION SELECT commit_id FROM main.${table}
+        WHERE repository IN names AND json_valid(body_json)
+          AND json_extract(body_json, '$.pullRequest.repository') IN names
+          AND json_extract(body_json, '$.pullRequest.number') IN (SELECT value FROM json_each(?)))
+      SELECT node_id, run_id, received_at, body_json FROM main.${table} WHERE repository IN names AND commit_id IN commits`)
+    .all(JSON.stringify(spellings), JSON.stringify(commits), JSON.stringify(numbers)) as Row[] : [];
   const times = new Map<string, CountSetUp[]>();
   return { spellings, runs: rows.map(timedRun), setUp: (at: string) => {
     const found = times.get(at) ?? setUpReports(database, at);
