@@ -316,7 +316,9 @@ async function agentCliPresent(context: ConfigScope, command: string, signal: Ab
   const variable = (name: string) => Object.entries(environment).find(([key]) => key.toUpperCase() === name)?.[1];
   const windowsApplicationSuffixes = [".com", ".exe", ".bat", ".cmd"];
   return (variable("PATH") ?? "").split(win32.delimiter).filter(win32.isAbsolute).some(directory =>
-    windowsApplicationSuffixes.some(suffix => resolveServiceAgentCli(command, environment, { executable: win32.join(directory, command + suffix) }).found));
+    windowsApplicationSuffixes.some(suffix => resolveServiceAgentCli(command, environment, {
+      searchPath: [directory], executable: win32.join(directory, command + suffix),
+    }).found));
 }
 
 export async function missingMcpRegistrationWarnings(context: ConfigScope, signal: AbortSignal,
