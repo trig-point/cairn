@@ -454,3 +454,43 @@ void test("agy's box is read with its slash menu under it", () => {
   assert.deepEqual(readDeliveryScreen("gemini", screen("> /exit              Exit the CLI")), { state: "draft", rows: ["/exit"] });
   assert.notEqual(readDeliveryScreen("gemini", screen("> 1. Yes, run command")).state, "draft");
 });
+
+void test("promptStandsInLine and readDeliveryScreen accept agy +lines and chars paste placeholders and reject mismatched counts", () => {
+  const agyBox = (placeholder: string) => [
+    RULE,
+    `\u001b[38;2;138;180;248m>\u001b[0m ${placeholder}`,
+    RULE,
+    "  Gemini 4 Neon · high",
+  ].join("\n");
+
+  const multiLine28 = Array.from({ length: 28 }, (_, index) => `line ${String(index + 1)}`).join("\n");
+  const multiLine28Crlf = multiLine28.replaceAll("\n", "\r\n");
+  const multiLineScreen = agyBox("[Pasted text #1 +27 lines]");
+  assert.deepEqual(readDeliveryScreen("gemini", multiLineScreen), { state: "draft", rows: ["[Pasted text #1 +27 lines]"] });
+  assert.equal(promptStandsInLine("gemini", multiLineScreen, multiLine28), "held");
+  assert.equal(promptStandsInLine("gemini", multiLineScreen, multiLine28Crlf), "held");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #2 +1 line]"), "first line\nsecond line"), "held");
+
+  const singleLine1105 = "a".repeat(1105);
+  const singleLineScreen = agyBox("[Pasted text #1 1105 chars]");
+  assert.deepEqual(readDeliveryScreen("gemini", singleLineScreen), { state: "draft", rows: ["[Pasted text #1 1105 chars]"] });
+  assert.equal(promptStandsInLine("gemini", singleLineScreen, singleLine1105), "held");
+
+  const crlfSplit = `${"a".repeat(550)}\r\n${"b".repeat(553)}`;
+  const lfSplit = `${"a".repeat(550)}\n${"b".repeat(553)}`;
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1105 chars]"), crlfSplit), "held");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1104 chars]"), crlfSplit), "held");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1105 chars]"), lfSplit), "held");
+
+  // Negative controls: wrong line count, wrong char count, or extra text around placeholder stays unclear.
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +26 lines]"), multiLine28), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +28 lines]"), multiLine28), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +0 lines]"), singleLine1105), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +1 line]"), singleLine1105), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1104 chars]"), singleLine1105), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1106 chars]"), singleLine1105), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1103 chars]"), crlfSplit), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1106 chars]"), crlfSplit), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("stale [Pasted text #1 +27 lines]"), multiLine28), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1105 chars] extra"), singleLine1105), "unclear");
+});
