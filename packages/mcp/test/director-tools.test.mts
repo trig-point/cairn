@@ -1552,12 +1552,18 @@ void test("director_agent_stop validates input and refuses shared servers or mis
 void test("director_agent_stop sends no kill if the pane check refuses or the budget ends during it", async context => {
 	for (const cancel of [false, true]) {
 		const timer = new AbortController();
-		const sidecar = await host(context, frame => stopSnapshot(frame));
+		let markClosed: () => void = () => undefined;
+		const closed = new Promise<void>(resolve => { markClosed = resolve; });
+		const sidecar = await host(context, (frame, socket) => {
+			if (frame.type === "agent.feed.subscribe") socket.once("close", markClosed);
+			return stopSnapshot(frame);
+		});
 		const {call} = await machine(context, sidecar.port, undefined, () => {
 			if (cancel) { timer.abort(); return Promise.resolve(undefined); }
 			return Promise.resolve({refusal: "not-in-pane"});
 		}, undefined, () => timer.signal);
 		const reply = await call(STOP);
+		await closed;
 		assert.equal(reply.isError, true);
 		assert.match(reply.text, cancel ? /canceled before sending/u : /not-in-pane/u);
 		assert.equal(sidecar.connections.length, 1);
