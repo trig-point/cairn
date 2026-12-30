@@ -239,6 +239,15 @@ function closeForTest(close: Parameters<CloseBehaviour>[0],
   }
 }
 
+function saveTargetRole(identities: SenderIdentityStore, target: ReturnType<typeof rawAgent>, clearRole: boolean) {
+  const ref = target.cairn_agent_id
+    ? { kind: "cairn" as const, node: NODE_ID, value: target.cairn_agent_id }
+    : { ...directorRef, value: JSON.stringify(["claude", "session-a"]) };
+  identities.clearRole(ref);
+  if (target.role !== undefined && !clearRole) identities.setRole(ref, target.role);
+  return ref;
+}
+
 void test("the host limits orchestrator stops to the named director and its crews", async context => {
   const directory = mkdtempSync(join(tmpdir(), "cairn-kill-router-"));
   const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
@@ -286,10 +295,7 @@ void test("the host limits orchestrator stops to the named director and its crew
       pending: false, unknown: false, badRole: false, callerBecomesTerminal: false, reason: undefined,
       dispatchUnread: false, missingStatus: false, isDesignatedDirector: false, clearRole: false,
       daemonError: undefined, ...entry };
-    const targetRef = options.target === fromDirector ? { kind: "cairn" as const, node: NODE_ID, value: fromDirector.cairn_agent_id }
-      : { ...directorRef, value: JSON.stringify(["claude", "session-a"]) };
-    identities.clearRole(targetRef);
-    if (options.target.role !== undefined && !options.clearRole) identities.setRole(targetRef, options.target.role);
+    const targetRef = saveTargetRole(identities, options.target, options.clearRole);
     let unavailable = options.badCrews;
     let protectedCaller = false;
     const diagnostics: unknown[] = [];
