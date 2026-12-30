@@ -2408,6 +2408,7 @@ async function composeStartedSidecar(
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
         starts,
+        stateEnvironment: options.stateEnvironment ?? process.env,
         directedCrews: () => asks.readDirectedCrews(),
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []

@@ -2054,6 +2054,8 @@ export type TrackedWorkDirectorRequestMessage = {
   } | {
     action: "machines";
   } | {
+    action: "move-status";
+  } | {
     action: "board-setting";
   } | {
     action: "set-board-setting";
@@ -2130,6 +2132,38 @@ export type TrackedWorkDirectorResultMessage = {
         }) | null;
       } | null;
     };
+  } | {
+    kind: "move-status";
+    reading: ({
+      kind: "journal";
+      id: string;
+      direction: "forward" | "back";
+      end: "completed" | "went-back" | null;
+      step: string | null;
+      since: string;
+      next: string | null;
+      reason: string | null;
+      recordProblem?: {
+        path: string;
+        reason: string;
+      } | undefined;
+    } | {
+      kind: "damaged";
+      path: string;
+      reason: string;
+    } | {
+      kind: "record";
+      role: "host" | "gateways";
+      number: number;
+      machine: string;
+      previousMachine: string | null;
+      outcome: "open" | "started";
+      since: string;
+      detail: string;
+    } | {
+      kind: "none";
+      detail: string;
+    });
   } | {
     kind: "machines";
     machines: Array<{

@@ -54,6 +54,7 @@ const DIRECTOR_TOOLS = [
 	"review_risk_read",
 	"review_risk_wrong",
 	"review_run_read",
+	"role_move_read",
 	"startup_asks_read",
 	"tracked_work_add_project",
 	"tracked_work_board_setting_change",
@@ -151,6 +152,37 @@ const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[
 };
 const result = (value: Record<string, unknown>) => ({type: "tracked-work.director.result", result: value});
 const modelSettingsReply = (answer: string) => ({type: "lane-model-settings.result", answer});
+
+void test("role_move_read sends move-status over the plane, marks damaged readings as errors, and maps unavailable", async context => {
+	const journal = {kind: "journal", id: "gateways-2", direction: "forward", end: null, step: "copy", since: "2026-12-29T00:00:00.000Z", next: "start", reason: "Waiting for the new machine"};
+	const damaged = {kind: "damaged", path: "/state/role-move.json", reason: "Unexpected end of JSON input"};
+	const journalWithRecordProblem = {...journal, recordProblem: {path: "/state/host-record.json", reason: "Unexpected token"}};
+	const record = {kind: "record", role: "gateways", number: 1, machine: "new", previousMachine: "old", outcome: "open", since: "2026-12-29T00:00:00.000Z", detail: "The detailed step journal is on the machine running the move."};
+	const none = {kind: "none", detail: "No move journal or active move is recorded on the host."};
+	for (const [reply, expected] of [
+		[result({kind: "move-status", reading: journal}), {text: JSON.stringify(journal), isError: false}],
+		[result({kind: "move-status", reading: record}), {text: JSON.stringify(record), isError: false}],
+		[result({kind: "move-status", reading: none}), {text: JSON.stringify(none), isError: false}],
+		[result({kind: "move-status", reading: damaged}), {text: JSON.stringify(damaged), isError: true}],
+		[result({kind: "move-status", reading: journalWithRecordProblem}), {text: JSON.stringify(journalWithRecordProblem), isError: true}],
+		[result({kind: "error", code: "unavailable"}), {text: "[move-unavailable] The host could not read its move status.", isError: true}],
+		[result({kind: "error", code: "not-the-director"}), {text: "[not-the-director] This session is not the named director.", isError: true}],
+	] as const) {
+		const sidecar = await host(context, () => reply);
+		const {call} = await machine(context, sidecar.port);
+		assert.deepEqual(await call({name: "role_move_read", arguments: {}}), expected);
+		assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {
+			type: "tracked-work.director.request", paneId: PANE, operation: {action: "move-status"},
+		});
+	}
+});
+
+void test("move read reports when the host cannot be reached", async context => {
+	const sidecar = await host(context, () => ({}), {closeOnRequest: 1011});
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call({name: "role_move_read", arguments: {}}),
+		{text: "[no-answer] The host did not answer the request.", isError: true});
+});
 
 void test("lane model settings read uses machine admission before a pane exists and saves the last answer", async context => {
 	const document = DEFAULT_LANE_MODEL_SETTINGS;
