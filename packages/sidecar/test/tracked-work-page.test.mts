@@ -793,10 +793,22 @@ void test("a missing plan wait reaches the page and summary as an encodable note
   const full = buildTrackedWorkPage(input);
   const summary = buildTrackedWorkSummary(input);
   assert.ok(summary.selection.kind === "project");
-  const note = { code: "wait-missing-from-keel", task: "1.2", subject: ref("CAI-2") };
+  const note = { code: "wait-missing-from-keel", task: "1.2", subject: ref("CAI-2"), ticket: "CAI-2" };
   assert.ok(detail(full).notes.some((candidate) => JSON.stringify(candidate) === JSON.stringify(note)));
   assert.ok(summary.selection.detail.notes.some((candidate) => JSON.stringify(candidate) === JSON.stringify(note)));
   assert.deepEqual([detail(full).keel?.tasks[1]?.state, detail(full).keel?.tasks[1]?.waitsFor], ["waiting", "deployment"]);
+  assert.deepEqual([encodeTrackedWorkPage(full).ok, encodeTrackedWorkSummary(summary).ok], [true, true]);
+});
+
+void test("a trigger-gated note reaches the page and summary with its ticket key", () => {
+  const members = [member("CAI-1", "done"), { ...member("CAI-2", "todo"), descriptionWait: "demand", descriptionWaitKind: "trigger" as const }, member("CAI-3", "todo")];
+  const input = crossInput([{ item: keeled, evidence: withKeel(members) }]);
+  const full = buildTrackedWorkPage(input);
+  const summary = buildTrackedWorkSummary(input);
+  assert.ok(summary.selection.kind === "project");
+  const note = { code: "wait-missing-from-keel", task: "1.2", subject: ref("CAI-2"), ticket: "CAI-2", trigger: true };
+  assert.ok(detail(full).notes.some((candidate) => JSON.stringify(candidate) === JSON.stringify(note)));
+  assert.ok(summary.selection.detail.notes.some((candidate) => JSON.stringify(candidate) === JSON.stringify(note)));
   assert.deepEqual([encodeTrackedWorkPage(full).ok, encodeTrackedWorkSummary(summary).ok], [true, true]);
 });
 

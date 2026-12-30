@@ -1079,6 +1079,40 @@ void test("a review state added after a round first read the states is read agai
   assert.equal(calls.filter((call) => call.name === "WorkspaceStates").length, 3);
 });
 
+void test("membership reads retain wait kind while preserving words across refresh and reset", async () => {
+  const source = (description: string) => ({ issues: [issue("a", "backlog")], details: { a: { description } },
+    teamStates: { [String((issue("a").team as { id: string }).id)]: ["state-backlog"] } });
+  const first = await linear(source("Trigger: demand")).read();
+  assert.deepEqual([present(first, "a").descriptionWait, present(first, "a").descriptionWaitKind], ["demand", "trigger"]);
+  const again = linear(source("Waits for: demand"));
+  const second = await again.read(baselineOf(first));
+  assert.deepEqual([present(second, "a").descriptionWait, present(second, "a").descriptionWaitKind], ["demand", "wait"]);
+  assert.deepEqual(askedIds(again.calls, "IssueDetails"), []);
+  const third = await linear(source("Ready now")).read(baselineOf(second));
+  assert.deepEqual([present(third, "a").descriptionWait, present(third, "a").descriptionWaitKind], [null, undefined]);
+});
+
+void test("a fence closes only on a matching fence with no trailing text", () => {
+  for (const marker of ["```", "~~~"]) {
+    const description = `Introduction.\n${marker}md\n${marker}example\n**Waits for:**\ndeploy\n${marker}`;
+    assert.equal(parseDescriptionWait(description), null, marker);
+  }
+});
+
+void test("bold metadata and bold wait labels after an introduction are recognized", () => {
+  assert.equal(parseDescriptionWait("**dedupe_key:** test\n**Searched:** existing\nWaits for: deploy"), "deploy");
+  for (const label of ["**Waits for:**", "**Waits for**:", "**Trigger:**", "**Trigger**:"]) {
+    assert.equal(parseDescriptionWait(`Introduction.\n${label} deploy`), "deploy", label);
+  }
+  assert.equal(parseDescriptionWait("Normal start.\nWaits for: later"), null);
+});
+
+void test("an empty wait label does not take its value from a later section or fence", () => {
+  for (const next of ["# Next section\nSome text", "```md\nExample\n```", "~~~md\nExample\n~~~"]) {
+    assert.equal(parseDescriptionWait(`Introduction.\n**Waits for:**\n\n${next}`), DESCRIPTION_WAIT_EMPTY, next);
+  }
+});
+
 void test("description waits follow metadata and standalone labels outside quoted text and code", () => {
   const cases: readonly (readonly [string, string | null])[] = [
     ["dedupe_key: test\nSearched: existing issues\nWaits for: deploy", "deploy"],

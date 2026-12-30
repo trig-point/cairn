@@ -71,12 +71,22 @@ void test("an open ticket wait missing from the plan gives a note", () => {
   const waiting = { ...member("CAI-3", "unstarted"), descriptionWait: "deployment" };
   const rows = [...AGREED_TASKS, task("1.3", "CAI-3")];
   const members = [...AGREED_MEMBERS, waiting];
-  assert.deepEqual(check(rows, members), [{ code: "wait-missing-from-keel", task: "1.3", issueRef: ref("CAI-3") }]);
+  assert.deepEqual(check(rows, members), [{ code: "wait-missing-from-keel", task: "1.3", issueRef: ref("CAI-3"), ticket: "CAI-3" }]);
   assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-3", { waitsFor: "deployment" })], members), []);
   assert.deepEqual(check(rows, [...AGREED_MEMBERS, { ...waiting, descriptionWait: null }]), []);
   assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-3", { checked: true })], [...AGREED_MEMBERS, { ...waiting, category: "completed" }]), []);
   const resolved = new Map([[issueKeyOf(waiting.issueRef), { member: waiting, membership: membershipRead([waiting]) }]]);
-  assert.deepEqual(check(rows, AGREED_MEMBERS, { resolved }), [{ code: "wait-missing-from-keel", task: "1.3", issueRef: ref("CAI-3") }]);
+  assert.deepEqual(check(rows, AGREED_MEMBERS, { resolved }), [{ code: "wait-missing-from-keel", task: "1.3", issueRef: ref("CAI-3"), ticket: "CAI-3" }]);
+});
+
+void test("a trigger-gated wait gives a Known issues note for stored and newly read waits", () => {
+  const waits = [{ descriptionWait: "demand", descriptionWaitKind: "trigger" as const }, ...["Trigger: demand", "Its trigger: demand", "**Trigger:** demand", "**Trigger**: demand"]
+    .map((descriptionWait) => ({ descriptionWait }))];
+  for (const wait of waits) {
+    const waiting = { ...member("CAI-3", "unstarted"), ...wait };
+    assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-3")], [...AGREED_MEMBERS, waiting]),
+      [{ code: "wait-missing-from-keel", task: "1.3", issueRef: ref("CAI-3"), ticket: "CAI-3", trigger: true }], wait.descriptionWait);
+  }
 });
 
 void test("CAI-5430: a keel ticket that is not a project member gives keel-ticket-not-member naming the task and ticket", () => {

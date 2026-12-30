@@ -236,7 +236,7 @@ await test("CAI-6069: waitsFor is one trimmed line of up to 200 characters, null
 });
 
 await test("trigger-gated waits point to Known issues while event waits remain valid", () => {
-  for (const waitsFor of ["Trigger: adoption", "Its trigger: customer demand", "After its TRIGGER: adoption"]) {
+  for (const waitsFor of ["Trigger: adoption", "Its trigger: customer demand", "**Trigger:** adoption", "**Trigger**: adoption"]) {
     const result = readKeel(fileOf(rows, [tasks[0], entry("1.2", { waitsFor })]), null);
     assert.equal(result.status, "rejected", waitsFor);
     if (result.status === "rejected") {
@@ -245,6 +245,12 @@ await test("trigger-gated waits point to Known issues while event waits remain v
     }
   }
   assert.equal(readKeel(fileOf(rows, [tasks[0], entry("1.2", { waitsFor: "After deployment" })]), null).status, "read");
+});
+
+await test("an event wait can mention a workflow trigger", () => {
+  for (const waitsFor of ["After deployment (workflow trigger: schedule)", "After its TRIGGER: adoption"]) {
+    assert.equal(readKeel(fileOf(rows, [tasks[0], entry("1.2", { waitsFor })]), null).status, "read", waitsFor);
+  }
 });
 
 await test("CAI-6964: next is read on every plan, empty when absent or null, and anything but a list of task numbers refuses the file", () => {

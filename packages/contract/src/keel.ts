@@ -25,6 +25,7 @@ const LINE_ENDING = /\r\n|\r|\n/u;
 // Line breaks are checked before trimming, which would otherwise remove leading or trailing ones undetected.
 const oneLine = (max: number) => zod.string().regex(/^[^\r\n]*$/u).trim().min(1).max(max);
 const taskId = zod.string().regex(TASK_ID);
+export const isTriggerWaitsFor = (value: string): boolean => /^(?:\*\*(?:its[ \t]+)?trigger(?::\*\*|\*\*:)|(?:its[ \t]+)?trigger:)/iu.test(value.trim());
 const keelBlockSchema = zod.strictObject({
   version: zod.literal(1),
   next: zod.array(taskId).nullish().transform((next) => next ?? []),
@@ -35,7 +36,7 @@ const keelBlockSchema = zod.strictObject({
     dependsOn: zod.array(taskId),
     complexity: ticketClassSchema.nullable(),
     gate: zod.enum(["mutation", "none"]).nullable(),
-    waitsFor: oneLine(KEEL_WAITS_FOR_MAX).refine((value) => !/\btrigger\s*:/iu.test(value), {
+    waitsFor: oneLine(KEEL_WAITS_FOR_MAX).refine((value) => !isTriggerWaitsFor(value), {
       message: "trigger-gated tickets belong in the Known issues project",
     }).nullish(),
   }).transform(({ waitsFor, ...row }): typeof row & { waitsFor?: string } => (waitsFor == null ? row : { ...row, waitsFor }))),
