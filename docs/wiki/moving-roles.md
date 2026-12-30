@@ -30,6 +30,9 @@ you pull it again. The move continues after your yes.
 Wait for the move to finish. The web app can briefly stop answering while the host moves. Leave
 the page open while the new machine comes up.
 
+Before the switch, choose **Stop and go back** to ask Cairn to return to the old machine.
+If the switch happens first, the move continues.
+
 To see the move's current step, direction and reason in a terminal, run this on the machine
 running the move program.
 

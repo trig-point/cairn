@@ -1,11 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import type { MovePlan, MoveProgress, MoveView } from "@cairn/contract/host-move-view";
+import type { MovePlan, MoveProgress, MoveStop, MoveView } from "@cairn/contract/host-move-view";
 
 import { formatEastern } from "../../shared/easternTime.ts";
 import { Button } from "../../shared/ui/button.tsx";
 import { Lever } from "./Lever.tsx";
-import { giveMoveYes, moveKeys, MoveJournalError, MoveProblem, MoveSignInError, readMove } from "./moveRequests.ts";
+import { giveMoveYes, moveKeys, MoveJournalError, MoveProblem, MoveSignInError, readMove, requestMoveStop } from "./moveRequests.ts";
 
 const WHILE_READY_MILLISECONDS = 5_000;
 const WHILE_MOVING_MILLISECONDS = 2_000;
@@ -205,6 +205,41 @@ function planOf(view: MoveView | undefined): MovePlan | undefined {
   return view?.kind === "ready" || view?.kind === "waiting" || view?.kind === "given" ? view.plan : undefined;
 }
 
+const stopMessages = {
+  accepted: "Stop requested",
+  "too-late": "The move already switched and will continue.",
+  changed: "The move changed. Check its progress.",
+};
+
+function moveHasSwitched(view: MoveView | undefined): boolean {
+  if (view?.kind === "handoff") return true;
+  if (view?.kind !== "given" && view?.kind !== "journal") return false;
+  return view.progress?.started === true || view.progress?.end === "moved";
+}
+
+const stopFor = (view: MoveView | undefined) => view !== undefined && "stop" in view ? view.stop : undefined;
+
+function useMoveStop(stop: MoveStop | undefined, switched: boolean) {
+  const queryClient = useQueryClient();
+  const [state, setState] = useState<Readonly<{ move: MoveStop; sending: boolean; result?: keyof typeof stopMessages; failure?: unknown }>>();
+  const sameMove = stop?.id === state?.move.id && stop?.startedAt === state?.move.startedAt;
+  async function sendStop(move: MoveStop): Promise<void> {
+    if (state?.sending === true) return;
+    setState({ move, sending: true });
+    const outcome = await requestMoveStop(move);
+    setState({ move, sending: false, ...outcome });
+    await queryClient.cancelQueries({ queryKey: moveKeys.view() });
+    await queryClient.invalidateQueries({ queryKey: moveKeys.view() });
+  }
+  let message: string | undefined;
+  if (stop === undefined || sameMove) {
+    if (state?.result !== undefined) message = stopMessages[state.result];
+    else if (state?.failure instanceof MoveSignInError) message = "Sign in again to stop the move";
+    else if (state?.failure !== undefined) message = switched ? stopMessages["too-late"] : "Stop request unconfirmed";
+  }
+  return { sendStop, sending: state?.sending === true, answered: sameMove && state?.result !== undefined, message };
+}
+
 export function MoveScreen(): React.JSX.Element {
   const queryClient = useQueryClient();
   const { data: view, error } = useQuery({
@@ -215,7 +250,7 @@ export function MoveScreen(): React.JSX.Element {
       if (next.kind === "none" && seen?.kind === "journal" && seen.progress.end === null) return next;
       if (next.kind === "handoff" && next.pending && seen?.kind === "given" && seen.progress !== undefined
         && seen.plan.role === "host" && seen.plan.from.nodeId === next.from && seen.plan.to.nodeId === next.to && seen.at === next.at) {
-        return { ...seen, programSilent: false, progress: next.progress ?? seen.progress };
+        return { ...seen, programSilent: false, progress: next.progress ?? seen.progress, stop: undefined };
       }
       if (next.kind !== "none" || (seen?.kind !== "given" && seen?.kind !== "handoff" && seen?.kind !== "journal")) return next;
       // The new machine doesn't know the move at first, and later it may have forgotten it; the screen keeps what it saw.
@@ -227,9 +262,12 @@ export function MoveScreen(): React.JSX.Element {
     refetchInterval: ({ state: { data } }) => (data?.kind === "given" || data?.kind === "handoff" || data?.kind === "journal") && data.progress?.end == null ? WHILE_MOVING_MILLISECONDS : WHILE_READY_MILLISECONDS,
   });
   const { sending, attempt, result, give } = useMoveYes(view);
+  const stop = stopFor(view);
+  const stopping = useMoveStop(stop, moveHasSwitched(view));
   const replaced = usePlanReplaced(view?.kind === "ready" ? view.digest : undefined);
   const plan = planOf(view);
-  const lines = new Set([statusLine(view, error), view?.kind === "given" ? undefined : result, replaced && view?.kind === "ready" && error === null ? refusals.changed : undefined]);
+  const lines = new Set([statusLine(view, error), stopping.message, view?.kind === "given" ? undefined : result,
+    replaced && view?.kind === "ready" && error === null ? refusals.changed : undefined]);
   return (
     <main className="mx-auto grid w-full max-w-[26rem] content-start gap-4 px-4 py-6 text-step-1" data-titlebar-screen="">
       <h1>{screenTitle(view)}</h1>
@@ -253,10 +291,14 @@ export function MoveScreen(): React.JSX.Element {
           : plan === undefined ? null : <Plan plan={plan} />}
       {view?.kind !== "ready" || error !== null ? null : (
         <div className="grid gap-3 pt-2">
-          <Lever key={`${view.digest}-${String(attempt)}`} label={words[view.plan.role].pull} sending={sending} onPulled={() => { void give(view.digest); }} />
+          <Lever key={`${view.digest}-${String(attempt)}`} label={words[view.plan.role].pull} sending={sending || stopping.sending || stopping.answered} onPulled={() => { void give(view.digest); }} />
           <a href="/" className="grid min-h-11 place-items-center text-ink-2">Not now</a>
         </div>
       )}
+      {stop === undefined || error !== null || stopping.answered ? null :
+        <Button type="button" variant="outline" className="min-h-11" disabled={sending || stopping.sending} onClick={() => { void stopping.sendStop(stop); }}>
+          Stop and go back
+        </Button>}
     </main>
   );
 }

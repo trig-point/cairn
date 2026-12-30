@@ -1669,7 +1669,7 @@
       "from": "sidecar-web-server",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Reads move files and host records; saves the yes",
+      "label": "Reads move progress and saves approvals and stop requests",
       "pointers": [
         {
           "path": "packages/sidecar/src/host-move.ts",

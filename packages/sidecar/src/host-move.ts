@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { movePlanDigest, MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS, readHostMove, readMoveYes, readSavedMoveView, saveMoveYes } from "@cairn/contract/host-move";
-import { HOST_MOVE_SWITCH_STEP, MOVE_DETAILS_UNREADABLE, MOVE_JOURNAL_UNREADABLE, MOVE_LINE_MAX_LENGTH, MOVE_PLAN_UNREADABLE, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveYesSchema, type MovePlan, type MoveProgress, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
+import { retryConnect } from "@cairn/contract/connect-retry";
+import { isMoveReplaced, movePlanDigest, MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS, readHostMove, readMoveYes, readSavedMoveView, saveMoveYes } from "@cairn/contract/host-move";
+import { HOST_MOVE_SWITCH_STEP, MOVE_DETAILS_UNREADABLE, MOVE_JOURNAL_UNREADABLE, MOVE_LINE_MAX_LENGTH, MOVE_PLAN_UNREADABLE, MOVE_STOP_API_PATH, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveStopSchema, moveYesSchema, type MovePlan, type MoveProgress, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
 import { readRecordEntries, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
-import { programRunSeenAt, readProgramRun, ROLE_MOVE_RUN, roleMoveStarted, type ProgramRun, type ProgramRunReading } from "@cairn/contract/program-run";
+import { programRunSeenAt, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, roleMoveStarted, saveRoleMoveDecision, type ProgramRun, type ProgramRunReading } from "@cairn/contract/program-run";
+import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
 import { readSettingsJson, replySettings, savesFromPage } from "./settings-http.ts";
 
@@ -97,13 +99,13 @@ async function viewWithoutPlan(journal: ProgramRunReading, handoff: Extract<Move
   return { kind: "none" };
 }
 
-async function hostEntry(environment: ConfigEnvironment, onDiagnostic: (message: string) => void): Promise<Readonly<{ entry: HostRecordEntry | undefined; recordUnreadable: boolean }>> {
+async function hostEntries(environment: ConfigEnvironment, onDiagnostic: (message: string) => void): Promise<readonly HostRecordEntry[] | undefined> {
   try {
-    return { entry: (await readRecordEntries(environment)).findLast(({ role }) => role === "host"), recordUnreadable: false };
+    return await readRecordEntries(environment);
   } catch (error) {
     if (!(error instanceof UnreadableHostFile)) throw error;
     onDiagnostic(`move record failed: ${describeFailure(error)}`);
-    return { entry: undefined, recordUnreadable: true };
+    return undefined;
   }
 }
 
@@ -121,8 +123,31 @@ function withHandoffProgress(view: MoveView, handoff: Extract<MoveView, { kind: 
 async function readMoveView(environment: ConfigEnvironment, clock: () => number, onDiagnostic: (message: string) => void): Promise<MoveView> {
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
   if (journal.kind === "unreadable") throw new UnreadableMoveJournal(`Can't read ${journal.path}: ${journal.cause}`);
+  const entries = await hostEntries(environment, onDiagnostic);
+  const view = await describeMove(journal, entries, environment, clock, onDiagnostic);
+  if (view.kind === "none" || view.kind === "handoff" || journal.kind !== "run" || entries === undefined) return view;
+  const { run } = journal;
+  if (stopRefusal(run, entries) !== undefined) return view;
+  if (await readRoleMoveDecision(run, environment) === "go-back") {
+    return view.kind === "ready" || view.kind === "waiting"
+      ? viewWithoutPlan(journal, undefined, undefined, environment, clock, onDiagnostic) : view;
+  }
+  return { ...view, stop: { id: run.id, startedAt: run.startedAt } };
+}
+
+function stopRefusal(run: ProgramRun, entries: readonly HostRecordEntry[]): "too-late" | "changed" | undefined {
+  const entry = entries.find(({ role, number }) => `${role}-${String(number)}` === run.id);
+  if (isMoveReplaced(run.id, entries)) return "changed";
+  if (roleMoveStarted(run) || entry?.outcome === "started" || entry?.outcome === "done") return "too-late";
+  if (run.end !== null || run.direction !== "forward" || run.steps.some(({ ahead }) => ahead !== undefined)) return "changed";
+  return undefined;
+}
+
+async function describeMove(journal: ProgramRunReading, entries: readonly HostRecordEntry[] | undefined, environment: ConfigEnvironment, clock: () => number,
+  onDiagnostic: (message: string) => void): Promise<MoveView> {
   const move = await readHostMove(environment);
-  const { entry, recordUnreadable } = await hostEntry(environment, onDiagnostic);
+  const entry = entries?.findLast(({ role }) => role === "host");
+  const recordUnreadable = entries === undefined;
   const handoff = hostHandoff(entry, journal);
   if (move === undefined || (journal.kind === "run" && Date.parse(journal.run.startedAt) > Date.parse(move.plan.madeAt))) {
     const view = await viewWithoutPlan(journal, handoff, entry, environment, clock, onDiagnostic);
@@ -170,7 +195,7 @@ function describeFailure(error: unknown): string {
   return `${typeof path === "string" ? basename(path) : "move files"}: ${kind}`;
 }
 
-/** The one place in the web app that saves a yes. Only a signed-in person counts, never the passphrase. */
+/** Only a signed-in operator can agree to a move or ask it to go back. */
 export function createHostMoveRoute({ origin, environment, now = Date.now, onDiagnostic }: HostMoveOptions): HostMoveRoute {
   let yesQueue = Promise.resolve();
   async function giveYes(request: IncomingMessage, response: ServerResponse, operatorAccess: VerifiedOperatorAccess): Promise<void> {
@@ -184,7 +209,35 @@ export function createHostMoveRoute({ origin, environment, now = Date.now, onDia
     const at = new Date(now()).toISOString();
     await saveMoveYes({ digest, by: operatorAccess.email, how: "button", at }, environment);
     // Not read again: the yes counts from here on, whatever happens to the plan's file.
-    replySettings(response, 200, { kind: "given", plan: view.plan, at, programSilent: false } satisfies MoveView);
+    replySettings(response, 200, { kind: "given", plan: view.plan, at, programSilent: false, stop: view.stop } satisfies MoveView);
+  }
+
+  async function stopMove(request: IncomingMessage, response: ServerResponse, operatorAccess: VerifiedOperatorAccess): Promise<void> {
+    const stop = moveStopSchema.safeParse(await readSettingsJson(request));
+    if (!stop.success) return replySettings(response, 400, { error: "Send the move shown on the page" });
+    const disconnected = new AbortController();
+    response.once("close", () => disconnected.abort());
+    const path = resolveRoleMoveLockPath(environment, "decision");
+    const held = await retryConnect(() => tryTakeRunLock(path, "Stop move"), result => result.kind === "busy" ? "busy" : undefined,
+      { signal: disconnected.signal });
+    if (held.kind !== "held") throw new Error(describeLockRefusal(held));
+    try {
+      if (disconnected.signal.aborted) return;
+      await protectInstallLock(path);
+      const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+      if (journal.kind === "unreadable") throw new UnreadableMoveJournal(`Can't read ${journal.path}: ${journal.cause}`);
+      if (journal.kind !== "run" || journal.run.id !== stop.data.id || journal.run.startedAt !== stop.data.startedAt) {
+        return replySettings(response, 409, { result: "changed" });
+      }
+      const refusal = stopRefusal(journal.run, await readRecordEntries(environment));
+      if (refusal !== undefined) return replySettings(response, 409, { result: refusal });
+      if (disconnected.signal.aborted) return;
+      if (!isLiveOperator({ operatorAccess })) return replySettings(response, 403, { error: "Operator sign-in required" });
+      await saveRoleMoveDecision(journal.run, "go-back", environment);
+      replySettings(response, 200, { result: "accepted" });
+    } finally {
+      held.lock.release();
+    }
   }
 
   async function queueYes(request: IncomingMessage, response: ServerResponse, operatorAccess: VerifiedOperatorAccess): Promise<void> {
@@ -205,11 +258,14 @@ export function createHostMoveRoute({ origin, environment, now = Date.now, onDia
     if (request.url === MOVE_YES_API_PATH && request.method === "POST" && await savesFromPage(request, origin === undefined ? [] : [origin], verifier)) {
       return queueYes(request, response, operatorAccess);
     }
+    if (request.url === MOVE_STOP_API_PATH && request.method === "POST" && await savesFromPage(request, origin === undefined ? [] : [origin], verifier)) {
+      return stopMove(request, response, operatorAccess);
+    }
     replySettings(response, 403, { error: "Move request refused" });
   }
 
   return (request, response, verifier) => {
-    if (request.url !== MOVE_VIEW_API_PATH && request.url !== MOVE_YES_API_PATH) return false;
+    if (request.url !== MOVE_VIEW_API_PATH && request.url !== MOVE_YES_API_PATH && request.url !== MOVE_STOP_API_PATH) return false;
     void handle(request, response, verifier).catch((error: unknown) => {
       onDiagnostic(`move request failed: ${describeFailure(error)}`);
       if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: error instanceof UnreadableMoveJournal

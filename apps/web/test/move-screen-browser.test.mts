@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, type MovePlan, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
+import { MOVE_STOP_API_PATH, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, type MovePlan, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
 import type { Page, Route } from "playwright";
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
@@ -41,8 +41,8 @@ function answer(route: Route, reply: MoveView | MoveYesRefusal | Outage): Promis
 }
 
 /** The screen on a phone-sized page, with the host played by `host.view`, `host.yes` and the digests it was sent. */
-async function open(context: TestContext, view: MoveView | Outage, accessSession = true) {
-  const page = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true });
+async function open(context: TestContext, view: MoveView | Outage, accessSession = true, desktop = false) {
+  const page = await browser.newPage({ viewport: desktop ? { width: 1280, height: 900 } : { width: 360, height: 740 }, hasTouch: !desktop });
   context.after(() => page.close());
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.clock.install();
@@ -65,6 +65,41 @@ async function open(context: TestContext, view: MoveView | Outage, accessSession
   const next = async (reply: MoveView | Outage): Promise<void> => { host.view = reply; await page.clock.runFor(5_000); };
   return { page, host, next, lever: page.getByRole("slider", { name: "Pull to move the host" }), given: page.locator("dt", { hasText: "Yes given" }) };
 }
+
+const stop = { id: "host-1", startedAt: AT };
+const beforeSwitch: MoveView = { ...given, stop, progress: { switchBegun: false, end: null,
+  steps: [{ label: "Copying state", state: "now" }] } };
+const afterSwitch: MoveView = { ...given, progress: { switchBegun: false, started: true, end: null,
+  steps: [{ label: "Starting the new host", state: "now" }] } };
+
+async function buttonFollowsSwitch(context: TestContext, desktop: boolean) {
+  const { page, next } = await open(context, beforeSwitch, true, desktop);
+  const button = page.getByRole("button", { name: "Stop and go back" });
+  await page.getByRole("heading", { name: "Moving the host" }).waitFor();
+  assert.equal(await button.isVisible(), true);
+  await next(afterSwitch);
+  await page.getByText("Starting the new host").waitFor();
+  assert.equal(await button.count(), 0);
+}
+
+void test("the phone move page shows Stop and go back only before the switch", context => buttonFollowsSwitch(context, false));
+void test("the desktop move page shows Stop and go back only before the switch", context => buttonFollowsSwitch(context, true));
+
+void test("the move page tells the operator when the switch wins the stop race", async (context) => {
+  const { page, host } = await open(context, beforeSwitch);
+  await page.route(`**${MOVE_STOP_API_PATH}`, async (route) => {
+    assert.deepEqual(route.request().postDataJSON(), stop);
+    host.view = afterSwitch;
+    await route.fulfill({ status: 409, json: { result: "too-late" } });
+  });
+  const button = page.getByRole("button", { name: "Stop and go back" });
+  await page.getByRole("heading", { name: "Moving the host" }).waitFor();
+  assert.equal(await button.isVisible(), true);
+  await button.tap();
+  await page.getByText("Starting the new host").waitFor();
+  assert.match(await page.getByRole("status").innerText(), /The move already switched and will continue\./u);
+  assert.equal(await button.count(), 0);
+});
 
 function readEnded(page: Page): Promise<unknown> {
   const isRead = (request: { url: () => string }) => request.url().endsWith(MOVE_VIEW_API_PATH);
