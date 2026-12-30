@@ -21,7 +21,7 @@ const usedUpReturns = new Set([
   "GitHub did not answer. Start again",
 ]);
 const knownErrors = new Set([
-  ...usedUpReturns, "Operator sign-in required", "GitHub app credential store unavailable", "GitHub app settings request refused", "Needs a web address",
+  ...usedUpReturns, "Operator sign-in required", "GitHub app credential store unavailable", "GitHub app settings request refused",
   "Another GitHub app save is in progress", "GitHub did not answer. Try again", "No GitHub account has this name", "GitHub app limit reached",
   "This computer could not store a GitHub app key", "Reload GitHub apps", "GitHub app not removed", "GitHub app not saved. Try again",
 ]);
@@ -156,10 +156,9 @@ function GitHubAppsEditor(): React.JSX.Element {
 
   const canCreate = (kind: GitHubApp["kind"]) => apps !== undefined && !unreadable.includes(kind)
     && !starting && !locked && !finishing.isFetching;
-  const hasWebAddress = window.location.protocol === "https:";
   async function create(kind: GitHubApp["kind"], event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
-    if (!canCreate(kind) || (kind === "workflow-push" && !hasWebAddress)) return;
+    if (!canCreate(kind)) return;
     const owner = new FormData(event.currentTarget).get("owner");
     if (typeof owner !== "string") return;
     setStarting(true);
@@ -229,12 +228,7 @@ function GitHubAppsEditor(): React.JSX.Element {
           );
         })}
       </ul>
-      {(["checks", "workflow-push"] as const).map(kind => kind === "workflow-push" && !hasWebAddress ? (
-        <div key={kind} className="border-t border-border pt-4">
-          <p className="m-0 font-medium">{kindText[kind]}</p>
-          <p className="m-0 text-step--1 text-ink-2">Needs a web address</p>
-        </div>
-      ) : (
+      {(["checks", "workflow-push"] as const).map(kind => (
         <CreateForm key={kind} kind={kind} disabled={!canCreate(kind)} onSubmit={(event) => { void create(kind, event); }} />
       ))}
       <p className="m-0 text-step--1 text-ink-2">Sign in to GitHub with an account that may add apps there</p>

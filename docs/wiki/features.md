@@ -511,11 +511,21 @@ The checkout has to contain the pushed head, with no open merge conflict in a wo
 A change can hold 20 files and 256 KiB of text. Symlinks, submodules, changed file modes and text
 that isn't UTF-8 are refused.
 
-**Workflow changes** in the web app's menu lists the waiting changes. It works at the public address
-with your sign-in, and on a host without Cloudflare after `cairn open`, where it can't send yet. A change's page shows the commit message, each file against the branch and the
+**Workflow changes** in the web app's menu lists the waiting changes. Open it at your public address
+or run `cairn open` to sign in on this computer. A change's page shows the commit message, each file against the branch and the
 default branch, and the other differences under the workflow and action folders. Hidden characters
 are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
 host can send.
+
+To set up sending, add a GitHub token for the repository owner in **Settings**, under **GitHub access**.
+In **GitHub apps**, create the app labeled **Sends changes to workflow files** and install it on the
+repositories where you want to send changes. Open the change, select **Send to GitHub** and approve
+at GitHub in the same browser. Cairn returns you to the change and shows whether it was sent.
+
+On a computer without a public address, Cairn registers
+`http://localhost:<port>/settings/github-apps/workflow-push/callback` when you create the app.
+If the port changes, update the callback URL in the app's GitHub settings, or remove and re-add the
+app in Cairn and install it on the repositories again.
 
 ## A lane's own copy
 
@@ -740,6 +750,11 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   to 20 seconds, and each account's reading is kept for 30 minutes before it is asked again. The
   last line names the time zone. `cairn usage --json` prints every
   reading as JSON. A director or an orchestrator gets both through the `account_usage_read` tool.
+- `cairn usage` and `account_usage_read` show reset news for providers with accounts.
+  The director's inbox gets announcements, reset reports and instructions for claiming saved
+  resets. The sources are [SI Resets](https://si-resets.com/) and
+  [WhenAIReset](https://whenaireset.com/). Set `sidecar.resetNews` to `false` in the host config
+  to turn off reset news.
 - **Fleet Health** (`/fleet/health`) lists the host, each member's feed, the corpus and the
   inference gateway as Live, Unavailable, Stale, Unknown, Unsupported or Disabled, with how old the
   evidence is. A live inference gateway reads **Reachable**, or

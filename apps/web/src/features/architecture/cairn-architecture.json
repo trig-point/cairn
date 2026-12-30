@@ -99,6 +99,21 @@
       ]
     },
     {
+      "id": "reset-trackers",
+      "kind": "outside-service",
+      "name": "AI limit reset trackers",
+      "technology": "HTTPS JSON APIs",
+      "description": "Community news about AI account limit resets.",
+      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. It matches notices by provider and post, and keeps poll times and source readings in host SQLite.",
+      "parent": null,
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "export class ResetNews {"
+        }
+      ]
+    },
+    {
       "id": "chat-webhooks",
       "kind": "outside-service",
       "name": "Slack, Discord, email",
@@ -435,7 +450,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open readiness PRs, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. host-state-list.ts lists these files and folders.",
+      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open readiness PRs, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. host-state-list.ts lists these files and folders.",
       "parent": "cairn",
       "pointers": [
         {
@@ -597,6 +612,21 @@
         {
           "path": "packages/sidecar/src/access/index.ts",
           "symbol": "const ACCESS_ASSERTION_HEADER ="
+        }
+      ]
+    },
+    {
+      "id": "sidecar-reset-news",
+      "kind": "part",
+      "name": "Reset news",
+      "technology": "TypeScript",
+      "description": "Reads trackers hourly and posts reset news.",
+      "details": "The sidecar combines public reset reports for installed accounts. It stores tracker status and deduplicates director inbox entries across restarts.",
+      "parent": "sidecar",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "export class ResetNews {"
         }
       ]
     },
@@ -785,7 +815,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, outside plan tickets, approach requirements and initiatives. Follows renamed repos. Stores PR bases, rounds, no-review decisions, approach checks, review tokens, merges, checks and ready waits. Reads PRs fresh. Machines give build tokens. Loopback listener checks webhooks; tracked ones trigger reads. Settings manages connections. Director adds projects, initiatives, sets orchestrators and board settings; stores next steps, PR agents, end reasons, ready orders, commits. Naming an orchestrator saves its role if unset and notifies it. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, outside plan tickets, approach requirements and initiatives. Follows renamed repos. Stores PR bases, rounds, no-review decisions, approach checks, review tokens, merges, checks and ready waits. Fresh PR reads report merge readiness. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Director adds projects and initiatives and sets orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Saves unset orchestrator roles and notifies them. Marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -2258,6 +2288,36 @@
       ]
     },
     {
+      "id": "reset-news-fleet-state",
+      "from": "sidecar-reset-news",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Stores reset readings and director inbox notices",
+      "pointers": [
+        {
+          "path": "packages/contract/src/host-state-list.ts",
+          "symbol": "export const RESET_NEWS_SUFFIX"
+        },
+        {
+          "path": "packages/sidecar/src/director-inbox.ts",
+          "symbol": "postResetNotice(key, node, text)"
+        }
+      ]
+    },
+    {
+      "id": "sidecar-reads-reset-news",
+      "from": "sidecar-reset-news",
+      "to": "reset-trackers",
+      "kind": "http",
+      "label": "Reads AI limit reset news",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "export class ResetNews {"
+        }
+      ]
+    },
+    {
       "id": "uplink-reads-usage",
       "from": "connector-uplink",
       "to": "model-gateway",
@@ -2985,7 +3045,8 @@
             "github",
             "linear",
             "chat-webhooks",
-            "ntfy"
+            "ntfy",
+            "reset-trackers"
           ]
         }
       ]
@@ -2996,7 +3057,12 @@
         {
           "name": "Fleet control",
           "boxes": [
-            "sidecar",
+            "sidecar"
+          ]
+        },
+        {
+          "name": "Browser",
+          "boxes": [
             "web"
           ]
         },
@@ -3056,7 +3122,8 @@
         {
           "name": "Message routing",
           "boxes": [
-            "sidecar-router"
+            "sidecar-router",
+            "sidecar-reset-news"
           ]
         },
         {

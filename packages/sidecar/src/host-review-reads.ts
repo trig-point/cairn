@@ -1,5 +1,5 @@
 import type { HostReviewOperation, ReviewHistoryResult } from "@cairn/contract/fleet";
-import type { ReviewsInput } from "@cairn/contract/review-history-tools";
+import { mergeReviewsReply, type MergeReviewsInput, type ReviewsInput } from "@cairn/contract/review-history-tools";
 import { storeFailureSchema } from "@cairn/contract/review-report";
 import { sourceSnapshotSchemas, type RefreshResult, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import { REVIEW_TOKENS_BATCH } from "./tracked-work-limits.ts";
@@ -33,6 +33,15 @@ export async function readReviews(read: HostReviewRead, asked: ReviewsInput, now
   const snapshot = sourceSnapshotSchemas.reviews.safeParse(answer.body);
   return snapshot.success ? { outcome: "read", snapshot: snapshot.data, readAt, sourceChangedAt: null }
     : { outcome: "failed", failure: "the answer cannot be read", readAt };
+}
+
+export async function readMergeReview(read: HostReviewRead, asked: MergeReviewsInput["pullRequests"][number], signal: AbortSignal) {
+  const answer = reviewStoreAnswer(await read({ name: "host_merge_reviews", arguments: { pullRequests: [asked] } }, signal));
+  if ("reason" in answer) return answer;
+  const parsed = mergeReviewsReply.safeParse(answer.body);
+  const item = parsed.success && parsed.data.length === 1 ? parsed.data[0] : undefined;
+  return item !== undefined && item.repository === asked.repository && item.number === asked.number
+    && item.head === asked.head && item.targetBranch === asked.targetBranch ? { value: item } : { reason: "Review store did not identify this pull request and head" };
 }
 
 type TokensSnapshot = SourceSnapshot<"review-tokens">;

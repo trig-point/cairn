@@ -53,6 +53,7 @@ async function fixture(context: TestContext, role: "host" | "member", platform: 
   await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
   const lines: string[] = [];
   const run = (environment: NodeJS.ProcessEnv = {}) => runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER,
+    resolveAgentCli: command => Promise.resolve({ found: false, command, absent: true, detail: "fixture CLI absent" }),
     environment: { CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents, gateway: role === gateway }), HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), ...environment },
     platform: "darwin", repositoryRoot: root, print: line => lines.push(line),
   });

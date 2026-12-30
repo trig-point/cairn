@@ -21,6 +21,10 @@ import {
   type TrackedWorkSummary, type DirectorWait,
 } from "@cairn/contract/tracked-work-page";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
+import type { ConfigEnvironment } from "@cairn/contract/config";
+import { readRunningMove, UnreadableHostFile } from "@cairn/contract/host-record";
+import { programRunProgress, readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
+import { roleMoveId } from "@cairn/host-service";
 import { isLiveAutomation, isLiveOperator } from "./access/index.ts";
 import type { BoardOrchestratorRoleOutcome } from "./director-role.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
@@ -291,6 +295,28 @@ export const REFUSAL_LOG_WINDOW_MS = 60_000;
 const OPERATOR: TrackedActor = { kind: "operator" };
 type DirectorOperation = TrackedWorkDirectorRequestMessage["operation"];
 type DirectorResult = TrackedWorkDirectorResultMessage["result"];
+type MoveReading = Extract<DirectorResult, { kind: "move-status" }>["reading"];
+
+async function readMoveStatus(environment: ConfigEnvironment): Promise<MoveReading> {
+  const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (journal.kind === "unreadable") return { kind: "damaged", path: journal.path, reason: journal.cause };
+  const progress = journal.kind === "run" ? { kind: "journal" as const, id: journal.run.id, direction: journal.run.direction,
+    end: journal.run.end, ...programRunProgress(journal.run) } : undefined;
+  let recorded;
+  try { recorded = await readRunningMove(environment); } catch (error) {
+    if (error instanceof UnreadableHostFile) return progress === undefined
+      ? { kind: "damaged", path: error.path, reason: error.reason }
+      : { ...progress, recordProblem: { path: error.path, reason: error.reason } };
+    throw error;
+  }
+  if (recorded !== undefined && (journal.kind !== "run" || journal.run.id !== roleMoveId(recorded) || journal.run.end !== null)) {
+    return { kind: "record", role: recorded.role, number: recorded.number, machine: recorded.machine,
+      previousMachine: recorded.previousMachine, outcome: recorded.outcome === "started" ? "started" : "open", since: recorded.at,
+      detail: "The detailed step journal is on the machine running the move." };
+  }
+  if (progress !== undefined) return progress;
+  return { kind: "none", detail: "No move journal or active move is recorded on the host." };
+}
 type ReadyAnswer = Extract<MayStartAnswer, { kind: "ready" }>;
 const EVERY_PROJECT: TrackedWorkPageRequest = { directors: { scope: "all" }, project: null };
 
@@ -337,7 +363,7 @@ function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["
   if (value.answer === "list-not-read") return { kind: "not-read", reason: value.reason };
   if (value.answer === "conflict") return { kind: "read", readAt: checks.readAt, value: { answer: "conflict" } };
   const inQueue = value.inQueue === true ? { inQueue: true as const } : {};
-  if (value.answer === "nothing-required") return { kind: "read", readAt: checks.readAt, value: { answer: "nothing-required", ...inQueue } };
+  if (value.answer === "nothing-required") return { kind: "read", readAt: checks.readAt, value };
   return {
     kind: "read",
     readAt: checks.readAt,
@@ -423,12 +449,13 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
     checks: wirePullChecks(reading.checks),
     review: wirePullReview(reading.review),
     ticket: wirePullTicket(reading.ticket),
+    mayMerge: reading.mayMerge,
   });
 }
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stateEnvironment?: ConfigEnvironment }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -462,8 +489,10 @@ export function createTrackedWorkDispositions(
     "tracked-work.orchestrator.set": { kind: "handler", handle({ requestId, itemId, name }, context) {
       context.send(setOrchestrator(requestId, itemId, name, context));
     } },
-    "tracked-work.director.request": { kind: "handler", handle({ requestId, operation, paneId }, context) {
-      const result = directorWrite(operation, paneId, context);
+    "tracked-work.director.request": { kind: "handler", async handle({ requestId, operation, paneId }, context) {
+      const result = operation.action === "move-status"
+        ? await directorMoveStatus(paneId, context)
+        : directorWrite(operation, paneId, context);
       if (result.kind === "error") logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
       context.send({ type: "tracked-work.director.result", requestId, result });
     } },
@@ -779,8 +808,25 @@ export function createTrackedWorkDispositions(
     else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director requests are left out of the log for up to a minute");
   }
 
+  /** Reads the host's move journal and record, checking the director before and after the async file read. */
+  async function directorMoveStatus(paneId: string, context: RouterHandlerContext): Promise<DirectorResult> {
+    try {
+      const before = options.checkDirector?.(context, paneId);
+      if (before === undefined) return refuseDirector("unavailable");
+      if ("refused" in before) return refuseDirector(before.refused);
+      const reading = await readMoveStatus(options.stateEnvironment ?? process.env);
+      const after = options.checkDirector?.(context, paneId);
+      if (after === undefined) return refuseDirector("unavailable");
+      if ("refused" in after) return refuseDirector(after.refused);
+      return { kind: "move-status", reading };
+    } catch (error) {
+      diagnostics(`Tracked work director move-status failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuseDirector("unavailable");
+    }
+  }
+
   /** The named director's reads and writes. Check and use are one synchronous pass, so the director cannot change between them. */
-  function directorWrite(operation: DirectorOperation, paneId: string, context: RouterHandlerContext): DirectorResult {
+  function directorWrite(operation: Exclude<DirectorOperation, { action: "move-status" }>, paneId: string, context: RouterHandlerContext): DirectorResult {
     try {
       const director = options.checkDirector?.(context, paneId);
       if (director === undefined) return refuseDirector("unavailable");
