@@ -74,9 +74,9 @@ function layout(root: string) {
 }
 
 /** A store as a hard stop leaves it: its table and row are only in the WAL. */
-function leaveInWal(path: string): void {
+function leaveInWal(path: string, extraSql = ""): void {
   const database = new DatabaseSync(path);
-  database.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE kept (words TEXT); INSERT INTO kept VALUES ('old')");
+  database.exec(`PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE kept (words TEXT); INSERT INTO kept VALUES ('old'); ${extraSql}`);
   const files = [path, `${path}-wal`].map((each) => [each, readFileSync(each)] as const);
   database.close();
   for (const [each, bytes] of files) writeFileSync(each, bytes);
@@ -98,7 +98,11 @@ function makeFiles(root: string): string {
   openOperatorRulings(paths.fleetStatePath).close();
   openInbox(live("director-inbox")).close();
   upgradeLaneAttempts(live("lane-attempts"));
-  for (const { name, kind } of HOST_STATE) if (kind === "sqlite" && !existsSync(live(name))) leaveInWal(live(name));
+  for (const { name, kind } of HOST_STATE) {
+    if (kind === "sqlite" && !existsSync(live(name))) {
+      leaveInWal(live(name), name === "review-history" ? "CREATE TABLE store_meta (key TEXT, value TEXT); INSERT INTO store_meta VALUES ('schema_revision', '5')" : "");
+    }
+  }
   return root;
 }
 const template = makeFiles(mkdtempSync(join(tmpdir(), "host-state-template-")));
@@ -1273,7 +1277,7 @@ cases.push(suite.test("a failed save whose folder cannot be removed says both", 
 cases.push(suite.test("the review history is saved only when this build changes its schema", async (context) => {
   for (const historyChangedFrom of [["5"], ["2"], []]) {
     const { live, folder, host: saved } = host(context);
-    run(live("review-history"), "CREATE TABLE store_meta (key TEXT, value TEXT); INSERT INTO store_meta VALUES ('schema_revision', '5')");
+    run(live("review-history"), "DELETE FROM store_meta; INSERT INTO store_meta VALUES ('schema_revision', '5')");
     assert.equal(await saveHostState({ ...saved, historyChangedFrom }, folder), 0);
     assert.equal(existsSync(join(folder, "review-history")), historyChangedFrom.includes("5"));
     assert.equal(await restoreHostState(saved, folder), 0);

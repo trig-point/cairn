@@ -8,7 +8,7 @@ import { verifyJudgeSchema } from "./judge-schema.ts";
 import { verifyWriterSchema } from "./writer-schema.ts";
 import { iterateHistoryRows, openReviewHistory } from "./history.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
-import { revision5Schema, verifySchema, type Table } from "./schema.ts";
+import { hasReviewSeatAskedEffortColumn, historySchema, revision5Schema, verifySchema, type Table } from "./schema.ts";
 import type { BilledSeatTotals } from "./scorecard-types.ts";
 
 type CairnReader = ReturnType<typeof openReviewHistory>;
@@ -307,8 +307,11 @@ async function runParity(databasePath: string, loadLegacy: LegacyLoader, report:
       report.stage = "table-checksum";
       const expected = legacyDigests(legacy);
       const optional = Object.entries(cairnOwnedTables).filter(([table]) => Object.hasOwn(expected, table));
-      const actual = Object.fromEntries([...Object.entries(revision5Schema), ...optional].map(([table, schema]) =>
-        [table, digestRows(iterateHistoryRows(cairn, table, schema))]));
+      const hasSeatAskedEffort = hasReviewSeatAskedEffortColumn(cairn);
+      const actual = Object.fromEntries([...Object.entries(revision5Schema), ...optional].map(([table, schema]) => {
+        const projection = table === "review_seat" && !hasSeatAskedEffort ? historySchema.review_seat : schema;
+        return [table, digestRows(iterateHistoryRows(cairn, table, projection))];
+      }));
       const tables = [...new Set([...Object.keys(expected), ...Object.keys(actual)])].sort();
       report.counts = Object.fromEntries(tables.map((table) => [table,
         { legacy: expected[table]?.count ?? null, cairn: actual[table]?.count ?? null }]));

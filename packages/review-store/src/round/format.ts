@@ -26,6 +26,7 @@ export interface ReviewFinding {
 export interface SeatCensus {
   readonly seatId: string;
   readonly outcome: SeatOutcome;
+  readonly askedEffort?: string | null | undefined;
   readonly startedAt?: string | undefined;
   readonly durationMs?: number | undefined;
   readonly durationSource?: ReviewDurationSource | undefined;
@@ -34,6 +35,11 @@ export interface SeatCensus {
   readonly voteWeight?: 0 | 1 | undefined;
   readonly inspected: readonly string[];
   readonly costUsd?: number | null | undefined;
+}
+export function normalizeAskedEffort(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
 }
 export function findingAssessment(finding: ReviewFinding): FindingAssessment {
   return finding.assessment ?? "unadjudicated";
