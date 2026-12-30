@@ -3910,6 +3910,19 @@ export const agentStateSchema = zod.object({
     "reason": zod.enum(["compacted", "already-compacted", "not-confirmed", "out-of-date", "send-refused", "agent-changed", "cancelled", "compaction-unconfirmed", "compact-sent", "host-restarted"]).optional(),
     "detail": zod.string().min(1).optional(),
   }).strip().optional(),
+  "apiErrorRetry": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("waiting"),
+    "nextTryAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")).optional(),
+  }).strict(), zod.object({
+    "kind": zod.literal("continued"),
+    "continuedAt": zod.string().regex(new RegExp("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$", "u")),
+  }).strict(), zod.object({
+    "kind": zod.literal("not-curable"),
+    "label": zod.string().min(1),
+  }).strict(), zod.object({
+    "kind": zod.literal("exhausted"),
+    "reason": zod.enum(["too-old", "tries-used"]),
+  }).strict()]).optional(),
   "inputReady": zod.boolean().optional(),
   "hasWorked": zod.boolean().optional(),
   "cairnAgentId": zod.string().min(1).nullable().optional(),

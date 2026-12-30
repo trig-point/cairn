@@ -308,3 +308,4 @@ export { GIT_RELAY_PATH } from "./github-git-relay.ts";
 export { laneCopiesPath, readLaneCopyRemoval } from "./lane-copies/store.ts";
 
 export { hasMuseProofReader, museBack } from "./muse-sessions.ts";
+export { CLAUDE_FINAL, CODEX_FINAL } from "./last-turn.ts";

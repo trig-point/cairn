@@ -226,6 +226,13 @@ void test("carries that an agent is away from the message to its row", () => {
   assert.equal(mapAgentStateMessage({ ...agentState("machine-a", "lane"), agentSwitch, away: true }, "live").away, true);
 });
 
+void test("carries the host's API retry notice and omits it when cleared", () => {
+  const message = agentState("machine-a", "lane", "waiting");
+  const apiErrorRetry = { kind: "waiting", nextTryAt: "2026-12-17T14:01:00.000Z" } as const;
+  assert.deepEqual(mapAgentStateMessage({ ...message, apiErrorRetry }, "live").apiErrorRetry, apiErrorRetry);
+  assert.equal("apiErrorRetry" in mapAgentStateMessage(message, "live"), false);
+});
+
 void test("keeps native pane dimensions on the selected agent row", () => {
   const mappedAgent = mapAgentStateMessage({
     ...agentState("machine-a", "native-pane"),
