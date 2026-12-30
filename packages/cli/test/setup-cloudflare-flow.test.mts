@@ -107,8 +107,10 @@ await test("default command creates tunnel, DNS and Access in order and fresh fl
   const file = join(input.root, "answers.json");
   await writeFile(file, JSON.stringify({ answers: input.answers, confirmed: true }), { mode: 0o600 });
   const lines: string[] = [];
+  const resolveAgentCli: NonNullable<Parameters<typeof runSetupCommand>[1]["resolveAgentCli"]> =
+    command => Promise.resolve({ found: false, command, absent: true, detail: "fixture CLI absent" });
   assert.equal(await runSetupCommand(["--answers", file, "--cloudflare-token-file", input.tokenFile], { docker: ABSENT_DOCKER, ...input.setupContext, environment: { ...input.setupContext.environment, CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: input.answers.agents, gateway: false }) },
-    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: (line) => lines.push(line) }), 0, lines.join("\n"));
+    resolveAgentCli, repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: (line) => lines.push(line) }), 0, lines.join("\n"));
   assert.deepEqual([lines.includes("Setup complete."), lines.some(line => line.startsWith("setup-plane-agents"))], [true, false], lines.join("\n"));
   assert.deepEqual(input.writes.map((path) => path.split("/").at(-1)), ["cfd_tunnel", "dns_records", "dns_records", "apps"]);
   for (const label of ["checking Cloudflare token", "creating Cloudflare tunnel", "creating Cloudflare DNS", "creating Cloudflare Access"]) {
@@ -134,7 +136,7 @@ await test("default command creates tunnel, DNS and Access in order and fresh fl
   lines.length = 0;
   assert.equal(await runSetupCommand(["--answers", file], { docker: ABSENT_DOCKER, ...input.setupContext,
     environment: { ...input.environment, CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: input.answers.agents, gateway: false }) },
-    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: line => lines.push(line) }), 0, lines.join("\n"));
+    resolveAgentCli, repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)), print: line => lines.push(line) }), 0, lines.join("\n"));
   assert.deepEqual(hostArguments, [expected]);
 });
 await test("readiness failure stops before tunnel and resource writes", timeout, async (context) => {
