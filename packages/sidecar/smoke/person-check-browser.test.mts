@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +8,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_FILE_NAME, PERSON_CHECK_NO_KEY, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_DAMAGED, PROVIDER_KEYS_PATH, PERSON_CHECK_PATH, PERSON_CHECK_NO_AUTHENTICATOR, SAVE_PROVIDER_KEY, PERSON_CHECK_UNCHANGED, parseClientMessage, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
+import { decodeSocketText } from "@cairn/contract/fleet";
+import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
+import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
 import { openPersonChecks } from "../src/person-check.ts";
 import { savePersonRecoveryPermit, savePersonSetupPermit } from "../src/person-check-store.ts";
 import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN } from "../test/helpers.mts";
@@ -133,23 +137,15 @@ void test("two browser sign-ins require separate verified answers and a replacem
     await enrolling.goto(await mintPage());
     await enrolling.waitForFunction(() => localStorage.getItem("cairn.sign-in") !== null);
     const heldBeforeEnrollment = await enrolling.evaluate(() => localStorage.getItem("cairn.sign-in"));
-    await enrolling.goto(await mintPage(true));
-    await enrolling.getByText(PERSON_CHECK_NO_KEY, { exact: true }).waitFor();
-    assert.equal(await enrolling.evaluate(() => localStorage.getItem("cairn.sign-in")), heldBeforeEnrollment);
     const enrollCdp = await enrolling.context().newCDPSession(enrolling);
     await enrollCdp.send("WebAuthn.enable");
     const options = { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true } as const;
     const { authenticatorId } = await enrollCdp.send("WebAuthn.addVirtualAuthenticator", { options });
-    const checks = openPersonChecks(personCheckPath, () => now);
-    const caller = { origin, signIn: "setup", live: () => true };
-    const permit = await savePersonSetupPermit(personCheckPath, now);
-    const registration = await checks.registration(caller);
-    assert.equal(registration.outcome, "challenge");
-    const response = await enrolling.evaluate(async challenge => {
-      const key = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(challenge) });
-      return (key as PublicKeyCredential).toJSON() as RegistrationResponseJSON;
-    }, registration.options);
-    assert.deepEqual(await checks.register(caller, { id: registration.id, response }, permit), { outcome: "verified" });
+    await enrolling.goto(await mintPage(true));
+    await enrolling.getByRole("button", { name: "Set up device key" }).click();
+    await enrolling.getByRole("button", { name: "Register device key" }).click();
+    await enrolling.getByText(PERSON_CHECK_FIRST_KEY_SAVED, { exact: true }).waitFor();
+    assert.equal(await enrolling.evaluate(() => localStorage.getItem("cairn.sign-in")), heldBeforeEnrollment);
     const { credentials } = await enrollCdp.send("WebAuthn.getCredentials", { authenticatorId });
     const post = (reply: { url(): string; request(): { method(): string } }) => new URL(reply.url()).pathname === LOCAL_SIGN_IN_PATH && reply.request().method() === "POST";
     const signIns = new Set<string>();
@@ -219,7 +215,7 @@ void test("two browser sign-ins require separate verified answers and a replacem
     assert.equal((await cancelled).status(), 200);
     await cancel.waitFor({ state: "hidden" });
     assert.equal(await signedInPage.getByText(PERSON_CHECK_RECOVERY_SAVED, { exact: true }).count(), 0);
-    const restored = await checks.status(caller);
+    const restored = await openPersonChecks(personCheckPath, () => now).status({ origin, signIn: "status", live: () => true });
     assert.ok("recoveryAt" in restored);
     assert.equal(restored.recoveryAt, undefined);
     assert.equal(restored.activatesAt, undefined);
@@ -236,6 +232,256 @@ void test("two browser sign-ins require separate verified answers and a replacem
     const recovered = recovery.waitForResponse(post);
     await verify.click();
     assert.equal(typeof (await (await recovered).json() as { signIn?: string }).signIn, "string");
+  } finally {
+    await browser.close();
+  }
+});
+
+void test("Settings explains a provider save before WebAuthn, cancels cleanly, and accepts one verified write", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const home = await mkdtemp(join(tmpdir(), "person-settings-browser-"));
+  const personCheckPath = join(home, PERSON_CHECK_FILE_NAME);
+  let now = Date.now();
+  const permit = await savePersonSetupPermit(personCheckPath, now);
+  const saved: string[] = [];
+  let gatewayRefuses = false;
+  let expireAtDispatch = false;
+  let expiredDispatches = 0;
+  let expireAtCommit = false;
+  let approvalRequired = true;
+  let approvalReadFails = false;
+  let approvalSaveUnknown = false;
+  const corpusNode = "host";
+  let controlEpoch = "ready";
+  let publishEpoch: (() => void) | undefined;
+  let readingHeld: Promise<void> | undefined;
+  const rootId = "a".repeat(64);
+  const approval = new CorpusApprovalHandler({
+    authority: new MachineAuthorityRegistry({ sendOnControlLeg: assert.fail }),
+    canonicalNodeId: corpusNode, epochFor: () => controlEpoch, callDeadlineMs: 5_000,
+    onRefusal: context.diagnostic.bind(context),
+    local: { requirePerson: true, onDiagnostic: error => { throw new Error("Unexpected approval writer failure", { cause: error }); }, writer: {
+      read: async () => {
+        await readingHeld;
+        return approvalReadFails ? { outcome: "refused" } : { outcome: "state", rootId, approvalRequired };
+      },
+      save: (input, check) => {
+        if (expireAtCommit) now += PERSON_CHECK_CHALLENGE_MS;
+        check();
+        if (approvalSaveUnknown) return Promise.resolve({ outcome: "unknown" });
+        approvalRequired = input.approvalRequired;
+        return Promise.resolve({ outcome: "state", rootId, approvalRequired });
+      },
+    } },
+  });
+  const handle = await startHandshakeTestSidecar({
+    ...sidecarConfig({ authToken: VALID_TOKEN }), hostMode: "local",
+    webBuildDirectory: fileURLToPath(new URL("../../../apps/web/dist", import.meta.url)),
+  }, {
+    localSignIns: { path: join(home, LOCAL_SIGN_IN_FILE_NAME), personCheckPath, now: () => now },
+    nodeId: corpusNode,
+    onConnection(connection) {
+      connection.socket.on("message", raw => {
+        const frame = parseClientMessage(JSON.parse(decodeSocketText(raw)));
+        if (frame.type === "agent.feed.subscribe") {
+          publishEpoch = () => connection.socket.send(JSON.stringify({ type: "agent.feed.status", status: "feed-available", nodeId: corpusNode, corpusApprovalEpoch: controlEpoch }));
+          publishEpoch();
+        }
+        if (frame.type === "corpus.approval") {
+          void approval.handle(frame, { ...connection, ownerId: connection.ownerId!, signal: context.signal }).then(
+            reply => connection.socket.send(JSON.stringify(reply)), context.diagnostic.bind(context));
+        }
+      });
+    },
+    providerKeys: {
+      dispatch: (request, live) => {
+        if (request.op === "list") return Promise.resolve({ status: "paid", names: [] });
+        if (expireAtDispatch) { expiredDispatches += 1; now += PERSON_CHECK_CHALLENGE_MS; }
+        if (!live()) return Promise.resolve(undefined);
+        if (gatewayRefuses) return Promise.resolve({ status: "unavailable", reason: "write-refused" });
+        if (request.op === "add") saved.push(request.key);
+        return Promise.resolve({ status: "added", fingerprint: "a".repeat(64) });
+      },
+      onDiagnostic: context.diagnostic.bind(context),
+    },
+  });
+  context.after(async () => { await closeTestSidecar(handle); await rm(home, { recursive: true, force: true }); });
+  const origin = `http://localhost:${handle.address.port}`;
+  const browser = await chromium.launch({ headless: true, env: { HOME: home, TMPDIR: home, PATH: process.env.PATH } });
+  try {
+    const page = await browser.newPage();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true },
+    });
+    const minted = await fetch(origin + LOCAL_SIGN_IN_CODE_PATH, { method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` } });
+    const { code } = await minted.json() as { code: string };
+    await page.goto(`${origin}${LOCAL_SIGN_IN_PAGE_PATH}#code=${code}`);
+    await page.waitForFunction(() => localStorage.getItem("cairn.sign-in") !== null);
+    await page.goto(origin + "/settings");
+    const open = async (key: string) => {
+      const field = page.getByLabel("OpenAI API key", { exact: true });
+      const form = field.locator("xpath=ancestor::form");
+      await form.getByLabel("Paid key name").fill("example");
+      await field.fill(key);
+      await form.getByRole("button", { name: "Add paid key" }).click();
+    };
+    const dialog = page.getByRole("dialog", { name: "Confirm saving this provider key." });
+    const key = ["sk", randomUUID()].join("-");
+    await open(key);
+    await dialog.getByText("Confirm saving this provider key.", { exact: true }).waitFor();
+    await dialog.getByText("Run cairn open --recover-key on the host.").waitFor();
+    await dialog.getByText("After setup, close this dialog and try again.").waitFor();
+    const posted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const replied = Promise.withResolvers<void>();
+    await page.route(`**${PERSON_CHECK_PATH}`, async route => {
+      const body = route.request().postDataJSON() as { proof?: object };
+      if (body.proof === undefined) return route.fallback();
+      posted.resolve();
+      await release.promise;
+      try { await route.fulfill({ json: { outcome: "refused" } }); }
+      finally { replied.resolve(); }
+    });
+    try {
+      await dialog.getByLabel("Setup permit").fill(permit);
+      await dialog.getByRole("button", { name: "Set up device key" }).click();
+      await posted.promise;
+      await page.keyboard.press("Escape");
+      await page.getByText("Settings change cancelled. Device key setup may have finished.", { exact: true }).waitFor();
+      assert.deepEqual(saved, []);
+    } finally { release.resolve(); }
+    await replied.promise;
+    await page.unroute(`**${PERSON_CHECK_PATH}`);
+    await open(key);
+    await dialog.getByLabel("Setup permit").fill(` ${permit} `);
+    await dialog.getByRole("button", { name: "Set up device key" }).click();
+    await dialog.getByRole("button", { name: "Verify" }).waitFor();
+    assert.deepEqual(saved, []);
+    await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: false });
+    await dialog.getByRole("button", { name: "Verify" }).click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await page.getByText(PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, { exact: true }).waitFor();
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "OpenAI API key");
+    assert.deepEqual(saved, []);
+    await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: true });
+    expireAtDispatch = true;
+    await open(key);
+    await dialog.getByRole("button", { name: "Verify" }).click();
+    await page.getByText(PERSON_CHECK_UNCHANGED, { exact: true }).waitFor();
+    assert.deepEqual(saved, []);
+    assert.equal(expiredDispatches, 1);
+    expireAtDispatch = false;
+
+    gatewayRefuses = true;
+    await open(key);
+    await dialog.getByRole("button", { name: "Verify" }).click();
+    await page.getByText("Not added", { exact: true }).waitFor();
+    gatewayRefuses = false;
+    await open(key);
+    await dialog.getByRole("button", { name: "Verify" }).click();
+    await page.getByText("Added", { exact: true }).waitFor();
+    assert.deepEqual(saved, [key]);
+
+    const toggle = page.getByRole("switch", { name: /Require my approval/u });
+    const approvalDialog = page.getByRole("dialog", { name: "Confirm publishing agent documents without approval." });
+    await toggle.click();
+    await approvalDialog.getByRole("button", { name: "Verify" }).waitFor();
+    const releaseRead = Promise.withResolvers<void>();
+    readingHeld = releaseRead.promise;
+    try {
+      controlEpoch = "changed";
+      assert.ok(publishEpoch);
+      publishEpoch();
+      await page.getByText("Loading approval setting", { exact: true }).waitFor();
+      await approvalDialog.getByRole("button", { name: "Cancel" }).click();
+      await page.getByText(PERSON_CHECK_UNCHANGED, { exact: true }).waitFor();
+    } finally {
+      releaseRead.resolve();
+    }
+    await page.waitForFunction(() => document.querySelector<HTMLInputElement>('input[role="switch"]')?.disabled === false);
+    assert.equal(await toggle.evaluate(element => element === document.activeElement), false, "a stale confirmation does not focus a later reading");
+
+    expireAtCommit = true;
+    await toggle.click();
+    await approvalDialog.getByRole("button", { name: "Verify" }).click();
+    await page.getByText(PERSON_CHECK_UNCHANGED, { exact: true }).waitFor();
+    assert.equal(approvalRequired, true);
+    expireAtCommit = false;
+
+    for (const changes of [{ action: SAVE_PROVIDER_KEY }, { content: "b".repeat(64) }]) {
+      const tamper = async (route: import("playwright").Route) => route.continue({ postData: {
+        ...route.request().postDataJSON() as object, ...changes,
+      } });
+      await page.route(`**${PERSON_CHECK_PATH}`, tamper, { times: 1 });
+      await toggle.click();
+      await approvalDialog.getByRole("button", { name: "Verify" }).click();
+      await page.getByText(PERSON_CHECK_UNCHANGED, { exact: true }).waitFor();
+      assert.equal(approvalRequired, true);
+    }
+    await toggle.click();
+    await approvalDialog.getByRole("button", { name: "Verify" }).click();
+    await page.waitForFunction(() => {
+      const control = document.querySelector<HTMLInputElement>('input[role="switch"]');
+      return control !== null && !control.checked && document.activeElement === control;
+    });
+    assert.equal(approvalRequired, false);
+
+    approvalSaveUnknown = true;
+    approvalReadFails = true;
+    await toggle.click();
+    await page.getByRole("dialog", { name: "Confirm requiring approval for agent documents." })
+      .getByRole("button", { name: "Verify" }).click();
+    const reload = page.getByRole("button", { name: "Reload setting" });
+    await reload.waitFor();
+    approvalReadFails = false;
+    await reload.click();
+    await page.waitForFunction(() => {
+      const control = document.querySelector<HTMLInputElement>('input[role="switch"]');
+      return control !== null && !control.disabled;
+    });
+    assert.equal(await toggle.evaluate(element => element === document.activeElement), false);
+
+    await page.route(`**${PROVIDER_KEYS_PATH}`, async route => {
+      if ((route.request().postDataJSON() as { op: string }).op === "add") await writeFile(personCheckPath, "damaged");
+      await route.continue();
+    });
+    await open(key);
+    await dialog.getByRole("button", { name: "Verify" }).click();
+    await page.getByText(PERSON_CHECK_DAMAGED, { exact: true }).waitFor();
+    await page.unroute(`**${PROVIDER_KEYS_PATH}`);
+    await open(key);
+    await dialog.getByText(PERSON_CHECK_DAMAGED, { exact: true }).waitFor();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    assert.deepEqual(saved, [key]);
+    const noKeyHome = await mkdtemp(join(home, "no-authenticator-"));
+    const withoutKey = await startHandshakeTestSidecar({
+      ...sidecarConfig({ authToken: VALID_TOKEN }), hostMode: "local", localPersonCheckWithoutAuthenticator: true,
+      webBuildDirectory: fileURLToPath(new URL("../../../apps/web/dist", import.meta.url)),
+    }, {
+      localSignIns: { path: join(noKeyHome, LOCAL_SIGN_IN_FILE_NAME), personCheckPath: join(noKeyHome, PERSON_CHECK_FILE_NAME) },
+      providerKeys: {
+        dispatch: request => Promise.resolve(request.op === "list" ? { status: "paid", names: [] }
+          : { status: "added", fingerprint: "a".repeat(64) }),
+        onDiagnostic: context.diagnostic.bind(context),
+      },
+    });
+    try {
+      const address = `http://localhost:${withoutKey.address.port}`;
+      const reply = await fetch(address + LOCAL_SIGN_IN_CODE_PATH, { method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` } });
+      assert.equal(reply.status, 200);
+      const { code } = await reply.json() as { code: string };
+      await page.goto(`${address}${LOCAL_SIGN_IN_PAGE_PATH}#code=${code}`);
+      await page.waitForFunction(() => localStorage.getItem("cairn.sign-in") !== null);
+      await page.goto(address + "/settings");
+      await open(key);
+      await dialog.getByText(PERSON_CHECK_NO_AUTHENTICATOR, { exact: true }).waitFor();
+      await dialog.getByRole("button", { name: "Continue" }).click();
+      await page.getByText(`Added. ${PERSON_CHECK_NO_AUTHENTICATOR}`, { exact: true }).waitFor();
+    } finally {
+      await page.close();
+      await closeTestSidecar(withoutKey);
+    }
   } finally {
     await browser.close();
   }

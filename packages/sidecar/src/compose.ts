@@ -2993,6 +2993,7 @@ function composedCorpusApproval(config: CairnConfig, hostNodeId: string, sidecar
     return uplink?.corpusApprovalEpochFor(nodeId);
   };
   const localApproval = hostWritesApproval ? {
+    requirePerson: config.sidecar.hostMode === "local",
     writer: createCorpusApprovalWriter({
       environment,
       logPrefix: "[cairn-sidecar]",

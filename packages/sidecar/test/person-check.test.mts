@@ -9,7 +9,7 @@ import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_SETUP_MS } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "../src/access/index.ts";
 import { openPersonChecks, type LocalCaller } from "../src/person-check.ts";
 import { localPersonCaller, requirePersonFor } from "../src/person-check-http.ts";
@@ -72,12 +72,12 @@ async function fixture(context: TestContext) {
   context.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, PERSON_CHECK_FILE_NAME);
   const time = { value: Date.now() };
-  const open = () => openPersonChecks(path, () => time.value);
+  const open = (withoutAuthenticator = false) => openPersonChecks(path, () => time.value, undefined, withoutAuthenticator);
   const request = new IncomingMessage(new Socket());
   request.headers.origin = ORIGIN;
   const access = { email: "local", localOwnerId: "first-browser", expiresAt: Date.now() + 48 * HOUR };
-  const verifier = (): AccessAssertionVerifier => ({
-    localSignIn: true, ownOrigin: () => ORIGIN, personChecks: open(),
+  const verifier = (withoutAuthenticator = false): AccessAssertionVerifier => ({
+    localSignIn: true, ownOrigin: () => ORIGIN, personChecks: open(withoutAuthenticator),
     verify: () => Promise.resolve({ kind: "identity", email: access.email, operatorAccess: access }),
   });
   const caller: LocalCaller = {
@@ -88,14 +88,16 @@ async function fixture(context: TestContext) {
   return { path, latch: join(directory, PERSON_CHECK_LATCH_FILE_NAME), time, open, request, verifier, caller, seed };
 }
 
-void test("a program is refused and a live browser writes unchecked on an unconfigured host", async context => {
+void test("an unchecked write requires a host opt-in and a signed-in page", async context => {
   const host = await fixture(context);
   const write = context.mock.fn(() => Promise.resolve());
   host.request.headers.authorization = "Bearer program";
   assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "refused" });
   assert.equal(write.mock.callCount(), 0);
   delete host.request.headers.authorization;
-  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "no-key" });
+  assert.equal(write.mock.callCount(), 0);
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(true), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
   assert.equal(write.mock.callCount(), 1);
 });
 
@@ -148,9 +150,9 @@ void test("pending first key writes unchecked until its saved deadline even afte
   await host.seed({ everActive: false, keys: [], pending: { key, activatesAt }, events: [{ kind: "registered", at: registeredAt }] });
   const write = context.mock.fn(() => Promise.resolve());
   host.time.value = activatesAt - 1;
-  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(true), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
   host.time.value = registeredAt - 1;
-  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(true), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
   host.time.value = activatesAt;
   assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail), { outcome: "required" });
   assert.equal(write.mock.callCount(), 2);
@@ -267,6 +269,23 @@ void test("a first key waits without a permit and a refused registration preserv
   assert.deepEqual(await register(permit), { outcome: "required" }, "second key requires approval");
 });
 
+void test("setup-only registration refuses a wrong or expired permit without saving a key", async context => {
+  const host = await fixture(context);
+  const permit = await savePersonSetupPermit(host.path, host.time.value);
+  host.time.value += PERSON_CHECK_SETUP_MS - 1;
+  const checks = host.open();
+  for (const submitted of ["wrong", permit]) {
+    const question = await checks.setupRegistration(host.caller, permit);
+    assert.equal(question.outcome, "challenge");
+    if (submitted === permit) host.time.value += 1;
+    const before = await readFile(host.path, "utf8");
+    assert.deepEqual(await checks.register(host.caller, {
+      id: question.id, response: softwareKey().registration(question.options.challenge),
+    }, submitted, undefined, true), { outcome: "refused" });
+    assert.equal(await readFile(host.path, "utf8"), before);
+  }
+});
+
 void test("a saved key recreates the latch and missing person state is refused", async context => {
   const host = await fixture(context);
   const signInPath = join(host.path, "..", LOCAL_SIGN_IN_FILE_NAME);
@@ -337,6 +356,51 @@ void test("a hanging guarded write leaves the person-check queue free for questi
     assert.deepEqual(await checks.recover(host.caller), { outcome: "verified" });
   } finally { finish.resolve(); }
   assert.deepEqual(await writing, { outcome: "verified" });
+});
+
+void test("queued writes lose authorization on expiry, recovery, or first activation", { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+  for (const transition of ["expiry", "recovery", "first activation", "pending activation deadline"]) {
+    const host = await fixture(context);
+    const authenticator = softwareKey();
+    const first = transition === "first activation";
+    const pending = transition === "pending activation deadline";
+    const activatesAt = host.time.value + HOUR;
+    if (pending) await host.seed({ everActive: false, keys: [], events: [], pending: { key: authenticator.key, activatesAt } });
+    const checks = host.open(first || pending);
+    let proof: Parameters<typeof checks.write>[3];
+    if (!first && !pending) {
+      await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
+      const challenge = await checks.question(host.caller, ACTION, CONTENT);
+      assert.equal(challenge.outcome, "challenge");
+      proof = { id: challenge.id, response: authenticator.assertion(challenge.options.challenge) };
+    }
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let dispatched = false;
+    const writing = checks.write(host.caller, ACTION, CONTENT, proof, async (live = host.caller.live) => {
+      started.resolve();
+      await release.promise;
+      dispatched = live();
+    });
+    await started.promise;
+    try {
+      if (pending) host.time.value = activatesAt;
+      else if (transition === "expiry") host.time.value += PERSON_CHECK_CHALLENGE_MS;
+      else if (transition === "recovery") assert.equal((await checks.recover(host.caller)).outcome, "verified");
+      else {
+        const permit = await savePersonSetupPermit(host.path, host.time.value);
+        const question = await checks.setupRegistration(host.caller, permit);
+        assert.equal(question.outcome, "challenge");
+        assert.equal((await checks.register(host.caller, {
+          id: question.id, response: authenticator.registration(question.options.challenge),
+        }, permit)).outcome, "verified");
+      }
+    } finally {
+      release.resolve();
+    }
+    await writing;
+    assert.equal(dispatched, false, transition);
+  }
 });
 
 void test("Access requires the configured page and a live signed-in operator", async context => {

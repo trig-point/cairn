@@ -1,6 +1,7 @@
 import { LocalSignInsSection } from "../LocalSignIns.js";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useLocation, useNavigate, useRouteContext } from "@tanstack/react-router";
+import { confirmPerson } from "../../features/person-check/index.ts";
 
 import {
   CHAT_REFRESH_INTERVALS_MS,
@@ -78,6 +79,15 @@ function PublishApprovalSettings({ control, waiting }: {
 }): React.JSX.Element {
   const reading = useSyncExternalStore(control?.subscribe ?? subscribeUnavailableApproval, control?.read ?? readUnavailableApproval);
   useEffect(() => control?.activate(), [control]);
+  const approvalSwitch = useRef<HTMLInputElement>(null);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    if (reading.kind === "saving" || reading.kind === "loading" || !restoreFocus.current) return;
+    if (reading.kind === "ready") {
+      approvalSwitch.current?.focus();
+    }
+    restoreFocus.current = false;
+  }, [reading]);
   const notice = {
     unavailable: "Corpus approval unavailable",
     loading: "Loading approval setting",
@@ -91,15 +101,22 @@ function PublishApprovalSettings({ control, waiting }: {
       <h2 className="m-0 text-step-1 font-semibold">Agent documents</h2>
       <label className="flex min-h-12 pointer-coarse:min-h-[max(44px,3rem)] items-center gap-3 text-ink has-[:disabled]:text-ink-2">
         <input
+          ref={approvalSwitch}
           type="checkbox"
           role="switch"
           checked={reading.approvalRequired}
           disabled={reading.kind !== "ready"}
-          onChange={(event) => control?.save(event.currentTarget.checked)}
+          onChange={(event) => {
+            control?.save(event.currentTarget.checked, async (...args) => {
+              try { return await confirmPerson(...args); }
+              finally { restoreFocus.current = control.read().kind === "saving"; }
+            });
+          }}
         />
         <span>Require my approval before agent docs are published</span>
       </label>
       {notice === undefined ? null : <p className="m-0 text-step--1 text-ink-2" role="status">{notice}</p>}
+      {reading.notice === undefined ? null : <p className="m-0 text-step--1 text-ink-2" role="status">{reading.notice}</p>}
       {reading.kind === "ready" && reading.unproved !== undefined ? (
         <>
           <p className="m-0 text-step--1 text-ink-2" role="status">Documents still wait: Cairn couldn't confirm this setting.</p>

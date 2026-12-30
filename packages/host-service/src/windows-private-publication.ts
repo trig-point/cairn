@@ -1,5 +1,6 @@
 import { currentWindowsScriptSignal, quote, WINDOWS_ADD_TYPE_PRELUDE, readableError, runInSharedPowerShell, hasSharedPowerShell, withPowerShellScript, windowsScriptExecutable, withSharedPowerShell, withWindowsScriptSignal } from "./windows-powershell.ts";
 import { execFile } from "node:child_process";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import { lstat, mkdir, readdir, writeFile } from "node:fs/promises";
@@ -60,6 +61,12 @@ type PrivatePaths = Readonly<{
 type WindowsPrivatePublicationRun = Readonly<{ exitCode: number; stdout: string; stderr: string; beforeDispatch?: boolean }>;
 export type WindowsPrivatePublicationProcess = (argumentsList: readonly string[], input?: string, signal?: AbortSignal) => Promise<WindowsPrivatePublicationRun>;
 export type WindowsPrivateWriteOperations = ConfigWriteOperations & Readonly<{ createPrivateDirectory: (path: string) => Promise<void> }>;
+
+const publicationCheck = new AsyncLocalStorage<(target: string) => void>();
+
+export function withWindowsPublicationCheck<Result>(check: (target: string) => void, operation: () => Result): Result {
+  return publicationCheck.run(check, operation);
+}
 
 const cancelledBeforeDispatch = { exitCode: 1, stdout: "", stderr: "Publication cancelled before dispatch", beforeDispatch: true } as const;
 
@@ -584,7 +591,10 @@ export function createWindowsConfigWriteOperations(requested: WindowsPrivatePubl
             throw new NativeMoveError("confirmed-refused", "check baseline", errorMessage(error),
               error instanceof NativeMoveError ? error.nativeCode : undefined, { cause: error });
           }),
-          guard: expected => moveGuard(source, destination, staged, expected),
+          guard(expected) {
+            publicationCheck.getStore()?.(destination);
+            return moveGuard(source, destination, staged, expected);
+          },
           run: script => runPrivateScript("native-file-replace", script, runner, undefined, true),
           verify: async () => {
             const current = await inspect(destination, staged);

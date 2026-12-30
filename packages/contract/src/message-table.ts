@@ -1,4 +1,5 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
+import { PERSON_CHECK_PROOF_MAX } from "./person-check.ts";
 import { ASK_ID_PATTERN, ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
@@ -3284,6 +3285,7 @@ export const wireMessageTable = {
             saveId: { kind: "string", pattern: "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
             rootId: { kind: "string", pattern: "^[a-f0-9]{64}$" },
             approvalRequired: { kind: "boolean" },
+            personProof: { kind: "string", pattern: `^[\\s\\S]{1,${PERSON_CHECK_PROOF_MAX}}$`, optional: true },
           },
         },
       },

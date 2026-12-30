@@ -211,14 +211,15 @@ void test("an address under a repository's old name shows the map of the present
 
 void test("a list that cannot be read shows only its line, and a map already named is still drawn", async () => {
   const reading: RepositoryMapResponse = { ...DRAWABLE, refreshing: true };
-  await onHost({ rows: undefined, maps: { [OLD]: reading } }, `/architecture?repo=${encodeURIComponent(OLD)}`, async (page, asked) => {
+  await onHost({ rows: undefined, maps: { [OLD]: [reading, DRAWABLE] } }, `/architecture?repo=${encodeURIComponent(OLD)}`, async (page, asked) => {
     await stepUntil(page, node(page, "widget"));
     // A map that is taken down and drawn again would lose this mark.
     await page.locator("[data-architecture-map]").evaluate((drawn) => drawn.setAttribute("data-first-drawing", ""));
     // The recheck may already have run, so this waits for what was asked. The third list read follows the second map reply.
     while (asked.filter((entry) => entry === REPOSITORY_LIST_PATH).length < 3) await page.clock.runFor(10);
     await askSentinel(page);
-    await page.clock.runFor(100);
+    await page.clock.runFor(REFRESH_RECHECK_MS + 100);
+    await askSentinel(page);
     assert.equal(await page.locator("[data-first-drawing]").count(), 1);
     assert.equal(asked.filter((entry) => entry === mapAsk(OLD)).length, 2);
     await page.getByRole("link", { name: "Repositories" }).click();

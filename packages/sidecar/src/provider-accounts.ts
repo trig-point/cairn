@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerSignInEnded,
+  PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_REFUSED, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerSignInEnded,
   type ProviderAccountsRequest, type ProviderAccountsResult, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -11,6 +11,7 @@ import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { GatewayPause, GatewayWrite } from "./gateway-pause.ts";
 import { readSettingsJson, replySettings, savesCredentialsFromPage, verifySettingsOperator } from "./settings-http.ts";
+import { personCheckContentDigest, parsePersonProof, personCheckCompleted, requirePersonFor } from "./person-check-http.ts";
 
 /** Inside the connector's 60 s budget cap, and past a change's read, send and read, at 10 s each. */
 export const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 45_000;
@@ -77,17 +78,38 @@ export function createProviderAccountsDispatch({ relay, usage, authority, uplink
 export function createOperatorPostHandler<
   Request extends Readonly<{ balancer: string; op: string }>, Result extends Readonly<{ status: string; reason?: string }>,
 >(
-  config: CairnConfig["sidecar"], { path, schema, label, dispatch, poll }: Readonly<{
+  config: CairnConfig["sidecar"], { path, schema, label, dispatch, poll, guardedAction }: Readonly<{
     path: string;
     schema: Readonly<{ safeParse(value: unknown): { success: true; data: Request } | { success: false } }>;
     label: string;
     dispatch: (request: Request, live: () => boolean) => Promise<Result | undefined>;
+    guardedAction?: (request: Request) => string | undefined;
     /** An operation the page repeats every few seconds, so of its requests only an end is logged. */
     poll?: Readonly<{ op: Request["op"]; ended: (result: Result) => boolean }>;
   }>, verifier: AccessAssertionVerifier | undefined, onDiagnostic: (message: string) => void,
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   const refused = { error: `${label} request refused` };
   const diagnosticName = label.toLowerCase();
+
+  async function dispatchGuarded(request: IncomingMessage, input: Request, live: () => boolean) {
+    const action = config.hostMode === "local" ? guardedAction?.(input) : undefined;
+    if (action === undefined) return { result: await dispatch(input, live) };
+    const header = request.headers[PERSON_CHECK_PROOF_HEADER];
+    const proof = parsePersonProof(typeof header === "string" ? header : undefined);
+    if (header !== undefined && proof === undefined) return { refusal: "refused" };
+    let result: Result | undefined;
+    let expired = false;
+    const checked = await requirePersonFor(request, verifier, action, personCheckContentDigest(input), proof,
+      async personLive => {
+        result = await dispatch(input, () => {
+          if (!live()) return false;
+          expired = !personLive();
+          return !expired;
+        });
+      });
+    if (result === undefined && expired) return { refusal: PERSON_CHECK_REFUSED };
+    return personCheckCompleted(checked) ? { result } : { refusal: checked.outcome, message: "message" in checked ? checked.message : undefined };
+  }
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const live = await verifySettingsOperator(request, verifier);
@@ -102,7 +124,8 @@ export function createOperatorPostHandler<
     let outcome = "failed";
     let ended = false;
     try {
-      const result = await dispatch(parsed.data, live);
+      const { result, refusal, message } = await dispatchGuarded(request, parsed.data, live);
+      if (refusal !== undefined) { outcome = refusal; return replySettings(response, 403, { ...refused, reason: PERSON_CHECK_REFUSED, message }); }
       if (result === undefined || !live()) {
         outcome = "operator session ended";
         // 400 and 403 say nothing was sent. After a result it may have been, so the answer is 401.

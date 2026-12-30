@@ -3101,6 +3101,7 @@ export const corpusApprovalSchema = zod.object({
     "saveId": zod.string().regex(new RegExp("^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$", "u")),
     "rootId": zod.string().regex(new RegExp("^[a-f0-9]{64}$", "u")),
     "approvalRequired": zod.boolean(),
+    "personProof": zod.string().regex(new RegExp("^[\\s\\S]{1,4096}$", "u")).optional(),
   }).strict()]),
 }).strict();
 export const profileReadSchema = zod.object({

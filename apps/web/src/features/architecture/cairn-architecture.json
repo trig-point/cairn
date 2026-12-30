@@ -1227,7 +1227,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Local sign-in, device checks, recovery and sign-out",
+      "label": "Local sign-in, Settings confirmation and recovery",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -1244,6 +1244,14 @@
         {
           "path": "apps/web/src/features/transport/localSignInPersonCheck.ts",
           "symbol": "export async function answerSignInQuestion("
+        },
+        {
+          "path": "apps/web/src/features/person-check/ConfirmPerson.tsx",
+          "symbol": "export async function confirmPerson("
+        },
+        {
+          "path": "packages/sidecar/src/person-check-http.ts",
+          "symbol": "export function servePersonCheck("
         },
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",

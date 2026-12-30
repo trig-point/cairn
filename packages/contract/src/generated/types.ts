@@ -2979,6 +2979,7 @@ export type CorpusApprovalMessage = {
     saveId: string;
     rootId: string;
     approvalRequired: boolean;
+    personProof?: string | undefined;
   });
 };
 

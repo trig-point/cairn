@@ -490,6 +490,7 @@ export const configSchemaForHome = (home?: string) => zod
         resetNews: zod.boolean().optional(),
         // "local" serves only http://localhost:<port> without a domain or tunnel; absent means "web-address".
         hostMode: zod.enum(HOST_INSTALL_MODES).optional(),
+        localPersonCheckWithoutAuthenticator: zod.boolean().optional(),
         // Retired: accepted so an older config file still loads, and never read.
         laneAutoClose: zod.unknown().optional(),
         bindHost: zod.string().min(1),

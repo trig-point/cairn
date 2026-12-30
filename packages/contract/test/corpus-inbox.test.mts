@@ -385,6 +385,8 @@ void test("the approval request cannot carry an operator identity", () => {
     request: { op: "save", saveId: "02b50986-2eb6-4bac-af29-d4b3906948c8", rootId: "a".repeat(64), approvalRequired: false },
   };
   assert.deepEqual(parseClientMessage(request), request);
+  const withProof = { ...request, request: { ...request.request, personProof: '{"id":"answer","response":{}}' } };
+  assert.deepEqual(parseClientMessage(withProof), withProof);
   const accessIdentity = "supplied@cairn.invalid";
   for (const invalid of [{ ...request, accessIdentity }, { ...request, request: { ...request.request, accessIdentity } }]) {
     assert.throws(() => parseClientMessage(invalid), ZodError);
