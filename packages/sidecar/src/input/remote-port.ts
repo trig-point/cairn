@@ -369,7 +369,7 @@ export class RemoteInputPort implements DaemonInputPort {
         payload,
         admitted,
         deadline,
-        onLateAccepted === undefined ? undefined : confirmedLate,
+        confirmedLate,
         attachmentCall,
         correlationId,
       );

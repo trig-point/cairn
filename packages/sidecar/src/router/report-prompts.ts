@@ -397,16 +397,21 @@ export class ReportPrompts {
       return;
     }
     if (attempt.epoch === undefined) {
-      if (!this.noticeReadyToClaim(key, attempt)) return;
-      // One operator, one lease: a web view must not hold back the operator's own agents.
-      const lease = this.options.leases.claim({ nodeId, sessionId }, attempt.record.id, attempt.record.id, { takeover: operatorView });
-      if (lease.type !== "lease.granted") return;
-      attempt.epoch = lease.epoch;
-      attempt.epochs.add(lease.epoch);
-      if (currentLane(attempt.context)) attempt.context.send({ ...lease, nodeId, requestId });
+      this.claimForReport(key, attempt, operatorView);
       return;
     }
     this.deliver(key, attempt, attempt.epoch, occurrenceId);
+  }
+
+  private claimForReport(key: string, attempt: ReportAttempt, operatorView: boolean): void {
+    if (!this.noticeReadyToClaim(key, attempt)) return;
+    const { nodeId, sessionId, requestId } = attempt.message;
+    // One operator, one lease: a web view must not hold back the operator's own agents.
+    const lease = this.options.leases.claim({ nodeId, sessionId }, attempt.record.id, attempt.record.id, { takeover: operatorView });
+    if (lease.type !== "lease.granted") return;
+    attempt.epoch = lease.epoch;
+    attempt.epochs.add(lease.epoch);
+    if (currentLane(attempt.context)) attempt.context.send({ ...lease, nodeId, requestId });
   }
 
   private noticeReadyToClaim(key: string, attempt: ReportAttempt): boolean {

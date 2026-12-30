@@ -2686,7 +2686,7 @@ async function composeStartedSidecar(
       parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
     },
   });
-  for (const nodeId of removedBeforeRetries) retries.current.removeMachine(nodeId);
+  removedBeforeRetries.forEach(retries.current.removeMachine);
   removedBeforeRetries.clear();
   let closePromise: Promise<void> | undefined;
   return {
