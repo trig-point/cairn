@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { PERSON_CHECK_PATH, PERSON_CHECK_UNCHANGED, PERSON_CHECK_WEB_KEY_MISSING, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp,
   GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH,
   LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH } from "@cairn/contract";
+import { LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH } from "@cairn/contract/lifted-stops";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
 import { chromium, type Route, type WebSocketRoute } from "playwright";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
@@ -534,4 +535,56 @@ void test("cancelling GitHub app confirmation keeps the app and shows what happe
   assert.deepEqual(posts, []);
   assert.equal(await row(app).count(), 1);
   await tab.waitForFunction(() => document.activeElement?.textContent === "Confirm removal");
+});
+
+void test("stop confirmation works inside both lift dialogs and the start switch can save", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab } = await open(context, { apps: [], missingPersonKey: true });
+  const startStops = { state: "off", at: null, by: null };
+  const holds = { holds: [{ text: "Needs review", liftable: true }], unread: [], lifted: [], digest: "digest" };
+  const routeJson = (path: string, body: object) => tab.route(url => url.pathname === path, route => route.fulfill({ json: body }));
+  const refetch = Promise.withResolvers<void>();
+  const reading = { startStops, starts: "read", liftsState: "read", waiting: [], waitingPullRequests: [], lifts: [] };
+  let held = false;
+  await tab.route(url => url.pathname === LIFTED_STOPS_API_PATH, async route => {
+    if (held) await refetch.promise;
+    await route.fulfill({ json: reading });
+  });
+  context.after(() => refetch.resolve());
+  await routeJson(LIFT_TICKET_API_PATH, { ...holds, ticket: "CAI-1", subject: { kind: "start", connectionId: "work", issueId: "issue" } });
+  await routeJson(LIFT_PULL_REQUEST_API_PATH, { ...holds, repository: "owner/repo", number: 7,
+    subject: { kind: "merge", repository: "owner/repo", number: 7, targetBranch: "main", commit: "a".repeat(40) } });
+  let lifts = 0;
+  await tab.route(url => url.pathname === LIFT_STOP_API_PATH, route => { lifts++; return route.fulfill({ json: {} }); });
+  await routeJson(START_STOPS_SWITCH_API_PATH, { startStops: { ...startStops, state: "on" } });
+  await tab.goto(`${ORIGIN}/settings`);
+  const toggle = tab.getByRole("switch", { name: "Refuse starts that have to wait" });
+  await toggle.click();
+  const startPrompt = tab.getByRole("dialog", { name: "Confirm turning start stops on." });
+  await startPrompt.getByRole("button", { name: "Cancel" }).waitFor({ timeout: 5_000 });
+  held = true;
+  await startPrompt.getByRole("button", { name: "Cancel" }).click();
+  await tab.getByText(PERSON_CHECK_UNCHANGED).waitFor();
+  assert.equal(await toggle.isDisabled(), true);
+  refetch.resolve();
+  await tab.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Refuse starts that have to wait");
+  await toggle.click();
+  await startPrompt.getByRole("button", { name: "Continue" }).click();
+  await tab.waitForFunction(() => document.querySelector<HTMLInputElement>('input[role="switch"]:checked') !== null);
+
+  await tab.goto(`${ORIGIN}/operator-asks`);
+  for (const [name, value, index] of [["Ticket key", "CAI-1", 0], ["Pull request", "owner/repo#7", 1]] as const) {
+    await tab.getByLabel(name, { exact: true }).fill(value);
+    await tab.getByRole("button", { name: "Check", exact: true }).nth(index).click();
+    const outer = tab.getByRole("dialog", { name: `Lift stops on ${value}` });
+    await outer.getByLabel("Reason").fill("Confirmed");
+    await outer.getByRole("button", { name: "Lift" }).click();
+    const prompt = tab.getByRole("dialog", { name: /^Confirm lifting/u });
+    await prompt.getByRole("button", { name: "Continue" }).waitFor();
+    await tab.keyboard.press("Escape");
+    await outer.getByText(PERSON_CHECK_UNCHANGED).waitFor({ timeout: 5_000 });
+    await outer.getByRole("button", { name: "Lift" }).click();
+    await prompt.getByRole("button", { name: "Continue" }).click();
+    await outer.waitFor({ state: "hidden" });
+  }
+  assert.equal(lifts, 2);
 });

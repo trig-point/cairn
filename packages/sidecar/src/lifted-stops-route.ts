@@ -316,7 +316,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     }
   }
 
-  type Guard = (action: string, fields: object, save: () => void) => Promise<void>;
+  type Guard = (action: string, fields: object, save: (live: () => boolean) => void | Promise<void>) => Promise<void>;
 
   async function liftStart(
     sent: Readonly<{ ticket: string; subject: StartStopSubject; digest: string; why: string }>,
@@ -327,15 +327,16 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     const ticket = normalizeTicketKey(sent.ticket);
     if (ticket === undefined) return replySettings(response, 400, { error: "Give a reason of 1 to 1000 characters" });
     const { subject: shown, digest, why } = sent;
-    const read = await readTicket(ticket);
-    const { view, left, canLift } = judge(ticket, read);
-    const { subject } = read;
-    const changed = () => replySettings(response, 409, { refused: "changed", view });
-    if (subject === undefined || subject.issueId !== shown.issueId || subject.connectionId !== shown.connectionId) return changed();
-    // A second click shows the digest of a lift in force; anything else that differs has changed.
-    const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === digest);
-    if (again === undefined && (!canLift || view.digest !== digest)) return changed();
-    return guard(LIFT_STOP, sent, () => {
+    return guard(LIFT_STOP, sent, async live => {
+      const read = await readTicket(ticket);
+      const { view, left, canLift } = judge(ticket, read);
+      const { subject } = read;
+      const changed = () => replySettings(response, 409, { refused: "changed", view });
+      if (subject === undefined || subject.issueId !== shown.issueId || subject.connectionId !== shown.connectionId) return changed();
+      // A second click shows the digest of a lift in force; anything else that differs has changed.
+      const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === digest);
+      if (again === undefined && (!canLift || view.digest !== digest)) return changed();
+      if (!live()) return replySettings(response, 403, personWriteRefusal);
       const stored = again ?? store.lift({ subject, ticket, why, by: access.email, reasons: left });
       if (stored === undefined) return changed();
       replySettings(response, 200, { lift: stored });
@@ -348,19 +349,20 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     access: VerifiedOperatorAccess,
     guard: Guard,
   ): Promise<void> {
-    const read = options.readPull?.();
-    if (read === undefined) return replySettings(response, 503, { error: "Pull request stops can't be read" });
-    const shown = sent.subject;
-    const repository = shown.repository.toLowerCase();
-    const reading = await read(repository, shown.number);
-    if (reading.kind === "not-read") return replySettings(response, 503, { error: "Pull request stops can't be read" });
-    const { view, subject, entries, rawReasons, factsAt, canLift } = judgePullRequest(repository, shown.number, reading);
-    const changed = () => replySettings(response, 409, { refused: "changed", view });
-    if (!sameMergeSubject(subject, repository, shown)) return changed();
-    // A second click shows the digest of a lift in force; anything else that differs has changed.
-    const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === sent.digest);
-    if (again === undefined && (!canLift || view.digest !== sent.digest)) return changed();
-    return guard(LIFT_STOP, sent, () => {
+    return guard(LIFT_STOP, sent, async live => {
+      const read = options.readPull?.();
+      if (read === undefined) return replySettings(response, 503, { error: "Pull request stops can't be read" });
+      const shown = sent.subject;
+      const repository = shown.repository.toLowerCase();
+      const reading = await read(repository, shown.number);
+      if (reading.kind === "not-read") return replySettings(response, 503, { error: "Pull request stops can't be read" });
+      const { view, subject, entries, rawReasons, factsAt, canLift } = judgePullRequest(repository, shown.number, reading);
+      const changed = () => replySettings(response, 409, { refused: "changed", view });
+      if (!sameMergeSubject(subject, repository, shown)) return changed();
+      // A second click shows the digest of a lift in force; anything else that differs has changed.
+      const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === sent.digest);
+      if (again === undefined && (!canLift || view.digest !== sent.digest)) return changed();
+      if (!live()) return replySettings(response, 403, personWriteRefusal);
       const stored = again ?? store.liftMerge({ subject, why: sent.why, by: access.email, entries });
       if (stored === undefined) return changed();
       if (again === undefined) {
@@ -452,7 +454,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     if (request.method === "POST" && verifier?.localSignIn !== true && origin !== undefined && request.headers.origin === origin) {
       const guard: Guard = async (action, fields, save) => {
         if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
-        const checked = await checkPersonRequest(request, verifier, action, fields, () => Promise.resolve(save()), [origin]);
+        const checked = await checkPersonRequest(request, verifier, action, fields, live => Promise.resolve(save(live)), [origin]);
         if (!personCheckCompleted(checked)) replySettings(response, 403, personWriteRefusal);
       };
       const posted = handlePost(url.path, request, response, access, guard);

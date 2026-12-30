@@ -22,7 +22,7 @@ export function startStopsMutationOptions(
   return {
     mutationKey: startStopsMutationKey,
     networkMode: "always" as const,
-    mutationFn: save,
+    mutationFn: (enabled: boolean) => save(enabled),
     onSuccess: (startStops: StartStopsSwitch) => {
       queryClient.setQueryData<LiftedStops>(
         liftKeys.all(),

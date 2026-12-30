@@ -151,7 +151,10 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
         if (!(error instanceof Error)) throw error;
       }
       const summary = providerKeyNotice(request, result, view.reasons, check?.enrolled);
-      setTold(check?.notice === undefined ? summary : `${summary}. ${check.notice}`);
+      const refused = result?.status === "unavailable" && result.reason === PERSON_CHECK_REFUSED;
+      const extra = refused || result?.message !== undefined ? undefined : check?.notice;
+      setTold(extra === undefined ? summary : `${summary.replace(/\.$/u, "")}. ${extra}`);
+      if (refused) return;
       onSent?.();
       // Drops the list from before the send, and any read of it still under way.
       void client.resetQueries({ queryKey });

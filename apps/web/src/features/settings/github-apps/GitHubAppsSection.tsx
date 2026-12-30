@@ -5,7 +5,7 @@ import {
   CHANGE_GITHUB_APP, PERSON_CHECK_UNCHANGED, githubAppChangeSchema, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, githubAppBeginSchema, githubAppListSchema, githubAppSavedSchema, githubAppStatusListSchema,
   type GitHubApp, type GitHubAppChange, type GitHubAppStatus,
 } from "@cairn/contract";
-import { confirmPersonHeaders } from "../../person-check/index.ts";
+import { confirmPersonHeaders, PersonConfirmationCancelled } from "../../person-check/index.ts";
 import { Button } from "../../../shared/ui/button.tsx";
 import {
   ChangeNotice, CredentialSection, CredentialSignIn, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
@@ -176,7 +176,7 @@ function GitHubAppsEditor(): React.JSX.Element {
       sendToGitHub(action, manifest);
     } catch (error) {
       console.warn("GitHub app not started", error);
-      setNotice(error instanceof Error && knownErrors.has(error.message) ? error.message : "Could not start the GitHub app");
+      setNotice(error instanceof PersonConfirmationCancelled || (error instanceof Error && knownErrors.has(error.message)) ? error.message : "Could not start the GitHub app");
     } finally {
       setStarting(false);
     }

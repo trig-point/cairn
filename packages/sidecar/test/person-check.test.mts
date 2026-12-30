@@ -14,7 +14,7 @@ import type { AccessAssertionVerifier } from "../src/access/index.ts";
 import { openPersonChecks, type LocalCaller } from "../src/person-check.ts";
 import { localPersonCaller, requirePersonFor } from "../src/person-check-http.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
-import { ALLOWED_ORIGIN } from "./helpers.mts";
+import { ALLOWED_ORIGIN, UNTRUSTED_ORIGIN } from "./helpers.mts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { openPersonCheckStore, savePersonRecoveryPermit, savePersonSetupPermit, usePersonRecoveryPermit, type PersonState } from "../src/person-check-store.ts";
 
@@ -77,7 +77,7 @@ async function fixture(context: TestContext) {
   request.headers.origin = ORIGIN;
   const access = { email: "local", localOwnerId: "first-browser", expiresAt: Date.now() + 48 * HOUR };
   const verifier = (withoutAuthenticator = false): AccessAssertionVerifier => ({
-    localSignIn: true, ownOrigin: () => ORIGIN, personChecks: open(withoutAuthenticator),
+    localSignIn: true, localPersonCheck: true, ownOrigin: () => ORIGIN, personChecks: open(withoutAuthenticator),
     verify: () => Promise.resolve({ kind: "identity", email: access.email, operatorAccess: access }),
   });
   const caller: LocalCaller = {
@@ -295,7 +295,7 @@ void test("a saved key recreates the latch and missing person state is refused",
     createdAt: host.time.value, usedAt: host.time.value,
   }] }));
   const open = () => openLocalSignIns({
-    path: signInPath, personCheckPath: host.path, authToken: undefined,
+    path: signInPath, personCheckPath: host.path, authToken: undefined, requirePersonAtSignIn: true,
     origin: () => ORIGIN, address: () => ORIGIN, claim: () => Promise.resolve(undefined),
   });
   const signIns = await open();
@@ -541,6 +541,8 @@ void test("replacement rechecks the current permit at commit and removes only th
 
 void test("a first web-address key activates after 24 hours and binds the exact signed-in write", async context => {
   const host = await fixture(context);
+  await host.seed({ everActive: true, keys: [key], events: [] });
+  assert.equal((await host.open().question(host.caller, ACTION, CONTENT)).outcome, "challenge");
   const origin = ALLOWED_ORIGIN;
   const access = { email: "operator", assertion: "first", expiresAt: Date.now() + HOUR };
   const caller = { origin, signIn: hash(access.assertion).toString("hex"), live: () => true };
@@ -571,4 +573,13 @@ void test("a first web-address key activates after 24 hours and binds the exact 
     assert.equal(result.outcome, Object.keys(changed).length === 0 ? "verified" : "refused");
   }
   assert.equal(write.mock.callCount(), 3);
+  const renamed = new URL(UNTRUSTED_ORIGIN);
+  const moved = openPersonChecks(host.path, () => host.time.value, undefined, false, renamed.origin);
+  const nextCaller = { ...caller, origin: renamed.origin };
+  assert.equal((await moved.question(nextCaller, ACTION, CONTENT)).outcome, "no-web-key");
+  assert.equal((await moved.write(nextCaller, ACTION, CONTENT, undefined, write)).outcome, "written-unchecked");
+  assert.equal((await moved.webRegistration(nextCaller)).outcome, "challenge");
+  assert.equal((await checks.question(caller, ACTION, CONTENT)).outcome, "challenge");
+  await rm(host.path);
+  assert.equal((await checks.question(caller, ACTION, CONTENT)).outcome, "damaged");
 });

@@ -6,13 +6,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { once } from "node:events";
+import { WebSocket } from "ws";
 import { chromium } from "playwright";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_DAMAGED, PROVIDER_KEYS_PATH, PERSON_CHECK_PATH, PERSON_CHECK_NO_AUTHENTICATOR, SAVE_PROVIDER_KEY, PERSON_CHECK_UNCHANGED, parseClientMessage, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_DAMAGED, PROVIDER_KEYS_PATH, PERSON_CHECK_PATH, PERSON_CHECK_REFUSED, PERSON_CHECK_NO_AUTHENTICATOR, SAVE_PROVIDER_KEY, PERSON_CHECK_UNCHANGED, parseClientMessage, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS, PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL } from "@cairn/contract";
 import { decodeSocketText } from "@cairn/contract/fleet";
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
+import { runClientHello } from "../src/handshake/hello.ts";
+import type { SidecarConnection } from "../src/sidecar.ts";
 import { openPersonChecks } from "../src/person-check.ts";
 import { savePersonRecoveryPermit, savePersonSetupPermit } from "../src/person-check-store.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN } from "../test/helpers.mts";
@@ -312,7 +316,7 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
     const page = await browser.newPage();
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
       options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true },
     });
     const minted = await fetch(origin + LOCAL_SIGN_IN_CODE_PATH, { method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` } });
@@ -349,7 +353,7 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
       await dialog.getByRole("button", { name: "Set up device key" }).click();
       await posted.promise;
       await page.keyboard.press("Escape");
-      await page.getByText("Settings change cancelled. Device key setup may have finished.", { exact: true }).waitFor();
+      await page.getByText("Change cancelled. Device key setup may have finished.", { exact: true }).waitFor();
       assert.deepEqual(saved, []);
     } finally { release.resolve(); }
     await replied.promise;
@@ -359,13 +363,13 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
     await dialog.getByRole("button", { name: "Set up device key" }).click();
     await dialog.getByRole("button", { name: "Verify" }).waitFor();
     assert.deepEqual(saved, []);
-    await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: false });
+    await page.route(`**${PROVIDER_KEYS_PATH}`, route => route.request().method() === "POST"
+      ? route.fulfill({ status: 403, json: { reason: PERSON_CHECK_REFUSED } }) : route.fallback());
     await dialog.getByRole("button", { name: "Verify" }).click();
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    await page.getByText(PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, { exact: true }).waitFor();
+    await page.getByText("Device key saved. Provider key save cancelled.", { exact: true }).waitFor();
+    await page.unroute(`**${PROVIDER_KEYS_PATH}`);
     await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "OpenAI API key");
     assert.deepEqual(saved, []);
-    await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: true });
     expireAtDispatch = true;
     await open(key);
     await dialog.getByRole("button", { name: "Verify" }).click();
@@ -501,7 +505,9 @@ void test("the web address registers a virtual device key and requires it after 
   const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
   let now = Date.now();
   const saved: string[] = [];
+  const connected = Promise.withResolvers<SidecarConnection>();
   const handle = await startHandshakeTestSidecar({ ...config, allowedOrigins: [origin], access: { ...config.access!, operatorEmail: operator } }, {
+    onConnection: connected.resolve,
     accessKeySet: createLocalJWKSet({ keys: [key] }), personWebOrigin: origin,
     localSignIns: { path: join(home, LOCAL_SIGN_IN_FILE_NAME), personCheckPath: join(home, PERSON_CHECK_FILE_NAME), now: () => now },
     providerKeys: { onDiagnostic: context.diagnostic.bind(context), dispatch: (request, live) => {
@@ -511,6 +517,15 @@ void test("the web address registers a virtual device key and requires it after 
     } },
   });
   context.after(() => closeTestSidecar(handle));
+  const socket = new WebSocket(`ws://localhost:${handle.address.port}/ws`, SIDECAR_AUTH_SUBPROTOCOL, {
+    origin, headers: { "cf-access-jwt-assertion": assertion },
+  });
+  context.after(() => socket.terminate());
+  await once(socket, "open");
+  await runClientHello(socket, { requestId: "web-person", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+    capabilities: [], timeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS });
+  const check = (await connected.promise).personWriteCheck;
+  assert.ok(check);
   const browser = await chromium.launch({ headless: true, env: { HOME: home, TMPDIR: home, PATH: process.env.PATH } });
   context.after(() => browser.close());
   const page = await browser.newPage();
@@ -552,5 +567,12 @@ void test("the web address registers a virtual device key and requires it after 
   const question = (await post(PERSON_CHECK_PATH, fields)).reply;
   assert.equal(question.outcome, "challenge");
   assert.equal((await post(PROVIDER_KEYS_PATH, input, { id: question.id, response: await credential(question.options, false) })).status, 200);
+  const socketQuestion = (await post(PERSON_CHECK_PATH, fields)).reply;
+  assert.equal(socketQuestion.outcome, "challenge");
+  const socketProof = { id: socketQuestion.id, response: await credential(socketQuestion.options, false) as AuthenticationResponseJSON };
+  const socketWrite = context.mock.fn(() => Promise.resolve());
+  assert.equal((await check(fields.action, fields.content, socketProof, socketWrite)).outcome, "verified");
+  assert.equal(socketWrite.mock.callCount(), 1);
+  assert.equal((await check(fields.action, fields.content, undefined, socketWrite)).outcome, "required");
   assert.equal(saved.length, 2);
 });

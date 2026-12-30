@@ -41,7 +41,7 @@ const fingerprint = (intent: Intent): string => JSON.stringify([intent.kind, int
 
 export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (message: string) => void, withoutAuthenticator = false, webOrigin?: string) {
   const rpId = webOrigin === undefined ? LOCAL_RP : new URL(webOrigin).hostname;
-  const withState = openPersonCheckStore(path, now);
+  const withState = openPersonCheckStore(path, now, undefined, webOrigin === undefined ? undefined : rpId);
   const challenges = new Map<string, Challenge>();
   let generation = 0;
   const report = (error: unknown): void => onDiagnostic?.(`Person check failed (${error instanceof Error ? error.name : "unknown error"})`);

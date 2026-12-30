@@ -46,6 +46,7 @@ export type AccessVerificationOutcome =
 
 export interface AccessAssertionVerifier {
   readonly localSignIn?: true;
+  readonly localPersonCheck?: boolean;
   readonly personWebOrigin?: string;
   readonly personChecks?: PersonChecks;
   readonly localSignInRow?: (ownerId: string) => LocalSignInRow | undefined;

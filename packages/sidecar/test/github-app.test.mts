@@ -154,7 +154,7 @@ void test("GitHub app begin uses a person's address and keeps the longest name w
 void test("local Settings registers the workflow callback and saves both kinds of GitHub app", async () => {
   const origin = "http://localhost:4319";
   const verifier = {
-    localSignIn: true as const, personChecks: openPersonChecks(join(directory, "local-person.json"), Date.now, undefined, true), ownOrigin: () => origin, ownAddress: () => origin,
+    localSignIn: true as const, localPersonCheck: true, personChecks: openPersonChecks(join(directory, "local-person.json"), Date.now, undefined, true), ownOrigin: () => origin, ownAddress: () => origin,
     verify: () => Promise.resolve({ kind: "identity" as const, email: TEST_OPERATOR_ACCESS.email, operatorAccess: { ...TEST_OPERATOR_ACCESS, localOwnerId: "owner" } }),
   };
   await using({ verifier, ownOrigin: origin }, async ({ send, begin, finish }) => {
@@ -173,7 +173,7 @@ function expiringLocalOperator() {
   const origin = "http://localhost:4319";
   const operatorAccess = { ...TEST_OPERATOR_ACCESS, localOwnerId: "owner" };
   const verifier = {
-    localSignIn: true as const, personChecks: openPersonChecks(join(directory, "local-person.json"), Date.now, undefined, true), ownOrigin: () => origin, ownAddress: () => origin,
+    localSignIn: true as const, localPersonCheck: true, personChecks: openPersonChecks(join(directory, "local-person.json"), Date.now, undefined, true), ownOrigin: () => origin, ownAddress: () => origin,
     verify: () => Promise.resolve({ kind: "identity" as const, email: operatorAccess.email, operatorAccess }),
   };
   return { options: { verifier, ownOrigin: origin }, end: () => { operatorAccess.expiresAt = 0; } };
@@ -684,5 +684,24 @@ void test("GitHub app begin and removal require the active key while finish uses
     assert.deepEqual(await send({ operation: "begin", kind: "checks", owner: "other" }), refused);
     assert.deepEqual(await send({ operation: "remove", appId: 77 }), refused);
     assert.equal(saved.state.writes.length, 1);
+  });
+});
+
+
+void test("GitHub app removal rechecks the sign-in at the vault commit", async () => {
+  const signIn = expiringLocalOperator();
+  const stored = memoryVault();
+  await using({ ...signIn.options, vault: stored }, async ({ begin, finish, send }) => {
+    assert.equal((await finish(await begin())).status, 200);
+    const before = stored.state.value;
+    const write = stored.vault.write;
+    Object.assign(stored.vault, { write: async (value: string, check?: () => void) => {
+      await Promise.resolve();
+      signIn.end();
+      check?.();
+      await write(value);
+    } });
+    assert.equal((await send({ operation: "remove", appId: 77 })).status, 403);
+    assert.equal(stored.state.value, before);
   });
 });

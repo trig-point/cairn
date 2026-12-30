@@ -454,13 +454,15 @@ export class GitHubAppRoutes {
   }
 
   async #save(kind: Kind, rows: readonly Row[], live: () => boolean): Promise<"saved" | "signed-out" | "failed"> {
+    const expired = new Error("Operator sign-in required");
     try {
       return await this.#inVault(kind, async () => {
         if (!live()) return "signed-out";
-        await this.#stores[kind].vault.write(JSON.stringify(rows));
+        await this.#stores[kind].vault.write(JSON.stringify(rows), () => { if (!live()) throw expired; });
         return "saved";
       });
     } catch (error) {
+      if (error === expired || (error instanceof ConfigPublicationError && error.cause === expired)) return "signed-out";
       const outcome = error instanceof ConfigPublicationError ? error.outcome : error instanceof Error ? error.name : "unknown";
       this.#dependencies.diagnostics(`GitHub app save failed: ${outcome}`);
       return "failed";

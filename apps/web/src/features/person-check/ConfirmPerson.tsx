@@ -1,9 +1,10 @@
 import {
-  LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_WEB_KEY_MISSING, PERSON_CHECK_NO_AUTHENTICATOR, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_SETUP_MS, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_UNCHANGED,
+  PERSON_CHECK_WEB_KEY_SAVED, LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_WEB_KEY_MISSING, PERSON_CHECK_NO_AUTHENTICATOR, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_SETUP_MS, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_UNCHANGED,
   personCheckContent, requestPersonCheck, type PersonCheckAnswer, type PersonCheckReply,
 } from "@cairn/contract";
 import { createRoot } from "react-dom/client";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { Dialog } from "radix-ui";
 import { Button } from "../../shared/ui/button.tsx";
 
 type Result = { kind: "passed"; proof?: string; notice?: string; enrolled?: boolean } | { kind: "cancelled"; notice: string };
@@ -39,7 +40,6 @@ async function enrollKey(request: { permit: string } | { action: "register-web-k
 function ConfirmPerson({ text, first, start, finish }: Readonly<{
   text: string; first: PersonCheckReply; start: () => Promise<PersonCheckReply>; finish: (result: Result) => void;
 }>) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const controller = useRef<AbortController | null>(null);
   const [reply, setReply] = useState(first);
   const [busy, setBusy] = useState(false);
@@ -49,21 +49,19 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
   const setupPending = useRef(false);
   const cancellationNotice = () => {
     if (enrolled.current) return PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED;
-    if (setupPending.current) return "Settings change cancelled. Device key setup may have finished.";
+    if (setupPending.current) return "Change cancelled. Device key setup may have finished.";
     return reply.message ?? PERSON_CHECK_UNCHANGED;
   };
-  const cancel = () => finish({ kind: "cancelled", notice: cancellationNotice() });
-
-  useEffect(() => {
-    const panel = dialog.current;
-    panel?.showModal();
-    return () => { controller.current?.abort(); panel?.close(); };
-  }, []);
+  const cancel = () => {
+    controller.current?.abort();
+    finish({ kind: "cancelled", notice: cancellationNotice() });
+  };
 
   const enroll = reply.outcome === "no-key";
   const webMissing = reply.outcome === "no-web-key";
   const unchecked = webMissing || reply.outcome === "no-authenticator";
   const missing = webMissing ? PERSON_CHECK_WEB_KEY_MISSING : PERSON_CHECK_NO_AUTHENTICATOR;
+  const notice = webMissing && enrolled.current ? PERSON_CHECK_WEB_KEY_SAVED : missing;
   const assertion = question(reply);
 
   async function verify() {
@@ -95,9 +93,11 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
   }
 
   return (
-    <dialog ref={dialog} aria-label={text} onClose={cancel} onCancel={(event) => { event.preventDefault(); cancel(); }}
-      className="m-auto max-w-sm space-y-3 rounded-lg bg-surface p-6 text-ink backdrop:bg-black/60">
-      <p>{text}</p>
+    <Dialog.Root open onOpenChange={open => { if (!open) cancel(); }}>
+      <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/60" />
+      <Dialog.Content aria-describedby={undefined} onCloseAutoFocus={event => event.preventDefault()}
+        className="fixed left-1/2 top-1/2 z-[60] w-max max-w-sm -translate-x-1/2 -translate-y-1/2 space-y-3 rounded-lg bg-surface p-6 text-ink">
+      <Dialog.Title>{text}</Dialog.Title>
       {enroll ? <>
         <p>Run <code>{LOCAL_SIGN_IN_COMMAND} {PERSON_CHECK_RECOVERY_FLAG}</code> on the host.</p>
         <p>After setup, close this dialog and try again.</p>
@@ -105,20 +105,33 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
         <label className="grid gap-1">Setup permit <input type="password" autoComplete="off" value={permit}
           className="rounded border border-border-strong bg-surface px-2 py-1" onChange={(event) => setPermit(event.currentTarget.value)} /></label>
       </> : null}
-      {unchecked ? <p role="status">{missing}</p> : null}
+      {unchecked ? <p role="status">{notice}</p> : null}
       {!enroll && !unchecked && assertion === undefined ? <p role="status">{reply.message ?? PERSON_CHECK_UNCHANGED}</p> : null}
       {error === undefined ? null : <p role="alert">{error}</p>}
       <div className="flex gap-2">
-        {unchecked ? <Button disabled={busy} onClick={() => finish({ kind: "passed", notice: missing, enrolled: enrolled.current })}>Continue</Button> : null}
+        {unchecked ? <Button disabled={busy} onClick={() => finish({ kind: "passed", notice, enrolled: enrolled.current })}>Continue</Button> : null}
         {enroll || (webMissing && reply.pending !== true) || assertion !== undefined ? <Button disabled={busy || (enroll && permit.trim() === "")}
           onClick={() => { void verify(); }}>{enroll || webMissing ? "Set up device key" : "Verify"}</Button> : null}
         <Button variant="outline" onClick={cancel}>Cancel</Button>
       </div>
-    </dialog>
+      </Dialog.Content>
+    </Dialog.Root>
   );
 }
 
-export async function confirmPerson(text: string, action: string, fields: object): Promise<Result> {
+function restoreFocusWhenEnabled(element: HTMLElement) {
+  const observer = new MutationObserver(restore);
+  function restore() {
+    const focused = document.activeElement;
+    if (focused === document.body && element.isConnected && element.matches(":disabled")) return;
+    observer.disconnect();
+    if (focused === document.body && element.isConnected) element.focus();
+  }
+  observer.observe(document.body, { attributes: true, attributeFilter: ["disabled"], childList: true, subtree: true });
+  requestAnimationFrame(restore);
+}
+
+export async function confirmPerson(text: string, action: string, fields: object, restoreWhenEnabled = false): Promise<Result> {
   const focused = document.activeElement;
   try {
     const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(personCheckContent(fields)));
@@ -137,9 +150,7 @@ export async function confirmPerson(text: string, action: string, fields: object
           root.unmount();
           container.remove();
           resolve(result);
-          if (result.kind === "cancelled" && focused instanceof HTMLElement) requestAnimationFrame(() => {
-            if (document.activeElement === document.body) focused.focus();
-          });
+          if (restoreWhenEnabled && result.kind === "cancelled" && focused instanceof HTMLElement) restoreFocusWhenEnabled(focused);
         });
       }} />);
     });

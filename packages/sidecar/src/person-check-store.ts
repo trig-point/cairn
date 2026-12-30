@@ -23,6 +23,8 @@ export type PersonState = {
   setup?: Setup;
 };
 
+type PersonFile = PersonState & { web?: Record<string, PersonState> };
+
 export const personDigest = (value: string): string => createHash("sha256").update(value).digest("base64url");
 async function withRecoveryPermit<Result>(stateDirectory: string, operation: () => Promise<Result>): Promise<Result> {
   const lock = await tryTakeRunLock(join(stateDirectory, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME));
@@ -135,18 +137,21 @@ async function readLatch(path: string): Promise<true | undefined | Error> {
   }
 }
 
-function parseState(text: string | undefined | Error): PersonState | undefined | Error {
+function parseState(text: string | undefined | Error): PersonFile | undefined | Error {
   if (typeof text !== "string") return text;
   try {
     const state: unknown = JSON.parse(text);
-    if (valid(state)) return state;
+    if (valid(state)) {
+      const { web } = state as PersonFile;
+      if (web === undefined || (object(web) && Object.values(web).every(valid))) return state;
+    }
   } catch (cause) {
     return new DamagedPersonCheckFile("Invalid person check file", { cause });
   }
   return new DamagedPersonCheckFile("Invalid person check file");
 }
 
-function reconcileState(latch: true | undefined | Error, file: PersonState | undefined | Error): PersonState {
+function reconcileState(latch: true | undefined | Error, file: PersonFile | undefined | Error): PersonFile {
   if (latch instanceof Error) throw new PersonCheckLatchError(latch.message, { cause: latch });
   if (file instanceof Error) throw file;
   if (latch !== undefined && file?.everActive !== true) {
@@ -180,8 +185,9 @@ export async function savePersonSetupPermit(path: string, now: number, operation
   return permit;
 }
 
-export function openPersonCheckStore(path: string, now: () => number, write = writeOwnerOnlyFile) {
-  const latchPath = join(dirname(path), PERSON_CHECK_LATCH_FILE_NAME);
+export function openPersonCheckStore(path: string, now: () => number, write = writeOwnerOnlyFile, webRp?: string) {
+  const scope = webRp === undefined ? undefined : personDigest(webRp);
+  const latchPath = join(dirname(path), scope === undefined ? PERSON_CHECK_LATCH_FILE_NAME : `${PERSON_CHECK_LATCH_FILE_NAME}.${scope}`);
   let writing = Promise.resolve();
   return function withState<Result>(run: (state: PersonState, save: () => Promise<void>) => Promise<Result>): Promise<Result> {
     const previous = writing;
@@ -189,7 +195,12 @@ export function openPersonCheckStore(path: string, now: () => number, write = wr
     writing = new Promise<void>(resolve => { release = resolve; });
     return previous.then(async () => {
       const latch = await readLatch(latchPath);
-      const state = reconcileState(latch, parseState(await readText(path)));
+      const parsed = parseState(await readText(path));
+      const file = scope === undefined ? reconcileState(latch, parsed) : reconcileState(undefined, parsed);
+      const legacyKeys = scope === undefined ? [] : file.keys.filter(key => key.rpId === webRp);
+      const saved = scope === undefined ? file : file.web?.[scope] ??
+        (legacyKeys.length === 0 ? undefined : { ...empty(), everActive: true, keys: legacyKeys });
+      const state = reconcileState(latch, saved);
       let needsLatch = latch === undefined;
       const confirmActivation = async (): Promise<void> => {
         if (state.everActive && needsLatch) {
@@ -202,7 +213,8 @@ export function openPersonCheckStore(path: string, now: () => number, write = wr
         await confirmActivation();
       }
       const save = async (): Promise<void> => {
-        await write(path, JSON.stringify(state));
+        if (scope !== undefined) file.web = { ...file.web, [scope]: state };
+        await write(path, JSON.stringify(file));
         await confirmConfigFileSurvives(path);
         await confirmActivation();
       };

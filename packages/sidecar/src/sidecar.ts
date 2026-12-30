@@ -72,7 +72,7 @@ import { replySettings } from "./settings-http.ts";
 import { createStaticWebHandler } from "./static-web.ts";
 import { openPersonChecks } from "./person-check.ts";
 import { openLocalSignIns, type LocalSignIn, type LocalSignInOptions, type LocalSignIns } from "./local-sign-in.ts";
-import { requirePersonForCaller, servePersonCheck, webPersonCaller, type PersonWriteCheck } from "./person-check-http.ts";
+import { personCheckEnabled, requirePersonForCaller, servePersonCheck, webPersonCaller, type PersonWriteCheck } from "./person-check-http.ts";
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
 import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
 
@@ -536,7 +536,8 @@ function signedInSocket(
   };
   const personWriteCheck: PersonWriteCheck = (action, content, proof, write) =>
     requirePersonForCaller(verifier?.personChecks, caller, action, content, proof, write);
-  return { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked, personWriteCheck,
+  return { identity: { ownerId: localSignIn.ownerId }, revoked: localSignIn.revoked,
+    personWriteCheck: personCheckEnabled(verifier) ? personWriteCheck : undefined,
     ...(onChange === undefined ? {} : { onLocalSignInsChanged: onChange }) };
 }
 

@@ -77,7 +77,7 @@ export async function requirePersonFor(
   proof: PersonCheckProof | undefined, write: (live: () => boolean) => Promise<void>, allowedOrigins: readonly string[] = [],
 ) {
   if (verifier === undefined || request.headers.authorization !== undefined) return { outcome: "refused" } as const;
-  if (verifier.localSignIn !== true && verifier.personWebOrigin === undefined) {
+  if (!personCheckEnabled(verifier)) {
     const live = await verifySettingsOperator(request, verifier);
     const configured = request.headers.origin?.startsWith("https://") === true ? allowedOrigins : [];
     if (!await savesFromPage(request, configured, verifier) || !live()) return { outcome: "refused" } as const;
@@ -88,6 +88,10 @@ export async function requirePersonFor(
   return requirePersonForCaller(verifier.personChecks, caller, action, content, proof, write);
 }
 
+export function personCheckEnabled(verifier: AccessAssertionVerifier | undefined): boolean {
+  return verifier?.personWebOrigin !== undefined || verifier?.localPersonCheck === true;
+}
+
 export function servePersonCheck(
   request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined, local: boolean,
   report: ((message: string) => void) | undefined,
@@ -96,7 +100,7 @@ export function servePersonCheck(
   const refused = () => replySettings(response, 403, { outcome: "refused" });
   void (async () => {
     if (request.method !== "POST") return refused();
-    if (!local && verifier?.personWebOrigin === undefined) return replySettings(response, 200, { outcome: "not-local" });
+    if (!personCheckEnabled(verifier)) return replySettings(response, 200, { outcome: "not-local" });
     if (local && !directLoopbackRequest(request, { originCheckedSeparately: true })) return refused();
     const caller = await pagePersonCaller(request, verifier);
     const checks = verifier?.personChecks;

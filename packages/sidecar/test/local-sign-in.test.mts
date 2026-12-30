@@ -1107,3 +1107,17 @@ void test("an end that arrives while another write fails keeps the file until it
   assert.deepEqual(world.held.stood, [true, true], "the file was removed before the end was tried");
   await assert.rejects(stat(world.path), { code: "ENOENT" });
 });
+
+
+void test("fleet local sign-in leaves person confirmation off for both HTTP and sockets", async context => {
+  const world = await host(context, { personCheck: "public" });
+  const signIn = await world.signIn();
+  const page = await openPage(world.handle, signIn);
+  context.after(() => page.socket.terminate());
+  await waitForTestCondition(() => world.connections.length === 1, "person hello");
+  assert.equal(world.connections[0]?.personWriteCheck, undefined);
+  const reply = await world.call(PERSON_CHECK_PATH, { method: "POST", headers: {
+    origin: world.local, [LOCAL_SIGN_IN_HEADER]: signIn, "content-type": "application/json",
+  }, body: "{}" });
+  assert.deepEqual(await reply.json(), { outcome: "not-local" });
+});

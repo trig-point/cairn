@@ -44,6 +44,7 @@ type World = {
   reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; workBegan?: boolean;
   whileReading?: () => Promise<void> | void; blockFile?: true; noLinear?: true; pulls?: Record<string, PullWorld>;
   personKey?: true;
+  beforePerson?: () => void;
   holdReanswer?: Promise<void>; reanswerOutcome?: FreshPullReading; now?: () => number;
 };
 
@@ -116,8 +117,15 @@ async function host(context: TestContext, world: World) {
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, ...(world.personKey ? { personWebOrigin: ALLOWED_ORIGIN,
-      localSignIns: { path: join(root, "sign-ins.json"), personCheckPath } } : {}), liftedStops: (request, response, verifier) => route(request, response,
-      request.headers["x-local-sign-in-host"] === undefined ? verifier : { verify: (headers) => verifier!.verify(headers), localSignIn: true }) },
+      localSignIns: { path: join(root, "sign-ins.json"), personCheckPath } } : {}), liftedStops: (request, response, verifier) => {
+      let verified = false;
+      return route(request, response, { ...verifier, ...(request.headers["x-local-sign-in-host"] === undefined ? {} : { localSignIn: true as const }),
+        verify: headers => {
+          if (verified && request.method === "POST") world.beforePerson?.();
+          verified = true;
+          return verifier!.verify(headers);
+        } });
+    } },
   );
   context.after(async () => { await closeTestSidecar(sidecar); store.close(); await rm(root, { recursive: true, force: true }); });
   const base = `http://${sidecar.address.host}:${String(sidecar.address.port)}`;
@@ -552,4 +560,19 @@ void test("lift, take back and the start switch refuse a signed-in write without
   }
   assert.equal((await machine.list()).length, 0);
   assert.equal(machine.store.startStops().state, "off");
+});
+
+void test("a lift rechecks the stop after a concurrent take-back during confirmation", async context => {
+  const world: World = { reasons: { "CAI-1": [A] } };
+  const machine = await host(context, world);
+  const { subject, digest } = await machine.look("CAI-1");
+  const input = { ticket: "CAI-1", subject, digest, why: "test" };
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, input)).status, 200);
+  const [lift] = await machine.list();
+  world.beforePerson = () => {
+    machine.store.takeBackWithStatus(lift!.id, OPERATOR);
+    world.reasons["CAI-1"] = [];
+  };
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, input)).status, 409);
+  assert.ok((await machine.list())[0]?.takenBack);
 });

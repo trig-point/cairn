@@ -16,7 +16,8 @@ export const PERSON_CHECK_WEB_KEY_MISSING = "No device key is active for this we
 export const PERSON_CHECK_NO_AUTHENTICATOR = "This computer has no device key, so Cairn uses your sign-in alone.";
 export const PERSON_CHECK_FIRST_KEY_SAVED = "Device key saved. Run cairn open to sign in.";
 export const PERSON_CHECK_REFUSED = "person-check-refused";
-export const PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED = "Device key saved. Settings change cancelled.";
+export const PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED = "Device key saved. Change cancelled.";
+export const PERSON_CHECK_WEB_KEY_SAVED = "Device key saved. It starts working in 24 hours.";
 export const PERSON_CHECK_UNCHANGED = "Confirmation stopped. Nothing changed.";
 
 export type PersonCheckAnswer = Readonly<{ id: string; response: object }>;

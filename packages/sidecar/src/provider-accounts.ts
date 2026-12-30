@@ -11,7 +11,7 @@ import type { AccessAssertionVerifier } from "./access/index.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { GatewayPause, GatewayWrite } from "./gateway-pause.ts";
 import { readSettingsJson, replySettings, savesCredentialsFromPage, verifySettingsOperator } from "./settings-http.ts";
-import { personCheckContentDigest, parsePersonProof, personCheckCompleted, requirePersonFor } from "./person-check-http.ts";
+import { personCheckContentDigest, parsePersonProof, personCheckEnabled, personCheckCompleted, requirePersonFor } from "./person-check-http.ts";
 
 /** Inside the connector's 60 s budget cap, and past a change's read, send and read, at 10 s each. */
 export const PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS = 45_000;
@@ -92,7 +92,7 @@ export function createOperatorPostHandler<
   const diagnosticName = label.toLowerCase();
 
   async function dispatchGuarded(request: IncomingMessage, input: Request, live: () => boolean) {
-    const action = (config.hostMode === "local" || verifier?.personWebOrigin !== undefined) ? guardedAction?.(input) : undefined;
+    const action = personCheckEnabled(verifier) ? guardedAction?.(input) : undefined;
     if (action === undefined) return { result: await dispatch(input, live) };
     const header = request.headers[PERSON_CHECK_PROOF_HEADER];
     const proof = parsePersonProof(typeof header === "string" ? header : undefined);
