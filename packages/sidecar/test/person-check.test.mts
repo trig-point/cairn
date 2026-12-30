@@ -9,7 +9,7 @@ import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "../src/access/index.ts";
 import { openPersonChecks, type LocalCaller } from "../src/person-check.ts";
 import { localPersonCaller, requirePersonFor } from "../src/person-check-http.ts";
@@ -339,6 +339,47 @@ void test("a hanging guarded write leaves the person-check queue free for questi
     assert.deepEqual(await checks.recover(host.caller), { outcome: "verified" });
   } finally { finish.resolve(); }
   assert.deepEqual(await writing, { outcome: "verified" });
+});
+
+void test("queued writes lose authorization on expiry, recovery, or first activation", { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+  for (const transition of ["expiry", "recovery", "first activation"]) {
+    const host = await fixture(context);
+    const authenticator = softwareKey();
+    const first = transition === "first activation";
+    const checks = host.open(first);
+    let proof: Parameters<typeof checks.write>[3];
+    if (!first) {
+      await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
+      const challenge = await checks.question(host.caller, ACTION, CONTENT);
+      assert.equal(challenge.outcome, "challenge");
+      proof = { id: challenge.id, response: authenticator.assertion(challenge.options.challenge) };
+    }
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let dispatched = false;
+    const writing = checks.write(host.caller, ACTION, CONTENT, proof, async (live = host.caller.live) => {
+      started.resolve();
+      await release.promise;
+      dispatched = live();
+    });
+    await started.promise;
+    try {
+      if (transition === "expiry") host.time.value += PERSON_CHECK_CHALLENGE_MS;
+      else if (transition === "recovery") assert.equal((await checks.recover(host.caller)).outcome, "verified");
+      else {
+        const permit = await savePersonSetupPermit(host.path, host.time.value);
+        const question = await checks.setupRegistration(host.caller, permit);
+        assert.equal(question.outcome, "challenge");
+        assert.equal((await checks.register(host.caller, {
+          id: question.id, response: authenticator.registration(question.options.challenge),
+        }, permit)).outcome, "verified");
+      }
+    } finally {
+      release.resolve();
+    }
+    await writing;
+    assert.equal(dispatched, false, transition);
+  }
 });
 
 void test("Access requires the configured page and a live signed-in operator", async context => {

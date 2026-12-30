@@ -129,6 +129,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
   }
   function pendingRegistration(state: PersonState, caller: LocalCaller, key: PersonState["keys"][number], at: number, replacing: boolean) {
     if (replacing) markRecovery(state, caller, at);
+    invalidateQuestions();
     state.pending = { key, activatesAt: at + PERSON_CHECK_WAIT_MS, ...eventSignIn(caller) };
     state.events.push({ kind: "registered", at, ...eventSignIn(caller) });
   }
@@ -144,6 +145,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
 
   function markActive(state: PersonState, caller: LocalCaller, key: PersonState["keys"][number], at: number) {
     if (state.pending !== undefined) state.events.push({ kind: "cancelled", at, ...eventSignIn(caller) });
+    if (!state.everActive) invalidateQuestions();
     state.keys.push(key);
     state.everActive = true;
     delete state.pending;
@@ -183,12 +185,18 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
       if (!state.everActive && withoutAuthenticator) return { outcome: "no-authenticator" } as const;
       return ask(state, caller, { kind: "write", action, content });
     }),
-    async write(caller: LocalCaller, action: string, content: string, proof: PersonCheckProof | undefined, write: () => Promise<void>) {
+    async write(caller: LocalCaller, action: string, content: string, proof: PersonCheckProof | undefined, write: (live: () => boolean) => Promise<void>) {
       const answer = authentication(proof);
+      let checkedGeneration = generation;
+      let activationAt: number | undefined;
       const allowed = await run(async (state, save) => {
         const intent: Intent = { kind: "write", action, content };
         if (!caller.live()) return REFUSED;
-        if (!state.everActive) return withoutAuthenticator ? WRITTEN_UNCHECKED : NO_KEY;
+        if (!state.everActive) {
+          checkedGeneration = generation;
+          activationAt = state.pending?.activatesAt;
+          return withoutAuthenticator ? WRITTEN_UNCHECKED : NO_KEY;
+        }
         if (activeKeys(state, intent).length === 0) return CLOSED;
         const result = await verify(state, caller, intent, answer);
         if (result.outcome !== "verified") return result;
@@ -196,9 +204,11 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         return VERIFIED;
       });
       if (allowed.outcome !== "verified" && allowed.outcome !== "written-unchecked") return allowed;
-      if (!caller.live() || (allowed.outcome === "verified" && (answer?.entry === undefined ||
-        now() >= answer.entry.expiresAt || answer.entry.generation !== generation))) return REFUSED;
-      await write();
+      const live = () => caller.live() && (allowed.outcome === "verified"
+        ? answer?.entry !== undefined && now() < answer.entry.expiresAt && answer.entry.generation === generation
+        : checkedGeneration === generation && (activationAt === undefined || now() < activationAt));
+      if (!live()) return REFUSED;
+      await write(live);
       return allowed;
     },
     registration: (caller: LocalCaller) => run(state => askRegistration(state, caller)),
@@ -258,8 +268,8 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     recover: (caller: LocalCaller) => run(async (state, save) => {
       if (!caller.live() || !state.everActive || state.recoveryAt !== undefined) return REFUSED;
       markRecovery(state, caller, now());
-      await save();
       invalidateQuestions();
+      await save();
       return VERIFIED;
     }),
     cancellationQuestion: (caller: LocalCaller) => question(caller, cancellationIntent),

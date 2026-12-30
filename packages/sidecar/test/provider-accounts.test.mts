@@ -240,9 +240,17 @@ void test("the host sends a Gemini key only to a gateway that offers it, with de
   const canary = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
   const sent: unknown[] = [];
   let settlement: object = { outcome: "unknown" };
+  let liveAtSend = true;
   const dispatch = (capabilities: readonly string[], debug = false, balancers = ["gemini"]) => createProviderKeysDispatch({
     relay: { gatewayNodeId: "gateway-node", balancers } as never, debugEnabled: () => debug,
-    authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "sent", settled: Promise.resolve({ settlement }) }; } }) as never,
+    authority: () => ({ dispatch: (...args: unknown[]) => {
+      const options = args[4] as { restartOperatorCurrent?: () => boolean };
+      if (options.restartOperatorCurrent?.() === false) {
+        return { kind: "sent", settled: Promise.resolve({ settlement: { outcome: "refused", cause: "operator-session-required" } }) };
+      }
+      sent.push(args[3]);
+      return { kind: "sent", settled: Promise.resolve({ settlement }) };
+    } }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
   });
   const add = { balancer: "gemini", op: "add", key: canary } as const;
@@ -253,6 +261,11 @@ void test("the host sends a Gemini key only to a gateway that offers it, with de
   assert.deepEqual(await dispatch(["pane.read"])(add, () => true), reason("unsupported"));
   assert.deepEqual(await dispatch([])(add, () => true), reason("unreachable"));
   assert.equal(await dispatch(offers)(add, () => false), undefined);
+  assert.equal(await dispatch(offers)(add, () => {
+    const live = liveAtSend;
+    liveAtSend = false;
+    return live;
+  }), undefined);
   assert.deepEqual(sent, []);
   assert.deepEqual(await dispatch(offers)(add, () => true), { status: "unconfirmed" });
   settlement = { outcome: "ok", result: { status: "added", fingerprint: canary } };

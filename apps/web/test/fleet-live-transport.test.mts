@@ -1759,6 +1759,22 @@ void test("publish approval waits for confirmation and keeps the old setting whe
   assert.equal(publishApproval.read().notice, PERSON_CHECK_UNCHANGED);
 });
 
+void test("publish approval explains when a confirmed save loses its reading", async context => {
+  const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+  context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+  offer("first");
+  context.after(publishApproval.activate());
+  reply(requests()[0]!, "state");
+  const answer = Promise.withResolvers<{ kind: "passed"; proof: string }>();
+  publishApproval.save(false, () => answer.promise);
+  offer("changed");
+  answer.resolve({ kind: "passed", proof: "answer" });
+  await answer.promise;
+  reply(requests()[1]!, "state");
+  assert.equal(requests().length, 2);
+  assert.equal(publishApproval.read().notice, PERSON_CHECK_UNCHANGED);
+});
+
 void test("publish approval keeps why a setting could not be proved, and why a save was refused", (context) => {
   const { harness, publishApproval, offer, requests } = approvalHarness();
   context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));

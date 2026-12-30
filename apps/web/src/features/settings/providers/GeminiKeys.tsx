@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import {
-  otherProvidersKey, paidKeyName, PERSON_CHECK_UNCHANGED, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, SAVE_PROVIDER_KEY, type ProviderKeysRequest, type ProviderKeysResult,
+  otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, SAVE_PROVIDER_KEY, type ProviderKeysRequest, type ProviderKeysResult,
   type ProviderKeysUnavailable,
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
@@ -92,11 +92,11 @@ function HeldKeys({ balancer, list, offerKey, onRemove }: {
   );
 }
 
-function KeyForm({ balancer, onSubmit }: Readonly<{ balancer: Balancer; onSubmit: (event: FormEvent<HTMLFormElement>) => void }>): React.JSX.Element {
+function KeyForm({ balancer, onSubmit, input }: Readonly<{ balancer: Balancer; input: Ref<HTMLInputElement>; onSubmit: (event: FormEvent<HTMLFormElement>) => void }>): React.JSX.Element {
   return (
     <form className="flex flex-wrap gap-2" onSubmit={onSubmit}>
       {balancer !== "gemini" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
-      <Input type="password" name="key" aria-label={views[balancer].field} autoComplete="new-password" required />
+      <Input ref={input} type="password" name="key" aria-label={views[balancer].field} autoComplete="new-password" required />
       <Button type="submit" variant="outline">{views[balancer].add}</Button>
     </form>
   );
@@ -118,6 +118,8 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
   const [pending, setPending] = useState<"add" | "remove">();
   // Set at the call, so a second click before the page redraws sends nothing.
   const sending = useRef(false);
+  const keyInput = useRef<HTMLInputElement>(null);
+  const restoreFocus = useRef(false);
   const client = useQueryClient();
   const live = useQuery({
     queryKey,
@@ -142,8 +144,7 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
         // A lost or unreadable reply leaves the result unset.
         if (!(error instanceof Error)) throw error;
       }
-      const summary = check?.proof !== undefined && result?.status === "unavailable" && result.reason === "write-refused"
-        ? PERSON_CHECK_UNCHANGED : notice(request, result, view.reasons);
+      const summary = notice(request, result, view.reasons);
       setTold(check?.notice === undefined ? summary : `${summary}. ${check.notice}`);
       onSent?.();
       // Drops the list from before the send, and any read of it still under way.
@@ -164,9 +165,16 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
     event.currentTarget.querySelector<HTMLInputElement>("input[type=password]")!.value = "";
     const request = addRequest(balancer, name, key, view.reasons);
     if (typeof request === "string") return setTold(request);
+    restoreFocus.current = true;
     void send(request);
   };
   const read = live.isError ? undefined : live.data;
+  useEffect(() => {
+    if (restoreFocus.current && keyInput.current !== null) {
+      restoreFocus.current = false;
+      keyInput.current.focus();
+    }
+  }, [pending, live.data, offerKey]);
   if (!operator || (balancer !== "codex" && read?.status === "unavailable" && read.reason === "not-configured")) return null;
   const available = (read?.status === "available" || read?.status === "paid") && pending === undefined ? read : undefined;
   const reason = read?.status === "unavailable" ? view.reasons[read.reason] : live.isError ? "request refused" : null;
@@ -182,7 +190,7 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
       {available === undefined ? null : (
         <>
           <HeldKeys balancer={balancer} list={available} offerKey={offerKey} onRemove={(name) => send({ balancer: "codex", op: "remove", name })} />
-          {offerKey ? <KeyForm balancer={balancer} onSubmit={submit} /> : null}
+          {offerKey ? <KeyForm balancer={balancer} onSubmit={submit} input={keyInput} /> : null}
         </>
       )}
     </section>

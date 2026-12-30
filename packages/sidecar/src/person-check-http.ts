@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
-import { PERSON_CHECK_PATH, PERSON_CHECK_PROOF_MAX, SAVE_PROVIDER_KEY, SWITCH_CORPUS_APPROVAL, personCheckContent } from "@cairn/contract";
+import { PERSON_CHECK_PATH, PERSON_CHECK_PROOF_MAX, PERSON_CHECK_REPAIR, LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_RECOVERY_FLAG, SAVE_PROVIDER_KEY, SWITCH_CORPUS_APPROVAL, personCheckContent } from "@cairn/contract";
 import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
 import { readSettingsJson, replySettings, savesFromPage, verifySettingsOperator } from "./settings-http.ts";
 import { directLoopbackRequest } from "./lane-count-http.ts";
@@ -8,7 +8,7 @@ import type { LocalCaller, PersonCheckProof, PersonChecks } from "./person-check
 
 type Answer = Readonly<{ id: string; response: object }>;
 export const personCheckContentDigest = (fields: object): string => createHash("sha256").update(personCheckContent(fields)).digest("hex");
-export type PersonWriteCheck = (action: string, content: string, proof: PersonCheckProof | undefined, write: () => Promise<void>)
+export type PersonWriteCheck = (action: string, content: string, proof: PersonCheckProof | undefined, write: (live: () => boolean) => Promise<void>)
   => ReturnType<typeof requirePersonForCaller>;
 function readAnswer(value: unknown): Answer | undefined {
   const proof = value as Partial<Answer> | null;
@@ -31,7 +31,7 @@ export function personCheckCompleted(result: { outcome: string }): boolean {
 
 export function requirePersonForCaller(
   checks: PersonChecks | undefined, caller: LocalCaller | undefined, action: string, content: string,
-  proof: PersonCheckProof | undefined, write: () => Promise<void>,
+  proof: PersonCheckProof | undefined, write: (live: () => boolean) => Promise<void>,
 ) {
   return checks === undefined || caller === undefined ? Promise.resolve({ outcome: "refused" } as const)
     : checks.write(caller, action, content, proof, write);
@@ -50,14 +50,14 @@ export async function localPersonCaller(request: IncomingMessage, verifier: Acce
 /** Under the caller's write lock, treat verified and written-unchecked as completed writes; surface every other outcome without writing. */
 export async function requirePersonFor(
   request: IncomingMessage, verifier: AccessAssertionVerifier | undefined, action: string, content: string,
-  proof: PersonCheckProof | undefined, write: () => Promise<void>, allowedOrigins: readonly string[] = [],
+  proof: PersonCheckProof | undefined, write: (live: () => boolean) => Promise<void>, allowedOrigins: readonly string[] = [],
 ) {
   if (verifier === undefined || request.headers.authorization !== undefined) return { outcome: "refused" } as const;
   if (verifier.localSignIn !== true) {
     const live = await verifySettingsOperator(request, verifier);
     const configured = request.headers.origin?.startsWith("https://") === true ? allowedOrigins : [];
     if (!await savesFromPage(request, configured, verifier) || !live()) return { outcome: "refused" } as const;
-    await write();
+    await write(live);
     return { outcome: "verified" } as const;
   }
   const caller = await localPersonCaller(request, verifier);
@@ -89,10 +89,12 @@ export function servePersonCheck(
     }
     if ((body?.action !== SAVE_PROVIDER_KEY && body?.action !== SWITCH_CORPUS_APPROVAL)
       || typeof body.content !== "string" || !/^[a-f0-9]{64}$/u.test(body.content)) return refused();
-    replySettings(response, 200, await checks.question(caller, body.action, body.content));
+    const question = await checks.question(caller, body.action, body.content);
+    replySettings(response, 200, question.outcome === "closed"
+      ? { ...question, message: `Run ${LOCAL_SIGN_IN_COMMAND} ${PERSON_CHECK_RECOVERY_FLAG} to replace your key.` } : question);
   })().catch((error: unknown) => {
     report?.(`Person check request failed (${error instanceof Error ? error.name : "unknown error"})`);
-    if (!response.headersSent && !response.destroyed) replySettings(response, 503, { outcome: "unavailable" });
+    if (!response.headersSent && !response.destroyed) replySettings(response, 503, { outcome: "unavailable", message: PERSON_CHECK_REPAIR });
   });
   return true;
 }

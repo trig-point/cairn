@@ -83,10 +83,10 @@ Saving a provider API key or changing whether agent documents need approval
 asks you to verify with your device. Read the action shown in Settings, then
 choose **Verify** and use Touch ID, Windows Hello, or your device PIN.
 
-If you have a setup permit from installation, enter it when Settings asks and
-choose **Set up device key**. Otherwise, run `cairn open --recover-key` on the
-host, choose **Set up device key**, and follow the prompt. Run `cairn open` again
-after the key is saved. Settings asks for verification each time you save.
+Run `cairn open --recover-key` on the host, choose **Set up device key**, and
+follow the prompt. Run `cairn open` again after the key is saved. If you already
+have a setup permit, you can enter it in Settings within five minutes. Settings
+asks for verification each time you save.
 
 For a local host without a device authenticator, set
 `sidecar.localPersonCheckWithoutAuthenticator` to `true` in the host

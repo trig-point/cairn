@@ -1,5 +1,5 @@
 import { LocalSignInsSection } from "../LocalSignIns.js";
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { useLocation, useNavigate, useRouteContext } from "@tanstack/react-router";
 import { confirmPerson } from "../../features/person-check/index.ts";
 
@@ -79,6 +79,14 @@ function PublishApprovalSettings({ control, waiting }: {
 }): React.JSX.Element {
   const reading = useSyncExternalStore(control?.subscribe ?? subscribeUnavailableApproval, control?.read ?? readUnavailableApproval);
   useEffect(() => control?.activate(), [control]);
+  const approvalSwitch = useRef<HTMLInputElement>(null);
+  const restoreFocus = useRef(false);
+  useEffect(() => {
+    if (reading.kind === "ready" && restoreFocus.current) {
+      restoreFocus.current = false;
+      approvalSwitch.current?.focus();
+    }
+  }, [reading]);
   const notice = {
     unavailable: "Corpus approval unavailable",
     loading: "Loading approval setting",
@@ -92,11 +100,17 @@ function PublishApprovalSettings({ control, waiting }: {
       <h2 className="m-0 text-step-1 font-semibold">Agent documents</h2>
       <label className="flex min-h-12 pointer-coarse:min-h-[max(44px,3rem)] items-center gap-3 text-ink has-[:disabled]:text-ink-2">
         <input
+          ref={approvalSwitch}
           type="checkbox"
           role="switch"
           checked={reading.approvalRequired}
           disabled={reading.kind !== "ready"}
-          onChange={(event) => control?.save(event.currentTarget.checked, confirmPerson)}
+          onChange={(event) => {
+            control?.save(event.currentTarget.checked, async (...args) => {
+              try { return await confirmPerson(...args); }
+              finally { restoreFocus.current = true; }
+            });
+          }}
         />
         <span>Require my approval before agent docs are published</span>
       </label>

@@ -1,5 +1,5 @@
 import {
-  LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_NO_AUTHENTICATOR, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_UNCHANGED,
+  LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_NO_AUTHENTICATOR, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_SETUP_MS, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_UNCHANGED,
   personCheckContent, requestPersonCheck, type PersonCheckAnswer, type PersonCheckReply,
 } from "@cairn/contract";
 import { createRoot } from "react-dom/client";
@@ -23,14 +23,15 @@ async function credential(prompt: Question, enroll: boolean, signal: AbortSignal
 }
 
 async function enrollKey(permit: string, signal: AbortSignal): Promise<string | undefined> {
-  const registration = question(await requestPersonCheck({ permit }));
+  const reply = await requestPersonCheck({ permit });
+  const registration = question(reply);
   if (signal.aborted) return undefined;
-  if (registration === undefined) return "Setup permit refused.";
+  if (registration === undefined) return reply.message ?? "Setup permit refused.";
   const proof = await credential(registration, true, signal);
   if (signal.aborted) return undefined;
   if (proof === undefined) return PERSON_CHECK_UNCHANGED;
   const saved = await requestPersonCheck({ permit, proof });
-  return saved.outcome === "verified" ? undefined : "Device key setup refused.";
+  return saved.outcome === "verified" ? undefined : saved.message ?? "Device key setup refused.";
 }
 
 function ConfirmPerson({ text, first, start, finish }: Readonly<{
@@ -42,6 +43,8 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
   const [busy, setBusy] = useState(false);
   const [permit, setPermit] = useState("");
   const [error, setError] = useState<string>();
+  const enrolled = useRef(false);
+  const cancel = () => finish({ kind: "cancelled", notice: enrolled.current ? PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED : reply.message ?? PERSON_CHECK_UNCHANGED });
 
   useEffect(() => {
     const panel = dialog.current;
@@ -60,40 +63,44 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
     setError(undefined);
     try {
       if (enroll) {
-        const refusal = await enrollKey(permit, abort.signal);
+        const refusal = await enrollKey(permit.trim(), abort.signal);
         if (abort.signal.aborted) return;
         if (refusal !== undefined) { setError(refusal); return; }
+        enrolled.current = true;
         setPermit("");
         setReply(await start());
       } else if (assertion !== undefined) {
         const proof = await credential(assertion, false, abort.signal);
-        if (!abort.signal.aborted) finish(proof === undefined ? cancelled : { kind: "passed", proof: JSON.stringify(proof) });
+        if (abort.signal.aborted) return;
+        if (proof === undefined) cancel();
+        else finish({ kind: "passed", proof: JSON.stringify(proof) });
       }
     } catch (cause) {
       console.warn("Could not confirm with the device key", cause);
-      if (!abort.signal.aborted) finish(cancelled);
+      if (!abort.signal.aborted) cancel();
     } finally {
       if (!abort.signal.aborted) setBusy(false);
     }
   }
 
   return (
-    <dialog ref={dialog} aria-label={text} onCancel={(event) => { event.preventDefault(); finish(cancelled); }}
+    <dialog ref={dialog} aria-label={text} onClose={cancel} onCancel={(event) => { event.preventDefault(); cancel(); }}
       className="m-auto max-w-sm space-y-3 rounded-lg bg-surface p-6 text-ink backdrop:bg-black/60">
       <p>{text}</p>
       {enroll ? <>
-        <p>Use the setup permit from installation or run <code>{LOCAL_SIGN_IN_COMMAND} {PERSON_CHECK_RECOVERY_FLAG}</code>.</p>
+        <p>Run <code>{LOCAL_SIGN_IN_COMMAND} {PERSON_CHECK_RECOVERY_FLAG}</code> on the host.</p>
+        <p>Already have a setup permit? Use it within {PERSON_CHECK_SETUP_MS / 60_000} minutes.</p>
         <label className="grid gap-1">Setup permit <input type="password" autoComplete="off" value={permit}
           className="rounded border border-border-strong bg-surface px-2 py-1" onChange={(event) => setPermit(event.currentTarget.value)} /></label>
       </> : null}
       {unchecked ? <p>{PERSON_CHECK_NO_AUTHENTICATOR}</p> : null}
-      {!enroll && !unchecked && assertion === undefined ? <p role="status">{PERSON_CHECK_UNCHANGED}</p> : null}
+      {!enroll && !unchecked && assertion === undefined ? <p role="status">{reply.message ?? PERSON_CHECK_UNCHANGED}</p> : null}
       {error === undefined ? null : <p role="alert">{error}</p>}
       <div className="flex gap-2">
         {unchecked ? <Button onClick={() => finish({ kind: "passed", notice: PERSON_CHECK_NO_AUTHENTICATOR })}>Continue</Button> : null}
         {enroll || assertion !== undefined ? <Button disabled={busy || (enroll && permit.trim() === "")}
           onClick={() => { void verify(); }}>{enroll ? "Set up device key" : "Verify"}</Button> : null}
-        <Button variant="outline" onClick={() => finish(cancelled)}>Cancel</Button>
+        <Button variant="outline" onClick={cancel}>Cancel</Button>
       </div>
     </dialog>
   );
@@ -113,8 +120,7 @@ export async function confirmPerson(text: string, action: string, fields: object
       root.render(<ConfirmPerson text={text} first={first} start={start} finish={result => {
         if (finished) return;
         finished = true;
-        resolve(result);
-        queueMicrotask(() => { root.unmount(); container.remove(); });
+        queueMicrotask(() => { root.unmount(); container.remove(); resolve(result); });
       }} />);
     });
   } catch (cause) {

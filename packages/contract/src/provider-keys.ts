@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isGatewayKeyFingerprint } from "./fleet/gateway-keys.ts";
-import { PERSON_CHECK_PROOF_HEADER } from "./person-check.ts";
+import { PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_REFUSED, PERSON_CHECK_UNCHANGED } from "./person-check.ts";
 
 export const PROVIDER_KEYS_PATH = "/settings/provider-keys";
 
@@ -24,7 +24,7 @@ export function otherProvidersKey(balancer: "gemini" | "claude" | "codex", key: 
 const fingerprint = z.string().refine(isGatewayKeyFingerprint);
 const reason = z.enum([
   "moving", "not-configured", "unreachable", "unsupported", "debug-on", "read-failed", "container-stopped", "already-added", "busy",
-  "conflict", "write-refused", "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "not-openai-key", "google-account",
+  "conflict", "write-refused", PERSON_CHECK_REFUSED, "name-taken", "name-hidden", "not-google-key", "not-anthropic-key", "not-openai-key", "google-account",
 ]);
 
 /** A paid key's TeamClaude row, or its model prefix in the Gemini balancer: this and the operator's name. No account row passes as one. */
@@ -72,6 +72,7 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
   busy: "Busy",
   conflict: "Not added, try again",
   "write-refused": "Not added",
+  [PERSON_CHECK_REFUSED]: PERSON_CHECK_UNCHANGED,
   "name-taken": "Name already used",
   "name-hidden": "Choose another name",
   "not-google-key": "This is not a Google key",
@@ -88,7 +89,11 @@ export async function requestProviderKeys(request: ProviderKeysRequest, signal?:
     cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null,
   });
   // A request the host turned away never reached the gateway.
-  if (request.op === "add" && (response.status === 400 || response.status === 403)) return { status: "unavailable", reason: "write-refused" };
+  if (request.op === "add" && (response.status === 400 || response.status === 403)) {
+    const reply: unknown = await response.json().catch((error: unknown) => ({ error }));
+    const refused = reply !== null && typeof reply === "object" && "reason" in reply && reply.reason === PERSON_CHECK_REFUSED;
+    return { status: "unavailable", reason: refused ? PERSON_CHECK_REFUSED : "write-refused" };
+  }
   if (!response.ok) throw new Error(`Provider keys request failed (${response.status})`);
   return providerKeysResultSchema.parse(await response.json());
 }

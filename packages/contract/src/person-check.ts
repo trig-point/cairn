@@ -10,18 +10,20 @@ export const SAVE_PROVIDER_KEY = "save-provider-key";
 export const SWITCH_CORPUS_APPROVAL = "switch-corpus-approval";
 export const PERSON_CHECK_NO_AUTHENTICATOR = "This computer has no device key, so Cairn uses your sign-in alone.";
 export const PERSON_CHECK_FIRST_KEY_SAVED = "Device key saved. Run cairn open to sign in.";
+export const PERSON_CHECK_REFUSED = "person-check-refused";
+export const PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED = "Device key saved. Settings change cancelled.";
 export const PERSON_CHECK_UNCHANGED = "Confirmation stopped. Nothing changed.";
 
 export type PersonCheckAnswer = Readonly<{ id: string; response: object }>;
 type PersonCheckRequest = { action: string; content: string } | { permit: string; proof?: PersonCheckAnswer };
-export type PersonCheckReply = { outcome: string; id?: unknown; options?: unknown };
+export type PersonCheckReply = { outcome: string; id?: unknown; options?: unknown; message?: string };
 
 export async function requestPersonCheck(request: PersonCheckRequest): Promise<PersonCheckReply> {
   const response = await fetch(PERSON_CHECK_PATH, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
     mode: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(7_000),
   });
-  if (!response.ok) throw new Error(`Person check request failed (${response.status})`);
+  if (!response.ok && response.status !== 403 && response.status !== 503) throw new Error(`Person check request failed (${response.status})`);
   return await response.json() as PersonCheckReply;
 }
 

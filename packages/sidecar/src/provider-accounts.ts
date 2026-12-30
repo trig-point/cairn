@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  PERSON_CHECK_PROOF_HEADER, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerSignInEnded,
+  PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_REFUSED, PROVIDER_ACCOUNTS_PATH, providerAccountsRequestSchema, providerSignInEnded,
   type ProviderAccountsRequest, type ProviderAccountsResult, type ProviderAccountsUnavailable,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -98,8 +98,16 @@ export function createOperatorPostHandler<
     const proof = parsePersonProof(typeof header === "string" ? header : undefined);
     if (header !== undefined && proof === undefined) return { refusal: "refused" };
     let result: Result | undefined;
+    let expired = false;
     const checked = await requirePersonFor(request, verifier, action, personCheckContentDigest(input), proof,
-      async () => { result = await dispatch(input, live); });
+      async personLive => {
+        result = await dispatch(input, () => {
+          if (!live()) return false;
+          expired = !personLive();
+          return !expired;
+        });
+      });
+    if (result === undefined && expired) return { refusal: PERSON_CHECK_REFUSED };
     return personCheckCompleted(checked) ? { result } : { refusal: checked.outcome };
   }
 
@@ -117,7 +125,7 @@ export function createOperatorPostHandler<
     let ended = false;
     try {
       const { result, refusal } = await dispatchGuarded(request, parsed.data, live);
-      if (refusal !== undefined) { outcome = refusal; return replySettings(response, 403, refused); }
+      if (refusal !== undefined) { outcome = refusal; return replySettings(response, 403, { ...refused, reason: PERSON_CHECK_REFUSED }); }
       if (result === undefined || !live()) {
         outcome = "operator session ended";
         // 400 and 403 say nothing was sent. After a result it may have been, so the answer is 401.
