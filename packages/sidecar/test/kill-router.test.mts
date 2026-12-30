@@ -200,7 +200,7 @@ const childRow = rawAgent("child", { name: "live-lane", parent_agent_id: targetR
 
 function assertStopOutcome(fixture: RouterFixture, answer: ServerMessage | undefined, diagnostics: readonly unknown[],
   options: { reason?: string | undefined; operator: boolean; lane: boolean; unknown: boolean; child: boolean;
-    daemonError?: "refused" | "failed" | undefined; withLanesLeft: boolean }): void {
+    daemonError?: "refused" | "failed" | undefined; withLanesLeft: boolean; auditRefusal: boolean }): void {
   if (options.daemonError !== undefined) {
     const code = options.daemonError === "refused" ? "kill-refused-by-daemon" : "kill-not-sent";
     assert.ok(answer?.type === "error");
@@ -211,6 +211,7 @@ function assertStopOutcome(fixture: RouterFixture, answer: ServerMessage | undef
   if (options.reason !== undefined) {
     assert.deepEqual(answer, { type: "error", code: "unauthorized", requestId: "orchestrator-stop", message: options.reason });
     assert.equal(fixture.port.writeCount, 0);
+    if (options.auditRefusal) assertAudit(diagnostics, { code: "unauthorized", cause: options.reason, withLanesLeft: options.withLanesLeft });
     return;
   }
   assert.equal(answer?.type, "agent.kill.ack");
@@ -251,8 +252,16 @@ function saveTargetRole(identities: SenderIdentityStore, target: ReturnType<type
   return registration === "director" ? cairnRef : ref;
 }
 
-function assertRefusalAudit(diagnostics: readonly unknown[], reason: string, withLanesLeft: boolean): void {
-  assertAudit(diagnostics, { code: "unauthorized", cause: reason, withLanesLeft });
+function testMachines(throws: boolean, missingStatus: boolean): string[] {
+  if (throws) throw new Error("fleet read failed");
+  return missingStatus ? [NODE_ID, OTHER_NODE_ID] : [NODE_ID];
+}
+
+function testDesignation(badDirector: boolean, isTarget: boolean, targetRef: typeof namedDirector.ref | {
+  kind: "cairn"; node: string; value: string;
+}) {
+  if (badDirector) throw new Error("director record unreadable");
+  return isTarget ? { ...namedDirector, ref: targetRef } : namedDirector;
 }
 
 void test("the host limits orchestrator stops to the named director and its crews", async context => {
@@ -325,10 +334,7 @@ void test("the host limits orchestrator stops to the named director and its crew
       ...(options.child || options.unreadableParent || options.dispatchUnread ? [{ ...childRow,
         parent_agent_id: options.dispatchUnread ? null : childRow.parent_agent_id,
         dispatch_roster_unavailable: options.dispatchUnread, parent_links_unavailable: options.unreadableParent }] : [])], {
-      machines: () => {
-        if (options.rosterThrows) throw new Error("fleet read failed");
-        return options.missingStatus ? [NODE_ID, OTHER_NODE_ID] : [NODE_ID];
-      },
+      machines: () => testMachines(options.rosterThrows, options.missingStatus),
       identities: {
         resolvePaneIdentity: identities.resolvePaneIdentity.bind(identities),
         startedByDirector: identities.startedByDirector.bind(identities),
@@ -338,10 +344,8 @@ void test("the host limits orchestrator stops to the named director and its crew
         },
       },
       asks: {
-        readDirectorDesignation: () => {
-          if (options.badDirector) throw new Error("director record unreadable");
-          return options.isDesignatedDirector || options.cairnRegistration === "director" ? { ...namedDirector, ref: targetRef } : namedDirector;
-        },
+        readDirectorDesignation: () => testDesignation(options.badDirector,
+          options.isDesignatedDirector || options.cairnRegistration === "director", targetRef),
         readDirectedCrews: () => {
           if (unavailable) throw new Error("crew list unreadable");
           return ["own-orch"];
@@ -364,7 +368,6 @@ void test("the host limits orchestrator stops to the named director and its crew
       await fixture.killAgent(connection, "orchestrator-stop", claim(fixture), options.operator || options.lane ? undefined
         : { callerPaneId: options.pane, withLanesLeft: options.withLanesLeft, takeover: true });
       assertStopOutcome(fixture, messages.at(-1), diagnostics, options);
-      if (options.auditRefusal && options.reason !== undefined) assertRefusalAudit(diagnostics, options.reason, options.withLanesLeft);
     } finally {
       fixture.close();
     }
