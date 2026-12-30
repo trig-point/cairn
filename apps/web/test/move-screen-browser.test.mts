@@ -22,16 +22,18 @@ const plan: MovePlan = {
 const ready: MoveView = { kind: "ready", plan, digest: "first", validForMilliseconds: 60_000 };
 const given: MoveView = { kind: "given", plan, at: AT, programSilent: false };
 
-const moving = (switchBegun: boolean, end: "moved" | null = null, detail = "38 MB"): MoveView => ({ ...given, progress: { switchBegun, end,
-  steps: [{ label: "Last copy", state: "done", detail }, { label: "Switch", state: end === null ? "now" : "done" }, { label: "Check", state: end === null ? "waiting" : "done" }] } });
+const moving = (switchBegun: boolean, end: "moved" | null = null, detail = "Checked"): MoveView => ({ ...given, progress: { switchBegun, end,
+  steps: [{ label: "Check installs", state: "done", detail }, { label: "Switch", state: end === null ? "now" : "done" }, { label: "Done", state: end === null ? "waiting" : "done" }] } });
 
-type Outage = "no-answer" | "bad-gateway" | "unreadable" | "sign-in" | "redirect";
+type Outage = "no-answer" | "bad-gateway" | "unreadable" | "unreadable-journal" | "missing-details" | "sign-in" | "redirect";
 
 function answer(route: Route, reply: MoveView | MoveYesRefusal | Outage): Promise<void> {
   switch (reply) {
     case "no-answer": return route.abort("connectionrefused");
     case "bad-gateway": return route.fulfill({ status: 502, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
     case "unreadable": return route.fulfill({ status: 503, json: { error: "The move plan can't be read" } });
+    case "unreadable-journal": return route.fulfill({ status: 503, json: { error: "The move journal can't be read" } });
+    case "missing-details": return route.fulfill({ status: 503, json: { error: "The move details can't be read" } });
     case "sign-in": return route.fulfill({ status: 403, json: { error: "Operator sign-in required" } });
     case "redirect": return route.fulfill({ status: 302, headers: { location: "/sign-in-page" } });
     default: return route.fulfill({ status: "refused" in reply ? 409 : 200, json: reply });
@@ -284,7 +286,7 @@ void test("an answer from before the yes doesn't bring the lever back", { timeou
   host.view = moving(false);
   answered.resolve();
   await read;
-  while (!await page.getByText("38 MB").isVisible()) await page.clock.runFor(5_000);
+  while (!await page.getByText("Checked", { exact: true }).isVisible()) await page.clock.runFor(5_000);
   assert.doesNotMatch(await shown(), /lever/u);
 });
 
@@ -316,6 +318,114 @@ void test("the page stays through the switch and finds the new machine by itself
   }
 });
 
+void test("a finished move stays until a new plan arrives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, next } = await open(context, moving(true, "moved"));
+  await page.getByText("Machine two is the host now").waitFor();
+  const firstRead = page.waitForEvent("requestfinished", request => request.url().endsWith(MOVE_VIEW_API_PATH));
+  await next({ kind: "none" });
+  await firstRead;
+  assert.equal(await page.getByText("Machine two is the host now").count(), 1);
+  await next({ kind: "none", recordUnreadable: true });
+  await page.getByText("The host record can't be read").waitFor();
+  assert.equal(await page.getByText("Machine two is the host now").count(), 1);
+  const nextPlan = { ...ready, digest: "next", plan: { ...plan, madeAt: "2027-01-16T03:00:00.000Z" } };
+  const secondRead = page.waitForEvent("requestfinished", request => request.url().endsWith(MOVE_VIEW_API_PATH));
+  await next(nextPlan);
+  await secondRead;
+  await page.getByRole("heading", { name: "Ready to move the host" }).waitFor();
+  const journal = await open(context, { kind: "journal", role: "host", progress: { end: "stayed", switchBegun: false,
+    reason: "The copy failed", steps: [{ label: "Copy data", state: "undone" }] } });
+  await journal.page.getByText("The copy failed").waitFor();
+  const journalRead = readEnded(journal.page);
+  await journal.next({ kind: "none" });
+  await journalRead;
+  assert.equal(await journal.page.getByText("The copy failed").count(), 1);
+});
+
+void test("a fresh page shows the new host's record until its journal arrives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const handoff: MoveView = { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true };
+  const { page, next } = await open(context, handoff);
+  await page.getByRole("heading", { name: "Moving the host" }).waitFor();
+  assert.equal(await page.getByText("Finishing the move").count(), 1);
+  assert.equal(await page.getByText("Waiting for the move program").count(), 0);
+  assert.equal(await page.getByText("No move is ready").count(), 0);
+  await next({ ...handoff, pending: false, progress: { end: "moved", switchBegun: true, steps: [{ label: "Done", state: "done" }],
+    agentsWithoutHandoff: [{ name: "lane-one", machine: "node-one" }], summary: { awayMilliseconds: 15_000, connectedMachines: 3, oldCopyKept: true } } });
+  await page.getByText("node-two is the host now").waitFor();
+  assert.equal(await page.getByText("lane-one, node-one", { exact: true }).count(), 1);
+  for (const text of ["15 s", "3 machines", "kept"]) assert.equal(await page.getByText(text, { exact: true }).count(), 1);
+  const read = readEnded(page);
+  await next("no-answer");
+  await read;
+  assert.equal(await page.getByRole("status").innerText(), "");
+  assert.equal(await page.getByText("node-two is the host now").count(), 1);
+});
+
+void test("a move that went back shows where it stopped and why", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const view: MoveView = { ...given, progress: { end: "stayed", switchBegun: false, reason: "The copy failed",
+    steps: [{ label: "Copy data", state: "undone" }], summary: { stoppedAtStep: "Copy data", awayMilliseconds: 4_000 } } };
+  const { page } = await open(context, view);
+  await page.getByText("Machine one is still the host").waitFor();
+  await page.getByText("The copy failed").waitFor();
+  assert.equal(await page.getByText("4 s", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("Stopped at", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("Connected", { exact: true }).count(), 0);
+});
+
+void test("a rollback without a plan shows its journal and a damaged record", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const view: MoveView = { kind: "journal", role: "host", recordUnreadable: true, progress: { end: "stayed", switchBegun: false,
+    reason: "The host check failed", steps: [{ label: "Check host installs", state: "failed" }] } };
+  const { page, given: yes } = await open(context, view);
+  await page.getByText("The host check failed").waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Host not moved" }).count(), 1);
+  assert.equal(await page.getByText("The host record can't be read").count(), 1);
+  assert.equal(await page.getByText("Check host installs").count(), 1);
+  assert.equal(await yes.count(), 0);
+});
+
+void test("an open journal shows preparation, reports silence and clears when ended", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const view: MoveView = { kind: "journal", role: "host", progress: { end: null, switchBegun: false,
+    steps: [{ label: "Check host installs", state: "now" }] } };
+  const { page, next } = await open(context, view);
+  await page.getByText("Check host installs").waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Preparing the host" }).count(), 1);
+  await next({ ...view, yesAccepted: true });
+  await page.getByRole("heading", { name: "Moving the host" }).waitFor();
+  await next({ ...view, programSilent: true, progress: { ...view.progress, steps: [{ label: "Checking again", state: "now" }] } });
+  await page.getByText("Checking again").waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "Waiting for the move program");
+  await next({ ...view, programSilent: false });
+  await page.getByText("Check host installs").waitFor();
+  await next({ kind: "none" });
+  await page.getByRole("status").getByText(/No move is ready|Waiting for the move program/u).waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "No move is ready");
+  assert.equal(await page.getByText("Check host installs").count(), 0);
+});
+
+void test("a pending host handoff waits for the new machine during an outage", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { page, next } = await open(context, { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true });
+  await page.getByText("Finishing the move").waitFor();
+  const read = readEnded(page);
+  await next("no-answer");
+  await read;
+  await page.getByText("Waiting for the new machine").waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "Waiting for the new machine");
+});
+
+void test("the open page keeps the steps while the new host receives the journal", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, next } = await open(context, moving(true));
+  await page.getByRole("listitem").filter({ hasText: "Switch, now" }).waitFor();
+  const shown = await recordShown(page);
+  const read = page.waitForEvent("requestfinished", request => request.url().endsWith(MOVE_VIEW_API_PATH));
+  await next({ kind: "handoff", from: plan.from.nodeId, to: plan.to.nodeId, at: AT, pending: true });
+  await read;
+  assert.equal(await page.getByRole("listitem").filter({ hasText: "Switch, now" }).count(), 1);
+  assert.equal(await page.getByRole("listitem").count(), 3);
+  await next(moving(true, "moved"));
+  await page.getByText("Machine two is the host now").waitFor();
+  assert.doesNotMatch(await shown(), /Finishing the move|Waiting for the move program/u);
+});
+
 void test("during an outage the page says only what it knows", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { page, next } = await open(context, { kind: "none" });
   await page.getByText("No move is ready").waitFor();
@@ -327,6 +437,9 @@ void test("during an outage the page says only what it knows", { timeout: WEB_TE
     ["a yes, no step yet", given, "Yes given", "no-answer", "Can't reach the host"],
     ["a yes, the host lost the plan", given, "Yes given", { kind: "none" }, "Waiting for the move program"],
     ["before the switch", moving(false), "Moving the host", "no-answer", "Can't reach the host"],
+    ["a damaged journal during the switch", moving(true), "Moving the host", "unreadable-journal", "The move journal can't be read"],
+    ["a damaged journal after the move", moving(true, "moved"), "Host moved", "unreadable-journal", "The move journal can't be read"],
+    ["a missing plan after the move", moving(true, "moved"), "Host moved", "missing-details", "The move details can't be read"],
     ["the gateways' move", gateways, "Moving the gateways", "no-answer", "Can't reach the host"],
   ] as const) {
     await next(view);

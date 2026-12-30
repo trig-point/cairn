@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
+import { HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { readGatewayMoveRefusal, readHostStanding, readRecordEntries, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { endMoveByHand, openProgramRun, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
@@ -415,6 +415,15 @@ void test("role-move end removes what is left of an ended or half removed move, 
     assert.equal(await made.command("end"), 0, stuck);
     assert.deepEqual(made.left(), [false, false, false], stuck);
   }
+});
+
+void test("role-move end removes the retained move view", async context => {
+  const made = await machine(context);
+  const view = join(dirname(made.plan), HOST_MOVE_VIEW_FILE_NAME);
+  await writeFile(view, "{}");
+  await made.programSeen(31);
+  assert.equal(await made.command("end"), 0);
+  assert.equal(existsSync(view), false);
 });
 
 void test("role-move end changes nothing while the record has a running move, can't be read, or the program still runs", async (context) => {
