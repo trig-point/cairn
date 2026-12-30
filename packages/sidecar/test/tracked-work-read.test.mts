@@ -1345,12 +1345,13 @@ void test("tracked-work.pull-request.get meters lane reads, enforces repository 
       notReporting: new Map(),
     };
   };
-  const openPullRequests = { lastGoodAt: stamp, failure: null, pulls: [{ number: 7, base: "main", head, changedAt: stamp, mayMerge: baseReading().mayMerge }] };
-  const route = createTrackedWorkDispositions(access, { monotonicNow: () => at, fleet, openPullRequests: () => openPullRequests })["tracked-work.pull-request.get"];
-  const ask = async (connection: object = laneConnection(() => current), repository = "acme/app", fresh = true) => {
+  const openPullRequests = { lastGoodAt: stamp, failure: null, pulls: [{ number: 7, base: "main", head, changedAt: stamp, bundle: false, mayMerge: baseReading().mayMerge }] };
+  let list = openPullRequests;
+  const route = createTrackedWorkDispositions(access, { monotonicNow: () => at, fleet, openPullRequests: () => list })["tracked-work.pull-request.get"];
+  const ask = async (connection: object = laneConnection(() => current), repository = "acme/app", fresh = true, includeOpenPullRequests = false) => {
     const sent: Reply[] = [];
     if (route.kind !== "handler") return assert.fail("no handler");
-    await route.handle({ type: "tracked-work.pull-request.get", requestId: "r1", version: "1", repository, ...(fresh && { number: 7 }) }, { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    await route.handle({ type: "tracked-work.pull-request.get", requestId: "r1", version: "1", repository, ...(fresh && { number: 7 }), includeOpenPullRequests }, { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
     return sent[0];
   };
   // Denial before the read costs zero reads: unauthorized caller and unconnected repository.
@@ -1442,6 +1443,17 @@ void test("tracked-work.pull-request.get meters lane reads, enforces repository 
   const revoked = await ask();
   assert.equal(revoked?.type, "error");
   assert.equal(revoked.code, "unauthorized");
+  current = true;
+  hold = () => {};
+  nextReading = baseReading();
+  const small = await ask(operator, "acme/app", true, true);
+  assert.equal(small?.type, "tracked-work.pull-request.result");
+  assert.deepEqual(small.openPullRequests, openPullRequests);
+  list = { ...list, pulls: Array.from({ length: 700 }, (_, index) => ({ ...openPullRequests.pulls[0]!, number: index + 1 })) };
+  const large = await ask(operator, "acme/app", true, true);
+  assert.equal(large?.type, "tracked-work.pull-request.result");
+  assert.equal(large.answer.kind, "reading");
+  assert.equal(large.openPullRequests, undefined);
 });
 
 void test("a ready may-start answer names the ticket the page's next step puts first, and says nothing when it cannot tell", async (context) => {

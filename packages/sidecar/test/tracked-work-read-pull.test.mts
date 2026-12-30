@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { MAY_START_LIMIT_MS } from "@cairn/contract";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope, ScopeFor } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
@@ -192,9 +193,27 @@ void test("two asked reads displace the background read without an interactive b
   });
   await world.accessEntered.promise;
   const first = world.read(), second = world.read();
-  assert.equal((await background).kind, "not-read");
+  assert.deepEqual(await background, { kind: "not-read", reason: "Displaced by an interactive read" });
   world.releaseAccess.resolve();
   assert.deepEqual((await Promise.all([first, second])).map(({ kind }) => kind), ["reading", "reading"]);
+});
+
+void test("an interactive read finishes while the background branch lookup is held", async (context) => {
+  const world = fixture(context, { holdAccess: true });
+  const controller = new AbortController();
+  context.after(() => { controller.abort(); world.releaseAccess.resolve(); });
+  const background = world.github.freshSource("trig-point", controller.signal, "readiness-background");
+  await background.query({ query: "ReadinessHead", variables: {} });
+  const rules = background.readBranch(REPO, "main");
+  await world.accessEntered.promise;
+  const reading = world.read();
+  await new Promise<void>((resolve) => { setImmediate(resolve); });
+  world.advance(MAY_START_LIMIT_MS);
+  const result = await reading;
+  assert.equal(result.kind, "reading");
+  controller.abort();
+  world.releaseAccess.resolve();
+  assert.deepEqual(await rules, { failure: "aborted" });
 });
 
 void test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {

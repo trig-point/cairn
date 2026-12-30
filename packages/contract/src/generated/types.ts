@@ -1650,7 +1650,8 @@ export type TrackedWorkPullRequestResultMessage = {
       head: string;
       base: string;
       changedAt: string;
-      mayMerge: {
+      bundle: boolean;
+      mayMerge?: {
         answer: "may-merge" | "waits";
         ruleVersion: number;
         factsAt: string;
@@ -1719,7 +1720,7 @@ export type TrackedWorkPullRequestResultMessage = {
           reason: string;
           recordedBy?: string | undefined;
         }>;
-      };
+      } | undefined;
     }>;
   } | undefined;
   answer: ({

@@ -1802,6 +1802,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "head": zod.string().min(1),
       "base": zod.string().min(1),
       "changedAt": zod.string().min(1),
+      "bundle": zod.boolean(),
       "mayMerge": zod.object({
         "answer": zod.enum(["may-merge", "waits"]),
         "ruleVersion": zod.number().int().min(1),
@@ -1871,7 +1872,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "reason": zod.string().min(1),
           "recordedBy": zod.string().min(1).optional(),
         }).strip()),
-      }).strip(),
+      }).strip().optional(),
     }).strip()),
   }).strip().optional(),
   "answer": zod.discriminatedUnion("kind", [zod.object({

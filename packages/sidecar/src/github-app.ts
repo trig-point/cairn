@@ -133,14 +133,23 @@ async function savedRows<Saved>(vault: CredentialVault, schema: VaultRowsSchema<
 
 export async function installedCheckRepositories(vault: CredentialVault, shutdown: AbortSignal, dependencies = nativeDependencies) {
   const rows = await savedRows(vault, githubAppVaultSchema);
-  const installed = new Map<string, number>();
-  for (const row of rows) {
-    const signal = AbortSignal.any([shutdown, dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS)]);
+  const deadline = () => AbortSignal.any([shutdown, dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS)]);
+  const repositories = new Map<string, number>();
+  let incomplete = false;
+  const collect = async (jobs: Promise<void>[]) => {
+    for (const result of await Promise.allSettled(jobs)) {
+      if (result.status === "fulfilled") continue;
+      incomplete = true;
+      if (!shutdown.aborted) dependencies.diagnostics(`GitHub installation coverage could not be read: ${result.reason instanceof Error ? result.reason.name : "unknown"}`);
+    }
+  };
+  await collect(rows.map(async (row) => {
+    const signal = deadline();
     const headers = githubHeaders(await appSignature(row, dependencies.now()));
     const installations = githubInstallationsSchema.element.extend(githubRepositoryInstallationSchema.shape).array();
     const list = await installedPages(dependencies, "/app/installations", headers, signal, async (response) => installations.parse(await response.json()));
-    for (const { id, suspended_at } of list) {
-      if (suspended_at !== null) continue;
+    await collect(list.filter(({ suspended_at }) => suspended_at === null).map(async ({ id }) => {
+      const signal = deadline();
       const reply = await dependencies.fetch(new URL(`/app/installations/${id}/access_tokens`, GITHUB_API_ORIGIN), {
         method: "POST", headers: { ...headers, "content-type": "application/json" },
         body: JSON.stringify({ permissions: { metadata: "read" } }), signal, redirect: "error",
@@ -151,11 +160,11 @@ export async function installedCheckRepositories(vault: CredentialVault, shutdow
         async (response) => githubInstallationRepositoriesSchema.parse(await response.json()).repositories);
       for (const { full_name } of repos) {
         const name = normalizeRepositoryKey(full_name);
-        if (name !== undefined) installed.set(name, row.appId);
+        if (name !== undefined) repositories.set(name, row.appId);
       }
-    }
-  }
-  return installed;
+    }));
+  }));
+  return { repositories, incomplete };
 }
 
 async function installedPages<Item>(dependencies: GitHubAppDependencies, path: string, headers: Record<string, string>,

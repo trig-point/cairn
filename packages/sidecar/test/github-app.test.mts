@@ -406,10 +406,22 @@ void test("coverage reads every repository page of active checks installations",
     : Response.json({ repositories: [{ id: 2, full_name: "trig-point/private" }] });
   const dependencies = { fetch: github.request, now: () => 1_000_000, deadline: () => new AbortController().signal, diagnostics: () => undefined };
   const installed = () => installedCheckRepositories(saved.vault, new AbortController().signal, dependencies);
-  assert.deepEqual(await installed(), new Map([["trig-point/cairn", 77], ["trig-point/private", 77]]));
+  const expected = new Map([["trig-point/cairn", 77], ["trig-point/private", 77]]);
+  assert.deepEqual(await installed(), { repositories: expected, incomplete: false });
   assert.equal(github.calls.some(({ path }) => path === "/app/installations/10/access_tokens"), false);
-  github.answers.repositories = () => new Response("", { status: 503 });
-  await assert.rejects(installed(), /listing returned 503/u);
+  github.answers.installations = () => Response.json([active, { ...active, id: 11 }]);
+  const deadlines: AbortController[] = [];
+  const partial = await installedCheckRepositories(saved.vault, new AbortController().signal, {
+    ...dependencies,
+    deadline: () => { const limit = new AbortController(); deadlines.push(limit); return limit.signal; },
+    fetch: (input, init) => {
+      if (input instanceof URL && input.pathname.includes("/9/access_tokens")) deadlines[0]!.abort();
+      if (init?.signal?.aborted === true) return Promise.reject(new Error("Deadline elapsed"));
+      return input instanceof URL && input.pathname.includes("/11/access_tokens")
+        ? Promise.resolve(new Response("", { status: 503 })) : github.request(input, init);
+    },
+  });
+  assert.deepEqual(partial, { repositories: expected, incomplete: true });
 }));
 
 void test("a short-lived key names one repository and its rights, and nothing is kept", () => using({}, async ({ begin, finish, github, saved }) => {

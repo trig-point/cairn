@@ -3425,7 +3425,7 @@ function composeReadinessOpenPulls(
   trackedStore: () => TrackedWorkStore | undefined,
   readPull: ReadPullNow | undefined,
   reviews: HostReviewRead | undefined,
-  appVault: CredentialVault,
+  appVault: CredentialVault | undefined,
   diagnostics: (message: string) => void,
 ): ReadinessOpenPullsLoop | undefined {
   if (github === undefined || readPull === undefined) return undefined;
@@ -3434,8 +3434,9 @@ function composeReadinessOpenPulls(
     store,
     readiness: {
       github, readPull,
-      reviews: reviews ?? (() => Promise.resolve({ outcome: "unavailable", reason: "not-configured" })),
-      installed: (signal) => installedCheckRepositories(appVault, signal),
+      reviews,
+      installed: (signal) => appVault === undefined ? Promise.resolve({ repositories: new Map(), incomplete: false })
+        : installedCheckRepositories(appVault, signal),
       present: (repository) => storedRepositoryNames(trackedStore()).present(repository),
     },
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "read error"}`),

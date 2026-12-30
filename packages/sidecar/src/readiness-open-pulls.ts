@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeRepositoryKey, pullRequestReasonText, READINESS_CHECK_NAMES, type MayMergeAnswer } from "@cairn/contract";
-import type { MergeReview } from "@cairn/contract/review-history-tools";
+import { MAX_REVIEWS_PULL_REQUESTS, type MergeReview } from "@cairn/contract/review-history-tools";
 import { readMergeReviews, readReviewedRepositories, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseCancel, LeaseScheduler } from "./lease/index.ts";
 import { readinessWait } from "./may-merge.ts";
@@ -18,7 +18,7 @@ import type {
 } from "./readiness-open-pulls-store.ts";
 import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
 import { PR_STATUS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
-import type { ReadPullNow } from "./tracked-work-read-pull.ts";
+import { BACKGROUND_PULL_DISPLACED, type ReadPullNow } from "./tracked-work-read-pull.ts";
 import { readRequiredBranch } from "./tracked-work-required-checks.ts";
 import type { BranchChecks } from "./tracked-work-store.ts";
 
@@ -377,8 +377,8 @@ type OpenPullsLoopOptions = Readonly<{
   repositories?: () => readonly string[];
   readiness?: Readonly<{
     github: Pick<GitHubMergeReader, "freshSource">;
-    reviews: HostReviewRead;
-    installed: (signal: AbortSignal) => Promise<ReadonlyMap<string, number>>;
+    reviews: HostReviewRead | undefined;
+    installed: (signal: AbortSignal) => Promise<{ repositories: ReadonlyMap<string, number>; incomplete: boolean }>;
     present: (name: string) => string;
     readPull: ReadPullNow;
   }>;
@@ -413,7 +413,8 @@ export class ReadinessOpenPullsLoop {
   #covered = new Map<string, number | null>();
   #reviewed: readonly string[] = [];
   #installed: ReadonlyMap<string, number> = new Map();
-  #installationsAt = Number.NEGATIVE_INFINITY;
+  #nextInstallations = Number.NEGATIVE_INFINITY;
+  #installationFailures = 0;
   readonly #ownerOffset = new Map<string, number>();
   readonly #mismatched = new Set<string>();
   readonly #rules = new Map<string, BranchReading>();
@@ -445,7 +446,9 @@ export class ReadinessOpenPullsLoop {
   }
 
   public answers(repository: string) {
-    return this.#covered.has(repository) && !this.#mismatched.has(repository) ? this.#options.store.answers(repository, this.#now()) : undefined;
+    const present = normalizeRepositoryKey(this.#options.readiness?.present(repository) ?? repository);
+    return present !== undefined && this.#covered.has(present) && !this.#mismatched.has(present)
+      ? this.#options.store.answers(present, this.#now()) : undefined;
   }
 
   #now(): number { return this.#options.now?.() ?? Date.now(); }
@@ -483,13 +486,9 @@ export class ReadinessOpenPullsLoop {
   async #pollReadiness(readiness: NonNullable<OpenPullsLoopOptions["readiness"]>): Promise<void> {
     this.#inputs = [];
     const signal = this.#stopping.signal;
-    const readCoverage = readReviewedRepositories(readiness.reviews, signal).then((names) => { this.#reviewed = names; });
-    const updateApp = async (): Promise<void> => {
-      if (this.#now() - this.#installationsAt < REQUIRED_CHECKS_INTERVAL_MS) return;
-      this.#installed = await readiness.installed(signal);
-      this.#installationsAt = this.#now();
-    };
-    for (const result of await Promise.allSettled([readCoverage, updateApp()])) {
+    const reviews = readiness.reviews;
+    const readCoverage = reviews === undefined ? undefined : readReviewedRepositories(reviews, signal).then((names) => { this.#reviewed = names; });
+    for (const result of await Promise.allSettled([readCoverage, this.#readInstallations(readiness.installed, signal)])) {
       if (result.status === "rejected") this.#options.onDiagnostic?.("Merge readiness coverage could not be read", result.reason);
     }
     if (signal.aborted) return;
@@ -499,6 +498,26 @@ export class ReadinessOpenPullsLoop {
       if (present !== undefined) covered.set(present, app ?? covered.get(present) ?? null);
     }
     this.#covered = covered;
+    await this.#pollCovered(covered);
+    const stored = this.#options.store.list();
+    if (stored === undefined || reviews === undefined || signal.aborted) return;
+    const pulls = stored.filter(({ repository, bundle }) => covered.has(repository) && !this.#mismatched.has(repository) && !bundle);
+    const prepared: Promise<PullInput[]>[] = [];
+    for (const group of Map.groupBy(pulls, (pull) => pull.repository).values()) {
+      if (signal.aborted) break;
+      const inputs = await this.#readReviews(reviews, group, signal);
+      prepared.push(this.#prepareInputs(readiness.github, group[0]!.repository, inputs).catch((error: unknown) => {
+        this.#options.onDiagnostic?.("Merge readiness branch rules could not be read", error);
+        return [];
+      }));
+    }
+    this.#inputs = (await Promise.all(prepared)).flat();
+    if (this.#refreshing === undefined) this.#refreshing = this.#refresh(readiness.readPull)
+      .catch((error: unknown) => { this.#options.onDiagnostic?.("Merge readiness refresh failed", error); })
+      .finally(() => { this.#refreshing = undefined; });
+  }
+
+  async #pollCovered(covered: ReadonlyMap<string, number | null>): Promise<void> {
     const reads = [];
     for (const [owner, names] of Map.groupBy([...covered.keys()].sort(), (name) => name.split("/")[0]!)) {
       const offset = (this.#ownerOffset.get(owner) ?? 0) % names.length;
@@ -510,49 +529,52 @@ export class ReadinessOpenPullsLoop {
       this.#ownerOffset.set(owner, offset + count);
     }
     await Promise.all(reads);
-    if (signal.aborted) return;
-    const stored = this.#options.store.list();
-    if (stored === undefined || signal.aborted) return;
-    const pulls = stored.filter(({ repository, bundle }) => covered.has(repository) && !this.#mismatched.has(repository) && !bundle);
-    if (pulls.length === 0) return;
-    const answer = await readMergeReviews(readiness.reviews, pulls.map(({ repository, number, head, base }) =>
-      ({ repository, number, head, targetBranch: base })), signal);
-    if (signal.aborted) return;
-    if ("reason" in answer) {
-      this.#inputs = [];
-      this.#options.onDiagnostic?.(`Merge readiness reviews could not be read: ${answer.reason}`);
-      return;
-    }
-    const inputs = await this.#prepareInputs(readiness, pulls, answer.value);
-    this.#inputs = inputs;
-    if (this.#refreshing === undefined) this.#refreshing = this.#refresh(readiness.readPull)
-      .catch((error: unknown) => { this.#options.onDiagnostic?.("Merge readiness refresh failed", error); })
-      .finally(() => { this.#refreshing = undefined; });
   }
 
-  async #prepareInputs(readiness: NonNullable<OpenPullsLoopOptions["readiness"]>, pulls: readonly StoredOpenPull[], reviews: readonly MergeReview[]) {
-    const reviewAt = this.#now();
-    const readAt = new Date(reviewAt).toISOString();
-    const store = this.#options.store;
-    const inputs = pulls.map((pull, index) => ({ pull, review: { value: reviews[index]!, readAt } }));
-    const groups = Map.groupBy(inputs, ({ pull }) => pull.repository);
-    const saved = new Set<string>();
-    for (const [repo, group] of groups) {
-      const fingerprints = group.map(({ pull, review }) =>
-        ({ number: pull.number, fingerprint: createHash("sha256").update(JSON.stringify(review.value)).digest("hex") }));
-      if (store.observeReviews(repo, fingerprints, reviewAt) === "saved") saved.add(repo);
+  async #readInstallations(read: NonNullable<OpenPullsLoopOptions["readiness"]>["installed"], signal: AbortSignal): Promise<void> {
+    if (this.#now() < this.#nextInstallations) return;
+    let incomplete = true;
+    try {
+      const result = await read(signal);
+      this.#installed = result.repositories;
+      incomplete = result.incomplete;
+    } finally {
+      this.#installationFailures = incomplete ? this.#installationFailures + 1 : 0;
+      const delay = incomplete ? PR_STATUS_INTERVAL_MS * 2 ** this.#installationFailures : REQUIRED_CHECKS_INTERVAL_MS;
+      this.#nextInstallations = this.#now() + Math.min(delay, REQUIRED_CHECKS_INTERVAL_MS);
     }
-    const ready = await Promise.all([...groups].map(async ([repo, group]) => {
-      if (!saved.has(repo) || store.repositoryStatus(repo)?.failure !== null) return [];
-      const result: PullInput[] = [];
-      for (const branch of Map.groupBy(group, ({ pull }) => pull.base).values()) {
-        const required = await this.#branchRules(readiness.github, branch[0]!.pull);
-        if (required === undefined) continue;
-        result.push(...branch.map((input) => ({ ...input, required, ownApp: this.#covered.get(repo) ?? null })));
+  }
+
+  async #readReviews(read: HostReviewRead, pulls: readonly StoredOpenPull[], signal: AbortSignal) {
+    const inputs: Pick<PullInput, "pull" | "review">[] = [];
+    for (let start = 0; start < pulls.length && !signal.aborted; start += MAX_REVIEWS_PULL_REQUESTS) {
+      const chunk = pulls.slice(start, start + MAX_REVIEWS_PULL_REQUESTS);
+      try {
+        const answer = await readMergeReviews(read, chunk.map(({ repository, number, head, base }) =>
+          ({ repository, number, head, targetBranch: base })), signal);
+        if ("reason" in answer) throw new Error(answer.reason);
+        const readAt = new Date(this.#now()).toISOString();
+        inputs.push(...chunk.map((pull, index) => ({ pull, review: { value: answer.value[index]!, readAt } })));
+      } catch (error) {
+        if (!signal.aborted) this.#options.onDiagnostic?.(`Merge readiness reviews for ${chunk[0]!.repository} could not be read`, error);
       }
-      return result;
-    }));
-    return ready.flat();
+    }
+    return inputs;
+  }
+
+  async #prepareInputs(github: Pick<GitHubMergeReader, "freshSource">, repo: string, inputs: Pick<PullInput, "pull" | "review">[]): Promise<PullInput[]> {
+    if (this.#stopping.signal.aborted || inputs.length === 0) return [];
+    const store = this.#options.store;
+    const fingerprints = inputs.map(({ pull, review }) =>
+      ({ number: pull.number, fingerprint: createHash("sha256").update(JSON.stringify(review.value)).digest("hex") }));
+    if (store.observeReviews(repo, fingerprints, Date.parse(inputs[0]!.review.readAt)) !== "saved"
+      || store.repositoryStatus(repo)?.failure !== null) return [];
+    const result: PullInput[] = [];
+    for (const branch of Map.groupBy(inputs, ({ pull }) => pull.base).values()) {
+      const required = await this.#branchRules(github, branch[0]!.pull);
+      if (required !== undefined) result.push(...branch.map((input) => ({ ...input, required, ownApp: this.#covered.get(repo) ?? null })));
+    }
+    return result;
   }
 
   async #branchRules(github: Pick<GitHubMergeReader, "freshSource">, pull: StoredOpenPull): Promise<BranchReading | undefined> {
@@ -589,6 +611,7 @@ export class ReadinessOpenPullsLoop {
       if (generation === undefined) continue;
       const result = await readPull(repository, number, undefined, { ...facts, signal });
       if (signal.aborted || !this.#covered.has(repository) || this.#mismatched.has(repository)) continue;
+      if (result.kind === "not-read" && (result.reason === "busy" || result.reason === BACKGROUND_PULL_DISPLACED)) continue;
       const matching = result.kind === "reading" && result.commit === head && result.branch === base;
       const answer = matching ? result.mayMerge : readinessWait(result.kind === "not-read" ? pullRequestReasonText(result.reason) : "Pull request changed", changedAt);
       const retry = !matching || result.required.kind === "not-read" || result.checks.kind === "not-read"

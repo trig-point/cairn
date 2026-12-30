@@ -50,6 +50,7 @@ type Options = Readonly<{
 }>;
 
 const MAX_IN_FLIGHT = 2;
+export const BACKGROUND_PULL_DISPLACED = "Displaced by an interactive read";
 const VERIFY_RESERVE_MS = 2_000;
 const notRead = (reason: string): NotRead => ({ kind: "not-read", reason });
 const read = <Value>(value: Value, readAt: string): Fact<Value> => ({ kind: "read", value, readAt });
@@ -182,7 +183,8 @@ export function createReadPullNow(options: Options): ReadPullNow {
     const backgroundSignals = ownRun === undefined ? [] : [ownRun.stop.signal, ownRun.signal];
     const signal = AbortSignal.any([limit.signal, options.shutdown, ...backgroundSignals]);
     const sourceSignal = AbortSignal.any([signal, sources.signal]);
-    const stopReason = () => notRead(options.shutdown.aborted ? "Host stopped the read" : "Read timed out");
+    const stopReason = () => notRead(ownRun?.stop.signal.aborted === true ? BACKGROUND_PULL_DISPLACED
+      : options.shutdown.aborted ? "Host stopped the read" : "Read timed out");
     const within = async <Value>(work: () => Promise<Fact<Value>>, phase = sourceSignal): Promise<Fact<Value>> => {
       if (phase.aborted) return stopReason();
       const stopped = Promise.withResolvers<NotRead>();

@@ -325,7 +325,7 @@ const openPullRequestsField = {
     failure: { ...nonEmptyStringField, nullable: true },
     pulls: { kind: "array", items: { kind: "object", fields: {
       number: { kind: "integer", min: 1 }, head: nonEmptyStringField, base: nonEmptyStringField,
-      changedAt: nonEmptyStringField, mayMerge: pullMayMergeField,
+      changedAt: nonEmptyStringField, bundle: { kind: "boolean" }, mayMerge: { ...pullMayMergeField, optional: true },
     } } },
   },
 } as const satisfies FieldDefinition;

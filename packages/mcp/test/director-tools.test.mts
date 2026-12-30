@@ -546,7 +546,8 @@ void test("the may-start read returns the host's answer as JSON, asks again once
 });
 
 void test("tracked_work_pull_request_read accepts a repository without a pull number and returns kept answers", async context => {
-	const openPullRequests = {lastGoodAt: "2026-12-28T00:01:00.000Z", failure: null, pulls: []};
+	const stamp = "2026-12-28T00:01:00.000Z";
+	const openPullRequests = {lastGoodAt: stamp, failure: null, pulls: [{number: 42, head: "a".repeat(40), base: "main", changedAt: stamp, bundle: true}]};
 	const reply = {type: "tracked-work.pull-request.result", answer: {kind: "open-pull-requests"}, openPullRequests};
 	const sidecar = await host(context, () => reply);
 	const {call} = await machine(context, sidecar.port, {});

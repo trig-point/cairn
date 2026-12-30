@@ -13,7 +13,8 @@ import { openReadinessDatabase, ReadinessOpenPullsStore, type OpenPullCheck, typ
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { mayMerge } from "../src/may-merge.ts";
 import { PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, REQUIRED_CHECKS_INTERVAL_MS } from "../src/tracked-work-limits.ts";
-import type { ReadPullNow } from "../src/tracked-work-read-pull.ts";
+import { BACKGROUND_PULL_DISPLACED, type ReadPullNow } from "../src/tracked-work-read-pull.ts";
+import { MERGE_READINESS_ANSWERS_TABLE } from "@cairn/contract/host-state-list";
 
 const START = Date.parse("2026-12-29T12:00:00.000Z");
 const HEAD_ONE = "a".repeat(40);
@@ -237,12 +238,47 @@ void test("withdrawing an answer fences an older read and both source clocks exp
   assert.equal(reopened.answers(repository, githubExpires)?.failure, "points-budget");
 });
 
+void test("repository mismatch survives a restart and outage until GitHub confirms identity", async (context) => {
+  const world = await createWorld(context, () => assert.fail("unexpected GitHub call"));
+  const store = world.openStore();
+  const read: ReadOpenPull = { number: 1, head: HEAD_ONE, base: "main", branch: "topic", conflict: "none",
+    checks: [], checksComplete: true, checkCounts: null, bundle: false };
+  const save = (target: ReadinessOpenPullsStore, now: number) => target.saveRepository(repository, stamp(now),
+    (existing) => [compareOpenPull(existing.get(1), read, repository, stamp(now), null).row]);
+  save(store, START);
+  store.observeReviews(repository, [{ number: 1, fingerprint: "first" }], START);
+  store.saveAnswer(repository, 1, store.beginAnswer(repository, 1)!, goodAnswer, false, START);
+  assert.equal(store.answers(repository, START)?.pulls[0]?.mayMerge?.answer, "may-merge");
+  store.recordFailure(repository, "repository-mismatch", stamp(START + 1));
+  store.close();
+  const reopened = world.openStore();
+  reopened.recordFailure(repository, "http-503", stamp(START + 2));
+  assert.equal(reopened.repositoryStatus(repository)?.failure, "repository-mismatch");
+  assert.equal(reopened.answers(repository, START + 2), undefined);
+  save(reopened, START + 3);
+  assert.equal(reopened.answers(repository, START + 3)?.pulls[0]?.mayMerge?.answer, "waits");
+  reopened.saveRepository(repository, stamp(START + 4), () => []);
+  const database = new DatabaseSync(world.path, { readOnly: true });
+  try { assert.equal(database.prepare(`SELECT number FROM ${MERGE_READINESS_ANSWERS_TABLE}`).get(), undefined); }
+  finally { database.close(); }
+  save(reopened, START + 5);
+  reopened.observeReviews(repository, [{ number: 1, fingerprint: "first" }], START + 5);
+  const stale = reopened.beginAnswer(repository, 1)!;
+  reopened.saveRepository(repository, stamp(START + 6), () => []);
+  save(reopened, START + 7);
+  reopened.observeReviews(repository, [{ number: 1, fingerprint: "first" }], START + 7);
+  reopened.beginAnswer(repository, 1);
+  reopened.saveAnswer(repository, 1, stale, goodAnswer, false, START + 7);
+  assert.equal(reopened.answers(repository, START + 7)?.pulls[0]?.mayMerge?.answer, "waits");
+});
+
 void test("covered pulls refresh on list and review changes, hourly rules, and unknown backoff", async (context) => {
   const numbers = Array.from({ length: 24 }, (_, index) => index + 1);
   let head = HEAD_ONE, base = "main", attempt = 1, check = "SUCCESS", mergeable = "MERGEABLE", rule = false, holds = false, rulesRead = 0;
+  let displaced = false;
   const world = await createWorld(context, (call) => {
     const name = `${String(call.variables.owner)}/${String(call.variables.name)}`;
-    if (name !== repository) return pageReply(name, []);
+    if (name !== repository) return pageReply(name, [pullNode(7)]);
     const pulls = numbers.map((number) => pullNode(number, number === 1 ? {
       head, base, mergeable, contexts: [checkNode("build", { run: 10, attempt, conclusion: check })],
     } : { base }));
@@ -254,6 +290,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   const readPull: ReadPullNow = (_repo, number, _meter, input) => {
     assert.ok(input);
     fresh.push(number);
+    if (number === 1 && displaced) return Promise.resolve({ kind: "not-read", reason: BACKGROUND_PULL_DISPLACED });
     const { review, required } = input;
     const readAt = stamp(world.clock.now);
     const requiredFact = "failure" in required.value ? { kind: "not-read" as const, reason: required.value.failure }
@@ -269,10 +306,13 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   const tool = (body: unknown) => ({ outcome: "tool-result" as const, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
   const loop = world.startLoop(store, undefined, null, {
     present: (name) => name === "trig-point/old" ? repository : name,
-    installed: () => Promise.resolve(new Map([["other/app", 700]])),
+    installed: () => Promise.resolve({ repositories: new Map([["other/app", 700]]), incomplete: false }),
     reviews: (operation) => {
       if (operation.name === "host_reviewed_repositories") return Promise.resolve(tool(["trig-point/old"]));
       assert.equal(operation.name, "host_merge_reviews");
+      const owner = operation.arguments.pullRequests[0]?.repository;
+      if (owner === "other/app") return Promise.resolve({ outcome: "unavailable", reason: "data-host-unavailable" });
+      assert.ok(operation.arguments.pullRequests.every((pull) => pull.repository === repository));
       batches.push(operation.arguments.pullRequests.map(({ number }) => number));
       return Promise.resolve(tool(operation.arguments.pullRequests.map((pull) => {
         const review = passingReview(pull);
@@ -294,10 +334,11 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
     readPull,
   });
   await loop.settled();
-  assert.deepEqual(loop.answers(repository)?.pulls.map(({ number }) => number), numbers);
-  assert.equal(loop.answers("trig-point/old"), undefined);
+  assert.deepEqual(loop.answers(repository)?.pulls.map(({ number }) => number), [...numbers, 90]);
+  assert.deepEqual(loop.answers(repository)?.pulls.at(-1), { number: 90, head: HEAD_ONE, base, changedAt: stamp(), bundle: true });
+  assert.deepEqual(loop.answers("trig-point/old"), loop.answers(repository));
   assert.equal(loop.answers("trig-point/uncovered"), undefined);
-  assert.deepEqual(loop.answers("other/app")?.pulls, []);
+  assert.equal(loop.answers("other/app")?.pulls[0]?.mayMerge?.reasons[0]?.missing, "Being read again");
   assert.equal(rulesRead, 1);
   const step = async (asked: number[]) => {
     fresh.length = 0;
@@ -309,7 +350,10 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   const kept = () => loop.answers(repository)?.pulls[0]?.mayMerge;
   assert.equal(kept()?.answer, "may-merge");
   await step([]);
+  displaced = true;
   attempt++; await step([1]);
+  await step([1]);
+  displaced = false; await step([1]);
   check = "FAILURE"; await step([1]);
   head = HEAD_TWO; await step([1]);
   holds = true; await step([1]);
@@ -341,9 +385,13 @@ void test("repositories take turns and an exhausted background share keeps their
   const names = Array.from({ length: 7 }, (_, index) => `trig-point/repo-${index}`);
   const world = await createWorld(context, ({ variables }) => pageReply(`trig-point/${String(variables.name)}`, [], { cost: 10 }));
   const store = world.openStore();
+  let installationReads = 0;
   const loop = world.startLoop(store, undefined, null, {
     present: (name) => name,
-    installed: () => Promise.resolve(new Map()),
+    installed: () => {
+      installationReads++;
+      return Promise.resolve({ repositories: new Map(), incomplete: true });
+    },
     reviews: () => Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify(names) }] } }),
     github: { freshSource: () => assert.fail("unexpected rule read") },
     readPull: () => assert.fail("unexpected fresh read"),
@@ -352,8 +400,10 @@ void test("repositories take turns and an exhausted background share keeps their
   assert.equal(world.calls.length, 6);
   assert.equal(loop.answers(names[6]!), undefined);
   await world.stepTick(loop);
+  assert.equal(installationReads, 1);
   assert.deepEqual(loop.answers(names[6]!)?.pulls, []);
   for (let tick = 0; tick < 3; tick++) await world.stepTick(loop);
+  assert.equal(installationReads, 2);
   assert.equal(world.calls.length, 20);
   assert.equal(loop.answers(names[6]!)?.failure, "points-budget");
   assert.notEqual(loop.answers(names[6]!)?.lastGoodAt, null);

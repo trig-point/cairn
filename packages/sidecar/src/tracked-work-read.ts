@@ -284,6 +284,7 @@ function setKeelSource(store: TrackedWorkStore, itemId: string, keelSource: unkn
  * needed only because check to send is one synchronous pass; an await between them must add fleet.health.get's recheck.
  */
 const mayRead = (context: RouterHandlerContext) => isLiveOperator(context) || isLiveAutomation(context);
+const NUMBERED_READ_OPEN_PULLS_MAX_BYTES = 128 * 1024;
 
 /** All lane sockets together may spend this much host time on tracked-work reads in any window; operators are not charged. */
 export const LANE_READ_BUDGET_MS = 2_500;
@@ -556,9 +557,12 @@ export function createTrackedWorkDispositions(
       return { type: "tracked-work.pull-request.result", requestId, answer: pullRequestNotRead(PULL_REQUEST_REPOSITORY_NOT_CONNECTED) };
     }
     if (reading.kind === "not-read" && reading.reason === "busy") return tooSoon(requestId);
-    const openPullRequests = includeOpen ? kept() : undefined;
-    return { type: "tracked-work.pull-request.result", requestId, answer: wirePullReading(reading),
-      ...(openPullRequests === undefined ? {} : { openPullRequests }) };
+    const reply = { type: "tracked-work.pull-request.result", requestId, answer: wirePullReading(reading) } as const;
+    return includeOpen ? meter(() => {
+      const openPullRequests = options.openPullRequests?.(repository.toLowerCase());
+      const full = { ...reply, openPullRequests };
+      return openPullRequests !== undefined && Buffer.byteLength(JSON.stringify(full)) <= NUMBERED_READ_OPEN_PULLS_MAX_BYTES ? full : reply;
+    }) : reply;
   }
 
   /** Uses the same repository gate as the other host lookups; an unreadable store denies rather than leaking. */
