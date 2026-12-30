@@ -397,7 +397,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. It takes a SQLite run lock and resumes from its journal. For a started host move it sends signs of life directly to the sidecar over WebSocket, using the fleet address if the connector points to the old host's local listener. After the move the old machine waits for confirmation before removing its job. macOS unlinks the plist before bootout. Windows disables, unregisters and deletes the job files without stopping the running job.",
+      "details": "Runs every 60 seconds under launchd or Windows Task Scheduler and resumes its journal under a SQLite run lock. The CLI saves go-back and end-wait in role-move-decision.json. The worker checks requests and guards the host's open and started writes with role-move-decision-lock.db. After a host switch it sends WebSocket heartbeats to the new sidecar, using the fleet address if the connector points to the old local listener. It waits for the new host to confirm the outcome before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -450,7 +450,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Host identity, machine registry, revocations, move journals, tracked work, lanes, roster agents, asks, open PRs, readiness answers, rulings, and design decisions. The host inbox stores director entries, two boxes per orchestrator, committed send receipts, and the latest turn notices. Fleet state also holds reset news, agent messages and identities, workflow changes, sessions, turns, terminals, repositories, builds, machine reports, chat and answer images, credential vaults, and person-check state. See host-state-list.ts for files and folders.",
+      "details": "Host identity and stops, move journals, registry and revocations, tracked work, lanes and roster, asks and output, decisions, PRs and readiness answers, lifted stops, and rulings and checks. The host inbox holds director entries, two boxes per orchestrator, send receipts and latest turn notices. Also stores reset news, agent mail and identities, workflows and presses, Compact presses, API error retries, sessions, turns, terminals, repositories and maps, builds, machine reports, chat and answer images, credential vaults, and person-check keys, recovery history and activation latch.",
       "parent": "cairn",
       "pointers": [
         {
@@ -2787,7 +2787,7 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Saves/restores stores; starts, shows or ends a move; keys",
+      "label": "Saves state, reads keys, records go-back and end-wait",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
@@ -2795,7 +2795,7 @@
         },
         {
           "path": "packages/cli/src/role-move-command.ts",
-          "symbol": "export async function runRoleMoveCommand("
+          "symbol": "async function decideMove("
         },
         {
           "path": "packages/cli/src/role-move-start.ts",
@@ -2812,7 +2812,7 @@
       "from": "role-move",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Journal, run lock, plan, yes and host record",
+      "label": "Journal, plan, approval, record, decision and locks",
       "pointers": [
         {
           "path": "packages/host-service/src/role-move-runner.ts",
@@ -2821,6 +2821,10 @@
         {
           "path": "packages/host-service/src/move-record.ts",
           "symbol": "export async function continueRoleMove("
+        },
+        {
+          "path": "packages/contract/src/program-run.ts",
+          "symbol": "export async function readRoleMoveDecision("
         }
       ]
     },

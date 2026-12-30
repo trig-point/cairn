@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { fleetParentRefFromWire, fleetParentRefKey } from "@cairn/contract";
 import { resolveConfigFilePath, resolveFleetStateLockPaths, resolveFleetStatePath } from "@cairn/contract/config";
 import { DIRECTOR_INBOX_SUFFIX } from "@cairn/contract/host-state-list";
 import { serializeConfig } from "@cairn/contract/config-writer";
@@ -147,7 +148,28 @@ void test("an older inbox backup reaches migration before the version comparison
   const lines: string[] = [];
   assert.equal(checkUnchanged([{ name: "director-inbox", livePath: live }], folder,
     { print: line => lines.push(line), warn: line => lines.push(line) }), 1);
-  assert.match(lines.join("\n"), /Cannot compare the director-inbox store: no such column: director/u);
+  assert.match(lines.join("\n"), /Cannot compare the director-inbox store: The inbox is missing tables/u);
+});
+
+void test("inbox rollback preserves aliases needed to find saved mail", async context => {
+  const { statePath, folder } = await fixture(context);
+  mkdirSync(folder);
+  const live = statePath + DIRECTOR_INBOX_SUFFIX;
+  const cairn = { kind: "cairn", node: "host", value: "owner" } as const;
+  const alias = { kind: "session", node: "host", value: "owner-session" } as const;
+  const key = (ref: typeof cairn | typeof alias) => fleetParentRefKey(fleetParentRefFromWire(ref));
+  const database = openInbox(live);
+  database.prepare("INSERT INTO entries (id, director, ask_key, record) VALUES (?, ?, ?, ?)").run("message", key(alias), "ask", "{}");
+  database.close();
+  copyFileSync(live, join(folder, "director-inbox"));
+  const lines: string[] = [];
+  const check = () => checkUnchanged([{ name: "director-inbox", livePath: live }], folder,
+    { print: line => lines.push(line), warn: line => lines.push(line) });
+  withDatabase(live, db => db.exec("INSERT INTO aliases VALUES ('unrelated', 'old-session')"));
+  assert.equal(check(), 0);
+  withDatabase(live, db => db.prepare("INSERT INTO aliases VALUES (?, ?)").run(key(cairn), key(alias)));
+  assert.equal(check(), 2);
+  assert.deepEqual(lines, ["Restore blocked by changes in director-inbox.aliases."]);
 });
 
 void test("a restore on a machine that is not the host leaves its stores alone", async (context) => {

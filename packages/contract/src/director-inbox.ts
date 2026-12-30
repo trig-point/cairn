@@ -9,12 +9,12 @@ export const DIRECTOR_MESSAGE_MAX_BYTES = 6_000;
 export const DIRECTOR_RESET_NOTICE_SENDER = "reset-news";
 
 const nonEmpty = z.string().min(1);
-export const HOST_INBOX_LIMITS = {
+export const HOST_INBOX_LIMITS = Object.freeze({
   boxEntries: 128,
   boxBytes: 4 * 1024 * 1024,
   pageEntries: DIRECTOR_INBOX_MAX_UNREAD_ENTRIES,
   pageBytes: DIRECTOR_INBOX_MAX_UNREAD_BYTES,
-};
+});
 
 export const inboxJsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 

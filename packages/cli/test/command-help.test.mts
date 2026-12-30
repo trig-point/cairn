@@ -48,7 +48,7 @@ const DISPATCHERS: Readonly<Record<string, readonly Place[]>> = {
   "machine": [["machine-rename.ts", compared("command")]],
   "settings": [["settings.ts", compared("command")]],
   "host-state": [["host-state-command.ts", compared("action")]],
-  "role-move": [["role-move-command.ts", compared("action")]],
+  "role-move": [["role-move-command.ts", cases, "parseRoleMoveAction"]],
   "bot-round-sweep": [["bot-round-sweep/command.ts", compared(String.raw`args\[0\]`)]],
   "usage": [["usage-command.ts", compared(String.raw`args\[0\]`)]],
   "guide": [["guide-command.ts", compared("name")]],

@@ -16,6 +16,7 @@ import { sessionTable } from "./member-herdr-restore.ts";
 import { ORIGINAL_SUFFIX, removeLeftover, RESTORE_CHANGED_EXIT_CODE, SIDE_SUFFIXES, stagedPath, storeChanges, storeSchema, whileSidecarStopped, type Output, type Renamer } from "./tracked-work-rollback.ts";
 import { retiredTaskMayBeAbsent } from "./uninstall-legacy-corpus.ts";
 import { HERDR_CONFIG_VARIABLE, HERDR_SOCKET_VARIABLE, type UserEnvironment } from "./windows-user-environment.ts";
+import { prepareRestoredInbox } from "./host-writes.ts";
 
 type Unread = Readonly<{ agent: string; reason: string }>;
 /** The parts of a host's state that are not files. */
@@ -720,10 +721,20 @@ function missingOnlyLines(plan: Plan, kept: readonly StateFile[]): readonly stri
   return [...lines, ...kept.map(({ live }) => `Kept existing ${live}.`)];
 }
 
+async function prepareInboxRestore(inbox: StateFile, kept: string | undefined): Promise<void> {
+  const source = [inbox.live, kept, inbox.live + ORIGINAL_SUFFIX].find(path => path !== undefined && existsSync(path));
+  const staged = stagedPath({ livePath: inbox.live });
+  const prior = source === undefined ? undefined : { ...inbox, live: source };
+  if (prior === undefined || await checkClosed(prior) !== undefined) prepareRestoredInbox(staged, undefined);
+  else await withLiveStore(prior, "", database => prepareRestoredInbox(staged, database));
+}
+
 async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<readonly string[]> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
   picturesSince(set, plan.kept ?? {}).forEach(linkOrCopy);
   for (const file of back) await stage(file, folder);
+  const inbox = back.find(file => file.entry.name === "director-inbox");
+  if (inbox !== undefined) await prepareInboxRestore(inbox, plan.kept?.[inbox.live]);
   const kept: StateFile[] = [];
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {

@@ -62,9 +62,10 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   const controller = new FeedLeaseRouterController(feed, new LeaseRegistry({ ttlMs: timeout }), () => undefined, {});
   const inboxPath = join(directory, "inbox.sqlite");
   beforeOpen?.(inboxPath);
+  let at = new Date(now);
   const failures: unknown[] = [];
   const openInbox = () => directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities: roles,
-    asks, crewFor: node => crews.get(node), now: () => new Date(now), onError: error => { failures.push(error); },
+    asks, crewFor: node => crews.get(node), now: () => at, onError: error => { failures.push(error); },
   });
   let inbox = openInbox();
   const opened = TrackedWorkStore.open(join(directory, "tracked-work.sqlite"));
@@ -175,6 +176,8 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
     laneRequest(node, { type: "director.gateway.request", operation });
   return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
     hostInbox: () => inbox.hostInbox,
+    advance: (ms: number) => { at = new Date(at.getTime() + ms); },
+    closeInbox: () => inbox.close(),
     postMessage: (message: DirectorInboxMessage) => inbox.postMessage(message),
     postResetNotice: (key: string, text: string) => inbox.postResetNotice(key, host, text),
     findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false) => inbox.findMessage(id, sender, text, question),
@@ -774,7 +777,7 @@ const hostTarget = (id: string) => ({ store: "orchestrator", id } as const);
 
 void test("inbox commits entry and full send receipt together and retries keep the receipt", async context => {
   const { inbox, database, reopen } = await hostFixture(context);
-  const message = { ...sendRequest(), urgent: { kind: "live-fault", reason: "Service interrupted" } };
+  const message = { ...sendRequest("First\r\nSecond"), urgent: { kind: "live-fault", reason: "Service interrupted" } };
   database().exec("CREATE TRIGGER refuse_receipt BEFORE INSERT ON inbox_receipts BEGIN SELECT raise(ABORT, 'receipt failed'); END");
   assert.deepEqual(inbox.send(owner, message, laneMail), { kind: "error", code: "unavailable", detail: "receipt failed" });
   assert.deepEqual(inbox.openEntries(owner, "lanes"), { kind: "open", entries: [] });
@@ -783,10 +786,11 @@ void test("inbox commits entry and full send receipt together and retries keep t
   const target = hostTarget(storedId(accepted));
   assert.deepEqual(inbox.ack(owner, [target]), { kind: "acks", results: [{ target, kind: "acked" }] });
   reopen();
+  assert.deepEqual(inbox.receipt({ ...message, text: "First\nSecond" }), accepted);
   assert.deepEqual(inbox.send({ ref: sender }, message, { ...laneMail, box: "orchestrators" }), accepted);
   database().prepare("UPDATE inbox_entries SET id = ? WHERE id = ?").run(randomUUID(), target.id);
   assert.deepEqual(inbox.receipt(message), accepted);
-  for (const changes of [{ text: "Edited" }, { written: "by-name" }, { question: true }, { senderRef: director },
+  for (const changes of [{ text: "Edited" }, { text: "" }, { written: "by-name" }, { question: true }, { senderRef: director },
     { urgent: { ...message.urgent, reason: "Support" } }, { urgent: { ...message.urgent, kind: "operator-waiting" } }]) {
     assert.deepEqual(inbox.send(owner, { ...message, ...changes }, laneMail), { kind: "error", code: "conflict", detail: "Message ID already used" });
   }
@@ -805,6 +809,7 @@ void test("a newer turn notice keeps its wait and invalidates stale acknowledgem
   assert.equal(later.kind, "stored");
   assert.notEqual(later.id, earlier.id);
   assert.equal(inbox.upsertNotice(owner, noticeFor(1)).kind, "replayed");
+  assert.equal(inbox.upsertNotice(owner, noticeFor(3, "x".repeat(AGENT_MESSAGE_MAX_BYTES + 1))).kind, "error");
   const open = inbox.openEntries(owner, "lanes");
   assert.equal(open.kind, "open");
   assert.equal(open.entries.length, 1);
@@ -924,4 +929,106 @@ void test("corrupt and empty inbox files fail closed without being replaced", as
     assert.deepEqual(readFileSync(path), bytes);
   }
   assert.equal(errors.length, 4);
+});
+
+void test("an incomplete upgraded inbox refuses to recreate a missing receipt table", async context => {
+  const { inbox, database, reopen, path } = await hostFixture(context);
+  database().exec("DROP TABLE inbox_receipts");
+  reopen();
+  const before = readFileSync(path);
+  const result = inbox.read(owner, "lanes");
+  assert.equal(result.kind, "error");
+  assert.equal(result.code, "unavailable");
+  assert.match(result.detail, /missing tables: inbox_receipts/u);
+  assert.deepEqual(readFileSync(path), before);
+});
+
+void test("a failed first initialization leaves no empty inbox at the final path", async context => {
+  const { path } = await hostFixture(context);
+  const blockWal = context.mock.method(DatabaseSync.prototype, "prepare", () => { throw new Error("WAL unavailable"); });
+  assert.throws(() => openInbox(path), /WAL unavailable/u);
+  assert.throws(() => readFileSync(path), { code: "ENOENT" });
+  blockWal.mock.restore();
+  openInbox(path).close();
+});
+
+void test("alias bindings cannot join distinct Cairn IDs across old sessions", async context => {
+  const { inbox, database } = await hostFixture(context);
+  const first = cairnDirector(randomUUID()), second = cairnDirector(randomUUID());
+  assert.deepEqual(inbox.bindAlias({ ref: first, provenAlias: director }), { kind: "bound" });
+  database().exec("CREATE TRIGGER reject_alias BEFORE INSERT ON aliases BEGIN SELECT raise(ABORT, 'attempted alias write'); END");
+  assert.deepEqual(inbox.bindAlias({ ref: second, provenAlias: director }), { kind: "error", code: "unavailable",
+    detail: "Inbox aliases join distinct Cairn IDs" });
+  database().exec("DROP TRIGGER reject_alias");
+  assert.deepEqual(inbox.holds(first, second), { kind: "ownership", same: false });
+  database().prepare("INSERT INTO aliases VALUES (?, ?)").run(fleetParentRefKey(fleetParentRefFromWire(second)), fleetParentRefKey(fleetParentRefFromWire(director)));
+  assert.equal(inbox.read({ ref: first }, "lanes").kind, "error");
+});
+
+void test("equal turn completions keep the earliest pending notice and stay closed after acknowledgement", async context => {
+  const { inbox, advance } = await hostFixture(context);
+  const bound = cairnDirector(randomUUID());
+  const earliest = inbox.upsertNotice(owner, noticeFor(1, "First arrival"));
+  assert.equal(earliest.kind, "stored");
+  advance(1);
+  assert.equal(inbox.upsertNotice({ ref: bound }, noticeFor(1, "Second arrival")).kind, "stored");
+  inbox.bindAlias({ ref: bound, provenAlias: director });
+  const read = inbox.read({ ref: bound }, "lanes");
+  assert.equal(read.kind, "page");
+  assert.deepEqual(read.entries.map(item => item.entry.id), [earliest.id]);
+  const separate = { ...director, value: "another-session" };
+  assert.equal(inbox.upsertNotice({ ref: separate }, noticeFor(1)).kind, "stored");
+  inbox.ack(owner, [hostTarget(earliest.id)]);
+  inbox.bindAlias({ ref: bound, provenAlias: separate });
+  assert.deepEqual(inbox.openEntries(owner, "lanes"), { kind: "open", entries: [] });
+  assert.equal(inbox.upsertNotice(owner, noticeFor(1)).kind, "replayed");
+});
+
+void test("unread legacy entries count toward the orchestrators box limit", { timeout }, async context => {
+  const { request, hostInbox } = await fixture(context);
+  const legacy = report();
+  await request(legacy, "entry");
+  const inbox = hostInbox();
+  const peerMail = { ...laneMail, box: "orchestrators" } as const;
+  for (let index = 1; index < HOST_INBOX_LIMITS.boxEntries; index++) storedId(inbox.send(owner, sendRequest(), peerMail));
+  const overflow = sendRequest();
+  assert.deepEqual(inbox.send(owner, overflow, peerMail), { kind: "error", code: "inbox-full", detail: "Inbox box is full" });
+  await request({ action: "ack", id: legacy.id }, "entry", member);
+  assert.equal(inbox.send(owner, overflow, peerMail).kind, "committed");
+});
+
+void test("retention keeps legacy post IDs and a cleanup failure leaves reads available", { timeout }, async context => {
+  const { request, hostInbox, advance, inboxPath, failures } = await fixture(context);
+  const post = report();
+  await request(post, "entry");
+  const acknowledged = await request({ action: "ack", id: post.id }, "entry", member);
+  const stored = storedId(hostInbox().send(owner, sendRequest(), laneMail));
+  hostInbox().ack(owner, [hostTarget(stored)]);
+  const waiting = report();
+  await request(waiting, "entry");
+  const control = new DatabaseSync(inboxPath);
+  try {
+    control.exec("CREATE TRIGGER fail_purge BEFORE DELETE ON inbox_entries BEGIN SELECT raise(ABORT, 'cleanup failed'); END");
+    advance(MESSAGE_KEPT_MS + 1);
+    assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [waiting.id]);
+    assert.match(String(failures.at(-1)), /cleanup failed/u);
+    control.exec("DROP TRIGGER fail_purge");
+    assert.equal(hostInbox().purge().kind, "purged");
+    assert.deepEqual(await request(post, "entry"), acknowledged);
+  } finally { control.close(); }
+});
+
+void test("reset notices report alias write failures and a closed host inbox refuses calls", { timeout }, async context => {
+  const { request, memberFeed, inboxPath, failures, postResetNotice, hostInbox, closeInbox } = await fixture(context);
+  await request(report(), "entry");
+  memberFeed.emit(agentList([boundDirector(randomUUID()), rawAgent("other")]));
+  const control = new DatabaseSync(inboxPath);
+  try {
+    control.exec("CREATE TRIGGER fail_alias BEFORE INSERT ON aliases BEGIN SELECT raise(ABORT, 'alias write failed'); END");
+    assert.equal(postResetNotice("reset", "Reset seen"), false);
+    assert.match(String(failures.at(-1)), /alias write failed/u);
+    assert.equal(control.prepare("SELECT count(*) AS count FROM host_notices").get()?.count, 0);
+  } finally { control.close(); }
+  closeInbox();
+  assert.equal(hostInbox().read(owner, "lanes").kind, "error");
 });

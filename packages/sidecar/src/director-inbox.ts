@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { closeSync, fchmodSync, fstatSync, mkdirSync, openSync } from "node:fs";
-import { dirname } from "node:path";
+import { closeSync, fchmodSync, lstatSync, linkSync, mkdirSync, mkdtempSync, openSync, rmSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import {
   DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
   DIRECTOR_MESSAGE_MAX_BYTES, DIRECTOR_RESET_NOTICE_SENDER, directorInboxResultSchema, fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, validateDirectorReport,
-  checkAgentMessageText, HOST_INBOX_LIMITS, hostInboxEntrySchema, inboxJsonBytes, MESSAGE_KEPT_MS,
+  AGENT_MESSAGE_MAX_BYTES, checkAgentMessageText, HOST_INBOX_LIMITS, hostInboxEntrySchema, inboxJsonBytes, MESSAGE_KEPT_MS,
   type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorMessage, type DirectorReport,
   type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type TurnCompletionIdentity,
 } from "@cairn/contract";
@@ -17,6 +17,7 @@ import { isCurrentLane, UNNAMED_CREW, type operatorAskDisposition } from "./oper
 import { completionHeadline, type NoticeTarget, type ReportAttemptSource, type ReportSender } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import type { AgentRoleRef, SenderIdentityStore } from "./sender-identity.ts";
+import { existingDatabaseUri } from "./sqlite-uri.ts";
 
 type Operation = DirectorInboxRequestMessage["operation"];
 type Result = DirectorInboxResultMessage["result"];
@@ -75,9 +76,7 @@ const directorRefusals: Readonly<Record<DirectorRefusal, Refusal>> = {
 };
 const inKeys = "director IN (SELECT value FROM json_each(?))";
 
-export function openInbox(path: string): DatabaseSync {
-  return openWalStore(path, "director inbox", `
-      BEGIN IMMEDIATE;
+const inboxSchema = `
       CREATE TABLE IF NOT EXISTS entries (
         sequence INTEGER PRIMARY KEY,
         id TEXT NOT NULL UNIQUE,
@@ -135,39 +134,67 @@ export function openInbox(path: string): DatabaseSync {
         PRIMARY KEY (recipient, subject, kind)
       ) STRICT, WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS inbox_notices_subject ON inbox_notices (subject);
-      COMMIT;
-  `, { checkExisting: true });
+  `;
+const directorTables = ["entries", "host_notices", "snapshots", "aliases"];
+const hostInboxTables = ["inbox_entries", "inbox_receipts", "inbox_notices", "sqlite_sequence"];
+
+/** A complete legacy store can be upgraded. Missing tables in an upgraded store can mean lost mail. */
+export function hasHostInboxTables(db: DatabaseSync): boolean {
+  const present = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all().map(row => row.name));
+  const expected = hostInboxTables.some(table => present.has(table)) ? [...directorTables, ...hostInboxTables] : directorTables;
+  const missing = expected.filter(table => !present.has(table));
+  if (missing.length > 0) throw new Error(`The inbox is missing tables: ${missing.join(", ")}`);
+  return present.has("inbox_entries");
 }
 
-/** A private file in WAL mode with every write flushed before it is confirmed. */
-export function openWalStore(path: string, name: string, schema: string, { checkExisting = false } = {}): DatabaseSync {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  let existing = false;
-  let descriptor: number;
-  try { descriptor = openSync(path, checkExisting ? "ax" : "a", 0o600); }
-  catch (error) {
-    if (!checkExisting || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    existing = true;
-    descriptor = openSync(path, "r+");
-  }
+function makePrivate(path: string, existing: boolean): void {
+  const descriptor = openSync(path, existing ? "r+" : "a", 0o600);
   try {
-    if (existing && fstatSync(descriptor).size === 0) throw new Error(`The ${name} file is empty: ${path}`);
     if (process.platform !== "win32") fchmodSync(descriptor, 0o600);
   } finally {
     closeSync(descriptor);
   }
-  const db = new DatabaseSync(path, { timeout: busyTimeoutMs });
+}
+
+function createInbox(path: string): void {
+  const directory = mkdtempSync(join(dirname(path), ".director-inbox-"));
   try {
-    if (existing) {
-      const checked = db.prepare("PRAGMA quick_check").all();
-      if (checked.length !== 1 || checked[0]?.quick_check !== "ok") {
-        throw new Error(`The ${name} failed its integrity check: ${path}: ${checked.map(row => String(row.quick_check)).join("; ")}`);
-      }
+    const staged = join(directory, "inbox.sqlite");
+    openWalStore(staged, "director inbox", `BEGIN IMMEDIATE;${inboxSchema}COMMIT;`).close();
+    try { linkSync(staged, path); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+export function openInbox(path: string): DatabaseSync {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  if (lstatSync(path, { throwIfNoEntry: false }) === undefined) createInbox(path);
+  const file = lstatSync(path);
+  if (!file.isFile() || file.size === 0) throw new Error(`The director inbox is not a nonempty file: ${path}`);
+  return openWalStore(path, "director inbox", inboxSchema, db => {
+    const checked = db.prepare("PRAGMA quick_check").all();
+    if (checked.length !== 1 || checked[0]?.quick_check !== "ok") {
+      throw new Error(`The director inbox failed its integrity check: ${path}: ${checked.map(row => String(row.quick_check)).join("; ")}`);
     }
+    hasHostInboxTables(db);
+  });
+}
+
+/** A private file in WAL mode with every write flushed before it is confirmed. */
+export function openWalStore(path: string, name: string, schema: string, checkExisting?: (db: DatabaseSync) => void): DatabaseSync {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  makePrivate(path, checkExisting !== undefined);
+  const db = new DatabaseSync(checkExisting === undefined ? path : existingDatabaseUri(path, "rw"), { timeout: busyTimeoutMs });
+  try {
+    checkExisting?.(db);
     if (db.prepare("PRAGMA journal_mode = WAL").get()?.journal_mode !== "wal") {
       throw new Error(`Could not enable WAL for the ${name}`);
     }
-    db.exec(`PRAGMA synchronous = FULL;${schema}`);
+    db.exec("PRAGMA synchronous = FULL");
+    if (checkExisting === undefined) db.exec(schema);
+    else inTransaction(db, () => { db.exec(schema); });
     return db;
   } catch (error) {
     db.close();
@@ -177,14 +204,24 @@ export function openWalStore(path: string, name: string, schema: string, { check
 
 function inboxKeys(db: DatabaseSync, key: string): DirectorKeys {
   const aliases = db.prepare(`WITH RECURSIVE owned(key) AS (
-      SELECT ? UNION SELECT alias FROM aliases JOIN owned ON director = key
+      SELECT ? UNION SELECT aliases.alias FROM aliases JOIN owned ON aliases.director = key
+      UNION SELECT aliases.director FROM aliases JOIN owned ON aliases.alias = key
     ) SELECT key FROM owned WHERE key != ? ORDER BY key`).all(key, key);
-  return [key, ...aliases.map(row => String(row.key))];
+  const keys: DirectorKeys = [key, ...aliases.map(row => String(row.key))];
+  checkAliasOwnership(keys);
+  return keys;
+}
+
+function checkAliasOwnership(keys: readonly string[]): void {
+  if (new Set(keys.filter(key => key.includes("::cairn:"))).size > 1) {
+    throw new Error("Inbox aliases join distinct Cairn IDs");
+  }
 }
 
 function bindInboxAlias(db: DatabaseSync, primary: AgentRoleRef, alternate: AgentRoleRef): void {
   const key = refKey(primary), proven = refKey(alternate);
   if (key === proven) return;
+  checkAliasOwnership([...inboxKeys(db, key), ...inboxKeys(db, proven)]);
   const changed = db.prepare("INSERT INTO aliases VALUES (?, ?), (?, ?) ON CONFLICT DO NOTHING").run(key, proven, proven, key);
   if (changed.changes !== 0) mergeNoticeAliases(db, inboxKeys(db, key));
 }
@@ -199,23 +236,31 @@ function directorKeys(db: DatabaseSync, director: AgentRoleRef, alternate: Agent
 }
 
 // Never-read first, then the open ones read longest ago, so a page that is full still comes round.
-function readUnread(db: DatabaseSync, directorKeys: DirectorKeys, readAt: string): Result {
+function readUnread(db: DatabaseSync, directorKeys: DirectorKeys, readAt: string, onError: (error: unknown) => void): Result {
   const rows = db.prepare(`SELECT record FROM entries WHERE ${inKeys} AND unread = 1 ORDER BY
     CASE WHEN json_extract(record, '$.readAt') IS NULL THEN 0 WHEN open THEN 1 ELSE 2 END,
     CASE WHEN open THEN json_extract(record, '$.readAt') END, sequence LIMIT ?`)
     .all(JSON.stringify(directorKeys), DIRECTOR_INBOX_MAX_UNREAD_ENTRIES + 1);
   const entries: Entry[] = [];
+  const stored: Entry[] = [];
   for (const row of rows) {
     if (entries.length === DIRECTOR_INBOX_MAX_UNREAD_ENTRIES) break;
     const entry = entrySchema.parse(JSON.parse(String(row.record)));
     const stamped = { ...entry, readAt };
     if (inboxJsonBytes([...entries, stamped]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) break;
     entries.push(stamped);
+    stored.push(entry);
   }
   const hasMore = entries.length < rows.length;
-  inTransaction(db, () => {
-    for (const entry of entries) stampLegacyRead(db, entry.id, readAt);
-  });
+  if (entries.length === 0) return { kind: "unread", entries, hasMore };
+  try {
+    inTransaction(db, () => {
+      for (const entry of entries) stampLegacyRead(db, entry.id, readAt);
+    });
+  } catch (error) {
+    onError(error);
+    return { kind: "unread", entries: stored, hasMore };
+  }
   return { kind: "unread", entries, hasMore };
 }
 
@@ -308,21 +353,25 @@ function acknowledgeInbox(db: DatabaseSync, keys: string, target: HostInboxAddre
   return { target, kind: changed.changes === 0 ? "not-found" : "acked" };
 }
 
-function receiptFor(db: DatabaseSync, request: HostInboxSend): SendResult | undefined {
+function receiptFor(db: DatabaseSync, request: HostInboxSend, text: string | undefined): SendResult | undefined {
   const saved = db.prepare("SELECT sender, request, entry_id, box, created_at FROM inbox_receipts WHERE id = ?").get(request.id);
   if (saved === undefined) return undefined;
-  if (saved.request !== requestIdentity(request) || !inboxKeys(db, refKey(request.senderRef)).includes(String(saved.sender))) {
+  if (text === undefined || saved.request !== requestIdentity(request, text) || !inboxKeys(db, refKey(request.senderRef)).includes(String(saved.sender))) {
     return inboxRefusal("conflict", "Message ID already used");
   }
   return { kind: "committed", receipt: { id: request.id, entryId: String(saved.entry_id), box: saved.box as HostInboxBox, createdAt: String(saved.created_at) } };
 }
 
-const requestIdentity = ({ written, text, question, urgent }: HostInboxSend): string =>
+const requestIdentity = ({ written, question, urgent }: HostInboxSend, text: string): string =>
   JSON.stringify([written, text, question, urgent?.kind, urgent?.reason]);
 
 function hasSpace(db: DatabaseSync, keys: string, box: HostInboxBox, record: string, replacing: string | null): boolean {
-  const used = db.prepare(`SELECT count(*) AS entries, coalesce(sum(length(CAST(record AS BLOB))), 0) AS bytes
-    FROM inbox_entries WHERE recipient IN ${forKeys} AND box = ? AND acked_at IS NULL AND id IS NOT ?`).get(keys, box, replacing);
+  const used = db.prepare(`WITH waiting(record) AS (
+      SELECT record FROM inbox_entries WHERE recipient IN (SELECT value FROM json_each(?1)) AND box = ?2 AND acked_at IS NULL AND id IS NOT ?3
+      UNION ALL
+      SELECT json_remove(record, '$.readAt', '$.wakeProblem') FROM entries
+        WHERE director IN (SELECT value FROM json_each(?1)) AND ?2 = 'orchestrators' AND unread = 1
+    ) SELECT count(*) AS entries, coalesce(sum(length(CAST(record AS BLOB))), 0) AS bytes FROM waiting`).get(keys, box, replacing);
   return Number(used?.entries) < HOST_INBOX_LIMITS.boxEntries && Number(used?.bytes) + Buffer.byteLength(record) <= HOST_INBOX_LIMITS.boxBytes;
 }
 
@@ -344,12 +393,14 @@ function writeInboxEntry(db: DatabaseSync, owner: HostInboxOwner, entry: HostInb
   }
 }
 
-function purgeInbox(db: DatabaseSync, at: Date): void {
+export function purgeExpiredInboxRows(db: DatabaseSync, at: Date, schema: "main" | "saved" = "main"): void {
   const before = new Date(at.getTime() - MESSAGE_KEPT_MS).toISOString();
-  db.prepare("DELETE FROM inbox_entries WHERE acked_at < ?").run(before);
-  db.prepare("DELETE FROM entries WHERE json_extract(record, '$.acknowledgedAt') < ?").run(before);
-  db.prepare(`DELETE FROM inbox_receipts WHERE created_at < ?
-    AND NOT EXISTS (SELECT 1 FROM inbox_entries WHERE id = inbox_receipts.entry_id AND acked_at IS NULL)`).run(before);
+  const missingLive = (table: "inbox_entries" | "inbox_receipts") => schema === "main" ? ""
+    : `AND id NOT IN (SELECT id FROM main.${table})`;
+  // Legacy entries are also the only receipts for director post IDs.
+  db.prepare(`DELETE FROM ${schema}.inbox_entries WHERE acked_at < ? ${missingLive("inbox_entries")}`).run(before);
+  db.prepare(`DELETE FROM ${schema}.inbox_receipts WHERE created_at < ? ${missingLive("inbox_receipts")}
+    AND NOT EXISTS (SELECT 1 FROM ${schema}.inbox_entries WHERE id = inbox_receipts.entry_id AND acked_at IS NULL)`).run(before);
 }
 
 type NoticeState = Readonly<{
@@ -395,8 +446,9 @@ function mergeNoticeAliases(db: DatabaseSync, keys: DirectorKeys): void {
   }
   for (const group of groups.values()) {
     const candidates = group.map(row => ({ row, since: pendingNotice(db, row.entryId) }));
+    // An acknowledged or withdrawn completion stays closed. For duplicate pending completions, keep the first arrival.
     candidates.sort((left, right) => compareCompletion(right.row.completion, left.row.completion)
-      || Number(left.since !== undefined) - Number(right.since !== undefined));
+      || (left.since ?? "").localeCompare(right.since ?? ""));
     const { row: winner, since: winnerAt } = candidates[0]!;
     const remove = db.prepare("DELETE FROM inbox_notices WHERE recipient = ? AND subject = ? AND kind = ?");
     for (const { row } of candidates) {
@@ -486,13 +538,17 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
       }
       return { kind: "saved" } as const;
     }),
-    receipt: (request: HostInboxSend) => run(db => receiptFor(db, request) ?? { kind: "missing" as const }),
+    receipt: (request: HostInboxSend) => run(db => {
+      const checked = checkAgentMessageText(request.text);
+      return receiptFor(db, request, checked.ok ? checked.text : undefined)
+        ?? (checked.ok ? { kind: "missing" as const } : inboxRefusal("invalid", checked.reason));
+    }),
     send: (owner: HostInboxOwner, request: HostInboxSend,
       destination: { box: HostInboxBox; priority: HostInboxPriority; senderName: string; senderMachine: string }): SendResult =>
       transaction(db => {
-        const known = receiptFor(db, request);
-        if (known !== undefined) return known;
         const checked = checkAgentMessageText(request.text);
+        const known = receiptFor(db, request, checked.ok ? checked.text : undefined);
+        if (known !== undefined) return known;
         if (!checked.ok) return inboxRefusal("invalid", checked.reason);
         const at = now();
         const keys = keysForOwner(db, owner);
@@ -505,14 +561,16 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
         writeInboxEntry(db, owner, parsed.data, record, null);
         const receipt = { id: request.id, entryId: parsed.data.id, box: parsed.data.box, createdAt: at.toISOString() };
         db.prepare("INSERT INTO inbox_receipts VALUES (?, ?, ?, ?, ?, ?)")
-          .run(receipt.id, refKey(request.senderRef), requestIdentity(request), receipt.entryId, receipt.box, receipt.createdAt);
+          .run(receipt.id, refKey(request.senderRef), requestIdentity(request, checked.text), receipt.entryId, receipt.box, receipt.createdAt);
         return { kind: "committed", receipt };
       }),
     upsertNotice: (owner: HostInboxOwner, notice: HostInboxNoticeKey & { text: string }): NoticeResult =>
-      transaction(db => writeNotice(db, owner, keysForOwner(db, owner), notice, notice.text, now())),
+      transaction(db => Buffer.byteLength(notice.text) > AGENT_MESSAGE_MAX_BYTES
+        ? inboxRefusal("invalid", `Turn notice exceeds ${String(AGENT_MESSAGE_MAX_BYTES)} bytes`)
+        : writeNotice(db, owner, keysForOwner(db, owner), notice, notice.text, now())),
     withdrawNotice: (owner: HostInboxOwner, notice: HostInboxNoticeKey): NoticeResult =>
       transaction(db => writeNotice(db, owner, keysForOwner(db, owner), notice, undefined, now())),
-    purge: () => transaction(db => { purgeInbox(db, now()); return { kind: "purged" } as const; }),
+    purge: () => transaction(db => { purgeExpiredInboxRows(db, now()); return { kind: "purged" } as const; }),
   };
 }
 
@@ -620,7 +678,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     const database = db ??= openInbox(options.path);
     const at = now();
     if (at.getTime() - lastPurge >= 24 * 60 * 60_000) {
-      inTransaction(database, () => purgeInbox(database, at));
+      try { inTransaction(database, () => purgeExpiredInboxRows(database, at)); }
+      catch (error) { options.onError(error); }
       lastPurge = at.getTime();
     }
     return database;
@@ -671,7 +730,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     if ("refused" in director) return directorRefusals[director.refused];
     const database = store();
     const keys = keysOf(database, director.ref);
-    if (operation.action === "read") return readUnread(database, keys, now().toISOString());
+    if (operation.action === "read") return readUnread(database, keys, now().toISOString(), error => { options.onError(error); });
     if (operation.action === "status-read") {
       const rows = database.prepare(`SELECT record FROM snapshots WHERE ${inKeys} ORDER BY sender`).all(JSON.stringify(keys));
       return { kind: "status", snapshots: rows.map(row => snapshotSchema.parse(JSON.parse(String(row.record)))) };
@@ -721,22 +780,28 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     },
     postResetNotice(key, node, text) {
       if (closed) return false;
-      const director = options.asks.readDirectorDesignation()?.ref;
-      if (director === undefined) return false;
-      const database = store();
-      const stored = inTransaction(database, () => {
-        if (database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined) return "repeat";
-        const sender: AgentRoleRef = { kind: "cairn", node, value: DIRECTOR_RESET_NOTICE_SENDER };
-        const body: DirectorMessage = { kind: "message", text, from: { name: "Cairn", machine: node } };
-        const result = storeEntry(database, randomUUID(), body, sender, director, keysOf(database, director),
-          undefined, now(), () => body);
-        if (result.kind !== "entry") {
-          options.onError(result.detail);
-          return "refused";
-        }
-        database.prepare("INSERT INTO host_notices VALUES (?)").run(key);
-        return "stored";
-      });
+      let stored;
+      try {
+        const director = options.asks.readDirectorDesignation()?.ref;
+        if (director === undefined) return false;
+        const database = store();
+        stored = inTransaction(database, () => {
+          if (database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined) return "repeat";
+          const sender: AgentRoleRef = { kind: "cairn", node, value: DIRECTOR_RESET_NOTICE_SENDER };
+          const body: DirectorMessage = { kind: "message", text, from: { name: "Cairn", machine: node } };
+          const result = storeEntry(database, randomUUID(), body, sender, director, keysOf(database, director),
+            undefined, now(), () => body);
+          if (result.kind !== "entry") {
+            options.onError(result.detail);
+            return "refused";
+          }
+          database.prepare("INSERT INTO host_notices VALUES (?)").run(key);
+          return "stored";
+        });
+      } catch (error) {
+        options.onError(error);
+        return false;
+      }
       if (stored === "stored") for (const listener of listeners) listener("changed");
       return stored !== "refused";
     },

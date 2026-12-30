@@ -10,7 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PERSON_CHECK_LATCH_FILE_NAME, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, MESSAGE_KEPT_MS, PERSON_CHECK_LATCH_FILE_NAME, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
@@ -19,7 +19,7 @@ import { takeReservationLock } from "@cairn/critic-harness";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
-import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { composeSidecar, hostInboxStorage, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { WebSocket } from "ws";
 import { registeredAgents, runHostStateCommand } from "../src/host-state-command.ts";
 import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
@@ -133,6 +133,36 @@ function host(context: TestContext) {
   const output = { print: (line: string) => { lines.push(line); }, warn: (line: string) => { lines.push(line); } };
   return { root, paths, live, tasks, off, running, variables, link, agents, lines, folder: join(root, "set"), host: { paths, system, output, machine: { nodeId: "host-a", computer: "computer-a" }, program: "cairn" } };
 }
+
+void test("an inbox backup restores without bringing expired mail or closed notices back", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const writer = { ...ref, value: randomUUID() };
+  const old = () => new Date(Date.now() - MESSAGE_KEPT_MS - 24 * 60 * 60_000);
+  const owner = { ref };
+  const notice = { subjectLaneRef: writer, noticeKind: "turn", completionIdentity: { generation: 1, sequence: 1 }, text: "Turn ended" };
+  let database = openInbox(path);
+  const inbox = hostInboxStorage(() => database, error => assert.fail(String(error)), old);
+  const sent = inbox.send(owner, { id: randomUUID(), senderRef: writer, written: "--parent", text: "Already read", question: false },
+    { box: "lanes", priority: "normal", senderName: "writer", senderMachine: ref.node });
+  assert.equal(sent.kind, "committed");
+  const waiting = inbox.upsertNotice(owner, notice);
+  assert.equal(waiting.kind, "stored");
+  const handled = inbox.upsertNotice(owner, { ...notice, noticeKind: "other-turn" });
+  assert.equal(handled.kind, "stored");
+  inbox.ack(owner, [{ store: "orchestrator", id: sent.receipt.entryId }, { store: "orchestrator", id: handled.id }]);
+  database.close();
+  assert.equal(await saveHostState(saved, folder), 0);
+  database = openInbox(path);
+  inbox.ack(owner, [{ store: "orchestrator", id: waiting.id }]);
+  const current = hostInboxStorage(() => database, error => assert.fail(String(error)));
+  assert.equal(current.purge().kind, "purged");
+  database.close();
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(path, "SELECT id FROM inbox_entries"), []);
+  assert.deepEqual(query(path, "SELECT id FROM inbox_receipts"), []);
+});
 
 // Each case has its own folder, so they overlap; one PowerShell session serves them all.
 void test("host state", { concurrency: 5 }, (suite) => withSharedPowerShell(async () => {

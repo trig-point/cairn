@@ -64,7 +64,6 @@ const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze
 });
 
 const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
-  aliases: "Reading the inbox records which names belong to one director. The next read records them again.",
   host_notices: "The host records which reset notices it queued. A restore can make a notice eligible again.",
   inbox_notices: "The host keeps the latest completion per lane and notice kind.",
   sqlite_sequence: "SQLite assigns the next inbox sequence. Agents do not write it.",
@@ -330,8 +329,8 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     copies.set(store.name, { backup: original, liveVersion });
     // The sidecar may have stopped before opening its unversioned operator stores.
     if (store.name !== "tracked-work" && original.version === liveVersion && compareSaved(live, savedPath, liveVersion).tables.length === 0) return { tables: [] };
-    if (store.name === "director-inbox") openInbox(livePath).close();
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
+    if (store.name === "director-inbox") openInbox(livePath).close();
     return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? trackedWorkExclusions(liveVersion) : EXCLUSIONS[store.name],
       store.name === "operator-rulings" || (store.name === "tracked-work" && liveVersion < GROUP_IS_REFRESHED_FROM) ? undefined : (copies) => { LEAVE_OUT[store.name as keyof typeof LEAVE_OUT](copies, folder); });
   } finally { live.close(); }

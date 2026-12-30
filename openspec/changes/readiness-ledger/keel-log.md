@@ -83,6 +83,7 @@
 - 2026-12-29 | 5.2 | dependency | split | The design check of 4.1 split it; 1.9 folded into 1.8 under ask b0d51e5f-b90c-4a49-b892-36fb26bdc254.
 - 2026-12-29 | 5.4 | dependency | split | The design check of 4.1 split it; 1.9 folded into 1.8 under ask b0d51e5f-b90c-4a49-b892-36fb26bdc254.
 - 2026-12-29 | 6.4 | added | split | The design check of 4.1 split it; 1.9 folded into 1.8 under ask b0d51e5f-b90c-4a49-b892-36fb26bdc254.
+- 2026-12-29 | 4.2 | dependency | other | CAI-5069 is Done on main, clearing the wait on CAI-7521.
 
 Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.
 Requirement, 2026-12-29, task 3.6 (CAI-7887): earlier work also counts when a resumed conversation worked on the ticket before in any open status, and unreadable or unresolvable lifts on a held ticket read not-read.

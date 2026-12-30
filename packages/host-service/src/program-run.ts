@@ -31,6 +31,7 @@ export type ProgramRunOptions = Readonly<{
   operations?: ConfigWriteOperations;
   clock?: RetryClock;
   report?: (line: string) => void;
+  beforeTurnBack?: (journal: ProgramRun) => Promise<void>;
   reportAlive?: (signal: AbortSignal) => Promise<void>;
 }>;
 
@@ -82,7 +83,7 @@ export async function continueProgramRun(options: ProgramRunOptions): Promise<Pr
   return whileShowingAlive(options, () => workThrough(started, options));
 }
 
-async function workThrough(started: ProgramRun, { steps, environment = process.env, operations }: ProgramRunOptions): Promise<ProgramRunResult> {
+async function workThrough(started: ProgramRun, { steps, environment = process.env, operations, beforeTurnBack }: ProgramRunOptions): Promise<ProgramRunResult> {
   let journal = started;
 
   async function save(change: Partial<ProgramRun>): Promise<void> {
@@ -125,6 +126,10 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     }
     if (pastNoWayBack()) {
       await recordFailure(index, "begun", failure);
+      return "again";
+    }
+    try { await beforeTurnBack?.(journal); } catch (error) {
+      await recordFailure(index, "begun", error);
       return "again";
     }
     journal = await turnProgramRunBack(journal.run, text(failure), mark(index, "begun", text(failure), failure).steps, environment, operations);

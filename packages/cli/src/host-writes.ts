@@ -1,9 +1,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { DatabaseSync } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { DIRECTOR_RESET_NOTICE_SENDER } from "@cairn/contract";
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
+import { existingDatabaseUri, hasHostInboxTables, purgeExpiredInboxRows } from "@cairn/sidecar";
 
 type Json = Record<string, unknown>;
 const SIDES = ["main", "saved"] as const;
@@ -47,11 +48,37 @@ function leaveOutOfAsks(database: DatabaseSync): void {
 }
 
 function leaveOutOfInbox(database: DatabaseSync): void {
+  purgeExpiredInboxRows(database, new Date(), "saved");
   for (const side of SIDES) {
+    // Pending host notices are automatic. An acknowledgement is an agent write and stays in the comparison.
     database.exec(`DELETE FROM ${side}.inbox_entries WHERE json_extract(record, '$.source') = 'host' AND acked_at IS NULL`);
     database.prepare(`DELETE FROM ${side}.entries WHERE unread = 1 AND json_extract(record, '$.body.kind') = 'message'
       AND json_extract(record, '$.sender.kind') = 'cairn' AND json_extract(record, '$.sender.value') = ?`).run(DIRECTOR_RESET_NOTICE_SENDER);
+    database.exec(`WITH RECURSIVE owners(key) AS MATERIALIZED (
+      SELECT director FROM ${side}.entries UNION SELECT director FROM ${side}.snapshots
+      UNION SELECT recipient FROM ${side}.inbox_entries UNION SELECT sender FROM ${side}.inbox_receipts
+      UNION SELECT alias FROM ${side}.aliases JOIN owners ON director = key
+      UNION SELECT director FROM ${side}.aliases JOIN owners ON alias = key
+    ) DELETE FROM ${side}.aliases WHERE director NOT IN (SELECT key FROM owners) AND alias NOT IN (SELECT key FROM owners)`);
   }
+}
+
+/** Install the saved mail, keeping retention and removing saved pending notices already gone from the live inbox. */
+export function prepareRestoredInbox(stagedPath: string, live: DatabaseSync | undefined): void {
+  const staged = new DatabaseSync(existingDatabaseUri(stagedPath, "rw"));
+  try {
+    if (!hasHostInboxTables(staged)) return;
+    staged.exec("BEGIN IMMEDIATE");
+    if (live !== undefined && hasHostInboxTables(live)) {
+      const pending = live.prepare("SELECT 1 FROM inbox_entries WHERE id = ? AND acked_at IS NULL");
+      const remove = staged.prepare("DELETE FROM inbox_entries WHERE id = ?");
+      for (const { id } of staged.prepare("SELECT id FROM inbox_entries WHERE acked_at IS NULL AND json_extract(record, '$.source') = 'host'").all()) {
+        if (typeof id === "string" && pending.get(id) === undefined) remove.run(id);
+      }
+    }
+    purgeExpiredInboxRows(staged, new Date());
+    staged.exec("COMMIT");
+  } finally { staged.close(); }
 }
 
 /** The generation of each machine at the save. A set of `cairn tracked-work backup` holds no registry. */

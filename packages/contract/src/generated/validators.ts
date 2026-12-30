@@ -1821,6 +1821,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
             "checkRun": zod.number().int().min(1).optional(),
             "workflowRun": zod.number().int().min(1).optional(),
           }).strip().optional(),
+          "reviewState": zod.enum(["held", "findings-not-recorded", "not-recorded", "no-result", "not-read"]).optional(),
           "reviewed": zod.string().min(1).optional(),
           "findings": zod.array(zod.object({
             "commit": zod.string().min(1),
@@ -1912,6 +1913,8 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("not-read"),
         "checks": zod.array(zod.object({
@@ -1923,6 +1926,8 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("running"),
         "checks": zod.array(zod.object({
@@ -1934,6 +1939,8 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("missing"),
         "checks": zod.array(zod.object({
@@ -1945,6 +1952,8 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("from-queue"),
         "checks": zod.array(zod.object({
@@ -1956,6 +1965,8 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("skipped"),
         "checks": zod.array(zod.object({
@@ -1967,6 +1978,8 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("neutral"),
         "checks": zod.array(zod.object({
@@ -1978,6 +1991,8 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("passed"),
         "checks": zod.array(zod.object({
@@ -1989,6 +2004,8 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "workflowRun": zod.number().int().min(1).optional(),
         }).strip()),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
+        "mergeCommitIncomplete": zod.literal(true).optional(),
       }).strict()]),
       "readAt": zod.string().min(1),
     }).strict(), zod.object({
@@ -2071,6 +2088,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "checkRun": zod.number().int().min(1).optional(),
           "workflowRun": zod.number().int().min(1).optional(),
         }).strip().optional(),
+        "reviewState": zod.enum(["held", "findings-not-recorded", "not-recorded", "no-result", "not-read"]).optional(),
         "reviewed": zod.string().min(1).optional(),
         "findings": zod.array(zod.object({
           "commit": zod.string().min(1),
