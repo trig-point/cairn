@@ -192,13 +192,14 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
     let result: Awaited<ReturnType<typeof continueRoleMove>>;
     try {
       const parts = await factory(request, { environment, report });
-      const reportAlive = async (signal: AbortSignal) => {
+      const reportAlive = request.role === "host" ? async (signal: AbortSignal) => {
         const move = await readRunningMove(environment);
-        if (request.role === "host" && move?.role === "host" && move.number === request.number && move.outcome === "started" && !signal.aborted) {
+        if (move?.role === "host" && move.number === request.number && move.outcome === "started" && !signal.aborted) {
           await sendMoveProgramReport({ kind: "alive", entry: move }, environment, signal);
         }
-      };
-      result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock, reportAlive });
+      } : undefined;
+      result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock,
+        ...(reportAlive === undefined ? {} : { reportAlive }) });
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)) || "unknown error";
       await recordRunnerFailure(expectedId, message, environment, operations, report);
