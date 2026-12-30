@@ -38,7 +38,7 @@ export function workingLanesStatus(row: AgentRow, lanes: readonly AgentRow[]): S
   return { word: label, tone: "ok", title: label };
 }
 
-// A lane whose turn ended while a background shell runs is still doing work for its orchestrator.
+// A lane whose turn ended while a background task runs is still doing work for its orchestrator.
 function isWorkingLane(lane: AgentRow): boolean {
   const word = statusWord(lane).word;
   return word === "working" || word === "background";

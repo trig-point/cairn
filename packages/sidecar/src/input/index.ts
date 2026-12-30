@@ -56,7 +56,7 @@ import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
 import { readAgentInputLine, readComposer, readStrictInputLine } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
-import { PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
+import { NO_COMPOSER_TEXT, PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
 import {
   LeaseRegistry,
   occurrenceLeaseKey,
@@ -367,6 +367,7 @@ type SessionPromptContext = Readonly<{
   /** A sidecar-written notice is typed whatever the input line holds. */
   notice?: boolean | undefined;
   respectDraft?: boolean | undefined;
+  atRest?: boolean | undefined;
   onLineOccupied?: (() => void) | undefined;
   /** A retry's check: the machine types only if this failed turn is still the last one. */
   failedTurn?: FailedTurn | undefined;
@@ -1133,7 +1134,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     onPromptNotTyped?: (composerBusy: boolean, refusal?: string) => void,
-    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "respectDraft" | "onLineOccupied" | "senderLine" | "submissionProof" | "failedTurn"> & { observeWireSend?: boolean } = {},
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "respectDraft" | "atRest" | "onLineOccupied" | "senderLine" | "submissionProof" | "failedTurn"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;
     const refusal = sessionDeliveryRefusal(message, deliveryText);
@@ -1191,10 +1192,11 @@ export class SessionInputHandler {
     if (session === undefined) return PANE_UNREAD_TEXT;
     const agent = this.#occupantOf(nodeId, session.occurrenceId);
     const working = agent?.agentStatus === "working";
+    const kind = supportedAgentKindFor(agent?.agentKind);
+    if (working && atRest && kind === "gemini") return NO_COMPOSER_TEXT;
     if (working && !whileWorking && !strict) return undefined;
     try {
       const screen = await this.#readScreen(nodeId, session.paneId);
-      const kind = supportedAgentKindFor(agent?.agentKind);
       if (strict) return readStrictInputLine(kind, screen).state === "empty" ? undefined : "Input line is occupied or unreadable";
       return this.#occupiedLineReason(screen, kind, working, atRest);
     } catch (failure: unknown) {
@@ -1222,11 +1224,11 @@ export class SessionInputHandler {
   /** The last step before a write that is not the operator's: the refusal, with nothing typed, or undefined to type. */
   async #refuseOccupiedLine(
     message: SessionInputMessage | SessionKeysMessage | SessionPromptMessage, paneId: string, operationName: string,
-    checked: boolean, prompt?: Pick<SessionPromptContext, "notice" | "idleEmpty" | "onLineOccupied" | "respectDraft">,
+    checked: boolean, prompt?: Pick<SessionPromptContext, "notice" | "idleEmpty" | "onLineOccupied" | "respectDraft" | "atRest">,
   ): Promise<ErrorMessage | undefined> {
     // The connector's strict read is the only screen check a command takes.
     if (!checked || prompt?.notice === true || prompt?.idleEmpty !== undefined) return undefined;
-    const reason = await this.occupiedLine(message, { strict: prompt?.respectDraft === true });
+    const reason = await this.occupiedLine(message, { strict: prompt?.respectDraft === true, atRest: prompt?.atRest === true });
     if (reason === undefined) return undefined;
     prompt?.onLineOccupied?.();
     return createError(message.requestId, "operator-session-required",
@@ -2273,7 +2275,7 @@ export class SessionInputHandler {
     admission: InputAdmission,
     admissionValidator: InputAdmissionValidator,
     baselineCount: number | undefined,
-    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, respectDraft, onLineOccupied, senderLine, submissionProof, failedTurn }: SessionPromptContext,
+    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, respectDraft, atRest, onLineOccupied, senderLine, submissionProof, failedTurn }: SessionPromptContext,
     occurrenceId: string | undefined,
     baselineNote?: string,
   ): Promise<ServerMessage> {
@@ -2305,7 +2307,7 @@ export class SessionInputHandler {
       }
       if (claim !== undefined) imagesSaved = await this.#saveSentImages(message, admission.origin, claim);
       const occupied = await this.#refuseOccupiedLine(message, admission.paneId, "prompt", admission.origin !== "operator",
-        { notice, idleEmpty, onLineOccupied, respectDraft });
+        { notice, idleEmpty, onLineOccupied, respectDraft, atRest });
       if (occupied !== undefined) return occupied;
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
@@ -2558,7 +2560,7 @@ export class SessionInputHandler {
       // Recent text can show a menu that the screen no longer does; waiting for the line would then never help.
       // Text in the line is checked before the menu: Claude's slash list shows both, and the operator can clear text.
       const inputLine = origin === "operator" ? await this.#heldInputLine(message) : undefined;
-      if (inputLine === undefined && await this.occupiedLine(message) !== undefined) context.onLineOccupied?.();
+      if (inputLine === undefined && await this.occupiedLine(message, { atRest: context.atRest === true }) !== undefined) context.onLineOccupied?.();
       const why = inputLine === undefined ? "a menu is open on screen" : "Input line has text";
       return { count: Object.assign(createError(message.requestId, "operator-session-required",
         `Failed to deliver session prompt to pane ${paneId}: Prompt not typed on machine ${message.nodeId}: ${why}`),

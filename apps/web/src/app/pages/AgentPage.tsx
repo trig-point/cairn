@@ -665,6 +665,7 @@ function phoneBackFor(
 
 interface AgentPageCenterInput {
   followTranscript: FollowTranscript;
+  hostTransportState: FleetSnapshot["transport"]["state"];
   machineNames: ReadonlyMap<string, string>;
   sessionId: string;
   selectedAgent: ReturnType<typeof selectAgent>;
@@ -848,6 +849,7 @@ function agentSurfaceCenter(surface: React.JSX.Element, notice?: string): AgentC
 }
 
 function renderAgentCenter({
+  hostTransportState,
   machineNames,
   sessionId,
   selectedAgent,
@@ -882,6 +884,7 @@ function renderAgentCenter({
       ? { fullScreen: false, element: <QueryState message={paused.message} /> }
       : agentSurfaceCenter(
           <AgentSurface
+            hostTransportState={hostTransportState}
             machineNames={machineNames}
             {...pausedAgentSurfaceProps(paused.shown, paused.machineFeed, terminalPane, paused.reason, true, stopControl, paused.machineWaiting)}
             {...phoneBack}
@@ -898,6 +901,7 @@ function renderAgentCenter({
   if (selectedLeaseState === undefined) {
     return agentSurfaceCenter(
       <AgentSurface
+        hostTransportState={hostTransportState}
         machineNames={machineNames}
         {...pausedAgentSurfaceProps(selectedAgent, selectedMachineFeed, terminalPane, "The session lease is not read yet.", false, stopControl)}
         {...phoneBack}
@@ -906,6 +910,7 @@ function renderAgentCenter({
   }
   return agentSurfaceCenter(
     <AgentSurface
+      hostTransportState={hostTransportState}
       {...phoneBack}
       machineNames={machineNames}
       {...createAgentSurfaceProps({
@@ -1286,6 +1291,7 @@ export function AgentPage(): React.JSX.Element {
 
   const attentionItems = needsYouItems(fleetQuery.data);
   const center = renderAgentCenter({
+    hostTransportState: snapshot.transport.state,
     followTranscript,
     machineNames: machineNamesFromFeeds(snapshot.feeds),
     sessionId,

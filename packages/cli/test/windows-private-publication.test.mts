@@ -43,6 +43,30 @@ void test("Windows publication keeps the moved file when strict readback fails",
   assert.deepEqual(await readdir(root), ["config.json"]);
 });
 
+void test("a create-only Windows publication can discard its destination and retry after unconfirmed readback", async context => {
+  const { root, temporary } = await publicationPaths(context);
+  const target = join(root, "kept.json");
+  let movedIdentity = "1:0:2";
+  const writer = createWindowsConfigWriteOperations(privateFileRunner({ refuseMoveReadback: true, movedIdentity: () => movedIdentity }));
+  const text = '{"version":1}\n';
+  await writer.writeNewFile(temporary, text);
+  await assert.rejects(writer.commitWithoutReplacing(temporary, target), { outcome: "unconfirmed", message: /Strict ACL/u });
+  assert.equal(await readFile(target, "utf8"), text);
+  movedIdentity = "1:0:3";
+  await assert.rejects(writer.removeFile(target), /identity or link count changed/u);
+  assert.equal(await readFile(target, "utf8"), text);
+  movedIdentity = "1:0:2";
+  await writeFile(target, "changed");
+  await assert.rejects(writer.removeFile(target), /file bytes changed/u);
+  assert.equal(await readFile(target, "utf8"), "changed");
+  await writeFile(target, text);
+  await writer.removeFile(target);
+  assert.deepEqual(await readdir(root), []);
+  const retry = createWindowsConfigWriteOperations(privateFileRunner());
+  await writeConfigFileAtomically(target, text, { replaceExisting: false }, retry);
+  assert.equal(await readFile(target, "utf8"), text);
+});
+
 void test("a held replace retries, then publishes with no .rollback file", async () => {
   await checkReplacementRetries(2, "replacement config\n");
 });
@@ -224,6 +248,7 @@ function privateFileRunner(options: Readonly<{
   holders?: readonly string[] | undefined;
   failHolderLookup?: boolean;
   refuseMoveReadback?: boolean;
+  movedIdentity?: () => string;
   moveFailure?: () => number | undefined;
   snapshotFailure?: () => number | undefined;
   beforeMove?: (replace: boolean) => Promise<void>;
@@ -238,7 +263,7 @@ function privateFileRunner(options: Readonly<{
       return undefined;
     });
     if (bytes === undefined) return privatePublicationReply({ status: "absent" });
-    return privatePublicationReply({ status: "secured", identity: moved ? "1:0:2" : "1:0:1",
+    return privatePublicationReply({ status: "secured", identity: moved ? options.movedIdentity?.() ?? "1:0:2" : "1:0:1",
       strict: !moved || !options.refuseMoveReadback, links: 1, bytes: bytes.toString("base64"), digest: createHash("sha256").update(bytes).digest("hex") });
   };
   const move = async (script: string) => {
@@ -272,10 +297,15 @@ function privateFileRunner(options: Readonly<{
       else if (script.includes("$reading = Read-PublicationFile $path")) return await read(value());
       else if (script.includes("# cairn-operation: native-file-replace")) return await (options.moveReply?.(signal) ?? move(script));
       else {
-        const path = /::Remove\('([^']+)'/u.exec(script)![1]!;
+        const match = /::Remove\('([^']+)', '([^']+)', \$true(?:, '([0-9a-f]*)')?\)/u.exec(script)!;
+        const [, path, identity, digest] = match;
         if (options.refuseStagedRemoval) options.refuseStagedRemoval();
         if (path === options.refuseRemovalPath || options.refuseStagedRemoval) throw new Error("created file removal refused");
-        await rm(path);
+        if (digest) {
+          assert.equal(identity, options.movedIdentity?.() ?? "1:0:2", "cleanup refused because identity or link count changed");
+          assert.equal(createHash("sha256").update(await readFile(path!)).digest("hex"), digest, "cleanup refused because file bytes changed");
+        }
+        await rm(path!);
       }
       return privatePublicationReply({ status: "secured", identity: "1:0:2" });
     } catch (error) { return privatePublicationReply({ status: "failed", message: (error as Error).message }); }

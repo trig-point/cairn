@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import {
-  otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult,
+  otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, SAVE_PROVIDER_KEY, type ProviderKeysRequest, type ProviderKeysResult,
   type ProviderKeysUnavailable,
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
+import { confirmPerson } from "../../person-check/index.ts";
 import { Input } from "../../../shared/ui/input.tsx";
 import { DocsLink } from "./CodexAccounts.tsx";
 
@@ -91,11 +92,11 @@ function HeldKeys({ balancer, list, offerKey, onRemove }: {
   );
 }
 
-function KeyForm({ balancer, onSubmit }: Readonly<{ balancer: Balancer; onSubmit: (event: FormEvent<HTMLFormElement>) => void }>): React.JSX.Element {
+function KeyForm({ balancer, onSubmit, input }: Readonly<{ balancer: Balancer; input: Ref<HTMLInputElement>; onSubmit: (event: FormEvent<HTMLFormElement>) => void }>): React.JSX.Element {
   return (
     <form className="flex flex-wrap gap-2" onSubmit={onSubmit}>
       {balancer !== "gemini" ? <Input name="name" aria-label="Paid key name" autoComplete="off" placeholder="Name" required /> : null}
-      <Input type="password" name="key" aria-label={views[balancer].field} autoComplete="new-password" required />
+      <Input ref={input} type="password" name="key" aria-label={views[balancer].field} autoComplete="new-password" required />
       <Button type="submit" variant="outline">{views[balancer].add}</Button>
     </form>
   );
@@ -106,10 +107,11 @@ function KeyForm({ balancer, onSubmit }: Readonly<{ balancer: Balancer; onSubmit
  * that field until then. Gemini's keys are listed here by fingerprint and Codex's paid
  * keys by name; Claude's paid keys are rows of the accounts list.
  */
-export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = true }: {
+export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = true, refreshingAccounts = false }: {
   readonly operator: boolean; readonly balancer?: Balancer; readonly onSent?: () => void;
   /** False while a Google account may be there: no key is offered, and with no key the section is not shown. */
   readonly offerKey?: boolean;
+  readonly refreshingAccounts?: boolean;
 }): React.JSX.Element | null {
   const view = views[balancer];
   const queryKey = providerKeysQueryKey(balancer);
@@ -117,6 +119,8 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
   const [pending, setPending] = useState<"add" | "remove">();
   // Set at the call, so a second click before the page redraws sends nothing.
   const sending = useRef(false);
+  const keyInput = useRef<HTMLInputElement>(null);
+  const restoreFocus = useRef(false);
   const client = useQueryClient();
   const live = useQuery({
     queryKey,
@@ -132,14 +136,17 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
     setPending(request.op === "remove" ? "remove" : "add");
     setTold(null);
     try {
-      let result: ProviderKeysResult | undefined;
+      const check = request.op === "add" ? await confirmPerson("Confirm saving this provider key.", SAVE_PROVIDER_KEY, request) : undefined;
+      if (check?.kind === "cancelled") { setTold(check.notice); return; }
+      let result: Awaited<ReturnType<typeof requestProviderKeys>> | undefined;
       try {
-        result = await requestProviderKeys(request);
+        result = await requestProviderKeys(request, undefined, check?.proof);
       } catch (error) {
         // A lost or unreadable reply leaves the result unset.
         if (!(error instanceof Error)) throw error;
       }
-      setTold(notice(request, result, view.reasons));
+      const summary = result?.message ?? notice(request, result, view.reasons);
+      setTold(check?.notice === undefined ? summary : `${summary}. ${check.notice}`);
       onSent?.();
       // Drops the list from before the send, and any read of it still under way.
       void client.resetQueries({ queryKey });
@@ -159,9 +166,16 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
     event.currentTarget.querySelector<HTMLInputElement>("input[type=password]")!.value = "";
     const request = addRequest(balancer, name, key, view.reasons);
     if (typeof request === "string") return setTold(request);
+    restoreFocus.current = true;
     void send(request);
   };
   const read = live.isError ? undefined : live.data;
+  useEffect(() => {
+    if (!restoreFocus.current || pending !== undefined) return;
+    if (operator && (refreshingAccounts || (keyInput.current === null && live.isFetching && offerKey))) return;
+    restoreFocus.current = false;
+    keyInput.current?.focus();
+  }, [pending, live.data, live.isFetching, operator, offerKey, refreshingAccounts]);
   if (!operator || (balancer !== "codex" && read?.status === "unavailable" && read.reason === "not-configured")) return null;
   const available = (read?.status === "available" || read?.status === "paid") && pending === undefined ? read : undefined;
   const reason = read?.status === "unavailable" ? view.reasons[read.reason] : live.isError ? "request refused" : null;
@@ -177,7 +191,7 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
       {available === undefined ? null : (
         <>
           <HeldKeys balancer={balancer} list={available} offerKey={offerKey} onRemove={(name) => send({ balancer: "codex", op: "remove", name })} />
-          {offerKey ? <KeyForm balancer={balancer} onSubmit={submit} /> : null}
+          {offerKey ? <KeyForm balancer={balancer} onSubmit={submit} input={keyInput} /> : null}
         </>
       )}
     </section>

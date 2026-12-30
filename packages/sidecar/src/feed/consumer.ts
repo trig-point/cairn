@@ -2,6 +2,7 @@ import type { LaneReservations, LiveFleetInventory } from "../spawn/reservations
 import { ManagedOccupancy, type ManagedLaunchTarget } from "./managed-occupancy.ts";
 import type { MachineSlashCommands } from "@cairn/contract";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   fleetParentRefFromWire,
   fleetParentRefKey,
@@ -27,7 +28,7 @@ import type { FleetSettings, HelloBypass, InventoryPosition, OpenSwitch, UplinkA
 import { managedStartForeground } from "@cairn/contract/fleet";
 import type { HarnessStatusField } from "../harness-status.ts";
 import type { MachineUpdate, UpdateBlock } from "../update-command.ts";
-import { recognizeEmptyPrompt, recognizeTurnInProgress, type AgentStateReader } from "../answer/index.ts";
+import { classifyGeminiTaskStrip, recognizeEmptyPrompt, recognizeGeminiIdleDraft, recognizeTurnInProgress, type AgentStateReader } from "../answer/index.ts";
 import {
   NOT_READ,
   screenReadMode,
@@ -277,6 +278,10 @@ type PaneQuestionState = {
   // unparsed read so a repaint keeps its id, but only this outcome decides what the wire shows.
   readOutcome: ScreenReadOutcome;
   knownStartupScreen: boolean;
+  lastReadAtMs: number | undefined;
+  hadBadIdleRead: boolean;
+  finishReadGeneration: number | undefined;
+  finishReadOutcome: ScreenReadOutcome["kind"] | undefined;
 };
 
 const NOT_OBSERVED: ScreenReadOutcome = { kind: "not-observed" };
@@ -284,6 +289,23 @@ const READ_FAILED: ScreenReadOutcome = { kind: "read-failed" };
 const EMPTY_PROMPT: ScreenReadOutcome = { kind: "empty-prompt" };
 const PROMPT_UNRECOGNIZED: ScreenReadOutcome = { kind: "unrecognized" };
 const TURN_RUNNING: ScreenReadOutcome = { kind: "turn-running" };
+const BACKGROUND_RUNNING: ScreenReadOutcome = { kind: "background-running" };
+
+function readPromptOutcome(paneText: string, kind: SupportedAgentKind | undefined, mode: ScreenReadMode | undefined): ScreenReadOutcome | "unclear" {
+  if ((kind === "muse" || kind === "gemini") && mode !== "recognizer") return PROMPT_UNRECOGNIZED;
+  if (recognizeTurnInProgress(paneText, kind)) return TURN_RUNNING;
+  const tasks = kind === "gemini" ? classifyGeminiTaskStrip(paneText) : undefined;
+  if (tasks === "running") return BACKGROUND_RUNNING;
+  if (tasks === "unclear") return tasks;
+  return recognizeEmptyPrompt(paneText, kind) ? EMPTY_PROMPT : PROMPT_UNRECOGNIZED;
+}
+
+function recordPromptOutcome(state: PaneQuestionState, outcome: ScreenReadOutcome | "unclear"): void {
+  const badIdleRead = state.agentKind === "gemini" && state.readMode === "recognizer"
+    && state.readOutcome.kind === "empty-prompt" && (outcome === PROMPT_UNRECOGNIZED || outcome === READ_FAILED);
+  if (!badIdleRead || state.hadBadIdleRead) state.readOutcome = outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome;
+  state.hadBadIdleRead = badIdleRead;
+}
 
 /** What a completing read must still match before it may touch the tracker. */
 type QuestionReadTag = Readonly<{
@@ -355,11 +377,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly now: () => string;
   private readonly questionState: QuestionStateOptions | undefined;
   private readonly machines: Map<string, MachineState>;
+  private readonly broadcastApiErrorRetries = new Map<string, Map<string, NonNullable<AgentStateMessage["apiErrorRetry"]>>>();
   private readonly slashRevisions = new Map<number, Map<string, string | null>>();
   private readonly listeners = new Map<number, { listener: FeedMessageListener; screenOnly: boolean }>();
   private readonly paneEndedListeners = new Map<number, PaneEndedListener>();
   private readonly rosterCompleteListeners = new Map<number, RosterCompleteListener>();
   private readonly listListeners = new Map<number, AuthoritativeListListener>();
+  private readonly geminiReadListeners = new Map<number, (nodeId: string, terminalId: string, occurrenceId: string, outcome: ScreenReadOutcome["kind"]) => void>();
   private readonly turns: TurnCompletions;
   private readonly clientSubscriptions = new Map<string, FeedSubscription>();
   private nextListenerId = 1;
@@ -495,6 +519,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     machine.rawObservers.clear();
     this.collectFailure(failures, () => this.cancelPendingKills(machine));
     this.machines.delete(nodeId);
+    this.broadcastApiErrorRetries.delete(nodeId);
     this.turns.forget(nodeId);
     this.collectFailure(failures, () => unsubscribe?.());
     if (failures.length === 1) {
@@ -607,6 +632,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return () => {
       this.listListeners.delete(listenerId);
     };
+  }
+
+  public onGeminiRead(listener: (nodeId: string, terminalId: string, occurrenceId: string, outcome: ScreenReadOutcome["kind"]) => void): FeedSubscription {
+    const listenerId = this.nextListenerId++;
+    this.geminiReadListeners.set(listenerId, listener);
+    return () => { this.geminiReadListeners.delete(listenerId); };
   }
 
   /**
@@ -822,6 +853,28 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
+  private readApiErrorRetry: ((nodeId: string, message: AgentStateMessage) => AgentStateMessage["apiErrorRetry"]) | undefined;
+
+  public setApiErrorRetry(read: NonNullable<FeedConsumer["readApiErrorRetry"]>): void {
+    this.readApiErrorRetry = read;
+  }
+
+  public restateApiErrorRetry(): void {
+    if (this.closed) return;
+    for (const [nodeId, machine] of this.machines) {
+      if (!machine.available) continue;
+      for (const { message } of machine.agents.values()) {
+        if (message === undefined) continue;
+        const frame = this.attributed(nodeId, refreshAgentStateSidecarNow(message, this.now()));
+        if (this.apiErrorRetryChanged(frame)) this.publish(frame);
+      }
+    }
+  }
+
+  private apiErrorRetryChanged({ nodeId, message }: AttributedAgentStateMessage): boolean {
+    return !isDeepStrictEqual(message.apiErrorRetry, this.broadcastApiErrorRetries.get(nodeId)?.get(message.occurrenceId));
+  }
+
   /** Sets what the host knows about each ticket, and re-sends the rows whose answer changed. */
   public setTicketStamps(next: TicketStamps): void {
     const previous = this.ticketStamps;
@@ -843,8 +896,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const oneShot = message.role === "lane" && this.reservations?.isOneShot(nodeId, message) === true;
     const paneSize = this.paneSizes?.(nodeId, message);
     const compactPress = message.sessionId === null ? undefined : this.compactPresses?.(nodeId, message.sessionId);
+    const apiErrorRetry = this.readApiErrorRetry?.(nodeId, message);
     return attributedState(nodeId, { ...message, ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}),
-      ...(paneSize === undefined ? {} : { paneSize }), ...(compactPress === undefined ? {} : { compactPress }) });
+      ...(paneSize === undefined ? {} : { paneSize }), ...(compactPress === undefined ? {} : { compactPress }),
+      ...(apiErrorRetry === undefined ? {} : { apiErrorRetry }) });
   }
 
   public republishStatus(nodeId: string): void {
@@ -1272,6 +1327,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.slashRevisions.clear();
     this.rosterCompleteListeners.clear();
     this.listListeners.clear();
+    this.geminiReadListeners.clear();
     this.clientSubscriptions.clear();
   }
 
@@ -1347,6 +1403,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     machine.replacement = undefined;
     // A dead feed cannot retain a browser-visible roster because its count would be stale.
     machine.agents.clear();
+    this.broadcastApiErrorRetries.delete(machine.source.nodeId);
     this.options.launchRecords?.forgetMachine(machine.source.nodeId);
     // Pending kills survive the clear: they are the only record that a launch the feed no longer
     // knows about was being killed, and the table below needs their original identities.
@@ -1428,9 +1485,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         const sessionId = machine.inventorySession;
         if (inventory != null && (inventory.sessionId !== sessionId || inventory.sequence <= machine.inventorySequence)) return;
         if (event.open_switches !== undefined) machine.openSwitches = event.open_switches;
+        const previousReads = new Map([...machine.questionPanes].map(([paneId, state]) => [paneId, state.issueGeneration]));
         const rows = this.applyAgentList(machine, event.agents, receivedAt);
         // A position marks an uplink list fresh; a local daemon list has none. A null position is a re-send.
-        if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt);
+        if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt, previousReads);
         if (sessionId === undefined || inventory === null) return;
         const position = inventory ?? { sessionId, sequence: machine.inventorySequence + 1 };
         machine.inventorySequence = position.sequence;
@@ -1568,7 +1626,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     });
   }
 
-  private publishTurns(machine: MachineState, snapshots: readonly RawAgentSnapshot[], receivedAt: string): void {
+  private publishTurns(machine: MachineState, snapshots: readonly RawAgentSnapshot[], receivedAt: string, previousReads: ReadonlyMap<string, number>): void {
     const listed = snapshots.flatMap((snapshot) => {
       const record = present(machine, snapshot.terminal_id);
       return record === undefined ? [] : [{ record, snapshot, key: turnKey(record, snapshot.terminal_id) }];
@@ -1582,10 +1640,23 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const highestSeq = snapshots.flatMap(({ state_change_seq: state, completion_seq: done }) => [state, done])
       .reduce<number | undefined>((max, value) => value === undefined || (max !== undefined && max >= value) ? max : value, undefined);
     const { completed, recovered } = this.turns.list(machine.source.nodeId, machine.generation, rows, complete, { highestSeq, subscribed: this.listListeners.size > 0 });
+    for (const { snapshot, key } of listed) {
+      if (!completed.has(key) || agentKindForSnapshot(snapshot) !== "gemini" || this.questionState === undefined) continue;
+      const pane = machine.questionPanes.get(snapshot.pane_id);
+      if (pane === undefined || !pane.waiting) continue;
+      pane.finishReadOutcome = "not-read";
+      if (pane.issueGeneration === previousReads.get(snapshot.pane_id)) {
+        pane.finishReadGeneration = pane.issueGeneration + 1;
+        this.issueQuestionRead(machine, pane);
+      } else pane.finishReadGeneration = pane.issueGeneration;
+    }
     const turns = listed.flatMap(({ record: { message }, snapshot, key }) => message === undefined ? [] : [{
       lane: { occurrenceId: message.occurrenceId, sessionId: message.sessionId, name: message.name, agentName: message.agentName,
         role: message.role, parentRef: message.parentRef },
       terminalId: snapshot.terminal_id, status: snapshot.agent_status, sessionStatus: snapshot.claude_session_status, completed: completed.has(key), recovered: recovered.has(key),
+      geminiScreen: agentKindForSnapshot(snapshot) === "gemini" && this.questionState !== undefined
+        && machine.questionPanes.get(snapshot.pane_id)?.waiting === true
+        ? machine.questionPanes.get(snapshot.pane_id)?.finishReadOutcome ?? "not-read" : undefined,
     }]);
     const away = [...machine.agents.values()].filter((record) => record.away === true);
     const keys = new Set([...listed.map(({ record }) => record), ...away].map(agentKey));
@@ -1960,7 +2031,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       if (sessionlessCodex) state.readOutcome = NOT_READ;
       this.issueQuestionRead(machine, state);
     }
-    this.rereadUnknownAfterDiscovery(machine, state);
+    this.rereadAfterDiscovery(machine, state);
     // A person can dismiss a startup dialog after discovery expires without changing daemon status.
     if (sessionlessCodex && snapshot.interactive_ready === true && state.scheduleIndex === QUESTION_DISCOVERY_SCHEDULE_MS.length && state.mode !== "tracking") {
       this.beginQuestionTracking(machine, state);
@@ -1969,21 +2040,25 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   }
 
   /**
-   * Discovery stops after 60 s and nothing else reads an unchanged idle pane, so an unknown reading
-   * gets one read per feed refresh until it resolves; tracking and a pending read already re-read.
+   * Gemini repaints the prompt and task strip without a status event. After discovery,
+   * use feed refreshes to read again at the same bounded cadence as discovery.
    */
-  private rereadUnknownAfterDiscovery(machine: MachineState, state: PaneQuestionState): void {
+  private rereadAfterDiscovery(machine: MachineState, state: PaneQuestionState): void {
     const outcome = state.readOutcome.kind;
     // A running turn ends without a status change when Herdr already reported done, so it is re-read too.
-    const unknown = outcome === "read-failed"
+    const gemini = state.agentKind === "gemini" && state.readMode === "recognizer";
+    const shouldRead = outcome === "read-failed"
       || outcome === "unrecognized"
       || outcome === "turn-running"
-      || (outcome === "empty-prompt" && state.status === "blocked");
+      || outcome === "background-running"
+      || (outcome === "empty-prompt" && (gemini || state.status === "blocked"));
+    const elapsedSinceRead = gemini && state.lastReadAtMs !== undefined ? Date.parse(this.now()) - state.lastReadAtMs : undefined;
     if (
-      unknown
+      shouldRead
       && state.timer === null
       && state.mode !== "tracking"
       && !machine.questionReadsInFlight.has(state.paneId)
+      && (elapsedSinceRead === undefined || elapsedSinceRead < 0 || elapsedSinceRead >= QUESTION_TRACKING_INTERVAL_MS)
     ) {
       this.issueQuestionRead(machine, state);
     }
@@ -1998,6 +2073,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     state.waiting = false;
     state.readMode = undefined;
     state.readOutcome = NOT_READ;
+    state.hadBadIdleRead = false;
     this.cancelQuestionTimer(state);
     state.mode = "idle";
     // A non-waiting observation closes the waiting run, so the next question is a new occurrence.
@@ -2035,6 +2111,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       stateChangeSeq: snapshot.state_change_seq,
       readOutcome: NOT_READ,
       knownStartupScreen: false,
+      lastReadAtMs: undefined,
+      hadBadIdleRead: false,
+      finishReadGeneration: undefined,
+      finishReadOutcome: undefined,
     };
     machine.questionPanes.set(snapshot.pane_id, state);
     return state;
@@ -2116,6 +2196,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       state.readAgain = true;
       return;
     }
+    if (state.agentKind === "gemini") state.lastReadAtMs = Date.parse(this.now());
     state.issueGeneration += 1;
     const tag: QuestionReadTag = {
       paneId: state.paneId,
@@ -2157,17 +2238,27 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (state.inFlightGeneration === tag.issueGeneration) {
       state.inFlightGeneration = undefined;
       if (this.questionReadStillCurrent(machine, state, tag)) {
+        const outcome = paneText === undefined ? READ_FAILED : readPromptOutcome(paneText, state.agentKind, state.readMode);
         if (paneText === undefined) {
           this.handleFailedQuestionRead(machine, state);
         } else {
           this.handleReadQuestionScreen(machine, state, paneText);
         }
+        this.publishGeminiRead(machine, state, tag, outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome);
       }
     }
     if (state.readAgain) {
       state.readAgain = false;
       this.issueQuestionRead(machine, state);
     }
+  }
+
+  private publishGeminiRead(machine: MachineState, state: PaneQuestionState, tag: QuestionReadTag, outcome: ScreenReadOutcome): void {
+    if (state.agentKind !== "gemini" || tag.issueGeneration < (state.finishReadGeneration ?? 0)) return;
+    const record = machine.agents.get(state.agentId);
+    if (record === undefined || record.occurrenceId !== state.occurrenceId) return;
+    state.finishReadOutcome = outcome.kind;
+    for (const listener of this.geminiReadListeners.values()) listener(machine.source.nodeId, record.snapshot.terminal_id, state.occurrenceId, outcome.kind);
   }
 
   private questionReadStillCurrent(
@@ -2202,10 +2293,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         )
       : undefined;
     if (questionId === undefined) {
-      const canRecognizePrompt = (state.agentKind !== "muse" && state.agentKind !== "gemini") || state.readMode === "recognizer";
-      state.readOutcome = !canRecognizePrompt ? PROMPT_UNRECOGNIZED
-        : recognizeEmptyPrompt(paneText, state.agentKind) ? EMPTY_PROMPT
-          : recognizeTurnInProgress(paneText, state.agentKind) ? TURN_RUNNING : PROMPT_UNRECOGNIZED;
+      const outcome = readPromptOutcome(paneText, state.agentKind, state.readMode);
+      // A proven draft keeps an earlier Idle reading without establishing it on a new pane.
+      const idleDraft = outcome === PROMPT_UNRECOGNIZED && state.agentKind === "gemini"
+        && state.readOutcome.kind === "empty-prompt" && recognizeGeminiIdleDraft(paneText);
+      recordPromptOutcome(state, idleDraft ? EMPTY_PROMPT : outcome);
       state.knownStartupScreen = this.matchesStartupScreen(state.readOutcome, machine.agents.get(state.agentId), paneText);
     } else {
       const observation = question.observer.observation(machine.source.nodeId, state.paneId);
@@ -2222,12 +2314,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   }
 
   /**
-   * A failed current read is shown at once: the screen it was meant to confirm is unreadable now.
-   * Tracker continuity survives only while a retry is scheduled, and the answer handler refuses to
-   * write while the wire says unknown, so a retained identity never authorizes a keystroke.
+   * Keep an established Gemini Idle through one failed read. Question tracking keeps its
+   * identity only while a retry is scheduled, and the answer handler requires a current reading.
    */
   private handleFailedQuestionRead(machine: MachineState, state: PaneQuestionState): void {
-    state.readOutcome = READ_FAILED;
+    recordPromptOutcome(state, READ_FAILED);
     if (state.timer === null && !state.readAgain) {
       this.questionState?.observer.loseContinuity(machine.source.nodeId, state.paneId);
     }
@@ -2553,10 +2644,22 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     const screenChanged = screenMessage === undefined && previous?.screenMessage === undefined ? fleetChanged
       : !sameAgentState(previous?.screenMessage ?? previous?.message, screenMessage ?? message);
-    if (fleetChanged || screenChanged) this.publish(this.attributed(nodeId, message), { fleetChanged, screenChanged });
+    if (fleetChanged || screenChanged) {
+      const frame = this.attributed(nodeId, message);
+      const retryChanged = this.apiErrorRetryChanged(frame);
+      this.publish(frame, { fleetChanged: fleetChanged || retryChanged, screenChanged: screenChanged || retryChanged });
+    }
   }
 
   private publish(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean }): void {
+    const frame = message.message;
+    const retry = frame.type === "agent.state" ? frame.apiErrorRetry : undefined;
+    if (frame.type === "agent.state" || frame.type === "agent.gone") {
+      const retries = this.broadcastApiErrorRetries.get(message.nodeId);
+      if (retry === undefined) retries?.delete(frame.occurrenceId);
+      else if (retries !== undefined) retries.set(frame.occurrenceId, retry);
+      else this.broadcastApiErrorRetries.set(message.nodeId, new Map([[frame.occurrenceId, retry]]));
+    }
     for (const [listenerId, { screenOnly }] of this.listeners) {
       if (changes === undefined || (screenOnly ? changes.screenChanged : changes.fleetChanged)) {
         this.deliverToListener(listenerId, message);

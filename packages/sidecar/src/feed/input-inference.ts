@@ -13,13 +13,15 @@ export type ScreenReadOutcome =
   | Readonly<{ kind: "question"; questionId: string; acceptsFreeText?: boolean; needsOpen?: boolean }>
   | Readonly<{ kind: "empty-prompt" }>
   | Readonly<{ kind: "turn-running" }>
+  | Readonly<{ kind: "background-running" }>
   | Readonly<{ kind: "unrecognized" }>;
 
 type InputUnknownReason = NonNullable<AgentStateMessage["unknownReason"]>;
 
 /** The sessionful readings an inference can produce for a resting daemon status. */
 export type InputInference =
-  | Readonly<{ state: "waiting" | "blocked" | "running" }>
+  | Readonly<{ state: "waiting" | "blocked" }>
+  | Readonly<{ state: "running"; background?: true }>
   | Readonly<{ state: "question"; questionId: string; acceptsFreeText?: boolean; needsOpen?: boolean }>
   | Readonly<{ state: "unknown"; unknownReason: InputUnknownReason }>;
 
@@ -86,6 +88,7 @@ function inferBlocked(outcome: ScreenReadOutcome): InputInference {
       return questionInference(outcome);
     case "empty-prompt":
     case "turn-running":
+    case "background-running":
     case "unrecognized":
       return unknown("screen-unparsed");
   }
@@ -113,6 +116,8 @@ function inferResting(
       return { state: "waiting" };
     case "turn-running":
       return { state: "running" };
+    case "background-running":
+      return { state: "running", background: true };
     case "unrecognized":
       return unknown("prompt-unrecognized");
   }

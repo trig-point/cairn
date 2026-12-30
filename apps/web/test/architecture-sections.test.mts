@@ -19,8 +19,8 @@ after(async () => {
 
 const CONNECTOR_LEVEL = "/architecture?level=connector";
 
-const PROGRAMS_SECTION_BOXES = [12, 4, 12, 5, 12, 12, 11];
-const PROGRAMS_BOXES = 68;
+const PROGRAMS_SECTION_BOXES = [12, 4, 12, 6, 12, 12, 12];
+const PROGRAMS_BOXES = 70;
 
 async function groupsOf(levelId: string): Promise<{ readonly name: string; readonly boxes: readonly string[] }[]> {
   const model = JSON.parse(await readFile(new URL("../src/features/architecture/cairn-architecture.json", import.meta.url), "utf8")) as { levels: { level: string | null; groups: { name: string; boxes: string[] }[] }[] };

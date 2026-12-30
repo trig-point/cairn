@@ -1,10 +1,45 @@
 export const PERSON_CHECK_FILE_NAME = "local-person-check.json";
 export const PERSON_CHECK_LATCH_FILE_NAME = "local-person-check.active";
+export const PERSON_CHECK_RECOVERY_FILE_NAME = "local-person-check.recovery";
+export const PERSON_CHECK_RECOVERY_LOCK_FILE_NAME = `${PERSON_CHECK_RECOVERY_FILE_NAME}.sqlite`;
+export const PERSON_CHECK_RECOVERY_FLAG = "--recover-key";
+export const PERSON_CHECK_PATH = "/cairn/person-check";
+export const PERSON_CHECK_PROOF_HEADER = "x-cairn-person-proof";
+export const PERSON_CHECK_PROOF_MAX = 4_096;
+export const SAVE_PROVIDER_KEY = "save-provider-key";
+export const SWITCH_CORPUS_APPROVAL = "switch-corpus-approval";
+export const PERSON_CHECK_NO_AUTHENTICATOR = "This computer has no device key, so Cairn uses your sign-in alone.";
+export const PERSON_CHECK_FIRST_KEY_SAVED = "Device key saved. Run cairn open to sign in.";
+export const PERSON_CHECK_REFUSED = "person-check-refused";
+export const PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED = "Device key saved. Settings change cancelled.";
+export const PERSON_CHECK_UNCHANGED = "Confirmation stopped. Nothing changed.";
+
+export type PersonCheckAnswer = Readonly<{ id: string; response: object }>;
+type PersonCheckRequest = { action: string; content: string } | { permit: string; proof?: PersonCheckAnswer };
+export type PersonCheckReply = { outcome: string; id?: unknown; options?: unknown; message?: string };
+
+export async function requestPersonCheck(request: PersonCheckRequest): Promise<PersonCheckReply> {
+  const response = await fetch(PERSON_CHECK_PATH, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
+    mode: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(7_000),
+  });
+  if (!response.ok && response.status !== 403 && response.status !== 503) throw new Error(`Person check request failed (${response.status})`);
+  return await response.json() as PersonCheckReply;
+}
+
+export function personCheckContent(fields: object): string {
+  return JSON.stringify(Object.entries(fields).sort(([left], [right]) => left < right ? -1 : left === right ? 0 : 1));
+}
 const HOUR_MS = 60 * 60_000;
 export const PERSON_CHECK_WAIT_MS = 24 * HOUR_MS;
 export const PERSON_CHECK_SETUP_MS = 5 * 60_000;
+export const PERSON_CHECK_CHALLENGE_MS = 2 * 60_000;
 export const PERSON_CHECK_DAMAGED = `Move damaged ${PERSON_CHECK_FILE_NAME} aside, then run cairn host-state restore <saved folder>.`;
 export const PERSON_CHECK_REPAIR = `Restore access to ${PERSON_CHECK_FILE_NAME}, then try again.`;
+export const PERSON_CHECK_SIGN_IN_RECOVERY = `You can sign in ${String(PERSON_CHECK_WAIT_MS / HOUR_MS)} hours after you register a replacement key.`;
+export const PERSON_CHECK_RECOVERY_PENDING = "A replacement key is waiting to activate.";
+export const PERSON_CHECK_RECOVERY_OPEN = "Key recovery is open.";
+export const PERSON_CHECK_RECOVERY_SAVED = "Replacement key saved.";
 
 export const PERSON_CHECK_HELP = {
   safari: "Safari needs iCloud Keychain to save a key here.",

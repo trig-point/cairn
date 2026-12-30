@@ -25,7 +25,7 @@ import { DEFAULT_PANE_READ_LINES } from "@cairn/contract/config";
 import { readMusePrompt } from "@cairn/contract/fleet";
 import { CODEX_ELAPSED_SOURCE, CODEX_WIDGET_SUBMIT_PATTERN, CODEX_QUEUE_HEADING_PATTERN, CODEX_QUEUE_COUNT_PATTERN, CODEX_QUEUE_OPEN_HINT_PATTERN, CODEX_QUEUE_SUBMIT_PATTERN, CODEX_STATUS_PARAGRAPH_PATTERN, CODEX_APPROVAL_FOOTER, Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { CODEX_PROMPT_GLYPH, CODEX_TAIL_ROWS, lastCodexPromptRow, PLAIN_RULE_PATTERN } from "../codex-composer.ts";
-import { GEMINI_TASK_ROW, geminiActivity, isGeminiTurnFooter } from "@cairn/connector";
+import { GEMINI_TASK_ROW, MAX_GEMINI_TASK_ROWS, geminiActivity, isGeminiTurnFooter } from "@cairn/connector";
 import type {
   AgentQuestionAnswerMessage,
   AgentStateMessage,
@@ -1551,7 +1551,10 @@ function isCodexEmptyPrompt(rows: readonly PromptRow[]): boolean {
 
 const GEMINI_IDLE_FOOTER = /^\? for shortcuts\s+\S/u;
 const GEMINI_MODEL_EFFORT_FOOTER = /^Gemini \d+(?:\.\d+)*(?: [A-Za-z][A-Za-z0-9-]*)+ · (?:none|low|medium|high|xhigh|max)$/u;
-const MAX_GEMINI_TASK_ROWS = 8;
+const GEMINI_TASK_COUNT_SUFFIX = / · (\d+) task(?:s|\(s\))?(?=$| · )/u;
+const GEMINI_CLIPPED_TEXT = /…|(?<![./])\.{3}(?=\s|$)/u;
+const GEMINI_DRAFT_START = /^>(?: |\n)/u;
+const GEMINI_PASSIVE_TASK = /^(?:(?:\d+[dhms])(?:\s*\d+[dhms])* timer|cron \([^)]+\)) running$/u;
 
 function parseGeminiComposer(rows: readonly PromptRow[]) {
   const footer = rows.at(-1)?.text;
@@ -1570,19 +1573,27 @@ function parseGeminiComposer(rows: readonly PromptRow[]) {
 
   const hasTaskStrip = firstTaskIndex !== footerRuleIndex;
   const lowerRuleIndex = hasTaskStrip ? firstTaskIndex - 1 : footerRuleIndex;
-  const upperRuleIndex = lowerRuleIndex - 2;
+  let composerIndex = lowerRuleIndex - 1;
+  for (; composerIndex > 0; composerIndex -= 1) {
+    const row = rows[composerIndex];
+    if (row === undefined || PLAIN_RULE_PATTERN.test(row.text)) break;
+    const unstyled = stripAnsi(row.raw);
+    if (unstyled.startsWith(">") || (row.text !== "" && !unstyled.startsWith("  "))) break;
+  }
+  const upperRuleIndex = composerIndex - 1;
   const upperRule = rows[upperRuleIndex]?.text;
-  const composer = rows[lowerRuleIndex - 1]?.text;
+  const composer = rows.slice(composerIndex, lowerRuleIndex).map(({ text }) => text).join("\n");
   // Agy shares the composer's lower rule with the top of the task strip.
-  if (composer === undefined
-    || upperRule === undefined || !PLAIN_RULE_PATTERN.test(upperRule)
+  if (composerIndex < 1 || upperRule === undefined || !PLAIN_RULE_PATTERN.test(upperRule)
+    || (composerIndex < lowerRuleIndex - 1 && (!GEMINI_DRAFT_START.test(composer) || upperRule !== rows[lowerRuleIndex]?.text))
     || (hasTaskStrip
       && (rows[lowerRuleIndex]?.text !== footerRule || upperRule !== footerRule))) {
     return undefined;
   }
 
   const { hasSpinner, hasQueuedRow } = geminiActivity(rows.map(({ text }) => text), upperRuleIndex);
-  return { footer, composer, hasSpinner, hasTaskStrip, hasQueuedRow };
+  const taskRows = rows.slice(firstTaskIndex, footerRuleIndex).map(({ text }) => text);
+  return { footer, composer, hasSpinner, hasTaskStrip, hasQueuedRow, taskRows };
 }
 
 export function geminiTaskStripShowing(paneText: string): boolean {
@@ -1593,6 +1604,34 @@ function geminiTurnEvidence(frame: NonNullable<ReturnType<typeof parseGeminiComp
   return isGeminiTurnFooter(frame.footer) || frame.hasSpinner || frame.hasQueuedRow;
 }
 
+/** Reads only the tasks inside agy's bordered strip. */
+export function classifyGeminiTaskStrip(paneText: string): "running" | "passive" | "unclear" | undefined {
+  const frame = parseGeminiComposer(promptRows(paneText));
+  return frame === undefined ? undefined : geminiTaskReading(frame);
+}
+
+function geminiRestingFooter(footer: string): boolean {
+  return GEMINI_IDLE_FOOTER.test(footer) || GEMINI_MODEL_EFFORT_FOOTER.test(footer);
+}
+
+function geminiTaskReading(frame: NonNullable<ReturnType<typeof parseGeminiComposer>>): "running" | "passive" | "unclear" | undefined {
+  if (geminiTurnEvidence(frame) || (frame.composer !== ">" && !GEMINI_DRAFT_START.test(frame.composer))) return undefined;
+  if (GEMINI_CLIPPED_TEXT.test(frame.footer) || frame.taskRows.some(row => GEMINI_CLIPPED_TEXT.test(row))) return "unclear";
+
+  const taskCount = GEMINI_TASK_COUNT_SUFFIX.exec(frame.footer);
+  if (taskCount === null) return frame.hasTaskStrip ? "unclear" : undefined;
+  const taskHint = frame.footer.slice(taskCount.index + taskCount[0].length);
+  if (taskHint !== "" && taskHint !== " · /tasks") return "unclear";
+  const footerWithoutTasks = frame.footer.slice(0, taskCount.index);
+  if (!geminiRestingFooter(footerWithoutTasks)) return "unclear";
+
+  const tasks = frame.taskRows.map(row => row.replace(GEMINI_TASK_ROW, ""));
+  const nonPassive = tasks.filter(task => !GEMINI_PASSIVE_TASK.test(task));
+  if (nonPassive.some(task => /\srunning$/u.test(task))) return "running";
+  if (nonPassive.length > 0 || Number(taskCount[1]) > tasks.length) return "unclear";
+  return "passive";
+}
+
 export function recognizeGeminiWorkingEmptyPrompt(paneText: string): boolean {
   const frame = parseGeminiComposer(promptRows(paneText));
   return frame !== undefined && frame.composer === ">" && geminiTurnEvidence(frame);
@@ -1600,16 +1639,17 @@ export function recognizeGeminiWorkingEmptyPrompt(paneText: string): boolean {
 
 export function recognizeGeminiIdleDraft(paneText: string): boolean {
   const frame = parseGeminiComposer(promptRows(paneText));
-  return frame !== undefined && (GEMINI_IDLE_FOOTER.test(frame.footer) || GEMINI_MODEL_EFFORT_FOOTER.test(frame.footer))
-    && !frame.hasSpinner && !frame.hasQueuedRow && !frame.hasTaskStrip
-    && frame.composer.startsWith("> ") && frame.composer.slice(2).trim().length > 0;
+  if (frame === undefined || geminiTurnEvidence(frame)
+    || !GEMINI_DRAFT_START.test(frame.composer) || frame.composer.slice(1).trim().length === 0) return false;
+  const tasks = geminiTaskReading(frame);
+  return tasks === "passive" || (tasks === undefined && geminiRestingFooter(frame.footer));
 }
 
 /** Whether the Gemini composer shows a running turn when Herdr may report it as resting. */
 export function recognizeTurnInProgress(paneText: string, agentKind: SupportedAgentKind | undefined): boolean {
   if (agentKind !== "gemini") return false;
   const frame = parseGeminiComposer(promptRows(paneText));
-  return frame !== undefined && (frame.composer === ">" || frame.composer.startsWith("> ")) && geminiTurnEvidence(frame);
+  return frame !== undefined && (frame.composer === ">" || GEMINI_DRAFT_START.test(frame.composer)) && geminiTurnEvidence(frame);
 }
 
 export function recognizeMuseWorkingEmptyPrompt(paneText: string): boolean {

@@ -175,7 +175,8 @@ export const GEMINI_TURN_FOOTER = /^(?:esc to cancel|Press up to edit queued mes
 const GEMINI_SPINNER_ACTIVITY = /^[\u2801-\u28FF]+\s+\S/u;
 const GEMINI_QUEUED_ROW = /^▸\s/u;
 /** One row of agy's task strip. */
-export const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] \S/u;
+export const MAX_GEMINI_TASK_ROWS = 8;
+export const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] (?=\S)/u;
 
 /** What stands above agy's input box, from rows without styling. */
 export function geminiActivity(rows: readonly string[], upperRuleIndex: number) {
@@ -422,10 +423,10 @@ function validBoxFooter(
   if (family === "gemini" && !hasTaskStrip && isGeminiSlashMenu(below)) return true;
   if (below.some((line) => /^\s*[›❯>]/u.test(line) || AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) return false;
   if (!hasTaskStrip) return below.length <= 3 && !below.some((line) => RULE_PATTERN.test(line));
-  if (family !== "gemini" || below.length > 6) return false;
+  if (family !== "gemini" || below.length > MAX_GEMINI_TASK_ROWS + 3) return false;
   const stripRuleIndex = below.findIndex((line) => RULE_PATTERN.test(line));
-  if (stripRuleIndex < 1 || stripRuleIndex > 4 || below.slice(stripRuleIndex + 1).length > 2) return false;
-  return below.slice(0, stripRuleIndex).every((line) => /^\s{2,}●\s/u.test(line))
+  if (stripRuleIndex < 1 || stripRuleIndex > MAX_GEMINI_TASK_ROWS || below.slice(stripRuleIndex + 1).length > 2) return false;
+  return below.slice(0, stripRuleIndex).every((line) => GEMINI_STRIP_ROW.test(line))
     && !below.slice(stripRuleIndex + 1).some((line) => RULE_PATTERN.test(line));
 }
 
@@ -497,7 +498,7 @@ function matchesAgyPaste(trimmed: string, safe: string): boolean {
   const linesPlaceholder = AGY_PASTED_LINES_PLACEHOLDER.exec(trimmed);
   if (linesPlaceholder !== null) {
     const extraLines = Number(linesPlaceholder[1]);
-    return extraLines > 0 && extraLines === newlines;
+    return newlines > 0 && (extraLines === newlines || extraLines === newlines + 1);
   }
   const charsPlaceholder = AGY_PASTED_TEXT_PLACEHOLDER.exec(trimmed);
   if (charsPlaceholder === null) return false;

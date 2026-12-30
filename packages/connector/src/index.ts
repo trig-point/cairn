@@ -1,5 +1,5 @@
 export { resolveCodexHome } from "./transcript/codex/app-server.ts";
-export { GEMINI_TASK_ROW, geminiActivity, isGeminiTurnFooter, promptStandsInLine, readAgentInputLine, readComposer, readDeliveryScreen, readIdleEmptyComposer, readInputLine, readStrictInputLine } from "./actions/claude-prompt-input.ts";
+export { GEMINI_TASK_ROW, MAX_GEMINI_TASK_ROWS, geminiActivity, isGeminiTurnFooter, promptStandsInLine, readAgentInputLine, readComposer, readDeliveryScreen, readIdleEmptyComposer, readInputLine, readStrictInputLine } from "./actions/claude-prompt-input.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";
 export { readAgentVersion } from "./launch-models.ts";
 export { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute, type ReviewClaudeRoute, type ReviewCodexRoute,
@@ -308,3 +308,4 @@ export { GIT_RELAY_PATH } from "./github-git-relay.ts";
 export { laneCopiesPath, readLaneCopyRemoval } from "./lane-copies/store.ts";
 
 export { hasMuseProofReader, museBack } from "./muse-sessions.ts";
+export { CLAUDE_FINAL, CODEX_FINAL } from "./last-turn.ts";

@@ -1,16 +1,17 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR } from "@cairn/contract";
-import { configSchema } from "@cairn/contract/config";
+import { createHash } from "node:crypto";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_FLAG } from "@cairn/contract";
+import { configSchema, resolveFleetStatePath } from "@cairn/contract/config";
 import { startSidecar } from "@cairn/sidecar";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { runOpenCommand } from "../src/open-command.ts";
 
-async function world(context: TestContext, answer: { status: number; body: object }, opens: boolean) {
+async function world(context: TestContext, answer: { status: number; body: object }, opens: boolean, local = false) {
   const home = await mkdtemp(join(tmpdir(), "cairn-open-"));
   const asked: Array<string | undefined> = [];
   const server = createServer((request, response) => {
@@ -22,16 +23,18 @@ async function world(context: TestContext, answer: { status: number; body: objec
   const address = server.address();
   assert.ok(address !== null && typeof address !== "string");
   await mkdir(join(home, "cairn"), { recursive: true });
-  const built = buildInstallConfig({ role: "host", nodeId: "open-host", browserOrigin: "https://127.0.0.1", tunnelName: "none", environment: { HOME: home, XDG_CONFIG_HOME: home, XDG_STATE_HOME: home } });
+  const environment = { HOME: home, XDG_CONFIG_HOME: home, XDG_STATE_HOME: home, APPDATA: home };
+  const built = buildInstallConfig({ role: "host", nodeId: "open-host", environment,
+    ...(local ? { hostMode: "local" } as const : { browserOrigin: "https://127.0.0.1", tunnelName: "none" }) });
   await writeFile(join(home, "cairn", "config.json"), JSON.stringify({ ...built, sidecar: { ...built.sidecar, port: address.port, authToken: "passphrase-of-this-test" } }), { mode: 0o600 });
   const opened: string[] = [];
   const printed: string[] = [];
-  const run = () => runOpenCommand([], {
-    environment: { HOME: home, XDG_CONFIG_HOME: home, XDG_STATE_HOME: home, APPDATA: home }, signal: new AbortController().signal,
+  const run = (args: readonly string[] = []) => runOpenCommand(args, {
+    environment, signal: new AbortController().signal,
     browser: { open: url => { opened.push(url); return Promise.resolve(opens); }, highlight: text => text },
     print: line => { printed.push(line); }, warn: line => { printed.push(line); },
   });
-  return { run, asked, opened, printed, stop: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }) };
+  return { run, asked, opened, printed, environment, stop: () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }) };
 }
 
 const granted = { status: 200, body: { code: "one-time-code", origin: "http://localhost:4319" } };
@@ -42,6 +45,18 @@ void test("cairn open opens the page with the code and prints neither", async co
   assert.deepEqual(opening.asked, ["Bearer passphrase-of-this-test"]);
   assert.deepEqual(opening.opened, ["http://localhost:4319/signin#code=one-time-code"]);
   assert.deepEqual(opening.printed, ["Opened Cairn in your browser."]);
+});
+
+void test("cairn open writes a code-bound recovery permit only on a local install", async context => {
+  const worldLocal = await world(context, granted, true, true);
+  assert.equal(await worldLocal.run([PERSON_CHECK_RECOVERY_FLAG]), 0);
+  assert.deepEqual(worldLocal.opened, ["http://localhost:4319/signin#code=one-time-code"]);
+  const permitPath = (environment: NodeJS.ProcessEnv) => join(dirname(resolveFleetStatePath(undefined, environment)), PERSON_CHECK_RECOVERY_FILE_NAME);
+  assert.equal(await readFile(permitPath(worldLocal.environment), "utf8"), createHash("sha256").update("one-time-code").digest("base64url"));
+  const web = await world(context, granted, true);
+  assert.equal(await web.run([PERSON_CHECK_RECOVERY_FLAG]), 1);
+  assert.deepEqual(web.asked, []);
+  await assert.rejects(readFile(permitPath(web.environment), "utf8"), { code: "ENOENT" });
 });
 
 void test("cairn open prints address and code on separate lines when no browser opens, and the host's reason when refused", async context => {

@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  otherProvidersKey, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, providerKeysRequestSchema,
+  otherProvidersKey, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, providerKeysRequestSchema, SAVE_PROVIDER_KEY,
   type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -47,11 +47,11 @@ export function createProviderKeysDispatch({ relay, authority, uplink, pause, de
       { sessionKey: { nodeId: gatewayNodeId, sessionId: "provider-keys" }, ownerId: "sidecar-provider-keys", epoch: 0 },
       "balancer.providerKeys",
       request,
-      { deadline: Deadline.after(PROVIDER_KEYS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
+      { deadline: Deadline.after(PROVIDER_KEYS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false, restartOperatorCurrent: live, onSent: () => held?.left() },
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
-    held?.left();
     const { settlement } = await outcome.settled;
+    if (settlement.outcome === "refused" && settlement.cause === "operator-session-required") return undefined;
     if (settlement.outcome === "ok") return withoutKey(request, settlement.result);
     // A key that left this host may be stored, whatever became of the reply.
     return request.op === "list" ? unavailable("read-failed") : { status: "unconfirmed" };
@@ -78,6 +78,7 @@ export function createProviderKeysHandler(
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   return createOperatorPostHandler(config, {
     path: PROVIDER_KEYS_PATH, schema: providerKeysRequestSchema, label: "Provider keys", dispatch,
+    guardedAction: request => request.op === "add" ? SAVE_PROVIDER_KEY : undefined,
     // The page reads the list every minute, so only a read that failed is logged.
     poll: { op: "list", ended: (result) => result.status === "unavailable" },
   }, verifier, onDiagnostic);

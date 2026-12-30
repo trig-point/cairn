@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { claudeSignInCode, type ProviderAccount } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import { formatEasternUntil } from "../../../shared/easternTime.ts";
@@ -70,14 +70,16 @@ export function GeminiRow({ operator }: { readonly operator: boolean }): React.J
   const read = live.isError ? undefined : live.data;
   const available = read?.status === "available" ? read : undefined;
   const accounts = available?.accounts ?? [];
-  const noAccounts = available !== undefined && flow === undefined && !pending && !row.unread && accounts.length === 0;
+  const [refreshingAccounts, setRefreshingAccounts] = useState(false);
+  const noAccounts = !refreshingAccounts && available !== undefined && flow === undefined && !pending && !row.unread && accounts.length === 0;
   const names = labels(accounts, shownLabels);
   // Nothing shows until the list was asked for, so a host without this gateway never flashes the section.
   const hidden = !operator || (live.data === undefined && !live.isError) || (read?.status === "unavailable" && (read.reason === "not-configured" || read.reason === "not-in-gateway"));
   const reason = read?.status === "unavailable" ? words.reasons[read.reason] : live.isError ? "request refused" : null;
-  const [keysChanged, setKeysChanged] = useState(0);
-  const { readAgain } = row;
-  useEffect(() => { if (keysChanged > 0) void readAgain(); }, [keysChanged, readAgain]);
+  const readAfterKey = () => {
+    setRefreshingAccounts(true);
+    void row.readAgain().finally(() => setRefreshingAccounts(false));
+  };
   const sendCode = (held: Flow, code: string) => {
     if (!claudeSignInCode.safeParse(code).success) return row.setTold(words.reasons["paste-refused"]);
     void row.send({ balancer: "gemini", op: "sign-in-code", attemptId: held.attemptId, code }, held.title, held.handle);
@@ -93,7 +95,7 @@ export function GeminiRow({ operator }: { readonly operator: boolean }): React.J
           {available === undefined ? null : <GoogleList row={row} accounts={accounts} names={names} />}
         </section>
       )}
-      <GeminiKeys operator={operator} offerKey={noAccounts} onSent={() => setKeysChanged((count) => count + 1)} />
+      <GeminiKeys operator={operator} offerKey={noAccounts} refreshingAccounts={refreshingAccounts} onSent={readAfterKey} />
     </>
   );
 }

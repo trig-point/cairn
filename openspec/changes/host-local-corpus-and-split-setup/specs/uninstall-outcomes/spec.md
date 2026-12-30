@@ -23,11 +23,17 @@ Replaces, in `openspec/changes/cross-machine-control-plane/specs/beta-onboarding
 - **THEN** no Cairn task remains (the corpus sync and snapshot producer tasks included), each recorded key is removed or named, and the corpus folder is unchanged
 
 ### Requirement: A person can keep the model gateways
-`cairn uninstall --keep-gateways` SHALL leave the model gateways' containers running and their volumes and images in place, SHALL copy the files that belong to them outside Docker into `.kept-model-gateways` in the home folder, readable by their owner only, and SHALL write `kept.json` there last, before any gateway object or state file goes. A later run SHALL leave what that folder records. A run SHALL refuse, changing nothing, on a member, with gateways it cannot verify, with Docker in WSL, and while the folder is incomplete and the option is absent. Every run, with or without the option, SHALL stop before any change when a Docker that holds a gateway does not answer. Until an install can take the folder over, install and setup SHALL refuse while it exists.
+`cairn uninstall --keep-gateways` SHALL leave the model gateways' containers running and their volumes and images in place, SHALL copy the files that belong to them outside Docker into `.kept-model-gateways` in the home folder, readable by their owner only, and SHALL write `kept.json` there last, before any gateway object or state file goes. A later run SHALL leave what that folder records. A run SHALL refuse, changing nothing, on a member, with gateways it cannot verify, and while the folder is incomplete and the option is absent. Every run, with or without the option, SHALL stop before any change when a Docker that holds a gateway does not answer. Until an install can take the folder over, install and setup SHALL refuse while it exists.
 
 #### Scenario: Keeping the gateways
 - **WHEN** a person runs `cairn uninstall --yes --keep-gateways` on a host that runs the gateways
 - **THEN** every container, volume and image of the gateways is unchanged, and the output prints the commands that delete for good what Cairn made
+
+#### Scenario: Keeping gateways that run in WSL on Windows
+- **WHEN** a person keeps the gateways on a Windows host that runs Docker in WSL
+- **THEN** uninstall starts `kept-model-gateways-wsl` from the kept folder, confirms the holder is running in the distribution that holds the gateways, and saves the task definition and commands to remove it before removing Cairn's WSL task
+- **AND** if the replacement task cannot be created, started or confirmed, uninstall reports the failure and leaves Cairn's WSL task in place
+- **AND** the nightly uninstall check reports a replacement task that has no valid kept folder
 
 #### Scenario: A member cannot keep gateways
 - **WHEN** a person runs `cairn uninstall --keep-gateways` on a member
