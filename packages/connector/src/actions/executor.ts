@@ -491,7 +491,7 @@ export type ActionExecutorOptions = Readonly<{
   /** Present on macOS: what Muse processes show, since Herdr lists no Muse conversation. */
   museProof?: Readonly<{
     held(conversation: string): Promise<boolean | undefined>;
-    back?(processInfo: unknown, endpoint: string, timeoutMs: number): Promise<string | false | undefined>;
+    back?(processInfo: unknown, endpoint: string, timeoutMs: number, signal: AbortSignal): Promise<string | false | undefined>;
     paneRuns(processInfo: unknown): Promise<boolean | undefined>;
   }>;
   parentAssignment?: (event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>) => Promise<void>;
@@ -1701,7 +1701,12 @@ export class ActionExecutor {
     const { target } = local;
     if (target.kind === "muse") {
       await this.readRecordedLaunch(local);
-      await this.readMuseResumeMode(local);
+      try {
+        local.settings = { ...local.settings, permissionMode: await this.readMuseResumeMode(target) };
+      } catch (error: unknown) {
+        if (!(error instanceof ActionRefusalError)) throw error;
+        throw new LocalResumeRefusal(error.message, error.code, true, false, false, false, false, error.startCause);
+      }
       const remaining = Math.floor(cutoff.remainingMs());
       if (remaining < 1) throw new LocalResumeRefusal("Session resume timed out before launch.", "budget-expired", true);
       return remaining;
@@ -1733,24 +1738,40 @@ export class ActionExecutor {
   private async confirmMuseResume(local: LocalResumeAttempt, generation: number, cutoff: Deadline): Promise<boolean> {
     const { target, museEndpoint } = local;
     const back = this.museProof?.back;
-    if (back === undefined || museEndpoint === undefined) return false;
+    if (back === undefined || museEndpoint === undefined || cutoff.expired() || this.backgroundWork.signal.aborted) return false;
+    const budget = new AbortController();
+    const signal = AbortSignal.any([budget.signal, this.backgroundWork.signal]);
+    const cancelTimer = this.timer(() => budget.abort(), cutoff.remainingMs());
+    try {
+      return await Promise.race([
+        this.pollMuseResume(target, museEndpoint, back, generation, cutoff, signal),
+        abortedOrSettled(budget.signal, this.backgroundWork.signal).then(() => false),
+      ]);
+    } finally {
+      cancelTimer();
+      budget.abort();
+    }
+  }
+
+  private async pollMuseResume(target: PlacedResume, museEndpoint: string, back: NonNullable<NonNullable<ActionExecutorOptions["museProof"]>["back"]>,
+    generation: number, cutoff: Deadline, signal: AbortSignal): Promise<boolean> {
     const params = { pane_id: target.paneId };
-    const bounds = () => ({ expectedGeneration: generation, deadline: cutoff, signal: this.backgroundWork.signal });
-    while (!cutoff.expired() && !this.backgroundWork.signal.aborted) {
+    const bounds = () => ({ expectedGeneration: generation, deadline: cutoff, signal });
+    while (!cutoff.expired() && !signal.aborted) {
       try {
         const reply = await this.client.request(this.nodeId, "pane.get", params, "pane_info", bounds());
         if (asOptionalRecord(reply.pane)?.terminal_id !== target.terminalId) return false;
         const info = await this.client.request(this.nodeId, "pane.process_info", params, "pane_process_info", bounds());
         const timeoutMs = Math.floor(cutoff.remainingMs());
-        if (timeoutMs < 1) return false;
-        if (await back(info.process_info, museEndpoint, timeoutMs) === target.sessionId && !cutoff.expired()) {
+        if (timeoutMs < 1 || signal.aborted) return false;
+        if (await back(info.process_info, museEndpoint, timeoutMs, signal) === target.sessionId && !signal.aborted && !cutoff.expired()) {
           const confirmed = await this.client.request(this.nodeId, "pane.get", params, "pane_info", bounds());
           return !cutoff.expired() && asOptionalRecord(confirmed.pane)?.terminal_id === target.terminalId;
         }
       } catch (error: unknown) {
         this.onDiagnostic("Muse resume proof unreadable.", error);
       }
-      if (!cutoff.expired()) await this.waitForLaunchPoll(cutoff);
+      if (!cutoff.expired() && !signal.aborted) await this.waitForLaunchPoll(cutoff);
     }
     return false;
   }
@@ -7257,23 +7278,19 @@ export class ActionExecutor {
     if (record.launchSettings !== undefined) local.settings = record.launchSettings;
   }
 
-  private async readMuseResumeMode(local: LocalResumeAttempt): Promise<void> {
-    const { target } = local;
+  private async readMuseResumeMode(target: PlacedResume): Promise<AgentPermissionMode> {
     const reading = await this.readMuseMode(target).catch((error: unknown) => {
       this.onDiagnostic("Muse permission mode unreadable.", error);
-      throw new LocalResumeRefusal("Muse permission mode is unreadable.", "launch-precondition-failed", true);
+      throw new ActionRefusalError("launch-precondition-failed", "Muse permission mode is unreadable.");
     });
-    if (reading.missing) throw new LocalResumeRefusal("Muse session log is missing.", "session-not-found", true);
-    if (reading.cutOff) throw new LocalResumeRefusal("Muse permission check is still running.", "busy", true,
-      false, false, false, false, "mode change pending");
-    if (reading.mode === "unread") throw new LocalResumeRefusal("Muse permission mode is unreadable.", "launch-precondition-failed", true);
-    if (reading.mode === undefined) throw new LocalResumeRefusal("Muse has no saved permission mode.", "launch-precondition-failed", true);
+    if (reading.missing) throw new ActionRefusalError("session-not-found", "Muse session log is missing.");
+    if (reading.cutOff) throw new ActionRefusalError("busy", "Muse permission check is still running.", "mode change pending");
+    if (reading.mode === "unread") throw new ActionRefusalError("launch-precondition-failed", "Muse permission mode is unreadable.");
+    if (reading.mode === undefined) throw new ActionRefusalError("launch-precondition-failed", "Muse has no saved permission mode.");
     if (reading.mode === "bypass" && target.permissionMode === "default") {
-      throw new LocalResumeRefusal("Change this conversation to Ask-me in Muse before resuming it in that mode.",
-        "launch-precondition-failed", true);
+      throw new ActionRefusalError("launch-precondition-failed", "Change this conversation to Ask-me in Muse before resuming it in that mode.");
     }
-    const permissionMode = target.permissionMode ?? reading.mode;
-    local.settings = { ...local.settings, permissionMode };
+    return target.permissionMode ?? reading.mode;
   }
 
   private async readUpgradeLaunch(local: LocalResumeAttempt): Promise<void> {
@@ -8003,8 +8020,7 @@ export class ActionExecutor {
     const { name, kind, paneId, attempt } = request.payload;
     this.requireMusePaneSetup(route);
     const verifyMuse = museLaunchCheck(route);
-    const resume = this.localResumes.get(request.requestId);
-    if (resume?.target.kind === "muse" && route.muse !== undefined) resume.museEndpoint = route.muse.flags[1];
+    this.noteMuseEndpoint(request.requestId, route.muse);
     const startEnvironment = { ...this.startEnvironment(entry, request.payload), ...route.muse?.env };
     const announce = resumeSessionId === undefined;
     const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, repo);
@@ -8047,6 +8063,15 @@ export class ActionExecutor {
     const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, verifyMuse ?? probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
+  }
+
+  private noteMuseEndpoint(requestId: string, muse: MuseLaunch | undefined): void {
+    const resume = this.localResumes.get(requestId);
+    if (resume?.target.kind !== "muse" || muse === undefined) return;
+    const option = muse.flags.indexOf("--base-url");
+    const endpoint = option < 0 ? undefined : muse.flags[option + 1];
+    if (!endpoint || endpoint.startsWith("-")) throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["route-missing"]);
+    resume.museEndpoint = endpoint;
   }
 
   /** A Muse start's settings reach it through the pane's shell, which only the lane setup can type. */
@@ -9217,7 +9242,18 @@ export class ActionExecutor {
       await this.checkLocalResumePane(entry, local);
       await verifyRoute?.();
       await this.requireConversationFree(local);
+      if (local.kind === "muse" && entry.request.action === "agent.start") {
+        await this.requireSameMuseMode(local, entry.request.payload.permissionMode);
+      }
     } };
+  }
+
+  private async requireSameMuseMode(local: PlacedResume, planned: AgentPermissionMode | undefined): Promise<void> {
+    const current = await this.readMuseResumeMode(local);
+    if (current === "bypass" && !this.allowBypass) {
+      throw new ActionRefusalError("bypass-not-allowed", "This machine's config does not allow bypass.");
+    }
+    if (current !== planned) throw new ActionRefusalError("busy", "Muse permission mode changed before launch.", "mode change pending");
   }
 
   private async requireConversationFree(local: PlacedResume): Promise<void> {

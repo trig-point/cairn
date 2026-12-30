@@ -4404,10 +4404,14 @@ void test("Muse unasked resume needs trust inside the spawn root and waits on ou
   }
 });
 
-void test("Muse pane resume stays unconfirmed after a written start without a held-file proof", async context => {
+void test("Muse pane resume stays unconfirmed after a written start without a held-file proof",
+  { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
   const watched = Promise.withResolvers<number>();
   const { harness, target } = await museRestartWorld(context, { museProof: { held: () => Promise.resolve(false),
-    paneRuns: () => Promise.resolve(false), back: (_info, _endpoint, budget) => { watched.resolve(budget); return Promise.resolve(undefined); } } });
+    paneRuns: () => Promise.resolve(false), back: (_info, _endpoint, budget) => {
+      watched.resolve(budget);
+      return new Promise(() => undefined);
+    } } });
   harness.daemon.runStart = () => { harness.clock.advance(0.5); return Promise.resolve(); };
   const outcome = harness.resume(target, 0);
   const budget = await watched.promise;
@@ -4442,5 +4446,25 @@ void test("Muse pane resume refuses a missing or unverified gateway route before
     await assert.rejects(harness.resume(target, 0), { message: "Gateway route missing.", unwritten: true });
     assert.deepEqual(harness.daemon.starts, []);
     assert.deepEqual(harness.daemon.shellInputs, []);
+  }
+});
+
+void test("Muse refuses a permission mode change just before the agent write", async context => {
+  for (const [before, after, allowBypass, refusal] of [
+    ["default", "bypass", false, "bypass-not-allowed"],
+    ["bypass", "default", true, "busy"],
+  ] as const) {
+    const { harness, target } = await museRestartWorld(context, { allowBypass }, before);
+    const saved = await harness.records();
+    harness.daemon.beforeShellSetup = async () => {
+      const bypass = after === "bypass";
+      await writeFile(join(harness.directory, "muse", "sessions", "2026", "12", "29", SESSION, "session.jsonl"),
+        JSON.stringify({ payload_type: "runtime.session.permission_profile_committed", payload: { resolved_snapshot: {
+          filesystem: { mode: bypass ? "unrestricted" : "managed" }, approval: bypass ? "allow_all" : "on_request",
+        } } }) + "\n", { flag: "a" });
+    };
+    await assert.rejects(harness.resume(target, 0), { code: refusal, unwritten: true });
+    assert.equal(harness.daemon.starts.length, 0);
+    assert.deepEqual(await harness.records(), saved);
   }
 });

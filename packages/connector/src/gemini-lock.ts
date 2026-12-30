@@ -180,7 +180,7 @@ export async function readProcessParents(
   switch (options.platform ?? process.platform) {
     case "darwin": {
       const { stdout } = await run("/bin/ps", ["-axo", "pid=,ppid=,uid="], {
-        timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL",
+        timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL", signal: options.signal,
         env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, windowsHide: true,
       });
       for (const line of stdout.trim().split("\n")) {
@@ -356,7 +356,7 @@ async function openFilesFromLsof(pids: readonly number[], options: GeminiLockOpt
   let output: string;
   try {
     ({ stdout: output } = await run(options.lsofPath ?? "/usr/sbin/lsof", ["-n", "-P", "-p", pids.join(","), "-Fpn"], {
-      timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL", maxBuffer: 4 * 1_048_576,
+      timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL", signal: options.signal, maxBuffer: 4 * 1_048_576,
       env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, windowsHide: true,
     }));
   } catch (error: unknown) {

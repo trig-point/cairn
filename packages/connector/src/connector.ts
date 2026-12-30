@@ -2118,7 +2118,7 @@ export class FleetConnector {
     const running = { onDiagnostic: this.onDiagnostic };
     return { museProof: {
       held: async (conversation) => await readLockHeld(conversation, held),
-      back: (info, endpoint, timeoutMs) => museBack(info, { endpoint, timeoutMs, onDiagnostic: this.onDiagnostic }),
+      back: (info, endpoint, timeoutMs, signal) => museBack(info, { endpoint, timeoutMs, signal, onDiagnostic: this.onDiagnostic }),
       paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, async () => this.options.processTable === undefined
         ? { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 }
         : await this.readPosixPaneTable(this.options.processTable), running),

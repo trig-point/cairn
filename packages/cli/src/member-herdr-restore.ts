@@ -241,14 +241,24 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     const last = await read("pane.get", agent.pane_id);
     return (last.pane as { terminal_id?: unknown } | undefined)?.terminal_id === agent.terminal_id ? held : false;
   };
+  const unreadMusePanes = new Set<string>();
   const museIn = async (agents: readonly RawAgentSnapshot[]) => {
     const proven = new Map<string, RawAgentSnapshot>();
     for (const agent of agents) {
       if (supportedAgentKindFor(agent.agent) !== "muse") continue;
       const held = await readMuse(agent).catch((error: unknown) => {
-        context.print?.(`Muse in ${agent.pane_id} could not be checked (${error instanceof Error ? error.message : "pane unreadable"}).`);
+        if (!unreadMusePanes.has(agent.pane_id)) {
+          context.print?.(`Muse in ${agent.pane_id} could not be checked (${error instanceof Error ? error.message : "pane unreadable"}).`);
+        }
+        unreadMusePanes.add(agent.pane_id);
         return undefined;
       });
+      if (held === undefined) {
+        if (!unreadMusePanes.has(agent.pane_id)) context.print?.(`Muse in ${agent.pane_id} could not be checked.`);
+        unreadMusePanes.add(agent.pane_id);
+        continue;
+      }
+      unreadMusePanes.delete(agent.pane_id);
       if (typeof held === "string") proven.set(held, agent);
     }
     return proven;

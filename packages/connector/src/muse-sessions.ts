@@ -145,8 +145,12 @@ export class MuseSessions {
 /** The muse-bin in front of the pane, which is not always its group's leader. */
 export async function museInFront(processInfo: unknown, options: GeminiLockOptions): Promise<number | undefined> {
   const processes = (processInfo as { foreground_processes?: unknown } | undefined)?.foreground_processes;
-  if (!Array.isArray(processes) || processes.some((entry) => !entry || !Array.isArray(entry.argv)
-    || typeof entry.argv[0] !== "string" || !Number.isSafeInteger(entry.pid) || entry.pid <= 0)) {
+  if (!Array.isArray(processes) || processes.some((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) return true;
+    const { argv, pid } = entry as { argv?: unknown; pid?: unknown };
+    return !Array.isArray(argv) || typeof argv[0] !== "string"
+      || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0;
+  })) {
     throw new Error("Unreadable pane processes");
   }
   const pids = new Set<number>(processes.flatMap((entry: { pid?: unknown; argv?: unknown }) => {
@@ -183,15 +187,17 @@ export async function museBack(processInfo: unknown, options: MuseBackOptions = 
   const lock = { ...options, conversations, includeDescendants: true };
   try {
     const pid = await museInFront(processInfo, lock);
+    options.signal?.throwIfAborted();
     if (pid === undefined) return false;
     const { foreground_processes: processes } = processInfo as { foreground_processes: readonly ForegroundProcess[] };
     const front = processes.find((entry) => entry.pid === pid);
     if (front === undefined || !usesMuseGateway(front.argv, options.endpoint)) return false;
     const held = (await readHeldConversations([pid], lock)).get(pid);
+    options.signal?.throwIfAborted();
     if (held === "none") return false;
     if (typeof held !== "object" || held.holderPids === undefined || !isResumeSessionId(held.conversation)) return undefined;
     const filePath = join(conversations.folder, `${held.conversation}${conversations.ending}`);
-    const record = JSON.parse(await readFile(filePath, "utf8")) as { process_generation_hint?: unknown };
+    const record = JSON.parse(await readFile(filePath, { encoding: "utf8", signal: options.signal })) as { process_generation_hint?: unknown };
     return held.holderPids.some((holder) => record.process_generation_hint === `pid=${holder}`)
       ? held.conversation : undefined;
   } catch (error: unknown) {

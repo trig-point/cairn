@@ -1578,6 +1578,19 @@ void test("the first Muse upgrade records an attached lane only from a held regi
     assert.equal(stored.kind, "ok");
     return stored.records.find(record => record.cairnAgentId === cairnAgentId);
   };
+  const unread = make("darwin");
+  await writeFile(registry, "{");
+  const unreadHandle = await open(registry);
+  try {
+    assert.equal(await unread.prepare(true, true), undefined);
+    assert.ok(output.includes(`Muse in ${muse.pane_id} could not be checked.`));
+    assert.equal((await mark())?.attached, undefined);
+  } finally {
+    unread.release();
+    await unreadHandle.close();
+  }
+  output.length = 0;
+  await writeFile(registry, JSON.stringify({ process_generation_hint: `pid=${process.pid}` }));
   const restore = make("darwin");
   const handle = await open(registry);
   try {

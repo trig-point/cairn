@@ -79,6 +79,7 @@ const BUSY = "Pane busy";
 const UNPROVED = "Prompt not proved";
 /** A reading that failed: asked again like busy, on a tap too, and shown as unproved once the time is out. */
 const UNREAD = "Prompt not read";
+const MUSE_LOCK_UNREADABLE = "lock unreadable";
 
 type Look = Readonly<{ reason: NonNullable<SavedSwitch["reason"]>; detail?: string }>;
 /** `since` is when the row began to say "starting"; `look` is what the last judging saw. */
@@ -377,7 +378,7 @@ export class SwitchStarts {
             held = undefined;
             return "unproved";
           }
-          return held === BUSY || held === UNREAD ? "busy" : "refused";
+          return held === BUSY || held === UNREAD || held === MUSE_LOCK_UNREADABLE ? "busy" : "refused";
         } });
     } catch (error: unknown) {
       this.sweep.log(`restart sweep: switch start not confirmed${held === undefined ? "" : `: ${held}`}`, error);
@@ -418,6 +419,7 @@ export class SwitchStarts {
       if (now.agent !== undefined) return now.session === undefined ? BUSY : "Pane taken";
       const live = await this.sweep.runningElsewhere(record);
       if (live === "another agy") return AGENT_SWITCH_REFUSALS.geminiElsewhere;
+      if (live === undefined && record.agentKind === "muse") return MUSE_LOCK_UNREADABLE;
       if (live !== false) return "Conversation open elsewhere";
       // Last, because the question before it is slow and Ctrl+C would reach a program begun meanwhile.
       const prompt = await this.prompt(paneId, await this.sweep.shellState(paneId));

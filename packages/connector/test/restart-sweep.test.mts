@@ -2731,3 +2731,20 @@ void test("Muse restarts the rotated conversation past a stale pane session afte
   await restoreOff.list([restored]);
   assert.equal(restoreOff.state.started.length, 0);
 });
+
+void test("an unread Muse lock at switch admission leaves it waiting with the lock reason", async context => {
+  let lockReadable = true;
+  const muse = record(1, { agentKind: "muse", lastBoundTerminalId: "new-1",
+    tuple: { agent: "muse", source: "herdr:muse", kind: "id", value: sessionOf(1) } });
+  const made = await switchRig(context, goneSwitch({ permissionMode: "default" }), {
+    muse: { held: () => Promise.resolve(lockReadable ? false : undefined), back: () => Promise.resolve(false) },
+    resume: async target => {
+      lockReadable = false;
+      const status = await target.readyLine?.();
+      assert.equal(status, "busy");
+      throw new LocalResumeRefusal("The shell is not ready for the line.", "source-held", true);
+    },
+  }, [muse]);
+  await made.list([shellPane()]);
+  assert.deepEqual(await made.standing(), ["waiting", undefined, "lock unreadable"]);
+});
