@@ -172,6 +172,7 @@ async function fixture(context: TestContext) {
     laneRequest(node, { type: "director.gateway.request", operation });
   return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
     postMessage: (message: DirectorInboxMessage) => inbox.postMessage(message),
+    postResetNotice: (key: string, text: string) => inbox.postResetNotice(key, host, text),
     findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false) => inbox.findMessage(id, sender, text, question),
     openEntries: () => inbox.openEntries(director) };
 }
@@ -700,4 +701,14 @@ void test("a message without a text or a sender name is not stored and the inbox
   assert.deepEqual(postMessage(message("")), refused);
   assert.deepEqual(postMessage({ ...message(), name: "" }), refused);
   assert.deepEqual((await request({ action: "read" }, "unread", member)).entries, []);
+});
+
+void test("a host reset notice uses the same inbox entry after restart", async context => {
+  const { postResetNotice, openEntries, reopen } = await fixture(context);
+  assert.equal(postResetNotice("codex:reset:post:123", "Codex reset reported."), true);
+  const first = openEntries();
+  assert.equal(first.length, 1);
+  reopen();
+  assert.equal(postResetNotice("codex:reset:post:123", "Codex reset reported by two sources."), true);
+  assert.deepEqual(openEntries(), first);
 });
