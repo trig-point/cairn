@@ -20,7 +20,7 @@ import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts"
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
 import { FIRST_ANSWER_CEILING_MS } from "./bootstrap-checkout.mts";
 import { judgeLeaseMilliseconds } from "../packages/review-store/src/judge-owner.ts";
-import { outcomeRecord } from "./host-deploy-go.mts";
+import { adoptHeld, applyWatchdogPlan, outcomeRecord } from "./host-deploy-go.mts";
 import * as runner from "./host-deploy-runner.mts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
@@ -166,28 +166,80 @@ void test("an interrupted update chooses recovery from durable steps and the fin
   ] as const) assert.equal(runner.interruptedUpdateAction({ ...evidence, ...changes }), expected);
 });
 
+function assertRecoveredCandidateAdoptable(paths: Paths, digest: string, receipt: Receipt, candidate: boolean): void {
+  if (!candidate) return;
+  const go = trackGo("cairn"), outcome = "ROLLBACK-UNSAFE";
+  assert.equal(receipt.outcome, outcome);
+  const statePath = join(paths.root, "watchdog.json"), folder = join(paths.root, "sender");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "go.json"), goBytesOf(paths));
+  const originalState = encode({ expected: rollback, deploy: { release: rollback, stage: go.rollback.stage, mode: "live" } });
+  writeFileSync(join(folder, "watchdog-before.json"), originalState);
+  applyWatchdogPlan(outcomeRecord("run", outcome)!, { statePath, originalState, outcome, target, digest, folder, receipt }, () => assert.fail("unexpected live record"));
+  adoptHeld(statePath, readFileSync(statePath), digest, () => ({
+    served: target, health: "ok", claimed: true, taskState: "Ready", unfinishedRestores: 0, receipt,
+  }));
+  assert.partialDeepStrictEqual(JSON.parse(readFileSync(statePath, "utf8")) as unknown, { deploy: { release: target, mode: "live" } });
+  assert.partialDeepStrictEqual(receipt, { track: go.track, target: go.target, rollback: { sha: rollback, stage: go.rollback.stage } });
+}
+
+function writeInterruptedBackup(paths: Paths, digest: string, releases: string, scenario: string): void {
+  const folder = runner.runDir(paths, digest);
+  writeFileSync(join(folder, "switch-intent.json"), JSON.stringify({ digest }));
+  const releaseDir = join(releases, `cairn-${target}`), bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
+  const backupFolder = join(paths.owned, `${digest}.stores`);
+  mkdirSync(dirname(bin), { recursive: true });
+  mkdirSync(backupFolder);
+  writeFileSync(bin, "");
+  writeFileSync(join(releaseDir, "SOURCE_SHA.txt"), target);
+  writeFileSync(join(backupFolder, "set.json"), "{}");
+  if (scenario === "healthy candidate") currentNames(paths, releaseDir);
+  else if (scenario === "running Herdr") writeFileSync(join(backupFolder, runner.RESTORE_PLAN_FILE), JSON.stringify({ step: "begun" }));
+  else writeFileSync(join(backupFolder, "restore-done.json"), JSON.stringify({ step: "files", completedLines: ["Put back the saved state"] }));
+  writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ digest, go: trackGo("cairn"), backupFolder, releaseDir, bin }));
+}
+
+const refuseCandidateRestore = (args: string[]): ChildResult | undefined => args[2] === "restore"
+  ? { code: 2, stdout: "", stderr: "Restore blocked by changes.", timedOut: false } : undefined;
+
+async function assertRollbackSurvivesReceiptFailure(paths: Paths, digest: string, io: DeployIo, fake: ReturnType<typeof fakeIo>): Promise<void> {
+  const blockedReceipt = join(paths.receipts.run, `${digest}.json`);
+  mkdirSync(blockedReceipt, { recursive: true });
+  await assert.rejects(runner.recoverUpdate(paths, digest, io));
+  const result: unknown = JSON.parse(readFileSync(runner.runResultPath(paths, digest), "utf8"));
+  assert.partialDeepStrictEqual(result, { outcome: "ROLLED-BACK" });
+  await assert.rejects(runner.scheduledUpdate(paths, true, io));
+  assert.equal(fake.scripts.some(({ env }) => env.CAIRN_RECOVERY_ENABLE === "0"), false);
+  rmSync(blockedReceipt, { recursive: true });
+}
+
+async function assertJobReadFailureLeavesRecoveryOpen(paths: Paths, digest: string, io: DeployIo): Promise<void> {
+  const folder = runner.runDir(paths, digest);
+  writeFileSync(join(folder, "child.json"), JSON.stringify({ name: "Global\\cairn-update-" + "a".repeat(32), deadline: 100 }));
+  const shell = io.powershell;
+  let reads = 0;
+  io.powershell = (script, env, timeout) => env.CAIRN_DEPLOY_JOB === undefined ? shell(script, env, timeout)
+    : Promise.reject(new Error(++reads === 1 ? "job query unavailable" : "job query still unavailable"));
+  await assert.rejects(runner.recoverUpdate(paths, digest, io), /job query unavailable; job query still unavailable$/u);
+  assert.equal(existsSync(runner.runResultPath(paths, digest)), false);
+  assert.equal((JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as RunJournal).end, null);
+  io.powershell = shell;
+}
+
 void test("recovery starts the old tasks before switch intent and uses the finished restore after it", async (context) => {
-  for (const scenario of ["before switch", "finished", "exhausted clock", "transient job read", "unreadable job", "running Herdr", "receipt write failure"]) {
+  for (const scenario of ["before switch", "finished", "exhausted clock", "transient job read", "unreadable job", "running Herdr", "healthy candidate", "receipt write failure"]) {
     const installed = scenario !== "before switch";
+    const recoveredOutcome = installed ? "ROLLED-BACK" : "REFUSED";
     const { paths } = harness(context, trackGo("cairn")), digest = sha256(readFileSync(paths.go));
     const folder = runner.runDir(paths, digest);
     writeJournal(paths, digest, installed ? "install" : "store-backup");
     const expectedTasks = goFields().expectedTasks, tasks = expectedTasks.filter((name) => name !== "cairn.herdr");
     writeFileSync(join(paths.owned, `${digest}.stopped.json`), JSON.stringify({ digest, target, rollback, tasks }));
-    const fake = fakeIo({ code: 0 }, { tasks: { "cairn.herdr": "Running" } }), releases = join(paths.root, "releases");
-    if (installed) {
-      writeFileSync(join(folder, "switch-intent.json"), JSON.stringify({ digest }));
-      const releaseDir = join(releases, `cairn-${target}`), bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
-      const backupFolder = join(paths.owned, `${digest}.stores`);
-      mkdirSync(dirname(bin), { recursive: true });
-      mkdirSync(backupFolder);
-      writeFileSync(bin, "");
-      writeFileSync(join(releaseDir, "SOURCE_SHA.txt"), target);
-      writeFileSync(join(backupFolder, "set.json"), "{}");
-      if (scenario === "running Herdr") writeFileSync(join(backupFolder, runner.RESTORE_PLAN_FILE), JSON.stringify({ step: "begun" }));
-      else writeFileSync(join(backupFolder, "restore-done.json"), JSON.stringify({ step: "files", completedLines: ["Put back the saved state"] }));
-      writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ digest, go: trackGo("cairn"), backupFolder, releaseDir, bin }));
-    }
+    const candidate = scenario === "healthy candidate";
+    const fake = fakeIo({ code: 0 }, { tasks: { "cairn.herdr": "Running" }, ...candidate ? {
+      served: target, child: refuseCandidateRestore,
+    } : {} }), releases = join(paths.root, "releases");
+    if (installed) writeInterruptedBackup(paths, digest, releases, scenario);
     if (scenario === "exhausted clock") {
       writeFileSync(join(folder, "rollback-time.json"), JSON.stringify({ attempts: 2, used: runner.ROLLBACK_RUN_MS }));
     }
@@ -199,32 +251,14 @@ void test("recovery starts the old tasks before switch intent and uses the finis
         : ++reads === 1 ? Promise.reject(new Error("job query temporarily unavailable")) : Promise.resolve({ active: 0 });
     }
     const io = { ...fake.io, releasePaths: { releases, recordPath: join(paths.root, "install-record.json") } };
-    if (scenario === "unreadable job") {
-      writeFileSync(join(folder, "child.json"), JSON.stringify({ name: "Global\\cairn-update-" + "a".repeat(32), deadline: 100 }));
-      const shell = io.powershell;
-      let reads = 0;
-      io.powershell = (script, env, timeout) => env.CAIRN_DEPLOY_JOB === undefined ? shell(script, env, timeout)
-        : Promise.reject(new Error(++reads === 1 ? "job query unavailable" : "job query still unavailable"));
-      await assert.rejects(runner.recoverUpdate(paths, digest, io), /job query unavailable; job query still unavailable$/u);
-      assert.equal(existsSync(runner.runResultPath(paths, digest)), false);
-      assert.equal((JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as RunJournal).end, null);
-      io.powershell = shell;
-    }
-    if (scenario === "receipt write failure") {
-      const blockedReceipt = join(paths.receipts.run, `${digest}.json`);
-      mkdirSync(blockedReceipt, { recursive: true });
-      await assert.rejects(runner.recoverUpdate(paths, digest, io));
-      const result: unknown = JSON.parse(readFileSync(runner.runResultPath(paths, digest), "utf8"));
-      assert.partialDeepStrictEqual(result, { outcome: "ROLLED-BACK" });
-      await assert.rejects(runner.scheduledUpdate(paths, true, io));
-      assert.equal(fake.scripts.some(({ env }) => env.CAIRN_RECOVERY_ENABLE === "0"), false);
-      rmSync(blockedReceipt, { recursive: true });
-    }
+    if (scenario === "unreadable job") await assertJobReadFailureLeavesRecoveryOpen(paths, digest, io);
+    if (scenario === "receipt write failure") await assertRollbackSurvivesReceiptFailure(paths, digest, io, fake);
     await runner.recoverUpdate(paths, digest, io);
     const receipt = receiptOf(paths);
-    assert.equal(receipt.outcome, installed ? "ROLLED-BACK" : "REFUSED", `${scenario}: ${receipt.reason ?? ""}`);
+    assertRecoveredCandidateAdoptable(paths, digest, receipt, candidate);
+    assert.equal(receipt.outcome, candidate ? "ROLLBACK-UNSAFE" : recoveredOutcome, `${scenario}: ${receipt.reason ?? ""}`);
     assert.equal(fake.events.some((event) => event.startsWith("start ")), true);
-    assert.equal(fake.events.includes("host-state restore"), scenario === "running Herdr");
+    assert.equal(fake.events.includes("host-state restore"), candidate || scenario === "running Herdr");
   }
 });
 
@@ -3371,6 +3405,52 @@ void test("sign-in retries an unfinished restore with a journal while Herdr stay
   assert.equal(await runner.scheduledUpdate(paths, false, fake.io), 0);
   assert.equal(existsSync(plan), false);
   assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
+});
+
+void test("sign-in leaves an exhausted recoverable restore to manual recovery", async (context) => {
+  const { paths, resume } = await cutOff(context, "begun", true), digest = goDigestOf(paths);
+  const folder = runner.runDir(paths, digest);
+  writeFileSync(join(folder, "switch-intent.json"), JSON.stringify({ digest }));
+  writeFileSync(join(folder, "rollback-time.json"), JSON.stringify({ attempts: 2, used: runner.ROLLBACK_RUN_MS }));
+  const plan = readFileSync(planOf(paths));
+  const after = await resume();
+  assert.deepEqual(after.events, []);
+  assert.deepEqual(readFileSync(planOf(paths)), plan);
+});
+
+void test("retry after file restoration preserves the original Herdr pane check", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("herdr")), digest = goDigestOf(paths);
+  const backup = join(paths.owned, `${digest}.stores`);
+  mkdirSync(backup);
+  const run = { paths, digest, go: parseGo(goBytesOf(paths), Date.now()), receipt: {}, step: () => undefined,
+    left: (ceiling: number) => ceiling, recoverable: true };
+  const original = resumeSnapshot(false);
+  const drifted = { ...original, panes: [] };
+  const checked = await steps.preflight(run);
+  let reads = 0;
+  checked.readHerdr = () => Promise.resolve(++reads === 1 ? original : drifted);
+  const fake = fakeIo({ code: 0 }, { child: (args) => {
+    if (args[2] === "restore") writeFileSync(join(backup, "restore-done.json"), JSON.stringify({ step: "files", completedLines: ["Files restored"] }));
+    return undefined;
+  } });
+  await assert.rejects(rollBack(run, checked, "bin.js", releaseDir, backup, fake.io), /Herdr identity or panes changed/u);
+  await assert.rejects(rollBack({ ...run, receipt: {} }, checked, "bin.js", releaseDir, backup, fake.io), /Herdr identity or panes changed/u);
+  assert.equal(fake.events.filter((event) => event === "host-state restore").length, 1);
+});
+
+void test("retry after a sidecar health failure does not stop Herdr a second time", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("herdr")), digest = goDigestOf(paths);
+  const backup = join(paths.owned, `${digest}.stores`);
+  mkdirSync(backup);
+  const run = { paths, digest, go: parseGo(goBytesOf(paths), Date.now()), receipt: {}, step: () => undefined,
+    left: (ceiling: number) => ceiling, recoverable: true };
+  const checked = await steps.preflight(run);
+  writeFileSync(join(backup, "restore-done.json"), JSON.stringify({ step: "files", completedLines: [HERDR_WENT_BACK] }));
+  const fake = fakeIo({ code: 0 }, { unhealthy: rollback });
+  await assert.rejects(rollBack(run, checked, "bin.js", releaseDir, backup, fake.io), /served stamp or health is wrong/u);
+  fake.io.loopbackRead = () => Promise.resolve({ served: rollback, health: "ok" });
+  await rollBack({ ...run, receipt: {} }, checked, "bin.js", releaseDir, backup, fake.io);
+  assert.equal(fake.events.filter((event) => event === "stop cairn.herdr").length, 1);
 });
 
 void test("the scheduler reconciles an earlier open journal before claiming a new go", async (context) => {

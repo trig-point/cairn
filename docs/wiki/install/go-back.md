@@ -34,15 +34,24 @@ If a task is not `Running`, or there is no `ok`, first look for a restore that d
 Get-ChildItem "$env:USERPROFILE\.local\cairn-deploy-runner\private\*.stores\restore-plan.json" -ErrorAction SilentlyContinue
 ```
 
-If this prints a file, start no task. Sign in and give automatic recovery time to finish.
-If the file is still there, run the block in [Find the update and its backup](#find-the-update-and-its-backup), then
-the restore steps beginning at step 2. If it prints nothing, start each stopped task with
-`Enable-ScheduledTask -TaskPath '\' -TaskName <name>` followed by
-`Start-ScheduledTask -TaskPath '\' -TaskName <name>`, then run the three commands
-again. If Cairn works now, and a refusal named an open or damaged update journal, run the block in
-[Find the update and its backup](#find-the-update-and-its-backup) and close that journal with
-`& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`, then stop here (if
-`close-journal` says the journal is already ended, that is fine; there is nothing left to end).
+If this prints a file, keep the tasks stopped. Let automatic recovery finish, then follow
+[the restore steps](#steps) if the plan is still there.
+
+Even if it prints nothing, verify where the update stopped before starting tasks. Use
+[Find the update and its backup](#find-the-update-and-its-backup) to identify the matching journal.
+For an interrupted update, the journal must be readable, match `$digest`, and show direction
+`forward` with the install step still `waiting`. There must be no `switch-intent.json` for that digest:
+
+```powershell
+Test-Path -LiteralPath "$runner\private\runs\$digest\switch-intent.json"
+```
+
+If either check fails or you cannot read the journal, keep the tasks stopped and follow the recovery
+steps below. If both checks pass, end automatic recovery with `end $digest` as shown above, then
+check the journal and switch intent again. If they still show the install never began, use
+`Enable-ScheduledTask -TaskPath '\' -TaskName <name>` and
+`Start-ScheduledTask -TaskPath '\' -TaskName <name>` for the tasks in the saved stop list.
+Run the three health checks again.
 
 - **All three good: do not go back**, even after an alert that says `FAILED`, `REFUSED` or
   `ROLLED-BACK`. Going back would only lose data. If the alert says `FAILED`, or a later update
@@ -134,7 +143,8 @@ Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | Conv
   & $node "$runner\host-deploy-runner.mts" close-journal $digest stayed
   ```
 - **No backup folder:** do not restore. The update stopped before it changed the stored data.
-- **The update has no install step or switch intent:** start the old tasks and check the old release.
+- **The journal confirms installation had not begun and there is no switch intent:** follow the
+  [task restart checks above](#do-you-need-to-go-back).
 
 ## Steps
 
@@ -236,9 +246,11 @@ If it stopped halfway, Cairn is still stopped. Do not start its tasks: its files
 the restore's last lines say. Usually that is the same command again, and it goes on where it stopped.
 
 If it keeps failing, leave Cairn stopped. Nothing is lost: `$backup` and the host's own files are both there.
-Delete neither. A restore that stopped halfway is tried again each time you sign in, until it is finished or you install
-Cairn again. For help, open an issue
-in Cairn's GitHub repository with the lines that the restore printed, and never attach files from those folders.
+Keep both. Automatic rollback for an interrupted update has at most two restore attempts within its
+saved time budget. Signing in can wake recovery while it still has time. If it runs out of attempts
+or time before restoring the files, follow the manual restore steps. Older restores without an
+update recovery record can still retry when you sign in. For help, open an issue in Cairn's GitHub
+repository with the lines the restore printed. Keep files from those folders private.
 
 While a restore is unfinished, the next update refuses with `an earlier restore is unfinished` and names a
 `restore-plan.json`. If you repaired Cairn by hand and it works, delete that one file.

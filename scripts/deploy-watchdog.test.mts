@@ -557,7 +557,7 @@ void test("watchdog treats an interrupted run as quiet until two host-clock minu
   prep.world.host = { ...prep.world.host, hostNow: deadNow };
   await prep.cycle();
   assert.equal(prep.world.sent.length, 1);
-  assert.match(prep.world.sent[0]!, /died before it stopped anything; interrupted runs do not go on by themselves yet/u);
+  assert.match(prep.world.sent[0]!, /died before it stopped anything/u);
   assert.ok(!prep.world.sent[0]!.includes("go-back.md"), "prep death does not send anybody to go-back.md");
 
   // Dead after first stop (>= 2 min): names the step and includes go-back.md.
@@ -565,7 +565,7 @@ void test("watchdog treats an interrupted run as quiet until two host-clock minu
   mid.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", receipt: null, journal: journal("install"), journalMtime: mtime, hostNow: deadNow, stoppedList: true };
   await mid.cycle();
   assert.equal(mid.world.sent.length, 1);
-  assert.match(mid.world.sent[0]!, /died at install without a result; interrupted runs do not go on by themselves yet/u);
+  assert.match(mid.world.sent[0]!, /died at install without a result\. Automatic recovery did not finish/u);
   assert.ok(mid.world.sent[0]!.includes("go-back.md"));
 
   const scheduled = await setup(context, installing);
@@ -596,6 +596,23 @@ void test("watchdog treats an interrupted run as quiet until two host-clock minu
   unread.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, journal: { unreadable: true, cause: "locked" }, journalMtime: mtime, hostNow: freshNow };
   assert.deepEqual((await unread.cycle()).incidents, []);
   assert.equal((await unread.cycle()).incidents.length, 1);
+
+  const armedUnreadable = await setup(context, installing);
+  armedUnreadable.world.host = { ...unread.world.host, recoveryScheduled: true };
+  assert.deepEqual((await armedUnreadable.cycle()).incidents, []);
+  assert.deepEqual((await armedUnreadable.cycle()).incidents, []);
+  armedUnreadable.world.host = { ...armedUnreadable.world.host, hostNow: deadNow };
+  assert.equal((await armedUnreadable.cycle()).incidents.length, 1);
+  assert.match(armedUnreadable.world.sent[0]!, /update journal is unreadable.*Automatic recovery/u);
+  await armedUnreadable.cycle();
+  assert.equal(armedUnreadable.world.sent.length, 1);
+
+  const noHostClock = await setup(context, installing);
+  noHostClock.world.host = { served: previous, health: "ok", claimed: true, taskState: "Ready",
+    recoveryScheduled: true, journal: { unreadable: true, cause: "locked" } };
+  assert.deepEqual((await noHostClock.cycle()).incidents, []);
+  noHostClock.world.now = Date.parse(startedAt) + UPDATE_WINDOW_MS;
+  assert.match((await noHostClock.cycle()).incidents[0] ?? "", /update journal is unreadable/u);
 
   // After close-journal (ended went-back/stayed without receipt), watchdog is quiet; pre-stop REFUSED has no go-back.md link.
   const closed = await setup(context, installing);

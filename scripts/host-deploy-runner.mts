@@ -1121,16 +1121,17 @@ export function herdrReader(shell: PowerShell, listAgents: () => Promise<Agent[]
 
 /** Each snapshot rereads the launcher because install can replace it. */
 async function trackReads(go: Go, launcherPath: string, receipt: Record<string, unknown>, problems: string[],
-  left: (ceiling: number) => number): Promise<Pick<Checked, "readAgents" | "readHerdr">> {
+  left: (ceiling: number) => number, recovering = false, io: DeployIo = WINDOWS_IO): Promise<Pick<Checked, "readAgents" | "readHerdr">> {
   const readLauncher = () => herdrFromLauncher(readFileSync(launcherPath, "utf8"));
-  const initial = readLauncher();
-  const listing = ({ herdr, socket }: ReturnType<typeof herdrFromLauncher>, budget: Run["left"]) => herdrListing(runChild, herdr, socket, budget);
+  const listing = ({ herdr, socket }: ReturnType<typeof herdrFromLauncher>, budget: Run["left"]) => herdrListing(io.runChild, herdr, socket, budget);
   const readHerdr = async (budget: Run["left"], includePanes = go.track === "herdr") => {
     const current = readLauncher();
     const list = listing(current, budget);
-    return herdrReader(powershell, async () => parseAgents(await list("agent")), { program: current.herdr, arguments: current.programArguments },
+    return herdrReader(io.powershell, async () => parseAgents(await list("agent")), { program: current.herdr, arguments: current.programArguments },
       budget, includePanes ? () => list("pane") : undefined)();
   };
+  if (recovering) return { readAgents: () => Promise.resolve([]), readHerdr };
+  const initial = readLauncher();
   if (trackPlan(go).agentGate) {
     const readAgents = async (budget: Run["left"]): Promise<string[]> => agentProblems(go.allow, parseAgents(await listing(initial, budget)("agent")));
     problems.push(...(await readAgents(left)));
@@ -1183,7 +1184,7 @@ async function preflight({ go, paths, receipt, left, updateFacts, recoverable }:
   }
   if (problems.length > 0) throw new Refused(problems.join("; "));
   const reviewDataHost = config.reviewHistory?.dataHostNodeId === go.nodeId && config.reviewHistory.serveOnDataHost === true;
-  updateFacts?.({ bootId: typeof bootIdentity === "string" ? bootIdentity : null, managedHerdr, configPath, rollbackRelease: rollbackDir });
+  updateFacts?.({ bootId: typeof bootIdentity === "string" ? bootIdentity : null, managedHerdr, configPath, rollbackRelease: rollbackDir, herdrLauncher: facts.launcher });
   return { managedHerdr, configPath, archiveBytes, ...herdrReads,
     ...(databasePath === undefined || typeof bootIdentity !== "string" ? {} : {
       readJudges: () => {
@@ -1715,7 +1716,20 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
   }
 }
 
-type HerdrBaseline = HerdrSnapshot & { panes: PaneTerminal[] };
+type HerdrBaseline = Pick<HerdrSnapshot, "pid" | "createdAt"> & { panes: PaneTerminal[] };
+type RollbackStartup = { baseline?: HerdrBaseline; herdrStopped?: true };
+
+function readRollbackStartup(path: string): RollbackStartup {
+  if (!existsSync(path)) return {};
+  const { baseline, herdrStopped } = readJson(path);
+  if ((herdrStopped !== undefined && herdrStopped !== true) || (baseline !== undefined &&
+    (!isRecord(baseline) || !Number.isSafeInteger(baseline.pid) || typeof baseline.createdAt !== "string" ||
+      !Array.isArray(baseline.panes) || !baseline.panes.every((pane: unknown) => isRecord(pane) &&
+        typeof pane.pane === "string" && typeof pane.terminalId === "string")))) {
+    throw new RollbackUnsafe(`Rollback startup record is damaged: ${path}`);
+  }
+  return { baseline, herdrStopped } as RollbackStartup;
+}
 
 /** Herdr and its panes as the rollback finds them; a Herdr that changed again since the install stops the rollback. */
 async function herdrBaseline({ receipt, left }: Pick<Run, "receipt" | "left">, checked: Checked): Promise<HerdrBaseline> {
@@ -1725,17 +1739,19 @@ async function herdrBaseline({ receipt, left }: Pick<Run, "receipt" | "left">, c
   if (entry.panes === undefined) throw new Error("Herdr rollback panes are unreadable");
   const installed = receipt.herdrAfter as HerdrRead | undefined;
   if (installed !== undefined && !("error" in installed) && !sameHerdr(installed, entry)) throw new Error("Herdr changed again before rollback");
-  return { ...entry, panes: entry.panes };
+  return { pid: entry.pid, createdAt: entry.createdAt, panes: entry.panes };
 }
 
 /** Starts what the restore registered, and Herdr again only when its own task went back. */
 async function startRestored({ go, step, receipt }: WayBack, checked: Pick<Checked, "configPath">, said: string[], start: string[],
-  budget: Run["left"], io: DeployIo): Promise<boolean> {
+  budget: Run["left"], io: DeployIo, startup?: { path: string; state: RollbackStartup }): Promise<boolean> {
   receipt.restored = said;
   const herdrWentBack = said.includes(HERDR_WENT_BACK);
-  if (herdrWentBack) {
+  if (herdrWentBack && startup?.state.herdrStopped !== true) {
     step("rollback-herdr-stop");
     await stopTasks(io, ["cairn.herdr"], budget(STOP_TASKS_MS));
+    // Save the stop before any start. Start-ScheduledTask already skips a running task.
+    if (startup !== undefined) replaceFile(startup.path, JSON.stringify({ ...startup.state, herdrStopped: true }));
   }
   step("rollback-start");
   const { problem, tasks, served } = await startAndCheck(io, go, checked, herdrWentBack ? go.expectedTasks : start, go.rollback.sha, budget(START_TASKS_MS));
@@ -1755,27 +1771,39 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
     if (remaining <= 0) throw new Error("no time left");
     return remaining;
   };
-  if (run.recoverable && existsSync(join(backup, RESTORE_DONE_FILE))) {
-    const said = await restoreForRollback(run, checked, bin, releaseDir, backup, [], budget, io, true);
-    await startRestored(run, checked, said, cairnTasks(go), budget, tasksIo);
-    return;
+  const startupPath = join(backup, "rollback-start.json");
+  const startup = run.recoverable ? { path: startupPath, state: readRollbackStartup(startupPath) } : undefined;
+  const filesRestored = run.recoverable && existsSync(join(backup, RESTORE_DONE_FILE));
+  const herdrTrack = go.track === "herdr";
+  let baseline = startup?.state.baseline;
+  let stopped: string[] = [];
+  if (!filesRestored) {
+    step("rollback-check");
+    if (herdrTrack && baseline === undefined) {
+      baseline = await herdrBaseline(run, checked);
+      if (startup !== undefined) {
+        startup.state.baseline = baseline;
+        replaceFile(startup.path, JSON.stringify(startup.state));
+      }
+    }
+    step("rollback-page-off");
+    // The older release lets other machines reach the Gemini page. A gateway without Gemini exits 1 here.
+    const page = await io.runChild(process.execPath, [bin, "model-gateway", "close", "gemini"], left(PAGE_OFF_MS), { cwd: releaseDir, env: cairnEnv(paths) })
+      .catch((error: unknown) => ({ code: null, timedOut: false, stdout: message(error) }));
+    receipt.geminiPageOff = { code: page.code, timedOut: page.timedOut, line: page.stdout.trim().split(/\r?\n/u).at(-1) };
+    if (checked.readJudges !== undefined) {
+      step("rollback-review-wait");
+      // A review that outlasts the wait must not keep a broken host.
+      try { await untilNoJudge(checked.readJudges, left(ROLLBACK_JUDGE_WAIT_MS), io); } catch (error) { receipt.reviewCutOff = message(error); }
+    }
+    step("rollback-stop");
+    ({ stopped } = await stopTasks(tasksIo, cairnTasks(go), budget(STOP_TASKS_MS), true, run.recoverable));
   }
-  step("rollback-check");
-  const baseline = go.track === "herdr" && (checked.readHerdr !== undefined || !run.recoverable) ? await herdrBaseline(run, checked) : undefined;
-  step("rollback-page-off");
-  // The older release lets other machines reach the Gemini page. A gateway without Gemini exits 1 here.
-  const page = await io.runChild(process.execPath, [bin, "model-gateway", "close", "gemini"], left(PAGE_OFF_MS), { cwd: releaseDir, env: cairnEnv(paths) })
-    .catch((error: unknown) => ({ code: null, timedOut: false, stdout: message(error) }));
-  receipt.geminiPageOff = { code: page.code, timedOut: page.timedOut, line: page.stdout.trim().split(/\r?\n/u).at(-1) };
-  if (checked.readJudges !== undefined) {
-    step("rollback-review-wait");
-    // A review that outlasts the wait must not keep a broken host.
-    try { await untilNoJudge(checked.readJudges, left(ROLLBACK_JUDGE_WAIT_MS), io); } catch (error) { receipt.reviewCutOff = message(error); }
-  }
-  step("rollback-stop");
-  const { stopped } = await stopTasks(tasksIo, cairnTasks(go), budget(STOP_TASKS_MS), true, run.recoverable);
   const said = await restoreForRollback(run, checked, bin, releaseDir, backup, stopped, budget, io, run.recoverable, tasksIo);
-  const herdrWentBack = await startRestored(run, checked, said, cairnTasks(go), budget, tasksIo);
+  if (herdrTrack && baseline === undefined && !said.includes(HERDR_WENT_BACK)) {
+    throw new RollbackUnsafe("The original Herdr pane identities are unavailable");
+  }
+  const herdrWentBack = await startRestored(run, checked, said, cairnTasks(go), budget, tasksIo, startup);
   if (baseline !== undefined && !herdrWentBack) {
     step("rollback-herdr-check");
     const after = await readSnapshot(checked.readHerdr, left);
@@ -1795,7 +1823,7 @@ function declared(bytes: Buffer): { mode: "dry" | "run" | undefined; track: Trac
   } catch { return { mode: undefined, track: undefined }; }
 }
 
-const sameHerdr = (before: HerdrSnapshot, after: HerdrSnapshot): boolean => before.pid === after.pid && before.createdAt === after.createdAt;
+const sameHerdr = (before: Pick<HerdrSnapshot, "pid" | "createdAt">, after: HerdrSnapshot): boolean => before.pid === after.pid && before.createdAt === after.createdAt;
 const sameTerminals = (before: PaneTerminal[], after: PaneTerminal[]): boolean =>
   before.length === after.length && before.every(pane => after.some(current => current.pane === pane.pane && current.terminalId === pane.terminalId));
 
@@ -2569,7 +2597,7 @@ async function recordSwitchIntent(run: Run, folder: string, clock: Clock, io: De
   const { paths, digest, go } = run;
   run.updateFacts?.({ backupFolder: folder });
   savedRestore(paths, digest, go.target.sha, readJson(runFactsPath(paths, digest)), io);
-  await writeRunJournalAtomically(join(runDir(paths, digest), "switch-intent.json"), JSON.stringify({ digest }));
+  await writeRunJournalAtomically(switchIntentPath(paths, digest), JSON.stringify({ digest }));
   run.checkStarts = () => {
     startUpdatePhase(run, clock, CHECK_RUN_MS);
     run.updateFacts?.({ checkStartedAt: new Date(clock.now()).toISOString() });
@@ -2715,8 +2743,11 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
 
 
 const manualRecoveryPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "manual-recovery");
+const switchIntentPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "switch-intent.json");
+const rollbackClockPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "rollback-time.json");
 const pendingRestore = (paths: Paths): string | undefined =>
-  unfinishedRestores(paths).find((digest) => !existsSync(manualRecoveryPath(paths, digest)));
+  unfinishedRestores(paths).find((digest) => !existsSync(manualRecoveryPath(paths, digest))
+    && !existsSync(switchIntentPath(paths, digest)) && !existsSync(rollbackClockPath(paths, digest)));
 
 const childRecordPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "child.json");
 const loadJob = String.raw`Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CAIRN_DEPLOY_JOB_TYPE)))
@@ -2808,10 +2839,10 @@ export async function updateRollback(run: Run, checked: Checked, bin: string, re
   if (word.word !== "go back") throw new Error("The update already opened");
   if (existsSync(join(backup, RESTORE_DONE_FILE))) {
     const started = performance.now();
-    await restore({ ...run, left: (ceiling) => Math.min(ceiling, STOP_TASKS_MS + START_TASKS_MS - (performance.now() - started)) }, checked, bin, releaseDir, backup);
+    await restore({ ...run, left: (ceiling) => Math.min(ceiling, STOP_TASKS_MS + START_TASKS_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2 - (performance.now() - started)) }, checked, bin, releaseDir, backup);
     return;
   }
-  const clockFile = join(runDir(paths, digest), "rollback-time.json");
+  const clockFile = rollbackClockPath(paths, digest);
   const prior = existsSync(clockFile) ? readJson(clockFile) : { attempts: 0, used: 0 };
   let { attempts, used } = prior as { attempts: number; used: number };
   if (!Number.isSafeInteger(attempts) || attempts < 0 || !Number.isFinite(used) || used < 0) throw new RollbackUnsafe("The rollback clock is damaged");
@@ -2940,7 +2971,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   if (journal === undefined) throw new Error("The update journal cannot be verified");
   const recover = async (): Promise<{ outcome: ReceiptOutcome; reason: string } | undefined> => {
     const stopped = journalHasStopped(journal, paths, digest);
-    const intent = join(runDir(paths, digest), "switch-intent.json");
+    const intent = switchIntentPath(paths, digest);
     const switched = existsSync(intent) || journal.steps.some((entry) => entry.name === "install" && entry.state !== "waiting");
     const validIntent = existsSync(intent) && readJson(intent).digest === digest;
     const childAlive = await waitForUpdateChild(paths, digest, io);
@@ -2962,10 +2993,12 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     const { go, bin, releaseDir, backup, facts } = await interruptedRestoreInputs(paths, digest, journal, stopList, tasks, io);
     const phase = programRunProgress(journal).step?.replaceAll("-", " ") ?? "installation";
     const reason = word?.reason ?? (failure === undefined ? `the update broke off during ${phase}` : message(failure.cause));
-    receipt.reason = reason;
+    Object.assign(receipt, { reason, track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
+    if (isRecord(facts.herdrAfter)) receipt.herdrAfter = facts.herdrAfter;
     resumed = await openResumeJournal(paths, digest, receipt);
     const run: Run = { go, paths, digest, receipt, recoverable: true, step, left: () => 0 };
-    const checked: Checked = { configPath, archiveBytes: Buffer.alloc(0), managedHerdr: String(facts.managedHerdr), readAgents: () => Promise.resolve([]) };
+    const checked: Checked = { configPath, archiveBytes: Buffer.alloc(0), managedHerdr: String(facts.managedHerdr), readAgents: () => Promise.resolve([]),
+      ...(go.track === "herdr" && typeof facts.herdrLauncher === "string" ? await trackReads(go, facts.herdrLauncher, receipt, [], run.left, true, io) : {}) };
     await updateRollback(run, checked, bin, releaseDir, backup, (run, checked, bin, releaseDir, backup) => rollBack(run, checked, bin, releaseDir, backup, io));
     return { outcome: "ROLLED-BACK", reason: `Went back: ${reason}` };
   };

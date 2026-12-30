@@ -230,7 +230,7 @@ export type JournalStatus =
   | { kind: "unreadable"; cause: string }
   | { kind: "ended"; end: JournalEnd; reason: string | null }
   | { kind: "running"; direction: JournalDirection; step: string | null; reason: string | null }
-  | { kind: "interrupted"; direction: JournalDirection; step: string | null; beforeStop: boolean }
+  | { kind: "interrupted"; direction: JournalDirection; step: string | null; beforeStop: boolean; recoveryScheduled?: true }
   | { kind: "dead"; direction: JournalDirection; step: string | null; beforeStop: boolean };
 
 /** Classifies a run journal using the host's own clock. Dead means no sign for two minutes and neither update task is Running. */
@@ -251,7 +251,8 @@ export function classifyJournal(reading: JournalReadingInput | undefined, taskSt
   const { step, reason } = programRunProgress(raw);
   const taskRunning = taskState === "Running" || resumeTaskState === "Running";
   if (!taskRunning && ageMs >= JOURNAL_DEAD_AFTER_MS && reading?.recoveryScheduled !== true) return { kind: "dead", direction: raw.direction, step, beforeStop };
-  if (!taskRunning && isStopped(taskState)) return { kind: "interrupted", direction: raw.direction, step, beforeStop };
+  if (!taskRunning && isStopped(taskState)) return { kind: "interrupted", direction: raw.direction, step, beforeStop,
+    ...(reading?.recoveryScheduled === true ? { recoveryScheduled: true } : {}) };
   return { kind: "running", direction: raw.direction, step, reason };
 }
 
@@ -503,7 +504,7 @@ function settleWithoutReceipt(subject: string, phase: "takeover" | "unwind", dep
   if (jStatus.kind === "dead") {
     return jStatus.beforeStop
       ? { record: "restore", retireGo, exitCode: 1, sentence: `${subject} died before it stopped anything; nothing was changed and previous record restored.` }
-      : { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died at ${jStatus.step ?? "an unknown step"}; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` };
+      : { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died at ${jStatus.step ?? "an unknown step"}; automatic recovery did not finish; follow docs/wiki/install/go-back.md.` };
   }
   if (jStatus.kind === "ended") return settleEndedJournal(subject, phase, deploy, reading, jStatus.end);
   if (!isStopped(reading.taskState)) {
@@ -511,7 +512,7 @@ function settleWithoutReceipt(subject: string, phase: "takeover" | "unwind", dep
   }
   if (reading.claimed === true) {
     return reading.stoppedList === true
-      ? { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died after stopping tasks without a journal; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` }
+      ? { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died after stopping tasks without a journal; automatic recovery could not verify the run; follow docs/wiki/install/go-back.md.` }
       : { record: "restore", retireGo, exitCode: 1, sentence: `${subject} died before it stopped anything; nothing was changed and previous record restored.` };
   }
   return settleUnarrived(subject, deploy, nowMs);
@@ -1013,7 +1014,7 @@ export function journalStatusLine(status: JournalStatus | undefined): string | u
   if (status === undefined) return undefined;
   if (status.kind === "interrupted") {
     const where = status.beforeStop ? "before it stopped anything" : `at ${status.step ?? "an unknown step"}`;
-    return `Update interrupted ${where}; interrupted runs do not go on by themselves yet`;
+    return `Update interrupted ${where}.${status.recoveryScheduled ? " Automatic recovery is scheduled." : ""}`;
   }
   if (status.kind === "running" && status.direction === "back") return `Update is going back (${status.step ?? "rolling back"})`;
   return undefined;
