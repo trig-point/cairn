@@ -49,6 +49,7 @@ import { LiftedStopStore } from "./lifted-stops.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
+import { ResetNews } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -57,7 +58,7 @@ import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
-import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
+import { PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -1101,6 +1102,10 @@ function createGitHubAppRoutes(config: CairnConfig, stateDirectory: string, diag
   if (vault === undefined || probe === undefined || workflowVault === undefined || workflowProbe === undefined) return undefined;
   const stores = { checks: { vault, probe }, "workflow-push": { vault: workflowVault, probe: workflowProbe } };
   return new GitHubAppRoutes(config.sidecar, stores, { diagnostics });
+}
+
+function workflowPublicOrigin(sidecar: CairnConfig["sidecar"], publicOrigin: string | undefined): string | undefined {
+  return sidecar.access === undefined ? undefined : publicOrigin;
 }
 
 export async function composeSidecar(
@@ -2228,6 +2233,62 @@ async function composeStartedSidecar(
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     attempts: inboxAttempts, onError: error => diagnostics(error),
   });
+  const geminiUsageAction = "balancer.accounts";
+  const dispatchGeminiUsage: Parameters<typeof createGeminiUsage>[0]["dispatch"] = async (request) => {
+    const gatewayNodeId = config.modelRelay!.gatewayNodeId;
+    const outcome = machineAuthority.dispatch(
+      gatewayNodeId,
+      { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
+      geminiUsageAction,
+      request,
+      // No reply waits for this; a slow read lands in the cache.
+      { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
+    );
+    if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
+    const { settlement } = await outcome.settled;
+    if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
+    return settlement.result;
+  };
+  const readGeminiUsage = createGeminiUsage({
+    onDiagnostic: diagnostics,
+    gateway: () => {
+      const relay = config.modelRelay;
+      return relay?.balancers.includes("gemini") === true
+        ? { capabilities: uplink?.actionCapabilitiesFor(relay.gatewayNodeId) ?? [] } : undefined;
+    },
+    dispatch: dispatchGeminiUsage,
+  });
+  const resetNews = new ResetNews({
+    path: `${statePath}${RESET_NEWS_SUFFIX}`,
+    enabled: () => configuredUplink !== undefined && config.sidecar.resetNews !== false,
+    accounts: async () => {
+      const gemini = await readGeminiUsage.readAccountPresence();
+      const { claude, codex } = providerUsage.read().providers;
+      return {
+        presence: {
+          ...(claude.status === "fresh" ? { claude: claude.accounts.length > 0 } : {}),
+          ...(codex.status === "fresh" ? { codex: codex.accounts.length > 0 } : {}),
+          ...(gemini.status === "available" && gemini.accounts.status === "read" && !gemini.accounts.stale
+            ? { gemini: gemini.accounts.rows.length > 0 } : {}),
+          ...(claude.status === "unconfigured" ? { claude: false } : {}),
+          ...(codex.status === "unconfigured" ? { codex: false } : {}),
+          ...(gemini.status === "not-installed" ? { gemini: false } : {}),
+        },
+        codexWeeks: codex.status === "fresh" ? codex.accounts.map(({ displayLabel, weekly }, index) => {
+          const label = displayLabel ?? `Codex ${index + 1}`;
+          return weekly.status === "available" && !weekly.stale
+            ? `${label}: ${100 - Math.round(weekly.percentUsed)}% left` : `${label}: weekly use unread`;
+        }) : [],
+      };
+    },
+    post: (key, text) => inbox.postResetNotice(key, config.daemon.nodeId, text),
+    onError: error => diagnostics(error),
+  });
+  const readUsageSnapshot = (): UsageSnapshot => {
+    const snapshot = providerUsage.read();
+    const news = resetNews.read();
+    return news === undefined ? snapshot : { ...snapshot, resetNews: news };
+  };
   const workflowChanges = workflowChangeDisposition({
     path: `${statePath}.workflow-changes.sqlite`,
     hosted: configuredUplink !== undefined, feed: consumer, identities: senderIdentity,
@@ -2408,6 +2469,7 @@ async function composeStartedSidecar(
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
         starts,
+        stateEnvironment: options.stateEnvironment ?? process.env,
         directedCrews: () => asks.readDirectedCrews(),
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
@@ -2431,31 +2493,9 @@ async function composeStartedSidecar(
       }),
     },
     acceptingUsage: () => acceptingUsage,
-    readUsageSnapshot: () => providerUsage.read(),
+    readUsageSnapshot,
     readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
-    readGeminiUsage: createGeminiUsage({
-      onDiagnostic: diagnostics,
-      gateway: () => {
-        const relay = config.modelRelay;
-        return relay?.balancers.includes("gemini") === true
-          ? { capabilities: uplink?.actionCapabilitiesFor(relay.gatewayNodeId) ?? [] } : undefined;
-      },
-      dispatch: async (request) => {
-        const gatewayNodeId = config.modelRelay!.gatewayNodeId;
-        const outcome = machineAuthority.dispatch(
-          gatewayNodeId,
-          { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
-          "balancer.accounts",
-          request,
-          // No reply waits for this; a slow read lands in the cache.
-          { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
-        );
-        if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
-        const { settlement } = await outcome.settled;
-        if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
-        return settlement.result;
-      },
-    }),
+    readGeminiUsage,
     readFleetHealth: createFleetHealthReader({
       hostNodeId,
       corpusNodeId: config.corpus.canonicalNodeId,
@@ -2559,7 +2599,7 @@ async function composeStartedSidecar(
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons, onDiagnostic: diagnostics,
       }),
       workflowChanges: composeWorkflowChanges({
-        origin: publicPageOrigin,
+        origin: workflowPublicOrigin(config.sidecar, publicPageOrigin),
         changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics,
         asks, machine: config.daemon.nodeId, stateDirectory: cairnStateDirectory, githubAccess,
       }),
@@ -2689,6 +2729,12 @@ async function composeStartedSidecar(
       parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
     },
   });
+  let resetNewsTimer: ReturnType<typeof setTimeout> | undefined;
+  const pollResetNews = async (): Promise<void> => {
+    await resetNews.poll();
+    if (!shuttingDown) resetNewsTimer = setTimeout(() => { void pollResetNews(); }, resetNews.nextPollDelay()).unref();
+  };
+  void pollResetNews();
   removedBeforeRetries.forEach(retries.current.removeMachine);
   removedBeforeRetries.clear();
   let closePromise: Promise<void> | undefined;
@@ -2700,7 +2746,7 @@ async function composeStartedSidecar(
     reloadFleet,
     invalidateLaneAdmissionConfig,
     readFleetOccupancy: readOccupancy,
-    readUsageSnapshot: () => providerUsage.read(),
+    readUsageSnapshot,
     close(): Promise<void> {
       closePromise ??= (async () => {
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
@@ -2722,6 +2768,8 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
+        clearTimeout(resetNewsTimer);
+        resetNews.close();
         retries.current?.close();
         compactPresses.close();
         agentMessages?.close();

@@ -60,6 +60,7 @@ with it, the architecture map wins.
 - [Reviews](reviews.md): start a review of your branch, watch it and read the result.
 - [Updates](updates.md): get a new version onto each computer, what stops meanwhile, and how to go
   back.
+- [Move the host or gateways](moving-roles.md): prepare a move, read the plan and follow its progress.
 - [Install Cairn](onboarding.md): start here to install, then follow the page for your
   operating system and the pages for Cloudflare, the corpus, signing and the final check. Day two,
   troubleshooting and backup have their own pages.

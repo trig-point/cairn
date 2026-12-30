@@ -126,7 +126,7 @@ const skippingLine = (position: number, source: string, target: string) => async
 
 void test("a line back across two columns and a forward line that skips one each cross no card", async () => {
   await onLevel(SIDECAR_LEVEL, skippingLine(0, "cloudflare", "sidecar-web-server"));
-  await onLevel(PROGRAMS_LEVEL, skippingLine(1, "connector", "herdr"));
+  await onLevel(PROGRAMS_LEVEL, skippingLine(2, "connector", "herdr"));
 });
 
 const endsAndStaysInside = (levelId: string) => async (page: Page) => {

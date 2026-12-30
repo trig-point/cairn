@@ -1,9 +1,10 @@
-import { MAY_START_LIMIT_MS, type LinearTicket, type ReadinessChecks } from "@cairn/contract";
+import { MAY_START_LIMIT_MS, type LinearTicket, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
 import type { ExternalRef, ScopeFor, SourceSnapshot } from "@cairn/contract/tracked-work";
-import { readReviews, type HostReviewRead } from "./host-review-reads.ts";
+import { readMergeReview, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
 import { readReadinessChecks, type CommitAddress } from "./readiness-checks-reader.ts";
+import { mayMerge } from "./may-merge.ts";
 import { filedAddress, presentAddress, storedRepositoryNames } from "./repository-names.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
@@ -24,7 +25,7 @@ type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
 type FreshPullReading = NotRead
   | Readonly<{ kind: "changed"; firstCommit: string; lastCommit: string; firstBranch: string; lastBranch: string }>
   | Readonly<{ kind: "reading"; commit: string; branch: string; headReadAt: string; verifiedAt: string;
-      required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket> }>;
+      required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket>; mayMerge: MayMergeAnswer }>;
 
 export type ReadPullNow = (repository: string, number: number, meter?: Meter) => Promise<FreshPullReading>;
 type Options = Readonly<{
@@ -38,6 +39,7 @@ type Options = Readonly<{
   shutdown: AbortSignal;
   diagnostics: (error: unknown) => void;
   now?: () => Date;
+  omitLinear?: boolean;
 }>;
 
 const MAX_IN_FLIGHT = 2;
@@ -79,18 +81,17 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
   return read({ owner, name, number, head: commit, base: branch }, reply.readAt.toISOString());
 }
 
-async function review(options: Options, repository: string, address: CommitAddress, now: () => Date, signal: AbortSignal): Promise<Fact<Review>> {
+async function review(options: Options, repository: string, address: CommitAddress, now: () => Date, signal: AbortSignal) {
   if (options.reviews === undefined) return notRead("Review store is not configured");
-  const result = await readReviews(options.reviews, { pullRequests: [{ repository, number: address.number,
-    head: address.head, targetBranch: address.base }], tickets: [] }, now, signal);
-  if (result.outcome !== "read") return notRead(result.outcome === "failed" ? result.failure : "Review store did not answer");
-  const [answer] = result.snapshot.pullRequests;
-  if (result.snapshot.pullRequests.length !== 1 || answer?.number !== address.number || answer.repository.toLowerCase() !== repository) {
-    return notRead("Review store did not identify the pull request");
-  }
-  const round = answer.round;
-  return read(round?.commit === address.head ? { kind: "round", round }
-    : { kind: "none-for-this-commit", olderCommit: round?.commit ?? null }, result.readAt);
+  const result = await readMergeReview(options.reviews, { repository, number: address.number, head: address.head, targetBranch: address.base }, signal);
+  return "reason" in result ? notRead(result.reason) : read(result.value, now().toISOString());
+}
+
+function displayReview(fact: Awaited<ReturnType<typeof review>>): Fact<Review> {
+  if (fact.kind === "not-read") return fact;
+  const { round, head } = fact.value;
+  return read(round?.commit === head ? { kind: "round", round }
+    : { kind: "none-for-this-commit", olderCommit: round?.commit ?? null }, fact.readAt);
 }
 
 function knownTickets(store: TrackedWorkStore, project: ExternalRef, members: SourceSnapshot<"membership">["members"], expected: readonly ExternalRef[]) {
@@ -188,6 +189,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const address = first.value;
       const readingReview = within(() => review(options, present, address, now, sourceSignal));
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
+        if (options.omitLinear === true) return notRead("Linear lookup omitted");
         const store = options.store();
         if (store === undefined) return notRead("Tracked work is unavailable");
         const { links, reason, oldest } = runMetered(() => linkedTickets(store, `${present}#${number}`, options.linkScopesToRead));
@@ -215,11 +217,11 @@ export function createReadPullNow(options: Options): ReadPullNow {
         const answer = await readRequiredBranch(github, present, number, address.base);
         return "failure" in answer ? notRead(answer.failure) : read(answer.checks, now().toISOString());
       });
-      const checks = required.kind === "not-read" ? required : await within(async () => {
+      const checks = await within(async () => {
         const answer = await readReadinessChecks(
           { ...github, wait: (milliseconds) => waitWithin(options.schedule, milliseconds, sourceSignal) },
           address,
-          { checks: required.value },
+          required.kind === "read" ? { checks: required.value } : { failure: required.reason },
           null,
         );
         return answer.answer === "list-not-read" ? notRead(answer.reason) : read(answer, now().toISOString());
@@ -232,7 +234,8 @@ export function createReadPullNow(options: Options): ReadPullNow {
         return { kind: "changed", firstCommit: address.head, lastCommit: last.value.head, firstBranch: address.base, lastBranch: last.value.base };
       }
       return { kind: "reading", commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
-        required, checks, review: reviewFact, ticket: ticketFact };
+        required, checks, review: displayReview(reviewFact), ticket: ticketFact,
+        mayMerge: mayMerge({ headReadAt: first.readAt, required, checks, review: reviewFact }) };
     } finally {
       cancelSources();
       cancel();

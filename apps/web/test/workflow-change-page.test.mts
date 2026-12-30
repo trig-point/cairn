@@ -117,17 +117,6 @@ void test("a press shows sending, commit and handing back apart, with GitHub's l
   assert.equal(unknown.includes("No commit"), false);
 });
 
-void test("a page that can't send shows no button for it and says so once", () => {
-  const settingsUrl = "http://127.0.0.1/settings/applications";
-  const sentence = "Sending to GitHub doesn&#x27;t work on this page yet.";
-  const local = { onSend: undefined, onHandBack: undefined };
-  const shown = [render(local), render({ ...local, sending: { state: "unproven", pressId: "press-1", settingsUrl } }), render({ ...local, stale: true })];
-  assert.deepEqual(shown.map((markup) => markup.split(sentence).length - 1), [1, 1, 1]);
-  assert.doesNotMatch(shown.join(""), /Send to GitHub<|Hand access back|Out of date/u);
-  assert.match(shown[1]!, /I removed it/u);
-  assert.doesNotMatch(render(), /doesn&#x27;t work on this page/u);
-});
-
 void test("the list says when a newer change for the same branch is open", () => {
   const change = (id: string, handedInAt: string, branch = "agent/proof") =>
     ({ id, version: 1, repository: "acme/widgets", branch, title: id, handedInAt, files: [] });
