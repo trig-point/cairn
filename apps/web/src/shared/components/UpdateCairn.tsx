@@ -182,6 +182,7 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
         <button
           type="button"
           className="button-quiet pointer-coarse:min-h-[44px]"
+          aria-label={`Dismiss update for ${machine.machineName ?? machine.machine ?? run.nodeId}`}
           onClick={() => dismiss(run.nodeId, run.id)}
         >
           Dismiss

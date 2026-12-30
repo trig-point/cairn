@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import { machineUpdateOutcome, type MachineUpdateRun, isFailureOver, updateOffered } from "@cairn/contract";
 import { create } from "zustand";
 import type { MachineFeed } from "./model.ts";
@@ -56,15 +56,19 @@ type SeenUpdateEntry = SeenUpdate | string;
 
 type Seen = Readonly<Record<string, SeenUpdate>>;
 const SEEN_KEY = "cairn.machine-updates-seen";
+const HEX_SHA_RE = /^[0-9a-f]{8,}$/iu;
 
-function normalizeSeenUpdate(entry: unknown): SeenUpdate | undefined {
+function normalizeSeenUpdate(entry: unknown, now?: number): SeenUpdate | undefined {
   if (typeof entry === "string") return { runId: entry };
-  if (typeof entry !== "object" || entry === null) return undefined;
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
   const candidate = entry as Record<string, unknown>;
   if (typeof candidate.runId !== "string") return undefined;
-  const completedAt = typeof candidate.completedAt === "number" && Number.isFinite(candidate.completedAt)
+  const rawCompletedAt = typeof candidate.completedAt === "number" && Number.isFinite(candidate.completedAt)
     ? candidate.completedAt
     : undefined;
+  const completedAt = rawCompletedAt === undefined
+    ? undefined
+    : now === undefined ? rawCompletedAt : Math.min(rawCompletedAt, now);
   const dismissed = candidate.dismissed === true ? true : undefined;
   return {
     runId: candidate.runId,
@@ -77,7 +81,7 @@ function savedSeen(): Seen {
   if (typeof window === "undefined") return {};
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}");
-    if (typeof saved !== "object" || saved === null) return {};
+    if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return {};
     const normalized = Object.create(null) as Record<string, SeenUpdate>;
     for (const [nodeId, raw] of Object.entries(saved as Record<string, unknown>)) {
       const entry = normalizeSeenUpdate(raw);
@@ -90,13 +94,35 @@ function savedSeen(): Seen {
   }
 }
 
+let storageWriteFailed = false;
+
 function persistSeen(seen: Seen): void {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+    storageWriteFailed = false;
   } catch (error: unknown) {
+    storageWriteFailed = true;
     console.warn("Seen updates could not be saved", error);
   }
+}
+
+/** Merges in-memory and persisted state without letting stale disk data clobber accepted writes when storage is read-only. */
+function readMergedSeen(inMemory: Seen): Seen {
+  const disk = savedSeen();
+  return storageWriteFailed ? { ...disk, ...inMemory } : { ...inMemory, ...disk };
+}
+
+function seenEqual(left: Seen, right: Seen): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    const a = left[key];
+    const b = right[key];
+    if (a?.runId !== b?.runId || a?.completedAt !== b?.completedAt || a?.dismissed !== b?.dismissed) return false;
+  }
+  return true;
 }
 
 interface SeenUpdatesState {
@@ -111,7 +137,7 @@ export const useSeenUpdates = create<SeenUpdatesState>()((set, get) => ({
   seen: savedSeen(),
   see(nodeId, runId) {
     // Another tab may have written since this one read.
-    const merged = { ...get().seen, ...savedSeen() };
+    const merged = readMergedSeen(get().seen);
     const existing = merged[nodeId];
     const next: SeenUpdate = existing?.runId === runId ? existing : { runId };
     const seen = { ...merged, [nodeId]: next };
@@ -119,27 +145,48 @@ export const useSeenUpdates = create<SeenUpdatesState>()((set, get) => ({
     persistSeen(seen);
   },
   markCompleted(nodeId, runId, completedAt = Date.now()) {
-    const merged = { ...get().seen, ...savedSeen() };
+    const merged = readMergedSeen(get().seen);
     const existing = merged[nodeId];
-    if (existing?.runId !== runId || existing.completedAt !== undefined) return;
+    if (existing?.runId !== runId || existing.completedAt !== undefined || existing.dismissed === true) {
+      if (!seenEqual(get().seen, merged)) set({ seen: merged });
+      return;
+    }
     const seen = { ...merged, [nodeId]: { ...existing, completedAt } };
     set({ seen });
     persistSeen(seen);
   },
   dismiss(nodeId, runId, now = Date.now()) {
-    const merged = { ...get().seen, ...savedSeen() };
+    const merged = readMergedSeen(get().seen);
     const existing = merged[nodeId];
-    const completedAt = existing?.runId === runId && existing.completedAt !== undefined ? existing.completedAt : now;
+    if (existing !== undefined && existing.runId !== runId) {
+      if (!seenEqual(get().seen, merged)) set({ seen: merged });
+      return;
+    }
+    const completedAt = existing?.completedAt ?? now;
     const seen = { ...merged, [nodeId]: { runId, completedAt, dismissed: true as const } };
     set({ seen });
     persistSeen(seen);
   },
 }));
 
-/** Concise label for a finished update, including the short build SHA when available. */
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== SEEN_KEY && event.key !== null) return;
+    storageWriteFailed = false;
+    const next = savedSeen();
+    if (!seenEqual(useSeenUpdates.getState().seen, next)) {
+      useSeenUpdates.setState({ seen: next });
+    }
+  });
+}
+
+/** Concise label for a finished update, slicing 7 chars only for hex SHAs and falling back when reportedBuild is blank. */
 export function updatedBuildLabel(run: Pick<MachineUpdateRun, "wantedBuild" | "reportedBuild">): string {
-  const shortBuild = (run.reportedBuild ?? run.wantedBuild).trim().slice(0, 7);
-  return shortBuild.length > 0 ? `Updated to ${shortBuild}` : "Updated";
+  const reported = run.reportedBuild?.trim() ?? "";
+  const raw = reported.length > 0 ? reported : run.wantedBuild.trim();
+  if (raw.length === 0) return "Updated";
+  const label = HEX_SHA_RE.test(raw) ? raw.slice(0, 7) : raw;
+  return `Updated to ${label}`;
 }
 
 /** A finished update reads "Updated" only where it was seen going, until dismissed or its window expires. */
@@ -149,7 +196,7 @@ export function isUpdateShown(
   now: number = Date.now(),
 ): boolean {
   if (machineUpdateOutcome(run) !== "updated") return true;
-  const entry = normalizeSeenUpdate(seen);
+  const entry = normalizeSeenUpdate(seen, now);
   if (entry === undefined || entry.runId !== run.id) return false;
   if (entry.dismissed === true) return false;
   if (entry.completedAt !== undefined && now - entry.completedAt >= UPDATED_NOTICE_TTL_MS) return false;
@@ -166,7 +213,7 @@ function nextUpdateExpiry(
   let earliest: number | undefined;
   for (const run of runs) {
     if (machineUpdateOutcome(run) !== "updated") continue;
-    const entry = seen[run.nodeId];
+    const entry = normalizeSeenUpdate(seen[run.nodeId], now);
     if (entry === undefined || entry.runId !== run.id || entry.dismissed === true || entry.completedAt === undefined) continue;
     const expiresAt = entry.completedAt + UPDATED_NOTICE_TTL_MS;
     if (expiresAt <= now) continue;
@@ -175,22 +222,62 @@ function nextUpdateExpiry(
   return earliest;
 }
 
-/** Schedules a single re-render when the earliest active "Updated" notice expires. */
+const expiryTargets = new Map<symbol, number>();
+const expiryListeners = new Set<() => void>();
+let expiryTick = 0;
+let expiryTimer: number | undefined;
+
+function subscribeExpiry(listener: () => void): () => void {
+  expiryListeners.add(listener);
+  return () => {
+    expiryListeners.delete(listener);
+  };
+}
+
+function getExpiryTick(): number {
+  return expiryTick;
+}
+
+function rescheduleSharedExpiry(): void {
+  if (typeof window === "undefined") return;
+  if (expiryTimer !== undefined) {
+    window.clearTimeout(expiryTimer);
+    expiryTimer = undefined;
+  }
+  let earliest: number | undefined;
+  for (const target of expiryTargets.values()) {
+    if (earliest === undefined || target < earliest) earliest = target;
+  }
+  if (earliest === undefined) return;
+  const delay = Math.min(UPDATED_NOTICE_TTL_MS, Math.max(1, earliest - Date.now()));
+  expiryTimer = window.setTimeout(() => {
+    expiryTimer = undefined;
+    expiryTick += 1;
+    for (const listener of expiryListeners) listener();
+  }, delay);
+}
+
+/** Shares a single expiry timer across all update views and re-renders when the earliest active "Updated" notice expires. */
 export function useUpdateExpiryNow(runs: readonly MachineUpdateRun[] | undefined): number {
   const seen = useSeenUpdates((state) => state.seen);
-  const [, bump] = useState(0);
+  const tick = useSyncExternalStore(subscribeExpiry, getExpiryTick, getExpiryTick);
+  const targetIdRef = useRef<symbol | undefined>(undefined);
+  targetIdRef.current ??= Symbol("machine-update-expiry");
   const now = Date.now();
   const nextExpiry = nextUpdateExpiry(runs, seen, now);
   useEffect(() => {
-    if (nextExpiry === undefined) return undefined;
-    const delay = Math.max(0, nextExpiry - Date.now());
-    const timer = window.setTimeout(() => {
-      bump((count) => count + 1);
-    }, delay);
+    const id = targetIdRef.current!;
+    if (nextExpiry === undefined) {
+      expiryTargets.delete(id);
+    } else {
+      expiryTargets.set(id, nextExpiry);
+    }
+    rescheduleSharedExpiry();
     return () => {
-      window.clearTimeout(timer);
+      expiryTargets.delete(id);
+      rescheduleSharedExpiry();
     };
-  }, [nextExpiry]);
+  }, [nextExpiry, tick]);
   return now;
 }
 
