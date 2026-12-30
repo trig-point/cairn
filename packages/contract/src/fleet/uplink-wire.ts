@@ -6372,6 +6372,10 @@ function heartbeatReviewFields(
   return reviewCapacity === undefined ? {} : { reviewCapacity };
 }
 
+function resetAccountIdsField(value: unknown): { resetAccountIds?: true } {
+  return value === true ? { resetAccountIds: true } : {};
+}
+
 function heartbeatUsageFields(raw: unknown): Pick<ConnectorHeartbeatFrame, "providerUsageProbe"> {
   const providerUsageProbe = parseProviderUsageProbe(raw);
   return providerUsageProbe === undefined ? {} : { providerUsageProbe };
@@ -6449,7 +6453,7 @@ function parseHeartbeatFrame(
     ...heartbeatSignInPairRequest(record.signInPairRequest, options.onLaunchStatusDropped),
     ...heartbeatReviewFields(record, nonce, options.onLaunchStatusDropped),
     ...heartbeatUsageFields(record.providerUsageProbe),
-    ...(record.resetAccountIds === true ? { resetAccountIds: true as const } : {}),
+    ...resetAccountIdsField(record.resetAccountIds),
     nonce,
     sentAtMilliseconds: requiredNonNegativeInteger(record, "sentAtMilliseconds"),
     ...launchModels,
@@ -6645,7 +6649,7 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   if (record.endedMove !== undefined && endedMove === undefined) onDropped?.(["endedMove: invalid move outcome"]);
   return {
     type: "connector.heartbeat.ack",
-    ...(record.resetAccountIds === true ? { resetAccountIds: true } : {}),
+    ...resetAccountIdsField(record.resetAccountIds),
     ...(endedMove === undefined ? {} : { endedMove }),
     ...(record.moveQuestion === true ? { moveQuestion: true } : {}),
     nonce,
