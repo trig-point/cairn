@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
-import { FeedConsumer, type RawAgentSnapshot } from "../src/feed/index.ts";
+import { FeedConsumer, QUESTION_DISCOVERY_SCHEDULE_MS, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
 import { TURN_CHECKPOINT_MAX_AGE_MS } from "../src/feed/turn-completions.ts";
 import { LaneFinishedNotices, PARENT_WAIT_MS, SHELL_HOLD_MS } from "../src/router/lane-finished-notices.ts";
 import { ReportAttemptSource, type NoticeReceipts, type ReportAttemptListener, type ReportOutcome } from "../src/router/report-prompts.ts";
-import { agentList, paneClosed, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
+import { agentList, paneClosed, rawAgent, readPromptFixture, RecordingQuestionObserver, ScriptedFeedSource, ScriptedPaneReader, withFakeClock } from "./feed-question-harness.mts";
 import { SteppedClock } from "./spawn-stages-harness.mts";
 
 type Row = Readonly<{ at: string; status: RawAgentSnapshot["agent_status"]; completion_seq: number | null; state_change_seq: number }
@@ -35,17 +35,18 @@ type Step = Partial<Pick<RawAgentSnapshot, "agent_status" | "completion_seq" | "
 type Checkpoint = Readonly<{ path: string; wall: { ms: number }; logs: string[] }>;
 
 /** A real FeedConsumer over scripted daemon lists, a stepped clock, and a report queue that records notices. */
-function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true, messageSources, messageWaiting, readApiErrorTurn }:
+function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true, messageSources, messageWaiting, readApiErrorTurn, reader }:
   { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; checkpoint?: Checkpoint; subscribed?: boolean; reopens?: boolean;
     messageSources?: readonly ReportAttemptSource[]; messageWaiting?: () => boolean;
-    readApiErrorTurn?: () => "pending" | "stopped" | "fine" } = {}) {
+    readApiErrorTurn?: () => "pending" | "stopped" | "fine"; reader?: ScriptedPaneReader } = {}) {
   const laneSource = new ScriptedFeedSource(LANE_NODE);
   const parentSource = new ScriptedFeedSource(PARENT_NODE);
   let listAt = START;
   const store = checkpoint === undefined ? undefined
     : new TurnCheckpointStore({ path: checkpoint.path, nowMs: () => checkpoint.wall.ms, onDiagnostic: (message, error) => checkpoint.logs.push(error instanceof Error ? `${message}: ${error.message}` : message) });
   const consumer = new FeedConsumer([laneSource, parentSource], { heartbeatSilenceMs: 3_600_000, now: () => listAt,
-    ...(store === undefined ? {} : { turnCheckpoint: store }) });
+    ...(store === undefined ? {} : { turnCheckpoint: store }),
+    ...(reader === undefined ? {} : { question: { reader, observer: new RecordingQuestionObserver(), paneReadLines: 80 } }) });
   const clock = new SteppedClock();
   const sent: { text: string; to: string; receipts: NoticeReceipts | undefined }[] = [];
   let attempts: ReportAttemptListener | undefined;
@@ -108,6 +109,181 @@ const step = (row: Extract<Row, { status: unknown }>): Step => ({ at: row.at, ag
   ...(row.completion_seq === null ? {} : { completion_seq: row.completion_seq }) });
 const turn = (completion: number, at?: string): Step => ({ agent_status: "done", completion_seq: completion, state_change_seq: completion, ...(at === undefined ? {} : { at }) });
 const busy: Step = { agent_status: "working", state_change_seq: 1 };
+
+const gemini = { agent: "agy", agent_session: { ...lane.agent_session!, agent: "agy", source: "herdr:agy" } };
+const geminiTimer = readPromptFixture("agy-task-strip-plain.txt");
+const geminiCommand = geminiTimer.replace("8m timer running", "watch build running");
+const geminiEmpty = readPromptFixture("agy-1.5.27-empty-plain.txt");
+
+void test("Gemini waits for a background command and sends once when its prompt returns", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      assert.equal(live.texts().length, 0);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      assert.equal(live.texts().length, 0);
+      live.list(turn(2), gemini); live.list(turn(2), gemini); live.list(turn(2), gemini);
+      assert.equal(live.texts().length, 0);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 1);
+      live.list(turn(2), gemini);
+      assert.equal(live.texts().length, 1);
+    } finally { live.close(); }
+  });
+});
+
+void test("Gemini sends after the post-turn read finds a passive timer", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      assert.equal(live.texts().length, 0);
+      reader.settleOldest(geminiTimer); await clock.flush();
+      assert.equal(live.texts().length, 1);
+    } finally { live.close(); }
+  });
+});
+
+void test("Gemini sends an expiry notice for a continuing background task", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      assert.equal(live.texts().length, 0);
+      live.clock.advance(SHELL_HOLD_MS);
+      assert.equal(live.texts().length, 1);
+      assert.match(live.texts()[0]!, /A background task may still be running\.$/u);
+    } finally { live.close(); }
+  });
+});
+
+void test("Gemini cancels a held notice for a new turn or a written report", async () => {
+  for (const action of ["working", "status-event", "report"] as const) await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      assert.equal(live.texts().length, 0);
+      if (action === "working") live.list(busy, gemini);
+      else if (action === "status-event") live.statusEvent("working");
+      else {
+        live.settle(live.report(), "written");
+        await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+        reader.settleOldest(geminiEmpty); await clock.flush();
+      }
+      live.clock.advance(SHELL_HOLD_MS);
+      assert.equal(live.texts().length, 0, action);
+    } finally { live.close(); }
+  });
+});
+
+void test("Gemini unreadable reads give up after three lists", async () => {
+  for (const unreadable of ["failed", "unrecognized"] as const) await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      if (unreadable === "failed") reader.failOldest();
+      else reader.settleOldest(readPromptFixture("agy-mid-redraw-plain.txt"));
+      await clock.flush();
+      assert.equal(live.texts().length, 0);
+      live.list(turn(2), gemini); live.list(turn(2), gemini);
+      assert.equal(live.texts().length, 0);
+      live.list(turn(2), gemini);
+      assert.equal(live.texts().length, 1);
+    } finally { live.close(); }
+  });
+});
+
+void test("Gemini without a screen reader sends immediately", () => {
+  const live = world();
+  try {
+    live.list(busy, gemini); live.list(turn(2), gemini);
+    assert.equal(live.texts().length, 1);
+  } finally { live.close(); }
+});
+
+void test("Gemini ignores an idle screen read from before the finished turn", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(turn(1), gemini); reader.settleOldest(geminiEmpty); await clock.flush();
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      assert.equal(live.texts().length, 0);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      assert.equal(live.texts().length, 0);
+    } finally { live.close(); }
+  });
+});
+
+void test("another terminal working does not release a Gemini background task", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    const other = { ...lane, ...gemini, terminal_id: "terminal-other", pane_id: "pane-other", agent_status: "working" as const };
+    try {
+      live.list(busy, gemini, undefined, [other]);
+      live.list(turn(2), gemini, undefined, [other]);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      live.list(turn(2), gemini, undefined, [other]);
+      assert.equal(live.texts().length, 0);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 1);
+    } finally { live.close(); }
+  });
+});
+
+void test("a Gemini read that never settles reaches the hold limit", () => {
+  const reader = new ScriptedPaneReader(); reader.manual = true;
+  const live = world({ reader });
+  try {
+    live.list(busy, gemini); live.list(turn(2), gemini);
+    assert.equal(live.texts().length, 0);
+    live.clock.advance(SHELL_HOLD_MS);
+    assert.equal(live.texts().length, 1);
+  } finally { live.close(); }
+});
+
+void test("a Gemini screen showing a new turn cancels the held notice", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+      reader.settleOldest(readPromptFixture("agy-queued-turn-plain.txt")); await clock.flush();
+      live.clock.advance(SHELL_HOLD_MS);
+      assert.equal(live.texts().length, 0);
+    } finally { live.close(); }
+  });
+});
+
+void test("a screen read started before a Gemini finish cannot release its notice", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(turn(1), gemini);
+      live.list(busy, gemini);
+      live.list(turn(2), gemini);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 0);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      live.list(turn(2), gemini); live.list(turn(2), gemini); live.list(turn(2), gemini);
+      assert.equal(live.texts().length, 0);
+    } finally { live.close(); }
+  });
+});
 
 void test("a delayed failed turn replaces the normal finish notice within two lists", () => {
   let reading: "pending" | "stopped" | "fine" = "pending";

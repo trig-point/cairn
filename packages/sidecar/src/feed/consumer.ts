@@ -381,6 +381,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly paneEndedListeners = new Map<number, PaneEndedListener>();
   private readonly rosterCompleteListeners = new Map<number, RosterCompleteListener>();
   private readonly listListeners = new Map<number, AuthoritativeListListener>();
+  private readonly geminiReadListeners = new Map<number, (nodeId: string, terminalId: string, outcome: ScreenReadOutcome["kind"]) => void>();
   private readonly turns: TurnCompletions;
   private readonly clientSubscriptions = new Map<string, FeedSubscription>();
   private nextListenerId = 1;
@@ -629,6 +630,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return () => {
       this.listListeners.delete(listenerId);
     };
+  }
+
+  public onGeminiRead(listener: (nodeId: string, terminalId: string, outcome: ScreenReadOutcome["kind"]) => void): FeedSubscription {
+    const listenerId = this.nextListenerId++;
+    this.geminiReadListeners.set(listenerId, listener);
+    return () => { this.geminiReadListeners.delete(listenerId); };
   }
 
   /**
@@ -1318,6 +1325,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     this.slashRevisions.clear();
     this.rosterCompleteListeners.clear();
     this.listListeners.clear();
+    this.geminiReadListeners.clear();
     this.clientSubscriptions.clear();
   }
 
@@ -1475,9 +1483,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         const sessionId = machine.inventorySession;
         if (inventory != null && (inventory.sessionId !== sessionId || inventory.sequence <= machine.inventorySequence)) return;
         if (event.open_switches !== undefined) machine.openSwitches = event.open_switches;
+        const previousReads = new Map([...machine.questionPanes].map(([paneId, state]) => [paneId, state.issueGeneration]));
         const rows = this.applyAgentList(machine, event.agents, receivedAt);
         // A position marks an uplink list fresh; a local daemon list has none. A null position is a re-send.
-        if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt);
+        if (inventory !== null && event.fresh !== false) this.publishTurns(machine, event.agents, receivedAt, previousReads);
         if (sessionId === undefined || inventory === null) return;
         const position = inventory ?? { sessionId, sequence: machine.inventorySequence + 1 };
         machine.inventorySequence = position.sequence;
@@ -1615,7 +1624,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     });
   }
 
-  private publishTurns(machine: MachineState, snapshots: readonly RawAgentSnapshot[], receivedAt: string): void {
+  private publishTurns(machine: MachineState, snapshots: readonly RawAgentSnapshot[], receivedAt: string, previousReads: ReadonlyMap<string, number>): void {
     const listed = snapshots.flatMap((snapshot) => {
       const record = present(machine, snapshot.terminal_id);
       return record === undefined ? [] : [{ record, snapshot, key: turnKey(record, snapshot.terminal_id) }];
@@ -1629,10 +1638,23 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const highestSeq = snapshots.flatMap(({ state_change_seq: state, completion_seq: done }) => [state, done])
       .reduce<number | undefined>((max, value) => value === undefined || (max !== undefined && max >= value) ? max : value, undefined);
     const { completed, recovered } = this.turns.list(machine.source.nodeId, machine.generation, rows, complete, { highestSeq, subscribed: this.listListeners.size > 0 });
+    for (const { snapshot, key } of listed) {
+      if (!completed.has(key) || agentKindForSnapshot(snapshot) !== "gemini" || this.questionState === undefined) continue;
+      const pane = machine.questionPanes.get(snapshot.pane_id);
+      if (pane === undefined || !pane.waiting) continue;
+      pane.readOutcome = NOT_READ;
+      pane.hadBadIdleRead = false;
+      if (pane.issueGeneration === previousReads.get(snapshot.pane_id)) {
+        pane.statusSequence += 1;
+        this.issueQuestionRead(machine, pane);
+      }
+    }
     const turns = listed.flatMap(({ record: { message }, snapshot, key }) => message === undefined ? [] : [{
       lane: { occurrenceId: message.occurrenceId, sessionId: message.sessionId, name: message.name, agentName: message.agentName,
         role: message.role, parentRef: message.parentRef },
       terminalId: snapshot.terminal_id, status: snapshot.agent_status, sessionStatus: snapshot.claude_session_status, completed: completed.has(key), recovered: recovered.has(key),
+      geminiScreen: agentKindForSnapshot(snapshot) === "gemini" && this.questionState !== undefined
+        ? machine.questionPanes.get(snapshot.pane_id)?.readOutcome.kind ?? "not-read" : undefined,
     }]);
     const away = [...machine.agents.values()].filter((record) => record.away === true);
     const keys = new Set([...listed.map(({ record }) => record), ...away].map(agentKey));
@@ -2217,12 +2239,20 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         } else {
           this.handleReadQuestionScreen(machine, state, paneText);
         }
+        this.publishGeminiRead(machine, state);
       }
     }
     if (state.readAgain) {
       state.readAgain = false;
       this.issueQuestionRead(machine, state);
     }
+  }
+
+  private publishGeminiRead(machine: MachineState, state: PaneQuestionState): void {
+    if (state.agentKind !== "gemini") return;
+    const record = machine.agents.get(state.agentId);
+    if (record === undefined || record.occurrenceId !== state.occurrenceId) return;
+    for (const listener of this.geminiReadListeners.values()) listener(machine.source.nodeId, record.snapshot.terminal_id, state.readOutcome.kind);
   }
 
   private questionReadStillCurrent(
