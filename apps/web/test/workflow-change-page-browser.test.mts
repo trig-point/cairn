@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { GITHUB_WEB_ORIGIN, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH } from "@cairn/contract";
 import { WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH, WORKFLOW_CHANGE_RETURN_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
 
+import { LOCAL_SIGN_IN_STORAGE_KEY } from "../src/features/transport/localSignIn.ts";
 import { launchBrowser } from "./support/launched-browser.mts";
 import { openWorkflowChanges } from "./support/workflow-changes-page.mts";
 
@@ -41,7 +42,8 @@ void test("a local Send goes to GitHub and posts the returned approval after cle
   await page.route(`**${WORKFLOW_CHANGE_RETURN_API_PATH}`, async (route) => {
     const request = route.request();
     posted.push({ query: new URL(page.url()).search, signIn: (await request.allHeaders())[LOCAL_SIGN_IN_HEADER], body: request.postDataJSON() });
-    await route.fulfill({ json: { changeId: listed.id } });
+    await route.fulfill(posted.length === 1 ? { json: { changeId: listed.id } }
+      : { status: 400, json: { error: "GitHub did not return an approval. Start again." } });
   });
   const before = page.url();
   await page.getByRole("heading", { name: listed.title }).waitFor();
@@ -50,13 +52,18 @@ void test("a local Send goes to GitHub and posts the returned approval after cle
   await page.getByRole("region", { name: "Last send" }).getByText("Sent", { exact: true }).waitFor();
   assert.equal(page.url(), before);
   assert.deepEqual(posted, [{ query: "", signIn, body: { code, state } }]);
+  callback.search = "";
+  await page.goto(callback.href);
+  await page.getByRole("heading", { name: "Workflow changes", exact: true }).or(page.getByRole("alert")).first().waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Workflow changes", exact: true }).count(), 1);
+  assert.equal(posted.length, 1);
 });
 
 void test("a local browser with an ended sign-in clears the approval from the address without posting it", async (context) => {
   const change = await openWorkflowChanges(answers, `/${listed.id}`, {}, "old sign-in");
   context.after(change.close);
   const { page, callback } = change;
-  await page.route(`**${LOCAL_SIGN_IN_PATH}`, (route) => route.fulfill({ status: 401 }));
+  await page.route(`**${LOCAL_SIGN_IN_PATH}`, (route) => route.fulfill({ status: 401, json: { error: LOCAL_SIGN_IN_ENDED_ERROR } }));
   let posted = false;
   await page.route(`**${WORKFLOW_CHANGE_RETURN_API_PATH}`, (route) => { posted = true; return route.abort(); });
   callback.search = new URLSearchParams({ code: "test code", state: "test state" }).toString();
@@ -64,6 +71,7 @@ void test("a local browser with an ended sign-in clears the approval from the ad
   await page.getByRole("alert").or(page.getByRole("heading", { name: "Page not found" })).first().waitFor();
   assert.equal(new URL(page.url()).search, "");
   await page.getByRole("alert").filter({ hasText: "Run cairn open to sign in, then start again." }).waitFor();
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), LOCAL_SIGN_IN_STORAGE_KEY), null);
   assert.equal(posted, false);
 });
 

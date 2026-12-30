@@ -164,7 +164,31 @@ void test("a local approval serves an inert page first and sends only after the 
   assert.equal(at.records()[0]?.result?.outcome, "sent");
   assert.equal(at.records()[0]?.result?.handedBack, true);
   assert.equal(at.exchanges(), 1);
+  assert.equal(at.posted().length, 1);
+  assert.doesNotMatch(at.posted()[0]!.body, / \/workflow-changes(?:\/|$)/u);
   assert.equal(JSON.stringify([at.records(), at.posted(), at.played.said, at.seen]).includes(CODE), false);
+});
+
+void test("a failed running write leaves the approval and its timer available for retry", async (context) => {
+  const at = await host(context, true);
+  const { url } = await at.press();
+  assert.ok(url);
+  const body = { code: CODE, state: new URL(url).searchParams.get("state") };
+  const database = at.changes.database()!;
+  database.exec(`CREATE TEMP TRIGGER refuse_running BEFORE UPDATE ON presses
+    WHEN json_extract(NEW.record, '$.state') = 'running'
+    BEGIN SELECT RAISE(ABORT, 'cannot save running'); END`);
+  const refused = await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, body);
+  assert.equal(refused.status, 503);
+  assert.equal(at.records()[0]?.state, "begun");
+  assert.equal(at.exchanges(), 0);
+  assert.equal(at.played.timers.size, 1);
+  database.exec("DROP TRIGGER refuse_running");
+  assert.equal((await at.call(WORKFLOW_CHANGE_RETURN_API_PATH, body)).status, 200);
+  await at.presses().settled();
+  assert.equal(at.records()[0]?.result?.outcome, "sent");
+  assert.equal(at.exchanges(), 1);
+  assert.equal(at.played.timers.size, 0);
 });
 
 void test("a local return tells a browser without a live sign-in to sign in and start again", async (context) => {

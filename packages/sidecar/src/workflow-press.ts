@@ -214,10 +214,10 @@ export class WorkflowPresses {
     }
     const press = this.presses().find(one => one.id === pending.pressId);
     if (press === undefined || this.presses().some(one => one.state === "running")) return undefined;
-    pending.cancel();
-    this.pending.delete(state);
     const claimed: PressRecord = { ...press, state: "running" };
     this.save(claimed);
+    pending.cancel();
+    this.pending.delete(state);
     this.running = this.run(claimed, pending, code)
       // The record stays "running", which the next start reads as not known.
       .catch((error: unknown) => this.options.diagnostics(new Error("Workflow change press not recorded", { cause: error })));
@@ -336,10 +336,11 @@ export class WorkflowPresses {
       timeZoneName: "short", timeZone: this.options.timeZone });
     const { handedBack, outcome } = press.result;
     // The list page keeps the clearing buttons when the change is gone.
-    const link = `${this.options.origin ?? ""}${WORKFLOW_CHANGES_PAGE_PATH}${handedBack ? `/${press.changeId}` : ""}`;
-    const open = handedBack ? "" : `${WAS_SENT[outcome]} Access may still be open. `;
+    const link = this.options.origin === undefined ? ""
+      : ` ${this.options.origin}${WORKFLOW_CHANGES_PAGE_PATH}${handedBack ? `/${press.changeId}` : ""}`;
+    const open = handedBack ? "" : ` ${WAS_SENT[outcome]} Access may still be open.`;
     const refusal = this.options.asks.post(askIdOf(press), noticeTitle(press.result),
-      `${press.by} pressed Send to GitHub on ${when} for ${press.repository}, branch ${press.branch}. ${open}${link}`);
+      `${press.by} pressed Send to GitHub on ${when} for ${press.repository}, branch ${press.branch}.${open}${link}`);
     if (refusal === undefined) this.save({ ...press, noticed: true });
     else this.options.diagnostics(new Error(`Workflow change ask not posted: ${refusal}`));
   }
