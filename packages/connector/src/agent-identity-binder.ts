@@ -380,8 +380,7 @@ function attachmentUpdates(
   const boundPanes = new Set([...bound.values()].map((agent) => agent.pane_id));
   const updates: (AttachmentUpdate | IdentityHintUpdate)[] = [];
   const goneSince = new Map<string, number>();
-  // The restart leaves Muse out, so a Muse gets no mark of where it was.
-  for (const record of records.filter(({ agentKind }) => agentKind !== "muse")) {
+  for (const record of records) {
     const { cairnAgentId, attached } = record;
     const agent = bound.get(cairnAgentId);
     if (agent !== undefined) {
@@ -434,7 +433,7 @@ function boundMark(record: AgentIdentityRecord, agent: RawAgentSnapshot, geminiH
   const working = agent.agent_status === "unknown" ? attached?.working
     : agent.agent_status === "working" || agent.agent_status === "blocked";
   const marked = attached?.otherSession === true;
-  const away = record.agentKind === "gemini" && (geminiAway(record, agent.terminal_id, geminiHeld, true) ?? marked);
+  const away = (record.agentKind === "gemini" || record.agentKind === "muse") && (geminiAway(record, agent.terminal_id, geminiHeld, true) ?? marked);
   const { cwd, agentFolder } = markFolders(record.agentKind, agent, attached);
   if (!cwd || (cwd === attached?.cwd && agentFolder === attached.agentFolder && working === attached.working && away === marked)) return [];
   const tried = attached?.tried;
@@ -452,7 +451,7 @@ function paneMove(record: AgentIdentityRecord, paneId: string | undefined): read
 function otherSessionNote(record: AgentIdentityRecord, attached: NonNullable<AgentIdentityRecord["attached"]>,
   agents: readonly RawAgentSnapshot[], rotating: ReadonlySet<string>, geminiHeld: GeminiHeld): readonly AttachmentUpdate[] {
   const { cairnAgentId } = record;
-  const otherSession = record.agentKind === "gemini" ? geminiAway(record, record.lastBoundTerminalId, geminiHeld, false)
+  const otherSession = record.agentKind === "gemini" || record.agentKind === "muse" ? geminiAway(record, record.lastBoundTerminalId, geminiHeld, false)
     : !rotating.has(cairnAgentId) && listsAnotherSession(record, agents);
   if (otherSession === undefined || otherSession === (attached.otherSession === true)) return [];
   const mark = { ...attached };

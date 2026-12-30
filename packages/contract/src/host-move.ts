@@ -12,6 +12,7 @@ import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECO
 export const HOST_MOVE_FILE_NAME = "host-move.json";
 /** The sidecar saves the operator's yes here, and the move program picks it up. Only that program writes the record. */
 export const HOST_MOVE_YES_FILE_NAME = "host-move-yes.json";
+export const HOST_MOVE_VIEW_FILE_NAME = "host-move-view.json";
 export const MOVE_PLAN_VALID_MILLISECONDS = 10 * 60_000;
 export const MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS = PROGRAM_RUN_SEEN_EVERY_MILLISECONDS;
 /** Three missed writes: the program no longer waits, so a yes would start nothing. */
@@ -27,8 +28,10 @@ const hostMoveSchema = z.strictObject({
 });
 /** `digest` names the plan that was on the screen; `by` and `how` go into the record's entry. */
 const moveYesSchema = z.strictObject({ version: z.literal(1), digest: digestSchema, by: z.string().min(1), how: z.enum(["button", "terminal"]), at: z.iso.datetime() });
+const moveViewFileSchema = z.strictObject({ version: z.literal(1), plan: movePlanSchema, at: z.iso.datetime(), runId: z.string().min(1), accepted: z.literal(true).optional() });
 export type HostMove = Omit<z.infer<typeof hostMoveSchema>, "version">;
 export type MoveYes = Omit<z.infer<typeof moveYesSchema>, "version">;
+export type SavedMoveView = Omit<z.infer<typeof moveViewFileSchema>, "version">;
 
 const pathOf = (name: string, environment: ConfigEnvironment) => join(dirname(resolveHostRecordPaths(environment).recordPath), name);
 
@@ -47,9 +50,14 @@ export const saveMoveYes = (yes: MoveYes, environment: ConfigEnvironment = proce
   save(HOST_MOVE_YES_FILE_NAME, moveYesSchema, yes, environment);
 export const readMoveYes = (environment: ConfigEnvironment = process.env): Promise<MoveYes | undefined> =>
   readHostFile(pathOf(HOST_MOVE_YES_FILE_NAME, environment), moveYesSchema);
+export const saveMoveView = (view: SavedMoveView, environment: ConfigEnvironment = process.env): Promise<void> =>
+  save(HOST_MOVE_VIEW_FILE_NAME, moveViewFileSchema, view, environment, { flushFolder: true });
+export const readSavedMoveView = (environment: ConfigEnvironment = process.env): Promise<SavedMoveView | undefined> =>
+  readHostFile(pathOf(HOST_MOVE_VIEW_FILE_NAME, environment), moveViewFileSchema);
 
 export const removeHostMove = (environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(pathOf(HOST_MOVE_FILE_NAME, environment));
 export const removeMoveYes = (environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(pathOf(HOST_MOVE_YES_FILE_NAME, environment));
+export const removeMoveView = (environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(pathOf(HOST_MOVE_VIEW_FILE_NAME, environment));
 
 /** What a yes is bound to. Busy and unsaved files change every few seconds on a full fleet, so with them no yes would ever count. */
 export function movePlanDigest(plan: MovePlan): string {
@@ -68,6 +76,14 @@ export const MOVE_PIPE_PATH = "/connector/move/v1/pipe";
 export const MOVE_PIPE_MESSAGE_BYTES = 64 * 1024;
 /** Carries the receiver's key. The tunnel writes addresses into its log, so the key stays out of the address. */
 export const MOVE_PIPE_KEY_HEADER = "x-cairn-move-key";
+
+export const MOVE_SEAL_KEY_BYTES = 32;
+export const MOVE_SEAL_CHUNK_BYTES = 1024 ** 2;
+export const MOVE_SEAL_TAG_BYTES = 16;
+export const MOVE_SEAL_CHUNK_HEADER_BYTES = 5;
+export const MOVE_SEAL_FRAME_BYTES = MOVE_SEAL_CHUNK_BYTES + MOVE_SEAL_CHUNK_HEADER_BYTES + MOVE_SEAL_TAG_BYTES;
+export const MOVE_SEAL_CHECKPOINT_BYTES = 8 + MOVE_SEAL_KEY_BYTES;
+export const MOVE_SEAL_VERSION = "cairn-move-seal-v1";
 
 const questionNumberSchema = z.int().positive();
 const saveSchema = z.strictObject({ role: machineRoleSchema, number: recordNumberSchema }).nullable();

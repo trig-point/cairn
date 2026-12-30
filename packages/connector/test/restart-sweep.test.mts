@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { RESTART_UNFINISHED_REASONS } from "@cairn/contract";
-import { AGENT_SWITCH_REFUSALS, GEMINI_GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
+import { AGENT_SWITCH_REFUSALS, GEMINI_GATEWAY_ROUTE_LABEL, MUSE_GATEWAY_REFUSALS, MUSE_UNCHECKED_REFUSALS } from "@cairn/contract/fleet";
 import { parseConnectorFrame, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
@@ -37,6 +37,7 @@ import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
 import { geminiElsewhereOnWindows, geminiIsBack } from "../src/gemini-restart.ts";
+import { museRefusalVerdict } from "../src/muse-restart.ts";
 import { runAgentSwitch } from "../src/agent-switch-action.ts";
 import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
@@ -2670,4 +2671,80 @@ void test("a Codex start that fails and leaves the shell in front is never done,
   await made.list([shellPane()]);
   assert.deepEqual(await made.standing(), ["stopped", "start-unconfirmed", undefined]);
   assert.equal(made.state.started.length, 1);
+});
+
+void test("Muse restart verdict covers every fixed cause and distinguishes unread from held", () => {
+  const retry = {
+    "Fleet mode change pending.": "mode change pending",
+    "Model gateway unreachable.": "gateway unreachable",
+    "Muse gateway port not ready.": "gateway port not ready",
+    "Herdr's restore setting could not be checked.": "Herdr config unchecked",
+    "Could not check whether that Muse conversation is running": "lock unreadable",
+  };
+  const final = [
+    "Gateway route missing.", "Fleet gateway choice is not known.", "Gateway agent kinds are unreadable.",
+    "Gateway route does not match fleet mode.", "Fleet mode record unreadable.",
+    "Gateway lacks gemini; rerun the gateway install with gemini.", "Muse is not served by the gateway.",
+    "Gateway rejected this machine's key.", "Gateway refused the Muse start.", "Cairn could not write agy's gateway settings.",
+    "Update Cairn to use this agy version.", "agy path is not registered.", "agy was never opened on this machine.",
+    "Gateway key missing.", "Gateway key file is not private.", "Herdr still restores agents itself.",
+    "Muse gateway needs macOS, Linux or Windows.", "This pane's shell can't take Muse's settings.",
+    "Install Antigravity in its default folder.", "Muse gateway start refused.", "Gemini gateway resume unavailable",
+    "Gemini gateway ACP unavailable", "Muse gateway route changed.", "Gemini gateway launch receipt unavailable",
+    "Gemini gateway marked launch unavailable", "Gemini gateway agy executable unavailable", "Gemini gateway agy resolved to a script",
+    "Conversation runs on the gateway.", "Conversation runs on its own sign-in.", "Gateway conversation was not recorded.",
+    "Conversation records cannot be read.",
+  ];
+  const sentences = new Set([...Object.values(MUSE_GATEWAY_REFUSALS), MUSE_UNCHECKED_REFUSALS.resume]);
+  assert.deepEqual(sentences, new Set([...Object.keys(retry), ...final]));
+  for (const [cause, reason] of Object.entries(retry)) {
+    assert.deepEqual(museRefusalVerdict("launch-precondition-failed", cause), { retry: true, reason });
+    assert.ok(RESTART_UNFINISHED_REASONS.includes(reason));
+  }
+  for (const cause of final) assert.deepEqual(museRefusalVerdict("launch-precondition-failed", cause), { retry: false, reason: cause });
+  assert.deepEqual(museRefusalVerdict("session-live", undefined), { retry: false, reason: "another session" });
+});
+
+void test("Muse restarts the rotated conversation past a stale pane session after an unread lock clears", async (context) => {
+  const tuple = { agent: "muse", source: "herdr:muse", kind: "id", value: sessionOf(2) };
+  const muse = record(1, { agentKind: "muse", tuple, permissionMode: "bypass", launchSettings: { permissionMode: "bypass" } });
+  const restored = pane(1, { session: { ...tuple, value: sessionOf(1) } });
+  let held: boolean | undefined;
+  const options = { allowBypass: false, muse: { back: () => Promise.resolve(false as const), held: () => Promise.resolve(held) } };
+  const made = await rig(context, [muse], options);
+  await made.list([restored]);
+  await made.list([restored]);
+  assert.deepEqual([made.state.started.length, made.reasons()], [0, ["lock unreadable"]]);
+  held = false;
+  made.state.now += 60_000;
+  await made.list([restored]);
+  const [target] = made.state.started;
+  assert.equal(target?.kind, "muse");
+  assert.equal(target?.name, muse.lastName);
+  assert.equal(target?.sessionId, tuple.value);
+  assert.equal(await target?.stillFree?.(), true);
+  held = true;
+  assert.equal(await target?.stillFree?.(), false);
+  held = undefined;
+  assert.equal(await target?.stillFree?.(), undefined);
+  const restoreOff = await rig(context, [muse], options, "[session]\nresume_agents_on_restore = true\n");
+  await restoreOff.list([restored]);
+  assert.equal(restoreOff.state.started.length, 0);
+});
+
+void test("an unread Muse lock at switch admission leaves it waiting with the lock reason", async context => {
+  let lockReadable = true;
+  const muse = record(1, { agentKind: "muse", lastBoundTerminalId: "new-1",
+    tuple: { agent: "muse", source: "herdr:muse", kind: "id", value: sessionOf(1) } });
+  const made = await switchRig(context, goneSwitch({ permissionMode: "default" }), {
+    muse: { held: () => Promise.resolve(lockReadable ? false : undefined), back: () => Promise.resolve(false) },
+    resume: async target => {
+      lockReadable = false;
+      const status = await target.readyLine?.();
+      assert.equal(status, "busy");
+      throw new LocalResumeRefusal("The shell is not ready for the line.", "source-held", true);
+    },
+  }, [muse]);
+  await made.list([shellPane()]);
+  assert.deepEqual(await made.standing(), ["waiting", undefined, "lock unreadable"]);
 });

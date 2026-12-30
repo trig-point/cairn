@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { appendFile, chmod, cp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { appendFile, chmod, cp, mkdir, open, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { EventEmitter, once } from "node:events";
@@ -8,7 +8,7 @@ import { hostname } from "node:os";
 import { loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { endMoveByHand } from "@cairn/contract/program-run";
-import { configSchema, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
+import { configSchema, resolveDispatchRosterPath, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { setImmediate } from "node:timers";
 import type WebSocket from "ws";
@@ -36,7 +36,7 @@ import { fileSymlinkSkip, linkDirectory } from "../../../test-support/symlink.mt
 import { receiptPath } from "@cairn/contract/install-receipt";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeAttachedRecords } from "./support/attached-records.mts";
-import { herdrUpgradeLockPath, HerdrRestoreGate } from "@cairn/connector";
+import { herdrUpgradeLockPath, HerdrRestoreGate, readAgentIdentities, recordAgentIdentity, resolveAgentIdentitiesPath } from "@cairn/connector";
 import type { AgentNotBack, AgentRestartsResult } from "@cairn/contract/fleet";
 import { memberHerdrRestore } from "../src/member-herdr-restore.ts";
 
@@ -1549,3 +1549,66 @@ void test("an uninstall that keeps the config still puts Herdr's restore setting
   await runUninstallCommand(["--yes"], memberUninstallContext(fixture));
   assert.equal(await readFile(herdrConfig, "utf8"), off.replace("= false", "= true"));
 }));
+
+void test("the first Muse upgrade records an attached lane only from a held registry file", { skip: process.platform !== "darwin" }, async context => {
+  const { fixture } = await upgradeUnderAgents(context, agents => agents, []);
+  const saved = configSchema.parse(await config(fixture));
+  const environment = fixture.context.environment;
+  const identities = resolveAgentIdentitiesPath(resolveDispatchRosterPath(saved.fleet.dispatchRosterPath, environment));
+  const muse = attachedAgent("muse-worker", "w1:p5", "muse", fixture.paths.home);
+  const cairnAgentId = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c75";
+  const write = await recordAgentIdentity(identities, { cairnAgentId, herdrSession: "default", agentKind: "muse",
+    tuple: muse.agent_session, launchId: "old-launch", launchPaneId: muse.pane_id, launchTerminalId: muse.terminal_id }, []);
+  assert.equal(write.kind, "recorded");
+  const dataHome = join(fixture.paths.home, "muse-data");
+  const registry = join(dataHome, "muse", "runtime", "muse", "sessions", `${muse.agent_session.value}.json`);
+  await mkdir(dirname(registry), { recursive: true });
+  await writeFile(registry, JSON.stringify({ process_generation_hint: `pid=${process.pid}` }));
+  const output: string[] = [];
+  const herdrRead: MemberHerdrRead = async (method, paneId) => {
+    if (method === "pane.get") return { pane: muse };
+    if (method === "pane.process_info") return { process_info: { foreground_processes: [{ pid: process.pid,
+      argv: ["muse-bin-1.5.5-R11585.1", "--base-url", "http://127.0.0.1:18317/v1"] }] } };
+    return await restoredHerdr([muse])(method, paneId);
+  };
+  const make = (platform: NodeJS.Platform) => memberHerdrRestore({ paths: fixture.paths, priorText: readFileSync(fixture.paths.configPath, "utf8") },
+    saved, { ...fixture.context, platform, environment: { ...environment, XDG_DATA_HOME: dataHome }, print: line => output.push(line), herdrRead })!;
+  const mark = async () => {
+    const stored = await readAgentIdentities(identities);
+    assert.equal(stored.kind, "ok");
+    return stored.records.find(record => record.cairnAgentId === cairnAgentId);
+  };
+  const unread = make("darwin");
+  await writeFile(registry, "{");
+  const unreadHandle = await open(registry);
+  try {
+    assert.equal(await unread.prepare(true, true), undefined);
+    assert.ok(output.includes(`Muse in ${muse.pane_id} could not be checked.`));
+    assert.equal((await mark())?.attached, undefined);
+  } finally {
+    unread.release();
+    await unreadHandle.close();
+  }
+  output.length = 0;
+  await writeFile(registry, JSON.stringify({ process_generation_hint: `pid=${process.pid}` }));
+  const restore = make("darwin");
+  const handle = await open(registry);
+  try {
+    assert.equal(await restore.prepare(true, true), undefined);
+    const checked = await mark();
+    assert.equal(checked?.lastBoundTerminalId, muse.terminal_id);
+    assert.equal(checked?.lastName, muse.name);
+    assert.deepEqual(checked?.attached, { cwd: muse.cwd, working: false });
+    assert.ok(!output.some(line => line.startsWith("muse-worker in ")));
+  } finally {
+    restore.release();
+    await handle.close();
+  }
+  const unsupported = make("linux");
+  try {
+    assert.equal(await unsupported.prepare(true, true), undefined);
+    assert.ok(output.includes(`muse-worker in ${muse.pane_id} comes back as a shell (session ${muse.agent_session.value}).`));
+  } finally {
+    unsupported.release();
+  }
+});

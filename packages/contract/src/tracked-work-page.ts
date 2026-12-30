@@ -54,6 +54,7 @@ const keelNoteSchemas = [
   zod.object({ code: zod.literal("task-without-ticket"), task: taskNumber }).strict(),
   zod.object({ code: zod.literal("keel-ticket-not-member"), task: taskNumber, ticket: label(200) }).strict(),
   zod.object({ code: zod.literal("task-state-disagrees"), task: taskNumber, subject: externalRefSchema, checked: zod.boolean() }).strict(),
+  zod.object({ code: zod.literal("wait-missing-from-keel"), task: taskNumber, subject: externalRefSchema, ticket: label(200), trigger: zod.literal(true).optional() }).strict(),
   zod.object({ code: zod.literal("dependency-disagrees"), task: taskNumber, ticket: label(200), blocker: label(200), planHasReverse: zod.boolean() }).strict(),
 ] as const;
 

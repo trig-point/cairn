@@ -83,7 +83,7 @@ export async function readMuseSessionVersion(
 }
 
 /** `cutOff`: the time limit ended this reading with older records still unread. */
-export type MuseSessionReading = MuseRecordedLaunch & Readonly<{ mode?: MuseRecordedMode; cutOff?: true }>;
+export type MuseSessionReading = MuseRecordedLaunch & Readonly<{ mode?: MuseRecordedMode; cutOff?: true; missing?: true }>;
 
 /** `unread`: the newest permission record lacks a field, so no older one stands in. */
 type MuseRecordedMode = "bypass" | "default" | "unread";
@@ -110,7 +110,7 @@ export function museSessionLaunchReader(options: Readonly<{ museHome: string; li
   const sessions = new Map<string, Progress>();
   return async (target) => {
     const filePath = await sessionFilePath(target, options.museHome);
-    if (filePath === undefined) return {};
+    if (filePath === undefined) return options.seeks === "mode" ? { missing: true } : {};
     const { size } = await stat(filePath);
     let progress = sessions.get(filePath);
     if (progress === undefined || size < progress.end) {
