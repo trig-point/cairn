@@ -1801,6 +1801,56 @@ void test("a journal-less sign-in restore still retries after an interrupted min
   assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
 });
 
+void test("a partial step line does not swallow a restore wait or block the next wake", async (context) => {
+  const { paths, recordPath } = await cutOff(context, "begun", true);
+  const digest = goDigestOf(paths), plan = planOf(paths);
+  const log = join(paths.receipts.run, `${digest}.steps.jsonl`);
+  rmSync(paths.go, { force: true });
+  const refusal = { code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Restore is busy." };
+  const fake = fakeIo({ code: 0 }, { restoreAdmission: refusal, child: args => {
+    if (args[2] === "restore") rmSync(plan);
+    return undefined;
+  } });
+  fake.io.releasePaths = { releases: join(paths.root, "releases"), recordPath };
+  assert.equal(await runner.scheduledUpdate(paths, false, fake.io), 1);
+  const partial = '{"step":"rollback-';
+  appendFileSync(log, partial);
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 1);
+  const lines = readFileSync(log, "utf8").trimEnd().split("\n");
+  assert.equal(lines.at(-2), partial);
+  assert.equal((JSON.parse(lines.at(-1)!) as { step: string }).step, "resume-waiting");
+  appendFileSync(log, partial + "\n" + JSON.stringify({ step: "rollback-stop" }) + "\n");
+  fake.io.restoreAdmission = () => Promise.resolve({ code: 0, stdout: HOST_STATE_RESTORE_READY, timedOut: false });
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 0);
+  assert.equal(existsSync(plan), false);
+});
+
+void test("a transient task read failure keeps a waiting sign-in restore armed", async (context) => {
+  const { paths, recordPath } = await cutOff(context, "begun", true);
+  const plan = planOf(paths);
+  rmSync(paths.go, { force: true });
+  const fake = fakeIo({ code: 0 }, {
+    restoreAdmission: { code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Restore is busy." },
+    child: args => { if (args[2] === "restore") rmSync(plan); return undefined; },
+  });
+  fake.io.releasePaths = { releases: join(paths.root, "releases"), recordPath };
+  const read = fake.io.powershell;
+  let unavailable = false;
+  fake.io.powershell = (script, env, timeout) => unavailable && script.includes("update=")
+    ? Promise.reject(new Error("Task Scheduler did not answer.")) : read(script, env, timeout);
+  const recovery = () => fake.scripts.findLast(({ env }) => env.CAIRN_RECOVERY_ENABLE !== undefined)?.env.CAIRN_RECOVERY_ENABLE;
+  assert.equal(await runner.scheduledUpdate(paths, false, fake.io), 1);
+  unavailable = true;
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 1);
+  assert.match(reasonsIn(paths).join("\n"), /Task Scheduler did not answer/u);
+  assert.equal(recovery(), "1");
+  unavailable = false;
+  fake.io.restoreAdmission = () => Promise.resolve({ code: 0, stdout: HOST_STATE_RESTORE_READY, timedOut: false });
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 0);
+  assert.equal(existsSync(plan), false);
+  assert.equal(recovery(), "0");
+});
+
 void test("journal-less restore check failure keeps the earlier receipt and names the saved restore command", async (context) => {
   const { paths, resume } = await cutOff(context, "begun", true);
   const digest = goDigestOf(paths), file = join(paths.receipts.run, `${digest}.json`);

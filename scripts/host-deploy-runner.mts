@@ -11,7 +11,7 @@
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -2529,6 +2529,16 @@ function retireOrRecord(paths: Paths, digest: string, folders: string[], active:
   }
 }
 
+function appendStepLine(path: string, line: string): void {
+  const file = openSync(path, "a+");
+  try {
+    const { size } = fstatSync(file);
+    const last = Buffer.alloc(1);
+    const needsBreak = size > 0 && readSync(file, last, 0, last.length, size - 1) === last.length && last.toString() !== "\n";
+    appendFileSync(file, `${needsBreak ? "\n" : ""}${line}\n`);
+  } finally { closeSync(file); }
+}
+
 /** Appends each step to the steps log and writes the one receipt, in the folders where the go file's mode is polled. */
 function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undefined, receipt: Record<string, unknown>,
   journal?: () => UpdateJournalHandle | undefined) {
@@ -2536,7 +2546,7 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
   const folders = mode === undefined ? [paths.receipts.run, paths.receipts.dry] : [paths.receipts[mode]];
   const step = (name: string, fields?: Record<string, unknown>): void => {
     receipt.step = name;
-    for (const folder of folders) appendFileSync(join(folder, `${digest}.steps.jsonl`), `${JSON.stringify({ step: name, at: new Date().toISOString(), ...fields })}\n`);
+    for (const folder of folders) appendStepLine(join(folder, `${digest}.steps.jsonl`), JSON.stringify({ step: name, at: new Date().toISOString(), ...fields }));
     journal?.()?.step(name, fields);
   };
   const finish = async (outcome: ReceiptOutcome, reason?: string, over = false): Promise<number> => {
@@ -3091,7 +3101,8 @@ export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo 
       if (pending !== undefined && (!wake || restoreWasWaiting(paths, pending))) {
         code = await resumeRestore(paths, io, { locked: true });
       }
-      await setRecoveryTask(code === HOST_STATE_RESTORE_WAIT_EXIT_CODE, io);
+      const waiting = code === HOST_STATE_RESTORE_WAIT_EXIT_CODE || (pending !== undefined && restoreWasWaiting(paths, pending));
+      await setRecoveryTask(waiting, io);
       return code === HOST_STATE_RESTORE_WAIT_EXIT_CODE ? 1 : code;
     }
     code = await runGo(paths, steps, io, { locked: true, io });
@@ -3112,7 +3123,12 @@ function restoreWasWaiting(paths: Paths, digest: string): boolean {
   lines.pop();
   for (const line of lines.reverse()) {
     if (line.trim() === "") continue;
-    const { step } = JSON.parse(line) as { step?: string };
+    let step: unknown;
+    try { step = (JSON.parse(line) as { step?: unknown } | null)?.step; }
+    catch (error) {
+      if (error instanceof SyntaxError) continue;
+      throw error;
+    }
     if (step === RESTORE_WAIT_STEP) return true;
     if (step === "resumed" || step === "resume-failed") return false;
   }
