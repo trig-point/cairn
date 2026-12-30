@@ -1,5 +1,5 @@
-import { earlierTasks, isTriggerWaitsFor } from "@cairn/contract/keel";
-import { KEEL_NOT_FOUND, scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { earlierTasks } from "@cairn/contract/keel";
+import { isTriggerWaitsFor, KEEL_NOT_FOUND, scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, issueKeyOf, refKey, type IssueKey, type ItemEvidence, type ResolvedTask, type ResolvePlan } from "./tracked-work-state.ts";
 import type { BlockerState } from "./tracked-work-readiness.ts";
 
@@ -135,7 +135,7 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
     !task.checked && isOpen(member.category) && task.waitsFor === undefined && member.descriptionWait != null
     && unavailableRead("membership", membership, input) === null
       ? [{ code: "wait-missing-from-keel", task: task.task, issueRef: member.issueRef, ticket: member.identifier,
-        ...(member.descriptionWaitKind === "trigger" || isTriggerWaitsFor(member.descriptionWait) ? { trigger: true } : {}) }] : [];
+        ...(member.descriptionWaitKind === "trigger" || (member.descriptionWaitKind === undefined && isTriggerWaitsFor(member.descriptionWait)) ? { trigger: true } : {}) }] : [];
   const notes = tasks.flatMap((task): KeelNote[] => {
     if (task.name === null) return task.checked || task.noPr !== null || task.waitsFor !== undefined ? [] : [{ code: "task-without-ticket", task: task.task }];
     if (task.doubled) return [];

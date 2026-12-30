@@ -79,6 +79,12 @@ void test("an open ticket wait missing from the plan gives a note", () => {
   assert.deepEqual(check(rows, AGREED_MEMBERS, { resolved }), [{ code: "wait-missing-from-keel", task: "1.3", issueRef: ref("CAI-3"), ticket: "CAI-3" }]);
 });
 
+void test("an explicit wait kind is not overridden by a trigger in its words", () => {
+  const waiting = { ...member("CAI-3", "unstarted"), descriptionWait: "Trigger: foo", descriptionWaitKind: "wait" as const };
+  assert.deepEqual(check([...AGREED_TASKS, task("1.3", "CAI-3")], [...AGREED_MEMBERS, waiting]),
+    [{ code: "wait-missing-from-keel", task: "1.3", issueRef: ref("CAI-3"), ticket: "CAI-3" }]);
+});
+
 void test("a trigger-gated wait gives a Known issues note for stored and newly read waits", () => {
   const waits = [{ descriptionWait: "demand", descriptionWaitKind: "trigger" as const }, ...["Trigger: demand", "Its trigger: demand", "**Trigger:** demand", "**Trigger**: demand"]
     .map((descriptionWait) => ({ descriptionWait }))];

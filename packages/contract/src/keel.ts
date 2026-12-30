@@ -3,7 +3,7 @@ import { isNode, parseDocument } from "yaml";
 import { z as zod } from "zod";
 import { planKeel, walkDependenciesFirst, type KeelMember, type KeelPlan } from "./keel-plan.ts";
 import {
-  CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, KEEL_SECTION_TITLE_MAX, KEEL_TASK_TEXT_MAX, KEEL_TASK_TITLE_CUT, KEEL_TICKET_KEY, KEEL_WAITS_FOR_MAX, ticketClassSchema, type TicketClass,
+  CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, isTriggerWaitsFor, KEEL_SECTION_TITLE_MAX, KEEL_TASK_TEXT_MAX, KEEL_TASK_TITLE_CUT, KEEL_TICKET_KEY, KEEL_WAITS_FOR_MAX, ticketClassSchema, type TicketClass,
 } from "./tracked-work.ts";
 
 export type { KeelMember } from "./keel-plan.ts";
@@ -25,7 +25,6 @@ const LINE_ENDING = /\r\n|\r|\n/u;
 // Line breaks are checked before trimming, which would otherwise remove leading or trailing ones undetected.
 const oneLine = (max: number) => zod.string().regex(/^[^\r\n]*$/u).trim().min(1).max(max);
 const taskId = zod.string().regex(TASK_ID);
-export const isTriggerWaitsFor = (value: string): boolean => /^(?:\*\*(?:its[ \t]+)?trigger(?::\*\*|\*\*:)|(?:its[ \t]+)?trigger:)/iu.test(value.trim());
 const keelBlockSchema = zod.strictObject({
   version: zod.literal(1),
   next: zod.array(taskId).nullish().transform((next) => next ?? []),

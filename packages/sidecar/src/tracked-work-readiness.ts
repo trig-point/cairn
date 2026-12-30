@@ -36,6 +36,7 @@ export type ReadinessVerdict =
 
 const WAIT_PREFIX = /^(?:waits for|trigger):(.*)$/iu;
 const LEAD_MARKS = /^(?:(?:[>#]+|[-*+]|\d{1,9}[.)])[ \t]+)+/u;
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/u;
 
 const stripLine = (line: string): string => unmarked(line.trim().replace(LEAD_MARKS, "")).replace(LEAD_MARKS, "").trim();
 
@@ -62,11 +63,12 @@ function waitSectionIndex(lines: readonly string[], start: number): number {
       if (close !== undefined && close[0] === fence[0] && close.length >= fence.length) fence = null;
       continue;
     }
-    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    const marker = FENCE_OPEN.exec(line)?.[1];
     if (marker !== undefined) {
       fence = marker;
       continue;
     }
+    if (/^ {0,3}#{1,6}[ \t]+/u.test(line) && WAIT_PREFIX.test(stripLine(line))) return index;
     if (/^(?:\*\*(?:waits for|trigger)(?::\*\*|\*\*:)(?:[ \t]+.*)?|(?:waits for|trigger):)[ \t]*$/iu.test(line)) return index;
   }
   return -1;
@@ -81,7 +83,7 @@ function readDescriptionWait(description: string | null): Readonly<{ words: stri
   const lines = description.split(/\r?\n/u);
   let firstIndex = afterMetadata(lines);
   if (firstIndex === -1) return null;
-  let match = WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
+  let match = FENCE_OPEN.test(lines[firstIndex]!) ? null : WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
   if (match === null) {
     firstIndex = waitSectionIndex(lines, firstIndex);
     if (firstIndex === -1) return null;
@@ -92,7 +94,7 @@ function readDescriptionWait(description: string | null): Readonly<{ words: stri
   const sameLine = match[1]!.trim();
   if (sameLine !== "") return { words: boundWords(sameLine), kind };
   for (const later of lines.slice(firstIndex + 1)) {
-    if (/^ {0,3}(?:`{3,}|~{3,}|#{1,6}[ \t])/u.test(later)) break;
+    if (FENCE_OPEN.test(later) || /^ {0,3}#{1,6}[ \t]/u.test(later)) break;
     const cleaned = stripLine(later);
     if (cleaned !== "") return { words: boundWords(cleaned), kind };
   }

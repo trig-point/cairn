@@ -1079,6 +1079,18 @@ void test("a review state added after a round first read the states is read agai
   assert.equal(calls.filter((call) => call.name === "WorkspaceStates").length, 3);
 });
 
+void test("a leading code fence is not a wait label", () => {
+  for (const description of ["~~~~Trigger: example", "```Trigger: example"]) {
+    assert.equal(parseDescriptionWait(description), null, description);
+  }
+});
+
+void test("wait headings after an introduction hold the ticket", () => {
+  for (const heading of ["## Waits for:", "### Trigger:", "## **Waits for:**", "### **Trigger**:"]) {
+    assert.equal(parseDescriptionWait(`Introduction.\n${heading}\nnext deploy`), "next deploy", heading);
+  }
+});
+
 void test("membership reads retain wait kind while preserving words across refresh and reset", async () => {
   const source = (description: string) => ({ issues: [issue("a", "backlog")], details: { a: { description } },
     teamStates: { [String((issue("a").team as { id: string }).id)]: ["state-backlog"] } });
