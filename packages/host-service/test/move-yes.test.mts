@@ -9,7 +9,7 @@ import { resolveFleetStateLockPaths, resolveFleetStatePath, resolveMachineReport
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { movePlanDigest, readHostMove, readMoveYes, saveMoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
-import type { ProgramStep } from "../src/program-run.ts";
+import type { MovePreparationStep } from "../src/move-record.ts";
 import { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesPort } from "../src/move-yes.ts";
 import { SERVER_LOCK_COMMAND } from "../src/reported-machines.ts";
 import { tryTakeRunLock } from "../src/run-lock.ts";
@@ -22,7 +22,7 @@ const iso = (time: number) => new Date(time).toISOString();
 const digest = ({ madeAt, copyCheckedAt, to }: Plan) => JSON.stringify([madeAt, copyCheckedAt, to]);
 
 type State = { now: number; to: string; busy: number; refusal: string | undefined; shown: ShownPlan<Plan> | undefined; yes: Yes | undefined; saved: ShownPlan<Plan>[]; lines: string[] };
-type Host = Readonly<{ state: State; sayYes: () => void; step: ProgramStep }>;
+type Host = Readonly<{ state: State; sayYes: () => void; step: MovePreparationStep }>;
 
 /** One host with its files; time passes only in the step's own waits. `each` runs at every look and may act as the operator. */
 function host(each: (made: Host, seconds: number) => void, before: Partial<{ shown: ShownPlan<Plan>; yes: Yes }> = {}) {
@@ -56,6 +56,21 @@ void test("a fresh yes for the shown plan ends the waiting and stays, with the p
   assert.ok(state.yes !== undefined && state.shown !== undefined);
   await step.undo();
   assert.deepEqual([state.yes, state.shown], [undefined, undefined]);
+});
+
+void test("a go-back requested during the final approval check prevents accepting the yes", async () => {
+  const plan = { madeAt: iso(START), copyCheckedAt: iso(START), to: "new", busy: 0 };
+  let requested = false;
+  const step = waitForYesStep({
+    draft: () => { requested = true; return Promise.resolve(plan); },
+    keep: () => plan, digest,
+    readShown: () => Promise.resolve({ plan, seenAt: iso(START) }),
+    saveShown: () => Promise.resolve(),
+    readYes: () => Promise.resolve({ digest: digest(plan), at: iso(START) }),
+    removeYes: () => Promise.resolve(), removeShown: () => Promise.resolve(),
+  }, () => undefined, { now: () => START, wait: () => Promise.reject(new Error("unexpected wait")) });
+  await assert.rejects(step.run(() => requested ? Promise.reject(new Error("go-back requested")) : Promise.resolve()), /go-back requested/u);
+  assert.equal(await step.isDone(), false);
 });
 
 void test("a check every 10 seconds renews only seenAt and what a yes isn't bound to, and a new plan comes with a change or before the 10 minutes are over", async () => {

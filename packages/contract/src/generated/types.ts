@@ -1636,12 +1636,95 @@ export type TrackedWorkPullRequestGetMessage = {
   requestId: string;
   version: "1";
   repository: string;
-  number: number;
+  number?: number | undefined;
+  includeOpenPullRequests?: boolean | undefined;
 };
 
 export type TrackedWorkPullRequestResultMessage = {
   type: "tracked-work.pull-request.result";
   requestId: string;
+  openPullRequests?: {
+    lastGoodAt: string | null;
+    failure: string | null;
+    pulls: Array<{
+      number: number;
+      head: string;
+      base: string;
+      changedAt: string;
+      bundle: boolean;
+      mayMerge?: {
+        answer: "may-merge" | "waits";
+        ruleVersion: number;
+        factsAt: string;
+        watchingOnly: true;
+        note: string;
+        reasons: Array<{
+          kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "readiness";
+          missing: string;
+          owner: "pull-request-agent" | "orchestrator" | "github-ci";
+          check?: {
+            name: string;
+            app: number | null;
+            answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+            reason?: string | undefined;
+            checkRun?: number | undefined;
+            workflowRun?: number | undefined;
+          } | undefined;
+          reviewState?: "held" | "findings-not-recorded" | "not-recorded" | "no-result" | "not-read" | undefined;
+          reviewed?: string | undefined;
+          findings?: Array<{
+            commit: string;
+            round: string;
+            id: string;
+            summary: string;
+            critical?: boolean | undefined;
+            touches?: Array<"security" | "keys" | "money" | "concurrency" | "data-migration"> | undefined;
+            ticket?: string | undefined;
+            ground?: string | undefined;
+          }> | undefined;
+          openHolds?: Array<{
+            machine: string;
+            runId: string;
+            commit: string;
+            reviewer: string;
+          }> | undefined;
+          unrecordedRuns?: Array<{
+            machine: string;
+            runId: string;
+            commit: string;
+          }> | undefined;
+          repair?: {
+            result: "pass" | "fail" | "not-checked" | "not-read" | "not-needed";
+            cause?: string | undefined;
+            pr: number;
+            head: string;
+            targetBranch: string;
+            reviewDigest?: string | undefined;
+          } | undefined;
+        }>;
+        declaredWrong: Array<{
+          commit: string;
+          round: string;
+          id: string;
+          summary: string;
+          critical?: boolean | undefined;
+          touches?: Array<"security" | "keys" | "money" | "concurrency" | "data-migration"> | undefined;
+          ticket?: string | undefined;
+          ground?: string | undefined;
+          by: string | null;
+          reason: string;
+        }>;
+        declinedHolds: Array<{
+          machine: string;
+          runId: string;
+          commit: string;
+          reviewer: string;
+          reason: string;
+          recordedBy?: string | undefined;
+        }>;
+      } | undefined;
+    }>;
+  } | undefined;
   answer: ({
     kind: "reading";
     commit: string;
@@ -1679,6 +1762,8 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "not-read";
         checks: Array<{
@@ -1690,6 +1775,8 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "running";
         checks: Array<{
@@ -1701,6 +1788,8 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "missing";
         checks: Array<{
@@ -1712,6 +1801,8 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "from-queue";
         checks: Array<{
@@ -1723,6 +1814,8 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "skipped";
         checks: Array<{
@@ -1734,6 +1827,8 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "neutral";
         checks: Array<{
@@ -1745,6 +1840,8 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "passed";
         checks: Array<{
@@ -1756,6 +1853,8 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       });
       readAt: string;
     } | {
@@ -1827,7 +1926,7 @@ export type TrackedWorkPullRequestResultMessage = {
       watchingOnly: true;
       note: string;
       reasons: Array<{
-        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check";
+        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check" | "readiness";
         missing: string;
         owner: "pull-request-agent" | "orchestrator" | "github-ci";
         check?: {
@@ -1838,6 +1937,7 @@ export type TrackedWorkPullRequestResultMessage = {
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
         } | undefined;
+        reviewState?: "held" | "findings-not-recorded" | "not-recorded" | "no-result" | "not-read" | undefined;
         reviewed?: string | undefined;
         findings?: Array<{
           commit: string;
@@ -1899,6 +1999,8 @@ export type TrackedWorkPullRequestResultMessage = {
   } | {
     kind: "not-read";
     reason: string;
+  } | {
+    kind: "open-pull-requests";
   });
 };
 

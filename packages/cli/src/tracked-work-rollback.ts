@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
+import { MERGE_READINESS_ANSWERS_TABLE } from "@cairn/contract/host-state-list";
 import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER, upgradeLaneAttempts } from "@cairn/sidecar";
 import { inOrder, LEAVE_OUT } from "./host-writes.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
@@ -207,9 +208,16 @@ function copyLiveDatabase(from: string, to: string): void {
   }
 }
 
-export function tableDefinitions(database: DatabaseSync, schema: "main" | "saved"): Map<string, string> {
+function tableDefinitions(database: DatabaseSync, schema: "main" | "saved"): Map<string, string> {
   const rows = database.prepare(`SELECT name, sql FROM ${schema}.sqlite_schema WHERE type = 'table' ORDER BY name`).all();
   return new Map(rows.map(({ name, sql }) => [String(name), String(sql)]));
+}
+
+export function storeSchema(database: DatabaseSync, name: string): string {
+  const tables = tableDefinitions(database, "main");
+  // Older releases can read the same open pull tables and ignore the derived answers.
+  if (name === "readiness") tables.delete(MERGE_READINESS_ANSWERS_TABLE);
+  return JSON.stringify([database.prepare("PRAGMA user_version").get()?.user_version, [...tables]]);
 }
 
 /** An exclusion names a table, a column (`table.column`) or one field of a JSON column (`table.column.field`). */

@@ -4,7 +4,7 @@ import type { ReviewCompany } from "@cairn/contract/review-panel";
 import { runDecisionsInput, storedFindingMarks, type CompaniesNow, type PanelRunRead, type PanelRunRecord, type PanelSetUpRecord } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
-import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
+import { repoLinkOf, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, unrecordedRunsOf, type CountRound, type CountRun, type CountSetUp,
   type ReviewCount } from "./review-count.ts";
@@ -24,6 +24,13 @@ const definition = `CREATE TABLE ${table} (
   PRIMARY KEY (node_id, run_id)
 ) STRICT, WITHOUT ROWID`;
 const tableExists = (database: DatabaseSync) => exactTableExists(database, table, definition, "Panel run table is incompatible");
+
+export function reviewedRepositories(database: DatabaseSync): string[] {
+  if (!tableExists(database)) return [];
+  const names = database.prepare(`SELECT DISTINCT repository FROM main.${table}`).all().map(({ repository }) => String(repository));
+  const links = readRepoLinks(database);
+  return [...new Set(names.map((name) => (repoLinkOf(name, names, links)?.present ?? name).toLowerCase()).filter((name) => name.includes("/")))];
+}
 /** What each run's computer said was set up, apart from the runs so that reading it touches no answer of another commit. */
 const setUpTable = "review_panel_set_up";
 const setUpDefinition = `CREATE TABLE ${setUpTable} (

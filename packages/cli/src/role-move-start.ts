@@ -103,6 +103,7 @@ export async function removeOwnedMoveJob(
   manager: Pick<ServiceManager, "inspect" | "remove">,
   target: ServiceTarget,
   windowsLaunchersDirectory?: string,
+  ifRegistered?: string,
 ): Promise<MoveJobRemoval> {
   const inspected = await manager.inspect(target);
   if (inspected.status === "absent") return clearWindowsMoveLeftovers(target, windowsLaunchersDirectory, true);
@@ -110,6 +111,7 @@ export async function removeOwnedMoveJob(
   if (!isRoleMoveServiceDefinition(inspected.definitions, target.kind)) {
     return { ok: false, message: `a service named ${serviceName(target)} is already registered, and it is not Cairn's move program.` };
   }
+  if (ifRegistered !== undefined && inspected.loaded) return { ok: false, message: ifRegistered };
   const removed = await manager.remove(target, inspected.definitions);
   if (removed.outcome !== "removed" && !(removed.outcome === "refused" && removed.reason === "not-registered")) {
     return { ok: false, message: `could not remove the move service: ${serviceError(removed)}` };

@@ -1,10 +1,13 @@
 import { MAY_START_LIMIT_MS, type LinearTicket, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
+import type { MergeReason, MergeStopSubject } from "@cairn/contract/lifted-stops";
 import type { ExternalRef, ScopeFor, SourceSnapshot } from "@cairn/contract/tracked-work";
+import type { MergeReview } from "@cairn/contract/review-history-tools";
 import { readMergeReview, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
+import type { LiftedStopStore } from "./lifted-stops.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
 import { readReadinessChecks, type CommitAddress } from "./readiness-checks-reader.ts";
-import { mayMerge } from "./may-merge.ts";
+import { evaluateMayMerge } from "./may-merge.ts";
 import { filedAddress, presentAddress, storedRepositoryNames } from "./repository-names.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
@@ -22,16 +25,25 @@ type Link = Readonly<{ key: string; readAt: string }>;
 type Ticket = Readonly<{ kind: "no-stored-link" }> | Readonly<{ kind: "linked"; link: Link; state: Fact<LinearTicket>; otherLinksNotRead?: string }>;
 type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
 
-type FreshPullReading = NotRead
+export type FreshPullReading = NotRead
   | Readonly<{ kind: "changed"; firstCommit: string; lastCommit: string; firstBranch: string; lastBranch: string }>
-  | Readonly<{ kind: "reading"; commit: string; branch: string; headReadAt: string; verifiedAt: string;
-      required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket>; mayMerge: MayMergeAnswer }>;
+  | Readonly<{ kind: "reading"; repository?: string; state?: string; commit: string; branch: string; headReadAt: string; verifiedAt: string;
+      required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket>;
+      mayMerge: MayMergeAnswer; rawReasons?: readonly MergeReason[] }>;
 
-export type ReadPullNow = (repository: string, number: number, meter?: Meter) => Promise<FreshPullReading>;
+type BackgroundRead = Readonly<{
+  review: { value: MergeReview; readAt: string };
+  required: { value: BranchChecks; readAt: string };
+  ownApp: number | null;
+  signal: AbortSignal;
+}>;
+export type ReadPullNow = (repository: string, number: number, meter?: Meter, background?: BackgroundRead) => Promise<FreshPullReading>;
 type Options = Readonly<{
   github: Pick<GitHubMergeReader, "freshSource" | "verifyPullHead"> | undefined;
   reviews: HostReviewRead | undefined;
   store: () => TrackedWorkStore | undefined;
+  lifts?: Pick<LiftedStopStore, "list"> | undefined;
+  onReading?: ((repository: string, number: number, reading: FreshPullReading) => void) | undefined;
   linkScopesToRead: (project: ExternalRef) => readonly { issueRef: ExternalRef; scope: ScopeFor<"links" | "open-links"> }[];
   ticketReads: KeptReads<TicketRead>;
   choose: (teamKey: string) => ReturnType<typeof chooseTicketConnection>;
@@ -43,6 +55,7 @@ type Options = Readonly<{
 }>;
 
 const MAX_IN_FLIGHT = 2;
+export const BACKGROUND_PULL_DISPLACED = "Displaced by an interactive read";
 const VERIFY_RESERVE_MS = 2_000;
 const notRead = (reason: string): NotRead => ({ kind: "not-read", reason });
 const read = <Value>(value: Value, readAt: string): Fact<Value> => ({ kind: "read", value, readAt });
@@ -61,12 +74,13 @@ function waitWithin(schedule: LeaseScheduler, milliseconds: number, signal: Abor
   });
 }
 type GitHub = ReturnType<GitHubMergeReader["freshSource"]>;
+type HeadReading = CommitAddress & Readonly<{ state?: string }>;
 const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
   rateLimit { cost limit remaining resetAt }
-  repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName } }
+  repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName state } }
 }`;
 
-async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number): Promise<Fact<CommitAddress>> {
+async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number): Promise<Fact<HeadReading>> {
   const reply = await github.query({ query: HEAD_QUERY, variables: { owner, name, number } });
   if ("failure" in reply) return notRead(reply.failure);
   if (reply.errors.length > 0) return notRead("GitHub could not read the pull request");
@@ -74,11 +88,12 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
   const pull = record(repository?.pullRequest);
   const commit = pull?.headRefOid;
   const branch = pull?.baseRefName;
+  const state = typeof pull?.state === "string" && pull.state.length > 0 ? pull.state : undefined;
   if (typeof repository?.nameWithOwner !== "string" || repository.nameWithOwner.toLowerCase() !== `${owner}/${name}` ||
     typeof commit !== "string" || !REVISION.test(commit) || typeof branch !== "string" || branch.length === 0) {
     return notRead("GitHub did not identify the pull request and its head");
   }
-  return read({ owner, name, number, head: commit, base: branch }, reply.readAt.toISOString());
+  return read({ owner, name, number, head: commit, base: branch, ...(state === undefined ? {} : { state }) }, reply.readAt.toISOString());
 }
 
 async function review(options: Options, repository: string, address: CommitAddress, now: () => Date, signal: AbortSignal) {
@@ -148,8 +163,9 @@ export function createReadPullNow(options: Options): ReadPullNow {
   const now = options.now ?? (() => new Date());
   let running = 0;
   let asked = 0;
-  return async (repository, number, meter) => {
-    if (running >= MAX_IN_FLIGHT) return notRead("busy");
+  let backgroundRun: { stop: AbortController; done: PromiseWithResolvers<void> } | undefined;
+  return async (repository, number, meter, background) => {
+    if (running >= MAX_IN_FLIGHT || (background !== undefined && backgroundRun !== undefined)) return notRead("busy");
     const githubReader = options.github;
     if (githubReader === undefined) return notRead("GitHub reader is not configured");
     const runMetered = <Value>(work: () => Value): Value => (meter === undefined ? work() : meter(work));
@@ -159,13 +175,23 @@ export function createReadPullNow(options: Options): ReadPullNow {
     const owner = match[1]!;
     const name = match[2]!;
     const present = `${owner}/${name}`;
+    const ownRun = background === undefined ? undefined : { stop: new AbortController(), done: Promise.withResolvers<void>(), signal: background.signal };
+    if (ownRun === undefined) running++;
+    else backgroundRun = ownRun;
+    if (ownRun === undefined && running === MAX_IN_FLIGHT && backgroundRun !== undefined) {
+      const displaced = backgroundRun;
+      displaced.stop.abort();
+      await displaced.done.promise;
+    }
     const limit = new AbortController();
     const sources = new AbortController();
     const cancel = options.schedule(MAY_START_LIMIT_MS, () => limit.abort());
     const cancelSources = options.schedule(MAY_START_LIMIT_MS - VERIFY_RESERVE_MS, () => sources.abort());
-    const signal = AbortSignal.any([limit.signal, options.shutdown]);
+    const backgroundSignals = ownRun === undefined ? [] : [ownRun.stop.signal, ownRun.signal];
+    const signal = AbortSignal.any([limit.signal, options.shutdown, ...backgroundSignals]);
     const sourceSignal = AbortSignal.any([signal, sources.signal]);
-    const stopReason = () => notRead(options.shutdown.aborted ? "Host stopped the read" : "Read timed out");
+    const stopReason = () => notRead(ownRun?.stop.signal.aborted === true ? BACKGROUND_PULL_DISPLACED
+      : options.shutdown.aborted ? "Host stopped the read" : "Read timed out");
     const within = async <Value>(work: () => Promise<Fact<Value>>, phase = sourceSignal): Promise<Fact<Value>> => {
       if (phase.aborted) return stopReason();
       const stopped = Promise.withResolvers<NotRead>();
@@ -180,16 +206,17 @@ export function createReadPullNow(options: Options): ReadPullNow {
         phase.removeEventListener("abort", stop);
       }
     };
-    running++;
     const request = ++asked;
+    const share = background === undefined ? "readiness" : "readiness-background";
     try {
-      const github = githubReader.freshSource(owner, sourceSignal);
+      const github = githubReader.freshSource(owner, sourceSignal, share);
       const first = await within(() => head(github, owner, name, number));
       if (first.kind === "not-read") return first;
       const address = first.value;
-      const readingReview = within(() => review(options, present, address, now, sourceSignal));
+      const readingReview = background === undefined ? within(() => review(options, present, address, now, sourceSignal))
+        : Promise.resolve(read(background.review.value, background.review.readAt));
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
-        if (options.omitLinear === true) return notRead("Linear lookup omitted");
+        if (background !== undefined || options.omitLinear === true) return notRead("Linear lookup omitted");
         const store = options.store();
         if (store === undefined) return notRead("Tracked work is unavailable");
         const { links, reason, oldest } = runMetered(() => linkedTickets(store, `${present}#${number}`, options.linkScopesToRead));
@@ -214,33 +241,66 @@ export function createReadPullNow(options: Options): ReadPullNow {
         return notRead("Tracked ticket links could not be read");
       });
       const required = await within(async () => {
-        const answer = await readRequiredBranch(github, present, number, address.base);
-        return "failure" in answer ? notRead(answer.failure) : read(answer.checks, now().toISOString());
+        const answer = background?.required.value ?? await readRequiredBranch(github, present, number, address.base);
+        return "failure" in answer ? notRead(answer.failure) : read(answer.checks, background?.required.readAt ?? now().toISOString());
       });
       const checks = await within(async () => {
         const answer = await readReadinessChecks(
           { ...github, wait: (milliseconds) => waitWithin(options.schedule, milliseconds, sourceSignal) },
           address,
           required.kind === "read" ? { checks: required.value } : { failure: required.reason },
-          null,
+          background?.ownApp ?? null,
         );
         return answer.answer === "list-not-read" ? notRead(answer.reason) : read(answer, now().toISOString());
       });
       const [reviewFact, ticketFact] = await Promise.all([readingReview, readingTicket]);
       cancelSources();
-      const last = await within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal) }, owner, name, number), signal);
+      const last = await within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal, share) }, owner, name, number), signal);
       if (last.kind === "not-read") return last;
       if (address.head !== last.value.head || address.base !== last.value.base) {
         return { kind: "changed", firstCommit: address.head, lastCommit: last.value.head, firstBranch: address.base, lastBranch: last.value.base };
       }
-      return { kind: "reading", commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
+      const subject: MergeStopSubject = {
+        kind: "merge", repository: present, number: address.number, targetBranch: address.base, commit: address.head.toLowerCase(),
+      };
+      const lifts = readSubjectLifts(options.lifts, subject, options.diagnostics);
+      const evaluated = evaluateMayMerge({
+        headReadAt: first.readAt, required, checks, review: reviewFact,
+        ownCheckAppId: background?.ownApp ?? null, lifts,
+      });
+      const state = last.value.state ?? first.value.state;
+      const result: FreshPullReading = {
+        kind: "reading", repository: present, ...(state === undefined ? {} : { state }),
+        commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
         required, checks, review: displayReview(reviewFact), ticket: ticketFact,
-        mayMerge: mayMerge({ headReadAt: first.readAt, required, checks, review: reviewFact }) };
+        mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,
+      };
+      options.onReading?.(repository, address.number, result);
+      return result;
     } finally {
       cancelSources();
       cancel();
       limit.abort();
-      running--;
+      if (ownRun === undefined) running--;
+      else {
+        backgroundRun = undefined;
+        ownRun.done.resolve();
+      }
     }
   };
+}
+
+/** Fail closed: an unreadable lifts store never lets a waiting commit merge. */
+function readSubjectLifts(
+  lifts: Options["lifts"],
+  subject: MergeStopSubject,
+  diagnostics: Options["diagnostics"],
+) {
+  if (lifts === undefined) return [];
+  try {
+    return lifts.list(subject);
+  } catch (error: unknown) {
+    diagnostics(error);
+    return [];
+  }
 }

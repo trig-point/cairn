@@ -397,7 +397,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. It takes a SQLite run lock and resumes from its journal. For a started host move it sends signs of life directly to the sidecar over WebSocket, using the fleet address if the connector points to the old host's local listener. After the move the old machine waits for confirmation before removing its job. macOS unlinks the plist before bootout. Windows disables, unregisters and deletes the job files without stopping the running job.",
+      "details": "Runs every 60 seconds under launchd or Windows Task Scheduler and resumes its journal under a SQLite run lock. The CLI saves go-back and end-wait in role-move-decision.json. The worker checks requests and guards the host's open and started writes with role-move-decision-lock.db. After a host switch it sends WebSocket heartbeats to the new sidecar, using the fleet address if the connector points to the old local listener. It waits for the new host to confirm the outcome before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -450,7 +450,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open readiness PRs, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. host-state-list.ts lists these files and folders.",
+      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. See host-state-list.ts for files and folders.",
       "parent": "cairn",
       "pointers": [
         {
@@ -815,7 +815,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, outside plan tickets, approach requirements and initiatives. Follows renamed repos. Stores PR bases, rounds, no-review decisions, approach checks, review tokens, merges, checks and ready waits. Fresh PR reads report merge readiness. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Director adds projects and initiatives and sets orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Saves unset orchestrator roles and notifies them. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, plan tickets, approach requirements and initiatives. Follows renamed repositories. Stores PR bases, reviews, review tokens, merges, checks and ready waits. Batches review reads and refreshes kept readiness answers for covered repositories. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Directors register projects and initiatives and set orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Notifies orchestrators and marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1670,7 +1670,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads open PRs every 2m, checks, required checks, workflows",
+      "label": "Reads open PRs, app installs, checks and branch rules",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
@@ -2475,7 +2475,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Tracked work, director, PR, decision, agent messages; reads",
+      "label": "Reads work, PR readiness and decisions, sends messages",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2787,7 +2787,7 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Saves/restores stores; starts, shows or ends a move; keys",
+      "label": "Saves state, reads keys, records go-back and end-wait",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
@@ -2795,7 +2795,7 @@
         },
         {
           "path": "packages/cli/src/role-move-command.ts",
-          "symbol": "export async function runRoleMoveCommand("
+          "symbol": "async function decideMove("
         },
         {
           "path": "packages/cli/src/role-move-start.ts",
@@ -2812,7 +2812,7 @@
       "from": "role-move",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Journal, run lock, plan, yes and host record",
+      "label": "Journal, plan, approval, record, decision and locks",
       "pointers": [
         {
           "path": "packages/host-service/src/role-move-runner.ts",
@@ -2821,6 +2821,10 @@
         {
           "path": "packages/host-service/src/move-record.ts",
           "symbol": "export async function continueRoleMove("
+        },
+        {
+          "path": "packages/contract/src/program-run.ts",
+          "symbol": "export async function readRoleMoveDecision("
         }
       ]
     },

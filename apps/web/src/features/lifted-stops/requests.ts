@@ -1,10 +1,14 @@
 import {
-  LIFTED_STOPS_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
-  liftedStopsSchema, startStopsSwitchSchema, ticketStopsSchema,
-  type LiftedStops, type StartStopsSwitch, type TicketStops,
+  LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
+  liftedStopsSchema, pullRequestStopsSchema, startStopsSwitchSchema, ticketStopsSchema,
+  type LiftedStops, type PullRequestStops, type StartStopsSwitch, type TicketStops,
 } from "@cairn/contract/lifted-stops";
 
-export const liftKeys = { all: () => ["lifted-stops"] as const, ticket: (ticket: string) => ["lifted-stops", "ticket", ticket] as const };
+export const liftKeys = {
+  all: () => ["lifted-stops"] as const,
+  ticket: (ticket: string) => ["lifted-stops", "ticket", ticket] as const,
+  pullRequest: (repository: string, number: number) => ["lifted-stops", "pull-request", repository, number] as const,
+};
 export const startStopsMutationKey = ["lifted-stops", "start-switch"] as const;
 
 /** Shown in both Settings and Stops when the host could not read the start switch. */
@@ -47,8 +51,20 @@ export const liftedStopsQueryOptions = () => ({
 export const readTicketStops = async (ticket: string, signal: AbortSignal): Promise<TicketStops> =>
   ticketStopsSchema.parse(await read(`${LIFT_TICKET_API_PATH}?key=${encodeURIComponent(ticket)}`, signal));
 
+export const readPullRequestStops = async (repository: string, number: number, signal: AbortSignal): Promise<PullRequestStops> =>
+  pullRequestStopsSchema.parse(await read(
+    `${LIFT_PULL_REQUEST_API_PATH}?repository=${encodeURIComponent(repository)}&number=${encodeURIComponent(String(number))}`,
+    signal,
+  ));
+
 export async function liftStop({ ticket, subject, digest }: TicketStops, why: string): Promise<void> {
   const response = await send(LIFT_STOP_API_PATH, undefined, { ticket, subject, digest, why });
+  if (response.status === 409) throw new Error("The stops changed, check them again");
+  if (!response.ok) throw new Error("Lift not confirmed");
+}
+
+export async function liftPullRequestStop({ subject, digest }: PullRequestStops, why: string): Promise<void> {
+  const response = await send(LIFT_STOP_API_PATH, undefined, { subject, digest, why });
   if (response.status === 409) throw new Error("The stops changed, check them again");
   if (!response.ok) throw new Error("Lift not confirmed");
 }
