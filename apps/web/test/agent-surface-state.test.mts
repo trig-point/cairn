@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  apiErrorRetryNotice,
   answerComposerState,
   shouldRenderDidNotTake,
   keyboardDisabledHint,
@@ -12,6 +13,7 @@ import {
   type KillEvidence,
   type RecentSend,
 } from "../src/features/agent/surfaceState.ts";
+import type { AgentRow } from "../src/shared/fleet/model.ts";
 import { commandSender, startNewConversation, type CommandReply } from "../src/features/agent/commandRun.ts";
 import { NOTICE_VISIBLE_MS, noticeExpired } from "../src/features/agent/stopControl.ts";
 import type { AnswerRecord } from "../src/features/answer/state.ts";
@@ -24,6 +26,34 @@ const killEvidence: KillEvidence = {
   // Test contract corrected because: the operator vocabulary replaced the lease state words (CAI-1850).
   boundedWaitSeconds: 30,
 };
+
+void test("the agent API retry notice uses Eastern time and short copy for each host state", () => {
+  const now = new Date("2026-03-08T06:30:00.000Z");
+  const notice = (apiErrorRetry: AgentRow["apiErrorRetry"]) => apiErrorRetryNotice({ feed: "live", apiErrorRetry }, false, now);
+  assert.equal(notice({ kind: "waiting", nextTryAt: "2026-03-08T07:32:00.000Z" }), "Stopped on an API error, next try 3:32 AM ET");
+  assert.equal(notice({ kind: "waiting" }), "Stopped on an API error");
+  assert.equal(notice({ kind: "waiting", nextTryAt: "invalid" }), "Stopped on an API error");
+  assert.equal(notice({ kind: "continued", continuedAt: "2026-03-08T06:27:00.000Z" }), "Continued after an API error, 1:27 AM ET");
+  assert.equal(notice({ kind: "continued", continuedAt: "invalid" }), undefined);
+  assert.equal(notice({ kind: "not-curable", label: "Wrong model name" }), "Wrong model name");
+  assert.equal(notice({ kind: "exhausted", reason: "tries-used" }), "Stopped on an API error, no more tries");
+  assert.equal(notice({ kind: "exhausted", reason: "too-old" }), "Stopped on an API error");
+  assert.equal(notice(undefined), undefined);
+});
+
+void test("the agent API retry notice stays hidden until both feeds are ready", () => {
+  const apiErrorRetry = { kind: "waiting" } as const;
+  assert.equal(apiErrorRetryNotice({ feed: "dropped", apiErrorRetry }, false), undefined);
+  assert.equal(apiErrorRetryNotice({ feed: "unreachable", apiErrorRetry }, false), undefined);
+  assert.equal(apiErrorRetryNotice({ feed: "live", apiErrorRetry }, true), undefined);
+  const replaying: Pick<AgentRow, "feed" | "apiErrorRetry" | "rosterPending"> = { feed: "live", apiErrorRetry, rosterPending: true };
+  assert.deepEqual([
+    apiErrorRetryNotice(replaying, false),
+    apiErrorRetryNotice({ feed: "live", apiErrorRetry }, false, undefined, "down"),
+    apiErrorRetryNotice({ feed: "live", apiErrorRetry }, false, undefined, "connecting"),
+  ], [undefined, undefined, undefined]);
+  assert.equal(apiErrorRetryNotice({ feed: "live", apiErrorRetry }, false), "Stopped on an API error");
+});
 const connectionLostLease: LeaseState = {
   kind: "lease-unknown",
   ownerId: "operator",

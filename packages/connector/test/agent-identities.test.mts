@@ -374,3 +374,16 @@ void test("registerAgentIdentity preserves hiddenSkills on refresh and omits emp
   await writeFile(quotedPath, withSmartQuote.replace("alpha-skill", "bad\\u2019skill"));
   assert.equal((await readAgentIdentities(quotedPath)).kind, "unreadable");
 });
+
+void test("Muse rotation saves the new conversation and clears the away mark in the same write", async (context) => {
+  const path = await scratchStore(context);
+  const fromTuple = { agent: "muse", source: "herdr:muse", kind: "id", value: "01a2b7ab-ba3f-7e12-a717-10302d75fe46" };
+  const tuple = { ...fromTuple, value: "01a2b7ac-9104-7b20-8901-1bdac5ecd239" };
+  await recordAgentIdentity(path, { ...claudeRecord(FIRST_ID, fromTuple.value), agentKind: "muse", tuple: fromTuple,
+    launchTerminalId: "term-1", launchProcess, attached: { cwd: "/work", otherSession: true } }, []);
+  await recordSessionRotations(path, [{ cairnAgentId: FIRST_ID, fromTuple, tuple, launchProcess,
+    launchTerminalId: "term-1", launchId: undefined, judgedSwitch: null, heldNow: () => tuple.value }]);
+  const resumed = await only(path);
+  assert.deepEqual(resumed.tuple, tuple);
+  assert.deepEqual(resumed.attached, { cwd: "/work" });
+});

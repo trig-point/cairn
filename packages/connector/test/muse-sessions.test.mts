@@ -11,7 +11,7 @@ import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import type { AgentIdentityStoreRead } from "../src/agent-identities.ts";
 import { readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
 import { museTuple } from "../src/muse-session-stamp.ts";
-import { createMuseSessionSync, museConversations, MuseSessions } from "../src/muse-sessions.ts";
+import { createMuseSessionSync, museBack, museConversations, museInFront, MuseSessions } from "../src/muse-sessions.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support/await-with-deadline.mts";
 
 const FIRST = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
@@ -243,7 +243,7 @@ void test("Muse's held file is read as agy's lock is: held, closed, two at once,
   assert.equal(await readLockHeld(FIRST, { ...options, lsofPath: "/nonexistent/lsof" }), undefined);
 });
 
-void test("a Muse record binds its row where Muse is read, and gets no mark of where it was", { timeout: timeoutMs }, () => {
+void test("a Muse record binds and attaches only where Muse is read", { timeout: timeoutMs }, () => {
   const store: AgentIdentityStoreRead = { kind: "ok", records: [{ cairnAgentId: "01a2b7ab-0000-7000-8000-000000000001",
     herdrSession: "default", agentKind: "muse", tuple: museTuple(FIRST) }] };
   const event = { event: "agent.list" as const, agents: [{ agent: "muse", agent_status: "idle" as const, pane_id: "w1:p1",
@@ -253,7 +253,8 @@ void test("a Muse record binds its row where Muse is read, and gets no mark of w
   const status = (stamped: ReturnType<typeof stamp>) => stamped.event.event === "agent.list"
     ? stamped.event.agents[0]?.cairn_agent_id_status : undefined;
   assert.equal(status(stamp(true)), "bound");
-  assert.deepEqual(stamp(true).attachments.filter((update) => "attached" in update), []);
+  assert.deepEqual(stamp(true).attachments, [{ cairnAgentId: store.records[0]?.cairnAgentId,
+    attached: { cwd: "/srv/work", working: false } }]);
   assert.equal(status(stamp(false)), "none");
 });
 
@@ -352,4 +353,38 @@ void test("a Muse scan refreshes the holding PID when the conversation stays the
   assert.equal(listed().agent_session?.value, FIRST);
   await look();
   assert.equal(single(), FIRST);
+});
+
+void test("Muse pane proof requires a routed foreground tree and the registry's actual child holder", posix, async context => {
+  const foreground = 80;
+  const { conversations, procRoot, state } = await foregroundFixture(context, foreground);
+  const options = { platform: "linux" as const, procRoot, dataHome: join(procRoot, "..") };
+  const endpoint = "http://127.0.0.1:18317/v1";
+  const front = { pid: foreground, argv: ["/opt/muse/muse-bin-1.5.5-R11585.1", "--base-url", endpoint] };
+  const child = { pid: state.otherPid, argv: ["/opt/muse/muse-bin-1.5.5-R11585.1"] };
+  assert.equal(await museInFront({ foreground_processes: [child, front] }, options), foreground);
+  const proof = (argv: readonly string[]) => museBack({ foreground_processes: [{ pid: foreground,
+    argv: ["/opt/muse/muse-bin-1.5.5-R11585.1", ...argv] }] }, options);
+  assert.equal(await proof(["--base-url", endpoint]), FIRST);
+  assert.equal(await proof([]), false);
+  assert.equal(await proof(["--base-url", "https://127.0.0.1:18317/v1"]), false);
+  await writeFile(join(conversations.folder, `${FIRST}.json`), JSON.stringify({ process_generation_hint: `pid=${foreground}` }));
+  assert.equal(await proof(["--base-url", endpoint]), undefined);
+  await writeFile(join(conversations.folder, `${FIRST}.json`), "{");
+  assert.equal(await proof(["--base-url", endpoint]), undefined);
+});
+
+void test("Muse lock ignores a connector serve grandchild but sees the same holder outside its tree", posix, async context => {
+  const { conversations, procRoot } = await foregroundFixture(context, 80);
+  const uid = process.geteuid?.() ?? 501;
+  const status = (parent: number) => `PPid:\t${parent}\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`;
+  const connector = join(procRoot, String(process.pid));
+  await mkdir(join(connector, "fd"), { recursive: true });
+  await writeFile(join(connector, "status"), status(1));
+  const wrapper = join(procRoot, "80", "status");
+  await writeFile(wrapper, status(process.pid));
+  const options = { platform: "linux" as const, procRoot, conversations, includeDescendants: true };
+  assert.equal(await readLockHeld(FIRST, options), false);
+  await writeFile(wrapper, status(1));
+  assert.equal(await readLockHeld(FIRST, options), true);
 });

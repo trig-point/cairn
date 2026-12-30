@@ -2,7 +2,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { readRunningMove, type MoveReference } from "@cairn/contract/host-record";
-import { OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
+import { OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
 import { deliverHostMoveEnd, sendMoveProgramReport } from "./move-record-remote.ts";
 import { continueRoleMove, type RoleMoveParts } from "./move-record.ts";
 import { resolveRoleMoveLockPath } from "./role-move-service.ts";
@@ -213,6 +213,8 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
       const parts = await factory(request, { environment, report });
       const readDecision = (recordAt?: string) => readRoleMoveDecision(reading.run, environment, recordAt);
       const decision = (recordAt?: string) => underDecisionLock(environment, clock, () => readDecision(recordAt));
+      const withDecision = <Result>(work: (decision: RoleMoveDecision | undefined) => Promise<Result>) =>
+        underDecisionLock(environment, clock, async () => work(await readDecision()));
       const writeUnlessGoingBack = (write: () => Promise<void>) => underDecisionLock(environment, clock, async () => {
         if (await readDecision() === "go-back") throw new Error(OPERATOR_GO_BACK_REASON);
         await write();
@@ -224,7 +226,7 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
         }
       } : undefined;
       result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock,
-        ...(reportAlive === undefined ? {} : { reportAlive }) }, { environment, decision, writeUnlessGoingBack });
+        ...(reportAlive === undefined ? {} : { reportAlive }) }, { environment, decision, writeUnlessGoingBack, withDecision });
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)) || "unknown error";
       await recordRunnerFailure(expectedId, message, environment, operations, report);

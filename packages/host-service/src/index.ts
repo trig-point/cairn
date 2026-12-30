@@ -110,7 +110,7 @@ export type { DockerBackendSelection, DockerProbeResult } from "./docker-backend
 export { assertRunLockHeld, describeLockRefusal, protectInstallLock, readRunLockHolder, tryTakeRunLock, type LockAttempt, type LockRefusal, type RunLock } from "./run-lock.ts";
 export { readReportedMachines, SERVER_LOCK_COMMAND, type ReportedMachines } from "./reported-machines.ts";
 export { removeMachineConfigRow } from "./revoke-config.ts";
-export { createWindowsConfigWriteOperations, securePrivateDirectory, secureWindowsDirectories, takePrivateRunLock, secureWindowsPrivateDirectories, sweepWindowsPublicationTemps, WindowsPrivateFileNotOwnedError, WindowsPrivatePublicationError, type PrivateDirectoryOptions, type WindowsPrivatePublicationProcess, type WindowsPrivateWriteOperations } from "./windows-private-publication.ts";
+export { createWindowsConfigWriteOperations, securePrivateDirectory, secureWindowsDirectories, takePrivateRunLock, secureWindowsPrivateDirectories, sweepWindowsPublicationTemps, withWindowsPublicationCheck, WindowsPrivateFileNotOwnedError, WindowsPrivatePublicationError, type PrivateDirectoryOptions, type WindowsPrivatePublicationProcess, type WindowsPrivateWriteOperations } from "./windows-private-publication.ts";
 export { windowsAtomicAsset, type WindowsAtomicAsset } from "./windows-atomic-asset.ts";
 export type { AtomicOpenFailure, AtomicSession } from "./windows-atomic-client.ts";
 export { type AtomicReceiptFacts, type AtomicSessionReceipt } from "./windows-atomic-result.ts";

@@ -539,7 +539,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 13.12 CAI-7853 agent-config: the start check and the pin commands read the model setting from Cairn, and the file is only the fallback (depends on: 13.10)
 - [x] 13.13 CAI-7902 Cairn has a guide for an orchestrator, and an agent started as one is told to read it (depends on: 8.13, 9.3)
 - [ ] 13.14 CAI-7905 OPS (no PR): A signed-in orchestrator reads its guide by itself, also after a shortened conversation, and takes two tickets to merged changes (depends on: 13.9)
-  - Waits for: an installed build with #1526 and #1530.
 
 ## 14. The lane code holds only what is needed
 
@@ -838,7 +837,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "13.11", "ticket": "CAI-2273", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
     { "task": "13.12", "ticket": "CAI-7853", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
     { "task": "13.13", "ticket": "CAI-7902", "noPr": null, "dependsOn": ["8.13", "9.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "13.14", "ticket": "CAI-7905", "noPr": "OPS", "dependsOn": ["13.9"], "waitsFor": "An installed build with #1526 and #1530.", "complexity": null, "gate": "none" },
+    { "task": "13.14", "ticket": "CAI-7905", "noPr": "OPS", "dependsOn": ["13.9"], "complexity": null, "gate": "none" },
     { "task": "14.1", "ticket": "CAI-5799", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.2", "ticket": "CAI-5827", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.3", "ticket": "CAI-6196", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

@@ -169,6 +169,7 @@ export interface AgentRow {
   /** A saved dismissal keeps this reading quiet in the status word. */
   inputUnknownDismissed?: true;
   changedAt?: string | null;
+  apiErrorRetry?: AgentStateMessage["apiErrorRetry"];
   quietAgeReference?: QuietAgeReference;
   startingAgeReference?: QuietAgeReference;
   quietSeconds: number | null;
@@ -211,7 +212,7 @@ export interface AgentRow {
   /** The name of the paid key the agent bills; absent for a subscription. */
   paidKey?: string;
   paidRecord?: "unreadable" | "unmatched";
-  /** Present only on working: the turn ended and Claude Code reports a background shell (CAI-2472). */
+  /** Present only on working: the turn ended and a background task is still running. */
   background?: true;
 }
 
@@ -287,6 +288,7 @@ export interface MachineFeed {
   guardedStop?: boolean;
   /** True when the machine's connector clears a Claude input line. */
   clearLine?: boolean;
+  museSwitch?: boolean;
   /** True when this machine's connector takes plain terminals. */
   terminals?: boolean;
   /** The host's command that brings this machine to the host's build; absent when it offers none. */

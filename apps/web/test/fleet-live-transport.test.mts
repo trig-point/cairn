@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_REFUSED, PERSON_CHECK_UNCHANGED, SWITCH_CORPUS_APPROVAL } from "@cairn/contract";
 import { emptyInboxText, waitingDocumentsText, waitingListing } from "../src/features/corpus/approval-texts.ts";
 import { KeyboardStateStore } from "../src/features/keyboard/state.ts";
 
@@ -1727,14 +1728,142 @@ function approvalHarness() {
   });
   const requests = () => harness.sentPayloads.map(payload => JSON.parse(payload) as import("@cairn/contract").ClientMessage)
     .filter(message => message.type === "corpus.approval");
-  const reply = (request: ReturnType<typeof requests>[number], outcome: "state" | "unknown", approvalRequired = true) => receive({
+  const reply = (request: ReturnType<typeof requests>[number], outcome: "state" | "unknown" | "refused", approvalRequired = true) => receive({
     type: "corpus.approval.result", requestId: request.requestId, nodeId: request.nodeId, controlEpoch: request.controlEpoch,
-    result: outcome === "unknown" ? { outcome } : { outcome, rootId: "a".repeat(64), approvalRequired },
+    result: outcome === "unknown" ? { outcome } : outcome === "refused" ? { outcome, reason: PERSON_CHECK_REFUSED } : { outcome, rootId: "a".repeat(64), approvalRequired },
   });
   openFleetHello(harness);
   acknowledgeFleetHello(harness, "host-a");
   return { harness, publishApproval, offer, requests, reply };
 }
+
+void test("publish approval waits for confirmation and keeps the old setting when cancelled", async context => {
+  const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+  context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+  offer("active");
+  context.after(publishApproval.activate());
+  reply(requests()[0]!, "state");
+
+  const answer = Promise.withResolvers<{ kind: "cancelled"; notice: string }>();
+  publishApproval.save(false, (text, action, fields) => {
+    assert.match(text, /without approval/u);
+    assert.equal(action, SWITCH_CORPUS_APPROVAL);
+    assert.ok("approvalRequired" in fields && fields.approvalRequired === false);
+    return answer.promise;
+  });
+  assert.equal(requests().length, 1);
+  answer.resolve({ kind: "cancelled", notice: PERSON_CHECK_UNCHANGED });
+  await answer.promise;
+  assert.equal(requests().length, 1);
+  assert.equal(publishApproval.read().approvalRequired, true);
+  assert.equal(publishApproval.read().notice, PERSON_CHECK_UNCHANGED);
+});
+
+void test("publish approval explains when a confirmed save loses its reading", async context => {
+  const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+  context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+  offer("first");
+  context.after(publishApproval.activate());
+  reply(requests()[0]!, "state");
+  const answer = Promise.withResolvers<{ kind: "passed"; proof: string }>();
+  publishApproval.save(false, () => answer.promise);
+  offer("changed");
+  answer.resolve({ kind: "passed", proof: "answer" });
+  await answer.promise;
+  reply(requests()[1]!, "state");
+  assert.equal(requests().length, 2);
+  assert.equal(publishApproval.read().notice, PERSON_CHECK_UNCHANGED);
+});
+
+void test("an older corpus confirmation cannot interrupt a newer save", async context => {
+  const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+  context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+  offer("first");
+  context.after(publishApproval.activate());
+  reply(requests()[0]!, "state");
+  const old = Promise.withResolvers<{ kind: "passed"; proof: string }>();
+  const current = Promise.withResolvers<{ kind: "passed"; proof: string }>();
+  publishApproval.save(false, () => old.promise);
+  offer("second");
+  reply(requests()[1]!, "state");
+  publishApproval.save(false, () => current.promise);
+  old.resolve({ kind: "passed", proof: "old" });
+  await old.promise;
+  current.resolve({ kind: "passed", proof: "current" });
+  await current.promise;
+  assert.equal(requests().length, 3);
+  const sent = requests()[2]?.request;
+  assert.equal(sent?.op, "save");
+  assert.equal(sent.personProof, "current");
+  assert.equal(publishApproval.read().notice, undefined);
+});
+
+void test("stale corpus confirmation notices end on cleanup and disconnect", async context => {
+  for (const leave of ["cleanup", "disconnect", "target change"]) {
+    const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+    context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+    offer("first");
+    const deactivate = publishApproval.activate();
+    context.after(deactivate);
+    reply(requests()[0]!, "state");
+    const answer = Promise.withResolvers<{ kind: "passed" }>();
+    publishApproval.save(false, () => answer.promise);
+    offer("second");
+    answer.resolve({ kind: "passed" });
+    await answer.promise;
+    reply(requests()[1]!, "state");
+    assert.equal(publishApproval.read().notice, PERSON_CHECK_UNCHANGED);
+    if (leave === "cleanup") deactivate();
+    else if (leave === "disconnect") harness.bridge.callbacks.onClose({} as CloseEvent);
+    else {
+      offer("third");
+      reply(requests()[2]!, "state");
+    }
+    assert.equal(publishApproval.read().notice, undefined, leave);
+  }
+});
+
+void test("corpus confirmation that settles after cleanup or disconnect sends no save or notice", async context => {
+  for (const leave of ["cleanup", "disconnect"]) {
+    const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+    context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+    offer("first");
+    const deactivate = publishApproval.activate();
+    reply(requests()[0]!, "state");
+    const answer = Promise.withResolvers<{ kind: "passed"; proof: string; enrolled: boolean }>();
+    publishApproval.save(false, () => answer.promise);
+    if (leave === "cleanup") {
+      deactivate();
+      context.after(publishApproval.activate());
+      reply(requests()[1]!, "state");
+    } else {
+      context.after(deactivate);
+      harness.bridge.callbacks.onClose({} as CloseEvent);
+    }
+    answer.resolve({ kind: "passed", proof: "old", enrolled: true });
+    await answer.promise;
+    assert.equal(requests().some(({ request }) => request.op === "save"), false, leave);
+    assert.equal(publishApproval.read().notice, undefined, leave);
+  }
+});
+
+void test("corpus confirmation reports a saved device key when the setting save stops", async context => {
+  for (const stop of ["changed reading", "person refusal"]) {
+    const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+    context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+    offer("first");
+    context.after(publishApproval.activate());
+    reply(requests()[0]!, "state");
+    const answer = Promise.withResolvers<{ kind: "passed"; proof: string; enrolled: boolean }>();
+    publishApproval.save(false, () => answer.promise);
+    if (stop === "changed reading") offer("second");
+    answer.resolve({ kind: "passed", proof: "answer", enrolled: true });
+    await answer.promise;
+    reply(requests()[1]!, stop === "person refusal" ? "refused" : "state");
+    assert.equal(publishApproval.read().approvalRequired, true, stop);
+    assert.equal(publishApproval.read().notice, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, stop);
+  }
+});
 
 void test("publish approval keeps why a setting could not be proved, and why a save was refused", (context) => {
   const { harness, publishApproval, offer, requests } = approvalHarness();

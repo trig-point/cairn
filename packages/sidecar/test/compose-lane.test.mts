@@ -2909,6 +2909,43 @@ async function shownWaiting(lane: Awaited<ReturnType<typeof openLane>>, names: r
     message.type === "agent.state" && message.name === name && message.state === "waiting")), `${names.join(", ")} shown waiting`);
 }
 
+void test("a gateway move lists a Gemini background command after its turn ends", async (context) => {
+  const readScreen = (name: string) => readFile(new URL(`./fixtures/prompt/${name}`, import.meta.url), "utf8");
+  const [idle, turn, background] = await Promise.all([
+    readScreen("agy-task-strip-plain.txt"), readScreen("agy-1.5.27-working-plain.txt"), readScreen("agy-background-command-derived-plain.txt"),
+  ]);
+  let screen = idle;
+  const world = await startWorld(context, undefined, {
+    launchRoutes: { gemini: { route: "configured", label: "Gemini gateway" } }, screenOf: () => screen,
+  });
+  const lane = await openLane(world);
+  lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "gemini-move-feed" }));
+  const name = "agy-background";
+  const agy = moveSnapshot(name, "agy", "done", { gemini_route: "gateway", state_change_seq: 12 });
+  const publish = () => world.control.send(moveList([agy]));
+  publish();
+  await shownWaiting(lane, [name]);
+  const observe = async (next: string, expectedBackground: true | undefined) => {
+    const from = lane.messages.length;
+    screen = next;
+    publish();
+    await waitFor(() => lane.messages.slice(from).some(message => message.type === "agent.state"
+      && message.name === name && message.state === "running" && message.background === expectedBackground), "Gemini activity");
+  };
+  await observe(background, true);
+  const moving = await askUntil(lane, "busy", result => named(result.busy).includes(name));
+  assert.partialDeepStrictEqual(moving.busy.find(row => row.name === name), { kind: "gemini", state: "working", route: "gateway" });
+  const from = lane.messages.length;
+  screen = idle;
+  publish();
+  await shownWaiting(lane, [name], from);
+  const resting = await askMove(lane);
+  assert.ok(resting.kind === "busy");
+  assert.ok(!named(resting.busy).includes(name));
+  await observe(turn, undefined);
+  await observe(background, true);
+});
+
 void test("CAI-7412: rest after a status change isn't proven until the next list", async (context) => {
   const world = await startWorld(context, undefined, { readsClaudeStatus: true, screenOf: await restingScreens() });
   const lane = await openLane(world);

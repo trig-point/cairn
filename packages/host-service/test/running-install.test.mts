@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
+import { assertWindowsUpdateChildRelay } from "../../../scripts/test-support/windows-update-child-relay.mts";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -50,3 +51,5 @@ void test("on Windows a running host update counts too, and a task nobody can re
   assert.deepEqual(asked, ["Cairn-deploy-", "Cairn-deploy-", "Cairn-deploy-"]);
   for (const name of [TASK_NAME, RESUME_TASK_NAME]) assert.ok(name.startsWith("Cairn-deploy-"), name);
 });
+
+void test("Windows update child relay preserves JSON stdout, stderr and a nonzero exit", { skip: process.platform !== "win32" }, assertWindowsUpdateChildRelay);

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createWindowsConfigWriteOperations, secureWindowsDirectories, securePrivateDirectory, takePrivateRunLock } from "../src/windows-private-publication.ts";
+import { createWindowsConfigWriteOperations, secureWindowsDirectories, securePrivateDirectory, takePrivateRunLock, withWindowsPublicationCheck } from "../src/windows-private-publication.ts";
 import { withServiceCommandPolicy } from "../src/command-policy.ts";
 import { quote } from "../src/windows-powershell.ts";
 
@@ -135,4 +135,38 @@ void test("replacing a published file passes this process's elevation to its rea
   assert.ok(guard !== undefined, "the replace ran its guard");
   assert.ok(guard.includes(`$step = 'check baseline'\n${ELEVATION_LINE}\n$current = Read-PublicationFile ${quote(target)} $false $elevated\n`), "the guard's read of the existing file passes this process's elevation");
   assert.ok(guard.includes(`$staged = Read-PublicationFile ${quote(staged)}\n`), "the guard's read of the staged file takes no elevation");
+}));
+
+
+void test("Windows private publication checks the write again after a sharing violation", async () => withRoot(async root => {
+  const staged = join(root, "policy.tmp");
+  const target = join(root, "policy.json");
+  let attempts = 0;
+  let allowed = true;
+  const run = (args: readonly string[]) => {
+    const script = readFileSync(args.at(-1)!, "utf8");
+    if (script.includes("# cairn-operation: native-file-replace")) {
+      attempts += 1;
+      return Promise.resolve({ exitCode: 1, stderr: "", stdout: `cairn-task-result:${JSON.stringify({
+        status: "failed", step: "move-file-replace-write-through", message: "in use", nativeErrorCode: 32,
+      })}\n` });
+    }
+    return Promise.resolve({ exitCode: 0, stderr: "", stdout: 'cairn-private-publication:{"status":"secured","identity":"1:2:3"}\n' });
+  };
+  const operations = createWindowsConfigWriteOperations(run, { now: () => 0, after: () => {
+    allowed = false;
+    return Promise.resolve();
+  } });
+  await operations.writeNewFile(staged, "new policy");
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  try {
+    await assert.rejects(withWindowsPublicationCheck(destination => {
+      assert.equal(destination, target);
+      if (!allowed) throw new Error("Policy authorization expired");
+    }, () => operations.commitWithoutReplacing(staged, target)), /Policy authorization expired/u);
+    assert.equal(attempts, 1);
+  } finally {
+    Object.defineProperty(process, "platform", platform);
+  }
 }));

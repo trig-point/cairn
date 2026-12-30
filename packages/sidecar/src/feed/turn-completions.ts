@@ -1,6 +1,7 @@
 import type { AgentStateMessage } from "@cairn/contract";
 import type { ClaudeSessionStatusReading, DaemonAgentStatus } from "@cairn/contract/fleet";
 import type { CheckpointAgent, StoredMachine, TurnCheckpointStore, TurnMode } from "./turn-checkpoint.ts";
+import type { ScreenReadOutcome } from "./input-inference.ts";
 
 /** The lane fields a notice needs; the inferred `state` is left out so nothing can detect a turn from it. */
 export type ListedLane = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "name" | "agentName" | "role" | "parentRef">;
@@ -12,6 +13,7 @@ export type ListedTurn = Readonly<{
   status: DaemonAgentStatus;
   /** Claude's own session status as the incoming list stamped it; absent for other agents or with no reader. */
   sessionStatus: ClaudeSessionStatusReading | undefined;
+  geminiScreen?: ScreenReadOutcome["kind"] | undefined;
   /** True when this list shows a turn that finished since the last one recorded for the agent. */
   completed: boolean;
   /** True when that finish was matched against the checkpoint saved before a sidecar restart. */

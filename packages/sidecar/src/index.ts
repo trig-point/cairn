@@ -49,7 +49,7 @@ export * from "./lease/index.ts";
 export * from "./router/index.ts";
 export { localPersonCaller, requirePersonFor } from "./person-check-http.ts";
 export type { PersonCheckProof } from "./person-check.ts";
-export { savePersonSetupPermit } from "./person-check-store.ts";
+export { savePersonRecoveryPermit, savePersonSetupPermit } from "./person-check-store.ts";
 export {
   SIDECAR_VERSION,
   startSidecar,

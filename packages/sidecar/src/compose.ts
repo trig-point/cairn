@@ -1576,6 +1576,7 @@ async function composeStartedSidecar(
     codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId: string) => uplink?.guardedStopFor(nodeId) === true,
+    museSwitchFor: (nodeId: string) => uplink?.museSwitchFor(nodeId) === true,
     clearLineFor: (nodeId: string) => uplink?.clearLineFor(nodeId) === true,
     sessionCommandsFor: (nodeId) => uplink?.sessionCommandsFor(nodeId) === true,
     readsClaudeSessionStatusFor: claudeSessionStatusCapability(
@@ -1951,6 +1952,7 @@ async function composeStartedSidecar(
       ? uplink.managedRoutesFor(nodeId)?.claude : undefined,
     isConnectedFor: (nodeId) => uplink?.hasControlLeg(nodeId) ?? false,
     resumeFor: (nodeId) => uplink?.resumeFor(nodeId) === true,
+    museSwitchFor: (nodeId) => uplink?.museSwitchFor(nodeId) === true,
     bypassFor: (nodeId) => uplink?.bypassFor(nodeId),
     accountRefusalFor,
     gatewayStartRefusal,
@@ -2753,6 +2755,8 @@ async function composeStartedSidecar(
       parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
     },
   });
+  consumer.setApiErrorRetry(retries.current.view);
+  consumer.restateApiErrorRetry();
   let resetNewsTimer: ReturnType<typeof setTimeout> | undefined;
   const pollResetNews = async (): Promise<void> => {
     await resetNews.poll();
@@ -2989,6 +2993,7 @@ function composedCorpusApproval(config: CairnConfig, hostNodeId: string, sidecar
     return uplink?.corpusApprovalEpochFor(nodeId);
   };
   const localApproval = hostWritesApproval ? {
+    requirePerson: config.sidecar.hostMode === "local",
     writer: createCorpusApprovalWriter({
       environment,
       logPrefix: "[cairn-sidecar]",

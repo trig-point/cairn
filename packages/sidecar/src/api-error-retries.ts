@@ -20,6 +20,45 @@ const REFUSED_WAIT_MS = MINUTE_MS;
 const KEEP_MS = 7 * 24 * 60 * MINUTE_MS;
 const TRIES_BEFORE_NOTICE = 3;
 const CONTINUE_TEXT = "Automated notice: your last turn ended on an API error. Go on where you left off.";
+const STOPPED_LABEL = "Stopped on an API error";
+
+export const API_ERROR_LABELS: ReadonlyMap<string, string> = new Map([
+  ["authentication_failed", "Sign-in failed"],
+  ["oauth_org_not_allowed", "Organization not allowed"],
+  ["billing_error", "Billing error"],
+  ["rate_limit", "Rate limit reached"],
+  ["invalid_request", "Invalid request"],
+  ["model_not_found", "Wrong model name"],
+  ["max_output_tokens", "Output limit reached"],
+  ["unknown", STOPPED_LABEL],
+  ["context_window_exceeded", "Context window full"],
+  ["usage_limit_exceeded", "Usage limit reached"],
+  ["server_overloaded", "API overloaded"],
+  ["http_connection_failed", "API connection failed"],
+  ["response_stream_connection_failed", "API stream connection failed"],
+  ["response_too_many_failed_attempts", "Too many failed API attempts"],
+  ["internal_server_error", "API server error"],
+  ["unauthorized", "API access denied"],
+  ["bad_request", "Invalid request"],
+  ["sandbox_error", "Sandbox error"],
+  ["thread_rollback_failed", "Conversation rollback failed"],
+  ["cyber_policy", "Blocked by cyber policy"],
+  ["other", STOPPED_LABEL],
+  ["session_budget_exceeded", "Session budget reached"],
+  ["api_key_spend_limit_exceeded", "API key spending limit reached"],
+  ["project_spend_limit_exceeded", "Project spending limit reached"],
+  ["organization_spend_limit_exceeded", "Organization spending limit reached"],
+  ["gateway_spend_limit_exceeded", "Gateway spending limit reached"],
+  ["rate_limit_exceeded", "Rate limit reached"],
+  ["flex_unavailable", "Flex unavailable"],
+  ["policy_capacity_unavailable", "Policy capacity unavailable"],
+  ["inference_hook_denied", "Request denied by inference hook"],
+  ["bio_policy", "Blocked by biology policy"],
+  ["misalignment_policy_violation", "Blocked by alignment policy"],
+  ["too_many_denials", "Too many denied requests"],
+  ["invalid_prompt", "Invalid prompt"],
+  ["active_turn_not_steerable", "Active turn cannot be steered"],
+]);
 
 /** Keys that put no words into the conversation, so they answer nothing. A scroll wheel sends up and down. */
 const WORDLESS_KEYS: ReadonlySet<string> = new Set(["up", "down", "shift+up", "shift+down", "ctrl+u", "escape"]);
@@ -34,6 +73,7 @@ type Stop = Readonly<{
   tries: number;
   /** When the last try, or the person's Stop, happened: real work counts from here. */
   triedAt?: number | undefined;
+  continuedAt?: number | undefined;
   observedAt?: number | undefined;
   /** A Stop holds until a person writes. A reply covers turns that ended by the time of the reply. */
   ended?: "stopped" | "replied" | undefined;
@@ -46,7 +86,7 @@ export type ApiErrorRetriesOptions = Readonly<{
   /** `sidecar.continueAfterApiError`; off means nothing is read, saved or sent. */
   enabled: boolean;
   path: string;
-  feed: Pick<FeedConsumer, "getRoster" | "locateOccurrence" | "onRosterComplete" | "closePending" | "absenceProvenFor" | "subscribe">;
+  feed: Pick<FeedConsumer, "getRoster" | "locateOccurrence" | "onRosterComplete" | "closePending" | "absenceProvenFor" | "subscribe" | "restateApiErrorRetry">;
   isConnected: (nodeId: string) => boolean;
   holdsOperatorView: (ownerId: string) => boolean;
   authority: Readonly<{ holderOf: (nodeId: string, sessionId: string) => Readonly<{ ownerId: string }> | undefined }>;
@@ -67,6 +107,7 @@ export type ApiErrorRetries = Readonly<{
   /** Call before any write leaves the host: a person's input and Stop are heard here. */
   onWrite: (write: Pick<InputAdmissionValidator, "guardedStop" | "inputAdmission">, keys?: readonly string[], at?: number) => void;
   onAnswer: (nodeId: string, sessionId: string, at: number) => void;
+  view: (nodeId: string, message: AgentStateMessage) => AgentStateMessage["apiErrorRetry"];
   removeMachine: (nodeId: string) => void;
   finishedTurn: (nodeId: string, occurrenceId: string) => "pending" | "stopped" | "fine";
   close: () => void;
@@ -98,17 +139,29 @@ export function observeQuestionAnswers(port: DaemonAnswerPort, onAnswer: ApiErro
 type Row = AgentStateMessage & Readonly<{ nodeId: string }>;
 type LastTurn = NonNullable<AgentStateMessage["lastTurn"]>;
 type Failed = LastTurn & Readonly<{ error: NonNullable<LastTurn["error"]> }>;
+type StopReason = "person-ended" | "not-curable" | "too-old" | "tries-used";
+
+function isWireTime(milliseconds: unknown): milliseconds is number {
+  return typeof milliseconds === "number" && milliseconds >= 0 && milliseconds <= 253_402_300_799_999;
+}
 
 function isStop(value: unknown): value is Stop {
   if (typeof value !== "object" || value === null) return false;
   const stop = value as Partial<Stop>;
-  return typeof stop.turnId === "string" && typeof stop.code === "string" && Number.isFinite(stop.firstAt) && Number.isInteger(stop.tries)
+  return typeof stop.turnId === "string" && typeof stop.code === "string" && isWireTime(stop.firstAt) && Number.isInteger(stop.tries)
     && (stop.ended === undefined || stop.ended === "stopped" || stop.ended === "replied")
-    && (stop.answeredAt === undefined || Number.isFinite(stop.answeredAt))
-    && (stop.observedAt === undefined || Number.isFinite(stop.observedAt))
+    && (stop.answeredAt === undefined || isWireTime(stop.answeredAt))
+    && (stop.triedAt === undefined || isWireTime(stop.triedAt))
+    && (stop.continuedAt === undefined || isWireTime(stop.continuedAt))
+    && (stop.observedAt === undefined || isWireTime(stop.observedAt))
     && (stop.noticeDue === undefined || typeof stop.noticeDue === "boolean")
     && (stop.told === undefined || stop.told === "sent" || (typeof stop.told === "object" && stop.told !== null
       && typeof stop.told.askId === "string" && typeof stop.told.label === "string" && typeof stop.told.posted === "boolean"));
+}
+
+function sameAttempt(current: Stop | undefined, tried: Stop): current is Stop {
+  return current?.turnId === tried.turnId && current.triedAt === tried.triedAt && current.tries === tried.tries
+    && current.ended === undefined && current.continuedAt === undefined;
 }
 
 const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException).code ?? (error as Error).name;
@@ -138,23 +191,31 @@ function answered(stop: Stop | undefined, turn: LastTurn): boolean {
 function after(stop: Stop | undefined, turn: LastTurn, workStarted: number | undefined, now: number): Stop | undefined {
   // Cairn's Stop leaves a turn that reads as a clean end. The newest turn is kept, so a later write answers it.
   if (stop !== undefined && answered(stop, turn)) {
-    return stop.turnId === turn.id ? stop : { ...stop, turnId: turn.id, code: turn.error?.code ?? stop.code };
+    if (stop.turnId === turn.id && (turn.error !== undefined || stop.continuedAt === undefined)) return stop;
+    return { ...stop, turnId: turn.id, code: turn.error?.code ?? stop.code, continuedAt: undefined };
   }
   if (turn.error === undefined) return undefined;
   const fresh: Stop = { turnId: turn.id, code: turn.error.code, firstAt: Date.parse(turn.at), observedAt: now, tries: 0 };
   if (stop === undefined || stop.ended === "replied") return fresh;
   const worked = turn.workedAt === undefined || workStarted === undefined ? 0 : Date.parse(turn.workedAt) - workStarted;
   if (worked > REAL_WORK_MS) return fresh;
-  return stop.turnId === turn.id ? stop : { ...stop, turnId: turn.id, code: turn.error.code, observedAt: now };
+  return stop.turnId === turn.id ? stop : { ...stop, turnId: turn.id, code: turn.error.code, observedAt: now, continuedAt: undefined };
 }
 
 /** Why no try will follow, or undefined while one still may. */
-function leftBecause(stop: Stop, turn: Failed, now: number): string | undefined {
-  if (stop.ended !== undefined) return "a person ended it";
-  if (!turn.error.curable) return "a retry cannot cure it";
-  if (now - Date.parse(turn.at) > MAX_ERROR_AGE_MS) return "the error is too old";
-  return stop.tries >= TRY_DELAYS_MS.length ? "every try is used" : undefined;
+function leftBecause(stop: Stop | undefined, turn: Failed, now: number): StopReason | undefined {
+  if (stop?.ended !== undefined) return "person-ended";
+  if (!turn.error.curable) return "not-curable";
+  if (now - Date.parse(turn.at) > MAX_ERROR_AGE_MS) return "too-old";
+  return (stop?.tries ?? 0) >= TRY_DELAYS_MS.length ? "tries-used" : undefined;
 }
+
+const LEFT_TEXT: Record<StopReason, string> = {
+  "person-ended": "a person ended it",
+  "not-curable": "a retry cannot cure it",
+  "too-old": "the error is too old",
+  "tries-used": "every try is used",
+};
 
 const nextTryAt = (stop: Stop, turn: Failed): number =>
   Math.max(stop.observedAt ?? stop.triedAt ?? Date.parse(turn.at), stop.triedAt ?? 0)
@@ -166,9 +227,10 @@ const named = (nodeId: string, sessionId: string): string => `machine ${nodeId},
 /** Lets an agent that stopped on an API error go on by itself. The only owner of the state of such a stop. */
 export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetries {
   const stops = options.enabled ? loadStops(options.path, options.log) : undefined;
-  if (stops === undefined) return { onWrite: () => undefined, onAnswer: () => undefined, removeMachine: () => undefined, finishedTurn: () => "fine", close: () => undefined };
+  if (stops === undefined) return { onWrite: () => undefined, onAnswer: () => undefined, view: () => undefined,
+    removeMachine: () => undefined, finishedTurn: () => "fine", close: () => undefined };
   const now = options.now ?? Date.now;
-  const sending = new Set<string>();
+  const sending = new Map<string, { tried: Stop; before: AgentStateMessage["apiErrorRetry"] } | null>();
   const queuedNotices = new Set<string>();
   // Memory only: a restart can repeat one refused send early, or one log line.
   const waitUntil = new Map<string, number>();
@@ -199,13 +261,18 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (stop === before) return !behind;
     if (stop === undefined) stops!.delete(key);
     else stops!.set(key, stop);
-    for (const [other, { firstAt, triedAt, ended, answeredAt, told: notice, noticeDue }] of stops!) {
+    let pruned = false;
+    for (const [other, { firstAt, triedAt, continuedAt, ended, answeredAt, told: notice, noticeDue }] of stops!) {
       if (other !== key && ended !== "stopped" && typeof notice !== "object" && !(ended === undefined && noticeDue && notice === undefined)
-        && now() - Math.max(firstAt, triedAt ?? 0, answeredAt ?? 0) > KEEP_MS) {
+        && now() - Math.max(firstAt, triedAt ?? 0, answeredAt ?? 0, continuedAt ?? 0) > KEEP_MS) {
         stops!.delete(other);
         noticeWaitUntil.delete(other);
+        pruned = true;
       }
     }
+    if (pruned) queueMicrotask(() => {
+      if (!closing.signal.aborted) options.feed.restateApiErrorRetry();
+    });
     return write();
   }
 
@@ -339,6 +406,33 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     return (status === "idle" || status === "done") && presentForInput(row);
   }
 
+  function view(nodeId: string, message: AgentStateMessage): AgentStateMessage["apiErrorRetry"] {
+    const { sessionId, lastTurn } = message;
+    if (sessionId === null || message.away === true) return undefined;
+    const key = keyOf(nodeId, sessionId);
+    const stop = stops!.get(key);
+    if (lastTurn !== undefined && (lastTurn.error === undefined || !Number.isFinite(Date.parse(lastTurn.at)))) return undefined;
+    if (isWireTime(stop?.continuedAt) && stop.ended !== "stopped"
+      && (lastTurn === undefined || lastTurn.id === stop.turnId)) {
+      return { kind: "continued", continuedAt: new Date(stop.continuedAt).toISOString() };
+    }
+    if (lastTurn?.error === undefined || answered(stop, lastTurn)) return undefined;
+    const turn = lastTurn as Failed;
+    const dispatch = sending.get(key);
+    if (dispatch && sameAttempt(stop, dispatch.tried) && stop.turnId === turn.id) return dispatch.before;
+    const current = stop?.turnId === turn.id ? stop : undefined;
+    const at = now();
+    const reason = leftBecause(current, turn, at);
+    if (reason === "person-ended") return undefined;
+    if (reason === "not-curable") return { kind: reason, label: API_ERROR_LABELS.get(turn.error.code) ?? STOPPED_LABEL };
+    if (otherTurn.get(key) === turn.id) return undefined;
+    if (reason !== undefined) return { kind: "exhausted", reason };
+    const next = current === undefined ? NaN : Math.max(nextTryAt(current, turn), waitUntil.get(key) ?? 0);
+    return isWireTime(next) && next > at && next - Date.parse(turn.at) <= MAX_ERROR_AGE_MS && !behind && reachable({ ...message, nodeId })
+      ? { kind: "waiting", nextTryAt: new Date(next).toISOString() }
+      : { kind: "waiting" };
+  }
+
   /** Lists are all that says when a turn's work began; a restart forgets it, and the count then goes on. */
   function noteWork(key: string, row: Row): void {
     const status = options.feed.locateOccurrence(row.nodeId, row.occurrenceId)?.agentStatus;
@@ -380,15 +474,19 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       save(key, { ...stop, noticeDue: true });
     }
     const reason = leftBecause(stop, turn, now());
-    if (reason !== undefined) return leftStopped(nodeId, sessionId, stop, reason);
-    if (sending.has(key) || otherTurn.get(key) === turn.id || now() < (waitUntil.get(key) ?? 0) || now() < nextTryAt(stop, turn) || !reachable(row) || behind) return;
-    sending.add(key);
+    if (reason !== undefined) return leftStopped(nodeId, sessionId, stop, LEFT_TEXT[reason]);
+    if (stop.continuedAt !== undefined || sending.has(key) || otherTurn.get(key) === turn.id
+      || now() < (waitUntil.get(key) ?? 0) || now() < nextTryAt(stop, turn) || !reachable(row) || behind) return;
+    sending.set(key, null);
     void send(key, row, turn)
       .catch((error: unknown) => {
         waitUntil.set(key, now() + REFUSED_WAIT_MS);
         options.log(`API error: the try for ${named(nodeId, sessionId)} failed (${codeOf(error)})`);
       })
-      .finally(() => { sending.delete(key); });
+      .finally(() => {
+        sending.delete(key);
+        if (!closing.signal.aborted) options.feed.restateApiErrorRetry();
+      });
   }
 
   /** The row, if it still stands at this failed turn and may be typed at. */
@@ -431,6 +529,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     { requestId, ownerId, epoch }: Readonly<{ requestId: string; ownerId: string; epoch: number }>): Promise<void> {
     const { nodeId, occurrenceId } = row;
     const sessionId = row.sessionId!;
+    const before = view(nodeId, row);
     const tried: Stop = { ...stop, tries: stop.tries + 1, triedAt: now() };
     // Saved first, so a host that dies mid-send has counted it.
     if (!save(key, tried)) {
@@ -438,13 +537,20 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       waitUntil.set(key, now() + REFUSED_WAIT_MS);
       return;
     }
+    sending.set(key, { tried, before });
     workStarted.delete(key);
-    const stillWanted = () => stops!.get(key) === tried && standing(nodeId, sessionId, turn.id) !== undefined;
+    const stillWanted = () => sameAttempt(stops!.get(key), tried) && standing(nodeId, sessionId, turn.id) !== undefined;
     let sent = false;
     let notTyped = false;
     let refusal: string | undefined;
     let delivered = false;
-    const onDelivered = () => { delivered = true; };
+    const onDelivered = () => {
+      delivered = true;
+      const current = stops!.get(key);
+      if (closing.signal.aborted || !sameAttempt(current, tried)) return;
+      save(key, { ...current, continuedAt: now() });
+      options.feed.restateApiErrorRetry();
+    };
     const answer = await options.input.handleClientMessage(
       { type: "session.prompt", requestId, nodeId, sessionId, occurrenceId, epoch, prompt: CONTINUE_TEXT },
       ownerId, onDelivered, onDelivered, closing.signal, "automation", undefined,
@@ -453,10 +559,12 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
         failedTurn: { sessionId, turnId: turn.id } },
     );
     const attempt = `try ${tried.tries} for ${named(nodeId, sessionId)} after ${tried.code}`;
-    if (delivered || answer.type !== "error") return options.log(`API error: ${attempt} was typed`);
-    if (sent && !notTyped) return options.log(`API error: ${attempt} may have been typed`);
+    if (answer.type === "prompt.delivered") onDelivered();
+    if (delivered) return options.log(`API error: ${attempt} was typed`);
+    if (answer.type !== "error" || (sent && !notTyped)) return options.log(`API error: ${attempt} may have been typed`);
     // A person's input or Stop during the send replaced the record, which then stays.
-    if (stops!.get(key) === tried) save(key, stop);
+    const current = stops!.get(key);
+    if (sameAttempt(current, tried)) save(key, { ...stop, told: current.told, noticeDue: current.noticeDue });
     if (refusal === "failed-turn-changed") otherTurn.set(key, turn.id);
     refused(key, row, `the machine answered ${refusal ?? answer.code}`);
   }
@@ -470,16 +578,19 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
 
   function reply(nodeId: string, sessionId: string, at: number): void {
     const key = keyOf(nodeId, sessionId);
-    const stop = stops!.get(key);
-    if (stop === undefined || stop.ended === "replied") return;
     const row = rowOf(nodeId, sessionId);
-    if ((stop.answeredAt ?? -Infinity) >= at || stop.firstAt > at) return;
     const last = row?.lastTurn;
+    const lastAt = last === undefined ? NaN : Date.parse(last.at);
+    const stop = stops!.get(key) ?? (last?.error !== undefined && Number.isFinite(lastAt)
+      ? { turnId: last.id, code: last.error.code, firstAt: lastAt, tries: 0 } : undefined);
+    if (stop === undefined || stop.ended === "replied") return;
+    if ((stop.answeredAt ?? -Infinity) >= at || stop.firstAt > at) return;
     if (last !== undefined && Date.parse(last.at) > at && stop?.ended !== "stopped") return;
     save(key, { ...stop, turnId: last !== undefined && Date.parse(last.at) <= at ? last.id : stop.turnId,
       tries: 0, ended: "replied", answeredAt: at });
     const label = row === undefined ? named(nodeId, sessionId) : labelOf(row);
     retireAsk(key);
+    options.feed.restateApiErrorRetry();
     const outcome = stop.ended === "stopped" ? "the stop is over" : "the count starts again";
     options.log(`API error: a person wrote to ${label}, ${outcome}`);
   }
@@ -513,6 +624,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
         options.log(`API error ${stop.code}: notice failed for ${labelOf(row)} (${codeOf(error)})`);
       }
     }
+    options.feed.restateApiErrorRetry();
   });
   const unsubscribeGone = options.feed.subscribe(({ nodeId, message }) => {
     if (message.type === "agent.gone" && message.sessionId !== null && message.reason === "pane-closed" && message.switched !== true) {
@@ -521,6 +633,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   });
 
   return {
+    view,
     onWrite: ({ guardedStop: stopped, inputAdmission: { nodeId, sessionId, origin, sender } }, keys, at = now()) => {
       if (!stopped && origin !== "operator" && sender?.kind !== "operator") return;
       // A Stop is itself an escape, and is never passed over.
@@ -528,9 +641,11 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       const key = keyOf(nodeId, sessionId);
       const stop = stops.get(key);
       if (stopped) {
-        const ended: Stop = { turnId: "", code: "", firstAt: now(), tries: 0, ...stop, triedAt: now(), ended: "stopped", answeredAt: undefined };
+        const ended: Stop = { turnId: "", code: "", firstAt: now(), tries: 0, ...stop, triedAt: now(), ended: "stopped",
+          answeredAt: undefined, continuedAt: undefined };
         save(key, ended);
         retireAsk(key);
+        options.feed.restateApiErrorRetry();
         options.log(`API error: ${named(nodeId, sessionId)} was stopped by a person`);
       } else reply(nodeId, sessionId, at);
     },

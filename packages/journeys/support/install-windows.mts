@@ -133,7 +133,7 @@ async function persist(state: State, flush = false): Promise<void> {
   await rename(temporary, statePath());
 }
 
-const running = async () => windowsRunning(await powershell(WINDOWS_RUNNING_SOURCE), required("LOCALAPPDATA"));
+const running = async () => windowsRunning(await powershell(WINDOWS_RUNNING_SOURCE), required("LOCALAPPDATA"), undefined, home);
 const keyPaths = (node: string) => cairnKeyPaths(join(home, ".local", "state"), home, node);
 const ownedRun = (state: Pick<State, "run">, accountHome = home) => windowsAttemptDirectory(accountHome, attemptStorageName(state.run));
 export function requireCleanWindowsInventory(present: string[]): void {

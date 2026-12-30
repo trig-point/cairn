@@ -218,10 +218,9 @@ async function listGateways(gateways: Gateways, replayed: ReplayPlan["docker"], 
   }
   if (going.length === 0 && replayed.some(({ object }) => object === "volume")) { going.push(signIns); here = true; }
   lost.push(...going);
-  const wsl = gateways.some(({ docker }) => docker.commandPrefix?.startsWith("wsl.exe") === true);
   // The option keeps the present gateway only.
   const moved = gateways.slice(1).some(({ gateway }) => gateway !== undefined);
-  const hint = !here || !option || wsl ? [] : [moved ? "To keep this machine's, add --keep-gateways." : "To keep them, add --keep-gateways."];
+  const hint = !here || !option ? [] : [moved ? "To keep this machine's, add --keep-gateways." : "To keep them, add --keep-gateways."];
   // Uninstall leaves the volumes of a Docker that does not answer.
   if (unanswered) unchecked.push("Could not check the model gateway sign-ins: Docker did not answer.");
   return hint;

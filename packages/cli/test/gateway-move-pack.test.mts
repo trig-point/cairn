@@ -5,10 +5,12 @@ import { dirname, join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
+import { createMoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { gatewayMoveFiles } from "../src/gateway-move-items.ts";
 import { packGateway, sha256, type PackGatewayInputs } from "../src/gateway-move-pack.ts";
 import { PrivateEnvironment, type GatewayMoveContainer, type GatewayMoveSource } from "../src/gateway-move-source.ts";
+import { receiveGatewayMove, sendGatewayMove } from "../src/gateway-move-stream.ts";
 import { removeUnpacked, unpackGateway, type UnpackGatewayInputs, type UnpackedGateway } from "../src/gateway-move-unpack.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 
@@ -129,6 +131,27 @@ const leftBy = async (volumes: readonly string[], files: readonly string[] = [])
   files: await Promise.all(files.map(async (path) => ({ path, sha256: sha256(await readFile(path)) }))) });
 const bytes = async (stream: Promise<Readable>) => await buffer(await stream);
 const stream = (data: Buffer) => Readable.from([data], { objectMode: false });
+
+void test("the gateway move adapters carry a packed gateway through the sealed pipe", async (context) => {
+  const { directory, pack } = await machines(context);
+  const receiver = await createMoveReceiver();
+  const sent = new PassThrough(), arrived = new PassThrough();
+  const close = () => { sent.end(); arrived.end(); };
+  context.after(close);
+  const options = (received: PassThrough, peer: PassThrough): MoveTransferOptions => ({
+    record: { role: "gateways", number: 1, outcome: "open", receiverKey: receiver.fingerprint },
+    signal: context.signal,
+    dial: () => Promise.resolve({ received, close, send: chunk => new Promise<void>((resolve, reject) => {
+      peer.write(chunk, error => { if (error) reject(error); else resolve(); });
+    }) }),
+  });
+  const packed = await bytes(pack());
+  const [opened] = await Promise.all([
+    receiveGatewayMove(options(arrived, sent), receiver, directory, buffer),
+    sendGatewayMove(options(sent, arrived), stream(packed)),
+  ]);
+  assert.ok(opened.equals(packed), "The verified stream must contain the original gateway pack.");
+});
 
 void test("a packed gateway arrives whole, its private files readable by their owner only", async (t) => {
   const { to, next, pack, unpack, saved } = await machines(t);

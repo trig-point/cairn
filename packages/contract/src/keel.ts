@@ -3,7 +3,7 @@ import { isNode, parseDocument } from "yaml";
 import { z as zod } from "zod";
 import { planKeel, walkDependenciesFirst, type KeelMember, type KeelPlan } from "./keel-plan.ts";
 import {
-  CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, KEEL_SECTION_TITLE_MAX, KEEL_TASK_TEXT_MAX, KEEL_TASK_TITLE_CUT, KEEL_TICKET_KEY, KEEL_WAITS_FOR_MAX, ticketClassSchema, type TicketClass,
+  CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, isTriggerWaitsFor, KEEL_SECTION_TITLE_MAX, KEEL_TASK_TEXT_MAX, KEEL_TASK_TITLE_CUT, KEEL_TICKET_KEY, KEEL_WAITS_FOR_MAX, ticketClassSchema, type TicketClass,
 } from "./tracked-work.ts";
 
 export type { KeelMember } from "./keel-plan.ts";
@@ -35,7 +35,9 @@ const keelBlockSchema = zod.strictObject({
     dependsOn: zod.array(taskId),
     complexity: ticketClassSchema.nullable(),
     gate: zod.enum(["mutation", "none"]).nullable(),
-    waitsFor: oneLine(KEEL_WAITS_FOR_MAX).nullish(),
+    waitsFor: oneLine(KEEL_WAITS_FOR_MAX).refine((value) => !isTriggerWaitsFor(value), {
+      message: "trigger-gated tickets belong in the Known issues project",
+    }).nullish(),
   }).transform(({ waitsFor, ...row }): typeof row & { waitsFor?: string } => (waitsFor == null ? row : { ...row, waitsFor }))),
 });
 type KeelBlockTask = zod.output<typeof keelBlockSchema>["tasks"][number];

@@ -87,8 +87,7 @@ export const isOpenSwitch = (saved: RowSwitch | undefined): boolean =>
 
 /** What a switch ends besides the turn, said before the click. */
 export function restartCosts({ agentKind, assignment }: Pick<AgentRow, "agentKind" | "assignment">): string[] {
-  if (agentKind !== "claude" && agentKind !== "gemini") return [];
-  // Either may have some, also one whose turn has ended, and the page cannot see them all.
+  if (agentKind !== "claude" && agentKind !== "gemini" && agentKind !== "muse") return [];
   const costs = ["Background commands and scheduled tasks will stop."];
   // Only Claude's question is declined; a Gemini one refuses the switch.
   return agentKind === "claude" && (assignment === "question" || assignment === "blocked") ? [...costs, "The open question will be declined"] : costs;

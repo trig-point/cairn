@@ -49,6 +49,22 @@ void test("CAI-5415: every read and note code has its own line, written out", ()
   ]);
 });
 
+void test("a ticket wait missing from the plan names the task and ticket", () => {
+  const subject = { connectionId: "linear", externalId: "issue-uuid-1" };
+  assert.equal(noteText({ code: "wait-missing-from-keel", task: "1.2", subject, ticket: "CAI-1" }, () => "CAI-1"), "Task 1.2 omits CAI-1's wait");
+});
+
+void test("a cross-project missing wait shows the ticket key instead of its UUID", () => {
+  const subject = { connectionId: "linear", externalId: "uuid-from-linear" };
+  assert.equal(noteText({ code: "wait-missing-from-keel", task: "1.2", subject, ticket: "CAI-9" }, (ref) => ref.externalId), "Task 1.2 omits CAI-9's wait");
+});
+
+void test("a trigger-gated ticket note points to Known issues", () => {
+  const subject = { connectionId: "linear", externalId: "uuid-from-linear" };
+  assert.equal(noteText({ code: "wait-missing-from-keel", task: "1.2", subject, ticket: "CAI-9", trigger: true }, (ref) => ref.externalId),
+    "Task 1.2 (CAI-9) is trigger-gated and belongs in Known issues");
+});
+
 void test("CAI-5693: each reason code has its own text, written out pair by pair", () => {
   assert.equal(notReportingText("offline"), "Offline. Start the machine or its Cairn connector.");
   assert.equal(notReportingText("never-connected"), "Never connected. Finish setup on this machine.");

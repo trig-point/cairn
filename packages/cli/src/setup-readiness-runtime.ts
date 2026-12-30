@@ -98,11 +98,11 @@ export function createWslHolderRuntime(manager: ServiceManager, spec: ServiceSpe
   };
 }
 
-export function createWslHolderManager(context: HolderContext, runTool: ToolRunner, createTaskManager = createWindowsTaskServiceManager) {
+export function createWslHolderManager(context: HolderContext, runTool: ToolRunner, createTaskManager = createWindowsTaskServiceManager, launcherDirectory?: string) {
   const local = context.environment.LOCALAPPDATA;
   if (local === undefined) throw new SetupStepFailed("LOCALAPPDATA missing");
   const taskHost = context.platform === "win32" && context.architecture === "x64" ? packagedTaskHost() : null;
-  return createTaskManager({ platform: context.platform, launcherDirectory: win32.join(local, "Cairn", "setup"), runTool, taskHost });
+  return createTaskManager({ platform: context.platform, launcherDirectory: launcherDirectory ?? win32.join(local, "Cairn", "setup"), runTool, taskHost });
 }
 
 /** Whether a Docker context address is a local engine; undefined when the address cannot be parsed. */
