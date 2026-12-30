@@ -14,7 +14,12 @@ const executable = "cairn-task-host.exe";
 /** Loads the task host through the packed package's own index in a fresh process, as a consumer would. */
 export async function readPackagedHost(fixture: AtomicPackageFixture, platform = "win32", architecture = "x64") {
   return execute(process.execPath, ["--input-type=module", "--eval", `
-    const api = await import(${JSON.stringify(fixture.indexUrl.href)});
+    import assert from "node:assert/strict";
+    import { createRequire } from "node:module";
+    const entry = ${JSON.stringify(fixture.indexUrl.href)};
+    assert.throws(() => createRequire(entry).resolve("ws"), { code: "MODULE_NOT_FOUND" },
+      "the extracted index must load the task host without ws");
+    const api = await import(entry);
     const { url, bytes, sources } = await api.windowsTaskHostAsset({ platform: ${JSON.stringify(platform)}, arch: ${JSON.stringify(architecture)} });
     process.stdout.write(JSON.stringify({ url: String(url), bytes: bytes.toString("base64"), sources: [...sources.keys()] }));
   `], { env: { ...process.env, NODE_PATH: "" }, windowsHide: true });

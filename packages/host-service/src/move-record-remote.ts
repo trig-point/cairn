@@ -4,23 +4,23 @@ import { MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeSocketText } from "@cairn/contract/fleet";
-import WebSocket from "ws";
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes,
   saveMoveQuestion, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import { followRecord, hostRecordEntrySchema, MOVE_END_REASON_MAX_LENGTH, readRecordEntries, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { MOVE_PROGRAM_REPORT_PARAMETER, ROLE_MOVE_RUN, type MoveProgramReport, type ProgramRun } from "@cairn/contract/program-run";
 import { MachineNotReached, type RecordCopy } from "./move-record.ts";
-import { loadLanePlaneEndpoint } from "./plane-client.ts";
 import { transportDebugEnabled } from "./transport-debug.ts";
 
 const LOOK_FOR_ANSWER_MILLISECONDS = 1_000;
 
 /** One authenticated turn. A normal close acknowledges a reply only after the peer takes it. */
-export function exchangeMoveRecord(url: string, protocols: readonly string[], maxPayload: number, signal: AbortSignal,
+export async function exchangeMoveRecord(url: string, protocols: readonly string[], maxPayload: number, signal: AbortSignal,
   reply: (message: unknown) => Promise<unknown>, onReply?: (message: unknown) => void): Promise<boolean> {
+  signal.throwIfAborted();
+  if (transportDebugEnabled()) throw new Error("Disable NODE_DEBUG for the move record connection.");
+  const { default: WebSocket } = await import("ws");
+  signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    signal.throwIfAborted();
-    if (transportDebugEnabled()) throw new Error("Disable NODE_DEBUG for the move record connection.");
     const lifetime = AbortSignal.any([signal, AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS)]);
     const socket = new WebSocket(url, [...protocols], { followRedirects: false, maxPayload, handshakeTimeout: CONNECT_RETRY_BUDGET_MILLISECONDS });
     let sent = false;
@@ -57,6 +57,7 @@ export async function sendMoveProgramReport(report: MoveProgramReport, environme
   onReply?: (message: unknown) => void): Promise<void> {
   const timeout = AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS);
   const signal = stop === undefined ? timeout : AbortSignal.any([stop, timeout]);
+  const { loadLanePlaneEndpoint } = await import("./plane-client.ts");
   const endpoint = await loadLanePlaneEndpoint(environment, signal, MAX_CLIENT_FRAME_BYTES, MOVE_RECORD_PATH);
   if (endpoint.nodeId !== report.entry.previousMachine) throw new Error("This machine's credential does not own the move.");
   const { tunnel } = await loadConfig({ environment });
