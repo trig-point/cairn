@@ -699,7 +699,7 @@ void test("A pending reset survives restart and malformed tracker data cannot cl
   assert.equal(delivered.size, 1);
   await news.poll();
   assert.equal(attempts.length, 2);
-  now += hour;
+  now += 49 * hour;
   lateReport = true;
   await news.poll();
   assert.equal(attempts.length, 2);
@@ -714,13 +714,14 @@ void test("Two trackers and two account drops across polls produce one attribute
   let now = base;
   let first = 70;
   let second = 80;
+  let measured = base;
   const entries = new Map<string, string>();
   const tick = () => new Date(base + hour).toISOString();
   const news = new ResetNews({
     path: join(directory, "news.sqlite"), enabled: () => true, now: () => now,
     accounts: () => ({ presence: { codex: true }, codexWeeks: [], samples: {
       codex: [first, second].map((used, index) => ({
-        id: `account-${index}`, used, measuredAt: index === 1 && second === 80 ? base : now, refreshAt: base + 8 * hour,
+        id: `account-${index}`, used, measuredAt: index === 1 && second === 80 ? base : measured, refreshAt: base + 8 * hour,
       })),
     } }),
     fetch: url => Promise.resolve(url.hostname === "si-resets.com"
@@ -736,15 +737,23 @@ void test("Two trackers and two account drops across polls produce one attribute
   context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
   await news.poll();
   now += hour;
+  measured = now + 2 * hour;
   first = 0;
   await news.poll();
+  assert.equal(entries.size, 0);
+  measured = now;
   now += hour;
+  await news.poll();
+  assert.equal(entries.size, 1);
+  now += hour;
+  measured += hour;
   second = 0;
   await news.poll();
   assert.equal(entries.size, 1);
   assert.match([...entries.values()][0]!, /Codex reset landed\. The provider has not posted about it\./u);
   assert.match([...entries.values()][0]!, /Data from SI Resets/u);
   assert.match([...entries.values()][0]!, /Data from WhenAIReset/u);
+  assert.match([...entries.values()][0]!, /Account 1: 70% to 0% · Account 2: 80% to 0%/u);
 });
 
 void test("Restart keeps a posted group together when a late report matches one account", async context => {
@@ -761,14 +770,14 @@ void test("Restart keeps a posted group together when a late report matches one 
     accounts: () => ({ presence: { gemini: true }, codexWeeks: [], samples: {
       gemini: ["first", "second"].map((id, index) => ({
         id, used: now === base ? 70 : 0,
-        measuredAt: now === base ? base + index * hour / 2 : base + hour,
+        measuredAt: now === base ? base - (1 - index) * hour / 2 : base + hour,
         refreshAt: now === base ? base + 8 * hour : null,
       })),
     } }),
     fetch: url => Promise.resolve(url.hostname === "si-resets.com"
       ? Response.json({ data: [{ id: "gemini", active_watch: null, scheduled_reset: null, latest_reset: late ? {
         id: "late-reset", kind: "reset", reset_type: "full", announced: false,
-        announced_at: new Date(base + 1_000).toISOString(),
+        announced_at: new Date(base - hour / 4).toISOString(),
       } : null }] })
       : Response.json({ providers: { google: { latest_event: null } } })),
     post: (key, message) => {
@@ -792,6 +801,9 @@ void test("Restart keeps a posted group together when a late report matches one 
   now += hour;
   late = true;
   interrupt = false;
+  await news.poll();
+  assert.equal(entries.size, 1);
+  now += 49 * hour;
   await news.poll();
   assert.equal(entries.size, 1);
 });

@@ -3289,10 +3289,9 @@ void test("Only a Muse catalog reported by the machine enables Muse notices", as
   await waitFor(() => fixture.world.sidecar.connectorUplink?.launchModelsFor(LANE_NODE_ID)?.muse?.length === 1, "Muse catalog");
   await fixture.poll();
   assert.match(fixture.notices()[0] ?? "", /^Muse Code reset reported\./u);
-  const replacement = await fixture.world.openControl("replacement-catalog");
-  replacement.send(serializeFrame({ type: "connector.heartbeat", nonce: "gemini-catalog", sentAtMilliseconds: 1,
-    launchModels: { gemini: ["gemini-pro"] } }));
-  await waitFor(() => fixture.world.sidecar.connectorUplink?.launchModelsFor(LANE_NODE_ID)?.gemini?.length === 1, "catalog without Muse");
+  fixture.world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "muse-withdrawn",
+    sentAtMilliseconds: 1, museCatalogWithdrawn: true }));
+  await waitFor(() => fixture.world.sidecar.connectorUplink?.launchModelsFor(LANE_NODE_ID)?.muse === undefined, "withdrawn Muse catalog");
   await fixture.poll();
   const database = new DatabaseSync(`${fixture.world.config.sidecar.fleet!.statePath}${RESET_NEWS_SUFFIX}`, { readOnly: true });
   try {

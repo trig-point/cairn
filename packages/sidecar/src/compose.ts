@@ -1183,9 +1183,8 @@ function museResetPresence(uplink: ConnectorUplinkServer | undefined): { musecod
   let reported = false;
   for (const node of uplink?.controlNodeIds() ?? []) {
     const catalog = uplink?.launchModelsFor(node);
-    if (catalog === undefined) continue;
-    if ((catalog.muse?.length ?? 0) > 0) return { musecode: true };
-    reported = true;
+    if ((catalog?.muse?.length ?? 0) > 0) return { musecode: true };
+    reported ||= uplink?.hasLaunchCatalog(node) === true;
   }
   return reported ? { musecode: false } : {};
 }

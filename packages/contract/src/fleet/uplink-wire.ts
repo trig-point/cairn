@@ -2334,6 +2334,7 @@ type ConnectorHeartbeatFrame = Readonly<{
   reviewCapacity?: ReviewCapacityUpdate;
   providerUsageProbe?: ProviderUsageProbe;
   resetAccountIds?: true;
+  museCatalogWithdrawn?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;
   laneCredentials?: LaneCredentials;
@@ -6374,6 +6375,10 @@ function heartbeatReviewFields(
   return reviewCapacity === undefined ? {} : { reviewCapacity };
 }
 
+function museCatalogWithdrawalField(value: unknown): { museCatalogWithdrawn?: true } {
+  return value === true ? { museCatalogWithdrawn: true } : {};
+}
+
 function resetAccountIdsField(value: unknown): { resetAccountIds?: true } {
   return value === true ? { resetAccountIds: true } : {};
 }
@@ -6455,6 +6460,7 @@ function parseHeartbeatFrame(
     ...heartbeatSignInPairRequest(record.signInPairRequest, options.onLaunchStatusDropped),
     ...heartbeatReviewFields(record, nonce, options.onLaunchStatusDropped),
     ...heartbeatUsageFields(record.providerUsageProbe),
+    ...museCatalogWithdrawalField(record.museCatalogWithdrawn),
     ...resetAccountIdsField(record.resetAccountIds),
     nonce,
     sentAtMilliseconds: requiredNonNegativeInteger(record, "sentAtMilliseconds"),

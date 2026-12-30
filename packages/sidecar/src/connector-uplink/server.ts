@@ -407,6 +407,7 @@ type GatewayChoice = Extract<ConnectorHelloAckFrame["modelGateway"], { mode: "ga
 
 type AdmittedLeg = {
   resetAccountIds?: true;
+  museCatalogWithdrawn?: true;
   knowledgeRecord: boolean;
   knowledgeRead: boolean;
   knowledgeTopicList: boolean;
@@ -1277,7 +1278,12 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return disconnectedReviewCapacity(lastCalibration);
   }
 
-  /** Undefined while no connector is attached or its hello named none. */
+  public hasLaunchCatalog(nodeId: string): boolean {
+    const leg = this.connections.get(nodeId)?.leg;
+    return leg?.launchModels !== undefined || leg?.museCatalogWithdrawn === true;
+  }
+
+  /** Undefined while no connector is attached or has reported a model. */
   public launchModelsFor(nodeId: string): LaunchModels | undefined {
     return this.connections.get(nodeId)?.leg?.launchModels;
   }
@@ -2617,15 +2623,22 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ? versions : undefined;
   }
 
-  private takeLateLaunchModels(leg: AdmittedLeg, report: LaunchModels | undefined, currentControl: boolean): boolean {
-    if (!currentControl || report === undefined) return false;
-    const late: LaunchModels = {
-      ...(leg.geminiKind !== true || report.gemini === undefined ? {} : { gemini: report.gemini }),
-      ...(report.muse === undefined ? {} : { muse: report.muse }),
+  private takeLateLaunchModels(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.heartbeat" }>, currentControl: boolean): boolean {
+    if (!currentControl) return false;
+    const report = frame.launchModels;
+    const previous = leg.launchModels;
+    const merged = {
+      ...previous,
+      ...(leg.geminiKind !== true || report?.gemini === undefined ? {} : { gemini: report.gemini }),
+      ...(report?.muse === undefined ? {} : { muse: report.muse }),
     };
-    const merged = { ...leg.launchModels, ...late };
-    if (Object.keys(late).length === 0 || isDeepStrictEqual(leg.launchModels, merged)) return false;
-    leg.launchModels = merged;
+    if (frame.museCatalogWithdrawn === true && report?.muse === undefined) {
+      leg.museCatalogWithdrawn = true;
+      delete merged.muse;
+    }
+    const models = Object.keys(merged).length === 0 ? undefined : merged;
+    if (isDeepStrictEqual(previous, models)) return false;
+    leg.launchModels = models;
     return true;
   }
 
@@ -2641,7 +2654,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       launchEnvironment: leg.launchEnvironment,
     };
     const presenceBefore = leg.agentCliPresence;
-    const modelsChanged = this.takeLateLaunchModels(leg, frame.launchModels, currentControl);
+    const modelsChanged = this.takeLateLaunchModels(leg, frame, currentControl);
     const helperChanged = this.takeCorpusHelper(nodeId, leg, frame.corpusHelper);
     if (currentControl) {
       this.takeGatewayHealth(leg, frame.gatewayHealth);

@@ -674,6 +674,7 @@ export class FleetConnector {
   private readonly dispatchRoster: DispatchRosterReader | undefined;
   private readonly laneTickets: LaneTicketReader | undefined;
   private controlLink: OwnedSocket | undefined;
+  private museCatalogLink: OwnedSocket | undefined;
   private memberLaunchRead: MemberLaunchRead | undefined;
   private readonly reviewHistory: ReviewHistoryClient;
   private readonly localReviewJudge: LocalReviewJudge;
@@ -1967,6 +1968,7 @@ export class FleetConnector {
         return;
       }
       const hello = this.helloFrame(true);
+      this.rememberHelloMuseCatalog(hello, link);
       this.offeredKnowledgeRecordLink = hello.type === "connector.hello" && hello.knowledgeRecord === true ? link : undefined;
       this.offeredKnowledgeReadLink = hello.type === "connector.hello" && hello.knowledgeRead === true ? link : undefined;
       this.offeredKnowledgeTopicListLink = hello.type === "connector.hello" && hello.knowledgeTopicList === true ? link : undefined;
@@ -2333,15 +2335,24 @@ export class FleetConnector {
     return this.geminiKindLink !== undefined && this.geminiKindLink === this.controlLink;
   }
 
+  private rememberHelloMuseCatalog(hello: ReturnType<FleetConnector["helloFrame"]>, link: OwnedSocket): void {
+    this.museCatalogLink = hello.type === "connector.hello" && hello.launchModels?.muse !== undefined ? link : undefined;
+  }
+
   /** The lists read after the hello, which only a heartbeat can carry. */
-  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
+  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels; museCatalogWithdrawn?: true } {
     if (!currentControl) return {};
     const { gemini, muse } = this.options.readLaunchModels?.() ?? {};
     const late = {
       ...(gemini === undefined || !this.peerKnowsGemini() ? {} : { gemini }),
       ...(muse === undefined ? {} : { muse }),
     };
-    return Object.keys(late).length === 0 ? {} : { launchModels: late };
+    if (muse !== undefined) this.museCatalogLink = this.controlLink;
+    return {
+      ...(Object.keys(late).length === 0 ? {} : { launchModels: late }),
+      ...(muse === undefined && this.museCatalogLink !== undefined && this.museCatalogLink === this.controlLink
+        ? { museCatalogWithdrawn: true as const } : {}),
+    };
   }
 
   private sentSlashRevision: string | undefined;

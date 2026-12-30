@@ -389,11 +389,13 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       const stored = inTransaction(database, () => {
         const exists = database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined;
         if (exists && !confirmation) return "repeat";
-        const notice = database.prepare("SELECT entry_id, confirmed FROM reset_notice_entries WHERE key = ?").get(key);
+        const notice = database.prepare("SELECT entry_id FROM reset_notice_entries WHERE key = ?").get(key);
         if (notice !== undefined) {
-          if (notice.confirmed === 1) return "repeat";
-          database.prepare("UPDATE entries SET record = json_set(record, '$.body.text', ?) WHERE id = ?")
-            .run(text, String(notice.entry_id));
+          const changed = database.prepare(`
+            UPDATE entries SET record = json_set(record, '$.body.text', ?1)
+            WHERE id = ?2 AND json_extract(record, '$.body.text') IS NOT ?1
+          `).run(text, String(notice.entry_id));
+          if (changed.changes === 0) return "repeat";
           database.prepare("UPDATE reset_notice_entries SET confirmed = 1 WHERE key = ?").run(key);
           return "stored";
         }
