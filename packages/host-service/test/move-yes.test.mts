@@ -58,6 +58,21 @@ void test("a fresh yes for the shown plan ends the waiting and stays, with the p
   assert.deepEqual([state.yes, state.shown], [undefined, undefined]);
 });
 
+void test("a go-back requested during the final approval check prevents accepting the yes", async () => {
+  const plan = { madeAt: iso(START), copyCheckedAt: iso(START), to: "new", busy: 0 };
+  let requested = false;
+  const step = waitForYesStep({
+    draft: () => { requested = true; return Promise.resolve(plan); },
+    keep: () => plan, digest,
+    readShown: () => Promise.resolve({ plan, seenAt: iso(START) }),
+    saveShown: () => Promise.resolve(),
+    readYes: () => Promise.resolve({ digest: digest(plan), at: iso(START) }),
+    removeYes: () => Promise.resolve(), removeShown: () => Promise.resolve(),
+  }, () => undefined, { now: () => START, wait: () => Promise.reject(new Error("unexpected wait")) });
+  await assert.rejects(step.run(() => requested ? Promise.reject(new Error("go-back requested")) : Promise.resolve()), /go-back requested/u);
+  assert.equal(await step.isDone(), false);
+});
+
 void test("a check every 10 seconds renews only seenAt and what a yes isn't bound to, and a new plan comes with a change or before the 10 minutes are over", async () => {
   const { step, state } = host(({ state: now, sayYes }, seconds) => {
     if (seconds === 15) now.busy = 3;

@@ -2,7 +2,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import type { MoveReference } from "@cairn/contract/host-record";
-import { OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, turnProgramRunBack } from "@cairn/contract/program-run";
+import { OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, type RoleMoveParts } from "./move-record.ts";
 import { resolveRoleMoveLockPath } from "./role-move-service.ts";
 import { describeLockRefusal, protectInstallLock, tryTakeRunLock, type LockAttempt } from "./run-lock.ts";
@@ -203,17 +203,11 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
       const parts = await factory(request, { environment, report });
       const readDecision = () => readRoleMoveDecision(reading.run, environment);
       const decision = () => underDecisionLock(environment, clock, readDecision);
-      if (reading.run.direction === "forward" && await decision() === "go-back") {
-        const current = (await parts.copies.host.read()).find((entry) => roleMoveId(entry) === expectedId);
-        if (current?.outcome !== "started" && current?.outcome !== "done") {
-          await turnProgramRunBack(ROLE_MOVE_RUN, OPERATOR_GO_BACK_REASON, reading.run.steps, environment, operations);
-        }
-      }
-      const commitSwitch = (write: () => Promise<void>) => underDecisionLock(environment, clock, async () => {
+      const writeUnlessGoingBack = (write: () => Promise<void>) => underDecisionLock(environment, clock, async () => {
         if (await readDecision() === "go-back") throw new Error(OPERATOR_GO_BACK_REASON);
         await write();
       });
-      result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock }, { environment, decision, commitSwitch });
+      result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock }, { environment, decision, writeUnlessGoingBack });
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)) || "unknown error";
       await recordRunnerFailure(expectedId, message, environment, operations, report);

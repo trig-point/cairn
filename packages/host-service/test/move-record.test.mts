@@ -94,6 +94,25 @@ void test("a move writes open on host, old and new before anything stops, and st
   assert.deepEqual(own.log, ["prepare", "old: open", "new: open", "stop", "copy", "old: started", "new: started", "start-new", "new: done", "old: done", "forget plan"]);
 });
 
+void test("a go-back during record checks prevents the next open or stop operation", async (context) => {
+  for (const when of ["before-open", "before-stop"] as const) {
+    const { environment, log, parts, state } = await move(await machines(context), THREE);
+    let requested = false;
+    const next = parts.copies.new;
+    const copies = { ...parts.copies, new: {
+      ...next,
+      read: () => { if (when === "before-open") requested = true; return next.read(); },
+      installing: () => { if (when === "before-stop") requested = true; return next.installing(); },
+    } };
+    const guardWrite = (write: () => Promise<void>) => requested ? Promise.reject(new Error("The operator asked to go back.")) : write();
+    const control = { environment, decision: () => Promise.resolve(requested ? "go-back" as const : undefined), writeUnlessGoingBack: guardWrite };
+    assert.equal(await continueRoleMove({ ...parts, copies }, { environment, clock: quietClock }, control), "went-back", when);
+    assert.equal(log.includes("host: open"), when === "before-stop", when);
+    assert.equal(log.includes("stop"), false, when);
+    assert.equal(state.isOldRunning, true, when);
+  }
+});
+
 void test("a move that fails writes went back on host, old and new, and only then may the old side start again", async (context) => {
   const failed = await move(await machines(context), { host: "host", old: "old", new: "new" }, { failing: "copy" });
   assert.equal(await failed.start(), "went-back");

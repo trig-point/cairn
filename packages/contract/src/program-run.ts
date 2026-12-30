@@ -33,6 +33,8 @@ export const aheadIn = (error: unknown) => error instanceof MachineAhead ? error
 /** The run that moves the host or the gateways to another machine. */
 export const ROLE_MOVE_RUN = "role-move";
 
+export const roleMoveStarted = (run: ProgramRun): boolean => run.steps.some(({ name, state }) => name === "started" && state === "finished");
+
 /** Whether going on with a role move can still start the old or the new side. */
 export function canStillStartASide({ direction, steps }: Pick<ProgramRun, "direction" | "steps">): boolean {
   const stateOf = (step: string) => steps.find(({ name }) => name === step)?.state;

@@ -85,6 +85,7 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
         const yes = await port.readYes();
         if (yes !== undefined) {
           const refused = await judge(shown, yes);
+          await checkGoingBack?.();
           if (refused === undefined) { isGiven = true; return; }
           shown = refused;
           await port.saveShown(shown);

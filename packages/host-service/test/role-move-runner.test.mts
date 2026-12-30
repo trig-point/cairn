@@ -71,6 +71,24 @@ void test("a decision saved for an earlier journal cannot turn back a later run 
   assert.deepEqual(result, { outcome: "completed", removed: true });
 });
 
+void test("the worker keeps a switched journal forward when a rollback request meets a restored open record", async (context) => {
+  const { environment, report } = await fixture(context);
+  const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+  const parts = fakeParts(request, environment);
+  const entry = await parts.entry();
+  await recordOpenMove(entry, environment);
+  const opened = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: roleMoveSteps(parts).map(({ name }) => name) }, environment);
+  const completedSteps = new Set(["check-host-installs", "start-old-again", "open", "check-installs", "copy-state", "started"]);
+  const switched = { ...opened, steps: opened.steps.map((item) => completedSteps.has(item.name) ? { ...item, state: "finished" as const, at: opened.startedAt } : item) };
+  await saveProgramRun(switched, environment);
+  await saveRoleMoveDecision(switched, "go-back", environment);
+  await runRoleMove({ request, target, environment, report, clock: fastClock, steps: { gateways: () => parts }, manager: {} });
+  const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(reading.kind, "run");
+  assert.equal(reading.run.direction, "forward");
+  assert.equal(reading.run.end, null);
+});
+
 void test("runRoleMove holds the run lock across self-removal so a concurrent start gets busy", async (context) => {
   const { environment, report } = await fixture(context);
   const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
