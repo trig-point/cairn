@@ -359,7 +359,7 @@ export function noAgyUnderShell(info: unknown, table: ProcessTableRead): boolean
 export function geminiSessionOf(value: unknown): string | undefined {
   const session = asRecord(value);
   return session?.agent === "agy" && session.kind === "id" && session.source === herdrSessionSourceFor("gemini")
-    && isResumeSessionId(session.value) ? session.value : undefined;
+    && typeof session.value === "string" && isResumeSessionId(session.value.toLowerCase()) ? session.value : undefined;
 }
 
 function verifiedConversation(attempts: StartAttempts, lane: GeminiGatewayLane, terminalId: string,

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
+import { recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { openProgramRun, programRunProgress, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import {
   DEFAULT_ROLE_MOVE_STEPS, localRecordCopy, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME,
@@ -91,6 +91,26 @@ void test("runRoleMove holds the run lock across self-removal so a concurrent st
   const after = await tryTakeRunLock(resolveRoleMoveLockPath(environment), ROLE_MOVE_START_COMMAND);
   assert.equal(after.kind, "held");
   after.lock.release();
+});
+
+void test("a gateway runner does not report liveness with the host machine credential", async (context) => {
+  const { environment, reports, report } = await fixture(context);
+  const host = { HOME: join(environment.HOME, "host") };
+  const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+  const base = fakeParts(request, host);
+  const parts = { ...base, report, copies: { ...base.copies, old: { ...base.copies.old, machine: "old" } } };
+  const entry = await recordOpenMove(await parts.entry(), host);
+  await mkdir(resolveHostRecordPaths(environment).recordPath, { recursive: true, mode: 0o700 });
+  const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: roleMoveSteps(parts).map(step => step.name) }, environment);
+  const open = run.steps.findIndex(step => step.name === "open");
+  await saveProgramRun({ ...run, recordAt: entry.at, steps: run.steps.map((step, index) =>
+    index <= open ? { ...step, state: "finished", at: entry.at } : step) }, environment);
+  const manager: Pick<ServiceManager, "removeSelf"> = { removeSelf: () => Promise.resolve({
+    outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/cairn.role-move.plist",
+  }) };
+  assert.deepEqual(await runRoleMove({ request, target, manager, steps: { gateways: () => parts }, environment, clock: fastClock, report }),
+    { outcome: "completed", removed: true });
+  assert.equal(reports.find(line => line.includes("can't tell the host")), undefined);
 });
 
 void test("a stray tick that finds a newer run in the journal removes nothing", async (context) => {
@@ -326,11 +346,11 @@ void test("with no step left, recordRunnerFailure writes journal.reason only goi
     const parts = fakeParts(request, environment);
     const stepNames = roleMoveSteps(parts).map(({ name }) => name);
     const opened = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: stepNames }, environment);
-    const moveEntry = { role: request.role, number: request.number, machine: request.targetMachine, previousMachine: "host", by: "operator", how: "button" } as const;
+    const moveEntry = await parts.entry();
     await recordOpenMove(moveEntry, environment);
     await recordMoveOutcome(moveEntry, "started", environment);
     await recordMoveOutcome(moveEntry, "done", environment);
-    const finishedSteps = opened.steps.map((step) => ({ ...step, state: "finished" as const, at: "2027-01-15T18:30:00.000Z" }));
+    const finishedSteps = opened.steps.map((step) => ({ ...step, state: "finished" as const, at: moveEntry.at }));
     await saveProgramRun({ ...opened, direction: "forward", reason: null, end: null, steps: finishedSteps }, environment);
 
     const manager: Pick<ServiceManager, "removeSelf"> = {

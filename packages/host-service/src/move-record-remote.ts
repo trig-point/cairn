@@ -1,12 +1,80 @@
 import { randomInt } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import type { ConfigEnvironment } from "@cairn/contract/config";
-import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import { MOVE_ANSWER_WITHIN_MILLISECONDS, readMoveAnswer, removeMoveAnswer, removeMoveQuestion, saveMoveQuestion, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
-import { followRecord, type HostRecordEntry } from "@cairn/contract/host-record";
+import { isLoopbackBind, MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
+import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
+import { decodeSocketText } from "@cairn/contract/fleet";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes,
+  saveMoveQuestion, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+import { followRecord, hostRecordEntrySchema, MOVE_END_REASON_MAX_LENGTH, readRecordEntries, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
+import { journalMatchesMove, MOVE_PROGRAM_REPORT_PARAMETER, saveProgramRun, type MoveProgramReport, type ProgramRun } from "@cairn/contract/program-run";
 import { MachineNotReached, type RecordCopy } from "./move-record.ts";
+import { transportDebugEnabled } from "./transport-debug.ts";
 
 const LOOK_FOR_ANSWER_MILLISECONDS = 1_000;
+
+/** One authenticated turn. A normal close acknowledges a reply only after the peer takes it. */
+export async function exchangeMoveRecord(url: string, protocols: readonly string[], maxPayload: number, signal: AbortSignal,
+  reply: (message: unknown) => Promise<unknown>, onReply?: (message: unknown) => void): Promise<boolean> {
+  signal.throwIfAborted();
+  if (transportDebugEnabled()) throw new Error("Disable NODE_DEBUG for the move record connection.");
+  const { default: WebSocket } = await import("ws");
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const lifetime = AbortSignal.any([signal, AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS)]);
+    const socket = new WebSocket(url, [...protocols], { followRedirects: false, maxPayload, handshakeTimeout: CONNECT_RETRY_BUDGET_MILLISECONDS });
+    let sent = false;
+    const stop = () => socket.terminate();
+    lifetime.addEventListener("abort", stop, { once: true });
+    socket.on("error", error => reject(new MachineNotReached("The move record connection failed.", { cause: error })));
+    socket.once("unexpected-response", (_request, response) => {
+      if (response.statusCode === 403) resolve(false);
+      else reject(new MachineNotReached(`The move record answered with HTTP ${String(response.statusCode)}.`));
+      stop();
+    });
+    socket.once("close", (code) => {
+      lifetime.removeEventListener("abort", stop);
+      if (code === 1000) resolve(sent);
+      else reject(new MachineNotReached("The move record connection closed without confirmation."));
+    });
+    async function receive(data: Parameters<typeof decodeSocketText>[0]) {
+      const answer = await reply(JSON.parse(decodeSocketText(data)) as unknown);
+      if (answer === undefined || lifetime.aborted || socket.readyState !== WebSocket.OPEN) return;
+      sent = true;
+      socket.send(JSON.stringify(answer));
+    }
+    socket.once("message", data => {
+      if (onReply !== undefined) socket.once("message", response => {
+        try { onReply(JSON.parse(decodeSocketText(response)) as unknown); }
+        catch (error) { reject(new Error("The move record reply could not be read.", { cause: error })); stop(); }
+      });
+      void receive(data).catch((error: unknown) => { reject(new Error("The move record question could not be answered.", { cause: error })); stop(); });
+    });
+  });
+}
+
+export async function sendMoveProgramReport(report: MoveProgramReport, environment: ConfigEnvironment, stop?: AbortSignal,
+  onReply?: (message: unknown) => void): Promise<void> {
+  const timeout = AbortSignal.timeout(CONNECT_RETRY_BUDGET_MILLISECONDS);
+  const signal = stop === undefined ? timeout : AbortSignal.any([stop, timeout]);
+  const { loadLanePlaneEndpoint } = await import("./plane-client.ts");
+  const endpoint = await loadLanePlaneEndpoint(environment, signal, MAX_CLIENT_FRAME_BYTES, MOVE_RECORD_PATH);
+  if (endpoint.nodeId !== report.entry.previousMachine) throw new Error("This machine's credential does not own the move.");
+  const { tunnel, sidecar } = await loadConfig({ environment });
+  const url = new URL(endpoint.url);
+  const listening = sidecar.fleet?.uplink;
+  // A host's own connector can dial its local sidecar. The fleet address follows the host when that listener stays behind.
+  if (tunnel.uplinkHostname !== undefined && listening !== undefined && Number(url.port) === listening.port
+    && isLoopbackBind(url.hostname.replace(/^\[|\]$/gu, ""))) {
+    url.protocol = "wss:";
+    url.host = tunnel.uplinkHostname;
+    url.port = "";
+  }
+  url.searchParams.set(MOVE_PROGRAM_REPORT_PARAMETER, "1");
+  if (!await exchangeMoveRecord(url.href, endpoint.protocols, MAX_CLIENT_FRAME_BYTES, signal, () => Promise.resolve(report), onReply)) {
+    throw new MachineNotReached("The host did not confirm the move report.");
+  }
+}
 
 type Answered = MoveAnswer & Readonly<{ entries: readonly HostRecordEntry[] }>;
 
@@ -37,15 +105,62 @@ export async function askReceiverKey(machine: string, environment: ConfigEnviron
   return receiverKey;
 }
 
+export async function deliverHostMoveEnd(journal: ProgramRun, environment: ConfigEnvironment, clock: RetryClock): Promise<void> {
+  const entries = await readRecordEntries(environment);
+  const entry = entries.findLast(({ role }) => role === "host");
+  if (entry === undefined || journal.id !== `host-${String(entry.number)}` || entry.previousMachine === null) return;
+  if (!journalMatchesMove(journal, entry)) throw new Error("The journal belongs to another recorded yes.");
+  const bound = { ...journal, recordAt: entry.at };
+  if (journal.recordAt === undefined) await saveProgramRun(bound, environment);
+  if (journal.end === "completed" && entry.outcome === "done") {
+    const plan = (await readHostMove(environment))?.plan;
+    await sendMoveProgramReport({ kind: "end", entry, journal: bound, plan }, environment);
+    await removeMoveYes(environment);
+    await removeHostMove(environment);
+  } else if (journal.end === "went-back" && entry.outcome === "went-back") {
+    const reason = journal.reason?.trim().slice(0, MOVE_END_REASON_MAX_LENGTH).trimEnd();
+    const target = entries.map(candidate => candidate === entry && reason ? { ...entry, reason } : candidate);
+    await saveRecordCopy(target, entry, environment);
+    const answer = await askMachine({ machine: entry.machine, save: { role: entry.role, number: entry.number, entries: target } }, environment, clock);
+    confirmCopy(answer.entries, target, entry);
+  } else throw new Error("The journal and record disagree about the end of the move.");
+}
+
+function confirmCopy(entries: readonly HostRecordEntry[], target: readonly HostRecordEntry[], move: Pick<HostRecordEntry, "role" | "number">): void {
+  if (!isDeepStrictEqual(followRecord(entries, target, move), entries)) throw new Error("it didn't save the record.");
+}
+
 /** Another machine's copy. It writes nothing there: the machine asks the host, follows its record and answers. */
 export function remoteRecordCopy(machine: string, environment: ConfigEnvironment, clock: RetryClock = systemRetryClock): RecordCopy {
   const ask = (save: MoveQuestion["save"]) => askMachine({ machine, save }, environment, clock);
+  const canReachNewHost = async () => loadConfig({ environment }).then(cfg => cfg.connector !== undefined, (error: unknown) => {
+    if (error instanceof ConfigResolutionError && error.failure === "missing") return false;
+    throw error;
+  });
   return {
     machine,
-    read: async () => (await ask(null)).entries,
+    deferHostOutcome: true,
+    async read() {
+      const host = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
+      if (host?.machine === machine && (host.outcome === "started" || host.outcome === "done") && await canReachNewHost()) {
+        try {
+          let reply: HostRecordEntry[] | undefined;
+          await sendMoveProgramReport({ kind: "read", entry: host }, environment, undefined, (message) => { reply = hostRecordEntrySchema.array().parse(message); });
+          if (reply === undefined) throw new MachineNotReached("The new host did not send its record.");
+          return reply;
+        } catch (error) {
+          if (!(error instanceof MachineNotReached)) throw error;
+          return (await ask(null)).entries;
+        }
+      }
+      return (await ask(null)).entries;
+    },
     async save(target, { role, number }) {
+      if (role === "host" && target.some(entry => entry.number === number && entry.role === role && entry.machine === machine && entry.outcome === "done")) {
+        throw new Error("The new host needs the final move journal.");
+      }
       const { entries } = await ask({ role, number, entries: [...target] });
-      if (!isDeepStrictEqual(followRecord(entries, target, { role, number }), entries)) throw new Error("it didn't save the record.");
+      confirmCopy(entries, target, { role, number });
     },
     async installing() {
       const { installing } = await ask(null);

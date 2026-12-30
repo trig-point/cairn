@@ -44,12 +44,12 @@ function gatewayLaneRows(database: DatabaseSync): string {
 
 const RECEIPT_SESSION = "COALESCE(json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
 /** A receipt can name one conversation in each field, and both stay recorded. */
-const RECEIPT_HOLDS = "? IN (json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
+const RECEIPT_HOLDS = "? COLLATE NOCASE IN (json_extract(result, '$.result.sessionId'), json_extract(result, '$.expectedSessionId'))";
 
 export type GeminiListedLane = Readonly<{ paneId: string; terminalId: string; conversation?: string }>;
 
 function unclearGeminiIn(database: DatabaseSync, sessionId: string): "unrouted" | "unread" | undefined {
-  const row = database.prepare("SELECT unrouted FROM gemini_unclear WHERE session = ?").get(sessionId);
+  const row = database.prepare("SELECT unrouted FROM gemini_unclear WHERE session = ? COLLATE NOCASE ORDER BY unrouted DESC LIMIT 1").get(sessionId);
   return row === undefined ? undefined : row.unrouted === 1 ? "unrouted" : "unread";
 }
 
@@ -57,7 +57,7 @@ function gatewayConversationIn(database: DatabaseSync, sessionId: string): boole
   return database.prepare(`
     SELECT 1 FROM start_receipts
     WHERE json_type(result, '$.launch.childEnv') = 'object' AND ${RECEIPT_HOLDS}
-    UNION ALL SELECT 1 FROM gemini_conversations WHERE session = ? LIMIT 1
+    UNION ALL SELECT 1 FROM gemini_conversations WHERE session = ? COLLATE NOCASE LIMIT 1
   `).get(sessionId, sessionId) !== undefined;
 }
 
@@ -69,7 +69,7 @@ function rememberedRouteIn(database: DatabaseSync, sessionId: string): "gateway"
   if (unclearGeminiIn(database, sessionId) === "unrouted") return "unrouted";
   if (gatewayConversationIn(database, sessionId)) return "gateway";
   const own = database.prepare(`
-    SELECT 1 FROM gemini_own WHERE session = ?
+    SELECT 1 FROM gemini_own WHERE session = ? COLLATE NOCASE
     UNION ALL SELECT 1 FROM start_attempts JOIN start_receipts USING (id)
     WHERE started = 1 AND refusal IS NULL AND ${RECEIPT_HOLDS} LIMIT 1
   `).get(sessionId, sessionId);
@@ -615,8 +615,8 @@ export class StartAttempts {
           json_extract(result, '$.result.sessionId') AS bound, json_extract(result, '$.expectedSessionId') AS expected
         ${gatewayLaneRows(database)} AND workspace = ?
       ) AS attempts
-      WHERE (terminal = ? AND (daemon = ? OR ? AND daemon IS NULL) AND released IS NOT 1) OR ? IN (bound, expected)
-        OR id IN (SELECT start FROM gemini_conversations WHERE session = ?)
+      WHERE (terminal = ? AND (daemon = ? OR ? AND daemon IS NULL) AND released IS NOT 1) OR ? COLLATE NOCASE IN (bound, expected)
+        OR id IN (SELECT start FROM gemini_conversations WHERE session = ? COLLATE NOCASE)
       ORDER BY (terminal = ? AND (daemon = ? OR ? AND daemon IS NULL) AND released IS NOT 1) DESC, receiptOrder DESC LIMIT 1
     `).get(daemonIdentity, target.paneId, target.workspaceId, target.terminalId, daemonIdentity, Number(unsaved), session ?? null,
       session ?? null, target.terminalId, daemonIdentity, Number(unsaved));
@@ -639,17 +639,21 @@ export class StartAttempts {
   }
 
   /** The gateway lane this terminal was started by, wherever the pane has moved to since. */
-  public geminiTerminalLane(terminalId: string, daemonIdentity: string): Pick<GeminiGatewayLane, "id" | "marker"> | undefined {
-    const row = this.existingDatabase()?.prepare(`
+  public geminiTerminalLane(terminalId: string, selector: string | Readonly<{ argvDigest: string }>): Pick<GeminiGatewayLane, "id" | "marker"> | undefined {
+    const windows = typeof selector !== "string";
+    const rows = this.existingDatabase()?.prepare(`
       SELECT attempts.id, CASE WHEN length(CAST(result AS BLOB)) <= 65536 THEN result END AS result
       FROM start_attempts AS attempts JOIN start_receipts USING (id)
       LEFT JOIN launch_settlements ON attempt = attempts.id
       WHERE terminal = ? AND started = 1 AND refusal IS NULL
         AND (outcome IS NULL OR outcome = 'ready') AND json_type(result, '$.launch.childEnv') = 'object'
-        AND COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity')) = ?
+        AND ${windows ? "json_extract(result, '$.launch.argvDigest')" :
+          "COALESCE(json_extract(sample, '$.daemonIdentity'), json_extract(result, '$.daemonIdentity'))"} = ?
         AND json_extract(result, '$.terminalReleased') IS NOT 1
-      ORDER BY attempts.rowid DESC LIMIT 1
-    `).get(terminalId, daemonIdentity);
+      ORDER BY attempts.rowid DESC LIMIT ${windows ? 2 : 1}
+    `).all(terminalId, windows ? selector.argvDigest : selector);
+    if (rows?.length !== 1) return undefined;
+    const [row] = rows;
     if (row === undefined) return undefined;
     const receipt = (typeof row.result === "string" ? JSON.parse(row.result) : undefined) as ProvisionalStartReceipt | undefined;
     if (typeof row.id !== "string" || receipt?.launch?.childEnv === undefined) throw new Error("Unreadable Gemini gateway receipt");
@@ -707,10 +711,11 @@ export class StartAttempts {
 
   /** For an agy shown not to be a gateway one. A conversation first seen on the gateway stays there. */
   public rememberOwnGeminiConversation(sessionId: string): boolean {
+    sessionId = sessionId.toLowerCase();
     const known = this.rememberedGeminiRoute(sessionId);
     if (known !== undefined) return known !== "unrouted";
     this.open().prepare("INSERT OR IGNORE INTO gemini_own (session) VALUES (?)").run(sessionId);
-    this.open().prepare("DELETE FROM gemini_unclear WHERE session = ? AND unrouted = 0").run(sessionId);
+    this.open().prepare("DELETE FROM gemini_unclear WHERE session = ? COLLATE NOCASE AND unrouted = 0").run(sessionId);
     return true;
   }
 
@@ -735,6 +740,7 @@ export class StartAttempts {
 
   /** False for a conversation first seen on the own sign-in, or unrouted: neither becomes a gateway one. */
   public recordGeminiGatewayConversation(id: string, sessionId: string): boolean {
+    sessionId = sessionId.toLowerCase();
     const known = this.rememberedGeminiRoute(sessionId);
     if (known !== undefined && known !== "gateway") return false;
     if (!this.geminiLaneHolds(id, sessionId)) {
@@ -745,12 +751,13 @@ export class StartAttempts {
         return true;
       });
     }
-    this.open().prepare("DELETE FROM gemini_unclear WHERE session = ? AND unrouted = 0").run(sessionId);
+    this.open().prepare("DELETE FROM gemini_unclear WHERE session = ? COLLATE NOCASE AND unrouted = 0").run(sessionId);
     return true;
   }
 
   /** An unrouted sighting stays; one left by a failed read lasts until the lane is verified. */
   public recordUnclearGeminiConversation(sessionId: string, unrouted: boolean): void {
+    sessionId = sessionId.toLowerCase();
     const known = this.rememberedGeminiRoute(sessionId);
     if (known !== undefined && known !== "unrouted") return;
     this.open().prepare(`
@@ -770,7 +777,7 @@ export class StartAttempts {
     const agents = database.prepare(`
       SELECT DISTINCT json_extract(result, '$.cairnAgentId') AS agent FROM start_attempts JOIN start_receipts USING (id)
       WHERE started = 1 AND refusal IS NULL AND json_type(result, '$.launch.childEnv') = 'object'
-        AND (${RECEIPT_HOLDS} OR id IN (SELECT start FROM gemini_conversations WHERE session = ?))
+        AND (${RECEIPT_HOLDS} OR id IN (SELECT start FROM gemini_conversations WHERE session = ? COLLATE NOCASE))
     `).all(sessionId, sessionId).flatMap(({ agent }) => typeof agent === "string" ? [agent] : []);
     const newest = [...readLaneReadings(database, agents).values()].sort((left, right) => right.launch - left.launch)[0];
     return newest?.ticket;
@@ -779,7 +786,7 @@ export class StartAttempts {
   public geminiLaneHolds(id: string, sessionId: string): boolean {
     return this.existingDatabase()?.prepare(`
       SELECT 1 FROM start_receipts WHERE id = ? AND ${RECEIPT_HOLDS}
-      UNION ALL SELECT 1 FROM gemini_conversations WHERE start = ? AND session = ? LIMIT 1
+      UNION ALL SELECT 1 FROM gemini_conversations WHERE start = ? AND session = ? COLLATE NOCASE LIMIT 1
     `).get(id, sessionId, id, sessionId) !== undefined;
   }
 

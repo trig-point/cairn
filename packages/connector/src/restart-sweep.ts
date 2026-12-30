@@ -57,7 +57,7 @@ export type RestartSweepOptions = Readonly<{
   geminiHeld(sessionId: string): Promise<boolean | undefined>;
   /** Herdr's agents as they are now, for the reading right before a line is typed. */
   listAgents(): Promise<readonly RawAgentSnapshot[]>;
-  /** Windows only, where the lock cannot be read: every agy but the connector's own. */
+  /** The Windows command-line screen for agy processes outside the session sync. */
   agyProcesses(): Promise<readonly ProcessLine[] | undefined>;
   /** Every process's command line; undefined where that cannot be read. */
   commandLines(): Promise<readonly string[] | undefined>;

@@ -11,6 +11,14 @@ const LONGEST_REPEAT_MILLISECONDS = 5 * 60_000;
 
 export class NotHostError extends Error {
   public override readonly name = "NotHostError";
+
+  public async recover<Recovery>(start: () => Promise<Recovery | undefined>): Promise<Recovery> {
+    const recovery = await start().catch((cause: unknown) => {
+      throw new NotHostError(`${this.message} Move recovery failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    });
+    if (recovery === undefined) throw this;
+    return recovery;
+  }
 }
 
 export type HostStartOptions = Readonly<{

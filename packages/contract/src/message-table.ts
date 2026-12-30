@@ -3334,6 +3334,8 @@ export const wireMessageTable = {
       // An explicit stop (browser protocol 35): the sidecar moves the agent's lease to this
       // connection if another holds it, then closes the pane. Absent keeps the lease check as it was.
       takeover: { kind: "boolean", optional: true },
+      callerPaneId: { ...requiredIdentifier, optional: true },
+      withLanesLeft: { kind: "boolean", optional: true },
     },
   },
   "agent.parent.set": {

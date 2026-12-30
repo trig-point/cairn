@@ -1,7 +1,8 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import type { MoveReference } from "@cairn/contract/host-record";
+import { readRunningMove, type MoveReference } from "@cairn/contract/host-record";
+import { deliverHostMoveEnd, sendMoveProgramReport } from "./move-record-remote.ts";
 import { programRunProgress, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, type RoleMoveParts } from "./move-record.ts";
 import { resolveRoleMoveLockPath } from "./role-move-service.ts";
@@ -168,8 +169,17 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
       report(`Journal belongs to ${reading.run.id}, not ${expectedId}; leaving job alone.`);
       return { outcome: "other-run", id: reading.run.id };
     }
+    const removeAfterConfirmation = async () => {
+      if (request.role === "host") {
+        const ended = await readProgramRun(ROLE_MOVE_RUN, environment);
+        if (ended.kind !== "run" || ended.run.id !== expectedId || ended.run.end === null) return false;
+        try { await deliverHostMoveEnd(ended.run, environment, clock); }
+        catch (error) { report(`Waiting for ${request.targetMachine} to confirm the move outcome: ${String(error)}`); return false; }
+      }
+      return removeOwnJob(manager, target, expectedId, environment, operations, report, onSelfRemoveStart);
+    };
     if (reading.run.end !== null) {
-      const removed = await removeOwnJob(manager, target, expectedId, environment, operations, report, onSelfRemoveStart);
+      const removed = await removeAfterConfirmation();
       return { outcome: reading.run.end, removed };
     }
     const factory = steps[request.role];
@@ -182,7 +192,14 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
     let result: Awaited<ReturnType<typeof continueRoleMove>>;
     try {
       const parts = await factory(request, { environment, report });
-      result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock });
+      const reportAlive = request.role === "host" ? async (signal: AbortSignal) => {
+        const move = await readRunningMove(environment);
+        if (move?.role === "host" && move.number === request.number && move.outcome === "started" && !signal.aborted) {
+          await sendMoveProgramReport({ kind: "alive", entry: move }, environment, signal);
+        }
+      } : undefined;
+      result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock,
+        ...(reportAlive === undefined ? {} : { reportAlive }) });
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)) || "unknown error";
       await recordRunnerFailure(expectedId, message, environment, operations, report);
@@ -190,7 +207,7 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
       return { outcome: "failed", message };
     }
     if (result === "again") return { outcome: "again" };
-    const removed = await removeOwnJob(manager, target, expectedId, environment, operations, report, onSelfRemoveStart);
+    const removed = await removeAfterConfirmation();
     return { outcome: result, removed };
   } finally {
     attempt.lock.release();
