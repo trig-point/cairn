@@ -1682,6 +1682,7 @@ export const usageGetSchema = zod.object({
   "version": zod.number().int().min(1).max(2147483647),
   "limits": zod.literal(true).optional(),
   "resetNews": zod.literal(true).optional(),
+  "museResetNews": zod.literal(true).optional(),
 }).strip();
 export const usageSnapshotSchema = zod.object({
   "type": zod.literal("usage.snapshot"),

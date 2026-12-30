@@ -86,6 +86,9 @@ export function openInbox(path: string): DatabaseSync {
         unread INTEGER GENERATED ALWAYS AS (json_extract(record, '$.acknowledgedAt') IS NULL) VIRTUAL,
         open INTEGER GENERATED ALWAYS AS (unread AND json_extract(record, '$.askId') IS NULL) VIRTUAL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS reset_notice_entries (
+        key TEXT PRIMARY KEY, entry_id TEXT NOT NULL, confirmed INTEGER NOT NULL
+      ) STRICT, WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS host_notices (
         key TEXT PRIMARY KEY
       ) STRICT, WITHOUT ROWID;
@@ -277,7 +280,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
    * It does not check the sender's crew or right to write: the caller does.
    */
   postMessage(message: DirectorInboxMessage): Result;
-  postResetNotice(key: string, node: string, text: string): boolean;
+  postResetNotice(key: string, node: string, text: string, confirmation?: boolean): boolean;
   findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean): "same" | "differs" | undefined;
   close(): void;
 } {
@@ -378,22 +381,31 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         }
       });
     },
-    postResetNotice(key, node, text) {
+    postResetNotice(key, node, text, confirmation = false) {
       if (closed) return false;
       const director = options.asks.readDirectorDesignation()?.ref;
       if (director === undefined) return false;
       const database = store();
       const stored = inTransaction(database, () => {
-        if (database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined) return "repeat";
+        if (database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined) {
+          const notice = database.prepare("SELECT entry_id, confirmed FROM reset_notice_entries WHERE key = ?").get(key);
+          if (!confirmation || notice === undefined || notice.confirmed === 1) return "repeat";
+          database.prepare("UPDATE entries SET record = json_set(record, '$.body.text', ?) WHERE id = ?")
+            .run(text, String(notice.entry_id));
+          database.prepare("UPDATE reset_notice_entries SET confirmed = 1 WHERE key = ?").run(key);
+          return "stored";
+        }
         const sender: AgentRoleRef = { kind: "cairn", node, value: "reset-news" };
         const body: DirectorMessage = { kind: "message", text, from: { name: "Cairn", machine: node } };
-        const result = storeEntry(database, randomUUID(), body, sender, director, keysOf(database, director),
+        const entryId = randomUUID();
+        const result = storeEntry(database, entryId, body, sender, director, keysOf(database, director),
           undefined, now(), () => body);
         if (result.kind !== "entry") {
           options.onError(result.detail);
           return "refused";
         }
         database.prepare("INSERT INTO host_notices VALUES (?)").run(key);
+        database.prepare("INSERT INTO reset_notice_entries VALUES (?, ?, ?)").run(key, entryId, confirmation ? 1 : 0);
         return "stored";
       });
       if (stored === "stored") for (const listener of listeners) listener("changed");

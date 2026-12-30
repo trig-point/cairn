@@ -3142,7 +3142,7 @@ async function resetNewsWorld(context: TestContext, provider: "codex" | "gemini"
       keys: { status: "read", rows: [] },
       accounts: { status: "read", rows: [{ resetAccountId: id, state: "active", pausedUntil: null, counts: null,
         limits: { fiveHour: { status: "unavailable", reason: "not-asked" },
-          weekly: { status: "read", percentUsed: used, resetAt: nextReset, measuredAt: new Date(measured).toISOString(), after: null } } }] },
+          weekly: { status: "read", percentUsed: used, resetAt: used === 0 ? null : nextReset, measuredAt: new Date(measured).toISOString(), after: null } } }] },
     }) }),
   });
   const statePath = world.config.sidecar.fleet!.statePath;
@@ -3167,7 +3167,7 @@ async function resetNewsWorld(context: TestContext, provider: "codex" | "gemini"
     now += hour;
     await run();
   };
-  const drop = () => { used = 3; measured = base + 1000; };
+  const drop = () => { used = provider === "gemini" ? 0 : 3; measured = base + 1000; };
   const publishCodex = async () => {
     const nonce = String(measured);
     const frames: Array<Record<string, unknown>> = [];
@@ -3200,11 +3200,13 @@ void test("Codex account messages confirm a reported reset in one director entry
   const fixture = await resetNewsWorld(context, "codex");
   await fixture.publishCodex();
   await fixture.poll();
-  fixture.drop();
   fixture.reportReset();
+  await fixture.poll();
+  assert.equal(fixture.notices().length, 0);
+  fixture.drop();
   await fixture.publishCodex();
   await fixture.poll();
-  assert.deepEqual(fixture.notices().filter(text => text.startsWith("Codex reset landed")),
+  assert.deepEqual(fixture.notices(),
     ["Codex reset landed.\nAccount 1: 70% to 3% · Account 2: 70% to 3%"]);
 });
 
@@ -3217,7 +3219,9 @@ void test("Gemini account replies report an early drop only after both sites are
   assert.deepEqual(fixture.notices(), []);
   fixture.whenRecovered();
   await fixture.poll();
-  assert.deepEqual(fixture.notices(), ["Gemini looks like a reset, no site reports it.\nAccount 1: 70% to 3%"]);
+  assert.deepEqual(fixture.notices(), ["Gemini looks like a reset, no site reports it.\nAccount 1: 70% to 0%"]);
+  await fixture.poll();
+  assert.equal(fixture.notices().length, 1);
   assert.ok(fixture.world.actionRequests.every(request => request.action !== "balancer.accounts" || request.payload.op !== "usage" || request.payload.limits !== true));
 });
 

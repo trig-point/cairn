@@ -12,7 +12,7 @@ type Open = (signal: AbortSignal, remaining: () => number) =>
   Promise<(CliproxyManagement & Readonly<{ instance?: CliproxyInstance }>) | undefined>;
 export type GoogleAccountsPort = Readonly<{
   list(signal: AbortSignal): Promise<ProviderAccountsResult>;
-  usage(signal: AbortSignal, limits?: boolean): Promise<ProviderAccountsResult>;
+  usage(signal: AbortSignal, limits?: boolean, resetAccountIds?: boolean): Promise<ProviderAccountsResult>;
   write(request: ProviderAccountsWrite, signal: AbortSignal): Promise<ProviderAccountsResult>;
   signIn(request: ClaudeAccountsSignIn, signal: AbortSignal): Promise<ProviderAccountsResult>;
 }>;
@@ -115,7 +115,7 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, now = Date.no
   }
 
   /** The counts are read first, so nothing that happens to a question can cost them. */
-  async function usage(current: Step, ask: boolean): Promise<ProviderAccountsResult> {
+  async function usage(current: Step, ask: boolean, resetAccountIds: boolean): Promise<ProviderAccountsResult> {
     const code = await balancerCode();
     const { manage } = current;
     let reading = await code.readCliproxyGeminiUsage(manage, code.createCliproxyGeminiPool(manage).list, undefined, now());
@@ -125,6 +125,9 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, now = Date.no
       reading = { ...reading, accounts: { rows, failure: null } };
     }
     const lists = code.geminiLists(reading);
+    if (!resetAccountIds && lists.accounts.status === "read") {
+      for (const account of lists.accounts.rows) delete account.resetAccountId;
+    }
     for (const [half, list] of Object.entries(lists)) {
       if (list.status === "not-read") onDiagnostic(`provider accounts: gemini usage ${half} not read: ${list.reason}`);
     }
@@ -267,7 +270,7 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, now = Date.no
 
   return {
     list: (signal) => run("list", signal, list),
-    usage: (signal, ask = false) => run("usage", signal, (current) => usage(current, ask)),
+    usage: (signal, ask = false, resetAccountIds = false) => run("usage", signal, (current) => usage(current, ask, resetAccountIds)),
     write: (request, signal) => alone(() => run(request.op, signal,
       (current) => request.op === "remove" ? remove(current, request.handle) : Promise.resolve(unavailable("write-refused")))),
     signIn: (request, signal) => alone(async () => {

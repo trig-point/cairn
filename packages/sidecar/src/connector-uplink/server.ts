@@ -406,6 +406,7 @@ type GatewayRouteEvidence = { reachable: boolean; observedAt: number };
 type GatewayChoice = Extract<ConnectorHelloAckFrame["modelGateway"], { mode: "gateway" }>;
 
 type AdmittedLeg = {
+  resetAccountIds?: true;
   knowledgeRecord: boolean;
   knowledgeRead: boolean;
   knowledgeTopicList: boolean;
@@ -1287,6 +1288,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const leg = this.connections.get(nodeId)?.leg;
     return leg?.managedRouteCheck === 1
       && leg.capabilities.includes("agent.start.attempt") ? leg.managedRoutes : undefined;
+  }
+
+  public supportsResetAccountIds(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg?.resetAccountIds === true;
   }
 
   public controlNodeIds(): Iterable<string> { return this.connections.keys(); }
@@ -2722,9 +2727,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const fleetDefaults = currentControl ? this.fleetDefaultsFor?.(leg.nodeId) : undefined;
     const endedMove = currentControl && frame.openMove !== undefined ? this.endedMove?.(frame.openMove) : undefined;
     // The application echo distinguishes a live sidecar from an edge holding a socket over a dead origin leg (CAI-1873).
+    if (currentControl && frame.resetAccountIds === true) leg.resetAccountIds = true;
     const sendHeartbeat = (providerUsage?: ProviderUsageEcho) => this.sendOn(leg, {
       type: "connector.heartbeat.ack",
       nonce: frame.nonce,
+      ...(currentControl ? { resetAccountIds: true as const } : {}),
       ...this.tellMove(leg),
       ...(endedMove === undefined ? {} : { endedMove }),
       ...(moveQuestion ? { moveQuestion: true } : {}),

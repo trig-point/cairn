@@ -2332,6 +2332,7 @@ type ConnectorHeartbeatFrame = Readonly<{
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityUpdate;
   providerUsageProbe?: ProviderUsageProbe;
+  resetAccountIds?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;
   laneCredentials?: LaneCredentials;
@@ -2369,6 +2370,7 @@ type ConnectorHeartbeatAckFrame = Readonly<{
   reviewCapacitySupported?: true;
   reviewCapacityReceipt?: ReviewCapacityReceipt;
   providerUsage?: ProviderUsageEcho;
+  resetAccountIds?: true;
 }>;
 
 export type ConnectorFenceFrame = Readonly<{
@@ -2564,6 +2566,7 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityWireSample;
   providerUsageProbe?: ProviderUsageProbe;
+  resetAccountIds?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;
   laneCredentials?: LaneCredentials;
@@ -6446,6 +6449,7 @@ function parseHeartbeatFrame(
     ...heartbeatSignInPairRequest(record.signInPairRequest, options.onLaunchStatusDropped),
     ...heartbeatReviewFields(record, nonce, options.onLaunchStatusDropped),
     ...heartbeatUsageFields(record.providerUsageProbe),
+    ...(record.resetAccountIds === true ? { resetAccountIds: true as const } : {}),
     nonce,
     sentAtMilliseconds: requiredNonNegativeInteger(record, "sentAtMilliseconds"),
     ...launchModels,
@@ -6641,6 +6645,7 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   if (record.endedMove !== undefined && endedMove === undefined) onDropped?.(["endedMove: invalid move outcome"]);
   return {
     type: "connector.heartbeat.ack",
+    ...(record.resetAccountIds === true ? { resetAccountIds: true } : {}),
     ...(endedMove === undefined ? {} : { endedMove }),
     ...(record.moveQuestion === true ? { moveQuestion: true } : {}),
     nonce,

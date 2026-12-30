@@ -553,6 +553,8 @@ export class MessageRouter {
       if (read?.resetNews !== undefined && request.data.resetNews !== true) {
         read = { ...read };
         delete read.resetNews;
+      } else if (read?.resetNews !== undefined && request.data.museResetNews !== true) {
+        read = { ...read, resetNews: { ...read.resetNews, announced: read.resetNews.announced.filter(provider => provider !== "musecode") } };
       }
       const base = read === undefined ? undefined : encodeUsageSnapshot(read, maxBytes);
       if (read !== undefined && base !== undefined) {

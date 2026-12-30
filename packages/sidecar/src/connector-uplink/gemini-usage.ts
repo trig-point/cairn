@@ -164,7 +164,12 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
   return Object.assign(readUsage, {
     cachedResetAccounts(): readonly GeminiAccountReading[] {
       const cached = view(accounts, undefined, false);
-      return cached.status === "read" && !cached.stale ? cached.rows : [];
+      const now = clock().wallMs;
+      return cached.status === "read" && !cached.stale ? cached.rows.filter(({ limits }) => {
+        const weekly = limits?.weekly;
+        return weekly?.status === "read" && now - Date.parse(weekly.measuredAt) < GOOGLE_LIMITS_OLD_MS
+          && (weekly.resetAt === null || Date.parse(weekly.resetAt) > now);
+      }) : [];
     },
     async readAccountPresence(): Promise<GeminiUsage> {
       const current = readUsage();

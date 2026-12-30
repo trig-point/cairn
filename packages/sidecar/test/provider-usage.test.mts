@@ -307,8 +307,10 @@ void test("a Gemini window reads old after 45 minutes or its reset, and a refuse
   assert.deepEqual(await seen(true), ["old", "current"]);
   world.now = 45 * 60_000 - 1;
   assert.deepEqual(await seen(true), ["old", "current"]);
+  assert.equal(read.cachedResetAccounts().length, 1);
   world.now = 45 * 60_000;
   assert.deepEqual(await seen(true), ["old", "refused"]);
+  assert.deepEqual(read.cachedResetAccounts(), []);
 });
 
 void test("an unrefused Gemini window reads old at 45 minutes, and a stopped one then reads stopped", async () => {
@@ -640,4 +642,57 @@ void test("A corrupt stored reset reading is logged once and the other source is
   news = create();
   await news.poll();
   assert.equal(errors.length, 1);
+});
+
+void test("A pending reset survives restart and malformed tracker data cannot clear it", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const hour = 3_600_000;
+  const base = Date.parse(observedAt);
+  let now = base;
+  let used = 70;
+  let malformed = false;
+  let accept = true;
+  const attempts: string[] = [];
+  const delivered = new Map<string, string>();
+  const create = () => new ResetNews({
+    path: join(directory, "news.sqlite"), enabled: () => true, now: () => now,
+    accounts: () => ({ presence: { gemini: true }, codexWeeks: [],
+      samples: { gemini: [{ id: "stable", used, measuredAt: now, refreshAt: used === 0 ? null : base + 8 * hour }] } }),
+    fetch: url => Promise.resolve(url.hostname === "si-resets.com"
+      ? Response.json({ data: [{ id: "gemini", active_watch: null, scheduled_reset: null,
+        latest_reset: malformed ? { id: "bad-reset" } : null }] })
+      : Response.json({ providers: { google: { latest_event: null } } })),
+    post: (key, message) => {
+      attempts.push(key);
+      delivered.set(key, message);
+      return accept;
+    },
+    onError: error => assert.match(String(error), /SI Resets unread/u),
+  });
+  let news = create();
+  context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
+  await news.poll();
+  now += hour;
+  used = 0;
+  malformed = true;
+  await news.poll();
+  now += hour;
+  await news.poll();
+  assert.equal(delivered.size, 0);
+  news.close();
+  news = create();
+  now += hour;
+  malformed = false;
+  accept = false;
+  await news.poll();
+  assert.equal(delivered.size, 1);
+  news.close();
+  news = create();
+  accept = true;
+  await news.poll();
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
+  assert.equal(delivered.size, 1);
+  await news.poll();
+  assert.equal(attempts.length, 2);
 });

@@ -1150,8 +1150,8 @@ function agentsForBoard(agents: PullRequestAgents, uplink: unknown): PullRequest
 }
 
 function resetSample(id: string | undefined, used: number, measured: string | null, refresh: string | null): ResetAccountSample[] {
-  return id === undefined || measured === null || refresh === null ? []
-    : [{ id, used, measuredAt: Date.parse(measured), refreshAt: Date.parse(refresh) }];
+  return id === undefined || measured === null ? []
+    : [{ id, used, measuredAt: Date.parse(measured), refreshAt: refresh === null ? null : Date.parse(refresh) }];
 }
 
 function resetSamples(codex: UsageSnapshot["providers"]["codex"], gemini: ReturnType<ReturnType<typeof createGeminiUsage>["cachedResetAccounts"]>) {
@@ -1168,14 +1168,20 @@ function resetSamples(codex: UsageSnapshot["providers"]["codex"], gemini: Return
 }
 
 function resetUsageSnapshot(snapshot: UsageSnapshot, news: ReturnType<ResetNews["read"]>): UsageSnapshot {
-  if (snapshot.providers.codex.status === "fresh") {
-    snapshot.providers.codex.accounts = snapshot.providers.codex.accounts.map(row => {
+  const codex = snapshot.providers.codex;
+  const providers = codex.status === "fresh" ? { ...snapshot.providers, codex: { ...codex, accounts: codex.accounts.map(row => {
       const account = { ...row };
       delete account.resetAccountId;
       return account;
-    });
+    }) } } : snapshot.providers;
+  return { ...snapshot, providers, ...(news === undefined ? {} : { resetNews: news }) };
+}
+
+function museResetPresence(uplink: ConnectorUplinkServer | undefined): { musecode?: true } {
+  for (const node of uplink?.controlNodeIds() ?? []) {
+    if ((uplink?.launchModelsFor(node)?.muse?.length ?? 0) > 0) return { musecode: true };
   }
-  return news === undefined ? snapshot : { ...snapshot, resetNews: news };
+  return {};
 }
 
 function geminiResetClock(now: (() => number) | undefined) {
@@ -2296,7 +2302,7 @@ async function composeStartedSidecar(
       gatewayNodeId,
       { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
       geminiUsageAction,
-      request,
+      uplink?.supportsResetAccountIds(gatewayNodeId) === true ? { ...request, resetAccountIds: true } : request,
       // No reply waits for this; a slow read lands in the cache.
       { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
     );
@@ -2331,7 +2337,7 @@ async function composeStartedSidecar(
           ...(claude.status === "unconfigured" ? { claude: false } : {}),
           ...(codex.status === "unconfigured" ? { codex: false } : {}),
           ...(gemini.status === "not-installed" ? { gemini: false } : {}),
-          musecode: [...(uplink?.controlNodeIds() ?? [])].some(node => (uplink?.launchModelsFor(node)?.muse?.length ?? 0) > 0),
+          ...museResetPresence(uplink),
         },
         samples: resetSamples(codex, readGeminiUsage.cachedResetAccounts()),
         codexWeeks: codex.status === "fresh" ? codex.accounts.map(({ displayLabel, weekly }, index) => {
@@ -2341,7 +2347,7 @@ async function composeStartedSidecar(
         }) : [],
       };
     },
-    post: (key, text) => inbox.postResetNotice(key, config.daemon.nodeId, text),
+    post: (key, text, confirmation) => inbox.postResetNotice(key, config.daemon.nodeId, text, confirmation),
     onError: error => diagnostics(error),
   });
   const readUsageSnapshot = () => resetUsageSnapshot(providerUsage.read(), resetNews.read());

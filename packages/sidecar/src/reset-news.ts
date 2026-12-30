@@ -7,6 +7,9 @@ import { inTransaction, openWalStore } from "./director-inbox.ts";
 const USER_AGENT = "limit-reset-reader";
 const MINUTE_MS = 60_000;
 const HOUR = 60 * MINUTE_MS;
+const REPORT_WAIT = HOUR;
+const REPORT_SKEW = 10 * MINUTE_MS;
+const DROP_EXPIRY = 48 * HOUR;
 const MAX_BYTES = 128 * 1024;
 
 type SourceId = keyof typeof RESET_NEWS_SOURCES;
@@ -25,7 +28,7 @@ type Reading = Parsed & { id: SourceId };
 type Joined = { event: Event; sources: Set<SourceId>; newEvent: boolean };
 type ComparedProvider = "codex" | "gemini";
 const comparedProviders: readonly ComparedProvider[] = ["codex", "gemini"];
-export type ResetAccountSample = { id: string; used: number; measuredAt: number; refreshAt: number };
+export type ResetAccountSample = { id: string; used: number; measuredAt: number; refreshAt: number | null };
 type Accounts = {
   presence: Partial<Record<ResetProvider, boolean>>;
   codexWeeks: string[];
@@ -35,7 +38,7 @@ type Options = {
   path: string;
   enabled: () => boolean;
   accounts: () => Accounts | Promise<Accounts>;
-  post: (key: string, text: string) => boolean;
+  post: (key: string, text: string, confirmation?: boolean) => boolean;
   onError: (error: unknown) => void;
   now?: () => number;
   fetch?: (url: URL, options: RequestInit) => Promise<Response>;
@@ -96,11 +99,12 @@ function parseSi(value: unknown): Parsed | undefined {
     const row = object(rows.find(tracker => object(tracker)?.id === provider));
     if (row === undefined || !Object.hasOwn(row, "scheduled_reset") || !Object.hasOwn(row, "active_watch")
       || !Object.hasOwn(row, "latest_reset")) continue;
-    result.providers.push(provider);
+    const fields = [row.scheduled_reset, row.active_watch, row.latest_reset];
     const events = [siAnnouncement(provider, row.scheduled_reset), siAnnouncement(provider, row.active_watch), siReset(provider, row.latest_reset)];
+    if (fields.every((field, index) => field === null || events[index] !== undefined)) result.providers.push(provider);
     result.events.push(...events.filter(event => event !== undefined));
   }
-  return result.providers.length === 0 ? undefined : result;
+  return result.providers.length === 0 && result.events.length === 0 ? undefined : result;
 }
 
 function parseWhen(value: unknown): Parsed | undefined {
@@ -111,15 +115,16 @@ function parseWhen(value: unknown): Parsed | undefined {
   for (const [slug, provider] of Object.entries(providers)) {
     const row = object(rows[slug]);
     if (row === undefined || !Object.hasOwn(row, "latest_event")) continue;
-    result.providers.push(provider);
+    if (row.latest_event === null) { result.providers.push(provider); continue; }
     const event = object(row.latest_event);
-    if (event?.provider !== slug || event.type !== "regular") continue;
+    if (event?.provider !== slug || (event.type !== "regular" && event.type !== "policy")) continue;
     const link = https(event.source_url);
     const at = time(event.occurred_at);
     if (link === undefined || at === undefined) continue;
-    result.events.push({ provider, key: postKey(link, link), kind: "landed", at, link });
+    result.providers.push(provider);
+    if (event.type === "regular") result.events.push({ provider, key: postKey(link, link), kind: "landed", at, link });
   }
-  return result.providers.length === 0 ? undefined : result;
+  return result.providers.length === 0 && result.events.length === 0 ? undefined : result;
 }
 
 const SOURCES = [
@@ -179,13 +184,15 @@ const schema = `
   CREATE TABLE IF NOT EXISTS sources (id TEXT PRIMARY KEY, due INTEGER NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS reset_source_times (id TEXT PRIMARY KEY, at INTEGER NOT NULL) STRICT;
   CREATE TABLE IF NOT EXISTS reset_samples (
-    provider TEXT NOT NULL, id TEXT NOT NULL, used REAL NOT NULL, measured INTEGER NOT NULL, refresh INTEGER NOT NULL,
+    provider TEXT NOT NULL, id TEXT NOT NULL, used REAL NOT NULL, measured INTEGER NOT NULL, refresh INTEGER,
     PRIMARY KEY (provider, id)
   ) STRICT;
   CREATE TABLE IF NOT EXISTS reset_drops (
     provider TEXT NOT NULL, id TEXT NOT NULL, before_use REAL NOT NULL, after_use REAL NOT NULL,
-    since INTEGER NOT NULL, measured INTEGER NOT NULL, PRIMARY KEY (provider, id)
+    since INTEGER NOT NULL, measured INTEGER NOT NULL, received INTEGER NOT NULL, PRIMARY KEY (provider, id, measured)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS reset_drop_decisions (key TEXT PRIMARY KEY, value TEXT NOT NULL, created INTEGER NOT NULL, unlisted INTEGER NOT NULL) STRICT;
+  CREATE TABLE IF NOT EXISTS reset_notice_owners (key TEXT PRIMARY KEY, observed TEXT) STRICT;
   CREATE TABLE IF NOT EXISTS installed_accounts (provider TEXT PRIMARY KEY) STRICT;
 `;
 type Database = ReturnType<typeof openWalStore>;
@@ -234,11 +241,14 @@ export class ResetNews {
         const state = this.readings.get(source.id);
         return state?.readable === true ? [{ id: source.id, ...state.data }] : [];
       });
-      this.publish(this.providers, results, codexWeeks, start, now);
+      database.prepare("DELETE FROM reset_drops WHERE received < ?").run(now - DROP_EXPIRY);
+      database.prepare("DELETE FROM reset_drop_decisions WHERE created < ?").run(now - DROP_EXPIRY);
+      const covered = new Set<string>();
       for (const provider of comparedProviders) {
         if (!this.providers.includes(provider)) continue;
-        this.compare(database, provider, samples?.[provider] ?? []);
+        this.compare(database, provider, samples?.[provider] ?? [], now, covered);
       }
+      this.publish(database, this.providers, results, codexWeeks, start, now, covered);
     } catch (error) {
       if (!this.stop.signal.aborted) this.options.onError(error);
     } finally {
@@ -298,11 +308,12 @@ export class ResetNews {
       const parsed = source.parse(body);
       if (parsed === undefined) throw new Error("Invalid reset response");
       if (this.stop.signal.aborted) return;
+      const readAt = (this.options.now ?? Date.now)();
       inTransaction(database, () => {
         database.prepare("INSERT OR REPLACE INTO source_status VALUES (?, ?, 1)").run(source.id, JSON.stringify(body));
-        database.prepare("INSERT OR REPLACE INTO reset_source_times VALUES (?, ?)").run(source.id, now);
+        database.prepare("INSERT OR REPLACE INTO reset_source_times VALUES (?, ?)").run(source.id, readAt);
       });
-      this.readings.set(source.id, { data: parsed, readable: true, readAt: now });
+      this.readings.set(source.id, { data: parsed, readable: true, readAt });
     } catch (error) {
       const previous = this.readings.get(source.id);
       if (previous !== undefined && !this.stop.signal.aborted) {
@@ -327,16 +338,19 @@ export class ResetNews {
     }
   }
 
-  private publish(providers: ResetProvider[], results: Reading[], codexWeeks: string[], start: number, now: number): void {
+  private publish(database: Database, providers: ResetProvider[], results: Reading[], codexWeeks: string[], start: number, now: number, covered: Set<string>): void {
     const pending = new Map<string, Joined>();
     for (const result of results) {
-      for (const provider of providers.filter(provider => result.providers.includes(provider))) {
+      for (const provider of providers) {
         this.joinReading(result, provider, pending, start);
       }
     }
     for (const [id, { event, sources, newEvent }] of pending) {
       if (!newEvent || (event.kind === "banked" && (event.at ?? 0) <= now)) continue;
-      this.options.post(id, this.notice(event, sources, codexWeeks));
+      if (covered.has(id)) continue;
+      const comparable = comparedProviders.some(provider => provider === event.provider);
+      if (event.kind === "landed" && comparable && (event.at ?? 0) + REPORT_WAIT > now) continue;
+      this.postOnce(database, id, this.notice(event, sources, codexWeeks), null);
     }
   }
 
@@ -353,46 +367,104 @@ export class ResetNews {
     })].filter(line => line !== undefined).join("\n");
   }
 
-  private compare(database: Database, provider: ComparedProvider, samples: ResetAccountSample[]): void {
+  private postOnce(database: Database, key: string, text: string, observed: string | null): boolean {
+    const owner = database.prepare("SELECT observed FROM reset_notice_owners WHERE key = ?").get(key);
+    if (owner === undefined) {
+      database.prepare("INSERT INTO reset_notice_owners VALUES (?, ?)").run(key, observed);
+    } else if (owner.observed === null && observed !== null) {
+      database.prepare("UPDATE reset_notice_owners SET observed = ? WHERE key = ?").run(observed, key);
+    } else if (owner.observed !== observed) return false;
+    return this.options.post(key, text, observed !== null);
+  }
+
+  private recordDrops(database: Database, provider: ComparedProvider, samples: ResetAccountSample[], now: number): void {
     const previous = database.prepare("SELECT used, measured, refresh FROM reset_samples WHERE provider = ? AND id = ?");
-    const saveSample = database.prepare("INSERT OR REPLACE INTO reset_samples VALUES (?, ?, ?, ?, ?)");
-    const saveDrop = database.prepare("INSERT OR IGNORE INTO reset_drops VALUES (?, ?, ?, ?, ?, ?)");
+    const save = database.prepare("INSERT OR REPLACE INTO reset_samples VALUES (?, ?, ?, ?, ?)");
+    const drop = database.prepare("INSERT OR IGNORE INTO reset_drops VALUES (?, ?, ?, ?, ?, ?, ?)");
     inTransaction(database, () => {
       for (const sample of samples) {
         if (samples.filter(row => row.id === sample.id).length !== 1) continue;
         const before = previous.get(provider, sample.id);
         if (before !== undefined && sample.measuredAt <= Number(before.measured)) continue;
-        if (before !== undefined && Number(before.refresh) > sample.measuredAt
+        if (before !== undefined && typeof before.refresh === "number" && before.refresh > sample.measuredAt
           && Number(before.used) - sample.used >= 25 && sample.used <= 10) {
-          saveDrop.run(provider, sample.id, Number(before.used), sample.used, Number(before.measured), sample.measuredAt);
+          drop.run(provider, sample.id, Number(before.used), sample.used, Number(before.measured), sample.measuredAt, now);
         }
-        saveSample.run(provider, sample.id, sample.used, sample.measuredAt, sample.refreshAt);
+        save.run(provider, sample.id, sample.used, sample.measuredAt, sample.refreshAt);
       }
     });
-    const drops = database.prepare("SELECT * FROM reset_drops WHERE provider = ? ORDER BY id").all(provider);
-    if (drops.length === 0) return;
-    const measured = Math.max(...drops.map(drop => Number(drop.measured)));
-    const since = Math.min(...drops.map(drop => Number(drop.since)));
-    const reports = [...this.readings.values()].flatMap(reading => reading.data.events)
-      .filter(event => event.provider === provider && this.matchesDrop(event, since, measured));
-    const report = reports.find(event => event.kind === "landed") ?? reports[0];
-    if (report === undefined && !SOURCES.every(({ id }) => {
-      const reading = this.readings.get(id);
-      return reading?.readable === true && reading.data.providers.includes(provider) && (reading.readAt ?? 0) >= measured;
-    })) return;
-    const name = RESET_PROVIDER_NAMES[provider];
-    const heading = report === undefined ? `${name} looks like a reset, no site reports it.` : `${name} reset landed.`;
-    const lines = drops.map((drop, index) => `Account ${index + 1}: ${Math.round(Number(drop.before_use))}% to ${Math.round(Number(drop.after_use))}%`);
-    const key = report === undefined ? String(measured) : `${report.kind}:${report.key}`;
-    if (this.options.post(`observed:${provider}:${key}`, `${heading}\n${boundedWeeklyUsage(lines)}`)) {
-      database.prepare("DELETE FROM reset_drops WHERE provider = ?").run(provider);
+  }
+
+  private compare(database: Database, provider: ComparedProvider, samples: ResetAccountSample[], now: number, covered: Set<string>): void {
+    this.recordDrops(database, provider, samples, now);
+    const drops = database.prepare("SELECT * FROM reset_drops WHERE provider = ? ORDER BY received, measured, id").all(provider);
+    const events = [...this.readings.values()].flatMap(reading => reading.data.events)
+      .filter(event => event.provider === provider);
+    const groups: { received: number; report?: Event; since: number; until: number; drops: typeof drops }[] = [];
+    for (const drop of drops) {
+      const received = Number(drop.received);
+      const since = Number(drop.since);
+      const until = Number(drop.measured);
+      const matching = events.filter(event => this.matchesDrop(event, since, until));
+      const report = matching.find(event => event.kind === "landed") ?? matching[0];
+      const group = groups.find(candidate => candidate.received === received
+        && candidate.report?.key === report?.key && candidate.report?.kind === report?.kind
+        && candidate.since <= until && since <= candidate.until);
+      if (group === undefined) {
+        groups.push({ received, since, until, drops: [drop], ...(report === undefined ? {} : { report }) });
+      } else {
+        group.since = Math.max(group.since, since);
+        group.until = Math.min(group.until, until);
+        group.drops.push(drop);
+      }
+    }
+    for (const group of groups) {
+      this.confirmRound(database, provider, group.received, group.drops, group.report, now, covered);
     }
   }
 
+  private confirmRound(database: Database, provider: ComparedProvider, received: number,
+    drops: ReturnType<ReturnType<Database["prepare"]>["all"]>, report: Event | undefined, now: number, covered: Set<string>): void {
+    const first = drops[0];
+    if (first === undefined) return;
+    const eventKey = `observed:${provider}:${received}:${String(first.id)}:${String(first.measured)}`;
+    const reportKey = report?.kind !== "landed" ? undefined : `${provider}:landed:${report.key}`;
+    const owner = reportKey === undefined ? undefined
+      : database.prepare("SELECT observed FROM reset_notice_owners WHERE key = ?").get(reportKey);
+    const matchingReport = reportKey !== undefined && (owner === undefined || owner.observed === null || owner.observed === eventKey);
+    const name = RESET_PROVIDER_NAMES[provider];
+    const lines = [...drops].sort((left, right) => String(left.id).localeCompare(String(right.id))).map((drop, index) =>
+      `Account ${index + 1}: ${Math.round(Number(drop.before_use))}% to ${Math.round(Number(drop.after_use))}%`);
+    const saved = database.prepare("SELECT value, unlisted FROM reset_drop_decisions WHERE key = ?").get(eventKey);
+    if (saved === undefined && report === undefined && !this.canReportUnlisted(provider, received, now)) return;
+    const key = typeof saved?.value === "string" ? saved.value : matchingReport ? reportKey : eventKey;
+    const unlisted = saved === undefined ? report === undefined : saved.unlisted === 1;
+    const heading = unlisted ? `${name} looks like a reset, no site reports it.` : `${name} reset landed.`;
+    database.prepare("INSERT OR IGNORE INTO reset_drop_decisions VALUES (?, ?, ?, ?)").run(eventKey, key, received, unlisted ? 1 : 0);
+    if (matchingReport) covered.add(reportKey);
+    if (this.postOnce(database, key, `${heading}\n${boundedWeeklyUsage(lines)}`, eventKey)) {
+      inTransaction(database, () => {
+        const remove = database.prepare("DELETE FROM reset_drops WHERE provider = ? AND id = ? AND measured = ?");
+        for (const drop of drops) remove.run(provider, String(drop.id), Number(drop.measured));
+        database.prepare("DELETE FROM reset_drop_decisions WHERE key = ?").run(eventKey);
+      });
+    }
+  }
+
+  private canReportUnlisted(provider: ComparedProvider, received: number, now: number): boolean {
+    return now >= received + REPORT_WAIT && SOURCES.every(({ id }) => {
+      const reading = this.readings.get(id);
+      return reading?.readable === true && reading.data.providers.includes(provider) && (reading.readAt ?? 0) >= received;
+    });
+  }
+
   private matchesDrop(event: Event, since: number, measured: number): boolean {
-    if (event.kind === "landed") return event.at !== undefined && event.at >= since && event.at <= measured;
-    if (event.kind === "banked") return event.observed !== undefined && event.observed <= measured && (event.at ?? 0) >= measured;
-    return (event.observed ?? event.at ?? Infinity) <= measured && (event.at ?? (event.observed ?? 0) + 48 * HOUR) >= since;
+    if (event.kind === "landed") return event.at !== undefined && event.at >= since - REPORT_SKEW && event.at <= measured + REPORT_SKEW;
+    if (event.kind === "banked") return event.at !== undefined && measured <= event.at
+      && (event.observed ?? event.at - DROP_EXPIRY) <= measured;
+    const lower = event.at ?? event.observed;
+    const upper = event.at === undefined ? (event.observed ?? 0) + DROP_EXPIRY : event.at + REPORT_SKEW;
+    return lower !== undefined && lower <= measured && upper >= since;
   }
 
   nextPollDelay(): number {

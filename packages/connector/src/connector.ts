@@ -1847,7 +1847,7 @@ export class FleetConnector {
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
           ...(laneCalibration === undefined ? {} : { laneCalibration }),
-          ...(currentControl ? { machineLoad: sampleLoad(), ...this.corpusToolsField() } : {}),
+          ...(currentControl ? { resetAccountIds: true as const, machineLoad: sampleLoad(), ...this.corpusToolsField() } : {}),
           ...(token !== undefined && token === this.activeControlToken ? this.slashCommandField() : {}),
           ...(reviewCanPublish ? reviewCapacity?.fields(nonce) : undefined),
           ...usage?.fields(nonce, sentAt),
@@ -1927,7 +1927,7 @@ export class FleetConnector {
         if (matched === true && frame.moveQuestion === true) this.options.recordedMove?.asked?.();
         this.reconcileAgentProfile(link);
         if (matched === true) reviewCapacity?.acknowledge(frame);
-        if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);
+        if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage, frame.resetAccountIds === true);
         if (matched === true && this.ownsSignInPairLink(link)) pairReader?.acknowledge(frame);
         if (matched && calibration !== undefined) {
           calibration.supported = frame.laneCalibrationSupported === true;
