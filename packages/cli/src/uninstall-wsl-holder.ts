@@ -46,9 +46,8 @@ async function gatewayDistribution(runtime: KeptWslRuntime, program: string, con
   if (reading.exitCode !== 0 || !distributionName(distribution)) throw new Error("could not read the default WSL distribution");
   if (containers.length === 0 || containers.some(({ id }) => id === "")) throw new Error("no confirmed gateway container IDs identify the WSL distribution");
   const prefix = distroArgs(distribution);
-  const endpoint = await runtime.run(program, [...prefix, "docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]);
-  const socket = endpoint.stdout.trim();
-  if (endpoint.exitCode !== 0 || !unixSocket(socket)) throw new Error(`Docker in ${distribution} must use a local Unix socket`);
+  const endpoint = await runtime.run(program, [...prefix, "docker", "context", "inspect"]);
+  const socket = dockerSocket(endpoint, distribution);
   // The default distribution and Docker context can both change after discovery.
   const inspect = await runtime.run(program, [...prefix, ...unsetDockerEnvironment, "docker", "--host", socket,
     "container", "inspect", "--format", "{{.Id}}", ...containers.map(({ name }) => name)]);
@@ -56,6 +55,17 @@ async function gatewayDistribution(runtime: KeptWslRuntime, program: string, con
     throw new Error(`Docker in ${distribution} does not hold the recorded gateway containers`);
   }
   return { distribution, socket };
+}
+
+function dockerSocket(reading: ToolRun, distribution: string): string {
+  if (reading.exitCode !== 0) throw new Error(`could not read the Docker context in ${distribution}`);
+  type Context = { Endpoints?: { docker?: { Host?: unknown } } } | null;
+  let contexts: readonly Context[];
+  try { contexts = JSON.parse(reading.stdout) as readonly Context[]; }
+  catch (cause) { throw new Error(`could not read the Docker context in ${distribution}`, { cause }); }
+  const socket: unknown = Array.isArray(contexts) && contexts.length === 1 ? (contexts as readonly Context[])[0]?.Endpoints?.docker?.Host : undefined;
+  if (!unixSocket(socket)) throw new Error(`Docker in ${distribution} must use a local Unix socket`);
+  return socket;
 }
 
 async function linuxHolderRunning(runtime: KeptWslRuntime, program: string, distribution: string, signal: AbortSignal): Promise<boolean> {

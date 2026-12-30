@@ -40,7 +40,7 @@ void test("Windows leftovers report the neutral WSL task unless its kept folder 
   const field = (key: string, value: string) => `Task/Actions/Exec/${key}=${Buffer.from(value).toString("base64")}`;
   const manifest = { version: 1, containers: [], volumes: [], receiptImages: [], kinds: [],
     files: [{ name: "teamclaude-ca.pem", sha256: createHash("sha256").update(ca).digest("hex") }],
-    wslHolder: { name, distribution: "Ubuntu", socket: "unix:///var/run/docker.sock", definitions: [
+    wslHolder: { name, distribution: "Ubuntu", socket: "unix:///run/synthetic-docker-socket", definitions: [
       { path: `windows-task:\\${name}`, text: [field("Command", command), field("Arguments", args)].join("\n") },
       { path: launcherPath, text: launcher },
     ] } };

@@ -633,7 +633,7 @@ async function keptHost(fixture: Fixture) {
 async function wslKeepFixture(fixture: Fixture, failure?: "create" | "start" | "confirm" | "distribution" | "linux" | "endpoint") {
   const gateway = await keptHost(fixture);
   const name = "kept-model-gateways-wsl", oldName = "cairn-wsl-holder", distro = "Ubuntu Gateway";
-  const socket = "unix:///var/run/docker.sock";
+  const socket = "unix:///run/synthetic-docker-socket";
   const folder = keptFolder(fixture);
   const events: string[] = [];
   const environment = { ...fixture.context.environment, LOCALAPPDATA: join(fixture.root, "local"), SystemRoot: "C:\\Windows", USERPROFILE: "C:\\fixture" };
@@ -669,8 +669,9 @@ async function wslKeepFixture(fixture: Fixture, failure?: "create" | "start" | "
         return Promise.resolve({ exitCode: 0, stdout: problem === "linux" ? shell + "2 9 sleep infinity\n" : shell + "2 1 sleep infinity\n", stderr: "" });
       }
       if (args[4] === "context") {
-        assert.deepEqual(args.slice(3), ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]);
-        return Promise.resolve({ exitCode: 0, stdout: problem === "endpoint" ? "ssh://remote/\n" : socket + "\n", stderr: "" });
+        assert.deepEqual(args.slice(3), ["docker", "context", "inspect"]);
+        const host = problem === "endpoint" ? "ssh://remote/" : socket;
+        return Promise.resolve({ exitCode: 0, stdout: JSON.stringify([{ Endpoints: { docker: { Host: host } } }]), stderr: "" });
       }
       assert.deepEqual(args.slice(3, 15), ["env", "-u", "DOCKER_HOST", "-u", "DOCKER_CONTEXT", "docker", "--host", socket, "container", "inspect", "--format", "{{.Id}}"]);
       return Promise.resolve({ exitCode: 0, stdout: problem === "distribution" ? "different-container\n" : args.slice(15).map(fakeContainerId).join("\n"), stderr: "" });
@@ -746,7 +747,7 @@ void test("WSL uninstall confirms the new holder before removing the old task an
   const end = "schtasks.exe /End /TN '\\kept-model-gateways-wsl'", remove = "schtasks.exe /Delete /TN '\\kept-model-gateways-wsl' /F";
   assert.ok(notes.includes(`${end}\n${remove}\n`), notes);
   assert.ok(keeping.closing().includes(`  ${remove}`));
-  assert.ok(notes.includes("wsl.exe --distribution 'Ubuntu Gateway' --exec env -u DOCKER_HOST -u DOCKER_CONTEXT docker --host 'unix:///var/run/docker.sock' container rm"), notes);
+  assert.ok(notes.includes(`wsl.exe --distribution 'Ubuntu Gateway' --exec env -u DOCKER_HOST -u DOCKER_CONTEXT docker --host ${quoted(wsl.socket, "win32")} container rm`), notes);
   assert.ok(notes.includes(quoted(fakeContainerId("teamclaude"), "win32")), notes);
   assert.equal((await wsl.replay()).earlier, true);
   assert.deepEqual(wsl.events, ["register", "start", "read child", "read linux", "remove old"]);
