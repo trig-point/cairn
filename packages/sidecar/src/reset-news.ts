@@ -201,6 +201,9 @@ const schema = `
   CREATE TABLE IF NOT EXISTS installed_accounts (provider TEXT PRIMARY KEY) STRICT;
 `;
 type Database = ReturnType<typeof openWalStore>;
+type DropRows = ReturnType<ReturnType<Database["prepare"]>["all"]>;
+type DropReports = { source: SourceId; event: Event }[];
+type DropGroup = { received: number; reports: DropReports; since: number; until: number; drops: DropRows };
 
 export class ResetNews {
   private database?: Database;
@@ -426,9 +429,8 @@ export class ResetNews {
     const drops = database.prepare("SELECT * FROM reset_drops WHERE provider = ? ORDER BY received, measured, id").all(provider);
     const events = [...this.readings.entries()].flatMap(([source, reading]) =>
       reading.data.events.filter(event => event.provider === provider).map(event => ({ source, event })));
-    const groups: { received: number; reports: typeof events; since: number; until: number; drops: typeof drops }[] = [];
+    const groups: DropGroup[] = [];
     const remove = database.prepare("DELETE FROM reset_drops WHERE provider = ? AND id = ? AND measured = ?");
-    const forget = database.prepare("DELETE FROM reset_drop_notices WHERE provider = ? AND id = ? AND measured = ?");
     const savedNotice = database.prepare("SELECT notice_key, text FROM reset_drop_notices WHERE provider = ? AND id = ? AND measured = ?");
     for (const drop of drops) {
       const received = Number(drop.received);
@@ -451,49 +453,57 @@ export class ResetNews {
       }
       const report = landed[0]?.event ?? reports[0]?.event;
       if (report === undefined && !this.canReportUnlisted(provider, received, now)) continue;
-      const group = groups.find(candidate => candidate.received === received && candidate.since <= until && since <= candidate.until
-        && (report === undefined
-          ? candidate.reports.length === 0
-          : candidate.reports.some(({ event }) => event.kind === report.kind && event.key === report.key)));
-      if (group === undefined) groups.push({ received, since, until, drops: [drop], reports });
-      else {
-        group.since = Math.max(group.since, since);
-        group.until = Math.min(group.until, until);
-        group.drops.push(drop);
-        group.reports.push(...reports);
-      }
+      this.groupDrop(groups, { received, since, until, reports, drops: [drop] }, report);
     }
-    for (const { drops: members, reports, received } of groups) {
-      const landed = reports.filter(({ event }) => event.kind === "landed");
-      const report = landed[0]?.event ?? reports[0]?.event;
-      const first = members[0]!;
-      const key = report?.kind === "landed" ? `${provider}:landed:${report.key}`
-        : `observed:${provider}:${received}:${String(first.id)}:${String(first.measured)}`;
-      if (landed.some(({ event }) => this.coverPostedReport(database, event, now))) {
-        for (const drop of members) remove.run(provider, String(drop.id), Number(drop.measured));
-        continue;
-      }
-      const sources = new Set((landed.length === 0 ? reports : landed).map(({ source }) => source));
-      const link = report?.link ?? landed.find(({ event }) => event.link !== undefined)?.event.link;
-      const heading = report === undefined ? `${RESET_PROVIDER_NAMES[provider]} looks like a reset, no site reports it.`
-        : this.notice({ ...report, ...(link === undefined ? {} : { link }) }, sources, [], true);
-      const lines = [...members].sort((left, right) => String(left.id).localeCompare(String(right.id))).map((drop, index) =>
-        `Account ${index + 1}: ${Math.round(Number(drop.before_use))}% to ${Math.round(Number(drop.after_use))}%`);
-      const message = `${heading}\n${boundedWeeklyUsage(lines)}`;
-      const save = database.prepare("INSERT INTO reset_drop_notices VALUES (?, ?, ?, ?, ?, ?, ?)");
-      inTransaction(database, () => {
-        for (const drop of members) save.run(provider, String(drop.id), Number(drop.measured), Number(drop.since), received, key, message);
-      });
-      const posted = this.postOnce(database, key, message, key);
-      inTransaction(database, () => {
-        if (posted) {
-          for (const { event } of landed) this.rememberReport(database, `${provider}:landed:${event.key}`, key);
-        }
-        for (const drop of members) {
-          (posted ? remove : forget).run(provider, String(drop.id), Number(drop.measured));
-        }
-      });
+    for (const group of groups) this.postGroup(database, provider, group, now);
+  }
+
+  private groupDrop(groups: DropGroup[], { received, since, until, reports, drops }: DropGroup, report: Event | undefined): void {
+    const group = groups.find(candidate => candidate.received === received && candidate.since <= until && since <= candidate.until
+      && (report === undefined
+        ? candidate.reports.length === 0
+        : candidate.reports.some(({ event }) => event.kind === report.kind && event.key === report.key)));
+    if (group === undefined) groups.push({ received, since, until, drops, reports });
+    else {
+      group.since = Math.max(group.since, since);
+      group.until = Math.min(group.until, until);
+      group.drops.push(...drops);
+      group.reports.push(...reports);
     }
+  }
+
+  private postGroup(database: Database, provider: ComparedProvider, { drops: members, reports, received }: DropGroup, now: number): void {
+    const remove = database.prepare("DELETE FROM reset_drops WHERE provider = ? AND id = ? AND measured = ?");
+    const forget = database.prepare("DELETE FROM reset_drop_notices WHERE provider = ? AND id = ? AND measured = ?");
+    const landed = reports.filter(({ event }) => event.kind === "landed");
+    const report = landed[0]?.event ?? reports[0]?.event;
+    const first = members[0]!;
+    const key = report?.kind === "landed" ? `${provider}:landed:${report.key}`
+      : `observed:${provider}:${received}:${String(first.id)}:${String(first.measured)}`;
+    if (landed.some(({ event }) => this.coverPostedReport(database, event, now))) {
+      for (const drop of members) remove.run(provider, String(drop.id), Number(drop.measured));
+      return;
+    }
+    const sources = new Set((landed.length === 0 ? reports : landed).map(({ source }) => source));
+    const link = report?.link ?? landed.find(({ event }) => event.link !== undefined)?.event.link;
+    const heading = report === undefined ? `${RESET_PROVIDER_NAMES[provider]} looks like a reset, no site reports it.`
+      : this.notice({ ...report, ...(link === undefined ? {} : { link }) }, sources, [], true);
+    const lines = [...members].sort((left, right) => String(left.id).localeCompare(String(right.id))).map((drop, index) =>
+      `Account ${index + 1}: ${Math.round(Number(drop.before_use))}% to ${Math.round(Number(drop.after_use))}%`);
+    const message = `${heading}\n${boundedWeeklyUsage(lines)}`;
+    const save = database.prepare("INSERT INTO reset_drop_notices VALUES (?, ?, ?, ?, ?, ?, ?)");
+    inTransaction(database, () => {
+      for (const drop of members) save.run(provider, String(drop.id), Number(drop.measured), Number(drop.since), received, key, message);
+    });
+    const posted = this.postOnce(database, key, message, key);
+    inTransaction(database, () => {
+      if (posted) {
+        for (const { event } of landed) this.rememberReport(database, `${provider}:landed:${event.key}`, key);
+      }
+      for (const drop of members) {
+        (posted ? remove : forget).run(provider, String(drop.id), Number(drop.measured));
+      }
+    });
   }
 
   private canReportUnlisted(provider: ComparedProvider, received: number, now: number): boolean {
