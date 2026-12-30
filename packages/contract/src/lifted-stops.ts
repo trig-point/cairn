@@ -127,6 +127,7 @@ export function mergeStopReasonsOf(reason: MergeReason): readonly MergeStopEntry
     case "in-merge-queue":
     case "required-checks-not-read":
     case "checks-not-read":
+    case "readiness":
       return [];
   }
 }

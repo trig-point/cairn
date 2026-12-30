@@ -36,12 +36,28 @@ export async function readReviews(read: HostReviewRead, asked: ReviewsInput, now
 }
 
 export async function readMergeReview(read: HostReviewRead, asked: MergeReviewsInput["pullRequests"][number], signal: AbortSignal) {
-  const answer = reviewStoreAnswer(await read({ name: "host_merge_reviews", arguments: { pullRequests: [asked] } }, signal));
+  const answer = await readMergeReviews(read, [asked], signal);
+  return "reason" in answer ? answer : { value: answer.value[0]! };
+}
+
+export async function readMergeReviews(read: HostReviewRead, pullRequests: MergeReviewsInput["pullRequests"], signal: AbortSignal) {
+  const answer = reviewStoreAnswer(await read({ name: "host_merge_reviews", arguments: { pullRequests } }, signal));
   if ("reason" in answer) return answer;
   const parsed = mergeReviewsReply.safeParse(answer.body);
-  const item = parsed.success && parsed.data.length === 1 ? parsed.data[0] : undefined;
-  return item !== undefined && item.repository === asked.repository && item.number === asked.number
-    && item.head === asked.head && item.targetBranch === asked.targetBranch ? { value: item } : { reason: "Review store did not identify this pull request and head" };
+  if (!parsed.success || parsed.data.length !== pullRequests.length || !parsed.data.every((item, index) => {
+    const asked = pullRequests[index]!;
+    return item.repository === asked.repository && item.number === asked.number && item.head === asked.head && item.targetBranch === asked.targetBranch;
+  })) return { reason: "Review store did not identify this pull request and head" };
+  return { value: parsed.data };
+}
+
+export async function readReviewedRepositories(read: HostReviewRead, signal: AbortSignal): Promise<string[]> {
+  const answer = reviewStoreAnswer(await read({ name: "host_reviewed_repositories", arguments: {} }, signal));
+  if ("reason" in answer) throw new Error(answer.reason);
+  if (!Array.isArray(answer.body) || !answer.body.every((entry: unknown) => typeof entry === "string")) {
+    throw new Error("Review store did not return its repositories");
+  }
+  return answer.body;
 }
 
 type TokensSnapshot = SourceSnapshot<"review-tokens">;

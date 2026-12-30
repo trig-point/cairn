@@ -72,6 +72,7 @@ type Spend = { points: number; resetsAt: number | null; share: PointsShare | und
 /** Reads held to their own part of the reader's points share, or to the readiness ledger's own share outside it. */
 type BoardPointsShare = "status" | "map" | "lookup";
 type ReadinessPointsShare = "readiness" | "readiness-background";
+type FreshSlot = boolean | "background";
 type PointsShare = BoardPointsShare | ReadinessPointsShare;
 const SUB_SHARES: Readonly<Record<BoardPointsShare, number>> = { status: STATUS_POINTS_SHARE, map: MAP_POINTS_SHARE, lookup: LOOKUP_POINTS_SHARE };
 const isReadinessShare = (share: PointsShare | undefined): share is ReadinessPointsShare =>
@@ -117,6 +118,7 @@ export class GitHubMergeReader {
   readonly #slots = new Map<string, Promise<unknown>>();
 
   readonly #freshSlots = new Map<string, Promise<unknown>>();
+  readonly #backgroundSlots = new Map<string, Promise<unknown>>();
 
   constructor(options: GitHubMergeReaderOptions) {
     this.#access = options.access;
@@ -243,7 +245,7 @@ export class GitHubMergeReader {
    * so a repository refusal fails here and never latches the owner's merge reads. A rate limit or a rejected credential
    * still reaches the owner's shared gate.
    */
-  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey, fresh: boolean | "verify" = false): Promise<SingleReply> {
+  sendCall(owner: string, call: SingleCall, signal: AbortSignal, share?: PointsShare, held?: ReadKey, fresh: FreshSlot | "verify" = false): Promise<SingleReply> {
     const key = owner.toLowerCase();
     const send = async (): Promise<SingleReply> => {
       // Resolved inside the slot, so a credential rejected by the send ahead is not sent again.
@@ -260,7 +262,7 @@ export class GitHubMergeReader {
       return "failure" in posted.reply ? { failure: posted.reply.failure, record: posted.reply.failure !== "aborted" } : posted.reply;
     };
     const aborted = (): SingleReply => ({ failure: "aborted", record: false });
-    return fresh === "verify" ? send() : this.#inSlot(key, signal, send, aborted, fresh ? this.#freshSlots : this.#slots);
+    return fresh === "verify" ? send() : this.#inSlot(key, signal, send, aborted, this.#slotsFor(fresh));
   }
 
   /** GitHub's REST answer for one branch, sent in the owner's send slot. */
@@ -269,21 +271,27 @@ export class GitHubMergeReader {
   }
 
   /** Final verification uses the readiness share and skips the queues to preserve its deadline. */
-  verifyPullHead(owner: string, call: SingleCall, signal: AbortSignal): Promise<SingleReply> {
-    return this.sendCall(owner, call, signal, "readiness", undefined, "verify");
+  verifyPullHead(owner: string, call: SingleCall, signal: AbortSignal, share: ReadinessPointsShare = "readiness"): Promise<SingleReply> {
+    return this.sendCall(owner, call, signal, share, undefined, "verify");
   }
 
   /** Live source reads use the readiness share, share cooldown with the board, and use a separate slot. */
-  freshSource(owner: string, signal: AbortSignal) {
+  freshSource(owner: string, signal: AbortSignal, share: ReadinessPointsShare = "readiness") {
+    const slot = share === "readiness-background" ? "background" : true;
     return {
       readBranch: (repository: string, branch: string) =>
-        this.#readRest(owner, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, true),
-      query: (call: SingleCall) => this.sendCall(owner, call, signal, "readiness", undefined, true),
-      rest: (path: string) => this.#readRest(owner, "actions", path, signal, true),
+        this.#readRest(owner, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, slot),
+      query: (call: SingleCall) => this.sendCall(owner, call, signal, share, undefined, slot),
+      rest: (path: string) => this.#readRest(owner, "actions", path, signal, slot),
     };
   }
 
-  #readRest(owner: string, resource: GitHubRestResource, path: string, signal: AbortSignal, fresh: boolean): Promise<GitHubRestReply> {
+  #slotsFor(fresh: FreshSlot) {
+    if (fresh === "background") return this.#backgroundSlots;
+    return fresh ? this.#freshSlots : this.#slots;
+  }
+
+  #readRest(owner: string, resource: GitHubRestResource, path: string, signal: AbortSignal, fresh: FreshSlot): Promise<GitHubRestReply> {
     owner = owner.toLowerCase();
     return this.#inSlot<GitHubRestReply>(owner, signal, async () => {
       const access = await this.#resolveAccess(owner);
@@ -292,7 +300,7 @@ export class GitHubMergeReader {
       const held = this.#rest.held(owner, resource);
       if (held !== undefined) return { failure: held };
       return this.#rest.get(owner, access.token, resource, path, AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]));
-    }, () => ({ failure: "aborted" }), fresh ? this.#freshSlots : this.#slots);
+    }, () => ({ failure: "aborted" }), this.#slotsFor(fresh));
   }
 
   /**
@@ -312,7 +320,7 @@ export class GitHubMergeReader {
       }
     };
     const sending = run();
-    return slots === this.#freshSlots ? settledOnAbort(sending, signal, aborted) : sending;
+    return slots === this.#slots ? sending : settledOnAbort(sending, signal, aborted);
   }
 
   async #run<Role extends PrRole>(query: PrQuery<Role>, refs: readonly ExternalRef[], signal: AbortSignal, knownWindowOnly: boolean): Promise<PrReads<Role>> {

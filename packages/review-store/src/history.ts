@@ -11,7 +11,7 @@ import { verifyJudgeSchema } from "./judge-schema.ts";
 import { queryDispositionFamilyLabels, queryReviewDispositions, queryReviewRounds } from "./query-review.ts";
 import { queryReviewRecurrence } from "./query-recurrence.ts";
 import { queryLastApproachChecks } from "./approach-checks.ts";
-import { queryPanelRuns } from "./panel-runs.ts";
+import { queryPanelRuns, reviewedRepositories } from "./panel-runs.ts";
 import { readMergeReviews, readRepair, startRepair } from "./repair-checks.ts";
 import type { MergeReview, MergeReviewsInput, PanelRunRead, RepairAnswer, RepairReady, RepairStart } from "@cairn/contract/review-history-tools";
 import { earliestRoundTime, readRiskAnswers, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
@@ -142,6 +142,7 @@ export interface ReviewToolReads {
   queryPanelRuns(asked: PanelRunRead): ReturnType<typeof queryPanelRuns> & { repair?: RepairAnswer };
   startRepair(asked: RepairStart): RepairAnswer | RepairReady;
   queryMergeReviews(asked: MergeReviewsInput): MergeReview[];
+  reviewedRepositories(): string[];
   queryLastReviews(input: ReviewsInput): SourceSnapshot<"reviews"> & { tokens?: SourceSnapshot<"review-tokens"> };
 }
 
@@ -281,6 +282,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
         ...("commit" in asked && { repair: readRepair(opened, asked, options.requiredCompanies) }) })),
       startRepair: (asked) => readWithin(opened, () => startRepair(opened, asked, options.requiredCompanies)),
       queryMergeReviews: (asked) => readWithin(opened, () => readMergeReviews(opened, asked, options.requiredCompanies)),
+      reviewedRepositories: () => readWithin(opened, () => reviewedRepositories(opened)),
       queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => {
         const readNoPanel = noPanelReader(opened, pullRequests);
         return {

@@ -1,4 +1,5 @@
 import type { ReadPullNow } from "./tracked-work-read-pull.ts";
+import type { OpenPullRequests } from "@cairn/contract";
 import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
 import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestNotRead, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
@@ -283,6 +284,7 @@ function setKeelSource(store: TrackedWorkStore, itemId: string, keelSource: unkn
  * needed only because check to send is one synchronous pass; an await between them must add fleet.health.get's recheck.
  */
 const mayRead = (context: RouterHandlerContext) => isLiveOperator(context) || isLiveAutomation(context);
+const NUMBERED_READ_OPEN_PULLS_MAX_BYTES = 128 * 1024;
 
 /** All lane sockets together may spend this much host time on tracked-work reads in any window; operators are not charged. */
 export const LANE_READ_BUDGET_MS = 2_500;
@@ -459,7 +461,7 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
 
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
-  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stateEnvironment?: ConfigEnvironment }> = {},
+  options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -481,8 +483,8 @@ export function createTrackedWorkDispositions(
     "tracked-work.may-start.get": { kind: "handler", async handle({ requestId, key }, context) {
       context.send(await readMayStart(requestId, key, context));
     } },
-    "tracked-work.pull-request.get": { kind: "handler", async handle({ requestId, repository, number }, context) {
-      context.send(await readPullRequest(requestId, repository, number, context));
+    "tracked-work.pull-request.get": { kind: "handler", async handle({ requestId, repository, number, includeOpenPullRequests }, context) {
+      context.send(await readPullRequest(requestId, repository, number, includeOpenPullRequests === true, context));
     } },
     "tracked-work.register": { kind: "handler", handle({ requestId, registration }, context) {
       context.send(register(requestId, registration, context));
@@ -537,21 +539,34 @@ export function createTrackedWorkDispositions(
   }
 
   /** Checks repository access before any source read and again before replying, alongside credential checks. */
-  async function readPullRequest(requestId: string, repository: string, number: number, context: RouterHandlerContext): Promise<Reply> {
+  async function readPullRequest(requestId: string, repository: string, number: number | undefined, includeOpen: boolean, context: RouterHandlerContext): Promise<Reply> {
     if (!mayRead(context)) return denied(requestId);
     if (overLaneBudget(context)) return tooSoon(requestId);
-    if (access?.readPullNow === undefined) return unavailable(requestId, access);
+    if (number !== undefined && access?.readPullNow === undefined) return unavailable(requestId, access);
     const meter = meterFor(context);
-    if (!meter(() => repositoryAllowed(repository))) {
+    if ((number !== undefined || !isLiveOperator(context)) && !meter(() => repositoryAllowed(repository))) {
       return { type: "tracked-work.pull-request.result", requestId, answer: pullRequestNotRead(PULL_REQUEST_REPOSITORY_NOT_CONNECTED) };
     }
+    const kept = () => meter(() => options.openPullRequests?.(repository.toLowerCase()));
+    if (number === undefined) {
+      const openPullRequests = kept();
+      return openPullRequests === undefined
+        ? { type: "tracked-work.pull-request.result", requestId, answer: pullRequestNotRead("Open pull requests are unavailable") }
+        : { type: "tracked-work.pull-request.result", requestId, answer: { kind: "open-pull-requests" }, openPullRequests };
+    }
+    if (access?.readPullNow === undefined) return unavailable(requestId, access);
     const reading = await access.readPullNow(repository, number, meter);
     if (!mayRead(context)) return denied(requestId);
     if (!meter(() => repositoryAllowed(repository))) {
       return { type: "tracked-work.pull-request.result", requestId, answer: pullRequestNotRead(PULL_REQUEST_REPOSITORY_NOT_CONNECTED) };
     }
     if (reading.kind === "not-read" && reading.reason === "busy") return tooSoon(requestId);
-    return { type: "tracked-work.pull-request.result", requestId, answer: wirePullReading(reading) };
+    const reply = { type: "tracked-work.pull-request.result", requestId, answer: wirePullReading(reading) } as const;
+    return includeOpen ? meter(() => {
+      const openPullRequests = options.openPullRequests?.(repository.toLowerCase());
+      const full = { ...reply, openPullRequests };
+      return openPullRequests !== undefined && Buffer.byteLength(JSON.stringify(full)) <= NUMBERED_READ_OPEN_PULLS_MAX_BYTES ? full : reply;
+    }) : reply;
   }
 
   /** Uses the same repository gate as the other host lookups; an unreadable store denies rather than leaking. */
