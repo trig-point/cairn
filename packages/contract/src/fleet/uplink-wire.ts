@@ -1282,6 +1282,7 @@ export type PromptInputActionPayload = Readonly<{
   composerGuard?: true;
   /** The operator's own message: nothing is typed into a Claude pane whose input line holds text. */
   inputLineCheck?: true;
+  requireEmptyInputLine?: true;
   /** Type only over an empty composer of this idle Claude session; only a connector offering agent.command.proof does. */
   requireIdleEmpty?: Readonly<{
     claudeSessionId: string;
@@ -2176,6 +2177,7 @@ export type ConnectorHelloFrame = Readonly<{
   guardedStop?: true;
   /** Present when pane.keys reads a Claude input line and clears it on request. */
   clearLine?: true;
+  strictInputLine?: true;
   /** Present when this connector reads Muse conversations; absent refuses a Muse bypass start. */
   museRead?: true;
   conditionalPaneClose?: true;
@@ -3539,6 +3541,9 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
   if (payload.verifySubmission !== undefined && payload.verifySubmission !== true) {
     throw new UplinkWireError("Uplink agent.prompt verifySubmission must be true when present");
   }
+  if (payload.requireEmptyInputLine !== undefined && payload.requireEmptyInputLine !== true) {
+    throw new UplinkWireError("Uplink agent.prompt requireEmptyInputLine must be true when present");
+  }
   const first = promptIdentity(payload.firstClaudeBrief, "firstClaudeBrief");
   const expected = promptIdentity(payload.expectedAgent, "expectedAgent");
   const delivery = payload.delivery === undefined
@@ -3560,6 +3565,7 @@ function parsePromptInputPayload(value: unknown): PromptInputActionPayload {
     ...(payload.verifySubmission === true ? { verifySubmission: true as const } : {}),
     ...(delivery === undefined ? {} : { delivery }),
     ...offeredFlag(payload, "inputLineCheck"),
+    ...offeredFlag(payload, "requireEmptyInputLine"),
     ...(first === undefined ? {} : { firstClaudeBrief: first }),
     ...(expected === undefined ? {} : { expectedAgent: expected }),
   };
@@ -6124,12 +6130,13 @@ function managedRouteStatus(record: Record<string, unknown>, dropped?: LaunchMod
   return result.success ? { managedRoutes: result.data } : {};
 }
 
-function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "museRead"> {
+function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "strictInputLine" | "museRead"> {
   return {
     ...(record.museRead === true ? { museRead: true as const } : {}),
     ...(record.promptAttachments === true ? { promptAttachments: true as const } : {}),
     ...(record.guardedStop === true ? { guardedStop: true as const } : {}),
     ...(record.clearLine === true ? { clearLine: true as const } : {}),
+    ...offeredFlag(record, "strictInputLine"),
     ...(record.boundPrompt === true ? { boundPrompt: true as const } : {}),
   };
 }

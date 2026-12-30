@@ -121,6 +121,7 @@ export {
   type MachineCredential,
 } from "./fleet/credential.ts";
 export { AGENT_REPORT_UPLINK_VERSION, MAX_AGENT_REPORT_BYTES, type AgentReportFrame } from "./fleet/agent-report-wire.ts";
+export { readMusePrompt } from "./fleet/muse-prompt.ts";
 export {
   CONNECTOR_PROTOCOL_VERSION,
   MCP_LIST_REFUSAL_CAUSES,

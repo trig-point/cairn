@@ -644,7 +644,7 @@
       "name": "Input and prompts",
       "technology": "TypeScript",
       "description": "Delivers keystrokes and prompts to a pane and watches that they landed.",
-      "details": "Typed text, keys and prompts pass through this handler, queued per session. It refuses stale lease epochs and empty or oversized input, claims a page prompt's ID before saving images, and holds prompts briefly after a reconnect. Queued delivery settles on prompt.delivered without a turn-start wait; otherwise it reads the pane for text, watches the agent start work and reports accepted, pending or unconfirmed, since some screens never echo text. It runs Cancel. The host asks for a handoff, checks the confirmation and sends Compact. When switched on, it prompts an agent stopped by an API error.",
+      "details": "Queues text, keys and prompts per session, checks the input lease, and tracks delivery. It supports Cancel, Compact, and image attachments. When API error retries are enabled, Cairn saves the retry count and whether it told the manager or opened an operator ask. The connector can check the notice receiver's input line again right before typing. Confirmed operator input and submitted question answers end the saved stop.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1580,7 +1580,7 @@
       "from": "sidecar-input",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Counts retries after API errors",
+      "label": "Saves API error retries and notices",
       "pointers": [
         {
           "path": "packages/sidecar/src/api-error-retries.ts",

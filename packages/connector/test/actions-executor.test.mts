@@ -7850,6 +7850,26 @@ for (const lineCase of lineCases) {
 }
 
 const AGY_RULE = "─".repeat(40);
+void test("a strict notice refuses a draft on the receiver before writing", async () => {
+  const muse = [`── Voice input (Alt+V to start) ${"─".repeat(40)}`, "❯", "─".repeat(40), "Muse · model · tokens · Normal"].join("\n");
+  for (const [kind, draft, empty] of [
+    ["claude", boxScreen(["half a draft"]), boxScreen([""])],
+    ["codex", ansiFixture("codex-0.179.0-twoline-ansi"), ansiFixture("codex-0.179.0-empty-ansi")],
+    ["agy", ansiFixture("agy-1.6.4-twoline-ansi"), ansiFixture("agy-1.6.4-empty-ansi")],
+    ["muse", muse.replace("❯", "❯ half a draft"), muse],
+  ] as const) {
+    for (const [outcome, screen] of [["refused", draft], ["ok", empty]] as const) {
+      const client = lineClient({ title: kind, screens: [screen] }, kind, new FakeClock());
+      const world = actionWorld(client);
+      world.executor.receive(actionRequest("agent.prompt",
+        { paneId: "pane-a", text: "notice", requireEmptyInputLine: true }, "guarded"), world.link);
+      await flushActionWork(400);
+      assert.equal(replies(world.link)[0]?.outcome, outcome, kind);
+      assert.equal(client.calls.filter(call => call.method === "agent.prompt" && call.written).length, outcome === "ok" ? 1 : 0, kind);
+    }
+  }
+});
+
 for (const [name, text, code] of [
   ["a question", "Requesting permission for:\n   ping\nRun this command?\n> 1. Yes, run command\n  4. No, cancel", "prompt-menu-open"],
   ["typed text", `  done\n${AGY_RULE}\n> half a draft\n${AGY_RULE}\n? for shortcuts`, "prompt-draft-present"],
