@@ -2749,7 +2749,7 @@ const pendingRestore = (paths: Paths): string | undefined =>
   unfinishedRestores(paths).find((digest) => !existsSync(manualRecoveryPath(paths, digest))
     && !existsSync(switchIntentPath(paths, digest)) && !existsSync(rollbackClockPath(paths, digest)));
 
-const childRecordPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "child.json");
+const childRecordPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "child.json");
 const loadJob = String.raw`Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CAIRN_DEPLOY_JOB_TYPE)))
 function Active {
   try { [CairnRunJob]::Count($env:CAIRN_DEPLOY_JOB) }
@@ -2764,7 +2764,7 @@ const jobKill = String.raw`${loadJob}
 if((Active) -gt 0){ [CairnRunJob]::TerminateUntilEmpty($env:CAIRN_DEPLOY_JOB,1,100) }
 [pscustomobject]@{active=(Active)} | ConvertTo-Json -Compress`;
 
-async function waitForUpdateChild(paths: Paths, digest: string, io: DeployIo): Promise<boolean> {
+async function waitForUpdateChild(paths: Pick<Paths, "owned">, digest: string, io: DeployIo): Promise<boolean> {
   const record = childRecordPath(paths, digest);
   if (!existsSync(record)) return false;
   const firstRead: { firstReadFailed?: string } = {};
@@ -2783,7 +2783,7 @@ async function waitForUpdateChild(paths: Paths, digest: string, io: DeployIo): P
   }
 }
 
-async function runUpdateChild(run: Pick<Run, "paths" | "digest">, io: DeployIo, file: string, args: string[], timeout: number, options: ChildOptions): Promise<ChildResult> {
+export async function runUpdateChild(run: { paths: Pick<Paths, "owned">; digest: string }, io: DeployIo = WINDOWS_IO, file: string, args: string[], timeout: number, options: ChildOptions): Promise<ChildResult> {
 
   if (await waitForUpdateChild(run.paths, run.digest, io)) throw new UpdateChildBusy("An update child is still running");
   const name = `Global\\cairn-update-${randomBytes(16).toString("hex")}`;
@@ -2804,14 +2804,18 @@ $start.RedirectStandardOutput=$true
 $start.RedirectStandardError=$true
 $process=[Diagnostics.Process]::Start($start)
 if($null -eq $process){ throw 'The update child did not start.' }
-$stdout=$process.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardOutput())
-$stderr=$process.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
+$outStream=[Console]::OpenStandardOutput()
+$errStream=[Console]::OpenStandardError()
+$stdout=$process.StandardOutput.BaseStream.CopyToAsync($outStream)
+$stderr=$process.StandardError.BaseStream.CopyToAsync($errStream)
 $body=[Text.Encoding]::UTF8.GetBytes((@{pid=$process.Id;startedAt=$process.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress))
 $identity=[IO.File]::Open($env:CAIRN_DEPLOY_CHILD,'CreateNew','Write','None')
 try { $identity.Write($body,0,$body.Length); $identity.Flush($true) } finally { $identity.Dispose() }
 $process.WaitForExit()
-$stdout.GetAwaiter().GetResult()
-$stderr.GetAwaiter().GetResult()
+[void]$stdout.GetAwaiter().GetResult()
+[void]$stderr.GetAwaiter().GetResult()
+$outStream.Flush()
+$errStream.Flush()
 exit $process.ExitCode`;
   const result = await launchPowerShell(launch, {
     ...options.env, ...env, CAIRN_DEPLOY_FILE: file, CAIRN_DEPLOY_ARGV: args.map(childArgument).join(" "),

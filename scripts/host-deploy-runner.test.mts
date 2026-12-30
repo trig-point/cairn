@@ -1,6 +1,7 @@
 // These two imports come first: the first points home and state variables at scratch, the second fails the file if it did not.
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
+import { assertWindowsUpdateChildRelay } from "../test-support/windows-update-child-relay.mts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -3343,12 +3344,15 @@ void test("rollback Herdr reads use the rollback budget at entry and after start
 void test("hidden update children relay stdout and stderr independently before returning their exit code", () => {
   const source = readFileSync(new URL("./host-deploy-runner.mts", import.meta.url), "utf8");
   const launcher = source.slice(source.indexOf("$start=[Diagnostics.ProcessStartInfo]"), source.indexOf("const result = await launchPowerShell(launch"));
-  for (const [stream, destination] of [["Output", "Output"], ["Error", "Error"]]) {
+  for (const [stream, destination] of [["Output", "$outStream"], ["Error", "$errStream"]]) {
     assert.ok(launcher.includes(`$start.RedirectStandard${stream}=$true`), stream);
-    assert.ok(launcher.includes(`$process.Standard${stream}.BaseStream.CopyToAsync([Console]::OpenStandard${destination}())`), stream);
+    assert.ok(launcher.includes(`${destination}=[Console]::OpenStandard${stream}()`), stream);
+    assert.ok(launcher.includes(`$process.Standard${stream}.BaseStream.CopyToAsync(${destination})`), stream);
   }
-  assert.match(launcher, /\$stdout\.GetAwaiter\(\)\.GetResult\(\)[\s\S]*\$stderr\.GetAwaiter\(\)\.GetResult\(\)[\s\S]*exit \$process\.ExitCode/u);
+  assert.match(launcher, /\[void\]\$stdout\.GetAwaiter\(\)\.GetResult\(\)[\s\S]*\[void\]\$stderr\.GetAwaiter\(\)\.GetResult\(\)[\s\S]*\$outStream\.Flush\(\)[\s\S]*\$errStream\.Flush\(\)[\s\S]*exit \$process\.ExitCode/u);
 });
+
+void test("Windows update child relay preserves JSON stdout, stderr and a nonzero exit", { skip: process.platform !== "win32" }, assertWindowsUpdateChildRelay);
 
 void test("a checkpoint write error after rollback preserves the successful result", async (context) => {
   const { paths, steps, releaseDir } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
