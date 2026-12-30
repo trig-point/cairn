@@ -185,7 +185,7 @@ async function withFleet(body: (page: Page) => Promise<void>, { saved, readOnly,
       if (saved === undefined) return;
       await context.addInitScript(([key, value, refuses]) => {
         localStorage.setItem(key!, value!);
-        if (refuses === undefined) return;
+        if (refuses !== "yes") return;
         const write = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")!.value as Storage["setItem"];
         Storage.prototype.setItem = function (name: string, text: string): void {
           if (name !== key) return write.call(this, name, text);
@@ -427,8 +427,10 @@ void test("a finished update shows its build in success ink, clears on Dismiss a
     });
     assert.notEqual(colors.rowColor, colors.caution, "a healthy updated row must not use warning color");
     assert.equal(colors.statusColor, colors.ok, "Updated status uses success ink");
+    await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).focus();
     await page.clock.fastForward(UPDATED_NOTICE_TTL_MS);
     await line(page).waitFor({ state: "detached" });
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), "BODY", "expiry retains focus");
   }, { clock: true, snapshot: updatedSnapshot() });
 
   // 2. Manual keyboard Dismiss on the home page preserves focus off document.body and persists across reloads.
@@ -465,6 +467,7 @@ void test("a finished update syncs dismissal and completion from another tab and
     await list.getByText("Updating").waitFor();
     await listed(page, updatedRun);
     await list.getByText("Updated to aaaaaaa").waitFor();
+    await list.getByRole("button", { name: `Dismiss update for ${NODE}` }).focus();
     await page.evaluate(([key, node, runId]) => {
       const next = JSON.stringify({ [node!]: { runId, completedAt: Date.now(), dismissed: true } });
       localStorage.setItem(key!, next);
@@ -472,6 +475,7 @@ void test("a finished update syncs dismissal and completion from another tab and
     }, [SEEN_KEY, NODE, FIRST]);
     await list.waitFor({ state: "detached" });
     assert.equal(await list.count(), 0);
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), "BODY", "cross-tab dismissal retains focus");
   }, { route: "/", snapshot: updatedSnapshot() });
 
   // 2. Cross-tab completion timestamp delivered via storage event re-arms expiry to the earlier completedAt.
@@ -518,19 +522,73 @@ void test("a finished update syncs dismissal and completion from another tab and
     await line(page).getByText("Updated to aaaaaaa").waitFor();
     assert.equal(await line(page).getByText("Updated to aaaaaaa").count(), 1);
   }, { saved: JSON.stringify({ [NODE]: "old", [OTHER]: "old" }), readOnly: true, snapshot: updatedSnapshot() });
+
+  await withFleet(async (page) => {
+    const result = await page.evaluate(async ([key, node, other, first, second]) => {
+      const modulePath = "/src/shared/fleet/machine-updates.ts";
+      const { useSeenUpdates } = await import(/* @vite-ignore */ modulePath);
+      const old = { [node!]: { runId: "old" }, [other!]: { runId: "old" } };
+      localStorage.setItem(key!, JSON.stringify(old));
+      useSeenUpdates.setState({ seen: old });
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (): void { throw new Error("Storage is full"); };
+      try {
+        useSeenUpdates.getState().see(node!, first!);
+      } finally {
+        Storage.prototype.setItem = write;
+      }
+      const remote = JSON.stringify({ [other!]: { runId: second } });
+      localStorage.setItem(key!, remote);
+      window.dispatchEvent(new StorageEvent("storage", { key: key!, newValue: remote }));
+      const afterFailure = useSeenUpdates.getState().seen;
+      useSeenUpdates.getState().see(other!, second!);
+      localStorage.setItem(key!, remote);
+      window.dispatchEvent(new StorageEvent("storage", { key: key!, newValue: remote }));
+      return { afterFailure, afterOmission: useSeenUpdates.getState().seen };
+    }, [SEEN_KEY, NODE, OTHER, FIRST, SECOND]);
+    assert.equal(result.afterFailure[NODE]?.runId, FIRST, "unsaved machine remains local");
+    assert.equal(result.afterFailure[OTHER]?.runId, SECOND, "other machine adopts remote run");
+    assert.equal(result.afterOmission[NODE]?.runId, FIRST, "missing remote entry keeps local run");
+  }, { snapshot: updatedSnapshot() });
 });
 
 void test("far-future completedAt, backward clock steps, and JSON array storage payloads are bounded safely", async () => {
   const updatedRun = ran("exited", { exitCode: 0, reportedBuild: WANTED });
 
   // 1. Far-future completedAt is clamped once on load and expires after UPDATED_NOTICE_TTL_MS without sliding forward.
+  let savedAfterExpiry: string | null = null;
+  let expiryTime = 0;
   await withFleet(async (page) => {
     await listed(page, updatedRun);
     await line(page).getByText("Updated to aaaaaaa").waitFor();
+    const clamped = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), SEEN_KEY);
+    assert.ok(clamped[NODE].completedAt <= await page.evaluate(() => Date.now()), "clamped timestamp is saved");
     await page.clock.fastForward(UPDATED_NOTICE_TTL_MS);
     await line(page).waitFor({ state: "detached" });
     assert.equal(await line(page).count(), 0);
+    expiryTime = await page.evaluate(() => Date.now());
+    savedAfterExpiry = await page.evaluate((key) => localStorage.getItem(key), SEEN_KEY);
   }, { clock: true, saved: JSON.stringify({ [NODE]: { runId: FIRST, completedAt: 9_999_999_999_999 } }), snapshot: updatedSnapshot() });
+  assert.ok(savedAfterExpiry);
+  await withFleet(async (page) => {
+    await page.clock.setSystemTime(expiryTime);
+    await listed(page, updatedRun);
+    assert.equal(await line(page).count(), 0, "expired notice stays gone on reload");
+  }, { clock: true, saved: savedAfterExpiry, snapshot: updatedSnapshot() });
+
+  await withFleet(async (page) => {
+    const repaired = await page.evaluate(async ([key, node, runId, ttl]) => {
+      const modulePath = "/src/shared/fleet/machine-updates.ts";
+      const store = (await import(/* @vite-ignore */ modulePath)).useSeenUpdates;
+      const now = Date.now();
+      const future = { [node!]: { runId, completedAt: now + Number(ttl) } };
+      localStorage.setItem(key!, JSON.stringify(future));
+      store.setState({ seen: future });
+      store.getState().markCompleted(node!, runId!, now);
+      return JSON.parse(localStorage.getItem(key!)!)[node!].completedAt;
+    }, [SEEN_KEY, NODE, FIRST, String(UPDATED_NOTICE_TTL_MS)]);
+    assert.ok(repaired <= await page.evaluate(() => Date.now()), "markCompleted saves the repaired timestamp");
+  }, { clock: true, snapshot: updatedSnapshot() });
 
   // 2. Backward clock step causes the initial timer to fire early; [nextExpiry, tick] re-arms for the remaining time.
   await withFleet(async (page) => {
@@ -540,10 +598,9 @@ void test("far-future completedAt, backward clock steps, and JSON array storage 
     await line(page).getByText("Updated to aaaaaaa").waitFor();
     const now = await page.evaluate(() => Date.now());
     await page.clock.setSystemTime(now - 60_000);
-    await page.clock.fastForward(UPDATED_NOTICE_TTL_MS);
+    await page.clock.runFor(UPDATED_NOTICE_TTL_MS);
     assert.equal(await line(page).getByText("Updated to aaaaaaa").count(), 1, "still visible when timer fires 60s early");
-    await page.clock.fastForward(60_000);
-    await line(page).waitFor({ state: "detached" });
+    await page.clock.runFor(60_000);
     assert.equal(await line(page).count(), 0);
   }, { clock: true, snapshot: updatedSnapshot() });
 
@@ -551,5 +608,9 @@ void test("far-future completedAt, backward clock steps, and JSON array storage 
   await withFleet(async (page) => {
     await listed(page, updatedRun);
     assert.equal(await line(page).count(), 0);
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), SEEN_KEY);
+    assert.equal(Object.hasOwn(stored, "0"), false, "array index is not adopted as a machine");
   }, { saved: JSON.stringify([FIRST]), snapshot: updatedSnapshot() });
 });

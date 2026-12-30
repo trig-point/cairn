@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useRouter } from "@tanstack/react-router";
 import { checkOffered, machineUpdateOutcome, machineUpdateStanding, updateBlockedReason, updateLine, updateReason, type MachineUpdateRun } from "@cairn/contract";
@@ -126,6 +126,24 @@ function moveFocusBeforeDismiss(button: HTMLButtonElement): void {
   }
 }
 
+function DismissUpdate({ run, name }: Readonly<{ run: MachineUpdateRun; name: string }>): React.JSX.Element {
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const dismiss = useSeenUpdates((state) => state.dismiss);
+  useLayoutEffect(() => {
+    const button = buttonRef.current;
+    return () => {
+      if (button !== null && document.activeElement === button) moveFocusBeforeDismiss(button);
+    };
+  }, []);
+  return (
+    <button ref={buttonRef} type="button" className="button-quiet pointer-coarse:min-h-[44px]" data-update-dismiss=""
+      aria-label={`Dismiss update for ${name}`}
+      onClick={(event) => { moveFocusBeforeDismiss(event.currentTarget); dismiss(run.nodeId, run.id); }}>
+      Dismiss
+    </button>
+  );
+}
+
 /** The run this browser last saw going on the machine, and when it reached "updated". */
 function useSeenRun(nodeId: string | undefined, run: MachineUpdateRun | undefined, now: number): SeenUpdate | undefined {
   const see = useSeenUpdates((state) => state.see);
@@ -181,7 +199,6 @@ function UpdateOffer({ machine, offer, failure }: Readonly<{
  */
 export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>): React.JSX.Element | null {
   const view = useMachineUpdateView();
-  const dismiss = useSeenUpdates((state) => state.dismiss);
   const run = view?.runs.find(({ nodeId }) => nodeId === machine.machine);
   const now = useUpdateExpiryNow(run === undefined ? undefined : [run]);
   const seen = useSeenRun(machine.machine, run, now);
@@ -204,18 +221,7 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
     return (
       <span className="inline-flex flex-wrap items-center gap-2 text-ok" data-update-standing="updated">
         <span role="status">{updatedBuildLabel(run)}</span>
-        <button
-          type="button"
-          className="button-quiet pointer-coarse:min-h-[44px]"
-          data-update-dismiss=""
-          aria-label={`Dismiss update for ${machine.machineName ?? machine.machine ?? run.nodeId}`}
-          onClick={(event) => {
-            moveFocusBeforeDismiss(event.currentTarget);
-            dismiss(run.nodeId, run.id);
-          }}
-        >
-          Dismiss
-        </button>
+        <DismissUpdate run={run} name={machine.machineName ?? machine.machine ?? run.nodeId} />
       </span>
     );
   }

@@ -77,14 +77,14 @@ function normalizeSeenUpdate(entry: unknown, now?: number): SeenUpdate | undefin
   };
 }
 
-function savedSeen(now: number = Date.now()): Seen {
+function savedSeen(): Seen {
   if (typeof window === "undefined") return {};
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}");
     if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return {};
     const normalized = Object.create(null) as Record<string, SeenUpdate>;
     for (const [nodeId, raw] of Object.entries(saved as Record<string, unknown>)) {
-      const entry = normalizeSeenUpdate(raw, now);
+      const entry = normalizeSeenUpdate(raw);
       if (entry !== undefined) normalized[nodeId] = entry;
     }
     return normalized;
@@ -94,15 +94,20 @@ function savedSeen(now: number = Date.now()): Seen {
   }
 }
 
-let storageWriteFailed = false;
+const unsavedNodeIds = new Set<string>();
 
 function persistSeen(seen: Seen): void {
   if (typeof window === "undefined") return;
   try {
     localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
-    storageWriteFailed = false;
+    unsavedNodeIds.clear();
   } catch (error: unknown) {
-    storageWriteFailed = true;
+    const saved = savedSeen();
+    for (const nodeId of Object.keys(seen)) {
+      if (!seenEqual({ [nodeId]: seen[nodeId]! }, saved[nodeId] === undefined ? {} : { [nodeId]: saved[nodeId] })) {
+        unsavedNodeIds.add(nodeId);
+      }
+    }
     console.warn("Seen updates could not be saved", error);
   }
 }
@@ -116,10 +121,9 @@ function reconcileEntry(
   localEntry: SeenUpdate | undefined,
   remoteEntry: SeenUpdate | undefined,
   preserveLocalUnsaved: boolean,
-  dropMissingRemote: boolean,
 ): SeenUpdate | undefined {
   if (localEntry === undefined) return remoteEntry;
-  if (remoteEntry === undefined) return !dropMissingRemote || preserveLocalUnsaved ? localEntry : undefined;
+  if (remoteEntry === undefined) return localEntry;
   if (localEntry.runId !== remoteEntry.runId) return preserveLocalUnsaved ? localEntry : remoteEntry;
   const completedAt = localEntry.completedAt !== undefined && remoteEntry.completedAt !== undefined
     ? Math.min(localEntry.completedAt, remoteEntry.completedAt)
@@ -132,10 +136,10 @@ function reconcileEntry(
   };
 }
 
-function reconcileSeen(local: Seen, remote: Seen, preserveLocalUnsaved: boolean, dropMissingRemote: boolean): Seen {
+function reconcileSeen(local: Seen, remote: Seen): Seen {
   const merged = Object.create(null) as Record<string, SeenUpdate>;
   for (const nodeId of new Set([...Object.keys(local), ...Object.keys(remote)])) {
-    const next = reconcileEntry(local[nodeId], remote[nodeId], preserveLocalUnsaved, dropMissingRemote);
+    const next = reconcileEntry(local[nodeId], remote[nodeId], unsavedNodeIds.has(nodeId));
     if (next !== undefined) merged[nodeId] = next;
   }
   return merged;
@@ -143,7 +147,22 @@ function reconcileSeen(local: Seen, remote: Seen, preserveLocalUnsaved: boolean,
 
 function readMergedSeen(inMemory: Seen, now: number = Date.now()): Seen {
   if (typeof window === "undefined") return inMemory;
-  return reconcileSeen(inMemory, savedSeen(now), storageWriteFailed, false);
+  const saved = savedSeen();
+  const merged = reconcileSeen(inMemory, saved);
+  const clamped = clampSeen(merged, now);
+  if (!seenEqual(saved, clampSeen(saved, now)) || !seenEqual(merged, clamped)) persistSeen(clamped);
+  return clamped;
+}
+
+function clampSeen(seen: Seen, now: number): Seen {
+  return Object.fromEntries(Object.entries(seen).map(([nodeId, entry]) => [nodeId, normalizeSeenUpdate(entry, now)!]));
+}
+
+function initialSeen(): Seen {
+  const saved = savedSeen();
+  const clamped = clampSeen(saved, Date.now());
+  if (!seenEqual(saved, clamped)) persistSeen(clamped);
+  return clamped;
 }
 
 function seenEqual(left: Seen, right: Seen): boolean {
@@ -167,7 +186,7 @@ interface SeenUpdatesState {
 
 /** Per browser: the run of each machine that was seen going, when it finished, and whether it was dismissed. */
 export const useSeenUpdates = create<SeenUpdatesState>()((set, get) => ({
-  seen: savedSeen(),
+  seen: initialSeen(),
   see(nodeId, runId) {
     // Another tab may have written since this one read.
     const merged = readMergedSeen(get().seen);
@@ -210,7 +229,7 @@ if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key !== SEEN_KEY && event.key !== null) return;
     const current = useSeenUpdates.getState().seen;
-    const next = reconcileSeen(current, savedSeen(Date.now()), storageWriteFailed, true);
+    const next = readMergedSeen(current);
     if (!seenEqual(current, next)) {
       useSeenUpdates.setState({ seen: next });
     }
