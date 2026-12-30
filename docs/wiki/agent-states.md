@@ -13,7 +13,7 @@ group rows, and [Pane stream](pane-stream.md) covers the terminal on the agent p
 
 | Word | What it means | What to do |
 |---|---|---|
-| `working` | The agent is in the middle of a turn. An orchestrator also reads `working` while a shell of its own runs in the background; hover for which. | Nothing. |
+| `working` | The agent is in the middle of a turn. An orchestrator also reads `working` while a background task of its own runs. Hover for details. | Nothing. |
 | `background` | A Claude Code or Gemini agent finished its turn and still has a background task running. | Nothing, unless that task should have stopped. |
 | `idle` | The agent is waiting for input. Cairn saw an empty prompt, or herdr reported that a resting agent was ready for input. A fresh Codex agent can also be ready before its first turn. | Give it something to do, or leave it. |
 | `in PR` | A lane is at rest and its ticket has an open pull request, drafts included. Only tickets that Tracked work reads pull requests for: started or ready ones. Hover it for the number. An orchestrator reads `idle` here. | Nothing until the review ends. |
@@ -98,11 +98,11 @@ Which agents get read depends on the kind:
 - Gemini (`agy`): `idle` and `done` get the prompt check too. A Gemini prompt Cairn knows makes it
   `waiting`. A turn still in progress on screen makes it `running`. After the turn, a running
   command or subagent in the task strip makes it `running` with a background flag, even when
-  there is a draft. A passive timer or cron can still show as idle. A strip with hidden or clipped
+  there is a draft. A passive timer or cron can still show as idle, even with a draft. A strip with hidden or clipped
   tasks shows `input unknown` when no visible task proves work is running. A `blocked` Gemini agent
   stays `blocked`.
 
-For a resting Claude Code agent, the sidecar also checks its session file. If a background shell is
+For a resting Claude Code agent, the sidecar also checks its session file. If a background task is
 still running, the agent is `running` with a background flag. If the file can't be read, an agent
 that would have been `waiting` is `unknown` instead.
 

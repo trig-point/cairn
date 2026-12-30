@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { AgentStateMessage } from "@cairn/contract";
 import {
@@ -104,6 +105,9 @@ function latestAgentStateFrame(harness: ReturnType<typeof createQuestionHarness>
   return harness.messages.map(({ message }) => message)
     .findLast((message): message is AgentStateMessage => message.type === "agent.state" && message.agentId === agentId);
 }
+
+const GEMINI_TWO_LINE_DRAFT = readFileSync(new URL(
+  "../../connector/test/fixtures/claude-input/agy-1.6.4-twoline-ansi.txt", import.meta.url), "utf8");
 
 const UNREADABLE_PANE = Symbol("unreadable pane");
 
@@ -236,6 +240,64 @@ void test("Gemini Idle survives a draft and one bad reread but two consecutive b
       assert.equal((await refresh(empty))?.state, "waiting");
       assert.equal((await refresh(PLAIN_SHELL_SCREEN))?.state, "waiting");
       assert.equal((await refresh(PLAIN_SHELL_SCREEN))?.unknownReason, "prompt-unrecognized");
+    } finally {
+      harness.close();
+    }
+  });
+});
+
+void test("Gemini Idle survives repeated two-line drafts and drafts over passive tasks", async () => {
+  const empty = readPromptFixture("agy-1.5.27-empty-plain.txt");
+  const passive = readPromptFixture("agy-task-strip-plain.txt")
+    .replace("\n>\n", "\n> draft text\n").replace("? for shortcuts", "");
+  for (const [label, draft] of [["two-line draft", GEMINI_TWO_LINE_DRAFT], ["draft over passive timer", passive]] as const) {
+    await withFakeClock(async clock => {
+      let now = Date.parse("2026-12-30T12:00:00Z");
+      const harness = createQuestionHarness({ now: () => new Date(now).toISOString() });
+      const snapshot = agentList([waitingAgent("done", { agent: "gemini", state_change_seq: 12 })]);
+      try {
+        harness.source.open(1);
+        harness.reader.screens.set(PANE_ID, empty);
+        harness.source.emit(snapshot);
+        await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+        const idle = latestAgentStateFrame(harness);
+        assert.equal(idle?.state, "waiting");
+        harness.reader.screens.set(PANE_ID, draft);
+        for (const index of [1, 2]) {
+          now += QUESTION_TRACKING_INTERVAL_MS;
+          harness.source.emit(snapshot);
+          await clock.flush();
+          assert.deepEqual(latestAgentStateFrame(harness), idle, `${label}, reread ${index}`);
+        }
+      } finally {
+        harness.close();
+      }
+    });
+  }
+});
+
+void test("a backward wall-clock step cannot hide a newly ambiguous Gemini strip", async () => {
+  await withFakeClock(async clock => {
+    let now = Date.parse("2026-12-30T12:00:00Z");
+    const harness = createQuestionHarness({ now: () => new Date(now).toISOString() });
+    const snapshot = agentList([waitingAgent("done", { agent: "gemini", state_change_seq: 12 })]);
+    const passive = readPromptFixture("agy-task-strip-plain.txt");
+    try {
+      harness.source.open(1);
+      harness.reader.screens.set(PANE_ID, passive);
+      harness.source.emit(snapshot);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+      assert.equal(latestAgentStateFrame(harness)?.state, "waiting");
+      const reads = harness.reader.requestCountFor(PANE_ID);
+      now -= QUESTION_TRACKING_INTERVAL_MS;
+      harness.reader.screens.set(PANE_ID, passive.replace("1 task(s)", "2 task(s)"));
+      harness.source.emit(snapshot);
+      await clock.flush();
+      assert.equal(harness.reader.requestCountFor(PANE_ID), reads + 1);
+      assert.equal(latestAgentStateFrame(harness)?.unknownReason, "prompt-unrecognized");
+      harness.source.emit(snapshot);
+      await clock.flush();
+      assert.equal(harness.reader.requestCountFor(PANE_ID), reads + 1);
     } finally {
       harness.close();
     }

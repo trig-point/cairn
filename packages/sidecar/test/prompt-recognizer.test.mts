@@ -204,10 +204,24 @@ void test("Gemini background recognition needs visible work in a complete border
   assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, footer)), "unclear");
   assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, command, strip, footer.replace("1 task(s)", "2 tasks"))), "running");
   assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, command, timer, strip, footer.replace("1 task(s)", "2 task(s)"))), "running");
-  assert.equal(answer.classifyGeminiTaskStrip(passive.replace("\n>\n", "\n> draft text\n")), "unclear");
+  assert.equal(answer.classifyGeminiTaskStrip(passive.replace("\n>\n", "\n> draft text\n")), "passive");
   assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, command, "+ 1 more", strip, footer)), undefined);
   assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, ...Array<string>(9).fill(command), strip, footer)), undefined);
   assert.equal(answer.classifyGeminiTaskStrip(screen(upper, composer, lower, "● missing timestamp running", strip, footer)), undefined);
+});
+
+void test("a clipped Gemini task footer cannot prove that every task is visible", () => {
+  const strip = readPromptFixture("agy-task-strip-plain.txt");
+  for (const suffix of ["2 task(s) · /tas…", "2 task(s) · /tas"]) {
+    assert.equal(answer.classifyGeminiTaskStrip(strip.replace("1 task(s) · /tasks", suffix)), "unclear", suffix);
+  }
+});
+
+void test("a clipped Gemini task label cannot prove that a task is active", () => {
+  const strip = readPromptFixture("agy-task-strip-plain.txt");
+  for (const label of ["tim… running", "tim... running"]) {
+    assert.equal(answer.classifyGeminiTaskStrip(strip.replace("timer running", label)), "unclear", label);
+  }
 });
 
 void test("Gemini task-strip recognition refuses screens without a proven empty composer", () => {
@@ -281,7 +295,7 @@ void test("Gemini idle draft recognition requires a known idle footer without ac
   }
   const taskDraft = readPromptFixture("agy-task-strip-plain.txt")
     .replace(/\r?\n>\r?\n/u, "\n> hold this\n").replace(/^\? for shortcuts.*$/mu, modelFooter);
-  assert.equal(answer.recognizeGeminiIdleDraft(taskDraft), false);
+  assert.equal(answer.recognizeGeminiIdleDraft(taskDraft), true);
 });
 
 void test("Gemini exit confirmation recognizes the slash menu only without activity", () => {

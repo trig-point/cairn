@@ -394,7 +394,7 @@ export class AgentMessageDelivery {
           sender: { kind: sender.role ?? "lane", ...(sender.name === undefined ? {} : { name: sender.name }), ...(message.notice ? {} : { machine: sender.node }),
             ...(sender.relation === undefined ? {} : { relation: sender.relation }) },
           canDispatch: () => (!idleOnly || rests()) && (message.notice || (this.#options.mayWrite?.(message, found) ?? "yes") === "yes"),
-          ...way },
+          atRest: idleOnly && found.agentKind === "gemini", ...way },
       );
       if (this.#closing.signal.aborted) return false;
       return this.#conclude(message, found, idleOnly, answer, nothingTyped);

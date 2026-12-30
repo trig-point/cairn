@@ -289,19 +289,19 @@ const PROMPT_UNRECOGNIZED: ScreenReadOutcome = { kind: "unrecognized" };
 const TURN_RUNNING: ScreenReadOutcome = { kind: "turn-running" };
 const BACKGROUND_RUNNING: ScreenReadOutcome = { kind: "background-running" };
 
-function readPromptOutcome(paneText: string, kind: SupportedAgentKind | undefined, mode: ScreenReadMode | undefined): ScreenReadOutcome {
+function readPromptOutcome(paneText: string, kind: SupportedAgentKind | undefined, mode: ScreenReadMode | undefined): ScreenReadOutcome | "unclear" {
   if ((kind === "muse" || kind === "gemini") && mode !== "recognizer") return PROMPT_UNRECOGNIZED;
   if (recognizeTurnInProgress(paneText, kind)) return TURN_RUNNING;
   const tasks = kind === "gemini" ? classifyGeminiTaskStrip(paneText) : undefined;
   if (tasks === "running") return BACKGROUND_RUNNING;
-  if (tasks === "unclear") return PROMPT_UNRECOGNIZED;
+  if (tasks === "unclear") return tasks;
   return recognizeEmptyPrompt(paneText, kind) ? EMPTY_PROMPT : PROMPT_UNRECOGNIZED;
 }
 
-function recordPromptOutcome(state: PaneQuestionState, outcome: ScreenReadOutcome): void {
+function recordPromptOutcome(state: PaneQuestionState, outcome: ScreenReadOutcome | "unclear"): void {
   const badIdleRead = state.agentKind === "gemini" && state.readMode === "recognizer"
-    && state.readOutcome.kind === "empty-prompt" && (outcome.kind === "unrecognized" || outcome.kind === "read-failed");
-  if (!badIdleRead || state.hadBadIdleRead) state.readOutcome = outcome;
+    && state.readOutcome.kind === "empty-prompt" && (outcome === PROMPT_UNRECOGNIZED || outcome === READ_FAILED);
+  if (!badIdleRead || state.hadBadIdleRead) state.readOutcome = outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome;
   state.hadBadIdleRead = badIdleRead;
 }
 
@@ -2028,12 +2028,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       || outcome === "turn-running"
       || outcome === "background-running"
       || (outcome === "empty-prompt" && (gemini || state.status === "blocked"));
+    const elapsedSinceRead = gemini && state.lastReadAtMs !== undefined ? Date.parse(this.now()) - state.lastReadAtMs : undefined;
     if (
       shouldRead
       && state.timer === null
       && state.mode !== "tracking"
       && !machine.questionReadsInFlight.has(state.paneId)
-      && (!gemini || state.lastReadAtMs === undefined || Date.parse(this.now()) - state.lastReadAtMs >= QUESTION_TRACKING_INTERVAL_MS)
+      && (elapsedSinceRead === undefined || elapsedSinceRead < 0 || elapsedSinceRead >= QUESTION_TRACKING_INTERVAL_MS)
     ) {
       this.issueQuestionRead(machine, state);
     }
@@ -2258,7 +2259,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (questionId === undefined) {
       const outcome = readPromptOutcome(paneText, state.agentKind, state.readMode);
       // A proven draft keeps an earlier Idle reading without establishing it on a new pane.
-      const idleDraft = outcome.kind === "unrecognized" && state.agentKind === "gemini"
+      const idleDraft = outcome === PROMPT_UNRECOGNIZED && state.agentKind === "gemini"
         && state.readOutcome.kind === "empty-prompt" && recognizeGeminiIdleDraft(paneText);
       recordPromptOutcome(state, idleDraft ? EMPTY_PROMPT : outcome);
       state.knownStartupScreen = this.matchesStartupScreen(state.readOutcome, machine.agents.get(state.agentId), paneText);
@@ -2277,9 +2278,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   }
 
   /**
-   * A failed current read invalidates the screen. An established Gemini Idle tolerates one miss.
-   * Tracker continuity survives only while a retry is scheduled, and the answer handler refuses to
-   * write while the wire says unknown, so a retained identity never authorizes a keystroke.
+   * Keep an established Gemini Idle through one failed read. Question tracking keeps its
+   * identity only while a retry is scheduled, and the answer handler requires a current reading.
    */
   private handleFailedQuestionRead(machine: MachineState, state: PaneQuestionState): void {
     recordPromptOutcome(state, READ_FAILED);

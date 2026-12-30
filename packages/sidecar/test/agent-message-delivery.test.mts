@@ -20,7 +20,7 @@ type Answer = "typed" | "untyped" | "unknown" | "not-proven" | "setting" | "hang
 type Typed = { node: string; sessionId: string; prompt: string; delivery: string | undefined; terminal: string | undefined; answerNeeded: boolean | undefined; checked: boolean };
 
 /** A host with a stepped clock; `restart` keeps the file and the fleet, nothing else. */
-function host(context: TestContext) {
+function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<SessionInputHandler, "occupiedLine" | "handleClientMessage">) {
   const folder = mkdtempSync(join(tmpdir(), "agent-delivery-"));
   const path = join(folder, "messages.sqlite");
   const world = {
@@ -39,6 +39,7 @@ function host(context: TestContext) {
   const start = () => {
     stop();
     const store = new AgentMessageStore(path, () => world.now);
+    const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined });
     const delivery = new AgentMessageDelivery({
       store, now: () => world.now, diagnostics: (error) => { world.errors.push(error); },
       timer: (callback) => { ticks.push(callback); return () => { ticks = ticks.filter((each) => each !== callback); }; },
@@ -51,11 +52,11 @@ function host(context: TestContext) {
         onRosterComplete: (listener) => { wake = () => { listener("m5"); }; return () => undefined; },
         subscribe: () => () => undefined,
       },
-      leases: new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined }),
+      leases,
       holderOf: () => world.holder === undefined ? undefined : ({ ownerId: world.holder, epoch: 1 }) as never,
       mayWrite: (saved) => (world.waits.has(saved.id) ? "wait" : world.may),
       holdsOperatorView: (owner) => owner === "view", machines: () => ["m5", "jetragon", "um870"],
-      input: {
+      input: realInput?.(leases) ?? {
         occupiedLine: () => { world.reads += 1; world.duringRead(); return Promise.resolve(world.screen); },
         handleClientMessage: async (message, _owner, late, _delivered, _signal, _origin, _takeover, _issued, notTyped, options) => {
           assert.ok(message.type === "session.prompt");
@@ -414,6 +415,56 @@ void test("idle-only Gemini delivery waits through the foreground turn and draft
   world.screen = occupiedLineReason(active, "gemini", false, true);
   await tick();
   assert.deepEqual(world.typed.map(({ delivery }) => delivery), ["queue", undefined]);
+});
+
+void test("idle-only Gemini delivery checks for a new foreground turn at the write", async (context) => {
+  const active = readPromptFixture("agy-background-command-derived-plain.txt");
+  const foreground = `▸ queued note\n${active}`;
+  let screen = active;
+  let finalScreen = foreground;
+  let rawStatus = "done";
+  let finalStatus = "done";
+  const writes: string[] = [];
+  const { agent, start, tick } = host(context, leases => {
+    const handler = new SessionInputHandler({
+      leases, deliveryTimeoutMs: 1_000, pollIntervalMs: 1, observationLines: 10,
+      locator: { locate: () => ({ paneId: "p", occurrenceId: "o1" }) },
+      occurrenceLocator: { locateOccurrence: () => ({ paneId: "p", agentId: "t-o1", sessionId: "s1", agentKind: "gemini", agentStatus: rawStatus }) },
+      readScreen: () => Promise.resolve(screen), occupiedLineReason,
+      promptSender: { mintDeliveryId: () => "0123456789ab", recordDelivery: () => "recorded", deleteDelivery: () => true },
+      port: { submitPrompt: (_node: string, _pane: string, text: string) => { writes.push(text); return Promise.resolve(); } },
+      observer: { readRecent: () => Promise.resolve("") },
+    } as never);
+    return {
+      occupiedLine: (target, options) => handler.occupiedLine(target, options),
+      handleClientMessage: (...args) => {
+        const [prompt, , , , , , , , notTyped] = args;
+        if (prompt.type === "session.prompt" && prompt.delivery === "queue") {
+          notTyped?.(false);
+          return Promise.resolve({ type: "error", requestId: prompt.requestId, code: "internal",
+            message: `Prompt not typed: ${DELIVERY_SETTING_CHANGED_TEXT}` });
+        }
+        screen = finalScreen;
+        rawStatus = finalStatus;
+        return handler.handleClientMessage(...args);
+      },
+    };
+  });
+  agent({ kind: "gemini", background: true });
+  const { delivery, store } = start();
+  await delivery.submit(message("a", {}, { agentKind: "gemini" }));
+  await tick();
+  assert.deepEqual(writes, [], "the final screen already shows a foreground turn");
+  assert.deepEqual(store.open().map(({ state }) => state), ["held"]);
+  screen = active;
+  finalScreen = active;
+  finalStatus = "working";
+  await tick();
+  assert.deepEqual(writes, [], "Herdr can report working before the screen repaints");
+  rawStatus = "done";
+  finalStatus = "done";
+  await tick();
+  assert.equal(writes.length, 1);
 });
 
 void test("a turn that begins between the claim and the write keeps a resting-only message waiting", async (context) => {
