@@ -90,6 +90,7 @@ CREATE TABLE review_seat (
         in_model_hit_rate INTEGER NOT NULL CHECK (in_model_hit_rate IN (0, 1)),
         excluded_from_integrity INTEGER NOT NULL CHECK (excluded_from_integrity IN (0, 1)),
         charges_harness INTEGER NOT NULL CHECK (charges_harness IN (0, 1)),
+        asked_effort TEXT,
         PRIMARY KEY (round_key, seat_id)
       );
 

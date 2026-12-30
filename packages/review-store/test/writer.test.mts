@@ -3375,3 +3375,100 @@ void test("countHead filters rounds and runs by targetBranch while keeping earli
   assert.deepEqual([onMainAfter.result, onMainAfter.mergeBase], ["held", "e".repeat(40)]);
   assert.ok(onMainAfter.missing.includes("a critical finding is open"), onMainAfter.missing.join("; "));
 });
+
+void test("persists normalized seat asked_effort from direct rounds and panel runs and reads NULL when absent", (context) => {
+  const { sql, writer, call } = storeCalls(context);
+  const timestamp = "2026-12-30T12:00:00.000Z";
+  const seatBase = {
+    outcome: { status: "reviewed" as const, text: "VERDICT: SHIP", usage: null },
+    inspected: ["a.ts"],
+    startedAt: timestamp,
+    durationMs: 1_000,
+    durationSource: "measured" as const,
+    timedOut: false,
+  };
+
+  const direct = writer.recordRound({
+    correlationId: "effort-direct",
+    repo: "owner/repo",
+    targetRef: "a".repeat(40),
+    changedFiles: ["a.ts"],
+    census: [
+      { ...seatBase, seatId: "codex", askedEffort: "  xhigh  " },
+      { ...seatBase, seatId: "qwen3.8-gw", askedEffort: "default" },
+      { ...seatBase, seatId: "sonnet", askedEffort: "   " },
+      { ...seatBase, seatId: "gemini-4-neon" },
+    ],
+    findings: [],
+  }, timestamp);
+  assert.equal(direct.ok && direct.status, "recorded", JSON.stringify(direct));
+  if (!direct.ok) assert.fail("expected recorded round");
+
+  const invalid = writer.recordRound({
+    correlationId: "effort-invalid",
+    repo: "owner/repo",
+    targetRef: "b".repeat(40),
+    changedFiles: ["a.ts"],
+    census: [{ ...seatBase, seatId: "codex", askedEffort: 42 as unknown as string }],
+    findings: [],
+  }, timestamp);
+  assert.equal(invalid.ok, false);
+  if (!invalid.ok) assert.equal(invalid.code, "INVALID_ROUND");
+
+  const directRows = sql.prepare("SELECT seat_id, asked_effort FROM review_seat WHERE round_key = ? ORDER BY seat_id")
+    .all(direct.roundKey) as { seat_id: string; asked_effort: string | null }[];
+  assert.deepEqual(directRows.map((row) => [row.seat_id, row.asked_effort]), [
+    ["codex", "xhigh"],
+    ["gemini-4-neon", null],
+    ["qwen3.8-gw", "default"],
+    ["sonnet", null],
+  ]);
+
+  const reader = openReviewHistory({ databasePath: writer.databasePath, environment: {} });
+  try {
+    const readDirect = reader.readRound(direct.roundKey);
+    assert.ok(readDirect !== null);
+    assert.deepEqual(readDirect.seats.map((seat) => [seat.seat_id, seat.asked_effort]), [
+      ["codex", "xhigh"],
+      ["gemini-4-neon", null],
+      ["qwen3.8-gw", "default"],
+      ["sonnet", null],
+    ]);
+    const queried = reader.queryRounds({ roundKey: direct.roundKey }, timestamp);
+    assert.ok(Array.isArray(queried));
+    assert.deepEqual(queried.map((row) => [row.seat, "askedEffort" in row ? row.askedEffort : undefined]), [
+      ["codex", "xhigh"],
+      ["gemini-4-neon", undefined],
+      ["qwen3.8-gw", "default"],
+      ["sonnet", undefined],
+    ]);
+  } finally {
+    reader.close();
+  }
+
+  const runCommit = "c".repeat(40);
+  const timed = { durationSource: "measured", timedOut: false };
+  assert.equal(call("review_run_record", panelRun({
+    runId: "effort-panel-run",
+    commit: runCommit,
+    seats: [
+      panelSeat(sol, "VERDICT: SHIP", { ...timed, askedEffort: "xhigh" }),
+      panelSeat("sonnet", "VERDICT: SHIP", { ...timed, askedModel: "sonnet", askedEffort: "medium" }),
+      panelSeat("conventions", "VERDICT: SHIP", timed),
+    ],
+    setUp: [{ seatId: sol, state: "set-up" }],
+  })).status, "recorded");
+  const fromRun = call("review_findings_record", { runId: "effort-panel-run", findings: [] }) as Recorded;
+  assert.equal(fromRun.status, "recorded", JSON.stringify(fromRun));
+  assert.ok(typeof fromRun.roundKey === "string");
+
+  const runRows = sql.prepare("SELECT seat_id, asked_effort FROM review_seat WHERE round_key = ? ORDER BY seat_id")
+    .all(fromRun.roundKey) as { seat_id: string; asked_effort: string | null }[];
+  assert.deepEqual(runRows.map((row) => [row.seat_id, row.asked_effort]), [
+    [sol, "xhigh"],
+    ["conventions", null],
+    ["sonnet", "medium"],
+  ]);
+  const repeat = call("review_findings_record", { runId: "effort-panel-run", findings: [] }) as Recorded;
+  assert.equal(repeat.status, "already_recorded");
+});

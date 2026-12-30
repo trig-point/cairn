@@ -46,7 +46,7 @@ const objects = new Map<string, readonly [type: string, table: string, ...digest
   ["review_round_by_date", ["index", "review_round", "04a4638d8cd11bbd83da8b9431d7d87e708fa754dbfbc1607d2bf7a2a1b6db84"]],
   ["review_round_by_repo_pr", ["index", "review_round", "e57bafe94c799557464e9810d310e0f7deb8fab0b3ffddd20c44cbe5803c7c0b"]],
   ["review_round_by_superseded_round", ["index", "review_round", "1b1e232a7dfab57375bb7341ee3fb65b3990034f77d730790c279408d5a8cfe5"]],
-  ["review_seat", ["table", "review_seat", "cc037aca67d2eea85aaa7d3e5952ba9dddf84431f0b959fecc419a46e150b6bc"]],
+  ["review_seat", ["table", "review_seat", "cc037aca67d2eea85aaa7d3e5952ba9dddf84431f0b959fecc419a46e150b6bc", "05bde7cd839d91845c4f76a3cb39f3575175a2b86f58cdbe78da1f344a8ff436"]],
   ["review_seat_by_seat", ["index", "review_seat", "cfa3d10a0705e9cc89d0a151f9a02e1a9bef02fb9aa2e7a194198f9d24466d42"]],
   ["review_seat_by_verdict", ["index", "review_seat", "4fc2840a0f22d233bae7d87f3b0ab9641c7fc8a5a8f61074f9d71c3a7c51f3b3"]],
   ["review_verdict_run", ["table", "review_verdict_run", "1735eb5a6ae1f5d22b9f74b8a44b629bb3580fe2ed47f886c4b502c25fb1e04e"]],

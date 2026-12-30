@@ -195,6 +195,13 @@ export const revision5Schema = defineTables({
       risk_score: "nullable real", risk_tier: "nullable integer", risk_context_json: "nullable text",
     },
   },
+  review_seat: {
+    ...historySchema.review_seat,
+    columns: {
+      ...historySchema.review_seat.columns,
+      asked_effort: "nullable text",
+    },
+  },
   review_verdict_run: {
     key: ["run_id"],
     columns: { run_id: "text", snapshot_json: "text" },
@@ -225,6 +232,16 @@ export const REVIEW_HISTORY_CHANGED_FROM: readonly string[] = [];
 /** The newest revision this build reads and writes; revision 2 is still read. */
 export const REVIEW_HISTORY_REVISION = "5";
 
+export function hasReviewSeatAskedEffortColumn(database: DatabaseSync): boolean {
+  const columns = database.prepare("SELECT name FROM pragma_table_info('review_seat', 'main')").all();
+  return columns.some((column) => column.name === "asked_effort");
+}
+
+export function ensureReviewSeatAskedEffortColumn(database: DatabaseSync): void {
+  if (hasReviewSeatAskedEffortColumn(database)) return;
+  database.exec("ALTER TABLE main.review_seat ADD COLUMN asked_effort TEXT");
+}
+
 export function verifySchema(database: DatabaseSync): "2" | typeof REVIEW_HISTORY_REVISION {
   const table = database.prepare("SELECT type FROM pragma_table_list(?) WHERE schema = 'main'");
   const columns = database.prepare("SELECT name, pk, upper(type) AS type, [notnull] AS required FROM pragma_table_info(?, 'main')");
@@ -233,10 +250,13 @@ export function verifySchema(database: DatabaseSync): "2" | typeof REVIEW_HISTOR
     const key = actual.filter((column) => Number(column.pk) > 0)
       .sort((left, right) => Number(left.pk) - Number(right.pk)).map((column) => column.name);
     const declared = new Map(actual.map((column) => [column.name, column]));
+    const askedEffort = name === "review_seat" ? declared.get("asked_effort") : undefined;
     if (table.get(name)?.type !== "table" || key.length !== expectedKey.length ||
         expectedKey.some((column, index) => key[index] !== column) ||
+        (askedEffort !== undefined && askedEffort.type !== "TEXT") ||
         Object.entries(expectedColumns).some(([column, storage]) => {
           const definition = declared.get(column);
+          if (definition === undefined && name === "review_seat" && column === "asked_effort") return false;
           return definition?.type !== storage.replace("nullable ", "").toUpperCase() ||
             (!storage.startsWith("nullable ") && !expectedKey.includes(column) && definition.required !== 1);
         })) {

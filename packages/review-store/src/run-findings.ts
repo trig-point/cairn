@@ -4,6 +4,7 @@ import { isOpenAndSerious, type FindingsRecord } from "@cairn/contract/review-hi
 import { currentEnvelopeVersion, isMuseRefusal, type ReviewCompany, type SeatOutcome } from "@cairn/contract/review-panel";
 import { countOrNotRead, readRunRound, readStoredRun, runRepositories, unrecordedPullRequestRuns, type StoredRun } from "./panel-runs.ts";
 import { gaveAnswer, sameReviewer, type ReviewCount } from "./review-count.ts";
+import { normalizeAskedEffort } from "./round/format.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { callerSeat, ownName, sentName, serializeRoundPayload, unstampedPayload } from "./round/payload.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
@@ -41,10 +42,14 @@ function outcomeOf(seat: Seat, current: boolean): SeatOutcome {
 function censusOf(run: StoredRun, current: boolean): Census[] {
   const left = new Set(run.filesNotInPatch);
   const inPatch = run.changedFiles.filter((path) => !left.has(path));
-  return run.seats.map((seat) => ({
-    seatId: seat.seatId, outcome: outcomeOf(seat, current), inspected: gaveAnswer(seat) ? inPatch : [], voteWeight: seat.votes ? 1 : 0,
-    ...(isTimed(seat) && { startedAt: seat.startedAt, durationMs: seat.durationMs, durationSource: seat.durationSource, timedOut: seat.timedOut }),
-  }));
+  return run.seats.map((seat) => {
+    const askedEffort = normalizeAskedEffort(seat.askedEffort);
+    return {
+      seatId: seat.seatId, outcome: outcomeOf(seat, current), inspected: gaveAnswer(seat) ? inPatch : [], voteWeight: seat.votes ? 1 : 0,
+      ...(askedEffort === null ? {} : { askedEffort }),
+      ...(isTimed(seat) && { startedAt: seat.startedAt, durationMs: seat.durationMs, durationSource: seat.durationSource, timedOut: seat.timedOut }),
+    };
+  });
 }
 
 /** The recording agent as a finder: no vote, no file read, and no time of its own, so the same decisions give the same round. */

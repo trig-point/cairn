@@ -1,5 +1,5 @@
 import { REVIEW_TOUCHES } from "@cairn/contract/tracked-work";
-import { findingAssessment, isObject } from "./format.ts";
+import { findingAssessment, isObject, normalizeAskedEffort } from "./format.ts";
 import type { EventVerdict, ReviewRoundInput } from "./format.ts";
 
 
@@ -68,17 +68,21 @@ export function serializeRoundPayload(round: ReviewRoundInput): string {
       : {
         verdictsBySeat: Object.fromEntries(Object.entries(round.verdictsBySeat).sort(([leftSeat], [rightSeat]) => leftSeat.localeCompare(rightSeat))),
       }),
-    census: [...round.census].sort((left, right) => left.seatId.localeCompare(right.seatId)).map((entry) => ({
-      seatId: entry.seatId,
-      outcome: entry.outcome,
-      ...(entry.startedAt === undefined ? {} : { startedAt: entry.startedAt }),
-      ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
-      ...(entry.durationSource === undefined ? {} : { durationSource: entry.durationSource }),
-      ...(entry.timedOut === undefined ? {} : { timedOut: entry.timedOut }),
-      ...(entry.voteWeight === undefined ? {} : { voteWeight: entry.voteWeight }),
-      inspected: sortedStrings(entry.inspected),
-      costUsd: entry.costUsd ?? null,
-    })),
+    census: [...round.census].sort((left, right) => left.seatId.localeCompare(right.seatId)).map((entry) => {
+      const askedEffort = normalizeAskedEffort(entry.askedEffort);
+      return {
+        seatId: entry.seatId,
+        outcome: entry.outcome,
+        ...(askedEffort === null ? {} : { askedEffort }),
+        ...(entry.startedAt === undefined ? {} : { startedAt: entry.startedAt }),
+        ...(entry.durationMs === undefined ? {} : { durationMs: entry.durationMs }),
+        ...(entry.durationSource === undefined ? {} : { durationSource: entry.durationSource }),
+        ...(entry.timedOut === undefined ? {} : { timedOut: entry.timedOut }),
+        ...(entry.voteWeight === undefined ? {} : { voteWeight: entry.voteWeight }),
+        inspected: sortedStrings(entry.inspected),
+        costUsd: entry.costUsd ?? null,
+      };
+    }),
     findings: [...round.findings].sort((left, right) => left.id.localeCompare(right.id)).map((finding) => ({
       id: finding.id,
       summary: finding.summary,
