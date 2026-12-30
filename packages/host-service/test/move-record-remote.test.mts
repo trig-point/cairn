@@ -14,11 +14,11 @@ import { MOVE_END_REASON_MAX_LENGTH, saveRecordCopy, type HostRecordEntry } from
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { WebSocketServer } from "ws";
-import { MachineNotReached } from "../src/move-record.ts";
+import { MachineNotReached, roleMoveSteps } from "../src/move-record.ts";
 import { askReceiverKey, deliverHostMoveEnd, exchangeMoveRecord, remoteRecordCopy, sendMoveProgramReport } from "../src/move-record-remote.ts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
-const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" };
+const ENTRY = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" } as const satisfies HostRecordEntry;
 
 /** The program's side, with a machine that does `turn` each time the program waits for it. */
 async function program(context: TestContext, turn: (question: MoveQuestion) => MoveAnswer | undefined) {
@@ -150,4 +150,18 @@ void test("move reports dial the configured connector uplink and keep socket err
   const report = { kind: "alive", entry: ENTRY } as const;
   await sendMoveProgramReport(report, environment, stop.signal);
   assert.deepEqual(await received.promise, { path: `${MOVE_RECORD_PATH}?${MOVE_PROGRAM_REPORT_PARAMETER}=1`, report, protocol: machineSubprotocols(credential.secret)[0] });
+});
+
+void test("rollback can restart a remote old side after its install check", async (context) => {
+  const made = await program(context, question => ({ ...answer(question, []), installing: { running: null } }));
+  let restarted = false;
+  const step = roleMoveSteps({
+    copies: { host: made.copy, old: made.copy, new: made.copy }, reference: ENTRY, entry: () => Promise.resolve(ENTRY),
+    prepare: [], move: [], start: [], isOldRunning: () => Promise.resolve(false), isOldGivenUp: () => Promise.resolve(false),
+    startOldAgain: () => { restarted = true; return Promise.resolve(); }, forgetPlan: () => Promise.resolve(), report: () => undefined,
+  }).find(({ name }) => name === "start-old-again");
+  assert.ok(step);
+  await step.undo();
+  assert.equal(restarted, true);
+  assert.equal(made.asked.length, 1);
 });

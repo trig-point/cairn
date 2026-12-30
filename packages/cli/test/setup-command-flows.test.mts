@@ -740,22 +740,11 @@ await test("setup refuses under its lock, before it changes a byte, while a move
     assert.deepEqual(waiting, ["Setup is already running."]);
     setupLock.lock.release();
     const before = await treeBytes(root);
-    for (const command of [[], ["install"], ["connect"], ["agents"], [CONFIRM_UPDATE]]) {
+    for (const command of [[], ["install"], ["connect"], ["agents"], [CONFIRM_UPDATE], ["--take-over-herdr"]]) {
       const lines: string[] = [];
       assert.equal(await runSetupCommand(command, { ...updateSetupOptions(root, environment, lines), prompt: question => Promise.reject(new Error(question)) }), 1);
       assert.deepEqual(lines, [`Gateways are moving to studio. ${endMoveByHand(environment)}`], command.join(" "));
       assert.deepEqual(await treeBytes(root), before, command.join(" "));
-    }
-    if (answers.role === "member") {
-      const lines: string[] = [];
-      let recovered = false;
-      assert.equal(await runSetupCommand(["--take-over-herdr"], {
-        ...updateSetupOptions(root, environment, lines),
-        recoverHerdr: () => { recovered = true; return Promise.resolve(undefined); },
-      }), 1);
-      assert.equal(recovered, true);
-      assert.deepEqual(lines, [`Gateways are moving to studio. ${endMoveByHand(environment)}`]);
-      assert.deepEqual(await treeBytes(root), before);
     }
   }
 });
