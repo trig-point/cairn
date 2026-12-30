@@ -370,6 +370,20 @@ void test("an outcome changes only from open to started or went-back and from st
   await assert.rejects(recordMoveOutcome({ role: "host", number: 1 }, "started", environment), { message: "No host entry has number 1." });
   await save(recordPath, { version: 1, entries: [entry(1, "other", { outcome: "open" })] });
   await assert.rejects(recordMoveOutcome({ role: "gateways", number: 1 }, "started", environment), { message: "No gateways entry has number 1." });
+
+  const original = entry(1, "other", { outcome: "open" });
+  const replacement = { ...original, at: new Date(Date.parse(original.at) + 1_000).toISOString() };
+  await save(recordPath, { version: 1, entries: [replacement] });
+  await recordMoveOutcome(original, "went-back", environment);
+  assert.deepEqual(await entriesIn(recordPath), [{ ...replacement, outcome: "went-back" }]);
+  await save(recordPath, { version: 1, entries: [replacement] });
+  const expected = { role: original.role, number: original.number, expectedAt: original.at };
+  await assert.rejects(recordMoveOutcome(expected, "went-back", environment), /The host record changed/u);
+  assert.deepEqual(await entriesIn(recordPath), [replacement]);
+  await recordMoveOutcome({ ...expected, expectedAt: replacement.at }, "went-back", environment);
+  const newer = entry(2, "other", { outcome: "open" });
+  await save(recordPath, { version: 1, entries: [{ ...replacement, outcome: "went-back" }, newer] });
+  await assert.rejects(recordMoveOutcome({ ...expected, expectedAt: replacement.at }, "went-back", environment), /The host record changed/u);
 });
 
 void test("a copy takes the host's entries in one write, and one that says anything else is refused as it is", async (context) => {

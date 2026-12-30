@@ -461,13 +461,13 @@ export async function recordOpenMove(move: OpenMove, environment: ConfigEnvironm
 const OUTCOME_BEFORE = { started: "open", done: "started", "went-back": "open" } as const;
 
 /** Changes what became of a move. Repeating an outcome changes nothing. */
-export async function recordMoveOutcome({ role, number, at }: Pick<HostRecordEntry, "role" | "number"> & Partial<Pick<HostRecordEntry, "at">>, outcome: keyof typeof OUTCOME_BEFORE,
+export async function recordMoveOutcome({ role, number, expectedAt }: MoveReference & { expectedAt?: string }, outcome: keyof typeof OUTCOME_BEFORE,
   environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {
   const { recordPath } = resolveHostRecordPaths(environment);
   const record = await readHostFile(recordPath, recordSchema);
   const entry = record?.entries.find((candidate) => candidate.role === role && candidate.number === number);
   if (record === undefined || entry === undefined) throw new Error(`No ${role} entry has number ${number}.`);
-  if (at !== undefined && (entry.at !== at || record.entries.findLast(candidate => candidate.role === role) !== entry)) {
+  if (expectedAt !== undefined && (entry.at !== expectedAt || record.entries.findLast(candidate => candidate.role === role) !== entry)) {
     throw new Error(`The host record changed. Check the current ${role} move.`);
   }
   if (entry.outcome === outcome) return confirmConfigFileSurvives(recordPath, operations);

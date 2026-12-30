@@ -647,7 +647,7 @@ async function writeRecovery(context: Context, { recorded, owner }: { recorded: 
     return;
   }
   await requireSameRecovery(recorded, context, owner);
-  await recordMoveOutcome(recorded, "went-back", environment, writeOperations);
+  await recordMoveOutcome({ role: recorded.role, number: recorded.number, expectedAt: recorded.at }, "went-back", environment, writeOperations);
   print(`Check that ${recorded.previousMachine ?? "the old machine"} is running. Check ${recorded.machine} for an incomplete copy.`);
 }
 
