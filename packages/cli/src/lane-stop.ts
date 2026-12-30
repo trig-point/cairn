@@ -41,11 +41,14 @@ export async function runLaneStopCommand(args: readonly string[], runtime: LaneS
   return await runOnLane(COMMAND, request, runtime, (target, signal) => stop(target, request.withLanesLeft, signal, runtime));
 }
 
-async function stop({ plane, lane, caller, role, directorStop: directorCaller }: LaneTarget, withLanesLeft: boolean, signal: AbortSignal, runtime: LaneStopRuntime): Promise<number> {
+async function stop({ plane, lane, caller, role, directorStop: directorCaller, needsCrewRole }: LaneTarget,
+  withLanesLeft: boolean, signal: AbortSignal, runtime: LaneStopRuntime): Promise<number> {
   const crewStop = role !== "orchestrator" && directorCaller;
   if (!crewStop && callerIsLane(caller, runtime.environment)) throw new LaneRefusal(role === "lane" ? LANES_REFUSED
     : "stop refused: only the named director can stop an orchestrator");
-  if (role !== "orchestrator" && withLanesLeft) throw new LaneRefusal("stop refused: --with-lanes-left requires an orchestrator");
+  if (withLanesLeft && role !== "orchestrator" && !(crewStop && needsCrewRole)) {
+    throw new LaneRefusal("stop refused: --with-lanes-left requires an orchestrator");
+  }
   let directorStop: Pick<AgentKillMessage, "callerPaneId" | "callerScope" | "withLanesLeft"> = {};
   if (role === "orchestrator" || crewStop) {
     const pane = callerPane(runtime.environment);

@@ -19,21 +19,28 @@ export type LaneCommandRuntime = ProgressContext & Readonly<{
 /** The command as its refusals name it, and what it does to a lane elsewhere. */
 export type LaneCommand = Readonly<{ name: string; action: string; budgetMilliseconds: number; includeOrchestrators?: boolean }>;
 export type LaneRequest = Readonly<{ lane: string; machine: string | undefined }>;
-export type LaneTarget = Readonly<{ plane: PlaneConnection; lane: FleetAgent; caller: FleetAgent | undefined; role: AgentRole; directorStop: boolean }>;
+export type LaneTarget = Readonly<{ plane: PlaneConnection; lane: FleetAgent; caller: FleetAgent | undefined;
+  role: AgentRole; directorStop: boolean; needsCrewRole: boolean }>;
+
+const hasDirectorName = (agent: FleetAgent): boolean => /(?:^|[-_])director$/u.test(agent.name.toLowerCase());
 
 function liveRole(agent: FleetAgent): AgentRole {
-  return /(?:^|[-_])director$/u.test(agent.name.toLowerCase()) ? "director" : agent.role ?? roleForAgentName(agent.name);
+  return agent.role ?? (hasDirectorName(agent) ? "director" : roleForAgentName(agent.name));
 }
 
-function stopRole(agent: FleetAgent, agents: readonly FleetAgent[], command: LaneCommand, directorStop: boolean): AgentRole {
+function leadsCrew(agent: FleetAgent, agents: readonly FleetAgent[]): boolean {
+  return liveRole(agent) === "orchestrator"
+    || agents.some(row => row !== agent && row.parentLinksUnavailable !== true && parentOf(agents, row) === agent);
+}
+
+function stopRole(agent: FleetAgent, agents: readonly FleetAgent[], command: LaneCommand,
+  directorStop: boolean): Pick<LaneTarget, "role" | "needsCrewRole"> {
   const role = agent.role ?? "lane";
-  if (role !== "lane") return role;
-  if (liveRole(agent) === "director") throw new LaneRefusal(`${command.name} refused: cannot stop a director`);
-  if (!directorStop && (liveRole(agent) === "orchestrator"
-    || agents.some(row => row !== agent && row.parentLinksUnavailable !== true && parentOf(agents, row) === agent))) {
-    throw new LaneRefusal(`${command.name} refused: run cairn director role set ${agent.name} first`);
-  }
-  return role;
+  if (role !== "lane") return { role, needsCrewRole: false };
+  if (hasDirectorName(agent)) throw new LaneRefusal(`${command.name} refused: cannot stop a director`);
+  const needsCrewRole = leadsCrew(agent, agents);
+  if (needsCrewRole && !directorStop) throw new LaneRefusal(`${command.name} refused: run cairn director role set ${agent.name} first`);
+  return { role, needsCrewRole };
 }
 
 /** True when there is no pane to look up in the fleet and the environment marks a lane. */
@@ -48,7 +55,8 @@ export function callerIsLane(caller: FleetAgent | undefined, environment: NodeJS
 }
 
 function callerIsDirector(caller: FleetAgent | undefined, environment: NodeJS.ProcessEnv): boolean {
-  return caller?.role === "director" || environment.CAIRN_AGENT_ROLE?.trim() === "director" || environment.CAIRN_AGENT_KIND === "director";
+  return (caller !== undefined && liveRole(caller) === "director") || environment.CAIRN_AGENT_ROLE?.trim() === "director"
+    || environment.CAIRN_AGENT_KIND === "director";
 }
 /** A refusal the user acts on, shown as its own line, with the exit code it ends in. */
 export class LaneRefusal extends Error {
@@ -76,7 +84,8 @@ export async function runOnLane(command: LaneCommand, request: LaneRequest, runt
     const pane = runtime.environment.HERDR_PANE_ID;
     const caller = roster.agents.find(agent => agent.nodeId === nodeId && agent.paneId === pane);
     const directorStop = command.includeOrchestrators === true && callerIsDirector(caller, runtime.environment);
-    const role = command.includeOrchestrators ? stopRole(lane, roster.agents, command, directorStop) : liveRole(lane);
+    const { role, needsCrewRole } = command.includeOrchestrators ? stopRole(lane, roster.agents, command, directorStop)
+      : { role: hasDirectorName(lane) ? "director" : liveRole(lane), needsCrewRole: false };
     if (role !== "lane" && command.includeOrchestrators && lane.nodeId === nodeId && lane.paneId === pane) {
       throw new LaneRefusal(`${command.name} refused: cannot stop yourself`);
     }
@@ -85,7 +94,7 @@ export async function runOnLane(command: LaneCommand, request: LaneRequest, runt
       throw new LaneRefusal(`${command.name} refused: ${lane.name} is ${role === "orchestrator" ? "an" : "a"} ${role}, not a lane`);
     }
     if (role === "lane" && !directorStop) checkCaller(command, roster, lane, nodeId, pane, caller);
-    return await act({ plane, lane, caller, role, directorStop }, signal);
+    return await act({ plane, lane, caller, role, directorStop, needsCrewRole }, signal);
   } catch (error) {
     return warnLaneFailure(command.name, runtime, error);
   } finally { plane.close(); }

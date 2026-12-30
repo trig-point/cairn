@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import type { AgentKillMessage, AgentRole, ServerMessage } from "@cairn/contract";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
@@ -23,6 +23,7 @@ import {
   OTHER_NODE_ID,
   rawAgent,
   ScriptedFeedSource,
+  unannouncedAgent,
   type CloseBehaviour,
 } from "./kill-harness.mts";
 
@@ -533,6 +534,103 @@ void test("restoring a crew clears removal marks under its old alias", () => {
     setCrewByOperator(db, configured, "new-orch", true, () => [refs]);
     assert.equal(crewTakenOff(db, [current]), false);
   } finally { db.close(); }
+});
+
+void test("restoring a reused or offline name preserves the removed crew's other alias", async context => {
+  const previousRefs = [{ kind: "cairn", node: NODE_ID, value: "renamed-crew" }] as const;
+  const currentRefs = [{ kind: "cairn", node: NODE_ID, value: "new-crew" }] as const;
+  for (const live of [true, false]) {
+    await context.test(live ? "reused name" : "offline name", subtest => {
+      const db = new DatabaseSync(":memory:");
+      subtest.after(() => db.close());
+      db.exec(DIRECTED_CREWS_SCHEMA);
+      for (const name of ["old-orch", "new-orch"]) {
+        assert.equal(addCrewByDirector(db, [], name, namedDirector.label, previousRefs).outcome, "done");
+      }
+      setCrewByOperator(db, [], "old-orch", false, () => []);
+      assert.deepEqual(countingCrews(db, [], () => []), []);
+      setCrewByOperator(db, [], "old-orch", true, () => live ? [currentRefs] : []);
+      assert.equal(crewTakenOff(db, [{ name: "old-orch", refs: live ? currentRefs : [] }]), false);
+      assert.equal(crewTakenOff(db, [{ name: "new-orch", refs: previousRefs }]), true);
+    });
+  }
+});
+
+function directorLaneStopFixture(context: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-departed-parent-"));
+  const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
+  const db = new DatabaseSync(":memory:");
+  db.exec(DIRECTED_CREWS_SCHEMA);
+  context.after(() => { db.close(); identities.close(); rmSync(directory, { recursive: true, force: true }); });
+  const startedId = "director-start";
+  const lane = rawAgent("a", { role: "lane", cairn_agent_id: startedId, cairn_agent_id_status: "bound" });
+  identities.recordDirectorStart(NODE_ID, startedId, { ref: directorRef, name: namedDirector.label });
+  const ports = { identities, asks: { readDirectorDesignation: () => namedDirector, readDirectedCrews: () => [],
+    crewTakenOff: (agents: Parameters<typeof crewTakenOff>[1]) => crewTakenOff(db, agents) } };
+  const stop = { operator: false, lane: false, crewStop: true, pane: directorRow.pane_id, withLanesLeft: false };
+  return { db, lane, ports, stop };
+}
+
+void test("departed Cairn, session and name parents still carry the operator's removal veto", async context => {
+  const { db, lane, ports, stop } = directorLaneStopFixture(context);
+  const parent = rawAgent("departed", { name: "gone-orch", cairn_agent_id: "gone", cairn_agent_id_status: "bound" });
+  const cairn = { kind: "cairn", node: NODE_ID, value: "gone" } as const;
+  const session = { kind: "session", node: NODE_ID, value: JSON.stringify(["claude", "session-departed"]) } as const;
+  for (const kind of ["cairn", "session", "name"] as const) {
+    await context.test(kind, async subtest => {
+      const target = { ...lane, ...(kind === "name" ? { parent_name: parent.name, parent_node: NODE_ID }
+        : { parent_link: { ref: kind === "cairn" ? cairn : session, label: "gone-orch" } }) };
+      for (const removed of [false, true]) {
+        setCrewByOperator(db, [], "gone-orch", !removed, () => [[cairn, session]]);
+        const fixture = createRouterFixture([], [target, directorRow, parent], ports);
+        subtest.after(fixture.close);
+        fixture.source.closePane(parent.pane_id);
+        fixture.source.list([target, directorRow]);
+        const answer = await routeStop(fixture, stop);
+        if (removed) assert.partialDeepStrictEqual(answer, { type: "error", code: "unauthorized", message: "you do not direct this agent" });
+        else assert.equal(answer?.type, "agent.kill.ack", JSON.stringify(answer));
+        assert.equal(fixture.port.writeCount, removed ? 0 : 1);
+      }
+    });
+  }
+});
+
+void test("a departed terminal ID alone cannot establish whether the parent was taken off", async context => {
+  const { lane, ports, stop } = directorLaneStopFixture(context);
+  const target = { ...lane, parent_agent_id: "terminal-departed", parent_label: "gone-orch" };
+  const fixture = createRouterFixture([], [target, directorRow], ports);
+  context.after(fixture.close);
+  const answer = await routeStop(fixture, stop);
+  assert.partialDeepStrictEqual(answer, { type: "error", code: "unauthorized", message: "you do not direct this agent" });
+  assert.equal(fixture.port.writeCount, 0);
+});
+
+void test("a raw parent hidden from the fleet list blocks a stop until a fresh list proves departure", async context => {
+  const { lane, ports, stop } = directorLaneStopFixture(context);
+  const parent = { ...unannouncedAgent("hidden"), name: null, restored_name: "hidden-orch",
+    cairn_agent_id: "hidden-cairn", cairn_agent_id_status: "unproven" as const };
+  const target = { ...lane, parent_name: parent.restored_name, parent_node: NODE_ID };
+  const fixture = createRouterFixture([], [target, directorRow, parent], ports);
+  context.after(fixture.close);
+  assert.equal(fixture.consumer.absenceProvenFor(NODE_ID), true);
+  assert.equal(fixture.consumer.getRoster().some(row => row.message.agentId === parent.terminal_id), false);
+  const answer = await routeStop(fixture, stop);
+  assert.partialDeepStrictEqual(answer, { type: "error", code: "unauthorized", message: `parent links unavailable: agent-a on ${NODE_ID}` });
+  assert.equal(fixture.port.writeCount, 0);
+  const parentRefs = [
+    { kind: "name", name: parent.restored_name },
+    { kind: "id", id: parent.terminal_id },
+    { kind: "session", id: JSON.stringify(["claude", "session-hidden"]) },
+    { kind: "cairn", id: "hidden-cairn" },
+    { kind: "cairn", id: "possibly-hidden-cairn" },
+  ] as const;
+  for (const ref of parentRefs) assert.equal(fixture.consumer.parentRefAbsent({ ...ref, node: NODE_ID }), false, JSON.stringify(ref));
+  assert.equal(fixture.consumer.parentRefAbsent({ kind: "name", node: OTHER_NODE_ID, name: parent.restored_name }), false);
+  fixture.source.closePane(parent.pane_id);
+  fixture.source.list([target, directorRow]);
+  for (const ref of parentRefs) assert.equal(fixture.consumer.parentRefAbsent({ ...ref, node: NODE_ID }), true, JSON.stringify(ref));
+  assert.equal((await routeStop(fixture, stop))?.type, "agent.kill.ack");
+  assert.equal(fixture.port.writeCount, 1);
 });
 
 void test("director stops respect fleet absence, settled ancestry and stable crew identity", async context => {

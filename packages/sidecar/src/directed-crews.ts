@@ -80,13 +80,14 @@ export function setCrewByOperator(db: DatabaseSync, configured: readonly string[
   askTransaction(db, () => {
     const listed = readListed(db, configured);
     const marks = readMarks(db);
-    const refs = [...new Map([...marks.get(name)?.refs ?? [], ...holders(name).flat()].map(ref => [keyOf(ref), ref])).values()];
+    const liveRefs = holders(name).flat();
     if (directed) {
       writeListed(db, [...without(listed, name), name]);
       deleteMark(db, name);
-      clearRestoredRefs(db, marks, name, refs);
+      clearRestoredRefs(db, marks, name, liveRefs);
       return;
     }
+    const refs = [...new Map([...(marks.get(name)?.refs ?? []), ...liveRefs].map(ref => [keyOf(ref), ref])).values()];
     // A renamed crew can be listed under two names; those the director added go together.
     const gone = new Set([name, ...listed.filter(other => {
       const mark = marks.get(other);

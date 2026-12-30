@@ -19,6 +19,7 @@ import {
   type AgentFeedUnsubscribeMessage,
   type AgentGoneMessage as ContractAgentGoneMessage,
   type AgentStateMessage,
+  type FleetParentRef,
   type LaunchSeat,
   type SupportedAgentKind,
 } from "@cairn/contract";
@@ -38,6 +39,7 @@ import {
 import {
   agentKindForSnapshot,
   classifyRawAgent,
+  displayNameForSnapshot,
   mapRawAgentSnapshot,
   waitingFromHerdr,
   withoutSessionStatus,
@@ -678,6 +680,31 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   public absenceProvenFor(nodeId: string): boolean {
     const machine = this.machines.get(nodeId);
     return !this.closed && machine !== undefined && this.absenceProven(machine);
+  }
+
+  /** Checks raw records, including panes whose status keeps them out of the published roster. */
+  public parentRefAbsent(ref: FleetParentRef): boolean {
+    const machine = this.machines.get(ref.node);
+    if (this.closed || machine === undefined || !this.absenceProven(machine)) return false;
+    for (const { snapshot, away, sessionId } of machine.agents.values()) {
+      if (away === true) continue;
+      switch (ref.kind) {
+        case "id":
+          if (snapshot.terminal_id === ref.id) return false;
+          break;
+        case "cairn":
+          if (snapshot.cairn_agent_id === ref.id || snapshot.cairn_agent_id_status === "unproven"
+            || snapshot.cairn_agent_id_status === "store-unreadable") return false;
+          break;
+        case "session":
+          if (stableAgentRef({ nodeId: ref.node, agentKind: agentKindForSnapshot(snapshot), sessionId })?.value === ref.id) return false;
+          break;
+        case "name":
+          if (displayNameForSnapshot(snapshot) === ref.name || snapshot.restored_name === ref.name) return false;
+          break;
+      }
+    }
+    return true;
   }
 
   /** Derived on each read: a list with a null position skips `publishTurns`, and a feed loss must read as not proven. */
