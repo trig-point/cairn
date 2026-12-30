@@ -1,5 +1,5 @@
 import { earlierTasks } from "@cairn/contract/keel";
-import { KEEL_NOT_FOUND, scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
+import { isTriggerWaitsFor, KEEL_NOT_FOUND, scopeKey, type KeelNote, type Observation, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import { isOpen, keelLinkUnreadable, keelSourceOf, newestConfirmed, issueKeyOf, refKey, type IssueKey, type ItemEvidence, type ResolvedTask, type ResolvePlan } from "./tracked-work-state.ts";
 import type { BlockerState } from "./tracked-work-readiness.ts";
 
@@ -131,14 +131,20 @@ function compare(tasks: readonly ResolvedTask[], present: readonly Present[], in
       return [{ code: "dependency-disagrees", task, ticket: member.identifier, blocker: state.identifier, planHasReverse: dependsOn(blocker, task) }];
     });
   };
+  const waitNotes = (task: ResolvedTask, member: Present, membership: Observation<"membership">): KeelNote[] =>
+    !task.checked && isOpen(member.category) && task.waitsFor === undefined && member.descriptionWait != null
+    && unavailableRead("membership", membership, input) === null
+      ? [{ code: "wait-missing-from-keel", task: task.task, issueRef: member.issueRef, ticket: member.identifier,
+        ...(member.descriptionWaitKind === "trigger" || (member.descriptionWaitKind === undefined && isTriggerWaitsFor(member.descriptionWait)) ? { trigger: true } : {}) }] : [];
   const notes = tasks.flatMap((task): KeelNote[] => {
     if (task.name === null) return task.checked || task.noPr !== null || task.waitsFor !== undefined ? [] : [{ code: "task-without-ticket", task: task.task }];
     if (task.doubled) return [];
     const member = task.issue === null ? undefined : byRef.get(refKey(task.issue));
     const held = task.issue === null ? undefined : resolved?.get(issueKeyOf(task.issue));
-    if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.name }] : dependencyNotes(task.task, held.member, held.membership);
+    if (member === undefined) return held === undefined ? [{ code: "keel-ticket-not-member", task: task.task, ticket: task.name }]
+      : [...waitNotes(task, held.member, held.membership), ...dependencyNotes(task.task, held.member, held.membership)];
     const stateNote: KeelNote[] = stateDisagrees(task, member) ? [{ code: "task-state-disagrees", task: task.task, issueRef: member.issueRef, checked: task.checked }] : [];
-    return [...stateNote, ...dependencyNotes(task.task, member, input.membership)];
+    return [...stateNote, ...waitNotes(task, member, input.membership), ...dependencyNotes(task.task, member, input.membership)];
   });
   const unkeeled = present.filter(({ category, issueRef }) => !planned.has(refKey(issueRef))
     && namedElsewhere?.has(issueKeyOf(issueRef)) !== true && category !== "triage" && category !== "completed" && category !== "canceled");

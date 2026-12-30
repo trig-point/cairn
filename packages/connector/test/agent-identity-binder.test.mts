@@ -1138,3 +1138,25 @@ void test("a Muse bypass launch keeps its mark until something shows that launch
     notReadHere: mark(muse(), [launch], undefined, false),
   }, { otherProcess: undefined, otherKind: undefined, laterLaunch: undefined, notReadHere: undefined });
 });
+
+void test("Muse attachment follows the held conversation and retires after a confirmed exit", () => {
+  const tuple = { agent: "muse", source: herdrSessionSourceFor("muse"), kind: "id" as const, value: MUSE_SESSION };
+  const saved: AgentIdentityRecord = { cairnAgentId: CLAUDE_ID, herdrSession: "default", agentKind: "muse", tuple,
+    lastBoundTerminalId: "term-1", lastBoundPaneId: "w1:p1" };
+  const listed = { ...agy(undefined), agent: "muse", agent_session: tuple };
+  const counts = { since: new Map<string, number>() };
+  const read = (record: AgentIdentityRecord, agents: readonly RawAgentSnapshot[], held: string | undefined, nowMs: number) => {
+    const stamped = stampFeedEvent({ event: "agent.list", agents: [...agents] }, { kind: "ok", records: [record] }, "default",
+      undefined, { panes: [paneOf()], run: undefined, counts, nowMs,
+        geminiHeld: new Map(held === undefined ? [] : [["term-1", held]]) }, undefined, true);
+    counts.since = new Map(stamped.goneSince ?? []);
+    return stamped.attachments;
+  };
+  const attachment = { cwd: FOLDER, working: false };
+  assert.deepEqual(read(saved, [listed], MUSE_SESSION, 0), [{ cairnAgentId: CLAUDE_ID, attached: attachment }]);
+  const attached = { ...saved, attached: attachment };
+  assert.deepEqual(read(attached, [{ ...listed, agent_session: { ...tuple, value: MUSE_NEXT } }], MUSE_NEXT, 1),
+    [{ cairnAgentId: CLAUDE_ID, attached: { ...attachment, otherSession: true } }]);
+  assert.deepEqual(read(attached, [], undefined, 2), []);
+  assert.deepEqual(read(attached, [], undefined, 600_002), [{ cairnAgentId: CLAUDE_ID, attached: null }]);
+});

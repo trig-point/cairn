@@ -330,6 +330,8 @@ void test("CAI-5430: the page and the summary decode every keel note, and refuse
     { code: "task-without-ticket", task: "1.3" },
     { code: "keel-ticket-not-member", task: "1.4", ticket: "CAI-9" },
     { code: "task-state-disagrees", task: "1.2", subject: linear("CAI-2"), checked: true },
+    { code: "wait-missing-from-keel", task: "1.2", subject: linear("CAI-2"), ticket: "CAI-2" },
+    { code: "wait-missing-from-keel", task: "1.3", subject: linear("CAI-3"), ticket: "CAI-3", trigger: true },
     { code: "dependency-disagrees", task: "1.2", ticket: "CAI-2", blocker: "CAI-1", planHasReverse: true },
   ];
   const full = detailOf(sample);

@@ -1,7 +1,9 @@
 import { readFileSync, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import type { DaemonFeedSource, RawFeedEvent } from "@cairn/contract/fleet";
+import { isResumeSessionId } from "@cairn/contract";
 import { HerdrDaemonClient } from "@cairn/herdr-client";
 
 import { isProcessAlive } from "./claude-session-status.ts";
@@ -141,9 +143,16 @@ export class MuseSessions {
 }
 
 /** The muse-bin in front of the pane, which is not always its group's leader. */
-async function museInFront(processInfo: unknown, options: GeminiLockOptions): Promise<number | undefined> {
+export async function museInFront(processInfo: unknown, options: GeminiLockOptions): Promise<number | undefined> {
   const processes = (processInfo as { foreground_processes?: unknown } | undefined)?.foreground_processes;
-  if (!Array.isArray(processes)) throw new Error("Unreadable pane processes");
+  if (!Array.isArray(processes) || processes.some((entry: unknown) => {
+    if (typeof entry !== "object" || entry === null) return true;
+    const { argv, pid } = entry as { argv?: unknown; pid?: unknown };
+    return !Array.isArray(argv) || typeof argv[0] !== "string"
+      || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0;
+  })) {
+    throw new Error("Unreadable pane processes");
+  }
   const pids = new Set<number>(processes.flatMap((entry: { pid?: unknown; argv?: unknown }) => {
     const program: unknown = Array.isArray(entry?.argv) ? entry.argv[0] : undefined;
     return typeof program === "string" && MUSE_PROGRAM.test(basename(program)) && typeof entry.pid === "number"
@@ -156,6 +165,45 @@ async function museInFront(processInfo: unknown, options: GeminiLockOptions): Pr
     if ([...pids].every((foreground) => subtree.has(foreground))) return pid;
   }
   throw new Error("Two Muse processes are in front");
+}
+
+type MuseBackOptions = GeminiLockOptions & Readonly<{ dataHome?: string; endpoint?: string }>;
+
+type ForegroundProcess = Readonly<{ pid: number; argv: readonly string[] }>;
+
+function usesMuseGateway(argv: readonly string[], expected: string | undefined): boolean {
+  const endpoints = argv.flatMap((arg, index) => arg === "--base-url" ? [argv[index + 1]] : []);
+  if (endpoints.length !== 1 || endpoints[0] === undefined) return false;
+  const endpoint = new URL(endpoints[0]);
+  return endpoint.protocol === "http:" && endpoint.hostname === "127.0.0.1" && endpoint.port !== ""
+    && endpoint.pathname === "/v1" && endpoint.username === "" && endpoint.password === ""
+    && endpoint.search === "" && endpoint.hash === "" && endpoint.href === endpoints[0]
+    && (expected === undefined || endpoint.href === expected);
+}
+
+/** The conversation held in this pane. False means no matching Muse, undefined means unreadable. */
+export async function museBack(processInfo: unknown, options: MuseBackOptions = {}): Promise<string | false | undefined> {
+  const conversations = museConversations(options.dataHome);
+  const lock = { ...options, conversations, includeDescendants: true };
+  try {
+    const pid = await museInFront(processInfo, lock);
+    options.signal?.throwIfAborted();
+    if (pid === undefined) return false;
+    const { foreground_processes: processes } = processInfo as { foreground_processes: readonly ForegroundProcess[] };
+    const front = processes.find((entry) => entry.pid === pid);
+    if (front === undefined || !usesMuseGateway(front.argv, options.endpoint)) return false;
+    const held = (await readHeldConversations([pid], lock)).get(pid);
+    options.signal?.throwIfAborted();
+    if (held === "none") return false;
+    if (typeof held !== "object" || held.holderPids === undefined || !isResumeSessionId(held.conversation)) return undefined;
+    const filePath = join(conversations.folder, `${held.conversation}${conversations.ending}`);
+    const record = JSON.parse(await readFile(filePath, { encoding: "utf8", signal: options.signal })) as { process_generation_hint?: unknown };
+    return held.holderPids.some((holder) => record.process_generation_hint === `pid=${holder}`)
+      ? held.conversation : undefined;
+  } catch (error: unknown) {
+    options.onDiagnostic?.("Muse conversation not confirmed.", error);
+    return undefined;
+  }
 }
 
 export interface MuseSessionSyncOptions {
@@ -212,6 +260,11 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
     onDiagnostic: options.onDiagnostic,
   });
   return sync;
+}
+
+/** Supported wherever Herdr pane processes and Muse's open registry files can be read together. */
+export function hasMuseProofReader(platform: NodeJS.Platform): boolean {
+  return platform === "darwin";
 }
 
 /** The connector's Herdr client, answering with each Muse row's conversation. */

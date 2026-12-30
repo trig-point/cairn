@@ -428,9 +428,9 @@ function changedSettings({ launchSettings }: StoredRecord, changed: SessionSetti
     ...(next === undefined ? {} : next === "auto" ? { effortAuto: true } : { effort: next }) } };
 }
 
-/** The mark for the new tuple, written with it: agy can be gone before the next list. With nothing known it stays. */
-function geminiMark(current: StoredRecord, update: SessionRotation): Partial<Pick<StoredRecord, "attached">> {
-  if (current.agentKind !== "gemini" || current.attached === undefined) return {};
+/** The mark for the new tuple, written with it: the process can be gone before the next list. With nothing known it stays. */
+function heldSessionMark(current: StoredRecord, update: SessionRotation): Partial<Pick<StoredRecord, "attached">> {
+  if ((current.agentKind !== "gemini" && current.agentKind !== "muse") || current.attached === undefined) return {};
   const held = update.heldNow?.();
   if (typeof held !== "string") return {};
   const attached = { ...current.attached };
@@ -463,7 +463,7 @@ export async function recordSessionRotations(
         continue;
       }
       records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple, value: providerTupleValue(update.tuple) }, ...changedSettings(current, update.changed),
-        ...switchLeftBehind(current), ...geminiMark(current, update) });
+        ...switchLeftBehind(current), ...heldSessionMark(current, update) });
       changed = true;
     }
     return changed;

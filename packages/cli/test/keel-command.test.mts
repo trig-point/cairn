@@ -33,6 +33,13 @@ void test("a rejected block exits 4 with the reason and the offending task", asy
     { exitCode: 4, stdout: [], stderr: ["cairn: unknown-dependency at task 1.2: 1.9 is not a task"] });
 });
 
+void test("a trigger-gated task is refused with guidance to Known issues", async () => {
+  const document = tasksFile([]).replace('"gate":null', '"gate":null,"waitsFor":"Trigger: adoption"');
+  const result = await check(["check", "-"], document);
+  assert.equal(result.exitCode, 4);
+  assert.match(result.stderr[0]!, /task 1\.1.*Known issues/u);
+});
+
 void test("a ticketed task counts as unknown, since check reads no ticket state", async () => {
   assert.deepEqual(await check(["check", "-"], tasksFile(["1.1"], "CAI-1")),
     { exitCode: 0, stdout: ["Valid: 2 tasks, 0 ready, 1 ticket state unknown"], stderr: [] });
