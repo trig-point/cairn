@@ -169,6 +169,10 @@ function projectSlashCommandsField(commands: AgentStateMessage["slashCommands"])
   return commands === undefined ? {} : { slashCommands: commands };
 }
 
+function apiErrorRetryField(apiErrorRetry: AgentStateMessage["apiErrorRetry"]): Pick<AgentRow, "apiErrorRetry"> {
+  return apiErrorRetry === undefined ? {} : { apiErrorRetry };
+}
+
 export function mapAgentStateMessage(
   message: AgentStateMessage,
   feed: FeedState,
@@ -217,7 +221,7 @@ export function mapAgentStateMessage(
     ...FLEET_WIRE_MAPPING.agentState[message.state],
     ...inputUnknownReasonField(message.unknownReason),
     ...(message.changedAt === undefined ? {} : { changedAt: message.changedAt }),
-    ...(message.apiErrorRetry === undefined ? {} : { apiErrorRetry: message.apiErrorRetry }),
+    ...apiErrorRetryField(message.apiErrorRetry),
     ...(quietAgeReference === undefined ? {} : { quietAgeReference }),
     ...(startingAgeReference === undefined ? {} : { startingAgeReference }),
     quietSeconds: quietAgeReference?.baseSeconds ?? null,
