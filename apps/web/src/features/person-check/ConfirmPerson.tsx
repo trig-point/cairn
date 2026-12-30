@@ -1,5 +1,5 @@
 import {
-  LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_NO_AUTHENTICATOR, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_SETUP_MS, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_UNCHANGED,
+  LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_WEB_KEY_MISSING, PERSON_CHECK_NO_AUTHENTICATOR, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_SETUP_MS, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_UNCHANGED,
   personCheckContent, requestPersonCheck, type PersonCheckAnswer, type PersonCheckReply,
 } from "@cairn/contract";
 import { createRoot } from "react-dom/client";
@@ -61,7 +61,9 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
   }, []);
 
   const enroll = reply.outcome === "no-key";
-  const unchecked = reply.outcome === "no-authenticator";
+  const webMissing = reply.outcome === "no-web-key";
+  const unchecked = webMissing || reply.outcome === "no-authenticator";
+  const missing = webMissing ? PERSON_CHECK_WEB_KEY_MISSING : PERSON_CHECK_NO_AUTHENTICATOR;
   const assertion = question(reply);
 
   async function verify() {
@@ -76,6 +78,19 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
         if (refusal !== undefined) { setError(refusal); return; }
         enrolled.current = true;
         setPermit("");
+        setReply(await start());
+      } else if (webMissing) {
+        const registration = question(await requestPersonCheck({ action: "register-web-key" }));
+        if (abort.signal.aborted) return;
+        if (registration === undefined) { setError("Device key setup refused."); return; }
+        const proof = await credential(registration, true, abort.signal);
+        if (abort.signal.aborted || proof === undefined) return;
+        setupPending.current = true;
+        const saved = await requestPersonCheck({ action: "register-web-key", proof });
+        if (abort.signal.aborted) return;
+        setupPending.current = false;
+        if (saved.outcome !== "verified") { setError(saved.message ?? "Device key setup refused."); return; }
+        enrolled.current = true;
         setReply(await start());
       } else if (assertion !== undefined) {
         const proof = await credential(assertion, false, abort.signal);
@@ -102,13 +117,13 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
         <label className="grid gap-1">Setup permit <input type="password" autoComplete="off" value={permit}
           className="rounded border border-border-strong bg-surface px-2 py-1" onChange={(event) => setPermit(event.currentTarget.value)} /></label>
       </> : null}
-      {unchecked ? <p>{PERSON_CHECK_NO_AUTHENTICATOR}</p> : null}
+      {unchecked ? <p role="status">{missing}</p> : null}
       {!enroll && !unchecked && assertion === undefined ? <p role="status">{reply.message ?? PERSON_CHECK_UNCHANGED}</p> : null}
       {error === undefined ? null : <p role="alert">{error}</p>}
       <div className="flex gap-2">
-        {unchecked ? <Button onClick={() => finish({ kind: "passed", notice: PERSON_CHECK_NO_AUTHENTICATOR })}>Continue</Button> : null}
-        {enroll || assertion !== undefined ? <Button disabled={busy || (enroll && permit.trim() === "")}
-          onClick={() => { void verify(); }}>{enroll ? "Set up device key" : "Verify"}</Button> : null}
+        {unchecked ? <Button disabled={busy} onClick={() => finish({ kind: "passed", notice: missing, enrolled: enrolled.current })}>Continue</Button> : null}
+        {enroll || (webMissing && reply.pending !== true) || assertion !== undefined ? <Button disabled={busy || (enroll && permit.trim() === "")}
+          onClick={() => { void verify(); }}>{enroll || webMissing ? "Set up device key" : "Verify"}</Button> : null}
         <Button variant="outline" onClick={cancel}>Cancel</Button>
       </div>
     </dialog>
@@ -116,6 +131,7 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
 }
 
 export async function confirmPerson(text: string, action: string, fields: object): Promise<Result> {
+  const focused = document.activeElement;
   try {
     const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(personCheckContent(fields)));
     const content = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
@@ -129,7 +145,14 @@ export async function confirmPerson(text: string, action: string, fields: object
       root.render(<ConfirmPerson text={text} first={first} start={start} finish={result => {
         if (finished) return;
         finished = true;
-        queueMicrotask(() => { root.unmount(); container.remove(); resolve(result); });
+        queueMicrotask(() => {
+          root.unmount();
+          container.remove();
+          resolve(result);
+          if (result.kind === "cancelled" && focused instanceof HTMLElement) requestAnimationFrame(() => {
+            if (document.activeElement === document.body) focused.focus();
+          });
+        });
       }} />);
     });
   } catch (cause) {

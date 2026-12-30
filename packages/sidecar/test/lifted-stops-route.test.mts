@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -11,6 +11,7 @@ import {
   liftedStopsSchema, mergeReasonsLeft, pullRequestStopsSchema, startStopsSwitchSchema, stopSubjectKey, ticketStopsSchema,
   type MergeReason, type StartReason,
 } from "@cairn/contract/lifted-stops";
+import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_UNCHANGED } from "@cairn/contract";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { stopText } from "../src/tracked-work-judge-start.ts";
@@ -42,6 +43,7 @@ type PullWorld = {
 type World = {
   reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; workBegan?: boolean;
   whileReading?: () => Promise<void> | void; blockFile?: true; noLinear?: true; pulls?: Record<string, PullWorld>;
+  personKey?: true;
   holdReanswer?: Promise<void>; reanswerOutcome?: FreshPullReading; now?: () => number;
 };
 
@@ -107,9 +109,14 @@ async function host(context: TestContext, world: World) {
     onDiagnostic: (message) => diagnostics.push(message),
   });
   const disposition = liftedStopsDisposition({ store, starts: startsStub, waitingPullRequests: () => waitingPulls.list(), mayRead: () => true, onError: (error) => diagnostics.push(String(error)) });
+  const personCheckPath = join(root, PERSON_CHECK_FILE_NAME);
+  if (world.personKey) await writeFile(personCheckPath, JSON.stringify({ version: 1, everActive: true, keys: [{
+    id: "id", rpId: new URL(ALLOWED_ORIGIN).hostname, publicKey: "key", counter: 0,
+  }], events: [] }));
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
-    { accessKeySet: keySet, liftedStops: (request, response, verifier) => route(request, response,
+    { accessKeySet: keySet, ...(world.personKey ? { personWebOrigin: ALLOWED_ORIGIN,
+      localSignIns: { path: join(root, "sign-ins.json"), personCheckPath } } : {}), liftedStops: (request, response, verifier) => route(request, response,
       request.headers["x-local-sign-in-host"] === undefined ? verifier : { verify: (headers) => verifier!.verify(headers), localSignIn: true }) },
   );
   context.after(async () => { await closeTestSidecar(sidecar); store.close(); await rm(root, { recursive: true, force: true }); });
@@ -530,4 +537,19 @@ void test("pull request stops treat unread checks and repairs as unread, canonic
 
   nowMs += 8 * 24 * 60 * 60 * 1_000;
   assert.deepEqual(await machine.waitingPullLines(), []);
+});
+
+
+void test("lift, take back and the start switch refuse a signed-in write without the active key", async context => {
+  const machine = await host(context, { reasons: { "CAI-1": [A] }, personKey: true });
+  const { subject, digest } = await machine.look("CAI-1");
+  for (const [path, fields] of [
+    [LIFT_STOP_API_PATH, { ticket: "CAI-1", subject, digest, why: "test" }],
+    [TAKE_BACK_LIFT_API_PATH, { id: "lift" }],
+    [START_STOPS_SWITCH_API_PATH, { enabled: true }],
+  ] as const) {
+    assert.deepEqual(await machine.send(path, fields), { status: 403, body: { error: PERSON_CHECK_UNCHANGED } }, path);
+  }
+  assert.equal((await machine.list()).length, 0);
+  assert.equal(machine.store.startStops().state, "off");
 });

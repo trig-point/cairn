@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent, type Ref } from "react";
 import {
-  otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, SAVE_PROVIDER_KEY, type ProviderKeysRequest, type ProviderKeysResult,
+  PERSON_CHECK_REFUSED, otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, SAVE_PROVIDER_KEY, type ProviderKeysRequest, type ProviderKeysResult,
   type ProviderKeysUnavailable,
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
@@ -27,7 +27,12 @@ const views = {
 } satisfies Record<Balancer, { title: string; field: string; add: string; reasons: Record<ProviderKeysUnavailable, string> }>;
 
 /** What a send came to. A lost reply reads as not confirmed: the page never infers "Added" or "Removed". */
-function notice(request: ProviderKeysRequest, result: ProviderKeysResult | undefined, reasons: Record<ProviderKeysUnavailable, string>): string {
+export function providerKeyNotice(request: ProviderKeysRequest, result: (ProviderKeysResult & { message?: string }) | undefined,
+  reasons: Record<ProviderKeysUnavailable, string>, enrolled?: boolean): string {
+  if (result?.message !== undefined) return result.message;
+  if (enrolled && result?.status === "unavailable" && result.reason === PERSON_CHECK_REFUSED) {
+    return "Device key saved. Provider key save cancelled.";
+  }
   if (result?.status === "added") return "Added";
   if (result?.status === "removed") return "Removed. Delete the key at OpenAI too";
   if (result?.status !== "unavailable") return "Not confirmed";
@@ -145,7 +150,7 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
         // A lost or unreadable reply leaves the result unset.
         if (!(error instanceof Error)) throw error;
       }
-      const summary = result?.message ?? notice(request, result, view.reasons);
+      const summary = providerKeyNotice(request, result, view.reasons, check?.enrolled);
       setTold(check?.notice === undefined ? summary : `${summary}. ${check.notice}`);
       onSent?.();
       // Drops the list from before the send, and any read of it still under way.

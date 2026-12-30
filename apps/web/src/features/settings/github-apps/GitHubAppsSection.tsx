@@ -2,9 +2,10 @@ import { isPersonContext, personNeeded, useOptionalAuth } from "../../../app/aut
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import {
-  GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, githubAppBeginSchema, githubAppListSchema, githubAppSavedSchema, githubAppStatusListSchema,
+  CHANGE_GITHUB_APP, PERSON_CHECK_UNCHANGED, githubAppChangeSchema, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, githubAppBeginSchema, githubAppListSchema, githubAppSavedSchema, githubAppStatusListSchema,
   type GitHubApp, type GitHubAppChange, type GitHubAppStatus,
 } from "@cairn/contract";
+import { confirmPersonHeaders } from "../../person-check/index.ts";
 import { Button } from "../../../shared/ui/button.tsx";
 import {
   ChangeNotice, CredentialSection, CredentialSignIn, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
@@ -21,7 +22,7 @@ const usedUpReturns = new Set([
   "GitHub did not answer. Start again",
 ]);
 const knownErrors = new Set([
-  ...usedUpReturns, "Operator sign-in required", "GitHub app credential store unavailable", "GitHub app settings request refused",
+  PERSON_CHECK_UNCHANGED, ...usedUpReturns, "Operator sign-in required", "GitHub app credential store unavailable", "GitHub app settings request refused",
   "Another GitHub app save is in progress", "GitHub did not answer. Try again", "No GitHub account has this name", "GitHub app limit reached",
   "This computer could not store a GitHub app key", "Reload GitHub apps", "GitHub app not removed", "GitHub app not saved. Try again",
 ]);
@@ -103,9 +104,15 @@ export function GitHubAppsSection(): React.JSX.Element {
 function GitHubAppsEditor(): React.JSX.Element {
   const request = { cache: "no-store", mode: "same-origin", redirect: "error" } as const;
   const get = async (path: string, signal: AbortSignal) => read(await fetch(path, { ...request, signal }));
-  const post = async (change: GitHubAppChange) => read(await fetch(GITHUB_APPS_PATH, {
-    ...request, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(change),
-  }));
+  const post = async (change: GitHubAppChange) => {
+    const fields = githubAppChangeSchema.parse(change);
+    const proof = fields.operation === "finish" ? {} : await confirmPersonHeaders(
+      fields.operation === "begin" ? `Confirm connecting the GitHub app for ${fields.owner}.` : "Confirm removing this GitHub app.",
+      CHANGE_GITHUB_APP, fields);
+    return read(await fetch(GITHUB_APPS_PATH, {
+      ...request, method: "POST", headers: { "content-type": "application/json", ...proof }, body: JSON.stringify(change),
+    }));
+  };
   const queryClient = useQueryClient();
   const queryKey = githubAppKeys.apps();
   const list = useQuery({ queryKey, queryFn: async ({ signal }) => githubAppListSchema.parse(await get(GITHUB_APPS_PATH, signal)), retry: false, gcTime: 0 });
@@ -210,7 +217,7 @@ function GitHubAppsEditor(): React.JSX.Element {
               <div className="grid content-start gap-2">
                 <RowActions
                   confirming={removing === app.appId} pending={locked} replaceLabel=""
-                  onRemove={() => setRemoving(app.appId)} onCancel={() => setRemoving(undefined)}
+                  onRemove={() => { setNotice(undefined); setRemoving(app.appId); }} onCancel={() => setRemoving(undefined)}
                   onConfirm={() => { void save(true, async () => {
                     const rest = githubAppListSchema.parse(await post({ operation: "remove", appId: app.appId }));
                     forgetGitHubAppReturn(app);

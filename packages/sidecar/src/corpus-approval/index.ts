@@ -169,13 +169,23 @@ export class CorpusApprovalHandler {
         caller.signal.removeEventListener("abort", cancel);
       }
     };
-    const result = !permitted() || !current() || nodeId !== canonicalNodeId
-      ? await route()
-      : await withCurrentFenceReadiness<Promise<Reply>>({
-          authority, nodeId, deadline, timer: this.#timer, runReady: route,
+    const dispatch = (live = () => true) => !permitted() || !current() || nodeId !== canonicalNodeId
+      ? route()
+      : withCurrentFenceReadiness<Promise<Reply>>({
+          authority, nodeId, deadline, timer: this.#timer, runReady: () => live() ? route() : Promise.resolve(refuse(PERSON_CHECK_REFUSED, "refused", true)),
           onTimedOut: () => Promise.resolve(refuse("fence-unavailable")),
           onWaitRejected: () => Promise.resolve(refuse("fence-unavailable")),
         });
-    return { type: "corpus.approval.result", requestId, nodeId, controlEpoch, result };
+    let result: Reply | undefined;
+    if (request.op === "save" && permitted() && caller.personWriteCheck !== undefined) {
+      const { saveId, rootId, approvalRequired, personProof } = request;
+      const proof = parsePersonProof(personProof);
+      const checked = personProof !== undefined && proof === undefined ? { outcome: "refused" }
+        : await caller.personWriteCheck(SWITCH_CORPUS_APPROVAL,
+          personCheckContentDigest({ nodeId, controlEpoch, saveId, rootId, approvalRequired }), proof,
+          async live => { result = await dispatch(live); });
+      if (!personCheckCompleted(checked)) result = refuse(PERSON_CHECK_REFUSED, "refused", true);
+    } else result = await dispatch();
+    return { type: "corpus.approval.result", requestId, nodeId, controlEpoch, result: result ?? refuse(PERSON_CHECK_REFUSED, "refused", true) };
   }
 }

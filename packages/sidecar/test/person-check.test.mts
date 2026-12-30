@@ -9,11 +9,12 @@ import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_SETUP_MS } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "../src/access/index.ts";
 import { openPersonChecks, type LocalCaller } from "../src/person-check.ts";
 import { localPersonCaller, requirePersonFor } from "../src/person-check-http.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
+import { ALLOWED_ORIGIN } from "./helpers.mts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
 import { openPersonCheckStore, savePersonRecoveryPermit, savePersonSetupPermit, usePersonRecoveryPermit, type PersonState } from "../src/person-check-store.ts";
 
@@ -23,9 +24,8 @@ const ACTION = "save-key";
 const ASSERTION_TYPE = "webauthn.get";
 const CONTENT = JSON.stringify({ slot: "operator" });
 const hash = (input: string | Buffer) => createHash("sha256").update(input).digest();
-const clientData = (type: string, challenge: string, origin = ORIGIN) => Buffer.from(JSON.stringify({ type, challenge, origin }));
-
-function softwareKey() {
+function softwareKey(keyOrigin = ORIGIN) {
+  const clientData = (type: string, challenge: string, origin = keyOrigin) => Buffer.from(JSON.stringify({ type, challenge, origin }));
   const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const { x: xCoordinate, y: yCoordinate } = publicKey.export({ format: "jwk" });
   assert.ok(xCoordinate && yCoordinate);
@@ -34,7 +34,7 @@ function softwareKey() {
   ]));
   const credentialId = randomBytes(16);
   const id = credentialId.toString("base64url");
-  const key = { id, rpId: "localhost", publicKey: Buffer.from(coseKey).toString("base64url"), counter: 0 };
+  const key = { id, rpId: new URL(keyOrigin).hostname, publicKey: Buffer.from(coseKey).toString("base64url"), counter: 0 };
   const headers = { id, rawId: id, type: "public-key", clientExtensionResults: {} } as const;
   function data(flags: number, counter = 0) {
     const bytes = Buffer.alloc(4);
@@ -536,4 +536,39 @@ void test("replacement rechecks the current permit at commit and removes only th
   assert.deepEqual(await checks.write(host.caller, ACTION, CONTENT, {
     id: asked.id, response: original.assertion(asked.options.challenge),
   }, () => Promise.resolve()), { outcome: "verified" });
+});
+
+
+void test("a first web-address key activates after 24 hours and binds the exact signed-in write", async context => {
+  const host = await fixture(context);
+  const origin = ALLOWED_ORIGIN;
+  const access = { email: "operator", assertion: "first", expiresAt: Date.now() + HOUR };
+  const caller = { origin, signIn: hash(access.assertion).toString("hex"), live: () => true };
+  const authenticator = softwareKey(origin);
+  const checks = openPersonChecks(host.path, () => host.time.value, undefined, false, origin);
+  const verifier: AccessAssertionVerifier = { personChecks: checks, personWebOrigin: origin,
+    verify: () => Promise.resolve({ kind: "identity", email: access.email, operatorAccess: access }) };
+  const write = context.mock.fn(() => Promise.resolve());
+  const save = (proof?: Parameters<typeof checks.write>[3]) => requirePersonFor(host.request, verifier, ACTION, CONTENT, proof, write);
+  assert.deepEqual(await save(), { outcome: "refused" });
+  host.request.headers.origin = origin;
+  assert.equal((await checks.question(caller, ACTION, CONTENT)).outcome, "no-web-key");
+  assert.equal((await save()).outcome, "written-unchecked");
+  const registration = await checks.webRegistration(caller);
+  assert.equal(registration.outcome, "challenge");
+  assert.equal(registration.options.rp.id, new URL(origin).hostname);
+  assert.equal((await checks.register(caller, { id: registration.id, response: authenticator.registration(registration.options.challenge) })).outcome, "verified");
+  host.time.value += PERSON_CHECK_WAIT_MS - 1;
+  assert.equal((await save()).outcome, "written-unchecked");
+  host.time.value += 1;
+  assert.equal((await save()).outcome, "required");
+  for (const changed of [{ action: "different" }, { content: "different" }, { assertion: "second" }, {}]) {
+    const question = await checks.question(caller, ACTION, CONTENT);
+    assert.equal(question.outcome, "challenge");
+    const proof = { id: question.id, response: authenticator.assertion(question.options.challenge, origin) };
+    access.assertion = changed.assertion ?? "first";
+    const result = await requirePersonFor(host.request, verifier, changed.action ?? ACTION, changed.content ?? CONTENT, proof, write);
+    assert.equal(result.outcome, Object.keys(changed).length === 0 ? "verified" : "refused");
+  }
+  assert.equal(write.mock.callCount(), 3);
 });

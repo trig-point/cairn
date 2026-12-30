@@ -8,13 +8,14 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_DAMAGED, PROVIDER_KEYS_PATH, PERSON_CHECK_PATH, PERSON_CHECK_NO_AUTHENTICATOR, SAVE_PROVIDER_KEY, PERSON_CHECK_UNCHANGED, parseClientMessage, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_DAMAGED, PROVIDER_KEYS_PATH, PERSON_CHECK_PATH, PERSON_CHECK_NO_AUTHENTICATOR, SAVE_PROVIDER_KEY, PERSON_CHECK_UNCHANGED, parseClientMessage, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
 import { decodeSocketText } from "@cairn/contract/fleet";
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { openPersonChecks } from "../src/person-check.ts";
 import { savePersonRecoveryPermit, savePersonSetupPermit } from "../src/person-check-store.ts";
-import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN } from "../test/helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN } from "../test/helpers.mts";
 
 void test("a virtual authenticator proves one exact write and cancels recovery", async context => {
   const home = await mkdtemp(join(tmpdir(), "person-check-browser-"));
@@ -485,4 +486,71 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
   } finally {
     await browser.close();
   }
+});
+
+
+void test("the web address registers a virtual device key and requires it after 24 hours", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const home = await mkdtemp(join(tmpdir(), "person-web-browser-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const { privateKey, publicKey } = await generateKeyPair("RS256", { extractable: true });
+  const key = { ...await exportJWK(publicKey), kid: "smoke", alg: "RS256" };
+  const operator = "operator@example.invalid";
+  const assertion = await new SignJWT({ type: "app", email: operator }).setProtectedHeader({ alg: "RS256", kid: key.kid })
+    .setIssuer(`https://${ACCESS_TEAM_DOMAIN}`).setAudience(ACCESS_AUDIENCE_TAG).setExpirationTime("1h").sign(privateKey);
+  const origin = `https://${["cairn", "example", "invalid"].join(".")}`;
+  const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
+  let now = Date.now();
+  const saved: string[] = [];
+  const handle = await startHandshakeTestSidecar({ ...config, allowedOrigins: [origin], access: { ...config.access!, operatorEmail: operator } }, {
+    accessKeySet: createLocalJWKSet({ keys: [key] }), personWebOrigin: origin,
+    localSignIns: { path: join(home, LOCAL_SIGN_IN_FILE_NAME), personCheckPath: join(home, PERSON_CHECK_FILE_NAME), now: () => now },
+    providerKeys: { onDiagnostic: context.diagnostic.bind(context), dispatch: (request, live) => {
+      assert.ok(live() && request.op === "add");
+      saved.push(request.key);
+      return Promise.resolve({ status: "added", fingerprint: "a".repeat(64) });
+    } },
+  });
+  context.after(() => closeTestSidecar(handle));
+  const browser = await chromium.launch({ headless: true, env: { HOME: home, TMPDIR: home, PATH: process.env.PATH } });
+  context.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route(`${origin}/**`, async route => {
+    const request = route.request();
+    if (request.isNavigationRequest()) return route.fulfill({ contentType: "text/html", body: "<title>Cairn device check</title>" });
+    const response = await route.fetch({ url: `http://localhost:${handle.address.port}${new URL(request.url()).pathname}`,
+      headers: { ...request.headers(), origin, "cf-access-jwt-assertion": assertion } });
+    await route.fulfill({ response });
+  });
+  await page.goto(origin);
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", { options: {
+    protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true,
+  } });
+  const post = (path: string, body: object, proof?: object) => page.evaluate(async ({ path, body, proof, header }) => {
+    const response = await fetch(path, { method: "POST", headers: { "content-type": "application/json",
+      ...(proof === undefined ? {} : { [header]: JSON.stringify(proof) }) }, body: JSON.stringify(body) });
+    return { status: response.status, reply: await response.json() as { outcome: string; id: string; options: object } };
+  }, { path, body, proof, header: PERSON_CHECK_PROOF_HEADER });
+  const input = { op: "add", balancer: "gemini", key: "f".repeat(38) };
+  const { personCheckContentDigest } = await import("../src/person-check-http.ts");
+  const fields = { action: SAVE_PROVIDER_KEY, content: personCheckContentDigest(input) };
+  const register = { action: "register-web-key" };
+  assert.equal((await post(PERSON_CHECK_PATH, fields)).reply.outcome, "no-web-key");
+  const enrollment = (await post(PERSON_CHECK_PATH, register)).reply;
+  assert.equal(enrollment.outcome, "challenge");
+  const credential = (options: object, create: boolean) => page.evaluate(async ({ options, create }) => {
+    const value = create
+      ? await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options as PublicKeyCredentialCreationOptionsJSON) })
+      : await navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options as PublicKeyCredentialRequestOptionsJSON) });
+    return (value as PublicKeyCredential).toJSON() as object;
+  }, { options, create });
+  assert.equal((await post(PERSON_CHECK_PATH, { ...register, proof: { id: enrollment.id, response: await credential(enrollment.options, true) } })).reply.outcome, "verified");
+  assert.equal((await post(PROVIDER_KEYS_PATH, input)).status, 200);
+  now += PERSON_CHECK_WAIT_MS;
+  assert.equal((await post(PROVIDER_KEYS_PATH, input)).status, 403);
+  const question = (await post(PERSON_CHECK_PATH, fields)).reply;
+  assert.equal(question.outcome, "challenge");
+  assert.equal((await post(PROVIDER_KEYS_PATH, input, { id: question.id, response: await credential(question.options, false) })).status, 200);
+  assert.equal(saved.length, 2);
 });

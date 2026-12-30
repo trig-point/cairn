@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp,
+import { PERSON_CHECK_PATH, PERSON_CHECK_UNCHANGED, PERSON_CHECK_WEB_KEY_MISSING, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp,
   GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH,
   LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH } from "@cairn/contract";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
@@ -43,7 +43,7 @@ async function servePage(route: Route, path: string): Promise<void> {
 }
 
 /** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
-async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean; local?: "person" | "passphrase" | "refused" }) {
+async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean; missingPersonKey?: boolean; local?: "person" | "passphrase" | "refused" }) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const tab = await browser.newPage();
@@ -110,6 +110,7 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     const json = (status: number, body: object) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
     const local = host.local === undefined ? undefined : serveLocal(route, path, host.local);
     if (local !== undefined) return local;
+    if (path === PERSON_CHECK_PATH) return json(200, { outcome: host.missingPersonKey ? "no-web-key" : "not-local" });
     if (path === GITHUB_APP_STATUS_PATH) {
       // As the real host: it has no key to ask GitHub about the workflow app.
       const statuses = host.apps.map(({ kind, appId }) => kind === "checks" ? { appId, status: "selected", url: page } : { appId, status: "unverified", url: pushPage });
@@ -515,4 +516,21 @@ void test("a list with an unreadable vault says so instead of having no apps", {
   assert.equal(await section.getByText("No GitHub apps").count(), 0);
   assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isDisabled(), true);
   assert.equal(await form(PUSH).getByRole("button", { name: "Create GitHub app" }).isEnabled(), true);
+});
+
+
+void test("cancelling GitHub app confirmation keeps the app and shows what happened", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab, row, section, posts } = await open(context, { apps: [app], missingPersonKey: true });
+  await tab.goto(`${ORIGIN}/settings`);
+  await row(app).getByRole("button", { name: "Remove" }).click();
+  const confirm = row(app).getByRole("button", { name: "Confirm removal" });
+  await confirm.click();
+  const dialog = tab.getByRole("dialog", { name: "Confirm removing this GitHub app." });
+  assert.equal(await dialog.getByRole("status").textContent(), PERSON_CHECK_WEB_KEY_MISSING);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  const notice = section.getByText(PERSON_CHECK_UNCHANGED, { exact: true }).or(section.getByText("Removed", { exact: true }));
+  assert.equal(await notice.textContent(), PERSON_CHECK_UNCHANGED);
+  assert.deepEqual(posts, []);
+  assert.equal(await row(app).count(), 1);
+  await tab.waitForFunction(() => document.activeElement?.textContent === "Confirm removal");
 });

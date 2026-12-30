@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { inspect } from "node:util";
-import { CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAppListSchema, githubWorkflowAppVaultSchema } from "@cairn/contract";
+import { PERSON_CHECK_UNCHANGED, CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAppListSchema, githubWorkflowAppVaultSchema } from "@cairn/contract";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
 import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes, installedCheckRepositories } from "../src/github-app.ts";
+import { openPersonChecks } from "../src/person-check.ts";
 import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, TEST_OPERATOR_ACCESS, VALID_TOKEN } from "./helpers.mts";
 
 const directory = await mkdtemp(join(tmpdir(), "cairn-github-app-test-"));
@@ -153,8 +154,8 @@ void test("GitHub app begin uses a person's address and keeps the longest name w
 void test("local Settings registers the workflow callback and saves both kinds of GitHub app", async () => {
   const origin = "http://localhost:4319";
   const verifier = {
-    localSignIn: true, ownOrigin: () => origin, ownAddress: () => origin,
-    verify: () => Promise.resolve({ kind: "identity" as const, email: TEST_OPERATOR_ACCESS.email, operatorAccess: TEST_OPERATOR_ACCESS }),
+    localSignIn: true as const, personChecks: openPersonChecks(join(directory, "local-person.json"), Date.now, undefined, true), ownOrigin: () => origin, ownAddress: () => origin,
+    verify: () => Promise.resolve({ kind: "identity" as const, email: TEST_OPERATOR_ACCESS.email, operatorAccess: { ...TEST_OPERATOR_ACCESS, localOwnerId: "owner" } }),
   };
   await using({ verifier, ownOrigin: origin }, async ({ send, begin, finish }) => {
     const pushed = await send({ operation: "begin", owner: "trig-point", kind: "workflow-push" });
@@ -170,9 +171,9 @@ void test("local Settings registers the workflow callback and saves both kinds o
 
 function expiringLocalOperator() {
   const origin = "http://localhost:4319";
-  const operatorAccess = { ...TEST_OPERATOR_ACCESS };
+  const operatorAccess = { ...TEST_OPERATOR_ACCESS, localOwnerId: "owner" };
   const verifier = {
-    localSignIn: true, ownOrigin: () => origin, ownAddress: () => origin,
+    localSignIn: true as const, personChecks: openPersonChecks(join(directory, "local-person.json"), Date.now, undefined, true), ownOrigin: () => origin, ownAddress: () => origin,
     verify: () => Promise.resolve({ kind: "identity" as const, email: operatorAccess.email, operatorAccess }),
   };
   return { options: { verifier, ownOrigin: origin }, end: () => { operatorAccess.expiresAt = 0; } };
@@ -663,3 +664,25 @@ void test("GitHub app finish with an unreadable vault asks GitHub nothing and ke
   assert.equal((await finish(state)).status, 200);
   assert.equal(exchanges(), 1);
 }));
+
+
+void test("GitHub app begin and removal require the active key while finish uses its begin mark", async () => {
+  const path = join(directory, "web-person.json");
+  const access = { ...TEST_OPERATOR_ACCESS, assertion: "operator-sign-in" };
+  const verifier = { personWebOrigin: ALLOWED_ORIGIN, personChecks: openPersonChecks(path, Date.now, undefined, false, ALLOWED_ORIGIN),
+    verify: () => Promise.resolve({ kind: "identity" as const, email: access.email, operatorAccess: access }) };
+  await using({ verifier, ownOrigin: ALLOWED_ORIGIN }, async ({ begin, send, finish, saved, exchanges }) => {
+    const mark = await begin();
+    await writeFile(path, JSON.stringify({ version: 1, everActive: true, keys: [{
+      id: "id", rpId: new URL(ALLOWED_ORIGIN).hostname, publicKey: "key", counter: 0,
+    }], events: [] }));
+    assert.equal((await finish("unknown")).status, 409);
+    assert.equal(exchanges(), 0);
+    assert.equal((await finish(mark)).status, 200);
+    assert.equal(exchanges(), 1);
+    const refused = { status: 403, body: { error: PERSON_CHECK_UNCHANGED } };
+    assert.deepEqual(await send({ operation: "begin", kind: "checks", owner: "other" }), refused);
+    assert.deepEqual(await send({ operation: "remove", appId: 77 }), refused);
+    assert.equal(saved.state.writes.length, 1);
+  });
+});

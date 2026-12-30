@@ -39,7 +39,8 @@ const eventSignIn = ({ row }: LocalCaller) => row === undefined ? {} : {
 
 const fingerprint = (intent: Intent): string => JSON.stringify([intent.kind, intent.action, personDigest(intent.content)]);
 
-export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (message: string) => void, withoutAuthenticator = false) {
+export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (message: string) => void, withoutAuthenticator = false, webOrigin?: string) {
+  const rpId = webOrigin === undefined ? LOCAL_RP : new URL(webOrigin).hostname;
   const withState = openPersonCheckStore(path, now);
   const challenges = new Map<string, Challenge>();
   let generation = 0;
@@ -69,7 +70,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
   }
   function activeKeys(state: PersonState, intent: Intent) {
     if (intent.kind === "cancel-recovery" ? state.recoveryAt === undefined : state.recoveryAt !== undefined) return [];
-    return state.keys.filter(key => key.rpId === LOCAL_RP);
+    return state.keys.filter(key => key.rpId === rpId);
   }
   async function verify(state: PersonState, caller: LocalCaller, intent: Intent, answer?: { response: AuthenticationResponseJSON; entry: Challenge | undefined }) {
     if (answer === undefined) return REQUIRED;
@@ -100,7 +101,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     const keys = activeKeys(state, intent);
     if (keys.length === 0) return CLOSED;
     const options = await generateAuthenticationOptions({
-      rpID: LOCAL_RP, userVerification: "required", allowCredentials: keys.map(({ id }) => ({ id })), timeout: CHALLENGE_MS,
+      rpID: rpId, userVerification: "required", allowCredentials: keys.map(({ id }) => ({ id })), timeout: CHALLENGE_MS,
     });
     const id = remember(caller, fingerprint(intent), options.challenge);
     return id === undefined ? REFUSED : { outcome: "challenge", id, options } as const;
@@ -111,7 +112,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
   async function askRegistration(state: PersonState, caller: LocalCaller, binding = registration, platform = false) {
     if (!caller.live() || (state.pending !== undefined && (state.setup === undefined || now() >= state.setup.expiresAt))) return REFUSED;
     const options = await generateRegistrationOptions({
-      rpName: "Cairn", rpID: LOCAL_RP, userName: "Cairn operator", attestationType: "none", timeout: CHALLENGE_MS,
+      rpName: "Cairn", rpID: rpId, userName: "Cairn operator", attestationType: "none", timeout: CHALLENGE_MS,
       authenticatorSelection: { userVerification: "required", ...(platform ? { authenticatorAttachment: "platform" as const } : {}) },
       excludeCredentials: state.keys.map(({ id }) => ({ id })),
     });
@@ -182,6 +183,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     status: (caller: LocalCaller) => run(state => Promise.resolve(caller.live() ? personCheckStatus(state, now()) : REFUSED)),
     question: (caller: LocalCaller, action: string, content: string) => run(async state => {
       if (!caller.live()) return REFUSED;
+      if (!state.everActive && webOrigin !== undefined) return { outcome: "no-web-key", pending: state.pending !== undefined } as const;
       if (!state.everActive && withoutAuthenticator) return { outcome: "no-authenticator" } as const;
       return ask(state, caller, { kind: "write", action, content });
     }),
@@ -195,7 +197,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         if (!state.everActive) {
           checkedGeneration = generation;
           activationAt = state.pending?.activatesAt;
-          return withoutAuthenticator ? WRITTEN_UNCHECKED : NO_KEY;
+          return (withoutAuthenticator || webOrigin !== undefined) && proof === undefined ? WRITTEN_UNCHECKED : NO_KEY;
         }
         if (activeKeys(state, intent).length === 0) return CLOSED;
         const result = await verify(state, caller, intent, answer);
@@ -211,6 +213,8 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
       await write(live);
       return allowed;
     },
+    webRegistration: (caller: LocalCaller) => run(state => webOrigin !== undefined && !state.everActive && state.pending === undefined
+      ? askRegistration(state, caller, registration, true) : Promise.resolve(REFUSED)),
     registration: (caller: LocalCaller) => run(state => askRegistration(state, caller)),
     setupRegistration: (caller: LocalCaller, permit: string) => run(state => setupAllowed(state, permit)
       ? askRegistration(state, caller, registration, true) : Promise.resolve(REFUSED)),
@@ -243,20 +247,20 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         if (entry === undefined) return REFUSED;
         const additional = state.everActive && state.recoveryAt === undefined && !replacing;
         if (additional && entry.approved !== caller.signIn) return REQUIRED;
-        const immediate = permit !== undefined && setupAllowed(state, permit);
+        const immediate = webOrigin === undefined && permit !== undefined && setupAllowed(state, permit);
         if (setupOnly && !immediate) return REFUSED;
         if (state.pending !== undefined && !immediate) return REFUSED;
         const checked = await verifyRegistrationResponse({
           response: proof.response, expectedOrigin: entry.origin, expectedChallenge: entry.challenge,
-          expectedRPID: LOCAL_RP, requireUserVerification: true,
+          expectedRPID: rpId, requireUserVerification: true,
         }).catch((error: unknown) => {
           report(error);
           return undefined;
         });
         if (checked?.verified !== true || !caller.live() || now() >= entry.expiresAt) return REFUSED;
         const credential = checked.registrationInfo.credential;
-        if (state.keys.some(key => key.id === credential.id && key.rpId === LOCAL_RP)) return REFUSED;
-        const key = { id: credential.id, rpId: LOCAL_RP, publicKey: Buffer.from(credential.publicKey).toString("base64url"), counter: credential.counter };
+        if (state.keys.some(key => key.id === credential.id && key.rpId === rpId)) return REFUSED;
+        const key = { id: credential.id, rpId, publicKey: Buffer.from(credential.publicKey).toString("base64url"), counter: credential.counter };
         if (immediate && state.setup !== undefined && now() >= state.setup.expiresAt) return REFUSED;
         const registeredAt = Math.max(now(), state.events.at(-1)?.at ?? 0);
         if (additional || immediate || firstByTerminal) markActive(state, caller, key, registeredAt);

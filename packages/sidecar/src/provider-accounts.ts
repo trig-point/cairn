@@ -92,7 +92,7 @@ export function createOperatorPostHandler<
   const diagnosticName = label.toLowerCase();
 
   async function dispatchGuarded(request: IncomingMessage, input: Request, live: () => boolean) {
-    const action = config.hostMode === "local" ? guardedAction?.(input) : undefined;
+    const action = (config.hostMode === "local" || verifier?.personWebOrigin !== undefined) ? guardedAction?.(input) : undefined;
     if (action === undefined) return { result: await dispatch(input, live) };
     const header = request.headers[PERSON_CHECK_PROOF_HEADER];
     const proof = parsePersonProof(typeof header === "string" ? header : undefined);

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "@tanstack/react-router";
-import { ASK_TEXT_MAX_CHARS, fleetParentRefFromWire, fleetParentRefKey, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type InputLineRows, type OperatorAsk } from "@cairn/contract";
+import { DESIGN_DECISION_END, DESIGN_DECISION_KEEP, END_DESIGN_DECISION, ASK_TEXT_MAX_CHARS, fleetParentRefFromWire, fleetParentRefKey, REVIEW_ROUND_QUESTIONS, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH, type AskOperation, type DirectorSnapshot, type InputLineRows, type OperatorAsk } from "@cairn/contract";
 import { useSendTransport } from "../../features/send/index.ts";
 import { useLeaseTransport } from "../../features/lease/index.ts";
 import { InputLineNotice } from "../../features/agent/index.ts";
@@ -24,6 +24,7 @@ import { AskStopLane } from "./AskStopLane.tsx";
 import { Stops } from "../../features/lifted-stops/index.tsx";
 import { DesignDecisionList } from "./DesignDecisionList.tsx";
 import { preparedAnswer, runEnded } from "./askCommandModel.ts";
+import { confirmPerson } from "../../features/person-check/index.ts";
 import type { OperatorAskClient } from "../../features/transport/index.ts";
 import { AttachImageButton, AttachmentStrip, imageInputHandlers, refusePhoto } from "../../features/agent/components/PromptAttachments.tsx";
 import { DraftImageList, encodedBatch, type DraftImageSnapshot } from "../../features/send/index.ts";
@@ -381,11 +382,19 @@ function useAskWrite() {
   const { client, connection } = useAskSession();
   const queryClient = useQueryClient();
   type WriteOperation = Extract<AskOperation, { action: "answer" | "retry" }>;
-  const mutation = useMutation({ mutationFn: async ({ operation, connectionId, transport }: {
-    operation: WriteOperation; connectionId: number; transport: OperatorAskClient | undefined; saved?: () => void;
+  const mutation = useMutation({ mutationFn: async ({ operation, confirmDecision, connectionId, transport }: {
+    operation: WriteOperation; confirmDecision?: boolean; connectionId: number; transport: OperatorAskClient | undefined; saved?: () => void;
   }) => {
     if (transport?.connection() !== connectionId) throw new Error("Operator asks unavailable");
-    const result = await transport.request(operation);
+    let sent = operation;
+    if (confirmDecision && operation.action === "answer" && operation.option !== DESIGN_DECISION_KEEP) {
+      const text = operation.option === DESIGN_DECISION_END ? "Confirm ending this design decision." : "Confirm changing this design decision.";
+      const check = await confirmPerson(text, END_DESIGN_DECISION, operation);
+      if (check.kind === "cancelled") throw new Error(check.notice);
+      if (check.proof !== undefined) sent = { ...operation, personProof: check.proof };
+    }
+    if (transport.connection() !== connectionId) throw new Error("Operator asks unavailable");
+    const result = await transport.request(sent);
     if (result?.kind !== "detail") throw new Error("Answer unconfirmed");
     return result;
   }, onSuccess: (result, submitted) => {
@@ -396,8 +405,8 @@ function useAskWrite() {
     queryClient.invalidateQueries({ queryKey: [...askQueryKey(submitted.connectionId), "detail", submitted.operation.id] }),
     queryClient.invalidateQueries({ queryKey: [...askQueryKey(submitted.connectionId), "list"] }),
   ]) });
-  return { ...mutation, submit: (operation: WriteOperation, saved?: () => void) =>
-    mutation.mutate({ operation, connectionId: connection, transport: client, ...(saved === undefined ? {} : { saved }) }) };
+  return { ...mutation, submit: (operation: WriteOperation, saved?: () => void, confirmDecision = false) =>
+    mutation.mutate({ operation, confirmDecision, connectionId: connection, transport: client, ...(saved === undefined ? {} : { saved }) }) };
 }
 
 function AskDetail({ askId }: { askId: string }): React.JSX.Element {
@@ -464,7 +473,7 @@ function AskDetail({ askId }: { askId: string }): React.JSX.Element {
           if (attachments !== undefined) submitted.current = { reply, drafts };
           answer.submit({ action: "answer", id: ask.id, answer: reply, option, updatedAt: ask.updatedAt,
             ...(attachments === undefined ? {} : { attachments: [...attachments] }) },
-          () => { for (const draft of drafts) images.remove(draft.id); });
+          () => { for (const draft of drafts) images.remove(draft.id); }, ask.decision !== undefined);
         }} />
       {answer.isError && <p role="alert">{answer.error.message}</p>}
     </>}

@@ -8,6 +8,11 @@ export const PERSON_CHECK_PROOF_HEADER = "x-cairn-person-proof";
 export const PERSON_CHECK_PROOF_MAX = 4_096;
 export const SAVE_PROVIDER_KEY = "save-provider-key";
 export const SWITCH_CORPUS_APPROVAL = "switch-corpus-approval";
+export const LIFT_STOP = "lift-stop";
+export const SWITCH_START_STOPS = "switch-start-stops";
+export const CHANGE_GITHUB_APP = "change-github-app";
+export const END_DESIGN_DECISION = "end-design-decision";
+export const PERSON_CHECK_WEB_KEY_MISSING = "No device key is active for this web address.";
 export const PERSON_CHECK_NO_AUTHENTICATOR = "This computer has no device key, so Cairn uses your sign-in alone.";
 export const PERSON_CHECK_FIRST_KEY_SAVED = "Device key saved. Run cairn open to sign in.";
 export const PERSON_CHECK_REFUSED = "person-check-refused";
@@ -15,8 +20,8 @@ export const PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED = "Device key saved. Settings
 export const PERSON_CHECK_UNCHANGED = "Confirmation stopped. Nothing changed.";
 
 export type PersonCheckAnswer = Readonly<{ id: string; response: object }>;
-type PersonCheckRequest = { action: string; content: string } | { permit: string; proof?: PersonCheckAnswer };
-export type PersonCheckReply = { outcome: string; id?: unknown; options?: unknown; message?: string };
+type PersonCheckRequest = { action: string; content: string } | { action: "register-web-key"; proof?: PersonCheckAnswer } | { permit: string; proof?: PersonCheckAnswer };
+export type PersonCheckReply = { outcome: string; pending?: boolean; id?: unknown; options?: unknown; message?: string };
 
 export async function requestPersonCheck(request: PersonCheckRequest): Promise<PersonCheckReply> {
   const response = await fetch(PERSON_CHECK_PATH, {

@@ -27,9 +27,9 @@ let renderSection: typeof StartStopsSection;
 let mutationOptions: typeof StartStopsMutationOptions;
 let stopQueryKeys: typeof LiftKeys;
 let stopQueryOptions: typeof LiftedStopsQueryOptions;
-let saveStartStops: typeof SetStartStops;
+let saveStartStops: (enabled: boolean) => ReturnType<typeof SetStartStops>;
 let loadPullStops: typeof ReadPullRequestStops;
-let savePullLift: typeof LiftPullRequestStop;
+let savePullLift: (pull: PullRequestStops, why: string) => ReturnType<typeof LiftPullRequestStop>;
 
 before(async () => {
   const [stops, section, requests] = await loadWebSsrModules([
@@ -45,12 +45,14 @@ before(async () => {
     StartStopsSection: typeof StartStopsSection;
     startStopsMutationOptions: typeof StartStopsMutationOptions;
   });
+  const signedIn = () => Promise.resolve({});
+  const { setStartStops, liftPullRequestStop } = requests as { setStartStops: typeof SetStartStops; liftPullRequestStop: typeof LiftPullRequestStop };
+  saveStartStops = enabled => setStartStops(enabled, signedIn);
+  savePullLift = (pull, why) => liftPullRequestStop(pull, why, signedIn);
   ({
     liftKeys: stopQueryKeys,
     liftedStopsQueryOptions: stopQueryOptions,
-    setStartStops: saveStartStops,
     readPullRequestStops: loadPullStops,
-    liftPullRequestStop: savePullLift,
   } = requests as {
     liftKeys: typeof LiftKeys;
     liftedStopsQueryOptions: typeof LiftedStopsQueryOptions;

@@ -46,6 +46,7 @@ export type AccessVerificationOutcome =
 
 export interface AccessAssertionVerifier {
   readonly localSignIn?: true;
+  readonly personWebOrigin?: string;
   readonly personChecks?: PersonChecks;
   readonly localSignInRow?: (ownerId: string) => LocalSignInRow | undefined;
   /** The local verifier: this host's own page address, absent while another program may answer there. */
