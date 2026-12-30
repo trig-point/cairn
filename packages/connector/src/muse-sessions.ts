@@ -225,6 +225,13 @@ function usesMuseGateway(argv: readonly string[], expected: string | undefined):
 
 /** The conversation held in this pane. False means no matching Muse, undefined means unreadable. */
 export async function museBack(processInfo: unknown, options: MuseBackOptions = {}): Promise<string | false | undefined> {
+  const held = await museBackProcess(processInfo, options);
+  return typeof held === "object" ? held.sessionId : held;
+}
+
+export type MuseConversationProcess = Readonly<{ sessionId: string; pid: number }>;
+
+export async function museBackProcess(processInfo: unknown, options: MuseBackOptions = {}): Promise<MuseConversationProcess | false | undefined> {
   const conversations = museConversations(options.dataHome);
   const lock = { ...options, conversations, includeDescendants: true };
   try {
@@ -241,7 +248,7 @@ export async function museBack(processInfo: unknown, options: MuseBackOptions = 
     const filePath = join(conversations.folder, `${held.conversation}${conversations.ending}`);
     const record = JSON.parse(await readFile(filePath, { encoding: "utf8", signal: options.signal })) as { process_generation_hint?: unknown };
     return held.holderPids.some((holder) => record.process_generation_hint === `pid=${holder}`)
-      ? held.conversation : undefined;
+      ? { sessionId: held.conversation, pid } : undefined;
   } catch (error: unknown) {
     options.onDiagnostic?.("Muse conversation not confirmed.", error);
     return undefined;

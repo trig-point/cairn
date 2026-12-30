@@ -106,13 +106,14 @@ export interface RestartSubject {
   readonly startedRole?: AgentRow["startedRole"];
   /** The mode the row is marked with. */
   readonly bypass: boolean;
+  readonly livePermissionMode?: AgentRow["livePermissionMode"];
 }
 
 /** What a switch needs from a fleet row. */
 export function restartSubjectOf(row: AgentRow): RestartSubject {
   return { machine: row.machine, id: row.id, occurrenceId: row.occurrenceId, sessionId: row.sessionId, agentKind: row.agentKind,
     name: row.name, agentSwitch: row.agentSwitch, away: row.away, startedRole: row.startedRole,
-    bypass: (row.livePermissionMode ?? row.permissionMode) === "bypass" };
+    livePermissionMode: row.livePermissionMode, bypass: (row.livePermissionMode ?? row.permissionMode) === "bypass" };
 }
 
 export function beginSwitch(store: RestartStateStore, target: RestartTarget, permissionMode: AgentPermissionMode, subject: RestartSubject,
@@ -174,7 +175,21 @@ export function restartInFlight(record: RestartRecord | undefined): boolean {
 
 export type RestartStateListener = () => void;
 
-function tookEffect({ forRole, permissionMode }: RestartRecord, { bypass, startedRole }: Readonly<Pick<RestartSubject, "bypass" | "startedRole">>): boolean {
+type SwitchReading = Readonly<Pick<RestartSubject, "sessionId" | "agentSwitch" | "away" | "bypass" | "startedRole" | "livePermissionMode">>;
+
+function waitingForRole(record: RestartRecord): boolean {
+  return record.forRole !== undefined && record.shown !== true;
+}
+
+const MUSE_MODE_WAIT_MS = 15_000;
+
+function waitingForMuseSwitch(record: RestartRecord, row: SwitchReading): boolean {
+  return record.agentKind === "muse" && (row.livePermissionMode === undefined
+    || (record.switchId === undefined && row.livePermissionMode !== record.permissionMode));
+}
+
+function tookEffect({ agentKind, forRole, permissionMode }: RestartRecord, { bypass, startedRole, livePermissionMode }: SwitchReading): boolean {
+  if (agentKind === "muse") return livePermissionMode === permissionMode;
   return forRole === undefined ? bypass === (permissionMode === "bypass") : startedRole === forRole;
 }
 
@@ -193,6 +208,7 @@ function recordKey(target: Pick<RestartTarget, "nodeId" | "agentId">): string {
  */
 export class RestartStateStore {
   private readonly records = new Map<string, RestartRecord>();
+  private readonly modeWaits = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly listeners = new Set<RestartStateListener>();
   private listed: readonly RestartRecord[] = [];
 
@@ -282,7 +298,7 @@ export class RestartStateStore {
    */
   public settleSwitch(
     target: Pick<RestartTarget, "nodeId" | "agentId">,
-    row: Readonly<Pick<RestartSubject, "sessionId" | "agentSwitch" | "away" | "bypass" | "startedRole">>,
+    row: SwitchReading,
   ): Readonly<{ nodeId: string; sessionId: string }> | undefined {
     let record = this.get(target);
     const saved = row.agentSwitch;
@@ -294,27 +310,44 @@ export class RestartStateStore {
     if (record?.status !== "switching" || record.sessionId === undefined) {
       return undefined;
     }
+    const { sessionId } = record;
+    record = this.adoptLateSwitch(record, row);
     const mine = saved !== undefined && saved.id === record.switchId;
     if ((mine && saved.state !== "closed") || row.away === true || row.sessionId === null) {
       if (record.forRole !== undefined && record.shown !== true && (mine || row.away === true)) this.set({ ...record, shown: true });
       return undefined;
     }
     // A cancelled switch ended nothing, so the input of the same conversation goes back too.
-    if (mine && saved.reason === "cancelled" && row.sessionId === record.sessionId) {
+    if (mine && saved.reason === "cancelled" && row.sessionId === sessionId) {
       this.set({ ...record, status: "ended", cancelled: true });
-      return { nodeId: record.nodeId, sessionId: record.sessionId };
+      return { nodeId: record.nodeId, sessionId };
     }
-    const same = row.sessionId === record.sessionId;
-    // A permission switch is not done while its closed switch stands; a role shows for itself.
-    const done = same && (record.forRole !== undefined || !mine) && tookEffect(record, row);
+    const same = row.sessionId === sessionId;
+    if (same && !mine && waitingForMuseSwitch(record, row)) {
+      this.waitForMode(record);
+      return undefined;
+    }
+    const done = same && tookEffect(record, row) && (record.forRole !== undefined || !mine);
     if (!done) {
       // Before the list has shown a restart for the role, the row still reads as before the click.
-      if (same && !mine && record.forRole !== undefined && record.shown !== true) return undefined;
+      if (same && !mine && waitingForRole(record)) return undefined;
       this.set({ ...record, status: "ended" });
       return undefined;
     }
     this.set({ ...record, status: "restarted" });
-    return { nodeId: record.nodeId, sessionId: record.sessionId };
+    return { nodeId: record.nodeId, sessionId };
+  }
+
+  private adoptLateSwitch(record: RestartRecord, row: SwitchReading): RestartRecord {
+    const saved = row.agentSwitch;
+    if (record.agentKind !== "muse" || saved === undefined) return record;
+    if (record.switchId === undefined && (row.sessionId === null || row.sessionId === record.sessionId)
+      && saved.permissionMode === record.permissionMode) {
+      record = { ...record, switchId: saved.id };
+      this.set(record);
+    }
+    if (saved.id === record.switchId && saved.state !== "closed") this.clearModeWait(recordKey(record));
+    return record;
   }
 
   /** A lost connection drops the answer, so the row is all that tells how the switch went. */
@@ -325,13 +358,21 @@ export class RestartStateStore {
       this.set(found);
       return found;
     }
-    if (saved !== undefined || row.away === true || row.sessionId !== sessionId || !tookEffect(record, row)) return record;
+    if (saved !== undefined || row.away === true || row.sessionId !== sessionId) return record;
+    if (waitingForMuseSwitch(record, row)) {
+      const waiting: RestartRecord = { ...withoutError(record), status: "switching", sessionId };
+      this.set(waiting);
+      return waiting;
+    }
+    if (!tookEffect(record, row)) return record;
     this.set({ ...withoutError(record), status: "restarted", sessionId });
     return "restarted";
   }
 
   public clear(target: Pick<RestartTarget, "nodeId" | "agentId">): void {
-    if (this.records.delete(recordKey(target))) {
+    const key = recordKey(target);
+    this.clearModeWait(key);
+    if (this.records.delete(key)) {
       this.publish();
     }
   }
@@ -359,8 +400,27 @@ export class RestartStateStore {
     return undefined;
   }
 
+  private waitForMode(record: RestartRecord): void {
+    const key = recordKey(record);
+    if (this.modeWaits.has(key)) return;
+    const timer = setTimeout(() => {
+      const current = this.records.get(key);
+      if (current?.status === "switching") this.set({ ...current, status: "ended" });
+    }, MUSE_MODE_WAIT_MS);
+    this.modeWaits.set(key, timer);
+  }
+
+  private clearModeWait(key: string): void {
+    const timer = this.modeWaits.get(key);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.modeWaits.delete(key);
+  }
+
   private set(record: RestartRecord): void {
-    this.records.set(recordKey(record), record);
+    const key = recordKey(record);
+    if (record.status !== "switching") this.clearModeWait(key);
+    this.records.set(key, record);
     this.publish();
   }
 

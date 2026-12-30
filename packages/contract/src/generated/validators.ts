@@ -3461,6 +3461,7 @@ export const agentFeedStatusSchema = zod.object({
   "corpusApprovalEpoch": zod.string().min(1).optional(),
   "promptAttachments": zod.boolean().optional(),
   "guardedStop": zod.boolean().optional(),
+  "museSwitch": zod.boolean().optional(),
   "clearLine": zod.boolean().optional(),
   "sessionCommands": zod.boolean().optional(),
   "bypass": zod.enum(["allowed", "not-allowed"]).optional(),

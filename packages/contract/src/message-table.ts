@@ -3729,6 +3729,7 @@ export const wireMessageTable = {
       // True when the machine's connector writes images attached to a prompt. Absent means no.
       promptAttachments: { kind: "boolean", optional: true },
       guardedStop: { kind: "boolean", optional: true },
+      museSwitch: { kind: "boolean", optional: true },
       // True when the machine's connector clears a Claude input line. Absent means no.
       clearLine: { kind: "boolean", optional: true },
       sessionCommands: { kind: "boolean", optional: true },

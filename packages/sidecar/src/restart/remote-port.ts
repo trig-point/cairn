@@ -179,6 +179,7 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
   }
 
   public async readProcess(nodeId: string, paneId: string, kind: RestartableKind, conversationId?: string): ReturnType<NonNullable<RestartPort["readProcess"]>> {
+    if (kind === "muse") return undefined;
     const reading = await this.#processes.captureProcesses({ nodeId, paneId, caller: readCaller(nodeId),
       agentKind: kind, maxProcesses: 128, ...(conversationId === undefined ? {} : { conversationId }) });
     if (reading.kind !== "ok" || reading.capture.agent.kind !== "identified") return undefined;
@@ -204,9 +205,10 @@ export class RemoteRestartPort implements RestartPort, SavedSwitchPort {
   }
 
   public async promptWrapUp(nodeId: string, caller: RestartCaller, { paneId, sessionId, terminalId }: SwitchTarget,
-    text: string, link: object): Promise<SwitchPromptStep> {
+    text: string, link: object, kind: RestartableKind): Promise<SwitchPromptStep> {
     const step = await this.#write(nodeId, caller, "agent.prompt",
-      { paneId, text, verifySubmission: true, composerGuard: true, inputLineCheck: true, expectedAgent: { sessionId, terminalId } },
+      { paneId, text, verifySubmission: true, composerGuard: true, inputLineCheck: true, expectedAgent: { sessionId, terminalId },
+        ...(kind === "muse" ? { requireEmptyInputLine: true as const } : {}) },
       this.#options.callDeadlineMs, link);
     // No reading of the box is no proof that the message was taken.
     return step.kind === "done" ? { kind: "done", submission: step.submission ?? "unconfirmed" } : step;
