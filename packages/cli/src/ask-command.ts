@@ -107,13 +107,12 @@ async function postText({ "body-file": bodyFile, crew, title, option, id, file }
 async function inheritedPane(checkPane: PaneCheck, progress: ProgressContext["progress"]): Promise<string | undefined> {
   const caller = callerPane(process.env);
   if ("refusal" in caller) {
-    if (caller.refusal !== "no-pane-id") console.error(`cairn ask: pane not used. ${CALLER_PANE_REFUSALS[caller.refusal]}`);
-    return undefined;
+    if (caller.refusal === "no-pane-id") return undefined;
+    throw new Error(CALLER_PANE_REFUSALS[caller.refusal]);
   }
   const refused = await installWait({ progress, elapsed: true }, "checking the pane", admissionClock, () => checkPane(caller.paneId));
   if (refused === undefined) return caller.paneId;
-  console.error(`cairn ask: pane not used. ${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
-  return undefined;
+  throw new Error(`${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
 }
 
 type UpdateFlags = AskTextFlags & CommandFlags & { "review-round"?: string | undefined; "review-answer"?: string[] | undefined; ticket?: string | undefined; pane?: string | undefined };

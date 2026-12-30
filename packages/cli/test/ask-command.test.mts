@@ -30,6 +30,8 @@ async function lanePlane(context: TestContext, options: Pick<FakePlaneOptions, "
     await writeFile(path, JSON.stringify(value), { mode: 0o600 });
   }
   process.env = { ...process.env, ...environment };
+  delete process.env.HERDR_PANE_ID;
+  delete process.env.CLAUDE_JOB_DIR;
   return { plane, root };
 }
 void test("ask post validates IDs", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
@@ -480,26 +482,33 @@ void test("ask post sends an inherited pane only when it is confirmed, and says 
   delete process.env.CLAUDE_JOB_DIR;
   async function post(checkPane: PaneCheck | undefined, ...flags: string[]) {
     errors.mock.resetCalls();
+    const before = plane.received.length;
     const code = await runAskCommand(["post", "--crew", "build", "--title", "Plan?", "--body-file", body, ...flags], undefined, "ask", checkPane === undefined ? {} : { checkPane });
-    const last = plane.received.filter(message => message.type === "operator.ask.request").at(-1)!.operation;
-    return { code, pane: last.action === "post" ? last.pane : "not a post", said: errors.mock.calls.map(call => String(call.arguments[0])).join("\n") };
+    const sent = plane.received.slice(before).filter(message => message.type === "operator.ask.request");
+    const last = sent.at(-1)?.operation;
+    return { code, sent: sent.length, pane: last?.action === "post" ? last.pane : undefined, said: errors.mock.calls.map(call => String(call.arguments[0])).join("\n") };
   }
   const confirmed = await post(() => Promise.resolve(undefined));
-  assert.deepEqual([confirmed.code, confirmed.pane], [0, "w1:p1"]);
+  assert.deepEqual([confirmed.code, confirmed.sent, confirmed.pane], [0, 1, "w1:p1"]);
   assert.match(confirmed.said, /the answer may be typed into pane w1:p1\. Check with: cairn ask get /u);
   const refused = await post(() => Promise.resolve({ refusal: "not-in-pane" }));
-  assert.deepEqual([refused.code, refused.pane], [0, undefined]);
-  assert.match(refused.said, /pane not used\. Herdr does not show this session in the pane it names/u);
-  assert.match(refused.said, /the answer will not be typed in\. Read it with: cairn ask get /u);
+  assert.deepEqual([refused.code, refused.sent], [1, 0]);
+  assert.match(refused.said, /cairn ask: Herdr does not show this session in the pane it names/u);
   // The real check: this machine's scratch config has no Herdr to ask.
   const unchecked = await post(undefined);
-  assert.deepEqual([unchecked.code, unchecked.pane], [0, undefined]);
-  assert.match(unchecked.said, /pane not used\. Cairn could not check this session's pane with Herdr.* \(/u);
+  assert.deepEqual([unchecked.code, unchecked.sent], [1, 0]);
+  assert.match(unchecked.said, /cairn ask: Cairn could not check this session's pane with Herdr.* \(/u);
   const named = await post(() => Promise.resolve({ refusal: "not-in-pane" }), "--pane", "w9:p9");
-  assert.deepEqual([named.code, named.pane], [0, "w9:p9"]);
+  assert.deepEqual([named.code, named.sent, named.pane], [0, 1, "w9:p9"]);
   process.env.CLAUDE_JOB_DIR = join(root, "job");
   const background = await post(() => Promise.resolve(undefined));
-  assert.deepEqual([background.code, background.pane], [0, undefined]);
+  assert.deepEqual([background.code, background.sent], [1, 0]);
+  assert.match(background.said, /cairn ask: This session has a Claude background session's environment/u);
+  delete process.env.CLAUDE_JOB_DIR;
+  delete process.env.HERDR_PANE_ID;
+  const alertOnly = await post(undefined);
+  assert.deepEqual([alertOnly.code, alertOnly.sent, alertOnly.pane], [0, 1, undefined]);
+  assert.match(alertOnly.said, /the answer will not be typed in\. Read it with: cairn ask get /u);
 });
 void test("ask post --file sends the file's text as written, repeats as the same ask, and names a wrong field", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
   const { plane, root } = await lanePlane(context, { askReplies: receiptHost(new Map()) });

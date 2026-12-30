@@ -103,3 +103,56 @@ void test("on Windows the parents end at a process that started after its child,
     assert.ok(read.cut instanceof Error);
   }
 });
+
+void test("CAI-7961: a Windows broken parent chain accepts a shared console with the pane shell, refuses a different console, and skips fallback on a normal chain", { timeout }, async context => {
+  const [early, later, latest] = ["2026-01-05T10:00:00.0000000Z", "2026-01-05T10:00:01.0000000Z", "2026-01-05T10:00:02.0000000Z"];
+  const rows = [
+    { pid: 50, parent: 40, started: latest }, // node.exe -> cmd.exe -> exited timeout.exe (35)
+    { pid: 40, parent: 35, started: later },
+    { pid: 25, parent: 20, started: later },  // descendant of pane shell 20 on the same ConPTY
+    { pid: 20, parent: 10, started: early },  // pane shell
+  ];
+  const { environment } = await herdr(context, pane({ shell_pid: 20 }));
+
+  const sharedDirect = createPaneCheck(environment, {
+    selfPid: 50,
+    read: () => Promise.resolve({ pids: new Set([50, 40]), exitedParent: true, rows, consolePids: new Set([50, 40, 20]) }),
+  });
+  assert.equal(await sharedDirect(PANE), undefined, "shared console with shell_pid passes");
+
+  const sharedDescendant = createPaneCheck(environment, {
+    selfPid: 50,
+    read: () => Promise.resolve({ pids: new Set([50, 40]), exitedParent: true, rows, consolePids: new Set([50, 25]) }),
+  });
+  assert.equal(await sharedDescendant(PANE), undefined, "shared console with live descendant of shell_pid passes");
+
+  const spoofedPane = createPaneCheck(environment, {
+    selfPid: 50,
+    read: () => Promise.resolve({ pids: new Set([50, 40]), exitedParent: true, rows, consolePids: new Set([50, 40, 999]) }),
+  });
+  assert.deepEqual(await spoofedPane(PANE), { refusal: "not-in-pane" }, "broken chain without shared console is refused");
+
+  const detached = createPaneCheck(environment, {
+    selfPid: 50,
+    read: () => Promise.resolve({ pids: new Set([50, 40]), exitedParent: true, rows, consolePids: new Set([20]) }),
+  });
+  assert.deepEqual(await detached(PANE), { refusal: "not-in-pane" }, "console list without selfPid is refused");
+
+  const pidReused = createPaneCheck(environment, {
+    selfPid: 50,
+    read: () => Promise.resolve({ pids: new Set([50, 40]), exitedParent: false, rows, consolePids: new Set([50, 20]) }),
+  });
+  assert.deepEqual(await pidReused(PANE), { refusal: "not-in-pane" }, "non-exited stop does not use console fallback");
+
+  const normalChain = createPaneCheck(environment, {
+    selfPid: 50,
+    read: () => Promise.resolve({ pids: new Set([50, 40, 20]), exitedParent: true, rows, consoleCut: new Error("console unread") }),
+  });
+  assert.equal(await normalChain(PANE), undefined, "normal parent chain passes without consulting console fallback");
+
+  const consoleFailed = createPaneCheck(environment, {
+    selfPid: 50,
+    read: () => Promise.resolve({ pids: new Set([50, 40]), exitedParent: true, rows, consolePids: new Set(), consoleCut: new Error("console unread") }),
+  });
+  assert.deepEqual(await consoleFailed(PANE), { refusal: "pane-unchecked", cause: "parents-unread" }, "console read failure reports pane-unchecked");
+});
