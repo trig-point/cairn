@@ -7,7 +7,6 @@ import { openWalStore } from "./director-inbox.ts";
 const USER_AGENT = "limit-reset-reader";
 const MINUTE_MS = 60_000;
 const HOUR = 60 * MINUTE_MS;
-export const RESET_NEWS_ROUND_MS = HOUR;
 const MAX_BYTES = 128 * 1024;
 
 type SourceId = keyof typeof RESET_NEWS_SOURCES;
@@ -328,10 +327,10 @@ export class ResetNews {
   }
 
   nextPollDelay(): number {
-    if (this.providers.length === 0 || this.database === undefined || this.stop.signal.aborted) return RESET_NEWS_ROUND_MS;
+    if (this.providers.length === 0 || this.database === undefined || this.stop.signal.aborted) return HOUR;
     const due = this.database.prepare("SELECT min(due) AS due FROM sources").get()?.due;
-    if (typeof due !== "number") return RESET_NEWS_ROUND_MS;
-    return Math.max(1000, Math.min(RESET_NEWS_ROUND_MS, due - (this.options.now ?? Date.now)()));
+    if (typeof due !== "number") return HOUR;
+    return Math.max(1000, Math.min(HOUR, due - (this.options.now ?? Date.now)()));
   }
 
   close(): void {
