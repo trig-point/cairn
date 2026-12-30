@@ -1,0 +1,413 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { isoCBOR } from "@simplewebauthn/server/helpers";
+import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { IncomingMessage } from "node:http";
+import { Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME } from "@cairn/contract";
+import type { AccessAssertionVerifier } from "../src/access/index.ts";
+import { openPersonChecks, type LocalCaller } from "../src/person-check.ts";
+import { localPersonCaller, requirePersonFor } from "../src/person-check-http.ts";
+import { openLocalSignIns } from "../src/local-sign-in.ts";
+import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
+import { openPersonCheckStore, savePersonSetupPermit, type PersonState } from "../src/person-check-store.ts";
+
+const HOUR = 60 * 60_000;
+const ORIGIN = "http://localhost:8319";
+const ACTION = "save-key";
+const ASSERTION_TYPE = "webauthn.get";
+const CONTENT = JSON.stringify({ slot: "operator" });
+const hash = (input: string | Buffer) => createHash("sha256").update(input).digest();
+const clientData = (type: string, challenge: string, origin = ORIGIN) => Buffer.from(JSON.stringify({ type, challenge, origin }));
+
+function softwareKey() {
+  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const { x: xCoordinate, y: yCoordinate } = publicKey.export({ format: "jwk" });
+  assert.ok(xCoordinate && yCoordinate);
+  const coseKey = isoCBOR.encode(new Map<number, number | Uint8Array>([
+    [1, 2], [3, -7], [-1, 1], [-2, Buffer.from(xCoordinate, "base64url")], [-3, Buffer.from(yCoordinate, "base64url")],
+  ]));
+  const credentialId = randomBytes(16);
+  const id = credentialId.toString("base64url");
+  const key = { id, rpId: "localhost", publicKey: Buffer.from(coseKey).toString("base64url"), counter: 0 };
+  const headers = { id, rawId: id, type: "public-key", clientExtensionResults: {} } as const;
+  function data(flags: number, counter = 0) {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32BE(counter);
+    return Buffer.concat([hash(key.rpId), Buffer.from([flags]), bytes]);
+  }
+  return {
+    key,
+    assertion(challenge: string, origin = ORIGIN, verified = true, counter = 0): AuthenticationResponseJSON {
+      const client = clientData(ASSERTION_TYPE, challenge, origin);
+      const authenticatorData = data(verified ? 0x05 : 0x01, counter);
+      const signature = sign("sha256", Buffer.concat([authenticatorData, hash(client)]), privateKey);
+      return { ...headers, response: {
+        authenticatorData: authenticatorData.toString("base64url"),
+        clientDataJSON: client.toString("base64url"), signature: signature.toString("base64url"),
+      } };
+    },
+    registration(challenge: string, verified = true): RegistrationResponseJSON {
+      const attested = Buffer.concat([data(verified ? 0x45 : 0x41), Buffer.alloc(16), Buffer.from([0, credentialId.length]), credentialId, coseKey]);
+      const attestation = isoCBOR.encode(new Map<string, string | Uint8Array | Map<string, never>>([
+        ["fmt", "none"], ["authData", attested], ["attStmt", new Map<string, never>()],
+      ]));
+      return { ...headers, response: {
+        attestationObject: Buffer.from(attestation).toString("base64url"),
+        clientDataJSON: clientData("webauthn.create", challenge).toString("base64url"),
+      } };
+    },
+  };
+}
+
+const key = softwareKey().key;
+
+async function fixture(context: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "person-check-test-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, PERSON_CHECK_FILE_NAME);
+  const time = { value: Date.now() };
+  const open = () => openPersonChecks(path, () => time.value);
+  const request = new IncomingMessage(new Socket());
+  request.headers.origin = ORIGIN;
+  const access = { email: "local", localOwnerId: "first-browser", expiresAt: Date.now() + 48 * HOUR };
+  const verifier = (): AccessAssertionVerifier => ({
+    localSignIn: true, ownOrigin: () => ORIGIN, personChecks: open(),
+    verify: () => Promise.resolve({ kind: "identity", email: access.email, operatorAccess: access }),
+  });
+  const caller: LocalCaller = {
+    origin: ORIGIN, signIn: access.localOwnerId, live: () => true,
+    row: { ownerId: access.localOwnerId, browser: "Chrome on macOS", createdAt: time.value, usedAt: time.value },
+  };
+  const seed = (state: Omit<PersonState, "version">) => writeFile(path, JSON.stringify({ version: 1, ...state }));
+  return { path, latch: join(directory, PERSON_CHECK_LATCH_FILE_NAME), time, open, request, verifier, caller, seed };
+}
+
+void test("a program is refused and a live browser writes unchecked on an unconfigured host", async context => {
+  const host = await fixture(context);
+  const write = context.mock.fn(() => Promise.resolve());
+  host.request.headers.authorization = "Bearer program";
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "refused" });
+  assert.equal(write.mock.callCount(), 0);
+  delete host.request.headers.authorization;
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
+  assert.equal(write.mock.callCount(), 1);
+});
+
+void test("a damaged check file refuses writes and names the file", async context => {
+  const host = await fixture(context);
+  const verifier = host.verifier();
+  for (const contents of ["", "{}", '{"version":1,"everActive":false,"keys":[null],"events":[]}']) {
+    await writeFile(host.path, contents);
+    assert.deepEqual(await requirePersonFor(host.request, verifier, ACTION, CONTENT, undefined, assert.fail), {
+      outcome: "damaged", message: `Move damaged ${PERSON_CHECK_FILE_NAME} aside, then run cairn host-state restore <saved folder>.`,
+    });
+  }
+});
+
+void test("an unreadable check file asks to restore access", async context => {
+  const host = await fixture(context);
+  await mkdir(host.path);
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail), {
+    outcome: "unavailable", message: `Restore access to ${PERSON_CHECK_FILE_NAME}, then try again.`,
+  });
+});
+
+void test("a live sign-in can cancel a pending replacement without ending recovery", async context => {
+  const host = await fixture(context);
+  const recoveryAt = host.time.value;
+  const authenticator = softwareKey();
+  await host.seed({
+    everActive: true, keys: [authenticator.key], recoveryAt, pending: { key: { ...key, id: "replacement" }, activatesAt: recoveryAt + 24 * HOUR },
+    events: [{ kind: "recovery", at: recoveryAt }, { kind: "registered", at: recoveryAt }],
+  });
+  const other = { ...host.caller, signIn: "other-browser" };
+  const checks = host.open();
+  const question = await checks.cancellationQuestion(host.caller);
+  assert.equal(question.outcome, "challenge");
+  assert.deepEqual(await checks.cancel(other), { outcome: "verified" });
+  const status = await checks.status(other);
+  assert.ok("notices" in status);
+  assert.equal(status.recoveryAt, recoveryAt);
+  assert.equal(status.activatesAt, undefined);
+  assert.equal(status.notices.at(-1)?.kind, "cancelled");
+  assert.deepEqual(await checks.write(other, ACTION, CONTENT, undefined, assert.fail), { outcome: "closed" });
+  const proof = { id: question.id, response: authenticator.assertion(question.options.challenge) };
+  assert.deepEqual(await checks.cancel(host.caller, proof), { outcome: "verified" });
+});
+
+void test("pending first key writes unchecked until its saved deadline even after a restart and a clock setback", async context => {
+  const host = await fixture(context);
+  const registeredAt = host.time.value;
+  const activatesAt = registeredAt + 24 * HOUR;
+  await host.seed({ everActive: false, keys: [], pending: { key, activatesAt }, events: [{ kind: "registered", at: registeredAt }] });
+  const write = context.mock.fn(() => Promise.resolve());
+  host.time.value = activatesAt - 1;
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
+  host.time.value = registeredAt - 1;
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
+  host.time.value = activatesAt;
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail), { outcome: "required" });
+  assert.equal(write.mock.callCount(), 2);
+});
+
+void test("a different live sign-in can cancel first enrollment and the notice lasts seven days", async context => {
+  const host = await fixture(context);
+  const cancelledAt = host.time.value;
+  await host.seed({
+    everActive: false, keys: [], pending: { key, activatesAt: cancelledAt + 24 * HOUR },
+    events: [{ kind: "registered", at: cancelledAt }],
+  });
+  const other = { ...host.caller, signIn: "other-browser" };
+  assert.deepEqual(await host.open().cancel(other), { outcome: "verified" });
+  host.time.value = cancelledAt + 7 * 24 * HOUR - 1;
+  const during = await host.open().status(other);
+  assert.ok("notices" in during);
+  assert.equal(during.notices.at(-1)?.kind, "cancelled");
+  assert.equal(during.notices.at(-1)?.at, cancelledAt);
+  assert.equal(during.activatesAt, undefined);
+  host.time.value += 1;
+  const after = await host.open().status(other);
+  assert.ok("notices" in after);
+  assert.deepEqual(after.notices, []);
+  assert.match(await readFile(host.path, "utf8"), /"kind":"cancelled"/u);
+});
+
+void test("starting recovery closes writes immediately and keeps the old key for cancellation", async context => {
+  const host = await fixture(context);
+  await host.seed({ everActive: true, keys: [key], events: [{ kind: "activated", at: host.time.value }] });
+  assert.deepEqual(await host.open().recover(host.caller), { outcome: "verified" });
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail), { outcome: "closed" });
+  assert.equal((await host.open().cancellationQuestion(host.caller)).outcome, "challenge");
+  const status = await host.open().status(host.caller);
+  assert.ok("notices" in status);
+  assert.deepEqual(status.notices.at(-1), { kind: "recovery", at: host.time.value, signIn: host.caller.row });
+});
+
+void test("first setup writes a private permit hash once and never replaces the existing state", async context => {
+  const host = await fixture(context);
+  const permit = await savePersonSetupPermit(host.path, host.time.value);
+  const prior = await readFile(host.path, "utf8");
+  assert.ok(permit.length > 0);
+  assert.ok(!prior.includes(permit));
+  if (process.platform !== "win32") assert.equal((await stat(host.path)).mode & 0o777, 0o600);
+  await assert.rejects(savePersonSetupPermit(host.path, host.time.value + HOUR));
+  assert.equal(await readFile(host.path, "utf8"), prior);
+});
+
+void test("real assertions authorize one live write for the bound action, content and address", async context => {
+  const host = await fixture(context);
+  const authenticator = softwareKey();
+  await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
+  const checks = host.open();
+  const write = context.mock.fn(() => Promise.resolve());
+  const cases = [
+    { name: "right answer", expected: "verified" },
+    { name: "other action", action: "lift-stop" },
+    { name: "other content", content: "different" },
+    { name: "other signed address", origin: "http://localhost:8320" },
+    { name: "other caller address", caller: { ...host.caller, origin: "http://localhost:8320" } },
+    { name: "other sign-in", caller: { ...host.caller, signIn: "other" } },
+    { name: "too late", late: true },
+    { name: "ended sign-in", caller: { ...host.caller, live: () => false } },
+    { name: "no person verification", verified: false },
+  ] as const;
+  for (const scenario of cases) {
+    const question = await checks.question(host.caller, ACTION, CONTENT);
+    assert.equal(question.outcome, "challenge");
+    const proof = { id: question.id, response: authenticator.assertion(question.options.challenge,
+      "origin" in scenario ? scenario.origin : ORIGIN, !("verified" in scenario)) };
+    if ("late" in scenario) host.time.value += HOUR;
+    const result = await checks.write("caller" in scenario ? scenario.caller : host.caller,
+      "action" in scenario ? scenario.action : ACTION, "content" in scenario ? scenario.content : CONTENT, proof, write);
+    assert.equal(result.outcome, "expected" in scenario ? scenario.expected : "refused", scenario.name);
+    assert.deepEqual(await checks.write(host.caller, ACTION, CONTENT, proof, write), { outcome: "refused" }, "used twice");
+  }
+  assert.equal(write.mock.callCount(), 1);
+});
+
+void test("a first key waits without a permit and a refused registration preserves the permit", async context => {
+  const host = await fixture(context);
+  const permit = await savePersonSetupPermit(host.path, host.time.value);
+  const checks = host.open();
+  assert.ok(host.caller.row);
+  const caller = { ...host.caller, row: { ...host.caller.row, createdAt: host.time.value + 0.5 } };
+  async function register(setupPermit?: string, verified = true) {
+    const question = await checks.registration(caller);
+    assert.equal(question.outcome, "challenge");
+    return checks.register(caller, {
+      id: question.id, response: softwareKey().registration(question.options.challenge, verified),
+    }, setupPermit);
+  }
+  assert.deepEqual(await register(), { outcome: "verified" });
+  const pending = await checks.status(caller);
+  assert.ok("activatesAt" in pending);
+  assert.equal(pending.activatesAt, host.time.value + 24 * HOUR);
+  assert.deepEqual(pending.notices[0]?.signIn, caller.row);
+  assert.deepEqual(await register(permit, false), { outcome: "refused" });
+  assert.deepEqual(await register(permit), { outcome: "verified" });
+  assert.equal(await readFile(host.latch, "utf8"), "");
+  const activated = await checks.status(caller);
+  assert.ok("keyCount" in activated);
+  assert.equal(activated.keyCount, 1);
+  assert.equal(activated.activatesAt, undefined);
+  assert.deepEqual(activated.notices.map(event => event.kind), ["registered", "cancelled", "activated"]);
+  assert.deepEqual(activated.notices.at(-1)?.signIn, caller.row);
+  assert.deepEqual(await register(permit), { outcome: "required" }, "second key requires approval");
+});
+
+void test("a saved key recreates the latch and missing person state is refused", async context => {
+  const host = await fixture(context);
+  const signInPath = join(host.path, "..", LOCAL_SIGN_IN_FILE_NAME);
+  const token = randomBytes(32).toString("base64url");
+  await writeFile(signInPath, JSON.stringify({ version: 1, signIns: [{
+    ownerId: host.caller.signIn, browser: "Chrome on macOS", tokenHash: hash(token).toString("hex"),
+    createdAt: host.time.value, usedAt: host.time.value,
+  }] }));
+  const open = () => openLocalSignIns({
+    path: signInPath, personCheckPath: host.path, authToken: undefined,
+    origin: () => ORIGIN, address: () => ORIGIN, claim: () => Promise.resolve(undefined),
+  });
+  const signIns = await open();
+  host.request.headers[LOCAL_SIGN_IN_HEADER] = token;
+  const caller = await localPersonCaller(host.request, signIns.verifier);
+  assert.ok(caller);
+  assert.deepEqual(await signIns.verifier.personChecks?.question(caller, ACTION, CONTENT), { outcome: "no-key" });
+  await host.seed({ everActive: true, keys: [key], events: [] });
+  assert.equal((await signIns.verifier.personChecks?.question(caller, ACTION, CONTENT))?.outcome, "challenge");
+  assert.equal(await readFile(host.latch, "utf8"), "");
+  if (process.platform !== "win32") assert.equal((await stat(host.latch)).mode & 0o777, 0o600);
+  await signIns.close();
+  await rm(host.path);
+  const restarted = await open();
+  context.after(() => restarted.close());
+  const result = await requirePersonFor(host.request, restarted.verifier, ACTION, CONTENT, undefined, assert.fail);
+  assert.equal(result.outcome, "damaged");
+  assert.ok("message" in result && result.message.includes(PERSON_CHECK_LATCH_FILE_NAME));
+  assert.ok("message" in result && result.message.includes("backup made after key activation"));
+});
+
+void test("an activation latch refuses writes after restoring pre-activation state", async context => {
+  const host = await fixture(context);
+  await writeFile(host.latch, "");
+  await host.seed({ everActive: false, keys: [], events: [] });
+  const result = await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail);
+  assert.equal(result.outcome, "damaged");
+  assert.ok("message" in result && result.message.includes(PERSON_CHECK_LATCH_FILE_NAME));
+  assert.ok("message" in result && result.message.includes("backup made after key activation"));
+});
+
+void test("an unreadable activation latch asks to restore access to the latch", async context => {
+  const host = await fixture(context);
+  await mkdir(host.latch);
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail), {
+    outcome: "unavailable", message: `Restore access to ${PERSON_CHECK_LATCH_FILE_NAME}, then try again.`,
+  });
+});
+
+void test("a hanging guarded write leaves the person-check queue free for questions and recovery", { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
+  const host = await fixture(context);
+  const authenticator = softwareKey();
+  await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
+  const checks = host.open();
+  const question = await checks.question(host.caller, ACTION, CONTENT);
+  assert.equal(question.outcome, "challenge");
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const writing = checks.write(host.caller, ACTION, CONTENT,
+    { id: question.id, response: authenticator.assertion(question.options.challenge) }, () => {
+      started.resolve();
+      return finish.promise;
+    });
+  context.signal.addEventListener("abort", () => finish.resolve(), { once: true });
+  await started.promise;
+  try {
+    assert.equal((await checks.question(host.caller, ACTION, CONTENT)).outcome, "challenge");
+    assert.deepEqual(await checks.recover(host.caller), { outcome: "verified" });
+  } finally { finish.resolve(); }
+  assert.deepEqual(await writing, { outcome: "verified" });
+});
+
+void test("Access requires the configured page and a live signed-in operator", async context => {
+  const host = await fixture(context);
+  const origin = ORIGIN.replace("http:", "https:");
+  const access = { email: "operator", assertion: "access", expiresAt: Date.now() + HOUR };
+  const verifier: AccessAssertionVerifier = {
+    verify: () => Promise.resolve({ kind: "identity", email: access.email, operatorAccess: access }),
+  };
+  const write = context.mock.fn(() => Promise.resolve());
+  assert.deepEqual(await requirePersonFor(host.request, verifier, ACTION, CONTENT, undefined, write, [ORIGIN, origin]), { outcome: "refused" });
+  host.request.headers.origin = origin;
+  assert.deepEqual(await requirePersonFor(host.request, verifier, ACTION, CONTENT, undefined, write, [origin]), { outcome: "verified" });
+  access.expiresAt = 0;
+  assert.deepEqual(await requirePersonFor(host.request, verifier, ACTION, CONTENT, undefined, write, [origin]), { outcome: "refused" });
+  assert.equal(write.mock.callCount(), 1);
+});
+
+void test("an answer is consumed if the sign-in ends or its deadline passes after the counter save", async context => {
+  const host = await fixture(context);
+  const authenticator = softwareKey();
+  await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
+  const checks = host.open();
+  for (const reason of ["ended", "expired"]) {
+    const question = await checks.question(host.caller, ACTION, CONTENT);
+    assert.equal(question.outcome, "challenge");
+    const counter = reason === "ended" ? 1 : 2;
+    const caller = { ...host.caller, live: () => {
+      const state = JSON.parse(readFileSync(host.path, "utf8")) as PersonState;
+      if (state.keys[0]?.counter !== counter) return true;
+      if (reason === "ended") return false;
+      host.time.value += HOUR;
+      return true;
+    } };
+    const proof = { id: question.id, response: authenticator.assertion(question.options.challenge, ORIGIN, true, counter) };
+    assert.deepEqual(await checks.write(caller, ACTION, CONTENT, proof, assert.fail), { outcome: "refused" });
+    assert.deepEqual(await checks.write(host.caller, ACTION, CONTENT, proof, assert.fail), { outcome: "refused" });
+  }
+});
+
+void test("a failed first activation save leaves the latch absent and activation retryable", async context => {
+  const host = await fixture(context);
+  await host.seed({ everActive: false, keys: [], events: [], pending: { key, activatesAt: host.time.value } });
+  const saved = await readFile(host.path, "utf8");
+  const blocked = openPersonCheckStore(host.path, () => host.time.value, () => Promise.reject(new Error("cannot save activation")));
+  const read = (state: PersonState) => Promise.resolve(state.everActive);
+  await assert.rejects(blocked(read), /cannot save activation/u);
+  await assert.rejects(stat(host.latch), { code: "ENOENT" });
+  assert.equal(await readFile(host.path, "utf8"), saved);
+  assert.equal(await openPersonCheckStore(host.path, () => host.time.value)(read), true);
+  assert.equal(await readFile(host.latch, "utf8"), "");
+});
+
+void test("open questions are capped per sign-in and enrollment approval belongs to that sign-in", async context => {
+  const host = await fixture(context);
+  const authenticator = softwareKey();
+  await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
+  const checks = host.open();
+  const other = { ...host.caller, signIn: "other-browser" };
+  const registration = await checks.registration(host.caller);
+  assert.equal(registration.outcome, "challenge");
+  const foreignApproval = await checks.enrollmentQuestion(other, registration.id);
+  assert.equal(foreignApproval.outcome, "challenge");
+  assert.deepEqual(await checks.approveEnrollment(other, registration.id, {
+    id: foreignApproval.id, response: authenticator.assertion(foreignApproval.options.challenge),
+  }), { outcome: "refused" });
+  const approval = await checks.enrollmentQuestion(host.caller, registration.id);
+  assert.equal(approval.outcome, "challenge");
+  assert.deepEqual(await checks.approveEnrollment(host.caller, registration.id, {
+    id: approval.id, response: authenticator.assertion(approval.options.challenge),
+  }), { outcome: "verified" });
+  assert.deepEqual(await checks.register(host.caller, {
+    id: registration.id, response: softwareKey().registration(registration.options.challenge),
+  }), { outcome: "verified" });
+  for (let index = 0; index < 16; index += 1) {
+    assert.equal((await checks.question(host.caller, ACTION, CONTENT)).outcome, "challenge");
+  }
+  assert.equal((await checks.question(host.caller, ACTION, CONTENT)).outcome, "refused");
+  assert.equal((await checks.question(other, ACTION, CONTENT)).outcome, "challenge");
+});

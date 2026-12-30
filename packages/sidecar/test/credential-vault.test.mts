@@ -206,6 +206,10 @@ void test("the Windows vault file moves with the Node mover and keeps its prior 
     commitReplacing: () => assert.fail("the vault used the Windows mover"), commitWithoutReplacing: () => assert.fail("the vault used the Windows mover") };
   await replaceVaultFile(file, "next", windowsWriter);
   assert.equal(await readFile(file, "utf8"), "next");
+  const latch = join(dirname(file), "activation");
+  await replaceVaultFile(latch, "active", windowsWriter, { replaceExisting: false });
+  await assert.rejects(replaceVaultFile(latch, "other", windowsWriter, { replaceExisting: false }), { code: "EEXIST" });
+  assert.equal(await readFile(latch, "utf8"), "active");
   for (const outcome of ["confirmed-refused", "unconfirmed"] as const) {
     const refusal = new ConfigPublicationError(outcome, `${outcome}: stage at ${file}`);
     await assert.rejects(replaceVaultFile(file, "later", { ...windowsWriter, writeNewFile: () => Promise.reject(refusal) }), error => error === refusal);
