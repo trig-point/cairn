@@ -510,6 +510,12 @@ A paid key is used only when somebody asks for it and is never a silent fallback
 
 - [ ] 12.21 OPS (no PR): every Codex request through the gateway runs on the normal tier, also when a lane asks for fast (CAI-7860)
 
+- [ ] 12.22 Cairn checks every hour for free limit resets of Codex, Gemini, Claude and Muse and says when one is announced, has landed or must be clicked (CAI-7937)
+
+- [ ] 12.23 The Usage page shows an announced Codex limit reset, with a link to codex-reset.com (CAI-7938)
+
+- [ ] 12.24 Cairn's reset news checks a reported reset against the install's own Codex and Gemini accounts, and covers Muse when a Muse account exists (CAI-7943)
+
 ## 13. Uninstall and fresh install keep the gateways and their sign-ins
 
 - [x] 13.1 Revoking a machine's Gemini key works while Gemini is deselected but still running, with fewer helper containers (CAI-6596, cairn #296 merged, 35060e870)
@@ -742,6 +748,9 @@ Their numbers are not used again.
     { "task": "12.19", "ticket": "CAI-7430", "noPr": null, "dependsOn": ["12.16", "12.18"], "complexity": "judgment", "gate": "none" },
     { "task": "12.20", "ticket": "CAI-7632", "noPr": null, "dependsOn": ["12.19", "5.14"], "complexity": "standard", "gate": "none" },
     { "task": "12.21", "ticket": "CAI-7860", "noPr": "OPS", "dependsOn": [], "complexity": "mechanical", "gate": "none" },
+    { "task": "12.22", "ticket": "CAI-7937", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.23", "ticket": "CAI-7938", "noPr": null, "dependsOn": ["12.22"], "complexity": "standard", "gate": "none" },
+    { "task": "12.24", "ticket": "CAI-7943", "noPr": null, "dependsOn": ["12.22"], "complexity": "standard", "gate": "none" },
     { "task": "13.1", "ticket": "CAI-6596", "noPr": null, "dependsOn": ["4.8", "4.9"], "complexity": "judgment", "gate": "none" },
     { "task": "13.2", "ticket": "CAI-6555", "noPr": null, "dependsOn": ["4.8", "4.9", "13.1"], "complexity": "judgment", "gate": "none" },
     { "task": "13.3", "ticket": "CAI-7537", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
