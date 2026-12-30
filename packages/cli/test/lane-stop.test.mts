@@ -70,7 +70,7 @@ void test("a lane Herdr lists without its name is still stopped by the name Cair
 void test("an orchestrator or director found by its restored name is refused and nothing is closed", async () => {
   for (const [name, reason] of [["crew-orch", "This session has no Herdr pane ID; start or resume it through Cairn."], ["cairn-director", "cannot stop a director"]] as const) {
     const roster = [...ROSTER.filter(row => row.name !== name),
-      agent(name, HERE, name === "crew-orch" ? "orchestrator" : "director", { name: `unnamed agent (${name}-pane)`, restoredName: name })];
+      agent(name, HERE, name === "crew-orch" ? "orchestrator" : undefined, { name: `unnamed agent (${name}-pane)`, restoredName: name })];
     const result = await run([name], { roster });
     assert.deepEqual([result.code, result.warned, kills(result.fake)], [1, [`cairn: stop refused: ${reason}`], []]);
   }

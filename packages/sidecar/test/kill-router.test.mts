@@ -199,7 +199,15 @@ const targetRow = rawAgent("a", { name: "crew-leader", role: "orchestrator" });
 const childRow = rawAgent("child", { name: "live-lane", parent_agent_id: targetRow.terminal_id });
 
 function assertStopOutcome(fixture: RouterFixture, answer: ServerMessage | undefined, diagnostics: readonly unknown[],
-  options: { reason?: string | undefined; operator: boolean; lane: boolean; unknown: boolean; child: boolean }): void {
+  options: { reason?: string | undefined; operator: boolean; lane: boolean; unknown: boolean; child: boolean;
+    daemonError?: "refused" | "failed" | undefined; withLanesLeft: boolean }): void {
+  if (options.daemonError !== undefined) {
+    const code = options.daemonError === "refused" ? "kill-refused-by-daemon" : "kill-not-sent";
+    assert.ok(answer?.type === "error");
+    assert.equal(answer.code, code);
+    assertAudit(diagnostics, { code, cause: answer.message, withLanesLeft: options.withLanesLeft });
+    return;
+  }
   if (options.reason !== undefined) {
     assert.deepEqual(answer, { type: "error", code: "unauthorized", requestId: "orchestrator-stop", message: options.reason });
     assert.equal(fixture.port.writeCount, 0);
@@ -208,10 +216,27 @@ function assertStopOutcome(fixture: RouterFixture, answer: ServerMessage | undef
   assert.equal(answer?.type, "agent.kill.ack");
   assert.equal(fixture.port.writeCount, 1);
   if (!options.operator && !options.lane) {
-    assert.ok(diagnostics.some(value => String(value).includes(`"actor":"${namedDirector.label}"`)
-      && String(value).includes(`"daemonResult":"${options.unknown ? "unknown" : "accepted"}"`)));
+    assertAudit(diagnostics, { daemonResult: options.unknown ? "unknown" : "accepted",
+      withLanesLeft: options.withLanesLeft, ...(options.unknown ? { cause: "reply lost" } : {}) });
   }
   if (options.child) assert.ok(fixture.consumer.lookupKillTarget(NODE_ID, childRow.terminal_id));
+}
+
+function assertAudit(diagnostics: readonly unknown[], fields: object): void {
+  const audit = diagnostics.find(value => typeof value === "string" && value.includes('"action":"orchestrator-stop"'));
+  assert.equal(typeof audit, "string");
+  const record = JSON.parse(String(audit)) as Record<string, unknown>;
+  for (const [key, expected] of Object.entries({ actor: namedDirector.label, ...fields })) assert.equal(record[key], expected, key);
+}
+
+function closeForTest(close: Parameters<CloseBehaviour>[0],
+  outcome: "refused" | "failed" | "unknown" | undefined): ReturnType<CloseBehaviour> {
+  switch (outcome) {
+    case "refused": return close.attemptWrite() ?? { kind: "refused", daemonCode: "refused", message: "close refused" };
+    case "failed": return { kind: "failed", message: "socket closed" };
+    case "unknown": return close.attemptWrite() ?? { kind: "unknown", message: "reply lost" };
+    default: return acceptClose(close);
+  }
 }
 
 void test("the host limits orchestrator stops to the named director and its crews", async context => {
@@ -235,14 +260,22 @@ void test("the host limits orchestrator stops to the named director and its crew
     { target: fromDirector, child: true, withLanesLeft: true },
     { target: fromDirector, unreadableParent: true, reason: `parent links unavailable: live-lane on ${NODE_ID}` },
     { target: fromDirector, unreadableParent: true, withLanesLeft: true },
+    { target: fromDirector, dispatchUnread: true, reason: `parent links unavailable: live-lane on ${NODE_ID}` },
+    { target: fromDirector, dispatchUnread: true, withLanesLeft: true },
     { target: fromDirector, offline: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
     { target: fromDirector, offline: true, withLanesLeft: true },
     { target: fromDirector, pending: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
+    { target: fromDirector, missingStatus: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
+    { target: fromDirector, missingStatus: true, withLanesLeft: true },
     { target: fromDirector, unknown: true },
+    { target: fromDirector, daemonError: "refused", withLanesLeft: true },
+    { target: fromDirector, daemonError: "failed" },
     { target: fromDirector, callerBecomesTerminal: true, reason: "Operator sign-in required" },
     { target: fromDirector, losesCrews: true, reason: "the directed crew list could not be read" },
     { target: targetRow, operator: true },
-    { target: rawAgent("a"), lane: true, badDirector: true, offline: true },
+    { target: rawAgent("a"), lane: true, offline: true },
+    { target: rawAgent("a"), lane: true, isDesignatedDirector: true, reason: "cannot stop a director" },
+    { target: fromDirector, clearRole: true, reason: "the target is no longer an orchestrator" },
     { target: rawAgent("a", { name: "old-orch" }), lane: true, reason: "run cairn director role set old-orch first" },
     { target: rawAgent("a"), lane: true, child: true, reason: "run cairn director role set agent-a first" },
     { target: rawAgent("a"), lane: true, badRole: true, reason: "the role record could not be read" },
@@ -250,7 +283,13 @@ void test("the host limits orchestrator stops to the named director and its crew
   for (const entry of cases) {
     const options = { ownCrew: false, operator: false, pane: directorRow.pane_id, lane: false, badDirector: false,
       badCrews: false, losesCrews: false, child: false, withLanesLeft: false, unreadableParent: false, offline: false,
-      pending: false, unknown: false, badRole: false, callerBecomesTerminal: false, reason: undefined, ...entry };
+      pending: false, unknown: false, badRole: false, callerBecomesTerminal: false, reason: undefined,
+      dispatchUnread: false, missingStatus: false, isDesignatedDirector: false, clearRole: false,
+      daemonError: undefined, ...entry };
+    const targetRef = options.target === fromDirector ? { kind: "cairn" as const, node: NODE_ID, value: fromDirector.cairn_agent_id }
+      : { ...directorRef, value: JSON.stringify(["claude", "session-a"]) };
+    identities.clearRole(targetRef);
+    if (options.target.role !== undefined && !options.clearRole) identities.setRole(targetRef, options.target.role);
     let unavailable = options.badCrews;
     let protectedCaller = false;
     const diagnostics: unknown[] = [];
@@ -258,10 +297,12 @@ void test("the host limits orchestrator stops to the named director and its crew
     const fixture = createRouterFixture([close => {
       if (options.losesCrews) unavailable = true;
       if (options.callerBecomesTerminal) protectedCaller = true;
-      if (options.unknown) return close.attemptWrite() ?? { kind: "unknown", message: "reply lost" };
-      return acceptClose(close);
+      return closeForTest(close, options.unknown ? "unknown" : options.daemonError);
     }], [options.target, directorRow, ...(options.ownCrew ? [] : [crewRow]),
-      ...(options.child || options.unreadableParent ? [{ ...childRow, parent_links_unavailable: options.unreadableParent }] : [])], {
+      ...(options.child || options.unreadableParent || options.dispatchUnread ? [{ ...childRow,
+        parent_agent_id: options.dispatchUnread ? null : childRow.parent_agent_id,
+        dispatch_roster_unavailable: options.dispatchUnread, parent_links_unavailable: options.unreadableParent }] : [])], {
+      machines: () => options.missingStatus ? [NODE_ID, OTHER_NODE_ID] : [NODE_ID],
       identities: {
         resolvePaneIdentity: identities.resolvePaneIdentity.bind(identities),
         startedByDirector: identities.startedByDirector.bind(identities),
@@ -273,7 +314,7 @@ void test("the host limits orchestrator stops to the named director and its crew
       asks: {
         readDirectorDesignation: () => {
           if (options.badDirector) throw new Error("director record unreadable");
-          return namedDirector;
+          return options.isDesignatedDirector ? { ...namedDirector, ref: targetRef } : namedDirector;
         },
         readDirectedCrews: () => {
           if (unavailable) throw new Error("crew list unreadable");

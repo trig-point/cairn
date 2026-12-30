@@ -2020,6 +2020,12 @@ export class FeedLeaseRouterController {
     }
     const killHandler = this.killHandler;
     let actor: string | undefined;
+    let unconfirmedCause: string | undefined;
+    const audit = (outcome: object) => {
+      if (actor === undefined) return;
+      this.diagnostics(JSON.stringify({ action: "orchestrator-stop", requestId: message.requestId, actor, callerNodeId: context.laneNodeId,
+        nodeId: message.nodeId, occurrenceId: message.occurrenceId, withLanesLeft: message.withLanesLeft === true, ...outcome }));
+    };
     const refusal = isLiveOperator(context) || context.setupHostCurrent !== undefined ? undefined : () => {
       const protectedPane = this.#terminals?.requestRefusal(message, context);
       if (protectedPane !== undefined) return protectedPane.message;
@@ -2039,6 +2045,7 @@ export class FeedLeaseRouterController {
         send: (report) => {
           this.sendKillReport(context, report);
         },
+        onUnconfirmed: (cause) => { unconfirmedCause = cause; },
       },
       message.takeover === true
         ? {
@@ -2048,11 +2055,13 @@ export class FeedLeaseRouterController {
         : undefined,
       current,
       refusal,
-    );
-    if (actor !== undefined && response.type === "agent.kill.ack") {
-      this.diagnostics(JSON.stringify({ action: "orchestrator-stop", requestId: message.requestId, actor, callerNodeId: context.laneNodeId,
-        nodeId: message.nodeId, occurrenceId: message.occurrenceId, daemonResult: response.daemonResult }));
-    }
+    ).catch((error: unknown) => {
+      audit({ code: "internal", cause: error instanceof Error ? error.message : String(error) });
+      throw error;
+    });
+    audit(response.type === "error" ? { code: response.code, cause: response.message }
+      : { daemonResult: response.daemonResult, cause: response.daemonResult === "unknown"
+        ? unconfirmedCause ?? "daemon close outcome unconfirmed" : undefined });
     if (!this.isLiveConnection(context)) {
       killHandler.ackNotSent(context, context.ownerId, response);
       return;

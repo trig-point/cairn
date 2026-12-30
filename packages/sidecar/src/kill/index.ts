@@ -310,7 +310,7 @@ export class SessionKillHandler {
       this.#liveAttempts.delete(attemptKey);
     };
     const flow = this.#createFlow(outcome.target, reports);
-    const attempt = this.#closeReported(outcome.target, sendStalled, forget, flow);
+    const attempt = this.#closeReported(outcome.target, sendStalled, forget, flow, reports?.onUnconfirmed);
     this.#liveAttempts.set(attemptKey, attempt);
     try {
       return await attempt;
@@ -404,13 +404,14 @@ export class SessionKillHandler {
     sendStalled: KillStalledSender,
     onMemberFinished: () => void,
     flow: KillReportFlow | undefined,
+    onUnconfirmed: KillReportChannel["onUnconfirmed"],
   ): Promise<AgentKillAckMessage | ErrorMessage> {
     let response: AgentKillAckMessage | ErrorMessage;
     try {
       if (flow !== undefined) {
         await flow.capture(target.record.agentKind ?? "unknown");
       }
-      response = await this.#close(target, sendStalled, onMemberFinished, flow);
+      response = await this.#close(target, sendStalled, onMemberFinished, flow, onUnconfirmed);
     } catch (error: unknown) {
       flow?.cancel();
       throw error;
@@ -584,6 +585,7 @@ export class SessionKillHandler {
     sendStalled: KillStalledSender,
     onMemberFinished: () => void,
     flow: KillReportFlow | undefined,
+    onUnconfirmed: KillReportChannel["onUnconfirmed"],
   ): Promise<AgentKillAckMessage | ErrorMessage> {
     const admission = target.admission;
     // Two connections can send the same requestId, so the owner is part of the member key.
@@ -695,7 +697,11 @@ export class SessionKillHandler {
       wait.abandon();
       return createError(admission.requestId, "unauthorized", denied);
     }
-    return this.#classify(target, wait, outcome);
+    const response = this.#classify(target, wait, outcome);
+    if (response.type === "agent.kill.ack" && response.daemonResult === "unknown" && "message" in outcome) {
+      onUnconfirmed?.(outcome.message);
+    }
+    return response;
   }
 
   #classify(
