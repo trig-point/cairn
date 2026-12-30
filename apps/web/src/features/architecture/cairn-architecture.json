@@ -720,7 +720,7 @@
       "name": "Agent feed",
       "technology": "TypeScript",
       "description": "Turns herdr pane states into agent states the page shows.",
-      "details": "This keeps the page's agent list. It reads every machine's pane feed and turns each raw agent into a state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode; for Muse on a Mac, those three. It also reads Claude's and Codex's last turn end, and sends agent gone and feed status messages, flagging a lost feed. The router sends these to browsers. Input and spawn find a session's pane in it, and lane counts come from it.",
+      "details": "This keeps the page's agent list. It reads every machine's pane feed and turns each raw agent into a state message with its kind, working state and session. For the host's own Claude, Codex and Gemini agents it reads their files for model, effort and permission mode; for Muse on macOS and Windows, those three. It also reads Claude's and Codex's last turn end, and sends agent gone and feed status messages, flagging a lost feed. The router sends these to browsers. Input and spawn find a session's pane in it, and lane counts come from it.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -735,7 +735,7 @@
       "name": "Host herdr reader",
       "technology": "@cairn/herdr-client",
       "description": "Reads the host machine's panes and agents directly, for the feed and input checks.",
-      "details": "The sidecar connects to the host's local herdr socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. On a Mac it reads the process on a Muse launch terminal to tell when that launch has ended. It never changes a pane. Paid-key panes are marked from the connector's files.",
+      "details": "The sidecar connects to the host's local herdr socket, lists agents and panes, and then listens for events such as an agent detected, a pane closed or exited, or an agent status change. If the connection drops it reconnects with growing delays and sends a heartbeat. It also reads recent pane text on request, which the input handler uses to check that typed text landed. On macOS and Windows it reads the process on a Muse launch terminal to tell when that launch has ended. It never changes a pane. Paid-key panes are marked from the connector's files.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1077,7 +1077,7 @@
       "name": "Transcript reader",
       "technology": "Session file readers, codex app-server",
       "description": "Reads each agent's conversation for the chat view and masks the keys in it.",
-      "details": "The transcript reader serves the chat view a page of a conversation at a time, with a reader each for Claude Code, Codex, Gemini and Muse. Claude Code, Gemini and Muse readers walk session files; Codex is asked through codex app-server. Pages fit one reply frame and a cursor continues. Known key shapes, the connector's credential and the gateway key are masked before any cut. It reads Gemini's waiting messages in history.jsonl, its conversation in agy's lock and, on macOS, the one a running Muse is in; it also checks for a running Muse before a resume or a Forget.",
+      "details": "The chat view reads Claude Code, Gemini and Muse session files and asks Codex through codex app-server. Each reply carries one page and a cursor. The reader masks keys before paging. It reads Gemini's waiting messages in history.jsonl and its conversation from agy's lock. It identifies Muse conversations from registry files on macOS and session file locks on Windows. On macOS it also checks for a running Muse before a resume or a Forget.",
       "parent": "connector",
       "pointers": [
         {

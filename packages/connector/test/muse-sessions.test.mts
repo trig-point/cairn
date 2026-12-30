@@ -12,12 +12,93 @@ import type { AgentIdentityStoreRead } from "../src/agent-identities.ts";
 import { readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
 import { museTuple } from "../src/muse-session-stamp.ts";
 import { createMuseSessionSync, museConversations, MuseSessions } from "../src/muse-sessions.ts";
+import { windowsStartTime } from "../src/process-table-rows.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support/await-with-deadline.mts";
 
 const FIRST = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
 const SECOND = "01a2b7ac-9104-7b20-8901-1bdac5ecd239";
 const posix = { skip: process.platform === "win32", timeout: timeoutMs };
 const lsofPath = existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "/usr/bin/lsof";
+
+void test("Windows Muse preserves a timed-out binding, clears a completed empty read and bounds idle rechecks", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const dataHome = await mkdtemp(join(tmpdir(), "muse-windows-sync-"));
+  context.after(async () => await rm(dataHome, { recursive: true, force: true }));
+  const muse = new MuseSessions(() => true, dataHome, "win32");
+  const birth = "2026-12-30T05:43:13.4369460Z";
+  const startedAtMs = windowsStartTime(birth)!;
+  const raw = { agent: "muse", agent_status: "idle" as const, pane_id: "w1:p1", terminal_id: "t1", workspace_id: "w1" };
+  const pane = { paneId: raw.pane_id, terminalId: raw.terminal_id };
+  let reads = 0;
+  let refreshes = 0;
+  let now = 0;
+  let active: string | undefined = FIRST;
+  let fail = false;
+  let replacement = false;
+  const gate: { pending?: Promise<void> } = {};
+  for (const id of [FIRST, SECOND]) {
+    const folder = join(dataHome, "muse", "sessions", "2026", "12", "30", id);
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "session.jsonl"), JSON.stringify({
+      stream: { kind: "session", id }, sequence: 6, record_type: "event", payload_type: "session.started",
+    }) + "\n");
+  }
+  const sync = createMuseSessionSync(muse, {
+    dataHome,
+    read: method => Promise.resolve(method === "pane.get" ? { pane: raw } : { process_info: { shell_pid: 10 } }),
+    startedAt: () => Promise.resolve(replacement ? startedAtMs + 1 : startedAtMs),
+    clock: () => now,
+    refresh: () => { refreshes += 1; },
+    onDiagnostic: () => undefined,
+    windowsTable: async () => {
+      reads += 1;
+      await gate.pending;
+      return [
+        { kind: "valid", pid: 10, parentPid: 1, basename: "pwsh.exe", startedAtMs: startedAtMs - 1_000, state: undefined },
+        { kind: "valid", pid: 11, parentPid: 10, basename: "muse-bin-1.5.5-R11585.1.exe", startedAtMs, state: undefined },
+      ];
+    },
+    windowsReader: (_pids, folder) => Promise.resolve(fail ? { failure: { step: "presence", message: "expired" } }
+      : { answer: { rows: [{ Pid: 11, Started: birth, Paths: active === undefined ? []
+        : [join(folder, "2026", "12", "30", active, ".session.lock")] }] } }),
+  });
+  const event = { event: "agent.list" as const, agents: [raw] };
+  const shown = () => (muse.shown(event) as typeof event & { agents: Array<{ agent_session?: unknown }> }).agents[0]?.agent_session;
+  const observe = () => sync.observe([{ ...pane, session: muse.conversation(pane.terminalId) }]);
+  const recheck = () => { now += 2_000; return observe(); };
+  await observe();
+  assert.deepEqual(shown(), museTuple(FIRST));
+  fail = true;
+  await recheck();
+  assert.deepEqual(shown(), museTuple(FIRST));
+  fail = false;
+  active = SECOND;
+  replacement = true;
+  await recheck();
+  assert.deepEqual(shown(), museTuple(FIRST));
+  replacement = false;
+  await recheck();
+  assert.deepEqual(shown(), museTuple(SECOND));
+  active = undefined;
+  await recheck();
+  assert.equal(shown(), null);
+  assert.equal((muse.answer("agent.get", { agent: raw }).agent as typeof raw & { agent_session?: unknown }).agent_session, null);
+  const idle = { reads, refreshes };
+  await Promise.all([observe(), observe(), observe()]);
+  assert.deepEqual({ reads, refreshes }, idle);
+  const paused = Promise.withResolvers<void>();
+  gate.pending = paused.promise;
+  active = FIRST;
+  const oldPass = recheck();
+  const concurrent = observe();
+  assert.equal(oldPass, concurrent, "a list during the recheck shares the in-flight pass");
+  sync.reset();
+  muse.resetWindowsFeed();
+  paused.resolve();
+  await oldPass;
+  assert.equal(shown(), undefined, "the old feed cannot publish after reconnect");
+});
 
 /** A real Muse data folder, with this process standing for the Muse in one pane. */
 async function world(context: test.TestContext, useProcFixture = false) {
@@ -249,11 +330,13 @@ void test("a Muse record binds its row where Muse is read, and gets no mark of w
   const event = { event: "agent.list" as const, agents: [{ agent: "muse", agent_status: "idle" as const, pane_id: "w1:p1",
     terminal_id: "term-1", workspace_id: "w1", tab_id: "t1", focused: false, cwd: "/srv/work", agent_session: museTuple(FIRST) }] };
   const view = { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], run: undefined, counts: { since: new Map() }, nowMs: 0 };
-  const stamp = (museRead: boolean) => stampFeedEvent(event, store, "default", undefined, view, undefined, museRead);
+  const stamp = (museRead: boolean, windows = false) => stampFeedEvent(event, store, "default", undefined, view, undefined, museRead, windows);
   const status = (stamped: ReturnType<typeof stamp>) => stamped.event.event === "agent.list"
     ? stamped.event.agents[0]?.cairn_agent_id_status : undefined;
   assert.equal(status(stamp(true)), "bound");
   assert.deepEqual(stamp(true).attachments.filter((update) => "attached" in update), []);
+  assert.equal(status(stamp(true, true)), "bound");
+  assert.deepEqual(stamp(true, true).attachments.filter((update) => "attached" in update), []);
   assert.equal(status(stamp(false)), "none");
 });
 

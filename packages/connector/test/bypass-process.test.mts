@@ -22,6 +22,7 @@ import { PassThrough } from "node:stream";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, type CommandRunner } from "../src/process-table.ts";
 import { readWindowsProcessStartedAtMs } from "../src/windows-process-end.ts";
+import { parseWindowsProcessTable, windowsStartTime } from "../src/process-table-rows.ts";
 import {
   agentList as list, agentSnapshot as snapshot, bypassRecord, bypassStore, defaultRecord, paneProcessInfo,
   BYPASS_AGENT_ID as FIRST_ID, BYPASS_SESSION as SESSION, BYPASS_LAUNCH_PROCESS as LAUNCH_PROCESS,
@@ -119,6 +120,37 @@ async function settled(): Promise<void> {
 }
 
 const STORE = bypassStore();
+
+void test("two Windows Muse launch terminals share one CIM read and verify their native birth", async () => {
+  const firstBirth = "2026-12-30T05:43:13.4369460Z";
+  const secondBirth = "2026-12-30T05:43:14.4369460Z";
+  const rows = parseWindowsProcessTable(JSON.stringify([
+    { ProcessId: 101, ParentProcessId: 1, Name: "pwsh.exe", CreationDate: "2026-12-30T05:43:01Z" },
+    { ProcessId: 102, ParentProcessId: 101, Name: "Muse-bin-1.5.5-R11585.1.EXE", CreationDate: firstBirth },
+    { ProcessId: 201, ParentProcessId: 1, Name: "pwsh.exe", CreationDate: "2026-12-30T05:43:02Z" },
+    { ProcessId: 202, ParentProcessId: 201, Name: "muse-bin-1.5.5-R11585.1.exe", CreationDate: secondBirth },
+  ]));
+  assert.ok(rows);
+  let reads = 0;
+  const reader = new AgentProcessReader({
+    readProcessInfo: paneId => Promise.resolve({ shell_pid: paneId === "w1:p1" ? 101 : 201 }),
+    readStartedAtMs: pid => Promise.resolve(windowsStartTime(pid === 102
+      ? "2026-12-30T05:43:13.4369469Z" : "2026-12-30T05:43:14.4369470Z")),
+    readWindowsMuseTable: () => {
+      reads += 1;
+      return Promise.resolve(rows);
+    },
+  });
+  const makeRow = (terminal: string, pane: string) => ({ ...snapshot(terminal, pane, SESSION), agent: "muse" });
+  const first = makeRow("term-1", "w1:p1");
+  const second = makeRow("term-2", "w2:p1");
+  const record = { ...bypassRecord(), agentKind: "muse" as const };
+  reader.observe(list(first, second), { kind: "ok", records: [record, { ...record, launchTerminalId: "term-2" }] }, "default", true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  assert.deepEqual(reader.readingFor("term-1")?.process, { pid: 102, startedAtMs: windowsStartTime(firstBirth) });
+  assert.equal(reader.readingFor("term-2"), undefined);
+});
 
 void test("the reader reads only bypass launch terminals, once at a time, and keeps the session it read under", async () => {
   const world = readerWorld();

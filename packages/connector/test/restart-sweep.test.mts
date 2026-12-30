@@ -28,6 +28,7 @@ import { IdentityHintWriter } from "../src/agent-identity-runtime.ts";
 import { ActionExecutor, type ActionControlLink } from "../src/actions/executor.ts";
 import { ClaudeSessionStatusReader } from "../src/claude-session-status.ts";
 import { HerdrRun } from "../src/herdr-run.ts";
+import { museTuple } from "../src/muse-session-stamp.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { fakeSource } from "./fake-claude-session-source.mts";
 import { FleetGatewayFollower } from "../src/fleet-gateway-follower.ts";
@@ -254,6 +255,8 @@ const ROWS: readonly Row[] = [
     options: { resume: () => Promise.reject(new LocalResumeRefusal("refused", "launch-precondition-failed", true, false, false, false, true)) }, reason: "paid key work" },
   { name: "a Gemini whose conversation is held", records: [gemini()], panes: [geminiPane()], options: { geminiHeld: () => Promise.resolve(true) }, reason: "running elsewhere" },
   { name: "an agent of a kind the sweep does not start", records: [record(1, { agentKind: "muse" })], reason: "not supported yet" },
+  { name: "a Windows Muse conversation is outside restart-resume", records: [record(1, { agentKind: "muse", tuple: museTuple(sessionOf(1)) })],
+    panes: [pane(1, { session: museTuple(sessionOf(1)) })], options: windows, reason: "not supported yet" },
   { name: "a pinned Codex", records: [codex({ codexProfileDigest: "a".repeat(64) })], panes: [codexPane()], reason: "pinned profile" },
   {
     name: "a new Codex lists the old session", records: [codex()], panes: [codexPane({ agent: "codex" })], agents: [newCodex],

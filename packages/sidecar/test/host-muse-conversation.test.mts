@@ -110,6 +110,18 @@ void test("a bare row clears a conversation only on the connection that named on
   assert.equal(served()?.sessionId, null, "it named one here, so bare means gone");
 });
 
+void test("explicit no-session and a Herdr reconnect discard the host Muse conversation", async (context) => {
+  const { herdr, connector, served } = await world(context);
+  connector.list(row(FIRST));
+  connector.dropLink();
+  connector.list({ ...row(), agent_session: null });
+  assert.equal(served()?.sessionId, null);
+  connector.list(row(SECOND));
+  herdr.dropLink();
+  herdr.list(row());
+  assert.equal(served()?.sessionId, null);
+});
+
 void test("a terminal the host's own list shows without a Muse loses the conversation", async (context) => {
   const { herdr, connector, served } = await world(context);
   connector.list(row(FIRST));

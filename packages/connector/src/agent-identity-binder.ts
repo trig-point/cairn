@@ -20,7 +20,7 @@ import type {
 import type { HerdrRun } from "./herdr-run.ts";
 
 /** The newest reading of a terminal's agent process, and the session that terminal listed when it began. */
-export type ProcessReading = Readonly<{ process: ProcessIdentity; listedSession: string | undefined }>;
+export type ProcessReading = Readonly<{ process: ProcessIdentity; listedSession: string | undefined; bypassLaunch?: boolean }>;
 
 /** Undefined when the terminal has no reading, including one that failed. */
 export type ProcessReadings = (terminalId: string) => ProcessReading | undefined;
@@ -166,17 +166,18 @@ function bypassMarks(
   agents: readonly RawAgentSnapshot[],
   records: readonly AgentIdentityRecord[],
   readings: ProcessReadings,
+  windowsMuse: boolean,
 ): readonly boolean[] {
   const launches = bypassLaunches(records);
   const others = launches.filter((record) => record.agentKind !== "muse");
-  return agents.map((agent) => heldLaunches(agent, others, readings).length > 0 || museLaunchMarks(agent, records, readings));
+  return agents.map((agent) => heldLaunches(agent, others, readings).length > 0 || museLaunchMarks(agent, records, readings, windowsMuse));
 }
 
 /**
  * A Muse row lists no conversation at first and a new one after /new, so the mark of its launch stands
  * until something shows that launch is over. The mode its conversation records replaces it on the page.
  */
-function museLaunchMarks(agent: RawAgentSnapshot, records: readonly AgentIdentityRecord[], readings: ProcessReadings): boolean {
+function museLaunchMarks(agent: RawAgentSnapshot, records: readonly AgentIdentityRecord[], readings: ProcessReadings, windowsMuse: boolean): boolean {
   let latest: AgentIdentityRecord | undefined;
   for (const record of records) {
     if (record.launchTerminalId === agent.terminal_id && (latest === undefined || (record.launchedAtMs ?? 0) >= (latest.launchedAtMs ?? 0))) {
@@ -185,9 +186,9 @@ function museLaunchMarks(agent: RawAgentSnapshot, records: readonly AgentIdentit
   }
   if (latest?.agentKind !== "muse" || latest.permissionMode !== "bypass" || supportedAgentKindFor(agent.agent) !== "muse") return false;
   const launched = latest.launchProcess;
-  if (launched === undefined) return true;
-  const process = readings(agent.terminal_id)?.process;
-  return process === undefined || process.pid === launched.pid && process.startedAtMs === launched.startedAtMs;
+  if (launched === undefined) return !windowsMuse;
+  const process = (windowsMuse ? currentReading(agent, readings) : readings(agent.terminal_id))?.process;
+  return process === undefined ? !windowsMuse : sameProcess(process, launched);
 }
 
 /** The records whose launch terminal this agent is in, while it is still that launch. */
@@ -228,6 +229,7 @@ function launchProcessUpdates(
   readings: ProcessReadings,
   herdrSession: string,
   museRead: boolean,
+  windowsMuse: boolean,
 ): readonly LaunchProcessUpdate[] {
   return records.flatMap((record) => {
     const { launchTerminalId } = record;
@@ -237,7 +239,9 @@ function launchProcessUpdates(
     const agent = agents.find((candidate) => candidate.terminal_id === launchTerminalId
       && sameListedTuple(candidate, record.tuple));
     const reading = agent === undefined ? undefined : currentReading(agent, readings);
-    return reading === undefined ? [] : [{
+    if (reading === undefined || (windowsMuse && record.agentKind === "muse" && record.permissionMode === "bypass"
+      && reading.bypassLaunch !== true)) return [];
+    return [{
       cairnAgentId: record.cairnAgentId,
       launchProcess: reading.process,
       launchId: record.launchId,
@@ -531,6 +535,7 @@ export function stampFeedEvent(
   view?: AttachmentView,
   sessionProven?: SessionProof,
   museRead = false,
+  windowsMuse = false,
 ): Readonly<{
   event: RawFeedEvent;
   hints: readonly IdentityHintUpdate[];
@@ -564,7 +569,7 @@ export function stampFeedEvent(
   const agents = withoutUnprovenSessions(event.agents, records, sessionProven);
   const stamps = stamp(agents, records);
   const labels = label(agents, records, stamps);
-  const marks = bypassMarks(event.agents, records, readings);
+  const marks = bypassMarks(event.agents, records, readings, windowsMuse);
   const recordsById = new Map(records.map((record) => [record.cairnAgentId, record]));
   const { hints, attachment } = recordChanges(agents, records, view, readings);
   // A queued write reads the store later, where a switch may be newer than this list.
@@ -613,7 +618,7 @@ export function stampFeedEvent(
       if (view !== undefined && judged.attachment !== undefined) view.counts.since = judged.attachment.goneSince;
       return updates;
     },
-    launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession, museRead),
+    launchProcesses: launchProcessUpdates(agents, records, readings, herdrSession, museRead, windowsMuse),
     // Moving a record closes its switch, which only a fresh list may do.
     sessionRotations: sessionRotations(agents, records, readings).filter((rotation) => view !== undefined
       || (recordsById.get(rotation.cairnAgentId)?.switch?.state ?? "closed") === "closed"),

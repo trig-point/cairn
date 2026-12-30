@@ -6,13 +6,18 @@ import { promisify } from "node:util";
 import { isResumeSessionId } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
 import { readWindowsPresence } from "@cairn/host-service";
-import { windowsStartTime } from "./process-table-rows.ts";
+import { windowsProcessSubtree, windowsStartTime, type ProcessTableRow } from "./process-table-rows.ts";
+import { museSessionLane } from "./transcript/muse/file-reader.ts";
 
 const run = promisify(execFile);
 
 /** The conversation a running agy holds the lock of. `unknown` covers a failed reading and two locks. */
 export type HeldConversation = Readonly<{ conversation: string; startedAtMs?: number; holderPids?: readonly number[] }>
   | "none" | "unknown" | "skipped";
+
+export type WindowsMuseLock = Readonly<{ conversation: string | null; startedAtMs: number }>
+  | Readonly<{ kind: "unknown"; startedAtMs: number }>
+  | "unknown" | "skipped";
 
 export function sameGeminiConversation(left: string | null | undefined, right: string | null | undefined): boolean {
   return left === right || (typeof left === "string" && typeof right === "string" && left.toLowerCase() === right.toLowerCase());
@@ -44,12 +49,17 @@ export function geminiPresenceFolder(geminiHome = join(homedir(), DEFAULT_GEMINI
  * The only reading of which conversation an agy is in. An old lock file stays on disk, so only a
  * file the process holds open counts, never the file's existence.
  */
+export function readHeldConversations(
+  pids: readonly number[], options: GeminiLockOptions & { platform: "win32"; windowsMuse: { home: string; rows: readonly ProcessTableRow[] } },
+): Promise<ReadonlyMap<number, WindowsMuseLock>>;
+export function readHeldConversations(pids: readonly number[], options?: GeminiLockOptions): Promise<ReadonlyMap<number, HeldConversation>>;
 export async function readHeldConversations(
   pids: readonly number[],
-  options: GeminiLockOptions = {},
-): Promise<ReadonlyMap<number, HeldConversation>> {
+  options: GeminiLockOptions & { windowsMuse?: { home: string; rows: readonly ProcessTableRow[] } } = {},
+): Promise<ReadonlyMap<number, HeldConversation | WindowsMuseLock>> {
   const platform = options.platform ?? process.platform;
   if (pids.length === 0) return new Map();
+  if (platform === "win32" && options.windowsMuse !== undefined) return await readWindowsMuseLocks(pids, options.windowsMuse, options);
   if (platform === "win32" && options.conversations === undefined) return await readWindowsLocks(pids, options);
   if (platform !== "darwin" && platform !== "linux") return new Map(pids.map((pid) => [pid, "unknown"]));
   const { folder, ending } = conversationsOf(options);
@@ -66,7 +76,7 @@ export async function readHeldConversations(
   }
   if (options.includeDescendants) return readHeldSubtrees(pids, platform, real, ending, options);
   const open = platform === "linux" ? await openFilesFromProc(pids, options) : await openFilesFromLsof(pids, options);
-  return new Map(pids.map((pid) => {
+  return new Map(pids.map((pid): [number, HeldConversation] => {
     const files = open.get(pid);
     return [pid, files === undefined ? "unknown" : heldIn(files, real, ending, options.conversations !== undefined)];
   }));
@@ -78,14 +88,28 @@ async function readWindowsLocks(pids: readonly number[], options: GeminiLockOpti
     if (error.code === "ENOENT") return folder;
     throw error;
   });
+  const readings = await readWindowsLockRows(pids, resolved, ".lock", options, "flat");
+  return new Map<number, HeldConversation>(pids.map((pid) => {
+    const reading = readings.get(pid);
+    if (reading === undefined || typeof reading === "string") return [pid, reading ?? "unknown"];
+    const lock = heldIn(reading.paths, resolved, ".lock", false, true);
+    return [pid, typeof lock === "object" ? { ...lock, startedAtMs: reading.startedAtMs } : lock];
+  }));
+}
+
+type WindowsLockRow = Readonly<{ startedAtMs: number; paths: readonly string[] }> | "unknown" | "skipped";
+
+async function readWindowsLockRows(pids: readonly number[], folder: string, ending: string, options: GeminiLockOptions, layout: "flat" | "muse"):
+  Promise<ReadonlyMap<number, WindowsLockRow>> {
   const result = await (options.windowsReader ?? readWindowsPresence)(
     [...new Set(pids)].filter(pid => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff),
-    resolved, ".lock", options.timeoutMs ?? 2_000, options.signal);
-  const held = new Map<number, HeldConversation>(pids.map(pid => [pid, result === "skipped" ? "skipped" : "unknown"]));
+    folder, ending, options.timeoutMs ?? 2_000, options.signal, layout);
+  const held = new Map<number, WindowsLockRow>(pids.map(pid => [pid, result === "skipped" ? "skipped" : "unknown"]));
   if (result === "skipped") return held;
   const rows = "answer" in result ? result.answer?.rows : undefined;
   if ("failure" in result || typeof rows !== "object" || rows === null) {
-    options.onDiagnostic?.("Gemini presence files not read.", "failure" in result ? result.failure : new Error("Incomplete Windows presence answer"));
+    options.onDiagnostic?.(layout === "muse" ? "Muse presence files not read." : "Gemini presence files not read.",
+      "failure" in result ? result.failure : new Error("Incomplete Windows presence answer"));
     return held;
   }
   const seen = new Set<number>();
@@ -98,13 +122,66 @@ async function readWindowsLocks(pids: readonly number[], options: GeminiLockOpti
     const paths = typeof rawPaths === "string" ? [rawPaths] : rawPaths;
     if (seen.has(pid) || startedAtMs === undefined || !Array.isArray(paths)
       || !paths.every((path: unknown) => typeof path === "string" && win32.isAbsolute(path))) held.set(pid, "unknown");
-    else {
-      const lock = heldIn(paths as string[], resolved, ".lock", false, true);
-      held.set(pid, typeof lock === "object" ? { ...lock, startedAtMs } : lock);
-    }
+    else held.set(pid, { paths: paths as string[], startedAtMs });
     seen.add(pid);
   }
   return held;
+}
+
+async function readWindowsMuseLocks(pids: readonly number[], muse: { home: string; rows: readonly ProcessTableRow[] },
+  options: GeminiLockOptions): Promise<ReadonlyMap<number, WindowsMuseLock>> {
+  const folder = win32.join(muse.home, "sessions");
+  const roots = new Map(pids.map(pid => [pid, windowsProcessSubtree(muse.rows, pid)]));
+  const all = [...new Set([...roots.values()].flatMap(tree => tree?.map(row => row.pid) ?? []))];
+  if (all.length === 0) return new Map(pids.map(pid => [pid, "unknown"]));
+  const read = () => readWindowsLockRows(all, folder, ".session.lock", options, "muse");
+  const initial = await read();
+  const paths = new Map([...roots].map(([pid, tree]) => [pid, tree === undefined ? "unknown" as const : pathsFor(tree, initial)]));
+  const unique = new Set([...paths.values()].flatMap(value => typeof value === "string" ? [] : value));
+  const classifications = new Map(await Promise.all([...unique].map(async path => {
+    try {
+      const components = win32.relative(folder, path).split(win32.sep);
+      const [year, month, day, sessionId, file] = components;
+      if (components.length !== 5 || !/^\d{4}$/u.test(year ?? "") || !/^\d{2}$/u.test(month ?? "")
+        || !/^\d{2}$/u.test(day ?? "") || !isResumeSessionId(sessionId) || file !== ".session.lock") {
+        throw new Error("Unexpected Muse presence path");
+      }
+      return [path, await museSessionLane(muse.home, sessionId, win32.dirname(path)) === "main" ? sessionId : null] as const;
+    } catch (error: unknown) {
+      options.onDiagnostic?.("Muse session header not read.", error);
+      return [path, undefined] as const;
+    }
+  })));
+  const confirmed = unique.size > 0 ? await read() : undefined;
+  return new Map(pids.map((pid): [number, WindowsMuseLock] => {
+    const tree = roots.get(pid);
+    const before = paths.get(pid);
+    const root = tree?.[0];
+    if (tree === undefined || root === undefined || before === undefined) return [pid, "unknown"];
+    if (typeof before === "string") return [pid, before];
+    if (confirmed !== undefined && before.length > 0) {
+      const after = pathsFor(tree, confirmed);
+      if (typeof after === "string") return [pid, after];
+      if (after.length !== before.length || after.some((path, index) => path !== before[index])) return [pid, "unknown"];
+    }
+    const sessions = before.map(path => classifications.get(path));
+    if (sessions.includes(undefined)) return [pid, "unknown"];
+    const main = sessions.filter(session => typeof session === "string");
+    if (main.length > 1) return [pid, { kind: "unknown", startedAtMs: root.startedAtMs }];
+    return [pid, { conversation: main.length === 1 ? main[0]! : null, startedAtMs: root.startedAtMs }];
+  }));
+}
+
+function pathsFor(tree: NonNullable<ReturnType<typeof windowsProcessSubtree>>, readings: ReadonlyMap<number, WindowsLockRow>):
+  readonly string[] | "unknown" | "skipped" {
+  const paths = new Set<string>();
+  for (const row of tree) {
+    const reading = readings.get(row.pid);
+    if (reading === "skipped") return reading;
+    if (reading === undefined || reading === "unknown" || row.startedAtMs !== reading.startedAtMs) return "unknown";
+    for (const path of reading.paths) paths.add(path);
+  }
+  return [...paths].sort();
 }
 
 async function readHeldSubtrees(

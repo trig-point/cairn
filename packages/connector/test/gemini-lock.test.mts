@@ -9,10 +9,55 @@ import test from "node:test";
 
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support/await-with-deadline.mts";
 import { geminiPresenceFolder, readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
-import { windowsStartTime } from "../src/process-table-rows.ts";
+import { windowsStartTime, type ProcessTableRow } from "../src/process-table-rows.ts";
 
 const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
 const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
+const SIDE = "00000000-0000-7cda-aa3f-e63167cfef5d";
+
+void test("Windows Muse confirms the child's held main session and clears side-only or multiple main locks", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const home = await mkdtemp(join(tmpdir(), "muse-windows-locks-"));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessions = join(home, "sessions", "2026", "12", "30");
+  for (const id of [FIRST, SECOND, SIDE]) {
+    const folder = join(sessions, id);
+    await mkdir(folder, { recursive: true });
+    const stream = { kind: "session", id };
+    const records = id === SIDE ? [
+      { stream, sequence: 1, record_type: "session.fork.created" },
+      { stream, sequence: 2, record_type: "session.side.started", payload: { side_lane: { kind: "side", closed: true } } },
+    ] : [{ stream, sequence: 6, record_type: "event", payload_type: "session.started" }];
+    await writeFile(join(folder, "session.jsonl"), records.map(record => JSON.stringify(record)).join("\n") + "\n");
+  }
+  const frontBirth = "2026-12-30T05:43:13.4369460Z";
+  const childBirth = "2026-12-30T05:43:14.4369460Z";
+  const rows: ProcessTableRow[] = [
+    { pid: 11, parentPid: 10, kind: "valid", basename: "muse-bin-1.5.5-R11585.1.exe", startedAtMs: windowsStartTime(frontBirth)!, state: undefined },
+    { pid: 12, parentPid: 11, kind: "valid", basename: "muse-bin-1.5.5-R11585.1.exe", startedAtMs: windowsStartTime(childBirth)!, state: undefined },
+  ];
+  const read = async (before: readonly string[], after = before, childPresent = true) => {
+    let calls = 0;
+    const result = await readHeldConversations([11], { platform: "win32", windowsMuse: { home, rows },
+      windowsReader: () => Promise.resolve({ answer: { rows: [
+        { Pid: 11, Started: "2026-12-30T05:43:13.4369469Z", Paths: [] },
+        ...(childPresent ? [{ Pid: 12, Started: "2026-12-30T05:43:14.4369461Z",
+          Paths: (calls++ === 0 ? before : after).map(id => join(sessions, id, ".session.lock")) }] : []),
+      ] } }),
+    });
+    return { lock: result.get(11), calls };
+  };
+  const born = { startedAtMs: windowsStartTime(frontBirth) };
+  assert.deepEqual(await read([FIRST, SIDE]), { calls: 2, lock: { ...born, conversation: FIRST } });
+  assert.deepEqual(await read([SIDE]), { calls: 2, lock: { ...born, conversation: null } });
+  assert.deepEqual(await read([FIRST, SECOND]), { calls: 2, lock: { ...born, kind: "unknown" } });
+  assert.deepEqual(await read([]), { calls: 1, lock: { ...born, conversation: null } });
+  assert.deepEqual(await read([FIRST], [SECOND]), { calls: 2, lock: "unknown" });
+  assert.deepEqual(await read([FIRST], [FIRST], false), { calls: 0, lock: "unknown" });
+  await writeFile(join(sessions, FIRST, "session.jsonl"), "{}\n");
+  assert.deepEqual(await read([FIRST]), { calls: 2, lock: "unknown" });
+});
 
 void test("the Windows batch normalizes paths and distinguishes incomplete readings from empty ones", async () => {
   const pids = [11, 12, 13, 14, 15, 16, 17];

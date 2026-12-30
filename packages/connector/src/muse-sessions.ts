@@ -7,14 +7,22 @@ import { HerdrDaemonClient } from "@cairn/herdr-client";
 import { isProcessAlive } from "./claude-session-status.ts";
 import { processSubtree, readHeldConversations, readProcessParents, type GeminiLockOptions } from "./gemini-lock.ts";
 import { GeminiSessionSync } from "./gemini-session-sync.ts";
+import { resolveMuseHome } from "./muse-session-launch.ts";
 import { withMuseSession } from "./muse-session-stamp.ts";
+import { paneProcessInfoFrom } from "./process-capture.ts";
+import { windowsMuseIdentity, type ProcessTableRow } from "./process-table-rows.ts";
 
 const MUSE_PROGRAM = /^muse-bin-/u;
+const WINDOWS_MUSE_ANSWER_AGE_MS = 10_000;
 
 /** Where Muse keeps one registry file per conversation, held open by the muse-bin that is in it. */
-export function museConversations(dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")):
+export function museConversations(dataHome?: string):
   NonNullable<GeminiLockOptions["conversations"]> {
-  return { folder: join(dataHome, "muse", "runtime", "muse", "sessions"), ending: ".json", program: MUSE_PROGRAM };
+  return { folder: join(museHome(dataHome), "runtime", "muse", "sessions"), ending: ".json", program: MUSE_PROGRAM };
+}
+
+function museHome(dataHome: string | undefined): string {
+  return resolveMuseHome(dataHome === undefined ? process.env : { XDG_DATA_HOME: dataHome }, homedir());
 }
 
 type MuseProcess = Readonly<{ terminalId: string; pid: number; startedAtMs: number }>;
@@ -27,15 +35,19 @@ type MuseProcess = Readonly<{ terminalId: string; pid: number; startedAtMs: numb
 export class MuseSessions {
   private readonly entries = new Map<string, MuseProcess & Readonly<{ conversation: string; holderPids: readonly number[] }>>();
   private readonly fronts = new Map<string, MuseProcess>();
+  private readonly windows = new Map<string, MuseProcess & { conversation: string | null; readAt: number }>();
   private readonly folder: string;
   private readonly isAlive: (pid: number) => boolean;
+  public readonly platform: NodeJS.Platform;
   private socket: string | undefined;
   private unreadSaid = false;
   /** The connector's diagnostics, set where its sync is made. */
   public diagnose: (message: string, error: unknown) => void = () => undefined;
 
-  public constructor(isAlive: (pid: number) => boolean = isProcessAlive, dataHome?: string) {
+  public constructor(isAlive: (pid: number) => boolean = isProcessAlive, dataHome?: string,
+    platform: NodeJS.Platform = "darwin") {
     this.isAlive = isAlive;
+    this.platform = platform;
     this.folder = museConversations(dataHome).folder;
   }
 
@@ -69,16 +81,38 @@ export class MuseSessions {
   public listed(terminals: ReadonlySet<string>): void {
     for (const terminalId of this.entries.keys()) if (!terminals.has(terminalId)) this.entries.delete(terminalId);
     for (const [paneId, front] of this.fronts) if (!terminals.has(front.terminalId)) this.fronts.delete(paneId);
+    for (const terminalId of this.windows.keys()) if (!terminals.has(terminalId)) this.windows.delete(terminalId);
+  }
+
+  public matchesWindows(pane: MuseProcess, conversation: string | null): boolean {
+    const last = this.windows.get(pane.terminalId);
+    return last?.pid === pane.pid && last.startedAtMs === pane.startedAtMs && last.conversation === conversation;
+  }
+
+  public reportWindows(pane: MuseProcess, conversation: string | null): boolean {
+    const changed = !this.matchesWindows(pane, conversation);
+    this.windows.set(pane.terminalId, { ...pane, conversation, readAt: performance.now() });
+    return changed;
+  }
+
+  public resetWindowsFeed(): void {
+    this.windows.clear();
   }
 
   /** The last proven conversation, for the host. */
   public conversation(terminalId: string): string | undefined {
+    if (this.platform === "win32") return this.shownWindows(terminalId) ?? undefined;
     const entry = this.entries.get(terminalId);
     return entry === undefined || !this.isAlive(entry.pid) ? undefined : entry.conversation;
   }
 
   /** The conversation while Muse's file for it still names this process; a swap removes the file. */
-  private current(terminalId: string): string | undefined {
+  private current(terminalId: string): string | null | undefined {
+    if (this.platform === "win32") {
+      const last = this.windows.get(terminalId);
+      return last !== undefined && performance.now() - last.readAt <= WINDOWS_MUSE_ANSWER_AGE_MS
+        ? this.shownWindows(terminalId) : undefined;
+    }
     const entry = this.entries.get(terminalId);
     if (entry === undefined || !this.isAlive(entry.pid)) return undefined;
     const path = join(this.folder, `${entry.conversation}.json`);
@@ -92,6 +126,11 @@ export class MuseSessions {
       this.reportUnread(error);
       return undefined;
     }
+  }
+
+  private shownWindows(terminalId: string): string | null | undefined {
+    const last = this.windows.get(terminalId);
+    return last !== undefined && this.isAlive(last.pid) ? last.conversation : undefined;
   }
 
   private reportUnread(error: unknown): void {
@@ -111,7 +150,8 @@ export class MuseSessions {
     this.socket = socket;
   }
 
-  private stamp<Row>(row: Row, proven = (terminalId: string) => this.conversation(terminalId)): Row {
+  private stamp<Row>(row: Row, proven = (terminalId: string): string | null | undefined =>
+    this.platform === "win32" ? this.shownWindows(terminalId) : this.conversation(terminalId)): Row {
     return withMuseSession(row as never, proven) as Row;
   }
 
@@ -168,6 +208,9 @@ export interface MuseSessionSyncOptions {
   readonly lsofPath?: string;
   readonly platform?: NodeJS.Platform;
   readonly procRoot?: string;
+  readonly windowsTable?: (signal?: AbortSignal) => Promise<readonly ProcessTableRow[]>;
+  readonly windowsReader?: GeminiLockOptions["windowsReader"];
+  readonly clock?: () => number;
 }
 
 /** Gemini's sync for Muse: the same readings, with the report going to the connector's own map. */
@@ -178,9 +221,27 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
     ...(options.procRoot === undefined ? {} : { procRoot: options.procRoot }),
   };
   muse.diagnose = options.onDiagnostic;
+  const windows = (options.platform ?? muse.platform) === "win32" && options.windowsTable !== undefined ? options.windowsTable : undefined;
+  const foregroundWindows = async (paneId: string, rows: readonly ProcessTableRow[]) => {
+    const pane = (await options.read("pane.get", { pane_id: paneId }, "pane_info")).pane as Record<string, unknown> | undefined;
+    const info = (await options.read("pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info;
+    if (typeof info !== "object" || info === null) throw new Error("Unreadable Muse pane processes");
+    const { shellPid } = paneProcessInfoFrom(info as Record<string, unknown>);
+    if (shellPid === undefined || typeof pane?.terminal_id !== "string" || typeof pane.workspace_id !== "string") {
+      throw new Error("Unreadable Muse pane");
+    }
+    const identity = windowsMuseIdentity(rows, shellPid);
+    if (identity === undefined || identity.kind !== "identified") return undefined;
+    return { paneId, terminalId: pane.terminal_id, workspaceId: pane.workspace_id,
+      session: muse.conversation(pane.terminal_id), pid: identity.pid, startedAtMs: identity.startedAtMs, info };
+  };
   const sync = new GeminiSessionSync({
     label: "Muse",
     foreground: async (paneId) => {
+      if (windows !== undefined) {
+        const pane = await foregroundWindows(paneId, await windows());
+        return pane !== undefined && await options.startedAt(pane.pid) === pane.startedAtMs ? pane : undefined;
+      }
       const pane = (await options.read("pane.get", { pane_id: paneId }, "pane_info")).pane as Record<string, unknown> | undefined;
       const info = (await options.read("pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info;
       const pid = await museInFront(info, lockOptions);
@@ -197,7 +258,26 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
     },
     readHeld: (pids, onDiagnostic) => readHeldConversations(pids, { ...lockOptions, onDiagnostic,
       ...(options.lsofPath === undefined ? {} : { lsofPath: options.lsofPath }) }),
-    readAgain: (agent) => agent.session === undefined,
+    ...(windows === undefined ? { readAgain: (agent) => agent.session === undefined } : {
+      windowsMuse: {
+        read: async (agents, signal) => {
+          const rows = await windows(signal);
+          if (signal.aborted) return [];
+          const panes = (await Promise.all(agents.map(async agent => {
+            const pane = await foregroundWindows(agent.paneId, rows);
+            return pane?.terminalId === agent.terminalId ? pane : undefined;
+          }))).filter(pane => pane !== undefined);
+          const locks = await readHeldConversations(panes.map(pane => pane.pid), { platform: "win32",
+            windowsMuse: { home: museHome(options.dataHome), rows },
+            onDiagnostic: options.onDiagnostic, signal,
+            ...(options.windowsReader === undefined ? {} : { windowsReader: options.windowsReader }) });
+          return panes.map(pane => ({ pane, lock: locks.get(pane.pid) ?? "unknown" }));
+        },
+        matches: (pane, lock) => muse.matchesWindows(pane, lock),
+        publish: (pane, lock) => muse.reportWindows(pane, lock),
+        ...(options.clock === undefined ? {} : { clock: options.clock }),
+      },
+    }),
     // Muse has no list of saved conversations, no route to record and no name that a report drops.
     saved: () => ({ has: () => true }),
     record: () => Promise.resolve(true),
@@ -208,7 +288,7 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
     listedName: () => Promise.resolve(undefined),
     rename: () => Promise.resolve(),
     refresh: options.refresh,
-    folderStamp: () => muse.folderStamp(),
+    ...(windows === undefined ? { folderStamp: () => muse.folderStamp() } : {}),
     onDiagnostic: options.onDiagnostic,
   });
   return sync;
@@ -224,6 +304,10 @@ export class MuseDaemonClient extends HerdrDaemonClient {
   }
 
   public override async request(...call: Parameters<HerdrDaemonClient["request"]>): ReturnType<HerdrDaemonClient["request"]> {
-    return this.muse.answer(call[1], await super.request(...call));
+    return this.muse.answer(call[1], await this.requestRaw(...call));
+  }
+
+  public requestRaw(...call: Parameters<HerdrDaemonClient["request"]>): ReturnType<HerdrDaemonClient["request"]> {
+    return super.request(...call);
   }
 }

@@ -282,7 +282,7 @@ export { readCurrentProcessRecord } from "./restart.ts";
 export { absentPathIdentity, reviewRoundDestination, reviewRoundDirectory, type ReviewRoundDestination } from "./review-round-destination.ts";
 
 export { readPosixProcessStartedAtMs } from "./process-table.ts";
-export { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
+export { readWindowsProcessStartedAtMs, readWindowsProcessTable } from "./windows-process-end.ts";
 export { agentProcessId, agyPaneConversation, readLegacyLaunchSettings } from "./launch-readback.ts";
 export { createPaneReaders, stampAgentReadings, type AgentReadings } from "./agent-readings.ts";
 export { claudePermissionModeReaderFromConfig } from "./transcript/claude/mapping.ts";

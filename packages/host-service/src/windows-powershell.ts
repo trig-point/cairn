@@ -902,12 +902,12 @@ public static class CairnPresenceFiles {
     public List<string> Paths = new List<string>();
   }
 
-  static SafeFileHandle Open(string path, uint access) {
+  static SafeFileHandle Open(string path, uint access, bool strict) {
     var file = CreateFileW(path, access, ShareReadWriteDelete, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
     if (file.IsInvalid) {
       int error = Marshal.GetLastWin32Error();
       file.Dispose();
-      if (error == FileNotFound || error == PathNotFound || error == AccessDenied || error == SharingViolation) return null;
+      if (!strict && (error == FileNotFound || error == PathNotFound || error == AccessDenied || error == SharingViolation)) return null;
       throw new Win32Exception(error);
     }
     return file;
@@ -923,10 +923,10 @@ public static class CairnPresenceFiles {
     throw new Win32Exception(error);
   }
 
-  static void ReadFileOwners(string path, int helper, Dictionary<int, Reading> readings, byte[] buffer) {
-    using (var contents = Open(path, GenericRead)) {
+  static void ReadFileOwners(string path, int helper, Dictionary<int, Reading> readings, byte[] buffer, bool strict) {
+    using (var contents = Open(path, GenericRead, strict)) {
       if (contents == null || !Locked(contents)) return;
-      using (var file = Open(path, ReadAttributes)) {
+      using (var file = Open(path, ReadAttributes, strict)) {
         if (file == null) return;
         IoStatus io;
         int status = NtQueryInformationFile(file, out io, buffer, (uint)buffer.Length, FileProcessIdsUsingFileInformation);
@@ -954,7 +954,44 @@ public static class CairnPresenceFiles {
     }
   }
 
-  public static Reading[] Read(string folder, string ending, int helper, int[] pids) {
+  static bool IsReparsePoint(string path) {
+    return (System.IO.File.GetAttributes(path) & System.IO.FileAttributes.ReparsePoint) != 0;
+  }
+
+  static readonly System.Text.RegularExpressions.Regex[] MuseFolders = {
+    new System.Text.RegularExpressions.Regex(@"^[0-9]{4}$"),
+    new System.Text.RegularExpressions.Regex(@"^[0-9]{2}$"),
+    new System.Text.RegularExpressions.Regex(@"^[0-9]{2}$"),
+    new System.Text.RegularExpressions.Regex(@"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+  };
+
+  static IEnumerable<string> MuseLocks(string folder, string ending, int level) {
+    if (IsReparsePoint(folder)) yield break;
+    if (level == MuseFolders.Length) {
+      foreach (string file in System.IO.Directory.EnumerateFiles(folder, ending)) {
+        if (String.Equals(System.IO.Path.GetFileName(file), ending, StringComparison.OrdinalIgnoreCase)
+            && !IsReparsePoint(file)) yield return file;
+      }
+      yield break;
+    }
+    foreach (string child in System.IO.Directory.EnumerateDirectories(folder)) {
+      if (!MuseFolders[level].IsMatch(System.IO.Path.GetFileName(child))) continue;
+      foreach (string path in MuseLocks(child, ending, level + 1)) yield return path;
+    }
+  }
+
+  static IEnumerable<string> PresencePaths(string folder, string ending, bool muse) {
+    if (muse) {
+      try { if (IsReparsePoint(folder)) return new string[0]; }
+      catch (System.IO.DirectoryNotFoundException) { return new string[0]; }
+      catch (System.IO.FileNotFoundException) { return new string[0]; }
+      return MuseLocks(folder, ending, 0);
+    }
+    try { return System.IO.Directory.GetFiles(folder); }
+    catch (System.IO.DirectoryNotFoundException) { return new string[0]; }
+  }
+
+  public static Reading[] Read(string folder, string ending, int helper, int[] pids, bool muse) {
     var readings = new Dictionary<int, Reading>();
     var handles = new Dictionary<int, SafeFileHandle>();
     try {
@@ -964,11 +1001,8 @@ public static class CairnPresenceFiles {
         if (!handle.IsInvalid) readings.Add(pid, new Reading { Pid = pid });
       }
       var buffer = new byte[65536];
-      string[] files;
-      try { files = System.IO.Directory.GetFiles(folder); }
-      catch (System.IO.DirectoryNotFoundException) { files = new string[0]; }
-      foreach (string path in files) {
-        if (path.EndsWith(ending, StringComparison.OrdinalIgnoreCase)) ReadFileOwners(path, helper, readings, buffer);
+      foreach (string path in PresencePaths(folder, ending, muse)) {
+        if (path.EndsWith(ending, StringComparison.OrdinalIgnoreCase)) ReadFileOwners(path, helper, readings, buffer, muse);
       }
       foreach (var item in readings.Values) {
         long start, exited, kernel, user;
@@ -980,10 +1014,11 @@ public static class CairnPresenceFiles {
   }
 }`;
 
-export function readWindowsPresence(pids: readonly number[], folder: string, ending: string, timeoutMs: number, signal?: AbortSignal): Promise<ScriptOutcome | "skipped"> {
+export function readWindowsPresence(pids: readonly number[], folder: string, ending: string, timeoutMs: number,
+  signal?: AbortSignal, layout: "flat" | "muse" = "flat"): Promise<ScriptOutcome | "skipped"> {
   return readWithSharedPowerShell("presence-locks", `
 if (-not ('CairnPresenceFiles' -as [type])) { Add-CairnType -TypeDefinition '${PRESENCE_FILES}' }
-$rows = @([CairnPresenceFiles]::Read(${quote(folder)}, ${quote(ending)}, $PID, [int[]]@(${pids.join(",")})) | ForEach-Object {
+$rows = @([CairnPresenceFiles]::Read(${quote(folder)}, ${quote(ending)}, $PID, [int[]]@(${pids.join(",")}), ${layout === "muse" ? "$true" : "$false"}) | ForEach-Object {
   @{ Pid = $_.Pid; Started = $_.Started; Paths = @($_.Paths) }
 })
 Emit @{ rows = $rows }`, timeoutMs, signal);

@@ -2,7 +2,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { StartAttempts } from "./actions/start-attempts.ts";
-import { geminiPresenceFolder, sameGeminiConversation, type HeldConversation } from "./gemini-lock.ts";
+import { geminiPresenceFolder, sameGeminiConversation, type HeldConversation, type WindowsMuseLock } from "./gemini-lock.ts";
 import { harnessArgv } from "./launch-readback.ts";
 import { argvDigest, markedProcess, type LaunchMarker } from "./managed-pane-launch.ts";
 
@@ -39,6 +39,13 @@ export interface GeminiSessionSyncOptions {
   /** False when the conversation's route is not known, so Herdr is not told of it. */
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
   readonly windowsRoute?: (pane: GeminiRouteProcess, conversation: string) => Promise<WindowsRoute>;
+  readonly windowsMuse?: {
+    read: (agents: readonly GeminiListedAgent[], signal: AbortSignal) =>
+      Promise<readonly { pane: GeminiForeground & { paneId: string }; lock: WindowsMuseLock }[]>;
+    publish: (pane: GeminiForeground, conversation: string | null) => boolean;
+    matches: (pane: GeminiForeground, conversation: string | null) => boolean;
+    clock?: () => number;
+  };
   readonly report: (paneId: string, conversation: string, holderPids?: readonly number[]) => Promise<void>;
   /** The agent name Herdr lists for the pane; a report of another conversation drops it. */
   readonly listedName: (paneId: string, terminalId: string) => Promise<string | undefined>;
@@ -57,12 +64,14 @@ export interface GeminiSessionSyncOptions {
 
 /** A starting agy can hold no lock for a moment. */
 const EMPTY_READINGS = 5;
+export const WINDOWS_MUSE_RECHECK_MS = 2_000;
 
 interface PaneState {
   readonly terminalId: string;
   readonly session: string | undefined;
   emptyLeft: number;
   again: boolean;
+  recheckAt?: number;
   /** A held conversation agy has not saved yet. */
   unsaved?: string;
 }
@@ -143,6 +152,7 @@ export class GeminiSessionSync {
   private readonly options: GeminiSessionSyncOptions;
   private readonly label: string;
   private readonly panes = new Map<string, PaneState>();
+  private windowsMusePanes: ReadonlyMap<string, string> = new Map();
   private readonly changed = new Set<string>();
   /** Null is an agy in front that holds no conversation; a terminal that is not known has no entry. */
   private readonly held = new Map<string, string | null>();
@@ -246,6 +256,7 @@ export class GeminiSessionSync {
     this.windowsRead.abort();
     this.windowsRead = new AbortController();
     this.panes.clear();
+    this.windowsMusePanes = new Map();
     this.changed.clear();
     this.held.clear();
     this.unread.clear();
@@ -266,6 +277,9 @@ export class GeminiSessionSync {
 
   /** One pass at a time; a list that arrives during one is covered by the next. */
   public observe(agents: readonly GeminiListedAgent[]): Promise<void> {
+    if (this.options.windowsMuse !== undefined) {
+      this.windowsMusePanes = new Map(agents.map(agent => [agent.paneId, agent.terminalId]));
+    }
     if (this.running !== undefined) this.missed ||= this.wantsAnotherList(agents);
     this.running ??= this.pass(agents)
       .catch((error: unknown) => this.onDiagnosticOnce(`${this.label} conversations were not checked.`, error))
@@ -280,7 +294,7 @@ export class GeminiSessionSync {
 
   private wantsAnotherList(agents: readonly GeminiListedAgent[]): boolean {
     const { readAgain, folderStamp } = this.options;
-    if (this.options.windowsRoute !== undefined) {
+    if (this.options.windowsRoute !== undefined || this.options.windowsMuse !== undefined) {
       return folderStamp?.() !== this.folder || this.options.summariesStamp?.() !== this.summaries
         || agents.length !== this.panes.size || agents.some(agent => this.changed.has(agent.paneId) || this.changedListing(agent));
     }
@@ -293,6 +307,10 @@ export class GeminiSessionSync {
     const epoch = this.epoch;
     this.forget(agents);
     if (agents.length === 0) return;
+    if (this.options.windowsMuse !== undefined) {
+      await this.readWindowsMuse(this.due(agents), epoch);
+      return;
+    }
     const read = await this.readForegrounds(this.due(agents), epoch);
     if (read.length === 0 || epoch !== this.epoch) return;
     const held = await this.readLocks(read, epoch);
@@ -302,6 +320,32 @@ export class GeminiSessionSync {
       const lock = held.get(pane.pid) ?? "unknown";
       if (this.options.windowsRoute !== undefined) reported = await this.applyWindows(pane, lock, epoch) || reported;
       else if (pane.startedAtMs !== undefined) reported = await this.apply({ ...pane, startedAtMs: pane.startedAtMs }, lock) || reported;
+    }
+    if (reported) this.options.refresh();
+  }
+
+  private async readWindowsMuse(agents: readonly GeminiListedAgent[], epoch: number): Promise<void> {
+    if (agents.length === 0 || this.options.windowsMuse === undefined) return;
+    const next = (this.options.windowsMuse.clock?.() ?? performance.now()) + WINDOWS_MUSE_RECHECK_MS;
+    for (const agent of agents) {
+      this.changed.delete(agent.paneId);
+      this.panes.set(agent.paneId, { ...agent, again: false, emptyLeft: 0, recheckAt: next });
+    }
+    const { read, publish, matches } = this.options.windowsMuse;
+    let reported = false;
+    for (const { pane, lock } of await read(agents, this.windowsRead.signal)) {
+      if (epoch !== this.epoch) return;
+      if (typeof lock === "string" || lock.startedAtMs !== pane.startedAtMs) continue;
+      const conversation = "kind" in lock ? null : lock.conversation;
+      if (!matches(pane, conversation)) {
+        const now = await this.options.foreground(pane.paneId);
+        if (epoch !== this.epoch) return;
+        if (now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.startedAtMs !== pane.startedAtMs) continue;
+      }
+      if (this.windowsMusePanes.get(pane.paneId) !== pane.terminalId) continue;
+      reported = publish(pane, conversation) || reported;
+      this.panes.set(pane.paneId, { terminalId: pane.terminalId, session: conversation ?? undefined,
+        again: false, emptyLeft: 0, recheckAt: next });
     }
     if (reported) this.options.refresh();
   }
@@ -324,6 +368,11 @@ export class GeminiSessionSync {
     const summaries = this.options.summariesStamp?.();
     const written = summaries !== this.summaries;
     this.summaries = summaries;
+    if (this.options.windowsMuse !== undefined) {
+      const now = this.options.windowsMuse.clock?.() ?? performance.now();
+      return agents.filter(agent => this.changed.has(agent.paneId) || this.changedListing(agent)
+        || now >= (this.panes.get(agent.paneId)?.recheckAt ?? 0));
+    }
     if (this.options.windowsRoute !== undefined) return agents.filter(agent => {
       const state = this.panes.get(agent.paneId);
       if (state === undefined || this.changedListing(agent)) return true;

@@ -136,6 +136,8 @@ import {
   stampGeminiRoute,
   AgentProcessReader,
   readPosixProcessStartedAtMs,
+  readWindowsProcessStartedAtMs,
+  readWindowsProcessTable,
 } from "@cairn/connector";
 import { GatewayPause } from "./gateway-pause.ts";
 import { gatewayPauseDisposition } from "./gateway-pause-request.ts";
@@ -354,13 +356,22 @@ class HostMuseConversations {
     this.#carried.clear();
   }
 
+  public reset(): void {
+    this.#known.clear();
+    this.#carried.clear();
+  }
+
   /** True when a row of this machine's now reads differently. */
   public heard(event: RawFeedEvent): boolean {
     if (event.event !== "agent.list") return false;
     const muses = new Map(event.agents.filter((agent) => agent.agent === herdrAgentKindFor("muse"))
-      .map((agent) => [agent.terminal_id, agent.agent_session ?? undefined]));
+      .map((agent) => [agent.terminal_id, agent.agent_session]));
     let changed = false;
     for (const [terminalId, session] of muses) {
+      if (session === null) {
+        changed = this.#known.delete(terminalId) || changed;
+        continue;
+      }
       if (session === undefined) continue;
       this.#carried.add(terminalId);
       changed ||= this.#known.get(terminalId)?.value !== session.value;
@@ -401,6 +412,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
   readonly #paneReaders: PaneReaders | undefined;
   readonly #connectorFeed: DaemonFeedSource | undefined;
   readonly #museRead: boolean;
+  readonly #windowsMuse: boolean;
   /** Reads the process on each Muse launch terminal, which the Bypass mark of those rows hangs on. */
   readonly #museProcesses: AgentProcessReader | undefined;
   readonly #muse = new HostMuseConversations();
@@ -422,6 +434,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     connectorFeed?: DaemonFeedSource;
     /** True where the connector reads Muse conversations, so a Muse record binds its row. */
     museRead?: boolean;
+    platform?: NodeJS.Platform;
     museProcesses?: AgentProcessReader | undefined;
     diagnostics: (message: unknown) => void;
   }>) {
@@ -431,6 +444,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     this.#paneReaders = options.paneReaders;
     this.#connectorFeed = options.connectorFeed;
     this.#museRead = options.museRead === true;
+    this.#windowsMuse = options.platform === "win32";
     this.#museProcesses = options.museProcesses;
     this.#laneTickets = options.connectorStateRoot === undefined ? undefined
       : new LaneTicketReader(options.connectorStateRoot, options.source.nodeId);
@@ -468,6 +482,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     lifecycle: FeedSourceLifecycle,
   ): FeedUnsubscribe {
     this.#roster?.start();
+    this.#muse.reset();
     this.#museProcesses?.resetFeed();
     let unsubscribe: FeedUnsubscribe;
     let unsubscribeConnector: FeedUnsubscribe | undefined;
@@ -478,7 +493,14 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
       }, { open: renewed, closed: renewed, inventorySession: renewed, error: () => undefined });
       unsubscribe = this.#source.subscribe((event, position) => {
         listener(stampAgentReadings(this.#muse.apply(event), this.#readings()), position);
-      }, lifecycle);
+      }, {
+        ...lifecycle,
+        closed: (reason) => {
+          this.#muse.reset();
+          this.#museProcesses?.resetFeed();
+          lifecycle.closed(reason);
+        },
+      });
     } catch (error: unknown) {
       unsubscribeConnector?.();
       this.#roster?.stop();
@@ -540,7 +562,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
         herdrSession, this.#museRead);
     }
     return stampFeedEvent(event, store, herdrSession, (terminalId) => processes?.readingFor(terminalId), undefined, undefined,
-      this.#museRead).event;
+      this.#museRead, this.#windowsMuse).event;
   }
 }
 
@@ -548,7 +570,7 @@ type PaneReaders = ReturnType<typeof createPaneReaders>;
 
 // A machine with no connector section has no connector to restart an agent, so it reads neither.
 function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, diagnostics: (message: unknown) => void,
-  claudeProcesses: ClaudeSessionStatusReader | undefined): PaneReaders | undefined {
+  claudeProcesses: ClaudeSessionStatusReader | undefined, platform: NodeJS.Platform): PaneReaders | undefined {
   const connector = config.connector;
   if (connector === undefined) return undefined;
   const nodeId = config.daemon.nodeId;
@@ -567,8 +589,7 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
     // The host holds no mask of its own: known key shapes are masked.
     openMask: undefined,
     claudeProcesses,
-    // The connector reads Muse conversations on a Mac only (connector bin.ts).
-    readMuse: process.platform === "darwin",
+    readMuse: platform === "darwin" || platform === "win32",
     // A second Codex app server here would be a new PowerShell start, so Codex session files are found by ID.
     codexServer: undefined,
     readProcessInfo: async (paneId) =>
@@ -577,20 +598,27 @@ function localPaneReaders(config: CairnConfig, daemonClient: HerdrDaemonClient, 
   });
 }
 
-// Only a Mac reads Muse conversations, so only there does a host row need its process.
 function museProcessReader(config: CairnConfig, daemonClient: HerdrDaemonClient,
-  diagnostics: (message: unknown) => void): AgentProcessReader | undefined {
+  diagnostics: (message: unknown) => void, platform: NodeJS.Platform): AgentProcessReader | undefined {
   const connector = config.connector;
-  if (connector === undefined || process.platform !== "darwin") return undefined;
+  if (connector === undefined || (platform !== "darwin" && platform !== "win32")) return undefined;
+  const limit = config.input.daemonCallDeadlineMilliseconds;
   return new AgentProcessReader({
     readProcessInfo: async (paneId) => (await daemonClient.request(config.daemon.nodeId, "pane.process_info",
       { pane_id: paneId }, "pane_process_info")).process_info,
-    readStartedAtMs: async (pid, bounds) => await readPosixProcessStartedAtMs({
+    readStartedAtMs: async (pid, bounds) => platform === "win32"
+      ? await readWindowsProcessStartedAtMs(pid, Math.min(limit, bounds?.timeoutMs ?? Infinity), bounds?.signal)
+      : await readPosixProcessStartedAtMs({
       pid,
       signal: bounds?.signal,
-      timeoutMs: Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity),
+      timeoutMs: Math.min(limit, bounds?.timeoutMs ?? Infinity),
       maxBufferBytes: connector.uplink.processTableMaxBufferBytes,
     }),
+    ...(platform === "win32" ? { readWindowsMuseTable: async () => {
+      const table = await readWindowsProcessTable(limit, connector.uplink.processTableMaxBufferBytes, new AbortController().signal);
+      if (table.kind === "failed") throw new Error(table.detail);
+      return table.rows;
+    } } : {}),
     onDiagnostic: (message, error) => { diagnostics(message); if (error !== undefined) diagnostics(error); },
   });
 }
@@ -604,7 +632,9 @@ function createLocalMetadataFeedSource(options: Readonly<{
   timer?: HerdrSocketFeedSourceOptions["timer"];
   appliedPaneGeometry?: AppliedPaneGeometry;
   claudeSessionStatus?: ClaudeSessionStatusReader | undefined;
+  platform?: NodeJS.Platform;
 }>): LocalMetadataFeedSource {
+  const platform = options.platform ?? process.platform;
   const daemonSource = new HerdrSocketFeedSource({
     nodeId: options.config.daemon.nodeId,
     stateFeedUrl: options.config.daemon.stateFeedUrl,
@@ -624,7 +654,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
   });
   const sessionStatus = options.claudeSessionStatus === undefined ? {} : { claudeSessionStatus: options.claudeSessionStatus };
   const herdrSession = options.config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
-  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics, options.claudeSessionStatus);
+  const readers = localPaneReaders(options.config, options.daemonClient, options.diagnostics, options.claudeSessionStatus, platform);
   const paneReaders = readers === undefined ? {} : { paneReaders: readers };
   const activeRuns = new ActiveRunReader({
     directory: activeRunDirectory(process.env, homedir()),
@@ -635,7 +665,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
     return new LocalMetadataFeedSource({ source: daemonSource, diagnostics: options.diagnostics, ...sessionStatus, ...paneReaders, activeRuns });
   }
   const rosterPath = resolveDispatchRosterPath(options.config.fleet.dispatchRosterPath);
-  const museProcesses = museProcessReader(options.config, options.daemonClient, options.diagnostics);
+  const museProcesses = museProcessReader(options.config, options.daemonClient, options.diagnostics, platform);
   return new LocalMetadataFeedSource({
     source: daemonSource,
     diagnostics: options.diagnostics,
@@ -646,6 +676,7 @@ function createLocalMetadataFeedSource(options: Readonly<{
     connectorFeed: options.connectorFeed,
     museRead: museProcesses !== undefined,
     museProcesses,
+    platform,
     ...(options.config.connector === undefined ? {} : { connectorStateRoot: options.config.connector.paths.stateRoot }),
     // The same path and session the local connector's binder reads (connector bin.ts).
     identities: {

@@ -16,6 +16,59 @@ export type ProcessTableRow =
       reason: string;
     }>;
 
+type VerifiedProcessRow = Extract<ProcessTableRow, { kind: "valid" }>;
+
+type WindowsMuseIdentity = Readonly<{ kind: "identified"; pid: number; startedAtMs: number }>
+  | Readonly<{ kind: "unknown"; reason: "no-match" | "several-matches" }>;
+
+/** Windows preserves the original parent PID after that process exits and its PID is reused. */
+export function windowsProcessSubtree(rows: Iterable<ProcessTableRow>, rootPid: number): readonly VerifiedProcessRow[] | undefined {
+  const children = new Map<number, ProcessTableRow[]>();
+  const byPid = new Map<number, ProcessTableRow>();
+  for (const row of rows) {
+    if (row.pid !== undefined) {
+      if (byPid.has(row.pid)) return undefined;
+      byPid.set(row.pid, row);
+    } else if (row.parentPid === undefined) return undefined;
+    if (row.parentPid === undefined || row.parentPid === row.pid) continue;
+    const siblings = children.get(row.parentPid) ?? [];
+    siblings.push(row);
+    children.set(row.parentPid, siblings);
+  }
+  const root = byPid.get(rootPid);
+  if (root?.kind !== "valid") return undefined;
+  return verifiedDescendants(root, children);
+}
+
+function verifiedDescendants(root: VerifiedProcessRow, children: ReadonlyMap<number, readonly ProcessTableRow[]>):
+  readonly VerifiedProcessRow[] | undefined {
+  const subtree = [root];
+  for (const parent of subtree) {
+    for (const child of children.get(parent.pid) ?? []) {
+      if (child.kind === "unread" || child.startedAtMs === parent.startedAtMs) return undefined;
+      if (child.startedAtMs > parent.startedAtMs) subtree.push(child);
+    }
+  }
+  return subtree;
+}
+
+export function windowsMuseIdentity(rows: Iterable<ProcessTableRow>, shellPid: number): WindowsMuseIdentity | undefined {
+  const tree = windowsProcessSubtree(rows, shellPid);
+  if (tree === undefined) return undefined;
+  const underMuse = new Set<number>();
+  let identity: VerifiedProcessRow | undefined;
+  for (const row of tree.slice(1)) {
+    if (underMuse.has(row.parentPid)) underMuse.add(row.pid);
+    else if (/^muse-bin-.+\.exe$/iu.test(row.basename)) {
+      if (identity !== undefined) return { kind: "unknown", reason: "several-matches" };
+      underMuse.add(row.pid);
+      identity = row;
+    }
+  }
+  return identity === undefined ? { kind: "unknown", reason: "no-match" }
+    : { kind: "identified", pid: identity.pid, startedAtMs: identity.startedAtMs };
+}
+
 /** Undefined when the output is not a JSON array; an element that does not parse is an unread row. */
 export function parseWindowsProcessTable(text: string): readonly ProcessTableRow[] | undefined {
   let parsed: unknown;

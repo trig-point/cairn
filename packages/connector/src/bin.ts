@@ -132,7 +132,7 @@ import { collectPublication, systemCollectorDependencies } from "./corpus/public
 import { CorpusPublicationReporter } from "./corpus/publication-reporter.ts";
 import { PublicationJobReader } from "./corpus/publication-job.ts";
 import { processTablePlatformFor, readPosixProcessStartedAtMs } from "./process-table.ts";
-import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
+import { readWindowsProcessStartedAtMs, readWindowsProcessTable } from "./windows-process-end.ts";
 import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
@@ -438,11 +438,13 @@ export function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[
 function createAgentProcessReader(
   platform: ReturnType<typeof processTablePlatformFor>,
   readProcessInfo: (paneId: string) => Promise<unknown>,
-  readers: Readonly<Record<"windows" | "posix", ConstructorParameters<typeof AgentProcessReader>[0]["readStartedAtMs"]>>,
+  readers: Readonly<Record<"windows" | "posix", ConstructorParameters<typeof AgentProcessReader>[0]["readStartedAtMs"]>>
+    & Pick<ConstructorParameters<typeof AgentProcessReader>[0], "readWindowsMuseTable">,
   onDiagnostic: (message: string, error?: unknown) => void,
 ): AgentProcessReader | undefined {
   return platform === undefined ? undefined : new AgentProcessReader({
     readProcessInfo, readStartedAtMs: platform === "windows" ? readers.windows : readers.posix, onDiagnostic,
+    ...(platform === "windows" && readers.readWindowsMuseTable !== undefined ? { readWindowsMuseTable: readers.readWindowsMuseTable } : {}),
   });
 }
 
@@ -666,6 +668,12 @@ export async function buildConnector(
   };
   const processTablePlatform = processTablePlatformFor(process.platform);
   const processReader = createAgentProcessReader(processTablePlatform, readPaneProcessInfo, {
+    readWindowsMuseTable: async () => {
+      const table = await readWindowsProcessTable(config.input.daemonCallDeadlineMilliseconds,
+        connectorConfig.uplink.processTableMaxBufferBytes, new AbortController().signal);
+      if (table.kind === "failed") throw new Error(table.detail);
+      return table.rows;
+    },
     windows: async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
       Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal),
     posix: async (pid, bounds) => await readPosixProcessStartedAtMs({
@@ -1097,7 +1105,7 @@ function withGatewayCa(report: (() => string | undefined) | undefined): Readonly
 
 // A Mac only, until somebody has seen Muse hold its registry file elsewhere: an unread row raises a false ask.
 function readMuseSessions(): MuseSessions | undefined {
-  return process.platform === "darwin" ? new MuseSessions() : undefined;
+  return process.platform === "darwin" || process.platform === "win32" ? new MuseSessions(undefined, undefined, process.platform) : undefined;
 }
 
 function museDaemonClient(muse: MuseSessions | undefined, options: ConstructorParameters<typeof HerdrDaemonClient>[0]): HerdrDaemonClient {

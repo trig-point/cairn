@@ -120,7 +120,7 @@ import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
-import { createMuseSessionSync, museConversations, type MuseSessions } from "./muse-sessions.ts";
+import { createMuseSessionSync, museConversations, MuseDaemonClient, type MuseSessions } from "./muse-sessions.ts";
 import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
@@ -1311,11 +1311,12 @@ export class FleetConnector {
       : { kind, durationMs, reason: table.reason, detail: table.reason };
   }
 
-  private async readPaneShellTable(): Promise<ProcessTableRead> {
+  private async readPaneShellTable(signal: AbortSignal = this.localReviewStop.signal): Promise<ProcessTableRead> {
     const port = this.options.processTable;
     if (port === undefined) return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
     if (port.read !== undefined) return await port.read(PANE_SHELL_TABLE_TIMEOUT_MS);
-    return await readWindowsProcessTable(PANE_SHELL_TABLE_TIMEOUT_MS, port.maxBufferBytes, this.localReviewStop.signal);
+    return await readWindowsProcessTable(PANE_SHELL_TABLE_TIMEOUT_MS, port.maxBufferBytes,
+      AbortSignal.any([signal, this.localReviewStop.signal]));
   }
 
   /**
@@ -2120,13 +2121,19 @@ export class FleetConnector {
   private createMuseSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
     const muse = this.options.museSessions;
     if (muse === undefined || daemon === undefined) return undefined;
+    const request = daemon instanceof MuseDaemonClient ? daemon.requestRaw.bind(daemon) : daemon.request.bind(daemon);
     return createMuseSessionSync(muse, {
-      read: async (method, params, expected) => await daemon.request(this.options.credential.nodeId, method, params, expected, {
+      read: async (method, params, expected) => await request(this.options.credential.nodeId, method, params, expected, {
         ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
         deadline: Deadline.after(5_000, this.options.actionClock ?? monotonicNowMs) }),
       startedAt: async (pid) => (await this.agyBirth(pid, { timeoutMs: 2_000 }))?.startedAtMs,
       refresh: () => this.options.feedSource.refresh?.(),
       onDiagnostic: this.onDiagnostic,
+      ...(muse.platform === "win32" ? { windowsTable: async (signal?: AbortSignal) => {
+        const table = await this.readPaneShellTable(signal);
+        if (table.kind === "failed") throw new Error(table.detail);
+        return table.rows;
+      } } : {}),
     });
   }
 
@@ -2263,6 +2270,8 @@ export class FleetConnector {
       this.unroutedGemini?.generationChanged();
       this.geminiSessions?.reset();
       this.museSync?.reset();
+      this.options.museSessions?.resetWindowsFeed();
+      if (this.options.museSessions?.platform === "win32") this.options.agentIdentities?.processes?.reader.resetFeed();
     }
     // A gap in the connection changes the generation too; only another socket is another Herdr.
     if (generation !== undefined) this.options.museSessions?.herdr(this.options.daemonClient?.readSocketIdentity?.());
@@ -2731,6 +2740,7 @@ export class FleetConnector {
         }) },
       (terminalId, session) => this.geminiSessions?.allowsListedSession(terminalId, session) ?? true,
       this.options.museSessions !== undefined,
+      this.options.museSessions?.platform === "win32",
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
     // A write before the run is decided would move the records its missing agents are read from.
