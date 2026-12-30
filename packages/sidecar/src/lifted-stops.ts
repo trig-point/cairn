@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { liftSchema, reasonsLeft, stopReasonKey, stopReasonOf, stopSubjectKey, type Lift, type StartReason, type StartStopsSwitch, type StopReason, type StopSubject } from "@cairn/contract/lifted-stops";
+import {
+  liftSchema, reasonsLeft, stopReasonKey, stopReasonOf, stopSubjectKey,
+  type Lift, type MergeStopEntry, type MergeStopSubject, type StartReason, type StartStopSubject, type StartStopsSwitch, type StopReason, type StopSubject,
+} from "@cairn/contract/lifted-stops";
 import { openWalStore } from "./director-inbox.ts";
 import { stopText } from "./tracked-work-judge-start.ts";
 import { writeTransaction } from "./tracked-work-store.ts";
@@ -28,7 +31,8 @@ export function digestOf(subject: StopSubject, reasons: readonly StopReason[]): 
   return createHash("sha256").update(JSON.stringify([stopSubjectKey(subject), [...new Set(keys)].sort()])).digest("hex");
 }
 
-type LiftInput = Readonly<{ subject: StopSubject; ticket: string; why: string; by: string; reasons: readonly StartReason[] }>;
+type LiftInput = Readonly<{ subject: StartStopSubject; ticket: string; why: string; by: string; reasons: readonly StartReason[] }>;
+type MergeLiftInput = Readonly<{ subject: MergeStopSubject; why: string; by: string; entries: readonly MergeStopEntry[] }>;
 
 export class LiftedStopStore {
   readonly #path: string;
@@ -90,17 +94,45 @@ export class LiftedStopStore {
     });
   }
 
-  /** The first take-back stands; a second one answers the same record. */
-  public takeBack(id: string, by: string): Lift | undefined {
+  /** Stores unlifted merge reasons for one commit, or answers the lift that already covers all of them; undefined when none can be lifted. */
+  public liftMerge({ subject, why, by, entries }: MergeLiftInput): Lift | undefined {
+    const normalized: MergeStopSubject = { ...subject, repository: subject.repository.toLowerCase(), commit: subject.commit.toLowerCase() };
+    return this.#write(() => {
+      const covering = new Map<string, Lift>();
+      for (const lift of this.list(normalized)) {
+        if (lift.takenBack !== undefined) continue;
+        for (const { reason } of lift.reasons) covering.set(stopReasonKey(reason), lift);
+      }
+      const shown: MergeStopEntry[] = [];
+      let existing: Lift | undefined;
+      for (const entry of entries) {
+        const covered = covering.get(stopReasonKey(entry.reason));
+        if (covered === undefined) shown.push(entry);
+        else existing = covered;
+      }
+      if (shown.length === 0) return existing;
+      const record: Lift = { id: randomUUID(), subject: normalized, reasons: shown, why, by, at: new Date(this.#now()).toISOString() };
+      this.#open().prepare("INSERT INTO lifts VALUES (?, ?, ?)").run(record.id, stopSubjectKey(normalized), JSON.stringify(record));
+      return record;
+    });
+  }
+
+  /** The first take-back stands; `changed` is true only when this call transitioned an active lift. */
+  public takeBackWithStatus(id: string, by: string): Readonly<{ lift: Lift; changed: boolean }> | undefined {
     return this.#write(() => {
       const row = this.#open().prepare("SELECT record FROM lifts WHERE id = ?").get(id);
       if (row === undefined) return undefined;
       const lift = liftSchema.parse(JSON.parse(String(row.record)));
-      if (lift.takenBack !== undefined) return lift;
+      if (lift.takenBack !== undefined) return { lift, changed: false };
       const record: Lift = { ...lift, takenBack: { at: new Date(this.#now()).toISOString(), by } };
       this.#open().prepare("UPDATE lifts SET record = ? WHERE id = ?").run(JSON.stringify(record), id);
-      return record;
+      return { lift: record, changed: true };
     });
+  }
+
+  /** The first take-back stands; a second one answers the same record. */
+  public takeBack(id: string, by: string): Lift | undefined {
+    return this.takeBackWithStatus(id, by)?.lift;
   }
 
   public close(): void {

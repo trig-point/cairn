@@ -106,6 +106,10 @@ const markUnknown = (check: JudgedCheck, conflict: CommitFacts["conflict"]): Jud
     : check;
 
 const queueMark = (inQueue: boolean): Readonly<{ inQueue?: true }> => (inQueue ? { inQueue: true } : {});
+const conflictUnknownMark = (conflict: CommitFacts["conflict"]): Readonly<{ conflictUnknown?: true }> =>
+  (conflict === "unknown" ? { conflictUnknown: true } : {});
+const mergeIncompleteMark = (complete: boolean): Readonly<{ mergeCommitIncomplete?: true }> =>
+  (complete ? {} : { mergeCommitIncomplete: true });
 
 const absentAnswerOf = (going: boolean, queue: boolean): RequiredCheckAnswer =>
   going ? "running" : queue ? "from-queue" : "missing";
@@ -122,20 +126,25 @@ export function judgeRequiredChecks(required: BranchChecks, commit: CommitFacts 
   // An unread commit may have left the branch the list was read for, so an empty list says nothing about it.
   if (wanted.length === 0) {
     return "failure" in commit ? { answer: "list-not-read", reason: commit.failure } : {
-      answer: "nothing-required", ...queueMark(commit.inQueue), ...(commit.conflict === "unknown" && { conflictUnknown: true }),
+      answer: "nothing-required", ...queueMark(commit.inQueue), ...conflictUnknownMark(commit.conflict),
     };
   }
-  const unread = (reason: string, inQueue = false): ReadinessChecks => ({
+  const unread = (reason: string, inQueue = false, conflict: CommitFacts["conflict"] = "none", complete = true): ReadinessChecks => ({
     answer: "not-read",
     checks: wanted.map(({ name, app }) => ({ name, app, answer: "not-read", reason })),
     ...queueMark(inQueue),
+    ...conflictUnknownMark(conflict),
+    ...mergeIncompleteMark(complete),
   });
   if ("failure" in commit) return unread(commit.failure);
   const { workflowRuns } = commit;
-  if ("failure" in workflowRuns) return unread(workflowRuns.failure, commit.inQueue);
+  if ("failure" in workflowRuns) return unread(workflowRuns.failure, commit.inQueue, commit.conflict, commit.mergeCommit.complete);
   const others = withoutOwn(commit, own, ownApp);
   const absentAnswer = absentAnswerOf(workflowRuns.some(({ ended }) => !ended), commit.queue);
   const checks = wanted.map((check) =>
     markUnknown(judgeCheck(check, others, workflowRuns) ?? { name: check.name, app: check.app, answer: absentAnswer }, commit.conflict));
-  return { answer: worst(checks), checks, ...queueMark(commit.inQueue) };
+  return {
+    answer: worst(checks), checks, ...queueMark(commit.inQueue),
+    ...conflictUnknownMark(commit.conflict), ...mergeIncompleteMark(commit.mergeCommit.complete),
+  };
 }

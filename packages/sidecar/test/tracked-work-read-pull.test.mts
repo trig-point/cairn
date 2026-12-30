@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { MAY_START_LIMIT_MS } from "@cairn/contract";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
-import type { ExternalRef, RefreshScope, ScopeFor } from "@cairn/contract/tracked-work";
+import { mergeStopReasonsOf } from "@cairn/contract/lifted-stops";
+import { REVIEWS_SUBJECT, type ExternalRef, type RefreshScope, type ScopeFor } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { KeptReads } from "../src/operator-lookup.ts";
 import { membersToRead } from "../src/tracked-work-pr-status.ts";
-import { createReadPullNow } from "../src/tracked-work-read-pull.ts";
+import { createReadPullNow, type FreshPullReading } from "../src/tracked-work-read-pull.ts";
 import { openFastStore } from "./support/tracked-work-fast-store.mts";
 
 const REPO = "trig-point/cairn";
@@ -43,7 +48,8 @@ function trackedStore(context: TestContext, linkCount: number) {
 
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
   holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
-  omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean } = {}) {
+  omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean; headCommit?: string; targetBranch?: string; pullNumber?: number;
+  lifts?: LiftedStopStore; onReading?: (repository: string, number: number, reading: FreshPullReading) => void } = {}) {
   const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
   const accessEntered = Promise.withResolvers<void>();
@@ -69,16 +75,19 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   let simulatedMs = 0;
   let clock = LIVE_TIME;
   const now = () => new Date(clock++);
-  const address = { repository: REPO, number: 1, head: HEAD, targetBranch: "main" };
+  const currentHead = options.headCommit ?? HEAD;
+  const currentBranch = options.targetBranch ?? "main";
+  const pullNumber = options.pullNumber ?? 1;
+  const address = { repository: REPO, number: pullNumber, head: currentHead, targetBranch: currentBranch };
   const review: HostReviewRead = async (operation) => {
     assert.deepEqual(operation, { name: "host_merge_reviews", arguments: { pullRequests: [address] } });
     if (options.hangReview) return new Promise(() => undefined);
     if (options.reviewBusy) return { outcome: "busy" };
     if (options.reviewDown) return { outcome: "unavailable", reason: "data-host-unavailable" };
-    const round = { number: 1, result: "SHIP", commit: options.reviewCommit ?? HEAD, at: STORED_AT, worst: "none", touches: [] };
+    const round = { number: 1, result: "SHIP", commit: options.reviewCommit ?? currentHead, at: STORED_AT, worst: "none", touches: [] };
     return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify([{ ...address, round,
       headCount: { result: "passed", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] }, repair: { result: "not-needed" },
-      basis: { reviewed: HEAD }, findings: [], declinedHolds: [], newerRuns: [] }]) }] } };
+      basis: { reviewed: currentHead }, findings: [], declinedHolds: [], newerRuns: [] }]) }] } };
   };
   const answerHead = async () => {
     heads++;
@@ -87,8 +96,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       verified.resolve();
       if (options.holdVerification) await releaseVerification.promise;
     }
-    return { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && final ? OTHER : HEAD,
-      baseRefName: options.retargeted && final ? "next" : "main" } };
+    return { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && final ? OTHER : currentHead,
+      baseRefName: options.retargeted && final ? "next" : currentBranch } };
   };
   const answerRules = async (signal: AbortSignal | null | undefined) => {
     rulesEntered.resolve();
@@ -99,7 +108,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     if (options.rulesDown) return Response.json({}, { status: 503 });
     const requiredStatusChecks = (options.nothingRequired ? [] : [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])])
       .map((check) => ({ context: check, integrationId: null }));
-    const repository = { nameWithOwner: REPO, pr0: { state: "OPEN", baseRefName: "main",
+    const repository = { nameWithOwner: REPO, pr0: { state: "OPEN", baseRefName: currentBranch,
       baseRef: { rules: { totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS",
         repositoryRuleset: { enforcement: "ACTIVE" }, parameters: { requiredStatusChecks } }] } } } };
     return Response.json({ data: { repository } });
@@ -129,21 +138,23 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       } else if (query.includes("ReadinessMergeable")) {
         const list = options.mergeable ?? ["MERGEABLE"];
         const state = list[Math.min(mergeableReads++, list.length - 1)]!;
-        repository = { pullRequest: { headRefOid: HEAD, baseRefName: "main", mergeable: state } };
+        repository = { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state } };
       } else {
         assert.match(query, /object\(expression: \$head\)/u);
-        assert.equal(variables.head, HEAD);
+        assert.equal(variables.head, currentHead);
         const list = options.mergeable ?? ["MERGEABLE"];
         const state = list[Math.min(mergeableReads++, list.length - 1)]!;
         const contexts = { totalCount: 1, pageInfo: { hasNextPage: false },
           nodes: [{ __typename: "StatusContext", context: REQUIRED.name, state: "SUCCESS" }] };
-        repository = { pullRequest: { headRefOid: HEAD, baseRefName: "main", mergeable: state, isMergeQueueEnabled: options.inQueue ?? false, isInMergeQueue: options.inQueue ?? false,
-          potentialMergeCommit: null }, object: { oid: HEAD, statusCheckRollup: { contexts } } };
+        repository = { pullRequest: { headRefOid: currentHead, baseRefName: currentBranch, mergeable: state, isMergeQueueEnabled: options.inQueue ?? false, isInMergeQueue: options.inQueue ?? false,
+          potentialMergeCommit: null }, object: { oid: currentHead, statusCheckRollup: { contexts } } };
       }
       return Response.json({ data: { repository, rateLimit: { cost: 1, limit: 5000, remaining: 4900,
         resetAt: new Date(LIVE_TIME + 3_600_000).toISOString() } } });
     } });
   const reader = createReadPullNow({ github, reviews: review, store: () => store, now,
+    ...(options.lifts === undefined ? {} : { lifts: options.lifts }),
+    ...(options.onReading === undefined ? {} : { onReading: options.onReading }),
     ...(options.omitLinear === true && { omitLinear: true }),
     schedule: (delay, callback) => {
       if (delay === 1_000 || delay === 3_000) {
@@ -176,7 +187,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       } } }),
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
-  return { read: () => reader(REPO, 1), reader, deadlines, github, enteredBoard, releaseBoard, store, verified,
+  return { read: (requestedRepository = REPO) => reader(requestedRepository, pullNumber), reader, deadlines, github, enteredBoard, releaseBoard, store, verified,
     advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess, mergeableWaitEntered, secondMergeableWaitEntered };
 }
 
@@ -504,4 +515,82 @@ void test("An unknown mergeable wait honours the source timeout and leaves no ti
   assert.equal(answer.kind, "reading");
   assert.deepEqual(answer.checks, { kind: "not-read", reason: "Read timed out" });
   assert.equal(world.deadlines.size, 0);
+});
+
+void test("Fresh pull request reads apply active merge lifts only for the exact pull request, target branch and commit", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-read-pull-lifts-"));
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(async () => { lifts.close(); await rm(folder, { recursive: true, force: true }); });
+  const observed: string[] = [];
+  const readOne = (extra: Parameters<typeof fixture>[1] = {}) => fixture(context, {
+    missingCheck: true, omitLinear: true, lifts,
+    onReading: (_repo, _num, reading) => { if (reading.kind === "reading") observed.push(reading.mayMerge.answer); },
+    ...extra,
+  }).read();
+
+  const before = await readOne();
+  assert.equal(before.kind, "reading");
+  assert.equal(before.repository, REPO);
+  assert.equal(before.mayMerge.answer, "waits");
+  const stored = lifts.liftMerge({
+    subject: { kind: "merge", repository: REPO, number: 1, targetBranch: "main", commit: HEAD },
+    why: "verified manually", by: "operator@cairn.invalid",
+    entries: before.mayMerge.reasons.flatMap((reason) => mergeStopReasonsOf(reason)),
+  });
+  assert.ok(stored !== undefined);
+
+  const lifted = await readOne();
+  assert.equal(lifted.kind, "reading");
+  assert.equal(lifted.mayMerge.answer, "may-merge");
+
+  const newCommit = await readOne({ headCommit: OTHER });
+  assert.equal(newCommit.kind, "reading");
+  assert.equal(newCommit.mayMerge.answer, "waits");
+
+  const otherBranch = await readOne({ targetBranch: "release" });
+  assert.equal(otherBranch.kind, "reading");
+  assert.equal(otherBranch.mayMerge.answer, "waits");
+
+  const secondPull = await readOne({ pullNumber: 2 });
+  assert.equal(secondPull.kind, "reading");
+  assert.equal(secondPull.mayMerge.answer, "waits");
+
+  assert.ok(lifts.takeBack(stored.id, "operator@cairn.invalid") !== undefined);
+  const afterTakeBack = await readOne();
+  assert.equal(afterTakeBack.kind, "reading");
+  assert.equal(afterTakeBack.mayMerge.answer, "waits");
+  assert.deepEqual(observed, ["waits", "may-merge", "waits", "waits", "waits", "waits"]);
+});
+
+void test("Fresh pull request reads resolve a renamed repository alias to its canonical name and forward the requested alias to onReading", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-read-pull-rename-"));
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(async () => { lifts.close(); await rm(folder, { recursive: true, force: true }); });
+  const seenCalls: Array<readonly [string, string | undefined]> = [];
+  const world = fixture(context, {
+    missingCheck: true, omitLinear: true, lifts,
+    onReading: (requestedRepository, _num, reading) => {
+      seenCalls.push([requestedRepository, reading.kind === "reading" ? reading.repository : undefined]);
+    },
+  });
+  world.put(REVIEWS_SUBJECT, { role: "reviews" }, {
+    pullRequests: [],
+    tickets: [],
+    links: [{ githubId: 1, first: "old-org/cairn", present: REPO, names: ["old-org/cairn", REPO] }],
+  });
+  const first = await world.read("old-org/cairn");
+  assert.equal(first.kind, "reading");
+  assert.equal(first.repository, REPO);
+  assert.equal(first.mayMerge.answer, "waits");
+  const stored = lifts.liftMerge({
+    subject: { kind: "merge", repository: REPO, number: 1, targetBranch: "main", commit: HEAD },
+    why: "canonical lift", by: "operator@cairn.invalid",
+    entries: first.mayMerge.reasons.flatMap((reason) => mergeStopReasonsOf(reason)),
+  });
+  assert.ok(stored !== undefined);
+  const second = await world.read("old-org/cairn");
+  assert.equal(second.kind, "reading");
+  assert.equal(second.repository, REPO);
+  assert.equal(second.mayMerge.answer, "may-merge");
+  assert.deepEqual(seenCalls, [["old-org/cairn", REPO], ["old-org/cairn", REPO]]);
 });

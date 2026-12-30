@@ -7,13 +7,15 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { before, type TestContext } from "node:test";
 import {
-  LIFTED_STOPS_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
-  liftedStopsSchema, startStopsSwitchSchema, stopSubjectKey, ticketStopsSchema, type StartReason,
+  LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH, TAKE_BACK_LIFT_API_PATH,
+  liftedStopsSchema, mergeReasonsLeft, pullRequestStopsSchema, startStopsSwitchSchema, stopSubjectKey, ticketStopsSchema,
+  type MergeReason, type StartReason,
 } from "@cairn/contract/lifted-stops";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { stopText } from "../src/tracked-work-judge-start.ts";
-import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops } from "../src/lifted-stops-route.ts";
+import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops, WaitingPullRequests } from "../src/lifted-stops-route.ts";
+import type { FreshPullReading } from "../src/tracked-work-read-pull.ts";
 import type { StartReasons } from "../src/tracked-work-judge-start.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
 
@@ -33,7 +35,15 @@ before(async () => {
   };
 });
 
-type World = { reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; workBegan?: boolean; whileReading?: () => Promise<void> | void; blockFile?: true };
+type PullWorld = {
+  repository?: string; state?: string; commit: string; branch: string; reasons: MergeReason[];
+  notRead?: string; whileReading?: () => Promise<void> | void;
+};
+type World = {
+  reasons: Record<string, StartReason[]>; unread?: "plan"; holding?: StartReason[]; judgmentUnread?: boolean; workBegan?: boolean;
+  whileReading?: () => Promise<void> | void; blockFile?: true; noLinear?: true; pulls?: Record<string, PullWorld>;
+  holdReanswer?: Promise<void>; reanswerOutcome?: FreshPullReading; now?: () => number;
+};
 
 async function host(context: TestContext, world: World) {
   const root = await mkdtemp(join(tmpdir(), "cairn-lifted-stops-"));
@@ -41,18 +51,62 @@ async function host(context: TestContext, world: World) {
   if (world.blockFile) await mkdir(filePath);
   const diagnostics: string[] = [];
   const timers: (() => void)[] = [];
-  const store = new LiftedStopStore(filePath, Date.now, {
+  const clock = () => (world.now ?? Date.now)();
+  const store = new LiftedStopStore(filePath, clock, {
     onDiagnostic: (message) => diagnostics.push(message), schedule: (callback) => { timers.push(callback); return () => undefined; },
   });
+  const waitingPulls = new WaitingPullRequests(clock);
+  const reanswers: string[] = [];
+  const reanswerDone: Promise<void>[] = [];
   const read = async (ticket: string): Promise<StartReasons> => {
     const reasons = world.reasons[ticket] ?? [];
     await world.whileReading?.();
     return { issue: { connectionId: "work", issueId: `uuid-${ticket}` }, keys: [ticket], factsAt: 0, reasons, unread: world.unread === undefined ? [] : [{ kind: world.unread }] };
   };
+  const readPull = async (repository: string, number: number): Promise<FreshPullReading> => {
+    const key = `${repository.toLowerCase()}#${number}`;
+    const pull = world.pulls?.[key];
+    if (pull === undefined) return { kind: "not-read", reason: "not-found" };
+    await pull.whileReading?.();
+    if (pull.notRead !== undefined) return { kind: "not-read", reason: pull.notRead };
+    const canonical = (pull.repository ?? repository).toLowerCase();
+    const subject = { kind: "merge" as const, repository: canonical, number, targetBranch: pull.branch, commit: pull.commit.toLowerCase() };
+    const { left } = mergeReasonsLeft(pull.reasons, store.list(subject));
+    const at = "2026-12-29T20:00:00.000Z";
+    const reading: FreshPullReading = {
+      kind: "reading", repository: canonical, ...(pull.state === undefined ? {} : { state: pull.state }),
+      commit: pull.commit, branch: pull.branch, headReadAt: at, verifiedAt: at,
+      required: { kind: "read", value: [], readAt: at },
+      checks: { kind: "read", value: { answer: "nothing-required" }, readAt: at },
+      review: { kind: "read", value: { kind: "none-for-this-commit", olderCommit: null }, readAt: at },
+      ticket: { kind: "not-read", reason: "Linear lookup omitted" },
+      mayMerge: {
+        answer: left.length === 0 ? "may-merge" : "waits", reasons: left, ruleVersion: 1, factsAt: at, watchingOnly: true,
+        note: "Watching only.", declaredWrong: [], declinedHolds: [],
+      },
+      rawReasons: pull.reasons,
+    };
+    waitingPulls.record(repository, number, reading);
+    return reading;
+  };
   const startsStub = { waitingTickets: () => ({ state: "read" as const, rows: world.holding === undefined ? [] : [{ ticket: "CAI-1", outcome: "started" as const, holding: world.holding, unread: world.judgmentUnread === true, refused: false, workBegan: world.workBegan === true }] }), liftsStarted: () => new Map<string, true | null>() };
   const config = sidecarConfig({ access: true, authToken: VALID_TOKEN });
-  const route = createLiftedStopsRoute({ origin: ALLOWED_ORIGIN, store, reasons: () => read, starts: startsStub, onDiagnostic: (message) => diagnostics.push(message) });
-  const disposition = liftedStopsDisposition({ store, starts: startsStub, mayRead: () => true, onError: (error) => diagnostics.push(String(error)) });
+  const route = createLiftedStopsRoute({
+    origin: ALLOWED_ORIGIN, store, reasons: () => (world.noLinear ? undefined : read), starts: startsStub, now: clock,
+    readPull: () => readPull, waitingPulls,
+    onMergeLiftChanged: (subject) => {
+      const work = (async () => {
+        reanswers.push(`${subject.repository}#${subject.number}:${subject.targetBranch}:${subject.commit}`);
+        if (world.holdReanswer !== undefined) await world.holdReanswer;
+        if (world.reanswerOutcome !== undefined) return world.reanswerOutcome;
+        return await readPull(subject.repository, subject.number);
+      })();
+      reanswerDone.push(work.then(() => undefined));
+      return work;
+    },
+    onDiagnostic: (message) => diagnostics.push(message),
+  });
+  const disposition = liftedStopsDisposition({ store, starts: startsStub, waitingPullRequests: () => waitingPulls.list(), mayRead: () => true, onError: (error) => diagnostics.push(String(error)) });
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, liftedStops: (request, response, verifier) => route(request, response,
@@ -67,6 +121,9 @@ async function host(context: TestContext, world: World) {
     return { status: response.status, body: await response.json() as unknown };
   };
   const look = async (ticket: string) => ticketStopsSchema.parse((await send(`${LIFT_TICKET_API_PATH}?key=${ticket}`)).body);
+  const lookPull = async (repository: string, number: number) => pullRequestStopsSchema.parse(
+    (await send(`${LIFT_PULL_REQUEST_API_PATH}?repository=${encodeURIComponent(repository)}&number=${number}`)).body,
+  );
   const lift = async (ticket: string, why = "the blocker is wrong", headers?: Record<string, string>) => {
     const { subject, digest } = await look(ticket);
     return send(LIFT_STOP_API_PATH, { ticket, subject, digest, why }, headers);
@@ -78,8 +135,9 @@ async function host(context: TestContext, world: World) {
   };
   const list = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).lifts;
   const waitingLines = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).waiting;
+  const waitingPullLines = async () => liftedStopsSchema.parse((await send(LIFTED_STOPS_API_PATH)).body).waitingPullRequests;
   const waiting = async () => (await waitingLines()).map(({ liftedSince }) => liftedSince);
-  return { filePath, store, diagnostics, timers, send, look, lift, list, waiting, waitingLines, readViaMcp };
+  return { filePath, store, diagnostics, timers, reanswers, reanswerDone, waitingPulls, send, look, lookPull, lift, list, waiting, waitingLines, waitingPullLines, readViaMcp };
 }
 
 void test("a lane's credential, the host's token, an ended session and another page are refused for both writes", async (context) => {
@@ -281,4 +339,195 @@ void test("waiting lines carry workBegan over HTTP and MCP", async (context) => 
       `workBegan=${String(workBegan)}`,
     );
   }
+});
+
+void test("pull request stops lift without Linear, refuse stale reasons, unliftable stops and agent sessions, re-answer on lift and take-back, and show in lifted_stops", async (context) => {
+  const head = "a".repeat(40);
+  const check101: MergeReason = {
+    kind: "required-check", missing: "ci-result failed", owner: "pull-request-agent",
+    check: { name: "ci-result", app: 17, answer: "failed", checkRun: 101, workflowRun: 500 },
+  };
+  const check102: MergeReason = {
+    ...check101, check: { name: "ci-result", app: 17, answer: "failed", checkRun: 102, workflowRun: 501 },
+  };
+  const pull: PullWorld = { commit: head, branch: "main", reasons: [check101] };
+  const conflictPull: PullWorld = {
+    commit: head, branch: "main",
+    reasons: [{ kind: "conflict", missing: "Resolve the merge conflict", owner: "pull-request-agent" }],
+  };
+  const queuePull: PullWorld = {
+    commit: head, branch: "main",
+    reasons: [{ kind: "in-merge-queue", missing: "GitHub is processing the pull request in the merge queue", owner: "github-ci" }],
+  };
+  const world: World = {
+    reasons: {}, noLinear: true,
+    pulls: { "trig-point/cairn#7": pull, "trig-point/cairn#8": conflictPull, "trig-point/cairn#9": queuePull },
+  };
+  const machine = await host(context, world);
+
+  const initial = await machine.lookPull("trig-point/cairn", 7);
+  assert.deepEqual(initial.holds, [{ text: "ci-result failed", liftable: true }]);
+  assert.equal((await machine.waitingPullLines()).map(({ number }) => number).join(","), "7");
+  assert.equal((await machine.readViaMcp()).waitingPullRequests.map(({ number }) => number).join(","), "7");
+
+  for (const [number, expectedText] of [[8, "Resolve the merge conflict"], [9, "GitHub is processing the pull request in the merge queue"]] as const) {
+    const view = await machine.lookPull("trig-point/cairn", number);
+    assert.deepEqual(view.holds, [{ text: expectedText, liftable: false }]);
+    assert.equal((await machine.send(LIFT_STOP_API_PATH, { subject: view.subject, digest: view.digest, why: "try anyway" })).status, 409);
+  }
+
+  const operator = await signIn();
+  for (const [label, headers] of [
+    ["lane credential", { authorization: "Bearer lane-token", "cf-access-jwt-assertion": operator }],
+    ["host token", { authorization: `Bearer ${VALID_TOKEN}` }],
+    ["expired session", { "cf-access-jwt-assertion": await signIn(-60) }],
+    ["wrong origin", { origin: UNTRUSTED_ORIGIN, "cf-access-jwt-assertion": operator }],
+    ["local sign-in host", { "x-local-sign-in-host": "1", "cf-access-jwt-assertion": operator }],
+  ] as const) {
+    assert.equal((await machine.send(LIFT_STOP_API_PATH, { subject: initial.subject, digest: initial.digest, why: "x" }, headers)).status, 403, label);
+  }
+
+  // Changed reasons between page lookup and lift click are refused.
+  pull.reasons = [check102];
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, { subject: initial.subject, digest: initial.digest, why: "stale" })).status, 409);
+  pull.reasons = [check101];
+
+  // Session expiring while the pull request is read lifts nothing.
+  pull.whileReading = () => { context.mock.method(Date, "now", () => 8_000_000_000_000); };
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, { subject: initial.subject, digest: initial.digest, why: "expired" })).status, 403);
+  context.mock.restoreAll();
+  delete pull.whileReading;
+
+  // Lift succeeds, immediately re-answers as may-merge, clears waiting, and appears in lifted_stops.
+  const lifted = await machine.send(LIFT_STOP_API_PATH, { subject: initial.subject, digest: initial.digest, why: "verified flake" });
+  assert.equal(lifted.status, 200);
+  const liftId = (lifted.body as { lift: { id: string } }).lift.id;
+  assert.equal(machine.reanswers.length, 1);
+  assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 7), false);
+  const mcp = await machine.readViaMcp();
+  assert.equal(mcp.lifts.length, 1);
+  assert.deepEqual(mcp.lifts[0]?.subject, initial.subject);
+  assert.equal(mcp.lifts[0]?.agentStarted, null);
+
+  // Repeating the same click returns the existing lift without duplicating or re-answering again.
+  const again = await machine.send(LIFT_STOP_API_PATH, { subject: initial.subject, digest: initial.digest, why: "verified flake" });
+  assert.equal(again.status, 200);
+  assert.equal((again.body as { lift: { id: string } }).lift.id, liftId);
+  assert.equal(machine.store.list().length, 1);
+  assert.equal(machine.reanswers.length, 1);
+
+  // Taking back the lift immediately re-answers asynchronously so the pull request waits again.
+  const taken = await machine.send(TAKE_BACK_LIFT_API_PATH, { id: liftId });
+  assert.equal(taken.status, 200);
+  await Promise.all(machine.reanswerDone);
+  assert.equal(machine.reanswers.length, 2);
+  assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 7), true);
+  assert.equal((await machine.lookPull("trig-point/cairn", 7)).holds.length, 1);
+});
+
+void test("pull request stops treat unread checks and repairs as unread, canonicalize renamed repos, return 503 on unread, and keep waiting list fresh without blocking writes", async (context) => {
+  const head = "c".repeat(40);
+  const check101: MergeReason = {
+    kind: "required-check", missing: "ci-result failed", owner: "pull-request-agent",
+    check: { name: "ci-result", app: 17, answer: "failed", checkRun: 101, workflowRun: 500 },
+  };
+  let nowMs = 1_700_000_000_000;
+  const hold = Promise.withResolvers<void>();
+  const aliasPull: PullWorld = { repository: "trig-point/cairn", state: "OPEN", commit: head, branch: "main", reasons: [check101] };
+  const unreadCheckPull: PullWorld = {
+    commit: head, branch: "main",
+    reasons: [{ kind: "required-check", missing: "ci-result could not be read (http-403)", owner: "github-ci", check: { name: "ci-result", app: 17, answer: "not-read", reason: "http-403" } }],
+  };
+  const unreadRepairPull: PullWorld = {
+    commit: head, branch: "main",
+    reasons: [{ kind: "repair-check", missing: "Could not read the repair check (offline)", owner: "orchestrator", repair: { result: "not-read", cause: "offline", pr: 12, head, targetBranch: "main", reviewDigest: "d1" } }],
+  };
+  const world: World = {
+    reasons: {}, noLinear: true, now: () => nowMs, holdReanswer: hold.promise,
+    pulls: {
+      "old-org/cairn#10": aliasPull,
+      "trig-point/cairn#10": aliasPull,
+      "trig-point/cairn#11": unreadCheckPull,
+      "trig-point/cairn#12": unreadRepairPull,
+    },
+  };
+  const machine = await host(context, world);
+
+  // Unread required check and unread repair check land in unread (never holds) and cannot be lifted.
+  for (const [number, text] of [[11, "ci-result could not be read (http-403)"], [12, "Could not read the repair check (offline)"]] as const) {
+    const view = await machine.lookPull("trig-point/cairn", number);
+    assert.deepEqual(view.holds, []);
+    assert.deepEqual(view.unread, [text]);
+    assert.equal((await machine.send(LIFT_STOP_API_PATH, { subject: view.subject, digest: view.digest, why: "try" })).status, 409);
+  }
+
+  // Renamed/linked repository alias resolves to canonical repository for view, subject, digest, waiting list, and lift storage.
+  const aliased = await machine.lookPull("old-org/cairn", 10);
+  assert.equal(aliased.repository, "trig-point/cairn");
+  assert.equal(aliased.subject?.repository, "trig-point/cairn");
+  assert.deepEqual((await machine.waitingPullLines()).filter(({ number }) => number === 10).map(({ repository }) => repository), ["trig-point/cairn"]);
+
+  // Unread pull request on POST returns 503, not 409.
+  aliasPull.notRead = "http-503";
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, { subject: aliased.subject, digest: aliased.digest, why: "verified" })).status, 503);
+  delete aliasPull.notRead;
+
+  // Lift returns 200 without awaiting remote re-answer and immediately clears local waiting list.
+  const lifted = await machine.send(LIFT_STOP_API_PATH, { subject: aliased.subject, digest: aliased.digest, why: "verified" });
+  assert.equal(lifted.status, 200);
+  const liftId = (lifted.body as { lift: { id: string } }).lift.id;
+  assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 10), false);
+  assert.equal(machine.store.list({ kind: "merge", repository: "trig-point/cairn", number: 10, targetBranch: "main", commit: head }).length, 1);
+
+  // Take-back returns 200 without blocking on remote re-answer, keeps PR waiting even if re-answer returns not-read, and logs diagnostic.
+  world.reanswerOutcome = { kind: "not-read", reason: "github-down" };
+  const taken = await machine.send(TAKE_BACK_LIFT_API_PATH, { id: liftId });
+  assert.equal(taken.status, 200);
+  assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 10), true);
+  hold.resolve();
+  await Promise.all(machine.reanswerDone);
+  assert.ok(machine.diagnostics.some((line) => line.includes("after take-back") && line.includes("github-down")));
+  assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 10), true);
+
+  // Repeated take-back of an already taken-back lift does not re-trigger reanswer or overwrite waiting state.
+  const reanswerCountBefore = machine.reanswers.length;
+  const repeatTaken = await machine.send(TAKE_BACK_LIFT_API_PATH, { id: liftId });
+  assert.equal(repeatTaken.status, 200);
+  assert.equal(machine.reanswers.length, reanswerCountBefore);
+
+  // Taking back a historical lift for an older commit does not overwrite an existing waiting entry for the current commit.
+  const olderCommit = "d".repeat(40);
+  const historical = machine.store.liftMerge({
+    subject: { kind: "merge", repository: "trig-point/cairn", number: 10, targetBranch: "main", commit: olderCommit },
+    why: "old commit lift", by: OPERATOR,
+    entries: [{ reason: { kind: "required-check", name: "ci-result", app: 17, checkRun: 90, workflowRun: 400, answer: "failed" }, text: "old failed" }],
+  });
+  assert.ok(historical !== undefined);
+  assert.equal((await machine.send(TAKE_BACK_LIFT_API_PATH, { id: historical.id })).status, 200);
+  assert.equal((await machine.waitingPullLines()).find(({ number }) => number === 10)?.commit, head);
+
+  // Closed PR is removed from waitingPullRequests and cannot be lifted; duplicate unliftable text is deduped and busy maps cleanly.
+  aliasPull.state = "CLOSED";
+  const closedView = await machine.lookPull("trig-point/cairn", 10);
+  assert.equal(closedView.subject, undefined);
+  assert.deepEqual(closedView.holds, []);
+  assert.deepEqual(closedView.unread, ["Pull request is closed"]);
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, { subject: aliased.subject, digest: aliased.digest, why: "closed" })).status, 409);
+  assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 10), false);
+  assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 11), true);
+
+  aliasPull.state = "OPEN";
+  aliasPull.reasons = [
+    { kind: "mergeable-unknown", missing: "GitHub is still determining whether the pull request can merge", owner: "github-ci" },
+    { kind: "required-check", missing: "GitHub is still determining whether the pull request can merge", owner: "github-ci", check: { name: "ci-result", app: 17, answer: "running", reason: "mergeable-unknown" } },
+  ];
+  assert.deepEqual((await machine.lookPull("trig-point/cairn", 10)).holds, [
+    { text: "GitHub is still determining whether the pull request can merge", liftable: false },
+  ]);
+  aliasPull.notRead = "busy";
+  assert.deepEqual((await machine.lookPull("trig-point/cairn", 10)).unread, ["Host is busy, try again"]);
+  delete aliasPull.notRead;
+
+  nowMs += 8 * 24 * 60 * 60 * 1_000;
+  assert.deepEqual(await machine.waitingPullLines(), []);
 });
