@@ -346,7 +346,7 @@ void test("a refused retry rolls back the attempt but keeps the delivered manage
     delivery.reject(Object.assign(new Error("refused before typing"), { nothingTyped: true }));
   }
   await settle();
-  const record = JSON.parse(await agent.savedText())[JSON.stringify([node, session])];
+  const record = (JSON.parse(await agent.savedText()) as Record<string, unknown>)[JSON.stringify([node, session])];
   assert.partialDeepStrictEqual(record, { tries: 3, told: "sent" });
 });
 
@@ -431,7 +431,7 @@ void test("a later save prunes departed continuations after the retention period
   const agent = await fixture(context, { saved });
   agent.wait(7 * 24 * 60 + 1);
   await agent.ends("new");
-  assert.equal(Object.hasOwn(JSON.parse(await agent.savedText()), departed), false);
+  assert.equal(Object.hasOwn(JSON.parse(await agent.savedText()) as Record<string, unknown>, departed), false);
 });
 
 void test("API error labels cover each final provider code with fixed text", () => {
