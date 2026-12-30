@@ -116,29 +116,51 @@ $bootIdentity = '{0}/{1}' -f $event.RecordId, $timestamp
 const windowsBootIdentityScript = `$ErrorActionPreference = 'Stop'\n${WINDOWS_BOOT_IDENTITY}\n[Console]::Out.WriteLine($bootIdentity)`;
 
 let windowsBootIdentity: string | Error | undefined;
+let windowsBootIdentityRetryAt = 0;
 
-export function readWindowsBootIdentity(probe: () => string = probeWindowsBootIdentity): string {
-  if (windowsBootIdentity instanceof Error) throw windowsBootIdentity;
+export function readWindowsBootIdentity(probe: (timeout: number, now: () => number) => string = probeWindowsBootIdentity, now: () => number = () => performance.now()): string {
+  if (windowsBootIdentity instanceof Error) {
+    if (now() < windowsBootIdentityRetryAt) throw windowsBootIdentity;
+    windowsBootIdentity = undefined;
+  }
   if (windowsBootIdentity !== undefined) return windowsBootIdentity;
+  const budget = POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  const deadline = now() + budget;
+  let firstTimedOut = false;
   try {
     try {
-      windowsBootIdentity = probe();
-    } catch {
-      windowsBootIdentity = probe();
+      windowsBootIdentity = probe(budget / 2, now);
+    } catch (error) {
+      firstTimedOut = error instanceof Error && "code" in error && error.code === "ETIMEDOUT";
+      const remaining = Math.floor(deadline - now());
+      if (remaining <= 0) throw error;
+      try {
+        windowsBootIdentity = probe(Math.min(budget / 2, remaining), now);
+      } catch (secondError) {
+        throw new AggregateError([error, secondError], "Windows boot identity attempts failed", { cause: secondError });
+      }
     }
     return windowsBootIdentity;
   } catch (cause) {
-    windowsBootIdentity = new Error("Windows boot identity unavailable", { cause });
-    throw windowsBootIdentity;
+    const error = new Error("Windows boot identity unavailable", { cause });
+    windowsBootIdentity = error;
+    const lastError: unknown = cause instanceof AggregateError ? cause.errors[1] : cause;
+    const timedOut = firstTimedOut || (lastError instanceof Error && "code" in lastError && lastError.code === "ETIMEDOUT");
+    windowsBootIdentityRetryAt = timedOut ? now() + budget : Infinity;
+    throw error;
   }
 }
 
-function probeWindowsBootIdentity(): string {
+function probeWindowsBootIdentity(timeout: number, now: () => number): string {
   if (process.platform !== "win32") throw new Error("Windows boot identity unavailable");
+  const deadline = now() + timeout;
   const prepared = preparePowerShellScript(windowsBootIdentityScript);
   try {
+    const remaining = Math.floor(deadline - now());
+    if (remaining <= 0) throw Object.assign(new Error("Windows boot identity timed out during staging"), { code: "ETIMEDOUT" });
+    // The timeout bounds PowerShell's run, but Node also waits for it to exit after signaling it.
     const output = execFileSync(windowsScriptExecutable(POWERSHELL), [...prepared.argumentList], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5_000, maxBuffer: 1024, windowsHide: true,
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: remaining, maxBuffer: 1024, windowsHide: true,
     }).trim();
     if (!/^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u.test(output)) {
       throw new Error("Windows boot identity unavailable");

@@ -25,10 +25,16 @@ const CHANGED = "The change differs from the one shown. Reload the page.";
 const RELOAD = "Reload the page.";
 const BY_HAND = "Remove the access at GitHub, then press I removed it.";
 const TOO_LATE = "The approval came back too late.";
+const WRONG_PRESS = "This approval doesn't match your current request. Start again.";
+const USED_APPROVAL = "This approval was already used. Start again.";
 
 type App = WorkflowSendInput["app"];
 export type Account = Readonly<{ id: number; login: string }>;
-type Pending = { pressId: string; by: string; verifier: string; app: App; expiresAt: number; cancel: () => void };
+type Pending = {
+  pressId: string; by: string; verifier: string; app: App; callback: string; expiresAt: number; cancel: () => void;
+  localOwnerId: string | undefined;
+};
+export type WorkflowApprovalPage = Readonly<{ origin: string; ownerId: string }>;
 
 export type WorkflowPressOptions = Readonly<{
   /** Undefined where this machine keeps no workflow changes. */
@@ -90,6 +96,8 @@ export class WorkflowPresses {
   private readonly pending = new Map<string, Pending>();
   /** Where each state's return ends, also once its entry is gone. */
   private readonly pages = new Map<string, string>();
+  /** Keep only code hashes for the length of an approval. */
+  private readonly usedCodes = new Map<string, number>();
   private running: Promise<void> = Promise.resolve();
 
   public constructor(options: WorkflowPressOptions) {
@@ -113,12 +121,12 @@ export class WorkflowPresses {
     return this.running;
   }
 
-  public async sending(repository: string): Promise<WorkflowSending> {
+  public async sending(repository: string, local?: WorkflowApprovalPage): Promise<WorkflowSending> {
     const presses = this.presses();
     if (presses.some(press => press.state === "running")) return { state: "running" };
     const unproven = this.unproven();
     if (unproven !== undefined) return { state: "unproven", ...unproven };
-    return { state: await this.app(repository) === undefined ? "not-set-up" : "ready" };
+    return { state: await this.app(repository, local) === undefined ? "not-set-up" : "ready" };
   }
 
   public lastPress(changeId: string): WorkflowPress | null {
@@ -138,9 +146,9 @@ export class WorkflowPresses {
   }
 
   /** Undefined once the operator's sign-in ended. */
-  public async begin(change: StoredWorkflowChange, digest: string, by: string, live: () => boolean): Promise<WorkflowChangePressResponse | undefined> {
+  public async begin(change: StoredWorkflowChange, digest: string, by: string, live: () => boolean, local?: WorkflowApprovalPage): Promise<WorkflowChangePressResponse | undefined> {
     const settle = await this.options.lookUp(change);
-    const app = await this.app(change.repository);
+    const app = await this.app(change.repository, local);
     const account = app === undefined ? NOT_SET_UP : await this.options.account(ownerOf(change.repository));
     if (!live()) return undefined;
     const answer = settle();
@@ -152,13 +160,13 @@ export class WorkflowPresses {
     if (app === undefined || typeof account === "string") return { outcome: "refused", reason: typeof account === "string" ? account : NOT_SET_UP };
     const { id: changeId, version, repository, branch, ticket, reason, ownerName } = change;
     const subject = { kind: "send", changeId, version, digest, repository, branch, ticket, reason, handedInBy: ownerName } as const;
-    return this.open({ ...subject, accountId: account.id, login: account.login }, by, app);
+    return this.open({ ...subject, accountId: account.id, login: account.login }, by, app, local);
   }
 
   /** A run that sends nothing and takes back only what an earlier press may have left. */
-  public async handBack(pressId: string, by: string, live: () => boolean): Promise<WorkflowChangePressResponse | undefined> {
+  public async handBack(pressId: string, by: string, live: () => boolean, local?: WorkflowApprovalPage): Promise<WorkflowChangePressResponse | undefined> {
     const named = this.presses().find(one => one.id === pressId && isUnproven(one));
-    const app = named === undefined ? undefined : await this.app(named.repository);
+    const app = named === undefined ? undefined : await this.app(named.repository, local);
     if (!live()) return undefined;
     const left = this.presses().find(one => one.id === pressId && isUnproven(one));
     if (left === undefined) return { outcome: "refused", reason: RELOAD };
@@ -166,7 +174,7 @@ export class WorkflowPresses {
     // Only the app that got the right can delete it, and only for the account that was expected.
     if (app === undefined || app.clientId !== left.clientId || left.result?.otherAccount === true) return { outcome: "refused", reason: BY_HAND };
     const { changeId, version, digest, repository, branch, accountId, login } = left;
-    return this.open({ kind: "hand-back", targetId: left.id, changeId, version, digest, repository, branch, accountId, login }, by, app);
+    return this.open({ kind: "hand-back", targetId: left.id, changeId, version, digest, repository, branch, accountId, login }, by, app, local);
   }
 
   /** The operator's word that they removed one press's access at GitHub. */
@@ -181,22 +189,39 @@ export class WorkflowPresses {
   public returned(query: URLSearchParams, by: string | undefined): string {
     const state = query.get("state") ?? "";
     const page = this.pages.get(state) ?? WORKFLOW_CHANGES_PAGE_PATH;
+    this.claim(state, query.get("code"), by);
+    return page;
+  }
+
+  public returnedLocally(state: string, code: string | null, by: string, local: WorkflowApprovalPage): { changeId: string } | { error: string } {
+    const now = this.dependencies.now();
+    for (const [hash, until] of this.usedCodes) if (until <= now) this.usedCodes.delete(hash);
+    const hash = code === null ? undefined : createHash("sha256").update(code).digest("base64url");
+    if (hash !== undefined && this.usedCodes.has(hash)) return { error: USED_APPROVAL };
+    const press = this.claim(state, code, by, local);
+    if (press === undefined) return { error: WRONG_PRESS };
+    if (hash !== undefined) this.usedCodes.set(hash, now + APPROVAL_LIFETIME_MS);
+    return { changeId: press.changeId };
+  }
+
+  private claim(state: string, code: string | null, by: string | undefined, local?: WorkflowApprovalPage): PressRecord | undefined {
     const pending = this.pending.get(state);
-    if (pending === undefined || by !== pending.by) return page;
+    if (pending === undefined || by !== pending.by || pending.localOwnerId !== local?.ownerId
+      || (local !== undefined && pending.callback !== this.callback(local))) return undefined;
     if (pending.expiresAt <= this.dependencies.now()) {
       this.drop(state, TOO_LATE);
-      return page;
+      return undefined;
     }
     const press = this.presses().find(one => one.id === pending.pressId);
-    if (press === undefined || this.presses().some(one => one.state === "running")) return page;
-    pending.cancel();
-    this.pending.delete(state);
+    if (press === undefined || this.presses().some(one => one.state === "running")) return undefined;
     const claimed: PressRecord = { ...press, state: "running" };
     this.save(claimed);
-    this.running = this.run(claimed, pending, query.get("code"))
+    pending.cancel();
+    this.pending.delete(state);
+    this.running = this.run(claimed, pending, code)
       // The record stays "running", which the next start reads as not known.
       .catch((error: unknown) => this.options.diagnostics(new Error("Workflow change press not recorded", { cause: error })));
-    return page;
+    return claimed;
   }
 
   /** Forgets an approval that can't come back any more, and ends its press. One replaced by a newer one asks nothing. */
@@ -230,12 +255,13 @@ export class WorkflowPresses {
   }
 
   /** The app, where this host can send at all. */
-  private async app(repository: string): Promise<App | undefined> {
-    return this.options.origin === undefined || this.options.database() === undefined ? undefined : this.options.app(ownerOf(repository));
+  private async app(repository: string, local?: WorkflowApprovalPage): Promise<App | undefined> {
+    return (this.options.origin ?? local?.origin) === undefined || this.options.database() === undefined
+      ? undefined : this.options.app(ownerOf(repository));
   }
 
   private open(subject: Omit<PressRecord, "id" | "by" | "clientId" | "startedAt" | "state" | "noticed">, by: string,
-    app: App): WorkflowChangePressResponse {
+    app: App, local?: WorkflowApprovalPage): WorkflowChangePressResponse {
     const now = this.dependencies.now();
     const id = randomUUID();
     const state = randomBytes(24).toString("base64url");
@@ -244,18 +270,19 @@ export class WorkflowPresses {
     for (const other of [...this.pending.keys()]) this.drop(other, "A newer press replaced it.", true);
     this.save({ ...subject, id, by, clientId: app.clientId, startedAt: new Date(now).toISOString(), state: "begun", noticed: false });
     const cancel = (this.options.timer ?? nativeTimer)(() => this.drop(state, TOO_LATE), APPROVAL_LIFETIME_MS);
-    this.pages.set(state, `${WORKFLOW_CHANGES_PAGE_PATH}/${subject.changeId}`);
-    this.pending.set(state, { pressId: id, by, verifier, app, expiresAt: now + APPROVAL_LIFETIME_MS, cancel });
+    if (local === undefined) this.pages.set(state, `${WORKFLOW_CHANGES_PAGE_PATH}/${subject.changeId}`);
+    const callback = this.callback(local);
+    this.pending.set(state, { pressId: id, by, verifier, app, callback, localOwnerId: local?.ownerId, expiresAt: now + APPROVAL_LIFETIME_MS, cancel });
     const url = new URL("/login/oauth/authorize", GITHUB_WEB_ORIGIN);
     url.search = new URLSearchParams({
-      client_id: app.clientId, login: subject.login, redirect_uri: this.callback(), state, allow_signup: "false",
+      client_id: app.clientId, login: subject.login, redirect_uri: callback, state, allow_signup: "false",
       code_challenge: createHash("sha256").update(verifier).digest("base64url"), code_challenge_method: "S256",
     }).toString();
     return { outcome: "github", url: url.href };
   }
 
-  private callback(): string {
-    return `${this.options.origin!}${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}`;
+  private callback(local?: WorkflowApprovalPage): string {
+    return `${(this.options.origin ?? local?.origin)!}${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}`;
   }
 
   private async run(press: PressRecord, pending: Pending, code: string | null): Promise<void> {
@@ -278,8 +305,8 @@ export class WorkflowPresses {
     this.notice(done);
   }
 
-  private async atGitHub(press: PressRecord, { app, verifier }: Pending, code: string): Promise<WorkflowSendResult> {
-    const granted = { code, codeVerifier: verifier, callback: this.callback(), app, accountId: press.accountId };
+  private async atGitHub(press: PressRecord, { app, verifier, callback }: Pending, code: string): Promise<WorkflowSendResult> {
+    const granted = { code, codeVerifier: verifier, callback, app, accountId: press.accountId };
     if (press.kind === "hand-back") {
       return { outcome: "not-sent", commit: null, ...await handBackWorkflowAccess(granted, limited(this.dependencies)) };
     }
@@ -309,10 +336,11 @@ export class WorkflowPresses {
       timeZoneName: "short", timeZone: this.options.timeZone });
     const { handedBack, outcome } = press.result;
     // The list page keeps the clearing buttons when the change is gone.
-    const link = `${this.options.origin ?? ""}${WORKFLOW_CHANGES_PAGE_PATH}${handedBack ? `/${press.changeId}` : ""}`;
-    const open = handedBack ? "" : `${WAS_SENT[outcome]} Access may still be open. `;
+    const link = this.options.origin === undefined ? ""
+      : ` ${this.options.origin}${WORKFLOW_CHANGES_PAGE_PATH}${handedBack ? `/${press.changeId}` : ""}`;
+    const open = handedBack ? "" : ` ${WAS_SENT[outcome]} Access may still be open.`;
     const refusal = this.options.asks.post(askIdOf(press), noticeTitle(press.result),
-      `${press.by} pressed Send to GitHub on ${when} for ${press.repository}, branch ${press.branch}. ${open}${link}`);
+      `${press.by} pressed Send to GitHub on ${when} for ${press.repository}, branch ${press.branch}.${open}${link}`);
     if (refusal === undefined) this.save({ ...press, noticed: true });
     else this.options.diagnostics(new Error(`Workflow change ask not posted: ${refusal}`));
   }
