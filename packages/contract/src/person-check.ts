@@ -1,7 +1,7 @@
 export const PERSON_CHECK_FILE_NAME = "local-person-check.json";
 export const PERSON_CHECK_LATCH_FILE_NAME = "local-person-check.active";
 export const PERSON_CHECK_WEB_LATCH_PREFIX = `${PERSON_CHECK_LATCH_FILE_NAME}.`;
-const WEB_LATCH_SUFFIX = /^[0-9a-f]{64}(?:\.tmp(?:\..*)?)?$/u;
+const WEB_LATCH_SUFFIX = /^[0-9a-f]{64}(?:\.\d+\.[0-9a-f-]{36}\.tmp)?$/u;
 export function isPersonCheckWebLatchFile(name: string): boolean {
   return name.startsWith(PERSON_CHECK_WEB_LATCH_PREFIX) && WEB_LATCH_SUFFIX.test(name.slice(PERSON_CHECK_WEB_LATCH_PREFIX.length));
 }

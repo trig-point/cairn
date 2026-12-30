@@ -165,7 +165,7 @@ function reconcileState(latch: true | undefined | Error, file: PersonFile | unde
   return file ?? empty();
 }
 
-async function createLatch(path: string, activatesAt?: number, replaceExisting = false): Promise<void> {
+async function createLatch(path: string, activatesAt?: number, replaceExisting = false, sync = confirmConfigFileSurvives): Promise<void> {
   try {
     await writeOwnerOnlyFile(path, activatesAt === undefined ? "" : JSON.stringify(activatesAt), { replaceExisting });
   } catch (cause) {
@@ -173,7 +173,7 @@ async function createLatch(path: string, activatesAt?: number, replaceExisting =
     if (replaceExisting || !mayExist || await readLatch(path, activatesAt !== undefined) !== (activatesAt ?? true)) throw new PersonCheckLatchError(`Cannot create ${path}`, { cause });
   }
   try {
-    await confirmConfigFileSurvives(path);
+    await sync(path);
   } catch (cause) {
     throw new PersonCheckLatchError(`Cannot sync ${path}`, { cause });
   }
@@ -187,7 +187,7 @@ async function restoreLatchAfterRefusal(path: string, text: string, latchPath: s
   try {
     if (typeof latch === "number") await createLatch(latchPath, latch, true);
     else {
-      await rm(latchPath);
+      await rm(latchPath, { force: true });
       await confirmConfigFileSurvives(latchPath);
     }
   } catch (rollback) {
@@ -213,7 +213,7 @@ export function personCheckLatchNameForScope(scope: string): string | undefined 
     ? PERSON_CHECK_WEB_LATCH_PREFIX + digest.toString("hex") : undefined;
 }
 
-export function openPersonCheckStore(path: string, now: () => number, write = writeOwnerOnlyFile, webRp?: string) {
+export function openPersonCheckStore(path: string, now: () => number, write = writeOwnerOnlyFile, webRp?: string, syncLatch = confirmConfigFileSurvives) {
   const scope = webRp === undefined ? undefined : personDigest(webRp);
   const latchPath = join(dirname(path), personCheckLatchName(webRp));
   let writing = Promise.resolve();
@@ -246,13 +246,15 @@ export function openPersonCheckStore(path: string, now: () => number, write = wr
       const save = async (): Promise<void> => {
         const activatesAt = state.pending?.activatesAt;
         const replacingPending = scope !== undefined && activatesAt !== undefined && latch !== activatesAt;
-        if (replacingPending) await createLatch(latchPath, activatesAt, latch !== undefined);
         if (scope !== undefined) file.web = { ...file.web, [scope]: state };
         const text = JSON.stringify(file);
         try {
+          if (replacingPending) await createLatch(latchPath, activatesAt, latch !== undefined, syncLatch);
           await write(path, text);
         } catch (error) {
-          if (replacingPending) await restoreLatchAfterRefusal(path, text, latchPath, latch, error);
+          if (replacingPending && await readLatch(latchPath, true) === activatesAt) {
+            await restoreLatchAfterRefusal(path, text, latchPath, latch, error);
+          }
           throw error;
         }
         await confirmConfigFileSurvives(path);

@@ -10,7 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WEB_LATCH_PREFIX, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WAIT_MS, PERSON_CHECK_WEB_LATCH_PREFIX, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
@@ -758,7 +758,7 @@ cases.push(suite.test("host-state leaves scoped markers on disk and disarms a re
   const path = live("local-person-check");
   const relyingParties = ["localhost", "loopback"];
   const empty = { version: 1, everActive: false, keys: [], events: [] };
-  const activatesAt = 123;
+  const activatesAt = Date.now() + PERSON_CHECK_WAIT_MS;
   const latches = [];
   const web = new Map<string, typeof empty & { pending: object }>();
   for (const rpId of relyingParties) {
@@ -790,6 +790,26 @@ cases.push(suite.test("host-state leaves scoped markers on disk and disarms a re
   const check = (state: { pending?: unknown; everActive: boolean }) => Promise.resolve([state.pending, state.everActive]);
   assert.deepEqual(await openPersonCheckStore(path, after, undefined, relyingParties[0])(check), [undefined, false]);
   await assert.rejects(openPersonCheckStore(path, after, undefined, relyingParties[1])(check), { name: "DamagedPersonCheckFile" });
+}));
+
+cases.push(suite.test("host-state restore preserves an expired web key latch from a pending backup", async context => {
+  const { live, folder, host, lines } = smallHost(context, ["local-person-check"]);
+  const path = live("local-person-check");
+  const rpId = "localhost";
+  const digest = createHash("sha256").update(rpId).digest();
+  const latch = join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + digest.toString("hex"));
+  const activatesAt = Date.now();
+  const empty = { version: 1, everActive: false, keys: [], events: [] };
+  const pending = { key: { id: "key", rpId, publicKey: "key", counter: 0 }, activatesAt };
+  writeFileSync(path, JSON.stringify({ ...empty, web: { [digest.toString("base64url")]: { ...empty, pending } } }));
+  writeFileSync(latch, String(activatesAt));
+  const open = (now: number) => openPersonCheckStore(path, () => now, undefined, rpId);
+  assert.deepEqual(await open(activatesAt - 1)(state => Promise.resolve(state.pending)), pending);
+  assert.equal(await saveHostState(host, folder), 0, lines.join("\n"));
+  rmSync(path);
+  assert.equal(await restoreHostState(host, folder), 0, lines.join("\n"));
+  assert.equal(readFileSync(latch, "utf8"), String(activatesAt));
+  await assert.rejects(open(activatesAt)(() => assert.fail("expired latch allowed a write")), { name: "DamagedPersonCheckFile" });
 }));
 
 cases.push(suite.test("restore puts back a missing person check file and keeps a present one", async (context) => {

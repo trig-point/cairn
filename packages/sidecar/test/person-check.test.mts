@@ -610,3 +610,22 @@ void test("an unpublished web enrollment restores the previous latch or leaves n
   assert.equal(await readFile(latch, "utf8"), String(deadline));
   await assert.rejects(stat(path), { code: "ENOENT" });
 });
+
+void test("a failed latch sync removes the numeric marker before the key is saved", async context => {
+  const { path, time } = await fixture(context);
+  const rpId = new URL(ALLOWED_ORIGIN).hostname;
+  const latch = join(dirname(path), personCheckLatchName(rpId));
+  const deadline = time.value + PERSON_CHECK_WAIT_MS;
+  const refused = new Error("cannot flush directory");
+  const store = openPersonCheckStore(path, () => time.value, undefined, rpId, async published => {
+    assert.equal(published, latch);
+    assert.equal(await readFile(published, "utf8"), String(deadline));
+    throw refused;
+  });
+  await assert.rejects(store((state, save) => {
+    state.pending = { key: softwareKey(ALLOWED_ORIGIN).key, activatesAt: deadline };
+    return save();
+  }), { message: `Cannot sync ${latch}` });
+  await assert.rejects(stat(latch), { code: "ENOENT" });
+  await assert.rejects(stat(path), { code: "ENOENT" });
+});

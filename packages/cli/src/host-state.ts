@@ -689,8 +689,9 @@ function removeStrippedLatches(live: string, stripped: StrippedPersonKeys, resto
     const path = join(dirname(live), name);
     if (lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) continue;
     const text = readFileSync(path, "utf8");
-    if (!/^\d+$/u.test(text) || !Number.isSafeInteger(Number(text))) continue;
-    if (restored || Number(text) === originalDeadline) rmSync(path);
+    const deadline = Number(text);
+    if (!/^\d+$/u.test(text) || !Number.isSafeInteger(deadline) || deadline !== originalDeadline || deadline <= Date.now()) continue;
+    rmSync(path);
   }
 }
 
