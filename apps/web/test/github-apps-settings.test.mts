@@ -4,9 +4,11 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp,
+import { PERSON_CHECK_PATH, PERSON_CHECK_UNCHANGED, PERSON_CHECK_WEB_KEY_MISSING, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp,
   GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH,
   LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH } from "@cairn/contract";
+import { LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH } from "@cairn/contract/lifted-stops";
+import { formatEastern } from "../src/shared/easternTime.ts";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
 import { chromium, type Route, type WebSocketRoute } from "playwright";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
@@ -43,7 +45,7 @@ async function servePage(route: Route, path: string): Promise<void> {
 }
 
 /** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
-async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean; local?: "person" | "passphrase" | "refused" }) {
+async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean; missingPersonKey?: boolean; local?: "person" | "passphrase" | "refused" }) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const tab = await browser.newPage();
@@ -141,6 +143,8 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     }
     return servePage(route, path);
   });
+  await tab.route(origin + PERSON_CHECK_PATH, route =>
+    route.fulfill({ json: { outcome: host.missingPersonKey ? "no-web-key" : "not-local" } }));
   const section = tab.locator("#github-apps");
   const form = (kind: string) => section.getByRole("form", { name: kind });
   const create = async (kind = CHECKS) => {
@@ -515,4 +519,162 @@ void test("a list with an unreadable vault says so instead of having no apps", {
   assert.equal(await section.getByText("No GitHub apps").count(), 0);
   assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isDisabled(), true);
   assert.equal(await form(PUSH).getByRole("button", { name: "Create GitHub app" }).isEnabled(), true);
+});
+
+
+void test("cancelling GitHub app confirmation keeps the app and shows what happened", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab, row, section, posts } = await open(context, { apps: [app], missingPersonKey: true });
+  await tab.goto(`${ORIGIN}/settings`);
+  await row(app).getByRole("button", { name: "Remove" }).click();
+  const confirm = row(app).getByRole("button", { name: "Confirm removal" });
+  await confirm.click();
+  const dialog = tab.getByRole("dialog", { name: "Confirm removing this GitHub app." });
+  assert.equal(await dialog.getByRole("status").textContent(), PERSON_CHECK_WEB_KEY_MISSING);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  const notice = section.getByText(PERSON_CHECK_UNCHANGED, { exact: true }).or(section.getByText("Removed", { exact: true }));
+  assert.equal(await notice.textContent(), PERSON_CHECK_UNCHANGED);
+  assert.deepEqual(posts, []);
+  assert.equal(await row(app).count(), 1);
+  await tab.waitForFunction(() => document.activeElement?.textContent === "Confirm removal");
+});
+
+void test("stop confirmation works inside both lift dialogs and the start switch can save", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab } = await open(context, { apps: [], missingPersonKey: true });
+  const startStops = { state: "off", at: null, by: null };
+  const holds = { holds: [{ text: "Needs review", liftable: true }], unread: [], lifted: [], digest: "digest" };
+  const routeJson = (path: string, body: object) => tab.route(url => url.pathname === path, route => route.fulfill({ json: body }));
+  const refetch = Promise.withResolvers<void>();
+  const reading = { startStops, starts: "read", liftsState: "read", waiting: [], waitingPullRequests: [], lifts: [] };
+  let held = false;
+  await tab.route(url => url.pathname === LIFTED_STOPS_API_PATH, async route => {
+    if (held) await refetch.promise;
+    await route.fulfill({ json: reading });
+  });
+  context.after(() => refetch.resolve());
+  await routeJson(LIFT_TICKET_API_PATH, { ...holds, ticket: "CAI-1", subject: { kind: "start", connectionId: "work", issueId: "issue" } });
+  await routeJson(LIFT_PULL_REQUEST_API_PATH, { ...holds, repository: "owner/repo", number: 7,
+    subject: { kind: "merge", repository: "owner/repo", number: 7, targetBranch: "main", commit: "a".repeat(40) } });
+  let lifts = 0;
+  let posted = Promise.withResolvers<void>();
+  let releaseLift = Promise.withResolvers<void>();
+  await tab.route(url => url.pathname === LIFT_STOP_API_PATH, async route => {
+    lifts++;
+    posted.resolve();
+    await releaseLift.promise;
+    await route.fulfill({ json: {} });
+  });
+  await tab.route(url => url.pathname === START_STOPS_SWITCH_API_PATH, route => {
+    reading.startStops = { ...startStops, state: "on" };
+    return route.fulfill({ json: { startStops: reading.startStops } });
+  });
+  await tab.goto(`${ORIGIN}/settings`);
+  const toggle = tab.getByRole("switch", { name: "Refuse starts that have to wait" });
+  await tab.route(ORIGIN + PERSON_CHECK_PATH, route => route.fulfill({ status: 302, headers: { location: ORIGIN + "/login" } }), { times: 1 });
+  await toggle.click();
+  await tab.getByText("Sign in again", { exact: true }).waitFor();
+  await tab.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Refuse starts that have to wait");
+  await toggle.click();
+  const startPrompt = tab.getByRole("dialog", { name: "Confirm turning start stops on." });
+  await startPrompt.getByRole("button", { name: "Cancel" }).waitFor();
+  held = true;
+  await startPrompt.getByRole("button", { name: "Cancel" }).click();
+  await tab.getByText(PERSON_CHECK_UNCHANGED).waitFor();
+  assert.equal(await toggle.isDisabled(), true);
+  refetch.resolve();
+  await tab.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Refuse starts that have to wait");
+  await toggle.click();
+  await startPrompt.getByRole("button", { name: "Continue" }).click();
+  await tab.waitForFunction(() => document.activeElement?.matches('input[role="switch"]:checked') === true);
+
+  await tab.goto(`${ORIGIN}/operator-asks`);
+  for (const [name, value, index] of [["Ticket key", "CAI-1", 0], ["Pull request", "owner/repo#7", 1]] as const) {
+    await tab.getByLabel(name, { exact: true }).fill(value);
+    await tab.getByRole("button", { name: "Check", exact: true }).nth(index).click();
+    const outer = tab.getByRole("dialog", { name: `Lift stops on ${value}` });
+    await outer.getByLabel("Reason").fill("Confirmed");
+    await outer.getByRole("button", { name: "Lift" }).click();
+    const prompt = tab.getByRole("dialog", { name: /^Confirm lifting/u });
+    await prompt.getByRole("button", { name: "Continue" }).waitFor();
+    await tab.mouse.click(5, 5);
+    assert.equal(await prompt.isVisible(), true);
+    await tab.keyboard.press("Escape");
+    assert.equal(await outer.getByLabel("Reason").inputValue(), "Confirmed");
+    await outer.getByText(PERSON_CHECK_UNCHANGED).waitFor();
+    await outer.getByRole("button", { name: "Lift" }).click();
+    const finished = tab.waitForEvent("requestfinished", request => new URL(request.url()).pathname === LIFT_STOP_API_PATH);
+    await prompt.getByRole("button", { name: "Continue" }).click();
+    await posted.promise;
+    await tab.keyboard.press("Escape");
+    try { await outer.waitFor({ state: "hidden" }); }
+    finally { releaseLift.resolve(); }
+    await finished;
+    posted = Promise.withResolvers<void>();
+    releaseLift = Promise.withResolvers<void>();
+  }
+  assert.equal(lifts, 2);
+});
+
+void test("closing either lift form while confirmation loads leaves no prompt or write", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab } = await open(context, { apps: [] });
+  const holds = { holds: [{ text: "Needs review", liftable: true }], unread: [], lifted: [], digest: "digest" };
+  const routeJson = (path: string, body: object) => tab.route(url => url.pathname === path, route => route.fulfill({ json: body }));
+  await routeJson(LIFTED_STOPS_API_PATH, { startStops: { state: "off", at: null, by: null }, starts: "read", liftsState: "read",
+    waiting: [], waitingPullRequests: [], lifts: [] });
+  await routeJson(LIFT_TICKET_API_PATH, { ...holds, ticket: "CAI-1", subject: { kind: "start", connectionId: "work", issueId: "issue" } });
+  await routeJson(LIFT_PULL_REQUEST_API_PATH, { ...holds, repository: "owner/repo", number: 7,
+    subject: { kind: "merge", repository: "owner/repo", number: 7, targetBranch: "main", commit: "a".repeat(40) } });
+  let writes = 0;
+  await tab.route(url => url.pathname === LIFT_STOP_API_PATH, route => { writes++; return route.fulfill({ json: {} }); });
+  await tab.goto(`${ORIGIN}/operator-asks`);
+  for (const [name, value, index] of [["Ticket key", "CAI-1", 0], ["Pull request", "owner/repo#7", 1]] as const) {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await tab.route(url => url.pathname === PERSON_CHECK_PATH, async route => {
+      started.resolve();
+      await release.promise;
+      await route.fulfill({ json: { outcome: "no-web-key" } });
+    }, { times: 1 });
+    const isQuestion = (request: import("playwright").Request) => new URL(request.url()).pathname === PERSON_CHECK_PATH;
+    const settled = Promise.race([
+      tab.waitForEvent("requestfailed", isQuestion).then(() => "aborted"),
+      tab.waitForEvent("requestfinished", isQuestion).then(() => "finished"),
+    ]);
+    await tab.getByLabel(name, { exact: true }).fill(value);
+    await tab.getByRole("button", { name: "Check", exact: true }).nth(index).click();
+    const outer = tab.getByRole("dialog", { name: `Lift stops on ${value}` });
+    await outer.getByLabel("Reason").fill("Confirmed");
+    await outer.getByRole("button", { name: "Lift" }).click();
+    await started.promise;
+    await tab.keyboard.press("Escape");
+    release.resolve();
+    assert.equal(await settled, "aborted");
+    assert.equal(await tab.getByRole("dialog").count(), 0);
+  }
+  assert.equal(writes, 0);
+});
+
+void test("GitHub app confirmation shows the pending activation time and asks to sign in after a redirect", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab, section, row, posts } = await open(context, { apps: [app] });
+  const activatesAt = Date.parse("2026-12-31T18:00:00Z");
+  await tab.route(ORIGIN + PERSON_CHECK_PATH, route => route.fulfill({ json: { outcome: "no-web-key", pending: { activatesAt } } }), { times: 1 });
+  await tab.goto(`${ORIGIN}/settings`);
+  await row(app).getByRole("button", { name: "Remove" }).click();
+  const confirm = row(app).getByRole("button", { name: "Confirm removal" });
+  await confirm.click();
+  const dialog = tab.getByRole("dialog", { name: "Confirm removing this GitHub app." });
+  assert.equal(await dialog.getByRole("status").textContent(), `A device key is waiting to take effect at ${formatEastern(new Date(activatesAt).toISOString())}.`);
+  assert.equal(await dialog.getByRole("button", { name: "Set up device key" }).count(), 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await tab.route(ORIGIN + PERSON_CHECK_PATH, route => route.fulfill({ status: 302, headers: { location: ORIGIN + "/login" } }), { times: 1 });
+  await confirm.click();
+  assert.equal(await section.getByText("Sign in again", { exact: true }).textContent(), "Sign in again");
+  assert.deepEqual(posts, []);
+});
+
+void test("a malformed GitHub return reaches the host and clears its unusable code", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab, section, posts } = await open(context, { apps: [], finishes: [{ status: 400, body: { error: "Invalid GitHub app request" } }] });
+  await tab.goto(`${ORIGIN}/settings?code=made-up`);
+  assert.equal(await section.getByText("Invalid GitHub app request", { exact: true }).textContent(), "Invalid GitHub app request");
+  assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 0);
+  assert.deepEqual(posts.map(({ body }) => body), [{ operation: "finish", state: "", code: "made-up" }]);
 });

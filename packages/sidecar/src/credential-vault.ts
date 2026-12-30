@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { open } from "node:fs/promises";
+import { open, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { userInfo } from "node:os";
 import {
@@ -9,7 +9,7 @@ import {
 } from "@cairn/host-service";
 import { linearVaultRowsSchema, type VAULT_DIRECTORIES } from "@cairn/contract";
 import { githubAccessVaultSchema } from "@cairn/contract/config";
-import { nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { createReplacingCommit, nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 
 /** Rows stored as one JSON string, in the macOS Keychain or a Windows DPAPI file; other platforms have no vault. */
 export type CredentialVault = Readonly<{
@@ -18,7 +18,7 @@ export type CredentialVault = Readonly<{
   /** macOS only. Whether an entry exists, readable or not: git's helper can print nothing for a locked Keychain too. */
   entryExists?(): Promise<boolean>;
   takeWriteLock(): Promise<RunLock | undefined>;
-  write(value: string): Promise<void>;
+  write(value: string, check?: () => void): Promise<void>;
 }>;
 
 /** Where one vault lives and the word its fixed error strings start with. `keychainName` is the Keychain host before `.invalid`. */
@@ -99,7 +99,7 @@ function keychainEntryExists(host: string, account: string): Promise<boolean> {
   });
 }
 
-type OwnerOnlyWriteOptions = Readonly<{ replaceExisting?: boolean }>;
+type OwnerOnlyWriteOptions = Readonly<{ replaceExisting?: boolean; check?: () => void }>;
 
 const nativeOperations: CredentialVaultOperations = {
   platform: process.platform,
@@ -116,7 +116,8 @@ export function replaceVaultFile(file: string, value: string, writer: ConfigWrit
   if (options?.replaceExisting === false) return writer.writeNewFile(file, value);
   return writeConfigFileAtomically(file, value, { replaceExisting: true }, {
     ...writer,
-    commitReplacing: (source, target) => nodeConfigWriteOperations.commitReplacing(source, target),
+    commitReplacing: options?.check === undefined ? (source, target) => nodeConfigWriteOperations.commitReplacing(source, target)
+      : createReplacingCommit({ renameFile: (source, target) => { options.check?.(); return rename(source, target); } }),
   });
 }
 
@@ -171,8 +172,9 @@ function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, oper
       read,
       entryExists: () => operations.keychainEntryExists(host, account),
       takeWriteLock: () => takeVaultWriteLock(directory, label, operations.platform),
-      async write(value) {
+      async write(value, check) {
         const before = await read();
+        check?.();
         try {
           await replace(value === "[]" ? undefined : value);
         } catch (error) {
@@ -212,10 +214,10 @@ function credentialVault(stateDirectory: string, spec: CredentialVaultSpec, oper
         await handle.close();
       }
     },
-    async write(value) {
+    async write(value, check) {
       const ciphertext = await operations.userData("protect", value);
       if (await operations.userData("unprotect", ciphertext) !== value) throw new Error(`${label} DPAPI readback failed`);
-      await operations.replaceFile(file, ciphertext);
+      await operations.replaceFile(file, ciphertext, check === undefined ? undefined : { check });
     },
   };
 }

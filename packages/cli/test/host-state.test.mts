@@ -10,7 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PERSON_CHECK_LATCH_FILE_NAME, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WAIT_MS, PERSON_CHECK_WEB_LATCH_PREFIX, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
@@ -22,7 +22,7 @@ import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-rec
 import { readRunningInstall, tryTakeRunLock } from "@cairn/host-service";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
-import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openPersonCheckStore, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { WebSocket } from "ws";
 import { registeredAgents, runHostStateCommand } from "../src/host-state-command.ts";
 import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
@@ -815,6 +815,65 @@ cases.push(suite.test("a first restore can go on over everything entered after t
   assert.deepEqual([asks, `${asks}.changed-1`].map((path) => query(path, "SELECT id FROM asks")), [[], [{ id: "new" }]]);
   assert.deepEqual([query(live("lane-attempts"), "SELECT request_id FROM lane_attempts"), query(live("director-inbox"), "SELECT id FROM entries"), readFileSync(credential("gone.json"), "utf8"), readFileSync(credential("added.json"), "utf8"), link.release, leftovers(root)],
     [[], [], "old", "new", "cairn-old", []]);
+}));
+
+cases.push(suite.test("host-state leaves scoped markers on disk and disarms a restored pending web key", async context => {
+  const { live, folder, host, lines } = smallHost(context, ["local-person-check"]);
+  const path = live("local-person-check");
+  const relyingParties = ["localhost", "loopback"];
+  const empty = { version: 1, everActive: false, keys: [], events: [] };
+  const activatesAt = Date.now() + PERSON_CHECK_WAIT_MS;
+  const latches = [];
+  const web = new Map<string, typeof empty & { pending: object }>();
+  for (const rpId of relyingParties) {
+    const digest = createHash("sha256").update(rpId).digest();
+    latches.push(join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + digest.toString("hex")));
+    web.set(digest.toString("base64url"), { ...empty, pending: {
+      key: { id: "key", rpId, publicKey: "key", counter: 0 }, activatesAt,
+    } });
+  }
+  const [pendingLatch, activeLatch] = latches as [string, string];
+  const lookalike = join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + "notes");
+  const directory = join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + "d".repeat(64));
+  mkdirSync(directory);
+  writeFileSync(lookalike, "user note");
+  writeFileSync(path, JSON.stringify({ ...empty, web: Object.fromEntries(web) }));
+  writeFileSync(pendingLatch, String(activatesAt));
+  writeFileSync(activeLatch, "");
+  assert.equal(await saveHostState(host, folder), 0, lines.join("\n"));
+  const unlisted = unlistedHostState(host.paths.roots).map((path) => normalize(path));
+  assert.ok(unlisted.includes(lookalike));
+  assert.ok(unlisted.includes(directory));
+  for (const latch of latches) assert.ok(!unlisted.includes(latch));
+  assert.ok(!readdirSync(folder, { recursive: true }).some(name => String(name).includes(PERSON_CHECK_WEB_LATCH_PREFIX)));
+  rmSync(path);
+  assert.equal(await restoreHostState(host, folder), 0, lines.join("\n"));
+  assert.equal(existsSync(pendingLatch), false);
+  assert.equal(readFileSync(activeLatch, "utf8"), "");
+  const after = () => activatesAt + 1;
+  const check = (state: { pending?: unknown; everActive: boolean }) => Promise.resolve([state.pending, state.everActive]);
+  assert.deepEqual(await openPersonCheckStore(path, after, undefined, relyingParties[0])(check), [undefined, false]);
+  await assert.rejects(openPersonCheckStore(path, after, undefined, relyingParties[1])(check), { name: "DamagedPersonCheckFile" });
+}));
+
+cases.push(suite.test("host-state restore preserves an expired web key latch from a pending backup", async context => {
+  const { live, folder, host, lines } = smallHost(context, ["local-person-check"]);
+  const path = live("local-person-check");
+  const rpId = "localhost";
+  const digest = createHash("sha256").update(rpId).digest();
+  const latch = join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + digest.toString("hex"));
+  const activatesAt = Date.now();
+  const empty = { version: 1, everActive: false, keys: [], events: [] };
+  const pending = { key: { id: "key", rpId, publicKey: "key", counter: 0 }, activatesAt };
+  writeFileSync(path, JSON.stringify({ ...empty, web: { [digest.toString("base64url")]: { ...empty, pending } } }));
+  writeFileSync(latch, String(activatesAt));
+  const open = (now: number) => openPersonCheckStore(path, () => now, undefined, rpId);
+  assert.deepEqual(await open(activatesAt - 1)(state => Promise.resolve(state.pending)), pending);
+  assert.equal(await saveHostState(host, folder), 0, lines.join("\n"));
+  rmSync(path);
+  assert.equal(await restoreHostState(host, folder), 0, lines.join("\n"));
+  assert.equal(readFileSync(latch, "utf8"), String(activatesAt));
+  await assert.rejects(open(activatesAt)(() => assert.fail("expired latch allowed a write")), { name: "DamagedPersonCheckFile" });
 }));
 
 cases.push(suite.test("restore puts back a missing person check file and keeps a present one", async (context) => {

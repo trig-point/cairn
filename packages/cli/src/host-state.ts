@@ -8,7 +8,7 @@ import { parseRevocationDocument, RevocationStateError } from "@cairn/contract/f
 import { HOST_STATE, hostStatePath, LEFT_BY_A_RESTORE, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
 import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
 import { REVIEW_HISTORY_CHANGED_FROM } from "@cairn/review-store";
-import { existingDatabaseUri, nodeRevocationStateFilesystem } from "@cairn/sidecar";
+import { existingDatabaseUri, nodeRevocationStateFilesystem, personCheckLatchNameForScope } from "@cairn/sidecar";
 import { parse as parseToml } from "smol-toml";
 import { LANE_CANARY_NAME } from "@cairn/connector";
 import { isHerdrService } from "./host-install-record.ts";
@@ -345,7 +345,9 @@ async function changesSince(set: SavedSet, folder: string): Promise<Changes> {
   return { files, lines, unclear };
 }
 
-function stripPendingPersonKey(target: string): void {
+type StrippedPersonKeys = { text: string; latches: ReadonlyMap<string, number> };
+
+function stripPendingPersonKey(target: string): StrippedPersonKeys | undefined {
   const text = readFileSync(target, "utf8");
   let state: unknown;
   try { state = JSON.parse(text); }
@@ -353,13 +355,27 @@ function stripPendingPersonKey(target: string): void {
     if (error instanceof SyntaxError) return;
     throw error;
   }
-  if (state !== null && typeof state === "object" && !Array.isArray(state) && Object.hasOwn(state, "pending")) {
-    delete (state as { pending?: unknown }).pending;
-    writeFileSync(target, JSON.stringify(state), { flush: true });
+  const record = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!record(state)) return;
+  const scopes = record(state.web) ? Object.entries(state.web) : [];
+  const latches = new Map<string, number>();
+  let changed = false;
+  for (const [scope, entry] of [["", state], ...scopes] as const) {
+    if (!record(entry) || !Object.hasOwn(entry, "pending")) continue;
+    const latch = personCheckLatchNameForScope(scope);
+    const deadline = record(entry.pending) ? entry.pending.activatesAt : undefined;
+    if (latch !== undefined && typeof deadline === "number") latches.set(latch, deadline);
+    delete entry.pending;
+    changed = true;
   }
+  if (!changed) return;
+  const stripped = JSON.stringify(state);
+  writeFileSync(target, stripped, { flush: true });
+  return { text: stripped, latches };
 }
 
-async function stage({ entry, live, saved }: StateFile, folder: string): Promise<void> {
+async function stage({ entry, live, saved }: StateFile, folder: string): Promise<StrippedPersonKeys | undefined> {
   const target = stagedPath({ livePath: live });
   mkdirSync(dirname(live), { recursive: true, mode: 0o700 });
   rmSync(target, { force: true });
@@ -371,7 +387,8 @@ async function stage({ entry, live, saved }: StateFile, folder: string): Promise
     copyFileSync(join(folder, saved), target);
     if (entry.kind === "sqlite" || entry.keys === true) chmodSync(target, CONFIG_FILE_MODE);
   }
-  if (entry.path === PERSON_CHECK_FILE_NAME) stripPendingPersonKey(target);
+  if (entry.path === PERSON_CHECK_FILE_NAME) return stripPendingPersonKey(target);
+  return undefined;
 }
 
 /** What the old release has to be able to read: a store's tables, a document's version, and Herdr's one setting that Cairn writes. */
@@ -698,6 +715,18 @@ async function moveAside(live: string, own: string | undefined, renamer: Renamer
   }
 }
 
+function removeStrippedLatches(live: string, stripped: StrippedPersonKeys, restored: boolean): void {
+  if (!restored && (lstatSync(live, { throwIfNoEntry: false })?.isFile() !== true || readFileSync(live, "utf8") !== stripped.text)) return;
+  for (const [name, originalDeadline] of stripped.latches) {
+    const path = join(dirname(live), name);
+    if (lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) continue;
+    const text = readFileSync(path, "utf8");
+    const deadline = Number(text);
+    if (!/^\d+$/u.test(text) || !Number.isSafeInteger(deadline) || deadline !== originalDeadline || deadline <= Date.now()) continue;
+    rmSync(path);
+  }
+}
+
 /** Programs that use this file hold it open, so it is copied. One that SQLite cannot open is copied as it is. */
 async function copyBeside(file: StateFile, own: string): Promise<void> {
   if (existsSync(own)) return;
@@ -752,15 +781,25 @@ function missingOnlyLines(plan: Plan, kept: readonly StateFile[]): readonly stri
   return [...lines, ...kept.map(({ live }) => `Kept existing ${live}.`)];
 }
 
+function putMissingState(file: StateFile, output: Output, stripped: StrippedPersonKeys | undefined): boolean {
+  const restored = putMissingFile(file.live, output);
+  if (stripped !== undefined) removeStrippedLatches(file.live, stripped, restored);
+  return restored;
+}
+
 async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<readonly string[]> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
   picturesSince(set, plan.kept ?? {}).forEach(linkOrCopy);
-  for (const file of back) await stage(file, folder);
+  const stripped = new Map<string, StrippedPersonKeys>();
+  for (const file of back) {
+    const personKeys = await stage(file, folder);
+    if (personKeys !== undefined) stripped.set(file.live, personKeys);
+  }
   const kept: StateFile[] = [];
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {
     if (file.entry.restoreMissingOnly === true) {
-      if (back.includes(file) && !putMissingFile(file.live, output)) kept.push(file);
+      if (back.includes(file) && !putMissingState(file, output, stripped.get(file.live))) kept.push(file);
       continue;
     }
     await moveAside(file.live, plan.kept?.[file.live], renamer);

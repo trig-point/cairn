@@ -787,3 +787,18 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   With one, each low disk sends one alert with the machine's name and its free space. The next alert
   for that disk comes only after its free space rises to 10 percent above the limit. An unread disk
   neither sends an alert nor ends one.
+
+
+### Device confirmation
+
+Cairn shows what you are confirming before asking for your device key.
+This applies to saving provider keys, changing agent document approval,
+lifting or taking back stops, switching start stops on or off, connecting
+or removing GitHub apps, and changing or ending design decisions. Returning from GitHub uses
+the confirmation you already gave. Keeping a design decision takes no
+device check.
+
+Local hosts use a key for their own page. On a host with a web address, its
+first key works at that host name 24 hours after registration. Until it
+activates, you can continue with your sign-in alone. See
+[Operator access](install/operator-access.md#confirm-guarded-changes).

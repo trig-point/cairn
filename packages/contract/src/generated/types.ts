@@ -1181,6 +1181,7 @@ export type OperatorAskRequestMessage = {
     attachments?: Array<{
       data: string;
     }> | undefined;
+    personProof?: string | undefined;
   } | {
     action: "retry";
     id: string;

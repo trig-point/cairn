@@ -67,3 +67,5 @@ export { existingDatabaseUri } from "./sqlite-uri.ts";
 export { openOperatorRulings } from "./operator-rulings.ts";
 export { upgradeLaneAttempts } from "./spawn/reservations.ts";
 export { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "./tracked-work-store.ts";
+
+export { openPersonCheckStore, personCheckLatchNameForScope } from "./person-check-store.ts";
