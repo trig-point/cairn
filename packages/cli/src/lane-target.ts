@@ -19,17 +19,18 @@ export type LaneCommandRuntime = ProgressContext & Readonly<{
 /** The command as its refusals name it, and what it does to a lane elsewhere. */
 export type LaneCommand = Readonly<{ name: string; action: string; budgetMilliseconds: number; includeOrchestrators?: boolean }>;
 export type LaneRequest = Readonly<{ lane: string; machine: string | undefined }>;
-export type LaneTarget = Readonly<{ plane: PlaneConnection; lane: FleetAgent; caller: FleetAgent | undefined; role: AgentRole }>;
+export type LaneTarget = Readonly<{ plane: PlaneConnection; lane: FleetAgent; caller: FleetAgent | undefined; role: AgentRole; directorStop: boolean }>;
 
 function liveRole(agent: FleetAgent): AgentRole {
   return /(?:^|[-_])director$/u.test(agent.name.toLowerCase()) ? "director" : agent.role ?? roleForAgentName(agent.name);
 }
 
-function stopRole(agent: FleetAgent, agents: readonly FleetAgent[], command: LaneCommand): AgentRole {
+function stopRole(agent: FleetAgent, agents: readonly FleetAgent[], command: LaneCommand, directorStop: boolean): AgentRole {
   const role = agent.role ?? "lane";
   if (role !== "lane") return role;
   if (liveRole(agent) === "director") throw new LaneRefusal(`${command.name} refused: cannot stop a director`);
-  if (liveRole(agent) === "orchestrator" || agents.some(row => row !== agent && row.parentLinksUnavailable !== true && parentOf(agents, row) === agent)) {
+  if (!directorStop && (liveRole(agent) === "orchestrator"
+    || agents.some(row => row !== agent && row.parentLinksUnavailable !== true && parentOf(agents, row) === agent))) {
     throw new LaneRefusal(`${command.name} refused: run cairn director role set ${agent.name} first`);
   }
   return role;
@@ -46,8 +47,8 @@ export function callerIsLane(caller: FleetAgent | undefined, environment: NodeJS
   return caller !== undefined ? liveRole(caller) === "lane" : environment.CAIRN_AGENT_KIND === "lane";
 }
 
-export function directorEnvironment(environment: NodeJS.ProcessEnv): boolean {
-  return environment.CAIRN_AGENT_ROLE?.trim() === "director" || environment.CAIRN_AGENT_KIND === "director";
+function callerIsDirector(caller: FleetAgent | undefined, environment: NodeJS.ProcessEnv): boolean {
+  return caller?.role === "director" || environment.CAIRN_AGENT_ROLE?.trim() === "director" || environment.CAIRN_AGENT_KIND === "director";
 }
 /** A refusal the user acts on, shown as its own line, with the exit code it ends in. */
 export class LaneRefusal extends Error {
@@ -72,19 +73,19 @@ export async function runOnLane(command: LaneCommand, request: LaneRequest, runt
       fenceId: `lane-${command.name}-fence-${randomUUID()}`, nodeId, signal });
     const { roster } = snapshot;
     const lane = findLane(snapshot, request.lane, request.machine, "--machine", command.action);
-    const role = command.includeOrchestrators ? stopRole(lane, roster.agents, command) : liveRole(lane);
-    if (role !== "lane" && command.includeOrchestrators && lane.nodeId === nodeId && lane.paneId === runtime.environment.HERDR_PANE_ID) {
+    const pane = runtime.environment.HERDR_PANE_ID;
+    const caller = roster.agents.find(agent => agent.nodeId === nodeId && agent.paneId === pane);
+    const directorStop = command.includeOrchestrators === true && callerIsDirector(caller, runtime.environment);
+    const role = command.includeOrchestrators ? stopRole(lane, roster.agents, command, directorStop) : liveRole(lane);
+    if (role !== "lane" && command.includeOrchestrators && lane.nodeId === nodeId && lane.paneId === pane) {
       throw new LaneRefusal(`${command.name} refused: cannot stop yourself`);
     }
     if (role !== "lane" && !(role === "orchestrator" && command.includeOrchestrators)) {
       if (command.includeOrchestrators) throw new LaneRefusal(`${command.name} refused: cannot stop a director`);
       throw new LaneRefusal(`${command.name} refused: ${lane.name} is ${role === "orchestrator" ? "an" : "a"} ${role}, not a lane`);
     }
-    const pane = runtime.environment.HERDR_PANE_ID;
-    const directorStop = command.includeOrchestrators && directorEnvironment(runtime.environment);
-    const caller = role === "lane" && !directorStop ? checkCaller(command, roster, lane, nodeId, pane)
-      : roster.agents.find(agent => agent.nodeId === nodeId && agent.paneId === pane);
-    return await act({ plane, lane, caller, role }, signal);
+    if (role === "lane" && !directorStop) checkCaller(command, roster, lane, nodeId, pane, caller);
+    return await act({ plane, lane, caller, role, directorStop }, signal);
   } catch (error) {
     return warnLaneFailure(command.name, runtime, error);
   } finally { plane.close(); }
@@ -106,15 +107,15 @@ function warnLaneFailure(command: string, runtime: LaneCommandRuntime, error: un
 /**
  * A guard against acting on another crew's lane by mistake. The host checks orchestrator stops separately.
  */
-function checkCaller(command: LaneCommand, roster: FleetRoster, lane: FleetAgent, localNode: string, pane: string | undefined): FleetAgent | undefined {
-  if (pane === undefined || pane === "") return undefined;
+function checkCaller(command: LaneCommand, roster: FleetRoster, lane: FleetAgent, localNode: string, pane: string | undefined,
+  caller: FleetAgent | undefined): void {
+  if (pane === undefined || pane === "") return;
   if (roster.feed(localNode) !== "available") throw new LaneRefusal("this machine's feed is unavailable; retry");
-  const caller = roster.agents.find(agent => agent.nodeId === localNode && agent.paneId === pane);
-  if (caller === undefined || caller.role === "director") return caller;
+  if (caller === undefined || caller.role === "director") return;
   // Unreadable parent links can leave a stale reference, so they are not trusted for this check.
   if (lane.parentLinksUnavailable === true) throw new LaneRefusal(`${lane.name}'s parent links are unavailable; retry`);
   const parent = parentOf(roster.agents, lane);
-  if (parent !== undefined && parent.nodeId === caller.nodeId && parent.agentId === caller.agentId) return caller;
+  if (parent !== undefined && parent.nodeId === caller.nodeId && parent.agentId === caller.agentId) return;
   throw new LaneRefusal(`${command.name} refused: ${caller.name} is not ${lane.name}'s parent (${parent?.name ?? lane.parentLabel ?? "none"}), the director, or the operator`);
 }
 

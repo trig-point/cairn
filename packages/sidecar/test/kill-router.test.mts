@@ -13,7 +13,7 @@ import type { OrchestratorStop } from "../src/kill/agent-permission.ts";
 import { FeedLeaseRouterController } from "../src/router/index.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
-import { countingCrews, crewTakenOff, DIRECTED_CREWS_SCHEMA, setCrewByOperator } from "../src/directed-crews.ts";
+import { addCrewByDirector, countingCrews, crewTakenOff, DIRECTED_CREWS_SCHEMA, setCrewByOperator } from "../src/directed-crews.ts";
 import {
   acceptClose,
   FakeKillPort,
@@ -334,10 +334,10 @@ void test("the host limits orchestrator stops to the named director and its crew
     { target: fromDirector, dispatchUnread: true, reason: `parent links unavailable: live-lane on ${NODE_ID}` },
     { target: fromDirector, dispatchUnread: true, withLanesLeft: true },
     { target: fromDirector, offline: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
-    { target: fromDirector, offline: true, withLanesLeft: true },
+    { target: fromDirector, offline: true, withLanesLeft: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
     { target: fromDirector, pending: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
     { target: fromDirector, missingStatus: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
-    { target: fromDirector, missingStatus: true, withLanesLeft: true },
+    { target: fromDirector, missingStatus: true, withLanesLeft: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
     { target: { ...targetRow, parent_agent_id: crewRow.terminal_id }, missingStatus: true, withLanesLeft: true,
       reason: `agent list unavailable: ${OTHER_NODE_ID}` },
     { target: { ...targetRow, parent_agent_id: crewRow.terminal_id }, crewDowngraded: true,
@@ -516,5 +516,76 @@ void test("operator crew removal overrides start records until the operator rest
         assert.equal(fixture.port.writeCount, directed ? 1 : 0);
       });
     }
+  }
+});
+
+void test("restoring a crew clears removal marks under its old alias", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(DIRECTED_CREWS_SCHEMA);
+    const ref = { kind: "cairn", node: NODE_ID, value: "renamed-crew" } as const;
+    const refs = [ref];
+    const configured = ["old-orch"];
+    assert.equal(addCrewByDirector(db, configured, "new-orch", namedDirector.label, refs).outcome, "done");
+    setCrewByOperator(db, configured, "old-orch", false, () => [refs]);
+    const current = { name: "new-orch", refs };
+    assert.equal(crewTakenOff(db, [current]), true);
+    setCrewByOperator(db, configured, "new-orch", true, () => [refs]);
+    assert.equal(crewTakenOff(db, [current]), false);
+  } finally { db.close(); }
+});
+
+void test("director stops respect fleet absence, settled ancestry and stable crew identity", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-crew-stop-evidence-"));
+  const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
+  const db = new DatabaseSync(":memory:");
+  db.exec(DIRECTED_CREWS_SCHEMA);
+  context.after(() => { db.close(); identities.close(); rmSync(directory, { recursive: true, force: true }); });
+  const startId = "protected-start";
+  const baseTarget = rawAgent("a", { role: "lane", cairn_agent_id: startId, cairn_agent_id_status: "bound" });
+  identities.recordDirectorStart(NODE_ID, startId, { ref: directorRef, name: namedDirector.label });
+  const parent = rawAgent("departed", { name: "gone-orch" });
+  const parentLink = { parent_name: parent.name, parent_node: NODE_ID };
+  const orphan = { ...childRow, ...parentLink };
+  const configured: string[] = [];
+  setCrewByOperator(db, configured, "old-orch", false, () => []);
+  const ports = { identities, asks: { readDirectorDesignation: () => namedDirector,
+    readDirectedCrews: () => configured,
+    crewTakenOff: (agents: Parameters<typeof crewTakenOff>[1]) => crewTakenOff(db, agents) } };
+  for (const scenario of [
+    { name: "offline with lanes left", role: "orchestrator", offline: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
+    { name: "unreadable ancestry with lanes left", role: "orchestrator", unreadable: true, reason: `parent links unavailable: agent-a on ${NODE_ID}` },
+    { name: "unproven replacement feed", role: "lane", replacement: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
+    { name: "orphaned target", role: "lane", orphaned: true },
+    { name: "another orphan in the fleet", role: "lane", otherOrphan: true },
+    { name: "lane reuses the name of a removed crew", role: "lane", reusedName: true },
+  ] as const) {
+    await context.test(scenario.name, async subtest => {
+      const flags = { offline: false, unreadable: false, replacement: false, orphaned: false, otherOrphan: false, reusedName: false, reason: undefined, ...scenario };
+      const target = { ...baseTarget, role: flags.role, ...(flags.orphaned ? parentLink : {}),
+        ...(flags.unreadable ? { dispatch_roster_unavailable: true } : {}),
+        ...(flags.reusedName ? { name: "old-orch" } : {}) };
+      saveTargetRole(identities, target, false);
+      const remote = new ScriptedFeedSource(OTHER_NODE_ID);
+      const rows = [target, directorRow, ...(flags.otherOrphan ? [orphan] : [])];
+      const fixture = createRouterFixture([], [...rows, parent], ports, undefined, remote);
+      subtest.after(fixture.close);
+      fixture.source.closePane(parent.pane_id);
+      if (!flags.offline) {
+        remote.open(1);
+        remote.list([rawAgent("remote-lane")]);
+      }
+      if (flags.replacement) {
+        fixture.consumer.evictSessionlessRecords(OTHER_NODE_ID);
+        remote.list([]);
+        assert.equal(fixture.consumer.getFeedStatuses().find(row => row.nodeId === OTHER_NODE_ID)?.message.rosterComplete, true);
+        assert.equal(fixture.consumer.absenceProvenFor(OTHER_NODE_ID), false);
+      }
+      const answer = await routeStop(fixture, { operator: false, lane: false, crewStop: flags.role === "lane",
+        pane: directorRow.pane_id, withLanesLeft: flags.role === "orchestrator" });
+      if (flags.reason === undefined) assert.equal(answer?.type, "agent.kill.ack", JSON.stringify(answer));
+      else assert.partialDeepStrictEqual(answer, { type: "error", code: "unauthorized", message: flags.reason });
+      assert.equal(fixture.port.writeCount, flags.reason === undefined ? 1 : 0);
+    });
   }
 });

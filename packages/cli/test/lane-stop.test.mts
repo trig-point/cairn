@@ -147,6 +147,18 @@ void test("a director stopping a lane proves its pane and sends crew scope to th
   }
 });
 
+void test("a director proves its pane before the host decides whether a name-only crew leader can be stopped", async () => {
+  const roster = [...ROSTER.filter(row => row.name !== "cairn-director"), agent("cairn-director", HERE, "director"),
+    agent("old-orch", HERE, undefined)];
+  const checked: string[] = [];
+  const result = await run(["old-orch"], { roster, kill: kill =>
+    [{ type: "error", requestId: kill.requestId, code: "unauthorized", message: "you do not direct this agent" }] },
+  inPane("cairn-director"), pane => { checked.push(pane); return Promise.resolve(undefined); });
+  assert.deepEqual(checked, ["cairn-director-pane"]);
+  assert.deepEqual(kills(result.fake).map(kill => [kill.callerPaneId, kill.callerScope]), [["cairn-director-pane", "crew"]]);
+  assert.deepEqual(result.warned, ["cairn: stop refused (unauthorized): you do not direct this agent"]);
+});
+
 void test("survivors exit 3 and are listed; a report that cannot confirm the close exits 4", async () => {
   const survivors = await run(["build-1"], { kill: kill => [ack(kill), report(kill, { verdict: "survivors", fullyRemoved: false, agentProcess: "running",
     survivors: [{ pid: 4242, basename: "node", label: "started-by-agent" }], zombies: [{ pid: 77, basename: "claude", label: "agent" }] })] });

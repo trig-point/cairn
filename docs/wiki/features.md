@@ -193,7 +193,7 @@ so in **Set role**, with the time, and you change it there.
 whether the agent left the roster and which processes, if any, survived. The tool checks its own
 pane locally. The host authenticates the machine and checks the supplied pane against the named
 director and the target's crew. On a shared MCP server, use the command it shows from the director's
-own pane. [Stopping an agent](session-lease.md#when-a-lease-ends)
+own pane. [Stopping an agent and ending its lease](session-lease.md)
 
 ### The director keeps an agent's terminal at one size
 

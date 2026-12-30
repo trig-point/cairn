@@ -2,12 +2,12 @@ import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import { isValidAgentName, type AgentKillMessage } from "@cairn/contract";
 import { installProgressClock, installWait } from "./install-progress.ts";
-import { callerIsLane, directorEnvironment, isUnpanedLane, LANE_EXIT, LaneRefusal, runOnLane, type LaneCommandRuntime, type LaneRequest, type LaneTarget } from "./lane-target.ts";
+import { callerIsLane, isUnpanedLane, LANE_EXIT, LaneRefusal, runOnLane, type LaneCommandRuntime, type LaneRequest, type LaneTarget } from "./lane-target.ts";
 import { CALLER_PANE_REFUSALS, callerPane, closeLaneAndReport, createPaneCheck, laneKill, LANE_STOP_MILLISECONDS, PANE_CHECK_MILLISECONDS, type PaneCheck } from "@cairn/host-service/plane-client";
 
 export const LANE_STOP_USAGE = "  cairn lane stop <agent> [--machine <node>] [--with-lanes-left]\n"
   + "  Closes a lane's pane on any machine. Only its parent orchestrator, the director or the operator may.\n"
-  + "  The named director can stop an orchestrator it directs. --with-lanes-left leaves its lanes running.\n"
+  + "  The named director can stop agents in crews it directs. --with-lanes-left leaves an orchestrator's lanes running.\n"
   + "  --machine picks the agent's machine when its name is on several.\n"
   + "  Exit: 0 closed, 3 processes survived, 4 not confirmed, 5 machine offline, 1 refused, 2 usage.";
 
@@ -41,8 +41,8 @@ export async function runLaneStopCommand(args: readonly string[], runtime: LaneS
   return await runOnLane(COMMAND, request, runtime, (target, signal) => stop(target, request.withLanesLeft, signal, runtime));
 }
 
-async function stop({ plane, lane, caller, role }: LaneTarget, withLanesLeft: boolean, signal: AbortSignal, runtime: LaneStopRuntime): Promise<number> {
-  const crewStop = role !== "orchestrator" && (caller?.role === "director" || directorEnvironment(runtime.environment));
+async function stop({ plane, lane, caller, role, directorStop: directorCaller }: LaneTarget, withLanesLeft: boolean, signal: AbortSignal, runtime: LaneStopRuntime): Promise<number> {
+  const crewStop = role !== "orchestrator" && directorCaller;
   if (!crewStop && callerIsLane(caller, runtime.environment)) throw new LaneRefusal(role === "lane" ? LANES_REFUSED
     : "stop refused: only the named director can stop an orchestrator");
   if (role !== "orchestrator" && withLanesLeft) throw new LaneRefusal("stop refused: --with-lanes-left requires an orchestrator");

@@ -79,13 +79,14 @@ export function directorAddedCrews(db: DatabaseSync, configured: readonly string
 export function setCrewByOperator(db: DatabaseSync, configured: readonly string[], name: string, directed: boolean, holders: CrewHolders): void {
   askTransaction(db, () => {
     const listed = readListed(db, configured);
+    const marks = readMarks(db);
+    const refs = [...new Map([...marks.get(name)?.refs ?? [], ...holders(name).flat()].map(ref => [keyOf(ref), ref])).values()];
     if (directed) {
       writeListed(db, [...without(listed, name), name]);
       deleteMark(db, name);
+      clearRestoredRefs(db, marks, name, refs);
       return;
     }
-    const marks = readMarks(db);
-    const refs = [...new Map([...marks.get(name)?.refs ?? [], ...holders(name).flat()].map(ref => [keyOf(ref), ref])).values()];
     // A renamed crew can be listed under two names; those the director added go together.
     const gone = new Set([name, ...listed.filter(other => {
       const mark = marks.get(other);
@@ -95,6 +96,15 @@ export function setCrewByOperator(db: DatabaseSync, configured: readonly string[
     const takenOffAt = new Date().toISOString();
     for (const off of gone) writeMark(db, off, { refs, takenOffAt });
   });
+}
+
+function clearRestoredRefs(db: DatabaseSync, marks: ReadonlyMap<string, Mark>, name: string, refs: readonly AgentRoleRef[]): void {
+  for (const [alias, mark] of marks) {
+    if (alias === name || mark.takenOffAt === undefined || !overlaps(mark.refs, refs)) continue;
+    const remaining = mark.refs.filter(ref => !overlaps([ref], refs));
+    if (remaining.length === 0) deleteMark(db, alias);
+    else writeMark(db, alias, { ...mark, refs: remaining });
+  }
 }
 
 export function addCrewByDirector(db: DatabaseSync, configured: readonly string[], name: string, by: string | null,

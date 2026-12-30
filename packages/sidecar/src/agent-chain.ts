@@ -1,4 +1,4 @@
-import { resolveFleetParentRef, roleForAgentName, type AgentRole } from "@cairn/contract";
+import { resolveFleetParentRef, roleForAgentName, type AgentRole, type FleetParentRef } from "@cairn/contract";
 
 import type { FeedConsumer } from "./feed/index.ts";
 import { toGroupable } from "./sender-identity.ts";
@@ -37,10 +37,11 @@ export function mayBeAgent(saved: SavedIdentity, agent: AgentIdentity): boolean 
 }
 
 /**
- * The agent at `at`, then each parent above it, as indexes, and how the walk ended. `unknown`: a link that leads to no
- * single settled row, or links that couldn't be read.
+ * Walks the agent and its parents. An unresolved reference ends the walk as unknown unless
+ * the caller can prove its parent is absent. Unreadable links always remain unknown.
  */
-export function parentWalk(agents: readonly ListedAgent[], at: number): Readonly<{ chain: number[]; end: "top" | "circle" | "unknown" }> {
+export function parentWalk(agents: readonly ListedAgent[], at: number, parentAbsent?: (ref: FleetParentRef) => boolean):
+  Readonly<{ chain: number[]; end: "top" | "circle" | "unknown" }> {
   const chain: number[] = [];
   let end: "top" | "unknown" = "top";
   let index = at;
@@ -48,7 +49,7 @@ export function parentWalk(agents: readonly ListedAgent[], at: number): Readonly
     chain.push(index);
     const { parentRef, linksUnreadable } = agents[index]!;
     const parent = parentRef === undefined ? undefined : resolveFleetParentRef(agents, parentRef);
-    if (parent === undefined && (parentRef !== undefined || linksUnreadable === true)) end = "unknown";
+    if (parent === undefined && (linksUnreadable === true || (parentRef !== undefined && parentAbsent?.(parentRef) !== true))) end = "unknown";
     index = parent === undefined ? -1 : agents.indexOf(parent);
   }
   return { chain, end: index >= 0 ? "circle" : end };

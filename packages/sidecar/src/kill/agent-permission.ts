@@ -1,4 +1,4 @@
-import { fleetParentRefFromWire, fleetParentRefKey, roleForAgentName, type AgentKillMessage, type AgentRole } from "@cairn/contract";
+import { fleetParentRefFromWire, fleetParentRefKey, resolveFleetParentRef, roleForAgentName, type AgentKillMessage, type AgentRole, type FleetParentRef } from "@cairn/contract";
 
 import { herdrName, isDirectedCrew, listedAgents, parentChain, parentWalk, type ListedAgent } from "../agent-chain.ts";
 import { agentRefs } from "../director-role.ts";
@@ -8,7 +8,8 @@ import { checkNamedDirector, DIRECTOR_REFUSALS, type DirectorCheck } from "../na
 import type { RouterHandlerContext } from "../router/router.ts";
 import { toGroupable, type AgentRoleRef, type SenderIdentityStore } from "../sender-identity.ts";
 
-type Roster = Pick<FeedConsumer, "getRoster" | "getFeedStatuses" | "parentRosterUnread">;
+type Roster = Pick<FeedConsumer, "getRoster" | "getFeedStatuses" | "parentRosterUnread">
+  & Partial<Pick<FeedConsumer, "absenceProvenFor">>;
 type RosterRows = ReturnType<Roster["getRoster"]>;
 type DirectorPorts = Parameters<typeof checkNamedDirector>[2];
 export type OrchestratorStop = Readonly<{
@@ -133,11 +134,11 @@ type CrewStopCheck = Readonly<{
 function directorStopRefusal(feed: Roster, ports: OrchestratorStop, crew: CrewStopCheck, diagnostics: (error: unknown) => void,
   target: number, message: AgentKillMessage): string | undefined {
   const { agents, lane } = crew;
-  if (lane !== undefined) {
-    const unsafe = checkFleet(feed, ports, diagnostics) ?? unreadParentLinks(feed, agents, diagnostics);
-    if (unsafe !== undefined) return unsafe;
-  }
-  const unauthorized = directorCrewRefusal(feed, ports, crew, diagnostics);
+  const unsafe = checkFleet(feed, ports, diagnostics) ?? (lane === undefined
+    ? unreadParentLinks(feed, agents, diagnostics, { only: crew.chain, target })
+    : unreadParentLinks(feed, agents, diagnostics, { parentAbsent: ref => provenAbsentParent(feed, agents, ref) }));
+  if (unsafe !== undefined) return unsafe;
+  const unauthorized = directorCrewRefusal(ports, crew, diagnostics);
   if (unauthorized !== undefined) return unauthorized;
   if (lane !== undefined) {
     const permission = plainLanePermission(message, lane.name, lane.role, descendantsOf(agents, target).length > 0);
@@ -150,13 +151,16 @@ function identityUnread(status: ReturnType<typeof toGroupable>["cairnAgentIdStat
   return status === "unproven" || status === "store-unreadable";
 }
 
-function directorCrewRefusal(feed: Roster, ports: OrchestratorStop, { director, agents, chain, caller, crews, lane }: CrewStopCheck,
+function directorCrewRefusal(ports: OrchestratorStop, { director, agents, chain, caller, crews, lane }: CrewStopCheck,
   diagnostics: (error: unknown) => void): string | undefined {
   const refused = lane === undefined ? "you do not direct this orchestrator" : "you do not direct this agent";
   try {
     if (ports.asks.crewTakenOff(chain.filter(index => index !== caller).map(index => {
       const agent = agents[index]!;
-      return { name: agent.herdrName, refs: agentRefs(agent) };
+      const refs = agentRefs(agent);
+      const role = ports.identities.storedRoleForStop(refs);
+      const leadsCrew = role === "orchestrator" || (role === undefined && roleForAgentName(agent.herdrName ?? "") === "orchestrator");
+      return { name: leadsCrew ? agent.herdrName : undefined, refs };
     }))) return refused;
   } catch (error: unknown) {
     diagnostics(error);
@@ -169,11 +173,6 @@ function directorCrewRefusal(feed: Roster, ports: OrchestratorStop, { director, 
   if (chain.includes(caller)) return undefined;
   const historical = historicalCrewPermission(ports, director, agents, chain, lane !== undefined, diagnostics);
   if (historical !== false) return historical;
-  if (lane === undefined) {
-    if (!chain.some(index => crews.includes(agents[index]?.herdrName ?? ""))) return refused;
-    const unavailable = checkFleet(feed, ports, diagnostics);
-    if (unavailable !== undefined) return unavailable;
-  }
   try {
     return isDirectedCrew(agents, chain, crews, agent => storedOrchestrator(ports, agent)) ? undefined : refused;
   } catch (error: unknown) {
@@ -213,15 +212,23 @@ function unattendedLanes(feed: Roster, ports: OrchestratorStop, agents: readonly
   target: number, diagnostics: (error: unknown) => void): string | undefined {
   const lanes = descendantsOf(agents, target).filter(agent => agent.role === undefined || agent.role === "lane").map(laneName).sort();
   if (lanes.length > 0) return `running lanes: ${lanes.join(", ")}`;
-  return checkFleet(feed, ports, diagnostics) ?? unreadParentLinks(feed, agents, diagnostics, target);
+  return checkFleet(feed, ports, diagnostics) ?? unreadParentLinks(feed, agents, diagnostics, { except: target });
 }
 
-function unreadParentLinks(feed: Roster, agents: readonly ListedAgent[], diagnostics: (error: unknown) => void, except?: number): string | undefined {
+function provenAbsentParent(feed: Roster, agents: readonly ListedAgent[], ref: FleetParentRef): boolean {
+  if (feed.absenceProvenFor?.(ref.node) !== true) return false;
+  return !agents.some(agent => agent.nodeId === ref.node && (ref.kind === "id" ? agent.agentId === ref.id
+    : (ref.kind === "cairn" && identityUnread(agent.cairnAgentIdStatus)) || resolveFleetParentRef([agent], ref) !== undefined));
+}
+
+type ParentLinkScope = Readonly<{ only: readonly number[]; target: number }>
+  | Readonly<{ except?: number; parentAbsent?: (ref: FleetParentRef) => boolean }>;
+
+function unreadParentLinks(feed: Roster, agents: readonly ListedAgent[], diagnostics: (error: unknown) => void,
+  scope: ParentLinkScope): string | undefined {
   try {
-    const unread = feed.getRoster().filter(({ nodeId, message }) => feed.parentRosterUnread(nodeId, message.agentId, { includeAway: true }))
-      .map(entry => laneName({ ...toGroupable(entry), herdrName: herdrName(entry) }));
-    const uncertain = agents.flatMap((agent, index) => index !== except && parentWalk(agents, index).end !== "top" ? [laneName(agent)] : []);
-    const names = [...new Set([...unread, ...uncertain])].sort();
+    const names = [...new Set("only" in scope ? unreadAncestry(feed, agents, scope.only, scope.target)
+      : unreadFleetLinks(feed, agents, scope.except, scope.parentAbsent))].sort();
     return names.length === 0 ? undefined : `parent links unavailable: ${names.join(", ")}`;
   } catch (error: unknown) {
     diagnostics(error);
@@ -229,11 +236,25 @@ function unreadParentLinks(feed: Roster, agents: readonly ListedAgent[], diagnos
   }
 }
 
+function unreadAncestry(feed: Roster, agents: readonly ListedAgent[], chain: readonly number[], target: number): string[] {
+  const unread = chain.map(index => agents[index]!).filter(agent => agent.linksUnreadable === true
+    || feed.parentRosterUnread(agent.nodeId, agent.agentId, { includeAway: true })).map(laneName);
+  return unread.length > 0 || parentWalk(agents, target).end === "top" ? unread : [laneName(agents[target]!)];
+}
+
+function unreadFleetLinks(feed: Roster, agents: readonly ListedAgent[], except: number | undefined,
+  parentAbsent: ((ref: FleetParentRef) => boolean) | undefined): string[] {
+  const unread = feed.getRoster().filter(({ nodeId, message }) => feed.parentRosterUnread(nodeId, message.agentId, { includeAway: true }))
+    .map(entry => laneName({ ...toGroupable(entry), herdrName: herdrName(entry) }));
+  return [...unread, ...agents.flatMap((agent, index) => index !== except && parentWalk(agents, index, parentAbsent).end !== "top"
+    ? [laneName(agent)] : [])];
+}
+
 function checkFleet(feed: Roster, ports: OrchestratorStop, diagnostics: (error: unknown) => void): string | undefined {
   try {
     const statuses = feed.getFeedStatuses();
     const machines = new Set([...(ports.machines?.() ?? []), ...statuses.map(({ nodeId }) => nodeId)]);
-    const unavailable = [...machines].filter(node => !statuses.some(status => status.nodeId === node
+    const unavailable = [...machines].filter(node => feed.absenceProvenFor?.(node) === false || !statuses.some(status => status.nodeId === node
       && status.message.status === "feed-available" && status.message.rosterComplete === true)).sort();
     return unavailable.length === 0 ? undefined : `agent list unavailable: ${unavailable.join(", ")}`;
   } catch (error: unknown) {
