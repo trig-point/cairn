@@ -183,8 +183,9 @@ function waitingForRole(record: RestartRecord): boolean {
 
 const MUSE_MODE_WAIT_MS = 15_000;
 
-function waitingForMode(record: RestartRecord, row: SwitchReading): boolean {
-  return record.agentKind === "muse" && row.livePermissionMode === undefined;
+function waitingForMuseSwitch(record: RestartRecord, row: SwitchReading): boolean {
+  return record.agentKind === "muse" && (row.livePermissionMode === undefined
+    || (record.switchId === undefined && row.livePermissionMode !== record.permissionMode));
 }
 
 function tookEffect({ agentKind, forRole, permissionMode }: RestartRecord, { bypass, startedRole, livePermissionMode }: SwitchReading): boolean {
@@ -322,7 +323,7 @@ export class RestartStateStore {
       return { nodeId: record.nodeId, sessionId };
     }
     const same = row.sessionId === sessionId;
-    if (same && !mine && waitingForMode(record, row)) {
+    if (same && !mine && waitingForMuseSwitch(record, row)) {
       this.waitForMode(record);
       return undefined;
     }
@@ -339,15 +340,14 @@ export class RestartStateStore {
 
   private adoptLateSwitch(record: RestartRecord, row: SwitchReading): RestartRecord {
     const saved = row.agentSwitch;
-    const key = recordKey(record);
-    if (saved === undefined || !this.modeWaits.has(key)) return record;
-    if (record.switchId === saved.id) this.clearModeWait(key);
-    if (record.switchId !== undefined || (row.sessionId !== null && row.sessionId !== record.sessionId)
-      || saved.permissionMode !== record.permissionMode) return record;
-    this.clearModeWait(key);
-    const adopted = { ...record, switchId: saved.id };
-    this.set(adopted);
-    return adopted;
+    if (record.agentKind !== "muse" || saved === undefined) return record;
+    if (record.switchId === undefined && (row.sessionId === null || row.sessionId === record.sessionId)
+      && saved.permissionMode === record.permissionMode) {
+      record = { ...record, switchId: saved.id };
+      this.set(record);
+    }
+    if (saved.id === record.switchId && saved.state !== "closed") this.clearModeWait(recordKey(record));
+    return record;
   }
 
   /** A lost connection drops the answer, so the row is all that tells how the switch went. */
@@ -359,7 +359,7 @@ export class RestartStateStore {
       return found;
     }
     if (saved !== undefined || row.away === true || row.sessionId !== sessionId) return record;
-    if (waitingForMode(record, row)) {
+    if (waitingForMuseSwitch(record, row)) {
       const waiting: RestartRecord = { ...withoutError(record), status: "switching", sessionId };
       this.set(waiting);
       return waiting;
@@ -403,7 +403,10 @@ export class RestartStateStore {
   private waitForMode(record: RestartRecord): void {
     const key = recordKey(record);
     if (this.modeWaits.has(key)) return;
-    const timer = setTimeout(() => this.set({ ...record, status: "ended" }), MUSE_MODE_WAIT_MS);
+    const timer = setTimeout(() => {
+      const current = this.records.get(key);
+      if (current?.status === "switching") this.set({ ...current, status: "ended" });
+    }, MUSE_MODE_WAIT_MS);
     this.modeWaits.set(key, timer);
   }
 

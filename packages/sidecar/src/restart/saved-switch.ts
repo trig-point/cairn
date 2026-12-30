@@ -30,7 +30,6 @@ export interface SavedSwitchPort {
 
 export type SwitchTarget = Readonly<{ paneId: string; terminalId: string; sessionId: string }>;
 
-
 export type SavedSwitchRequest = Readonly<{
   kind: RestartableKind;
   /** The browser request's own ID, so a saved switch can be traced to the click that made it. */

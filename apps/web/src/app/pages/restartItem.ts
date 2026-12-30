@@ -24,10 +24,10 @@ export function restartItem(
     ? "Not available for this agent"
     : restart.busy || isOpenSwitch(row.agentSwitch)
       ? "Restarting"
-      : row.agentKind === "muse" && (machineFeed?.museSwitch !== true || row.livePermissionMode === undefined)
-        ? "Muse permissions unavailable"
-        : toBypass && machineFeed?.bypass !== "allowed"
-          ? "Bypass not allowed on this machine"
+      : toBypass && machineFeed?.bypass !== "allowed"
+        ? "Bypass not allowed on this machine"
+        : row.agentKind === "muse" && (machineFeed?.museSwitch !== true || row.livePermissionMode === undefined)
+          ? "Muse permissions unavailable"
           : undefined;
   return {
     label: toBypass ? RESTART_MENU_LABELS.bypass : RESTART_MENU_LABELS.default,

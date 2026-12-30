@@ -1,6 +1,7 @@
 import { shownSwitch, switchInEffect } from "./agent-identities.ts";
 import { TERMINAL_NOT_RESET } from "./shell-prompt.ts";
 import { REFUSALS_BEFORE_STOPPING } from "./restart-sweep-switch.ts";
+import type { MuseConversationProcess } from "./muse-sessions.ts";
 import type { MissingCancel } from "./agent-switch-action.ts";
 import { isDeepStrictEqual } from "node:util";
 
@@ -57,7 +58,7 @@ export type RestartSweepOptions = Readonly<{
   /** Whether anyone holds the conversation's lock; undefined where it cannot be told. */
   geminiHeld(sessionId: string): Promise<boolean | undefined>;
   muse?: Readonly<{
-    back(info: unknown): Promise<string | false | undefined>;
+    backProcess(info: unknown): Promise<MuseConversationProcess | false | undefined>;
     held(sessionId: string): Promise<boolean | undefined>;
   }>;
   /** Herdr's agents as they are now, for the reading right before a line is typed. */
@@ -586,8 +587,8 @@ export class RestartSweep {
             return argvNamesSession("gemini", info, record.tuple.value) ? undefined : false;
           }
           if (record.agentKind === "muse") {
-            const held = await options.muse?.back(info);
-            return held === undefined ? undefined : held === record.tuple.value;
+            const held = await options.muse?.backProcess(info);
+            return held && (held.sessionId === record.tuple.value ? held.pid : false);
           }
           if (record.agentKind === "codex") return codexResumes(info, record.tuple.value);
           if (argvNamesSession("claude", info, record.tuple.value)) return true;
@@ -650,7 +651,10 @@ export class RestartSweep {
       const terminalId = lists.panes.find((pane) => pane.paneId === paneId)?.terminalId;
       return terminalId !== undefined && await this.options.geminiBack({ paneId, terminalId }, info, record.tuple.value);
     }
-    if (record.agentKind === "muse") return await this.options.muse?.back(info) === record.tuple.value;
+    if (record.agentKind === "muse") {
+      const held = await this.options.muse?.backProcess(info);
+      return Boolean(held && held.sessionId === record.tuple.value);
+    }
     if (argvNamesSession(record.agentKind === "codex" ? "codex" : "claude", info, record.tuple.value)) return true;
     if (record.agentKind !== "claude") return false;
     const named = await sessions();

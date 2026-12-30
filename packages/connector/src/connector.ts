@@ -123,7 +123,7 @@ import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
 import { museSessionLaunchReader, resolveMuseHome } from "./muse-session-launch.ts";
 import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
-import { createMuseSessionSync, museBack, museConversations, type MuseSessions } from "./muse-sessions.ts";
+import { createMuseSessionSync, museBack, museBackProcess, museConversations, type MuseSessions } from "./muse-sessions.ts";
 import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
@@ -1232,7 +1232,7 @@ export class FleetConnector {
     const muse = this.museProofOptions().museProof;
     return new RestartSweep({
       ...(muse?.back === undefined ? {} : { muse: {
-        back: (info) => museBack(info, { onDiagnostic: this.onDiagnostic }),
+        backProcess: (info) => museBackProcess(info, { onDiagnostic: this.onDiagnostic }),
         held: muse.held,
       } }),
       ...(binding === undefined ? {} : { gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)) }),

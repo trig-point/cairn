@@ -55,8 +55,8 @@ export type SwitchSweep = Readonly<{
   home(record: AgentIdentityRecord, saved: SavedSwitch, lists: RestartLists): Readonly<{ pane: ListedPane; restored: boolean }> | undefined;
   restoreOff(generation: number): Promise<boolean>;
   processInfo(paneId: string): Promise<unknown>;
-  /** Whether the pane's foreground process is on the conversation; undefined where that cannot be read. */
-  holds(record: AgentIdentityRecord, paneId: string): Promise<boolean | undefined>;
+  /** Whether the pane holds the conversation, including the proven foreground PID for Muse. */
+  holds(record: AgentIdentityRecord, paneId: string): Promise<boolean | number | undefined>;
   runningElsewhere(record: AgentIdentityRecord): Promise<boolean | "another agy" | undefined>;
   /** Why the sweep would not start it: "waiting" passes by itself. */
   refusal(record: AgentIdentityRecord, records: readonly AgentIdentityRecord[], pane: ListedPane, lists: RestartLists, saved: SavedSwitch):
@@ -271,12 +271,12 @@ export class SwitchStarts {
     }
     if (!here) return await this.heldOutsidePane(record, saved, pane, lists, progress);
     const info = await this.sweep.processInfo(pane.paneId);
-    const { platform, procRoot } = this.sweep;
-    const pid = record.agentKind === "muse" ? await museInFront(info, { platform, ...(procRoot === undefined ? {} : { procRoot }) })
-      .catch((error: unknown) => {
-        this.sweep.log(`switch ${saved.id}: foreground Muse unread`, error);
-        return undefined;
-      }) : agentProcessId(info);
+    const muse = record.agentKind === "muse";
+    const pid = muse ? await this.foregroundMuse(saved, info) : agentProcessId(info);
+    if (muse && pid !== here) {
+      progress.look = waited;
+      return;
+    }
     const birth = pid === undefined ? undefined : await this.sweep.switches.readBirth(pid);
     // The process the switch was asked for is still ending.
     if (birth === undefined || (birth.pid === saved.process.pid && birth.startedAtMs === saved.process.startedAtMs)) {
@@ -292,9 +292,26 @@ export class SwitchStarts {
       return;
     }
     if (!await this.recordsWantedMode(record, saved, progress, info, argv, birth)) return;
+    if (muse && !await this.sameForegroundMuse(saved, pane.paneId, birth)) {
+      progress.look = waited;
+      return;
+    }
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
     await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
+  }
+
+  private async foregroundMuse(saved: SavedSwitch, info: unknown): Promise<number | undefined> {
+    const { platform, procRoot } = this.sweep;
+    return await museInFront(info, { platform, ...(procRoot === undefined ? {} : { procRoot }) }).catch((error: unknown) => {
+      this.sweep.log(`switch ${saved.id}: foreground Muse unread`, error);
+      return undefined;
+    });
+  }
+
+  private async sameForegroundMuse(saved: SavedSwitch, paneId: string, birth: ProcessIdentity): Promise<boolean> {
+    const pid = await this.foregroundMuse(saved, await this.sweep.processInfo(paneId));
+    return pid === birth.pid && (await this.sweep.switches.readBirth(pid))?.startedAtMs === birth.startedAtMs;
   }
 
   private async heldOutsidePane(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane,
@@ -360,8 +377,8 @@ export class SwitchStarts {
     const { agentKind, launchProcess, launchedAtMs } = record;
     if (agentKind === "muse") {
       const launchAt = launchProcess?.pid === pid && launchProcess.startedAtMs === startedAtMs ? launchedAtMs : undefined;
-      const afterEnd = saved.goneAtMs === undefined ? startedAtMs : saved.goneAtMs + 1;
-      const sinceMs = Math.max(startedAtMs, afterEnd, launchAt ?? startedAtMs);
+      // The list confirming exit can arrive after the replacement's resume marker.
+      const sinceMs = Math.max(startedAtMs, saved.endSentAtMs ?? startedAtMs, launchAt ?? startedAtMs);
       return await this.runsInCommittedMode(saved, progress, () => this.sweep.switches.readMuseMode?.(saved.sessionId, sinceMs));
     }
     if (agentKind === "codex") return await this.runsInCommittedMode(saved, progress,
@@ -387,7 +404,7 @@ export class SwitchStarts {
   private async start(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane, folder: string, progress: Progress,
     epoch: number): Promise<void> {
     const { paneId, terminalId } = pane;
-    if (!await this.mark(saved, pane)) return this.pause(progress);
+    if (!await this.mark(saved, pane, record.agentKind === "muse")) return this.pause(progress);
     // Nothing is typed after a changed connection.
     if (!this.sweep.current(epoch)) return await this.takeBack(saved);
     delete progress.since;
@@ -481,15 +498,15 @@ export class SwitchStarts {
    * True only once the store reads back the mark. The pane typed into becomes the switch's home in the same write,
    * because a Herdr run forgets the home of an agent that is back.
    */
-  private async mark(saved: SavedSwitch, { paneId, terminalId }: ListedPane): Promise<boolean> {
+  private async mark(saved: SavedSwitch, { paneId, terminalId }: ListedPane, muse: boolean): Promise<boolean> {
     // Another start's mark reads back the same, so only this write's own counts.
     let own = false;
     await this.sweep.switches.update(saved.id, (current) => {
       own = current.state === "waiting";
       if (!own) return undefined;
-      // The end that stopped the old process has nothing left to say.
-      // A tap is good for one start.
-      return { ...without(current, "detail", "endSentAtMs", "endSettled", "byPerson"), state: "starting", written: true, home: { ...current.home, paneId, terminalId } };
+      // Muse still uses the end dispatch time to bound the session log read.
+      const next = muse ? current : without(current, "endSentAtMs");
+      return { ...without(next, "detail", "endSettled", "byPerson"), state: "starting", written: true, home: { ...current.home, paneId, terminalId } };
     });
     const stored = await this.sweep.switches.read(saved.id);
     return own && stored?.state === "starting" && stored.written === true;

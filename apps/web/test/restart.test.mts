@@ -299,6 +299,19 @@ void test("Muse adopts a saved switch that appears after reconnect and reclaims 
   assert.equal(store.get(target)?.cancelled, true);
 });
 
+void test("Muse keeps reconnect adoption open when an intermediate row still shows the old mode", () => {
+  const store = new RestartStateStore();
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  store.begin(target, "bypass", "muse", "scratch-lane", key);
+  store.markSending(target, "restart-1");
+  store.markConnectionLost();
+  store.settleSwitch(target, row());
+  store.settleSwitch(target, row({ livePermissionMode: "default" }));
+  assert.equal(store.get(target)?.status, "switching");
+  const cancelled = { ...saved("closed"), reason: "cancelled" } as const;
+  assert.deepEqual(store.settleSwitch(target, row({ agentSwitch: cancelled })), key);
+});
+
 void test("Muse ends an unread mode wait without another feed row", (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const store = new RestartStateStore();
