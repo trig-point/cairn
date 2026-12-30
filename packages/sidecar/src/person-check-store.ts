@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, open, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
+import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
 import { confirmConfigFileSurvives, nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { writeOwnerOnlyFile } from "./credential-vault.ts";
 
@@ -23,6 +23,15 @@ export type PersonState = {
 };
 
 export const personDigest = (value: string): string => createHash("sha256").update(value).digest("base64url");
+export async function savePersonRecoveryPermit(stateDirectory: string, code: string): Promise<void> {
+  await writeOwnerOnlyFile(join(stateDirectory, PERSON_CHECK_RECOVERY_FILE_NAME), personDigest(code));
+}
+
+export async function hasPersonRecoveryPermit(path: string, code: string): Promise<boolean> {
+  const text = await readText(join(dirname(path), PERSON_CHECK_RECOVERY_FILE_NAME));
+  if (text instanceof Error) throw text;
+  return text === personDigest(code);
+}
 const empty = (): PersonState => ({ version: 1, everActive: false, keys: [], events: [] });
 const timestamp = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const encoded = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]+$/u.test(value);

@@ -71,7 +71,7 @@ export async function redeemSignInCode(code: string, send: typeof fetch = fetch,
   try {
     const trade = async (recovery?: boolean, proof?: { id: string; response: unknown }) => {
       const headers = new Headers({ "content-type": "application/json" });
-      if (previous !== undefined && recovery === undefined) headers.set(LOCAL_SIGN_IN_HEADER, previous);
+      if (previous !== undefined && recovery === undefined && proof === undefined) headers.set(LOCAL_SIGN_IN_HEADER, previous);
       const response = await send(LOCAL_SIGN_IN_PATH, {
         method: "POST", redirect: "error", headers, body: JSON.stringify({ code, recovery, proof }), signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
       });

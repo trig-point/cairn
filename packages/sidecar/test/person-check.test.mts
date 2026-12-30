@@ -411,3 +411,17 @@ void test("open questions are capped per sign-in and enrollment approval belongs
   assert.equal((await checks.question(host.caller, ACTION, CONTENT)).outcome, "refused");
   assert.equal((await checks.question(other, ACTION, CONTENT)).outcome, "challenge");
 });
+
+void test("replacement cannot change key state after another request claims its code", async context => {
+  const host = await fixture(context);
+  await host.seed({ everActive: true, keys: [softwareKey().key], events: [] });
+  const checks = host.open();
+  const challenge = await checks.recoveryRegistration(host.caller, true);
+  assert.equal(challenge.outcome, "challenge");
+  const proof = { id: challenge.id, response: softwareKey().registration(challenge.options.challenge) };
+  assert.deepEqual(await checks.register(host.caller, proof, undefined, () => false), { outcome: "refused" });
+  const status = await checks.status(host.caller);
+  assert.ok("activatesAt" in status);
+  assert.equal(status.activatesAt, undefined);
+  assert.equal(status.recoveryAt, undefined);
+});

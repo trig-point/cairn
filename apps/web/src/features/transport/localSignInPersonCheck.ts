@@ -1,4 +1,4 @@
-import { PERSON_CHECK_SIGN_IN_RECOVERY } from "@cairn/contract";
+import { LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_SIGN_IN_RECOVERY } from "@cairn/contract";
 
 type Choice = "key" | "recovery" | "cancel";
 type Question = { id: string; options: unknown };
@@ -52,7 +52,8 @@ export async function answerSignInQuestion(
   const answer = async (prompt: Question, recovery: boolean) => {
     const chosen = await credential;
     return chosen != null && chosen instanceof PublicKeyCredential
-      ? send(recovery, { id: prompt.id, response: chosen.toJSON() }) : { error: "Key check cancelled" };
+      ? send(recovery ? true : undefined, { id: prompt.id, response: chosen.toJSON() })
+      : { error: recovery ? "Key check cancelled" : `Run ${LOCAL_SIGN_IN_COMMAND} ${PERSON_CHECK_RECOVERY_FLAG} if you lost your key.` };
   };
   const openKey = (prompt: Question, recovery: boolean) => {
     credential = (async () => recovery
@@ -61,7 +62,7 @@ export async function answerSignInQuestion(
       .catch((error: unknown) => { console.warn("Could not use the sign-in key", error); return null; });
   };
   const choice = await choose(authenticate === undefined ? PERSON_CHECK_SIGN_IN_RECOVERY : "Verify with your device to sign in.",
-    authenticate === undefined ? undefined : "Verify", true, () => { if (authenticate !== undefined) openKey(authenticate, false); });
+    authenticate === undefined ? undefined : "Verify", start?.recovery === true, () => { if (authenticate !== undefined) openKey(authenticate, false); });
   if (choice === "key" && authenticate !== undefined) return answer(authenticate, false);
   if (choice !== "recovery") return { error: "Key check cancelled" };
   const reply = await send(true);

@@ -1,4 +1,4 @@
-import { LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_PATH, type LocalSignInList, type LocalSignInRow } from "@cairn/contract";
+import { LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_RECOVERY_PENDING, type LocalSignInList, type LocalSignInRow } from "@cairn/contract";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useOptionalFleetSource } from "../shared/fleet/source.js";
 import { REQUEST_LIMIT_MS } from "../features/transport/localSignIn.js";
@@ -43,6 +43,8 @@ type SignIns = {
   dismiss: (row: LocalSignInRow) => void;
   refresh: () => void;
   end: (ownerId: string) => Promise<boolean>;
+  cancelRecovery: () => Promise<void>;
+  recoveryError: string | undefined;
 };
 const signInsContext = createContext<SignIns | null>(null);
 
@@ -78,6 +80,7 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
   const [failed, setFailed] = useState(false);
   const [endFailed, setEndFailed] = useState<string>();
   const [pending, setPending] = useState<string>();
+  const [recoveryError, setRecoveryError] = useState<string>();
   const [known, setKnown] = useState(storedKnown);
   const knownHere = useRef(known);
   const updateKnown = useCallback((next: string[] | undefined): void => {
@@ -144,8 +147,25 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
   };
   const notices = known === undefined ? [] : list?.signIns.filter(row => row.ownerId !== list.currentOwnerId
     && row.endedAt === undefined && !known.includes(row.ownerId)) ?? [];
+  const cancelRecovery = async (): Promise<void> => {
+    if (signIn === undefined) return;
+    setRecoveryError(undefined);
+    try {
+      const response = await fetch(LOCAL_SIGN_IN_PATH, {
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
+        headers: { "content-type": "application/json", [LOCAL_SIGN_IN_HEADER]: signIn },
+        body: JSON.stringify({ cancelRecovery: true }),
+      });
+      if (!response.ok) throw new Error(`Cancel replacement returned ${response.status}`);
+    } catch (error) {
+      console.warn("Could not cancel replacement", error);
+      setRecoveryError("Could not cancel replacement");
+    } finally {
+      refresh();
+    }
+  };
   return (
-    <signInsContext.Provider value={signIn === undefined ? null : { list, failed, pending, endFailed, notices, dismiss, end, refresh }}>
+    <signInsContext.Provider value={signIn === undefined ? null : { list, failed, pending, endFailed, notices, dismiss, end, refresh, cancelRecovery, recoveryError }}>
       {children}
     </signInsContext.Provider>
   );
@@ -153,9 +173,16 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
 
 export function LocalSignInNotice(): React.JSX.Element | null {
   const state = useContext(signInsContext);
-  if (state === null || (state.notices.length === 0 && state.endFailed === undefined)) return null;
+  if (state === null || (state.notices.length === 0 && state.endFailed === undefined && state.list?.replacementAt === undefined)) return null;
   return (
     <aside aria-label="New local sign-ins" aria-live="polite" className="cairn-local-sign-in-notice max-h-[28dvh] overflow-y-auto border-b border-caution bg-bg-sunk px-5 py-2 text-ink">
+      {state.list?.replacementAt === undefined ? null : (
+        <div className="flex flex-wrap items-center gap-3">
+          <span>{PERSON_CHECK_RECOVERY_PENDING}</span>
+          <button type="button" onClick={() => { void state.cancelRecovery(); }}>Cancel replacement</button>
+          {state.recoveryError === undefined ? null : <span role="status">{state.recoveryError}</span>}
+        </div>
+      )}
       {state.notices.length === 0 ? null : <p>A program on this computer can sign in too.</p>}
       {state.notices.map(row => (
         <div key={row.ownerId} className="flex flex-wrap items-center gap-3">
