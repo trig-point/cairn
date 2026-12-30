@@ -1,3 +1,4 @@
+import { AgentProcessReader } from "../src/agent-process-reader.ts";
 import { museLaunch } from "../src/muse-launch-env.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -25,6 +26,8 @@ import {
   resolveAgentIdentitiesPath,
   type AgentIdentityRecord,
   completeAgentSwitch,
+  cancelAgentSwitch,
+  updateAgentSwitch,
 } from "../src/agent-identities.ts";
 import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
@@ -262,6 +265,14 @@ function givenMachine({ platform, museProof }: Readonly<{ platform?: NodeJS.Plat
   return { ...(platform === undefined ? {} : { platform }), ...(museProof === undefined ? {} : { museProof }) };
 }
 
+function switchIdentityPort(path: string, reader: AgentProcessReader | undefined): Partial<AgentIdentityPort> {
+  return reader === undefined ? {} : {
+    saveSwitch: (candidate, checks) => saveAgentSwitch(path, candidate, checks),
+    cancelSwitch: (key, assertWanted, unmark, keepClosed) => cancelAgentSwitch(path, key, assertWanted, unmark, keepClosed),
+    updateSwitch: (key, change) => updateAgentSwitch(path, key, change),
+  };
+}
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -300,6 +311,7 @@ async function world(t: test.TestContext, options: Readonly<{
   windowsLane?: typeof windowsLaneOptions;
   recordRoster?: boolean;
   museRoute?: "absent" | "unverified";
+  switchReader?: AgentProcessReader;
   museOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
   geminiOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
 }> = {}) {
@@ -322,6 +334,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const identities: AgentIdentityPort = {
     herdrSession: "default",
     ...hookTrustPort(options.codexHookTrust),
+    ...switchIdentityPort(path, options.switchReader),
     read: async () => await readAgentIdentities(path),
     record: async (record, listed) => {
       log.push("record");
@@ -429,6 +442,7 @@ async function world(t: test.TestContext, options: Readonly<{
       }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway)), options.museRoute),
     ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
     ...givenMachine(options),
+    startProcessReader: options.switchReader,
     ...(options.museProof?.back === undefined ? {} : { museRead: true, environment: { XDG_DATA_HOME: directory } }),
     githubLaneReady: options.githubLaneReady,
     readGithubWithoutRepository: options.readGithubWithoutRepository,
@@ -4466,5 +4480,44 @@ void test("Muse refuses a permission mode change just before the agent write", a
     await assert.rejects(harness.resume(target, 0), { code: refusal, unwritten: true });
     assert.equal(harness.daemon.starts.length, 0);
     assert.deepEqual(await harness.records(), saved);
+  }
+});
+
+void test("an explicit saved Muse switch from bypass launches Ask me", async context => {
+  const { harness, target } = await museRestartWorld(context, { allowBypass: true }, "bypass");
+  const [owner] = await harness.records();
+  assert.ok(owner);
+  await saveAgentSwitch(harness.path, { ...owner, switch: { id: "switch-ask-me", permissionMode: "default", state: "starting",
+    process: { pid: 1, startedAtMs: 1 }, home: { paneId: target.paneId, terminalId: target.terminalId, cwd: target.cwd },
+    sessionId: target.sessionId, deadlineAtMs: 10_000 } });
+  await harness.resume({ ...target, switchId: "switch-ask-me", permissionMode: "default" }, 0);
+  const args = harness.daemon.starts[0]?.args as readonly string[];
+  assert.deepEqual(args.slice(args.indexOf("--permission-profile"), args.indexOf("--permission-profile") + 2),
+    ["--permission-profile", ":ask-me"]);
+  assert.equal(args.includes("--yolo"), false);
+});
+
+void test("Muse end preflight refuses an unverified route, missing trust or another holder before signalling", async context => {
+  const proof = { held: () => Promise.resolve(true), paneRuns: () => Promise.resolve(true), back: () => Promise.resolve(SESSION) };
+  for (const [options, words] of [
+    [{ museRoute: "unverified" }, AGENT_SWITCH_REFUSALS.signIn],
+    [{ trustWorkspace: "outside-spawn-root" }, "Muse workspace trust unconfirmed"],
+    [{ museProof: { ...proof, back: () => Promise.resolve(false as const) } }, AGENT_SWITCH_REFUSALS.processChanged],
+  ] as const) {
+    const { harness, target } = await museRestartWorld(context, { allowBypass: true, museProof: proof, ...options,
+      switchReader: new AgentProcessReader({ readProcessInfo: () => Promise.resolve(undefined), readStartedAtMs: () => Promise.resolve(1) }),
+      readGithubWithoutRepository: () => Promise.resolve("machine") });
+    const [owner] = await harness.records();
+    assert.ok(owner);
+    const saved = { id: "switch-muse-preflight", permissionMode: "bypass", state: "waiting", sessionId: SESSION,
+      process: { pid: 17, startedAtMs: 1 }, deadlineAtMs: Date.now() + 60_000,
+      home: { paneId: target.paneId, terminalId: target.terminalId, cwd: target.cwd } } as const;
+    await saveAgentSwitch(harness.path, { ...owner, lastName: target.name, switch: saved });
+    harness.receive({ step: "end", switchId: saved.id }, "muse-end", "agent.switch" as never);
+    await harness.replied();
+    assert.equal(harness.reply().outcome, "refused");
+    assert.ok(JSON.stringify(harness.reply().reason).includes(words), JSON.stringify(harness.reply()));
+    assert.equal((await harness.records())[0]?.switch?.endSentAtMs, undefined);
+    assert.deepEqual(harness.daemon.keys, []);
   }
 });

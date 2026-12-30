@@ -1,6 +1,7 @@
 import {
   LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
 } from "@cairn/contract";
+import { answerSignInQuestion } from "./localSignInPersonCheck.ts";
 
 export const LOCAL_SIGN_IN_STORAGE_KEY = "cairn.sign-in";
 const PENDING_SIGN_OUT_KEY = "cairn.pending-sign-outs";
@@ -68,11 +69,17 @@ export async function redeemSignInCode(code: string, send: typeof fetch = fetch,
     return { problem: "This browser can't keep the sign-in" };
   }
   try {
-    const response = await send(LOCAL_SIGN_IN_PATH, {
-      method: "POST", redirect: "error", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }), signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
-    });
-    const reply = await response.json() as { signIn?: unknown; error?: unknown } | null;
-    if (response.ok && typeof reply?.signIn === "string") {
+    const trade = async (recovery?: boolean, proof?: { id: string; response: unknown }) => {
+      const headers = new Headers({ "content-type": "application/json" });
+      if (previous !== undefined && recovery === undefined && proof === undefined) headers.set(LOCAL_SIGN_IN_HEADER, previous);
+      const response = await send(LOCAL_SIGN_IN_PATH, {
+        method: "POST", redirect: "error", headers, body: JSON.stringify({ code, recovery, proof }), signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
+      });
+      const reply = await response.json() as { signIn?: unknown; error?: unknown } | null;
+      return response.ok ? reply : { error: reply?.error };
+    };
+    const reply = await answerSignInQuestion(await trade(), trade);
+    if (typeof reply?.signIn === "string") {
       storage!.setItem(LOCAL_SIGN_IN_STORAGE_KEY, reply.signIn);
       if (previous !== undefined && previous !== reply.signIn) {
         void endLocalSignIn(previous, send, storage).catch((error: unknown) => {

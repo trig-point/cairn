@@ -169,6 +169,10 @@ function projectSlashCommandsField(commands: AgentStateMessage["slashCommands"])
   return commands === undefined ? {} : { slashCommands: commands };
 }
 
+function apiErrorRetryField(apiErrorRetry: AgentStateMessage["apiErrorRetry"]): Pick<AgentRow, "apiErrorRetry"> {
+  return apiErrorRetry === undefined ? {} : { apiErrorRetry };
+}
+
 export function mapAgentStateMessage(
   message: AgentStateMessage,
   feed: FeedState,
@@ -217,6 +221,7 @@ export function mapAgentStateMessage(
     ...FLEET_WIRE_MAPPING.agentState[message.state],
     ...inputUnknownReasonField(message.unknownReason),
     ...(message.changedAt === undefined ? {} : { changedAt: message.changedAt }),
+    ...apiErrorRetryField(message.apiErrorRetry),
     ...(quietAgeReference === undefined ? {} : { quietAgeReference }),
     ...(startingAgeReference === undefined ? {} : { startingAgeReference }),
     quietSeconds: quietAgeReference?.baseSeconds ?? null,
@@ -617,8 +622,9 @@ function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "ter
   };
 }
 
-function guardedStopField(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop" | "clearLine"> {
-  return { ...(message.guardedStop === true ? { guardedStop: true } : {}), ...(message.clearLine === true ? { clearLine: true } : {}) };
+function inputOfferFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop" | "clearLine" | "museSwitch"> {
+  return { ...(message.guardedStop === true ? { guardedStop: true } : {}), ...(message.clearLine === true ? { clearLine: true } : {}),
+    ...(message.status === "feed-available" && message.museSwitch === true ? { museSwitch: true } : {}) };
 }
 
 function reduceFeedStatus(
@@ -654,7 +660,7 @@ function reduceFeedStatus(
     ...(message.actionCapabilities === undefined
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
-    ...guardedStopField(message),
+    ...inputOfferFields(message),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
     ...terminalFields(message),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),

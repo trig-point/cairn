@@ -305,16 +305,18 @@ export type DeliveryScreenReading =
 
 export type PromptLineState = "empty" | "held" | "unclear";
 
+export function readMuseScreen(screen: string): ReturnType<typeof readMusePrompt> {
+  const rows = screenLines(screen).map(row => stripVTControlCharacters(row).trim());
+  while (rows.at(-1) === "") rows.pop();
+  return readMusePrompt(rows);
+}
+
 /**
  * Reads typed text from Claude, Codex, or Gemini composer boxes, ignoring dim placeholders.
  * Only accepts the lowest active box above the footer so scrollback cannot mask a screen change.
  */
 export function readStrictInputLine(kind: string | undefined, screen: string): InputLineReading {
-  if (kind === "muse") {
-    const rows = screenLines(screen).map(row => stripVTControlCharacters(row).trim());
-    while (rows.at(-1) === "") rows.pop();
-    return readMusePrompt(rows) === "unknown" ? { state: "unclear" } : { state: "empty" };
-  }
+  if (kind === "muse") return readMuseScreen(screen) === "unknown" ? { state: "unclear" } : { state: "empty" };
   if (kind !== "claude" && kind !== "codex" && kind !== "gemini") return { state: "unclear" };
   const reading = readDeliveryScreen(kind, screen);
   if (reading.state === "draft") return { state: "text", rows: reading.rows };

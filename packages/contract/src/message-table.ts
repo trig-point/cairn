@@ -3730,6 +3730,7 @@ export const wireMessageTable = {
       // True when the machine's connector writes images attached to a prompt. Absent means no.
       promptAttachments: { kind: "boolean", optional: true },
       guardedStop: { kind: "boolean", optional: true },
+      museSwitch: { kind: "boolean", optional: true },
       // True when the machine's connector clears a Claude input line. Absent means no.
       clearLine: { kind: "boolean", optional: true },
       sessionCommands: { kind: "boolean", optional: true },
@@ -3888,6 +3889,17 @@ export const wireMessageTable = {
           },
           // What prevented the host from confirming or sending Compact.
           detail: { ...nonEmptyStringField, optional: true },
+        },
+      },
+      apiErrorRetry: {
+        kind: "union",
+        optional: true,
+        discriminator: "kind",
+        variants: {
+          waiting: { nextTryAt: { ...utcMillisecondTimestampField, optional: true } },
+          continued: { continuedAt: utcMillisecondTimestampField },
+          "not-curable": { label: nonEmptyStringField },
+          exhausted: { reason: { kind: "enum", values: ["too-old", "tries-used"] } },
         },
       },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session

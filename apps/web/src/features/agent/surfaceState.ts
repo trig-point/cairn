@@ -1,8 +1,11 @@
 import { formatAsOf, formatQuietAge } from "../../shared/chromeFormat.ts";
+import { formatEasternUntil } from "../../shared/easternTime.ts";
 import type {
+  AgentRow,
   DepartedAgent,
   DepartureReason,
   FeedState,
+  FleetTransportState,
   QuietSecondsUnavailableReason,
 } from "../../shared/fleet/model.js";
 import { promptAttachmentProblemText, WRITES_LANDED_PHRASE, type EncodedPromptAttachment, type InputLineRows, type PromptDeliveryWay } from "@cairn/contract";
@@ -12,6 +15,29 @@ import type { LeaseState } from "../lease/index.ts";
 import { NOT_SENT_NOTICE } from "../keyboard/index.ts";
 
 export type { AgentRow, MachineFeed } from "../../shared/fleet/model.js";
+
+export function apiErrorRetryNotice(
+  agent: Pick<AgentRow, "apiErrorRetry" | "feed" | "rosterPending">, machineWaiting: boolean | undefined,
+  now = new Date(), hostTransportState: FleetTransportState = "live",
+): string | undefined {
+  const retry = agent.apiErrorRetry;
+  if (hostTransportState !== "live" || agent.feed !== "live" || machineWaiting === true || agent.rosterPending === true || retry === undefined) return undefined;
+  const stopped = "Stopped on an API error";
+  const eastern = (at: string | undefined) => at !== undefined && Number.isFinite(Date.parse(at)) && Number.isFinite(now.getTime())
+    ? formatEasternUntil(at, now) : undefined;
+  switch (retry.kind) {
+    case "waiting": {
+      const time = eastern(retry.nextTryAt);
+      return time === undefined ? stopped : `${stopped}, next try ${time}`;
+    }
+    case "continued": {
+      const time = eastern(retry.continuedAt);
+      return time === undefined ? undefined : `Continued after an API error, ${time}`;
+    }
+    case "not-curable": return retry.label;
+    case "exhausted": return retry.reason === "tries-used" ? `${stopped}, no more tries` : stopped;
+  }
+}
 
 export type KillState = "idle" | "confirming" | "ending" | "did-not-take" | "departed";
 

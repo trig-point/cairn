@@ -1,0 +1,9 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "commandId": "01a1355c-5afa-70a9-812b-2e226140e870",
+    "status": "accepted",
+    "name": "01a1355c-5afa-70a9-812b-2e226140e871"
+  }
+}
