@@ -39,7 +39,7 @@ export interface GeminiSessionSyncOptions {
   /** False when the conversation's route is not known, so Herdr is not told of it. */
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
   readonly windowsRoute?: (pane: GeminiRouteProcess, conversation: string) => Promise<WindowsRoute>;
-  readonly report: (paneId: string, conversation: string) => Promise<void>;
+  readonly report: (paneId: string, conversation: string, holderPids?: readonly number[]) => Promise<void>;
   /** The agent name Herdr lists for the pane; a report of another conversation drops it. */
   readonly listedName: (paneId: string, terminalId: string) => Promise<string | undefined>;
   readonly rename: (paneId: string, name: string) => Promise<void>;
@@ -440,7 +440,7 @@ export class GeminiSessionSync {
     if (conversation === pane.session) { this.remembered.add(key); settle(); return false; }
     const name = await this.options.listedName(paneId, terminalId);
     if (!await still()) return false;
-    await this.reportNamed(pane, conversation, name, epoch);
+    await this.reportNamed(pane, conversation, name, { epoch });
     if (epoch !== this.epoch || (await this.options.foreground(paneId))?.session !== conversation) return false;
     this.remembered.add(key);
     settle();
@@ -465,10 +465,11 @@ export class GeminiSessionSync {
     this.started.set(pane.terminalId, { conversation: lock.conversation, atMs: pane.startedAtMs, pid: pane.pid });
     try {
       if (lock.conversation === pane.session) {
+        if (lock.holderPids !== undefined) await this.options.report(pane.paneId, lock.conversation, lock.holderPids);
         await this.remember(pane, lock.conversation);
         return false;
       }
-      return await this.move(pane, lock.conversation, state);
+      return await this.move(pane, lock, state);
     } catch (error: unknown) {
       state.again = true;
       this.onDiagnosticOnce(notReported(this.label, pane, lock.conversation), error);
@@ -491,7 +492,8 @@ export class GeminiSessionSync {
   }
 
   /** The route is recorded before Herdr hears of the conversation, so no resume can find it unrouted. */
-  private async move(pane: GeminiForeground & { paneId: string }, conversation: string, state: PaneState): Promise<boolean> {
+  private async move(pane: GeminiForeground & { paneId: string }, lock: Exclude<HeldConversation, string>, state: PaneState): Promise<boolean> {
+    const { conversation, holderPids } = lock;
     const epoch = this.epoch;
     const saved = this.saved();
     if (saved === undefined) {
@@ -513,7 +515,7 @@ export class GeminiSessionSync {
     }
     if (epoch !== this.epoch) return false;
     const name = await this.options.listedName(pane.paneId, pane.terminalId);
-    await this.reportNamed(pane, conversation, name);
+    await this.reportNamed(pane, conversation, name, { holderPids });
     const listed = (await this.options.foreground(pane.paneId))?.session;
     if (listed !== conversation) {
       // Herdr answers ok to a report it ignored.
@@ -523,8 +525,12 @@ export class GeminiSessionSync {
     return true;
   }
 
-  private async reportNamed(pane: GeminiForeground & { paneId: string }, conversation: string, name: string | undefined, epoch?: number): Promise<void> {
-    try { await this.options.report(pane.paneId, conversation); }
+  private async reportNamed(pane: GeminiForeground & { paneId: string }, conversation: string, name: string | undefined,
+    { epoch, holderPids }: { epoch?: number; holderPids?: readonly number[] | undefined }): Promise<void> {
+    try {
+      if (holderPids === undefined) await this.options.report(pane.paneId, conversation);
+      else await this.options.report(pane.paneId, conversation, holderPids);
+    }
     finally {
       // A report can throw after Herdr applied it, and the name is gone then too.
       if (name !== undefined && (epoch === undefined || epoch === this.epoch)) await this.keepName(pane, conversation, name, epoch);

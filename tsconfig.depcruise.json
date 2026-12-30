@@ -29,6 +29,7 @@
       "@cairn/connector": ["packages/connector/src/index.ts"],
       "@cairn/connector/mcp-registration": ["packages/connector/src/mcp-registration.ts"],
       "@cairn/connector/yo-adapter": ["packages/connector/src/yo-adapter/setup.ts"],
+      "@cairn/connector/corpus-approval": ["packages/connector/src/corpus/approval-writer.ts"],
       "@cairn/contract": ["packages/contract/src/index.ts"],
       "@cairn/contract/command-help": ["packages/contract/src/command-help.ts"],
       "@cairn/contract/config": ["packages/contract/src/config.ts"],

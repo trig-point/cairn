@@ -65,3 +65,11 @@ void test("Vitest puts the package's folder in front of its file names", (contex
   const junit = vitestFileReport("unit").reporters?.find((reporter) => Array.isArray(reporter));
   assert.equal(junit?.[1].classnameTemplate, "packages/core/{filename}");
 });
+
+
+void test("an empty Vitest shard writes no JUnit report", (context) => {
+  context.mock.property(process, "env", { ...process.env, RUNNER_TEMP: tmpdir() });
+  const empty = { include: [], passWithNoTests: true };
+  assert.equal(vitestFileReport("unit", empty).outputFile, undefined);
+  assert.ok(vitestFileReport("unit", { include: ["src/example.test.ts"] }).outputFile?.junit);
+});

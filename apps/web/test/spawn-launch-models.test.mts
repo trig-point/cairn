@@ -13,7 +13,8 @@ import type { FleetSnapshot, MachineFeed } from "../src/shared/fleet/model.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
 
 const OBSERVED_AT = "2026-09-25T06:00:00.000Z";
-const builtInCodex = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol"];
+// Test contract corrected because: Terra is now a built-in Codex choice.
+const builtInCodex = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-6.1-terra"];
 const builtInClaude = ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"];
 
 function emptySnapshot(): FleetSnapshot {
