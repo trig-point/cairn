@@ -4,11 +4,13 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { PERSON_CHECK_FILE_NAME } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_FILE_NAME, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
 import { openPersonChecks } from "../src/person-check.ts";
 import { savePersonSetupPermit } from "../src/person-check-store.ts";
+import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN } from "../test/helpers.mts";
 
 void test("a virtual authenticator proves one exact write and cancels recovery", async context => {
   const home = await mkdtemp(join(tmpdir(), "person-check-browser-"));
@@ -100,6 +102,88 @@ void test("a virtual authenticator proves one exact write and cancels recovery",
     assert.equal(status.activatesAt, undefined);
     assert.equal(status.keyCount, 1);
     assert.ok(status.notices.some(event => event.kind === "recovery"));
+  } finally {
+    await browser.close();
+  }
+});
+
+void test("two browser sign-ins require separate verified answers and a replacement grants recovery only", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const home = await mkdtemp(join(tmpdir(), "person-sign-in-browser-"));
+  const personCheckPath = join(home, PERSON_CHECK_FILE_NAME);
+  let now = Date.now();
+  const handle = await startHandshakeTestSidecar({
+    ...sidecarConfig({ authToken: VALID_TOKEN }), hostMode: "local",
+    webBuildDirectory: fileURLToPath(new URL("../../../apps/web/dist", import.meta.url)),
+  }, { localSignIns: { path: join(home, LOCAL_SIGN_IN_FILE_NAME), personCheckPath, now: () => now, onDiagnostic: context.diagnostic.bind(context) } });
+  context.after(async () => {
+    await closeTestSidecar(handle);
+    await rm(home, { recursive: true, force: true });
+  });
+  const origin = `http://localhost:${handle.address.port}`;
+  const mintPage = async () => {
+    const minted = await fetch(origin + LOCAL_SIGN_IN_CODE_PATH, { method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` } });
+    assert.equal(minted.status, 200);
+    const { code } = await minted.json() as { code: string };
+    return `${origin}${LOCAL_SIGN_IN_PAGE_PATH}#code=${code}`;
+  };
+  const browser = await chromium.launch({ headless: true, env: { HOME: home, TMPDIR: home, PATH: process.env.PATH } });
+  try {
+    const enrolling = await browser.newPage();
+    await enrolling.goto(origin);
+    const enrollCdp = await enrolling.context().newCDPSession(enrolling);
+    await enrollCdp.send("WebAuthn.enable");
+    const options = { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true } as const;
+    const { authenticatorId } = await enrollCdp.send("WebAuthn.addVirtualAuthenticator", { options });
+    const checks = openPersonChecks(personCheckPath, () => now);
+    const caller = { origin, signIn: "setup", live: () => true };
+    const permit = await savePersonSetupPermit(personCheckPath, now);
+    const registration = await checks.registration(caller);
+    assert.equal(registration.outcome, "challenge");
+    const response = await enrolling.evaluate(async challenge => {
+      const key = await navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(challenge) });
+      return (key as PublicKeyCredential).toJSON() as RegistrationResponseJSON;
+    }, registration.options);
+    assert.deepEqual(await checks.register(caller, { id: registration.id, response }, permit), { outcome: "verified" });
+    const { credentials } = await enrollCdp.send("WebAuthn.getCredentials", { authenticatorId });
+    const post = (reply: { url(): string; request(): { method(): string } }) => new URL(reply.url()).pathname === LOCAL_SIGN_IN_PATH && reply.request().method() === "POST";
+    const signIns = new Set<string>();
+    for (const attempt of [1, 2]) {
+      const page = await browser.newPage();
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("WebAuthn.enable");
+      const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", { options });
+      const enrolled = credentials[0]!;
+      await cdp.send("WebAuthn.addCredential", { authenticatorId, credential: { ...enrolled, signCount: enrolled.signCount + attempt - 1 } });
+      const asked = page.waitForResponse(post);
+      await page.goto(await mintPage());
+      assert.equal((await (await asked).json() as { outcome?: string }).outcome, "challenge");
+      const answer = page.waitForResponse(post);
+      await page.getByRole("button", { name: "Verify", exact: true }).click();
+      const { signIn, error } = await (await answer).json() as { signIn?: string; error?: string };
+      assert.ok(typeof signIn === "string", `answer ${attempt}: ${error ?? "missing sign-in"}`);
+      await page.waitForFunction(token => localStorage.getItem("cairn.sign-in") === token, signIn);
+      signIns.add(signIn);
+    }
+    assert.equal(signIns.size, 2);
+    const recovery = await browser.newPage();
+    const recoveryCdp = await recovery.context().newCDPSession(recovery);
+    await recoveryCdp.send("WebAuthn.enable");
+    await recoveryCdp.send("WebAuthn.addVirtualAuthenticator", { options });
+    await recovery.goto(await mintPage());
+    await recovery.getByRole("button", { name: "Replace key" }).click();
+    await recovery.getByText(PERSON_CHECK_SIGN_IN_RECOVERY, { exact: true }).waitFor();
+    const saved = recovery.waitForResponse(post);
+    await recovery.getByRole("button", { name: "Register replacement" }).click();
+    assert.deepEqual(await (await saved).json(), { recovery: false, error: PERSON_CHECK_SIGN_IN_RECOVERY });
+    await recovery.getByRole("alert").filter({ hasText: PERSON_CHECK_SIGN_IN_RECOVERY }).waitFor();
+    assert.equal(await recovery.evaluate(() => localStorage.getItem("cairn.sign-in")), null);
+    now += PERSON_CHECK_WAIT_MS;
+    await recovery.goto(await mintPage());
+    const verify = recovery.getByRole("button", { name: "Verify", exact: true });
+    await verify.waitFor();
+    const recovered = recovery.waitForResponse(post);
+    await verify.click();
+    assert.equal(typeof (await (await recovered).json() as { signIn?: string }).signIn, "string");
   } finally {
     await browser.close();
   }

@@ -25,8 +25,10 @@ type Intent = Readonly<{ kind: "write" | "enroll" | "cancel-recovery"; action: s
 export type LocalCaller = Readonly<{ origin: string; signIn: string; row?: LocalSignInRow; live: () => boolean }>;
 type Challenge = LocalCaller & { challenge: string; expiresAt: number; binding: string; generation: number; approved?: string };
 const registration = "registration";
+const replacement = "replacement";
 const enrollmentIntent = (id: string): Intent => ({ kind: "enroll", action: "add-key", content: id });
 const cancellationIntent: Intent = { kind: "cancel-recovery", action: "cancel-recovery", content: "" };
+const signInIntent: Intent = { kind: "write", action: "local-sign-in", content: "" };
 const eventSignIn = ({ row }: LocalCaller) => row === undefined ? {} : {
   signIn: { ownerId: row.ownerId, browser: row.browser, createdAt: row.createdAt, usedAt: row.usedAt },
 };
@@ -88,21 +90,59 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
   function authentication(proof: PersonCheckProof | undefined) {
     return proof === undefined ? undefined : { response: proof.response, entry: consume(proof.id) };
   }
-  function question(caller: LocalCaller, intent: Intent) {
-    return run(async state => {
-      if (!caller.live()) return REFUSED;
-      if (!state.everActive) return NO_KEY;
-      const keys = activeKeys(state, intent);
-      if (keys.length === 0) return CLOSED;
-      const options = await generateAuthenticationOptions({
-        rpID: LOCAL_RP, userVerification: "required", allowCredentials: keys.map(({ id }) => ({ id })), timeout: CHALLENGE_MS,
-      });
-      const id = remember(caller, fingerprint(intent), options.challenge);
-      return id === undefined ? REFUSED : { outcome: "challenge", id, options } as const;
+  async function ask(state: PersonState, caller: LocalCaller, intent: Intent) {
+    if (!caller.live()) return REFUSED;
+    if (!state.everActive) return NO_KEY;
+    const keys = activeKeys(state, intent);
+    if (keys.length === 0) return CLOSED;
+    const options = await generateAuthenticationOptions({
+      rpID: LOCAL_RP, userVerification: "required", allowCredentials: keys.map(({ id }) => ({ id })), timeout: CHALLENGE_MS,
     });
+    const id = remember(caller, fingerprint(intent), options.challenge);
+    return id === undefined ? REFUSED : { outcome: "challenge", id, options } as const;
+  }
+  const question = (caller: LocalCaller, intent: Intent) => run(state => ask(state, caller, intent));
+  async function askRegistration(state: PersonState, caller: LocalCaller, binding = registration) {
+    if (!caller.live() || (state.pending !== undefined && (state.setup === undefined || now() >= state.setup.expiresAt))) return REFUSED;
+    const options = await generateRegistrationOptions({
+      rpName: "Cairn", rpID: LOCAL_RP, userName: "Cairn operator", attestationType: "none", timeout: CHALLENGE_MS,
+      authenticatorSelection: { userVerification: "required" }, excludeCredentials: state.keys.map(({ id }) => ({ id })),
+    });
+    const id = remember(caller, binding, options.challenge);
+    return id === undefined ? REFUSED : { outcome: "challenge", id, options } as const;
+  }
+  function invalidateQuestions() {
+    generation += 1;
+    challenges.clear();
+  }
+  function markRecovery(state: PersonState, caller: LocalCaller, at: number) {
+    if (state.recoveryAt !== undefined) return;
+    state.recoveryAt = at;
+    state.events.push({ kind: "recovery", at, ...eventSignIn(caller) });
+  }
+  function pendingRegistration(state: PersonState, caller: LocalCaller, key: PersonState["keys"][number], at: number, replacing: boolean) {
+    if (replacing) markRecovery(state, caller, at);
+    state.pending = { key, activatesAt: at + PERSON_CHECK_WAIT_MS, ...eventSignIn(caller) };
+    state.events.push({ kind: "registered", at, ...eventSignIn(caller) });
   }
 
   return {
+    signIn(caller: LocalCaller, proof: PersonCheckProof | undefined, issue: () => Promise<string | undefined>) {
+      const answer = authentication(proof);
+      return run(async (state, save) => {
+        if (!caller.live()) return REFUSED;
+        if (state.everActive) {
+          if (state.pending !== undefined) return { outcome: "waiting" } as const;
+          if (answer === undefined) return ask(state, caller, signInIntent);
+          const checked = await verify(state, caller, signInIntent, answer);
+          if (checked.outcome !== "verified") return checked;
+          await save();
+          if (answer.entry === undefined || now() >= answer.entry.expiresAt) return REFUSED;
+        }
+        const signIn = await issue();
+        return signIn === undefined ? REFUSED : { signIn };
+      });
+    },
     status: (caller: LocalCaller) => run(state => Promise.resolve(caller.live() ? personCheckStatus(state, now()) : REFUSED)),
     question: (caller: LocalCaller, action: string, content: string) => question(caller, { kind: "write", action, content }),
     async write(caller: LocalCaller, action: string, content: string, proof: PersonCheckProof | undefined, write: () => Promise<void>) {
@@ -123,14 +163,11 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
       await write();
       return allowed;
     },
-    registration: (caller: LocalCaller) => run(async state => {
-      if (!caller.live() || (state.pending !== undefined && (state.setup === undefined || now() >= state.setup.expiresAt))) return REFUSED;
-      const options = await generateRegistrationOptions({
-        rpName: "Cairn", rpID: LOCAL_RP, userName: "Cairn operator", attestationType: "none", timeout: CHALLENGE_MS,
-        authenticatorSelection: { userVerification: "required" }, excludeCredentials: state.keys.map(({ id }) => ({ id })),
-      });
-      const id = remember(caller, registration, options.challenge);
-      return id === undefined ? REFUSED : { outcome: "challenge", id, options } as const;
+    registration: (caller: LocalCaller) => run(state => askRegistration(state, caller)),
+    recoveryRegistration: (caller: LocalCaller) => run(async state => {
+      if (!caller.live() || !state.everActive) return REFUSED;
+      if (state.pending !== undefined) return CLOSED;
+      return askRegistration(state, caller, replacement);
     }),
     enrollmentQuestion: (caller: LocalCaller, registrationId: string) => question(caller, enrollmentIntent(registrationId)),
     approveEnrollment(caller: LocalCaller, registrationId: string, proof: PersonCheckProof) {
@@ -146,12 +183,14 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         return VERIFIED;
       });
     },
-    register(caller: LocalCaller, proof: Proof<RegistrationResponseJSON>, permit?: string) {
+    register(caller: LocalCaller, proof: Proof<RegistrationResponseJSON>, permit?: string, binding: typeof replacement | typeof registration = registration) {
       const submitted = consume(proof.id);
       return run(async (state, save) => {
-        const entry = match(submitted, caller, registration);
+        const entry = match(submitted, caller, binding);
         if (entry === undefined) return REFUSED;
-        const additional = state.everActive && state.recoveryAt === undefined;
+        const replacing = binding === replacement;
+        if (replacing && !state.everActive) return REFUSED;
+        const additional = state.everActive && state.recoveryAt === undefined && !replacing;
         if (additional && entry.approved !== caller.signIn) return REQUIRED;
         const immediate = !state.everActive && permit !== undefined && state.setup?.hash === personDigest(permit) && now() < state.setup.expiresAt;
         if (state.pending !== undefined && !immediate) return REFUSED;
@@ -176,20 +215,18 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
           delete state.setup;
           state.events.push({ kind: "activated", at: registeredAt, ...eventSignIn(caller) });
         } else {
-          state.pending = { key, activatesAt: registeredAt + PERSON_CHECK_WAIT_MS, ...eventSignIn(caller) };
-          state.events.push({ kind: "registered", at: registeredAt, ...eventSignIn(caller) });
+          pendingRegistration(state, caller, key, registeredAt, replacing);
         }
         await save();
+        if (replacing) invalidateQuestions();
         return VERIFIED;
       });
     },
     recover: (caller: LocalCaller) => run(async (state, save) => {
       if (!caller.live() || !state.everActive || state.recoveryAt !== undefined) return REFUSED;
-      state.recoveryAt = now();
-      state.events.push({ kind: "recovery", at: state.recoveryAt, ...eventSignIn(caller) });
+      markRecovery(state, caller, now());
       await save();
-      generation += 1;
-      challenges.clear();
+      invalidateQuestions();
       return VERIFIED;
     }),
     cancellationQuestion: (caller: LocalCaller) => question(caller, cancellationIntent),
@@ -206,10 +243,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         delete state.pending;
         state.events.push({ kind: "cancelled", at: now(), ...eventSignIn(caller) });
         await save();
-        if (endingRecovery) {
-          generation += 1;
-          challenges.clear();
-        }
+        if (endingRecovery) invalidateQuestions();
         return VERIFIED;
       });
     },

@@ -5,6 +5,7 @@ export const PERSON_CHECK_WAIT_MS = 24 * HOUR_MS;
 export const PERSON_CHECK_SETUP_MS = 5 * 60_000;
 export const PERSON_CHECK_DAMAGED = `Move damaged ${PERSON_CHECK_FILE_NAME} aside, then run cairn host-state restore <saved folder>.`;
 export const PERSON_CHECK_REPAIR = `Restore access to ${PERSON_CHECK_FILE_NAME}, then try again.`;
+export const PERSON_CHECK_SIGN_IN_RECOVERY = `You can sign in ${String(PERSON_CHECK_WAIT_MS / HOUR_MS)} hours after you register a replacement key.`;
 
 export const PERSON_CHECK_HELP = {
   safari: "Safari needs iCloud Keychain to save a key here.",

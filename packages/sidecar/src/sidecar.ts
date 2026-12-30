@@ -191,7 +191,8 @@ export async function startSidecar(
   // Set once the first listener has its port.
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
-    { authToken: configuredToken, origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
+    { authToken: configuredToken, requirePersonAtSignIn: validatedConfig.hostMode === "local",
+      origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
@@ -482,6 +483,7 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
     port: config.port,
     helloTimeoutMilliseconds: config.helloTimeoutMilliseconds,
     allowedOrigins: config.allowedOrigins,
+    hostMode: config.hostMode,
     authToken:
       !config.authToken.isConfigured()
         ? null
@@ -527,7 +529,7 @@ function answeredSignInReading(request: IncomingMessage, response: ServerRespons
 function localSignInsWithoutAccess(
   accessConfigured: boolean,
   options: LocalSignInOptions | undefined,
-  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim">,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn">,
 ): Promise<LocalSignIns | undefined> {
   if (accessConfigured || options === undefined) return Promise.resolve(undefined);
   return openLocalSignIns({ ...options, ...host });

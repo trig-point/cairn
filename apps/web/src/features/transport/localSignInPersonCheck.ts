@@ -1,0 +1,74 @@
+import { PERSON_CHECK_SIGN_IN_RECOVERY } from "@cairn/contract";
+
+type Choice = "key" | "recovery" | "cancel";
+type Question = { id: string; options: unknown };
+type Reply = Partial<Question> & { signIn?: unknown; outcome?: unknown; error?: unknown; recovery?: unknown };
+type Answer = { id: string; response: unknown };
+
+function choose(text: string, keyLabel: string | undefined, allowRecovery: boolean, useKey: () => void): Promise<Choice> {
+  const dialog = document.createElement("dialog");
+  dialog.className = "m-auto max-w-sm space-y-3 rounded-lg bg-surface p-6 text-ink backdrop:bg-black/60";
+  dialog.setAttribute("aria-label", text);
+  const message = document.createElement("p");
+  message.textContent = text;
+  dialog.append(message);
+  return new Promise(resolve => {
+    const button = (label: string, choice: Choice) => {
+      const element = document.createElement("button");
+      element.type = "button";
+      element.className = "mr-2 rounded border border-border-strong px-3 py-2";
+      element.textContent = label;
+      element.addEventListener("click", () => {
+        if (choice === "key") useKey();
+        dialog.close(choice);
+      });
+      dialog.append(element);
+    };
+    if (keyLabel !== undefined) button(keyLabel, "key");
+    if (allowRecovery) button("Replace key", "recovery");
+    button("Cancel", "cancel");
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      const choice = dialog.returnValue;
+      resolve(choice === "key" || choice === "recovery" ? choice : "cancel");
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
+function question(reply: Reply | null): Question | undefined {
+  return reply?.outcome === "challenge" && typeof reply.id === "string" && typeof reply.options === "object" && reply.options !== null
+    ? { id: reply.id, options: reply.options } : undefined;
+}
+
+export async function answerSignInQuestion(
+  start: Reply | null,
+  send: (recovery?: boolean, proof?: Answer) => Promise<Reply | null>,
+): Promise<Reply | null> {
+  const authenticate = question(start);
+  if (authenticate === undefined && start?.recovery !== true) return start;
+  let credential: Promise<Credential | null> | undefined;
+  const answer = async (prompt: Question, recovery: boolean) => {
+    const chosen = await credential;
+    return chosen != null && chosen instanceof PublicKeyCredential
+      ? send(recovery, { id: prompt.id, response: chosen.toJSON() }) : { error: "Key check cancelled" };
+  };
+  const openKey = (prompt: Question, recovery: boolean) => {
+    credential = (async () => recovery
+      ? navigator.credentials.create({ publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(prompt.options as PublicKeyCredentialCreationOptionsJSON) })
+      : navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(prompt.options as PublicKeyCredentialRequestOptionsJSON) }))()
+      .catch((error: unknown) => { console.warn("Could not use the sign-in key", error); return null; });
+  };
+  const choice = await choose(authenticate === undefined ? PERSON_CHECK_SIGN_IN_RECOVERY : "Verify with your device to sign in.",
+    authenticate === undefined ? undefined : "Verify", true, () => { if (authenticate !== undefined) openKey(authenticate, false); });
+  if (choice === "key" && authenticate !== undefined) return answer(authenticate, false);
+  if (choice !== "recovery") return { error: "Key check cancelled" };
+  const reply = await send(true);
+  const replacement = question(reply);
+  if (replacement === undefined) return reply;
+  if (await choose(PERSON_CHECK_SIGN_IN_RECOVERY, "Register replacement", false, () => openKey(replacement, true)) !== "key") {
+    return { error: "Key check cancelled" };
+  }
+  return answer(replacement, true);
+}

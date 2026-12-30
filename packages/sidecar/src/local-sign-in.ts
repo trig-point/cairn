@@ -1,11 +1,11 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_USE_PATH, UNKNOWN_LOCAL_BROWSER, type LocalSignInList, type LocalSignInRow, type SignInReading } from "@cairn/contract";
+import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_USE_PATH, PERSON_CHECK_SIGN_IN_RECOVERY, UNKNOWN_LOCAL_BROWSER, type LocalSignInList, type LocalSignInRow, type SignInReading } from "@cairn/contract";
 import type { SecretValue } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier, VerifiedOperatorAccess } from "./access/index.ts";
-import { openPersonChecks } from "./person-check.ts";
+import { openPersonChecks, type PersonCheckProof } from "./person-check.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import { writeOwnerOnlyFile } from "./credential-vault.ts";
 import { directLoopbackRequest } from "./lane-count-http.ts";
@@ -114,6 +114,7 @@ async function readStored(path: string): Promise<Reading> {
 
 export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   authToken: SecretValue | undefined;
+  requirePersonAtSignIn?: boolean;
   /** Where the page is served, e.g. http://localhost:4319; absent while another program may answer there. */
   origin: () => string | undefined;
   /** The same address, known as soon as the host listens. */
@@ -123,6 +124,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
 }>): Promise<LocalSignIns> {
   const now = options.now ?? Date.now;
   const report = (message: string): void => options.onDiagnostic?.(message);
+  const personChecks = options.personCheckPath === undefined ? undefined : openPersonChecks(options.personCheckPath, now, report);
   const timer = options.timer ?? unrefTimer;
   const listeners = new Set<() => void>();
   const changed = (): void => {
@@ -309,6 +311,44 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     const value = request.headers[LOCAL_SIGN_IN_HEADER];
     return typeof value === "string" ? value : "";
   };
+  const beginSignIn = async (request: IncomingMessage, response: ServerResponse, origin: string): Promise<void> => {
+    type Replacement = Parameters<NonNullable<typeof personChecks>["register"]>[1];
+    const body = await readSettingsJson(request, 16 * 1024) as {
+      code?: unknown; recovery?: unknown; proof?: PersonCheckProof | Replacement;
+    } | undefined;
+    const expired = () => replySettings(response, 401, { error: `Code used or expired. Run ${LOCAL_SIGN_IN_COMMAND}.` });
+    if (typeof body?.code !== "string") return expired();
+    const code = body.code;
+    const hash = digest(code);
+    const expires = codes.get(hash);
+    const codeIsLive = () => !closed && options.origin() === origin && codes.get(hash) === expires && expires !== undefined && now() < expires;
+    if (!codeIsLive()) return expired();
+    const issue = () => codeIsLive() ? redeem(code, request.headers["user-agent"] ?? "") : Promise.resolve(undefined);
+    if (personChecks === undefined || options.requirePersonAtSignIn !== true) {
+      const signIn = await issue();
+      return signIn === undefined ? expired() : replySettings(response, 200, { signIn });
+    }
+    const held = header(request);
+    if (body.recovery === undefined && body.proof === undefined && held !== "" && accept(held) !== undefined) {
+      codes.delete(hash);
+      return replySettings(response, 200, { signIn: held });
+    }
+    if (body.proof !== undefined && (typeof body.proof?.id !== "string" || typeof body.proof.response !== "object" || body.proof.response === null)) {
+      return replySettings(response, 400, { error: "Invalid key answer" });
+    }
+    const caller = { origin, signIn: hash, live: codeIsLive };
+    const recovering = body.recovery === true;
+    const result = recovering
+      ? body.proof === undefined ? await personChecks.recoveryRegistration(caller) : await personChecks.register(caller, body.proof as Replacement, undefined, "replacement")
+      : await personChecks.signIn(caller, body.proof as PersonCheckProof | undefined, issue);
+    if ("signIn" in result || result.outcome === "challenge") return replySettings(response, 200, result);
+    if (recovering && result.outcome === "verified") codes.delete(hash);
+    if (result.outcome === "closed" || result.outcome === "waiting" || (recovering && result.outcome === "verified")) {
+      return replySettings(response, 200, { recovery: !recovering && result.outcome === "closed", error: PERSON_CHECK_SIGN_IN_RECOVERY });
+    }
+    if ("message" in result) return replySettings(response, 503, { error: result.message });
+    return codeIsLive() ? replySettings(response, 403, { error: "Key answer refused" }) : expired();
+  };
 
   const mint = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     // Without a passphrase any program on the computer could ask.
@@ -369,11 +409,9 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     if (path === LOCAL_SIGN_IN_CODE_PATH && request.method === "POST") return mint(request, response);
     if (path === LOCAL_SIGN_IN_PATH && request.method === "POST") {
       // Checked before the code is read, so a foreign page cannot burn it.
-      if (!fromOwnPage(request)) return replySettings(response, 403, { error: "Sign-in refused" });
-      const body = await readSettingsJson(request) as { code?: unknown } | null | undefined;
-      const token = typeof body?.code === "string" ? await redeem(body.code, request.headers["user-agent"] ?? "") : undefined;
-      return token === undefined ? replySettings(response, 401, { error: `Code used or expired. Run ${LOCAL_SIGN_IN_COMMAND}.` })
-        : replySettings(response, 200, { signIn: token });
+      const origin = request.headers.origin;
+      if (origin === undefined || !fromOwnPage(request) || !directLoopbackRequest(request)) return replySettings(response, 403, { error: "Sign-in refused" });
+      return beginSignIn(request, response, origin);
     }
     if (path === LOCAL_SIGN_IN_PATH && request.method === "GET") await recoverForRequest();
     if (path === LOCAL_SIGN_IN_END_PATH && request.method === "POST") {
@@ -402,7 +440,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     },
     verifier: {
       localSignIn: true,
-      ...(options.personCheckPath === undefined ? {} : { personChecks: openPersonChecks(options.personCheckPath, now, report) }),
+      ...(personChecks === undefined ? {} : { personChecks }),
       localSignInRow(ownerId) {
         const entry = [...live.values()].find(({ record }) => record.ownerId === ownerId);
         return entry === undefined ? undefined : publicRow(entry.record);
