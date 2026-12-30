@@ -274,7 +274,7 @@ async function storeRepair(result: ReviewRequestResult, ask: RepairAsk): Promise
   if (outcome.record === undefined) return result;
   const { observedModel, moved, ...answered } = outcome.record;
   const { repository, pr, head, targetBranch, reviewDigest } = answered;
-  const operationId = `repair-${createHash("sha256").update(JSON.stringify([repository, pr, head, targetBranch, reviewDigest])).digest("hex")}`;
+  const operationId = `repair-${createHash("sha256").update(JSON.stringify([repository, pr, head, targetBranch, reviewDigest, answered.headDiff])).digest("hex")}`;
   try {
     const { receipt } = await ask({ name: "review_repair_record", operationId,
       arguments: { ...answered, moved: jsonMoved(moved), ...(observedModel !== undefined && { observedModel }) } }) as { receipt?: RepairReceipt };
@@ -308,7 +308,7 @@ async function runRepair(options: Options, output: (text: string) => void, { ope
     output(JSON.stringify(answer));
     return EXIT[answer.result];
   }
-  const fingerprint = createHash("sha256").update(JSON.stringify(["review-repair-v1", repo, repository, pr, head, targetBranch, authors, moved, answer.reviewDigest])).digest("hex");
+  const fingerprint = createHash("sha256").update(JSON.stringify(["review-repair-v1", repo, repository, pr, head, targetBranch, authors, moved, answer.reviewDigest, headDiff])).digest("hex");
   return runPanel({ mode: "repair", requestId, timeoutMs: apiStageBudgetMs, start: {
     key: "review-repair-v1", fingerprint: () => fingerprint, storeFirst: result => storeRepair(result, ask),
     run: async (admission, abort, budget, noteUnverified, deadline) => {

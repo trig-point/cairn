@@ -358,8 +358,12 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   riskPending = false;
   await step([1]);
   assert.equal(kept()?.reviewNeed?.required, "quick");
+  displaced = true;
   baseTip = "d".repeat(40);
-  await step([]);
+  await step([1]);
+  assert.equal(kept()?.answer, "waits");
+  displaced = false;
+  await step([1]);
   await step([]);
   displaced = true;
   attempt++; await step([1]);
@@ -424,14 +428,19 @@ void test("open-pull polling rotates a bounded set of comparisons", async (conte
   const baseTip = "d".repeat(40);
   const ids = Array.from({ length: 9 }, (_, index) => (index + 1).toString(16).repeat(40));
   const world = await createWorld(context, () => pageReply(repository,
-    ids.map((head, index) => pullNode(index + 1, { head, baseTip }))));
+    ids.map((head, index) => pullNode(index + 1, { head, baseTip, rollup: null }))));
   const compared: string[] = [];
+  const reviewed: number[] = [];
+  const store = world.openStore();
   const tool = (body: unknown) => ({ outcome: "tool-result" as const, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
-  const loop = world.startLoop(world.openStore(), undefined, null, {
+  const loop = world.startLoop(store, undefined, null, {
     present: (name) => name,
     installed: () => Promise.resolve({ repositories: new Map(), incomplete: false }),
-    reviews: (operation) => Promise.resolve(operation.name === "host_merge_reviews"
-      ? tool(operation.arguments.pullRequests.map(passingReview)) : tool([repository])),
+    reviews: (operation) => {
+      if (operation.name !== "host_merge_reviews") return Promise.resolve(tool([repository]));
+      reviewed.push(...operation.arguments.pullRequests.map(({ number }) => number));
+      return Promise.resolve(tool(operation.arguments.pullRequests.map(passingReview)));
+    },
     github: { freshSource: () => ({
       query: () => Promise.resolve({ failure: "fixture", record: false }),
       readBranch: () => Promise.resolve({ failure: "fixture" }),
@@ -444,8 +453,12 @@ void test("open-pull polling rotates a bounded set of comparisons", async (conte
   });
   await loop.settled();
   assert.deepEqual(compared, ids.slice(0, 4));
+  assert.deepEqual(reviewed, [1, 2, 3, 4]);
+  store.observeReviews(repository, [{ number: 9, fingerprint: "prior" }], START);
+  store.saveAnswer(repository, 9, store.beginAnswer(repository, 9)!, goodAnswer, false, START);
   await world.stepTick(loop);
   assert.deepEqual(compared, ids.slice(0, 8));
+  assert.equal(loop.answers(repository)?.pulls.find(({ number }) => number === 9)?.mayMerge?.answer, "may-merge");
 });
 
 void test("a stored target tip change fences an in-flight readiness answer", async (context) => {
@@ -495,7 +508,7 @@ void test("compareOpenPull counts each change, keeps last conflict on unknown, c
     ["opened", undefined, baseRead, null, true, "none"],
     ["opened unknown", undefined, { ...baseRead, conflict: "unknown" }, null, true, null],
     ["unchanged", baseStored, baseRead, null, false, "none"],
-    ["target tip only", baseStored, { ...baseRead, baseTip: "c".repeat(40) }, null, false, "none"],
+    ["target tip only", baseStored, { ...baseRead, baseTip: "c".repeat(40) }, null, true, "none"],
     ["another head", baseStored, { ...baseRead, head: HEAD_TWO }, null, true, "none"],
     ["another base", baseStored, { ...baseRead, base: "release" }, null, true, "none"],
     ["conflict came", baseStored, { ...baseRead, conflict: "conflict" }, null, true, "conflict"],

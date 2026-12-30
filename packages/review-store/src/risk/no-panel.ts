@@ -53,7 +53,7 @@ export function recordNoPanelWithin(database: DatabaseSync, nodeId: string, inpu
   const unverified = held.answer.fromHead ? "the answer was read at another commit"
     : held.mergeBase !== mergeBase ? "the answer was read against another merge base"
       : held.pr === null ? "no pull request is known for the commit"
-        : held.base !== targetBranch ? "the answer was read against another branch" : undefined;
+        : held.base !== "" && held.base !== targetBranch ? "the answer was read against another branch" : undefined;
   const { required } = requiredReviewLevel({ level: held.level ?? undefined, reasons: [...held.answer.reasons] }, unverified);
   const problem = required === "none" ? undefined : unverified ?? "the stored level is not none for text";
   if (problem !== undefined) return { ok: false as const, code: "PANEL_NEEDED" as const, problems: [problem] };

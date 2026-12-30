@@ -46,8 +46,8 @@ for (const [name, reviewer] of Object.entries(REVIEWERS)) {
 
 /** The reviewer a seat ID or a reviewer's own name stands for. */
 const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEWERS, id) ? id : undefined);
-const soloVoters = new Set(reviewPanelRoster.filter((seat) => seat.whenAlone && seat.voteWeight === 0)
-  .flatMap(({ id }) => reviewerOf(id) ?? []));
+const soloVoters = new Set(reviewPanelRoster.filter((seat) => seat.whenAlone)
+  .flatMap(({ id }) => id === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : reviewerOf(id) ?? []));
 
 /** The model's name without its effort, tier, date and contributor mark. */
 export function modelName(model: string): string {
@@ -172,10 +172,9 @@ function newestAnswers(reports: readonly CountSetUp[]) {
     reviewers: new Set(eligible.filter(({ reviewer }) => companies.size === 1 || !soloVoters.has(reviewer)).map(({ reviewer }) => reviewer)) };
 }
 
-function companiesSetUp({ setUp, at, runs }: CountInput) {
+function companiesSetUp({ setUp, at }: CountInput) {
   const until = Date.parse(at);
-  const hosts = new Set(runs.map(({ machine }) => machine));
-  return newestAnswers(setUp.filter((report) => hosts.has(report.machine) &&
+  return newestAnswers(setUp.filter((report) =>
     Date.parse(report.at) <= until && Date.parse(report.at) >= until - 30 * 86_400_000));
 }
 

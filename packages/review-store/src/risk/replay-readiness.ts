@@ -13,9 +13,10 @@ export function replayReadiness(database: DatabaseSync, merges: readonly Merge[]
   const spell = repositorySpelling(database, [...merges.map(({ repository }) => repository), ...risks.map(({ repository }) => repository)]);
   return merges.map(({ mergedAt, ...pull }) => {
     const at = Date.parse(mergedAt);
-    const risk = risks.find((entry) => spell(entry.repository) === spell(pull.repository) && entry.pr === pull.number
-      && entry.commit === pull.head && entry.base === pull.targetBranch && entry.mergeBase === pull.mergeBase
-      && entry.answer.fromHead !== true && Date.parse(entry.answeredAt) <= at);
+    const matching = risks.filter((entry) => spell(entry.repository) === spell(pull.repository) && entry.pr === pull.number
+      && entry.commit === pull.head && entry.base === pull.targetBranch && entry.mergeBase === pull.mergeBase);
+    const scoped = matching.filter(({ scope }) => scope !== undefined);
+    const risk = (scoped.length ? scoped : matching).find((entry) => entry.answer.fromHead !== true && Date.parse(entry.answeredAt) <= at);
     const need = requiredReviewLevel(risk === undefined ? undefined : { level: risk.level ?? undefined, reasons: [...risk.answer.reasons] },
       pull.mergeBase === undefined ? "historical merge base is missing" : undefined);
     const review = readMergeReviews(database, { pullRequests: [pull] }, requiredCompanies, mergedAt)[0]!;

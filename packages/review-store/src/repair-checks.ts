@@ -194,7 +194,7 @@ const digestFinding = ({ name, commit, round, id, severity, places, summary, sta
     assessment: assessment ?? null, reason: reason ?? null });
 
 type BasisQuestion = Readonly<{ repository: string; pr: number; head: string; targetBranch: string; moved: RepairStart["moved"];
-  headDiff?: RepairStart["headDiff"] }>;
+  mergeBase?: string; headDiff?: RepairStart["headDiff"] }>;
 
 type SelectedBasis = Readonly<{ kind: "selected"; reviewed: string; mergeBase: string; findings: BasisFinding[] }>
   | Readonly<{ kind: "not-needed" }> | Readonly<{ kind: "not-checked"; cause: string }>;
@@ -282,12 +282,12 @@ function completeBasis(asked: BasisQuestion, selected: SelectedBasis, repository
   const resolved = resolveMoved(asked.moved, selected.findings);
   if ("cause" in resolved) return { kind: "not-checked", cause: resolved.cause };
   const { head, targetBranch } = asked;
-  const headDiff = asked.headDiff === undefined ? undefined : { mergeBase: asked.headDiff.mergeBase, files: [...new Set(asked.headDiff.files)].sort() };
-  if (headDiff && selected.reviewed === head && selected.mergeBase !== headDiff.mergeBase) {
+  const headMergeBase = asked.headDiff?.mergeBase ?? asked.mergeBase;
+  if (headMergeBase !== undefined && selected.reviewed === head && selected.mergeBase !== headMergeBase) {
     return { kind: "not-checked", cause: "the head was reviewed against another merge base" };
   }
   const digestPayload = { reviewed: selected.reviewed, mergeBase: selected.mergeBase, targetBranch, ownReview: selected.reviewed === head,
-    ...(headDiff && { head, pr: asked.pr, headDiff }),
+    ...(headMergeBase !== undefined && { head, pr: asked.pr, headMergeBase }),
     findings: selected.findings.map(digestFinding), moved: resolved.normalized };
   return {
     kind: "ready", repository, reviewed: selected.reviewed, mergeBase: selected.mergeBase, targetBranch,
@@ -341,8 +341,10 @@ function mergeFindings(rounds: readonly PullRequestRound[], basis: Basis, receip
   });
 }
 
+const fileSet = (files: readonly string[] | undefined) => files === undefined ? undefined : JSON.stringify([...new Set(files)].sort());
+
 function repairForMerge(basis: Basis, receipt: RepairReceipt | undefined, failure: string | undefined,
-  repository: string, mergeBase: string | undefined): MergeReview["repair"] {
+  { repository, mergeBase, headFiles }: MergeReviewsInput["pullRequests"][number]): MergeReview["repair"] {
   if (failure !== undefined) return { result: "not-read", cause: failure };
   if (basis.kind === "not-needed") return { result: "not-needed" };
   if (receipt === undefined) return { result: "not-checked", cause: basis.kind === "not-checked" ? basis.cause : "no check of this commit is stored" };
@@ -350,17 +352,25 @@ function repairForMerge(basis: Basis, receipt: RepairReceipt | undefined, failur
   const saved = { ...receipt, repository, findings: [...(receipt.findings ?? [])], moved: [...(receipt.moved ?? [])] };
   if (basis.kind === "not-checked") return { result: "not-checked", cause: basis.cause, receipt: saved };
   if (basis.reviewDigest !== reviewDigest || basis.reviewed !== reviewed || receipt.headDiff?.mergeBase !== mergeBase ||
-    (receipt.headDiff !== undefined && receipt.basisMergeBase !== basis.mergeBase)) {
+    (receipt.headDiff !== undefined && receipt.basisMergeBase !== basis.mergeBase) ||
+    (headFiles !== undefined && fileSet(headFiles) !== fileSet(receipt.headDiff?.files))) {
     return { result: "not-checked", cause: "the review or its findings changed after the check", receipt: saved };
   }
   return { result, receipt: saved };
 }
 
+function basisCoverage(count: ReviewCount | undefined, files: readonly string[] | undefined) {
+  if (count?.result !== "passed" || !files?.every((file) => count.readFiles?.includes(file))) return {};
+  const { size, usableCount, fullMissing } = count;
+  if (size !== "full" && size !== "quick") return {};
+  return { size, ...(usableCount !== undefined && { usableCount }), ...(size === "quick" && { fullMissing: [...fullMissing ?? []] }) };
+}
+
 function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullRequests"][number], stored: RepositoryReview,
-  required: readonly ReviewCompany[], receipts: RepairReceipt[], failure: string | undefined): MergeReview {
+  required: readonly ReviewCompany[], receipts: RepairReceipt[], failure: string | undefined, at?: string): MergeReview {
   const { repository, head, number, targetBranch } = asked;
-  const candidates = receipts.filter((item) => item.head === head && item.pr === number && item.targetBranch === targetBranch);
-  const receipt = candidates.find((item) => item.headDiff?.mergeBase === asked.mergeBase) ?? candidates[0];
+  const latest = receipts.find((item) => item.head === head && item.pr === number && (at !== undefined || item.targetBranch === targetBranch));
+  const receipt = latest?.targetBranch === targetBranch ? latest : undefined;
   const reading = pullReview(stored, asked, required);
   const { headReading, roundsFor } = reading;
   const headDiff = asked.mergeBase !== undefined && asked.headFiles !== undefined ? { mergeBase: asked.mergeBase, files: asked.headFiles } : undefined;
@@ -372,10 +382,8 @@ function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullReque
   const reviewRounds = reviewed === undefined ? reading.branchRounds : reading.reviewRounds(reviewed);
   const rounds = asked.mergeBase === undefined ? reviewRounds : [...new Map([...reviewRounds,
     ...reading.own.filter((round) => round.commit === head)].map((round) => [round.key, round])).values()];
-  const repair = repairForMerge(basis, receipt, failure, repository, asked.mergeBase);
+  const repair = repairForMerge(basis, receipt, failure, asked);
   const basisCount = repair.result === "pass" ? reading.count(repair.receipt.reviewed).count : undefined;
-  const size = basisCount?.result === "passed" && headDiff?.files.every((file) => basisCount.readFiles?.includes(file)) &&
-    (basisCount.size === "full" || basisCount.size === "quick") ? basisCount.size : undefined;
   return { ...asked,
     round: mergeDisplayRound(reading.ownBranch, head, headReading),
     headCount: { ...headReading.count, missing: [...headReading.count.missing], openHolds: [...headReading.count.openHolds],
@@ -384,7 +392,7 @@ function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullReque
       reviewers: headReading.count.reviewers.map((reviewer) => ({ ...reviewer, reasons: [...reviewer.reasons] })) },
     repair,
     basis: reviewed === undefined ? null : { reviewed, ...(basis.kind === "ready" && { reviewDigest: basis.reviewDigest }),
-      ...(size && { size, ...(basisCount?.usableCount !== undefined && { usableCount: basisCount.usableCount }) }) },
+      ...basisCoverage(basisCount, headDiff?.files) },
     newerRuns: after === undefined ? [] : unrecordedPullRequestRuns(database, { repository, number }, { ...stored, rounds: roundsFor, targetBranch, after }),
     findings: mergeFindings(rounds, basis, receipt),
     declinedHolds: rounds.filter(({ commit }) => commit === (reviewed ?? head)).flatMap(({ commit, payload }) =>
@@ -403,7 +411,7 @@ export function readMergeReviews(database: DatabaseSync, { pullRequests }: Merge
     } catch (error) {
       failure = error instanceof Error ? error.message : String(error);
     }
-    for (const asked of group) answers.set(asked, mergeReview(database, asked, stored, required, receipts, failure));
+    for (const asked of group) answers.set(asked, mergeReview(database, asked, stored, required, receipts, failure, at));
   }
   return pullRequests.map((asked) => answers.get(asked)!);
 }
@@ -475,7 +483,8 @@ export function startRepair(database: DatabaseSync, asked: RepairStart, required
   if (basis.kind === "not-needed") return { result: "not-needed" };
   if (basis.kind === "not-checked") return { result: "not-checked", cause: basis.cause };
   const stored = receiptsOf(database, asked.repository, asked.head).find(({ pr }) => pr === asked.pr);
-  if (stored !== undefined && stored.targetBranch === asked.targetBranch && stored.reviewDigest === basis.reviewDigest) {
+  if (stored !== undefined && stored.targetBranch === asked.targetBranch && stored.reviewDigest === basis.reviewDigest &&
+    fileSet(stored.headDiff?.files) === fileSet(asked.headDiff?.files)) {
     return { result: stored.result, receipt: stored };
   }
   const models = repairModels.map(({ model }) => model).filter((model) => asked.startable.includes(model) && !authors.wrote(model))
@@ -518,7 +527,8 @@ export function recordRepairWithin(database: DatabaseSync, machine: string, chec
   const problem = recordProblem(check, basis, closing);
   if (problem !== undefined) return refused(problem);
   const stored = receiptsOf(database, check.repository, check.head).find(({ pr }) => pr === check.pr);
-  const sameReceipt = stored !== undefined && stored.targetBranch === check.targetBranch && stored.reviewDigest === basis.reviewDigest;
+  const sameReceipt = stored !== undefined && stored.targetBranch === check.targetBranch && stored.reviewDigest === basis.reviewDigest &&
+    fileSet(stored.headDiff?.files) === fileSet(check.headDiff?.files);
   if (sameReceipt && (stored.result === "fail" || closing.result === "pass")) {
     return { ok: true, status: "already_recorded", result: stored.result, receipt: stored };
   }

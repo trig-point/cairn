@@ -162,6 +162,7 @@ export function compareOpenPull(
   const changed = stored === undefined
     || stored.head !== read.head
     || stored.base !== read.base
+    || stored.baseTip !== read.baseTip
     || stored.conflict !== conflict
     || stored.checksComplete !== read.checksComplete
     || countsChanged
@@ -494,6 +495,7 @@ export class ReadinessOpenPullsLoop {
   }
 
   async #pollReadiness(readiness: NonNullable<OpenPullsLoopOptions["readiness"]>): Promise<void> {
+    const deadline = performance.now() + (this.#options.intervalMs ?? PR_STATUS_INTERVAL_MS);
     const previous = this.#inputs;
     this.#inputs = [];
     const signal = this.#stopping.signal;
@@ -513,7 +515,7 @@ export class ReadinessOpenPullsLoop {
     const stored = this.#options.store.list();
     if (stored === undefined || reviews === undefined || signal.aborted) return;
     const pulls = stored.filter(({ repository, bundle }) => covered.has(repository) && !this.#mismatched.has(repository) && !bundle);
-    const diffs = await this.#comparePulls(readiness.github, pulls, previous, signal);
+    const diffs = await this.#comparePulls(readiness.github, pulls, previous, signal, deadline);
     const prepared: Promise<PullInput[]>[] = [];
     for (const group of Map.groupBy(pulls, (pull) => pull.repository).values()) {
       if (signal.aborted) break;
@@ -558,15 +560,16 @@ export class ReadinessOpenPullsLoop {
   }
 
   async #comparePulls(github: Pick<GitHubMergeReader, "freshSource">, pulls: readonly StoredOpenPull[], previous: readonly PullInput[],
-    signal: AbortSignal) {
-    const diffs = new Map(previous.map(({ pull, review: { value } }) => [diffKey(pull),
-      value.mergeBase === undefined ? undefined : { mergeBase: value.mergeBase, ...value.headFiles && { headFiles: value.headFiles } }]));
+    signal: AbortSignal, deadline: number) {
+    const diffs = new Map<string, Awaited<ReturnType<typeof pullDiff>>>(previous.flatMap(({ pull, review: { value } }) =>
+      value.mergeBase === undefined ? [] : [[diffKey(pull), { mergeBase: value.mergeBase, ...value.headFiles && { headFiles: value.headFiles } }]] as const));
     const candidates = pulls.filter((pull) => pull.baseTip !== undefined && diffs.get(diffKey(pull)) === undefined);
-    if (candidates.length === 0) return diffs;
+    const remaining = Math.floor(deadline - performance.now());
+    if (candidates.length === 0 || remaining <= 0) return diffs;
     const offset = this.#compareOffset % candidates.length;
     const batch = [...candidates.slice(offset), ...candidates.slice(0, offset)].slice(0, COMPARES_PER_POLL);
     this.#compareOffset = offset + batch.length;
-    const compareSignal = AbortSignal.any([signal, AbortSignal.timeout(PR_STATUS_INTERVAL_MS / 4)]);
+    const compareSignal = AbortSignal.any([signal, AbortSignal.timeout(Math.min(remaining, PR_STATUS_INTERVAL_MS / 4))]);
     const settled = await Promise.allSettled(batch.map(async (pull) => {
       const source = github.freshSource(pull.repository.split("/")[0]!, compareSignal, "readiness-background");
       diffs.set(diffKey(pull), await pullDiff(source, pull.repository, pull.head, pull.baseTip));
@@ -580,8 +583,9 @@ export class ReadinessOpenPullsLoop {
   async #readReviews(read: HostReviewRead, pulls: readonly StoredOpenPull[], signal: AbortSignal,
     diffs: PullDiffs) {
     const inputs: Pick<PullInput, "pull" | "review">[] = [];
-    for (let start = 0; start < pulls.length && !signal.aborted; start += MAX_REVIEWS_PULL_REQUESTS) {
-      const chunk = pulls.slice(start, start + MAX_REVIEWS_PULL_REQUESTS);
+    const ready = pulls.filter((pull) => pull.baseTip === undefined || diffs.has(diffKey(pull)));
+    for (let start = 0; start < ready.length && !signal.aborted; start += MAX_REVIEWS_PULL_REQUESTS) {
+      const chunk = ready.slice(start, start + MAX_REVIEWS_PULL_REQUESTS);
       try {
         const requests = chunk.map((pull) => {
           const { repository, number, head, base, baseTip } = pull;

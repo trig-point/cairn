@@ -155,7 +155,8 @@ type ReviewNeed = NonNullable<MayMergeAnswer["reviewNeed"]>;
 function reviewNeed(review: MergeReview | undefined): ReviewNeed {
   const risk = review?.risk;
   const status = risk?.state ?? "could-not-decide";
-  const unverified = review?.mergeBase === undefined ? "the review target could not be verified" : undefined;
+  const unverified = review === undefined ? "the review store was not read"
+    : review.mergeBase === undefined ? "the review target could not be verified" : undefined;
   const { required, reason } = requiredReviewLevel(status === "answered" ? risk : undefined, unverified ??
     (status === "calculating" ? "the review service is calculating" : undefined));
   const head = review?.mergeBase === undefined ? undefined : review.headCount;
@@ -176,7 +177,8 @@ function sizeReasons(need: ReviewNeed, review: MergeReview | undefined): Reason[
   if (review === undefined || required === "none") return [];
   const enough = achieved === "full" || achieved === "quick" && required === "quick";
   if (enough) return [];
-  const deficits = required === "full" ? review.headCount.fullMissing ?? [] : review.headCount.missing;
+  const fullMissing = need.creditedBasis === undefined ? review.headCount.fullMissing : review.basis?.fullMissing;
+  const deficits = required === "full" ? fullMissing ?? [] : review.headCount.missing;
   const shortfall = review.mergeBase === undefined ? undefined : {
     repository: review.repository, pr: review.number, head: review.head, targetBranch: review.targetBranch,
     mergeBase: review.mergeBase, required, achieved: achieved ?? null, deficits: [...deficits],
@@ -185,12 +187,19 @@ function sizeReasons(need: ReviewNeed, review: MergeReview | undefined): Reason[
     owner: "pull-request-agent", ...(shortfall && { shortfall }) }];
 }
 
+function reviewStopsForText(stops: readonly Reason[]): Reason[] {
+  return stops.flatMap((stop): Reason[] => {
+    if (stop.kind === "serious-findings" || stop.kind === "repair-check" && stop.repair?.result === "not-read") return [stop];
+    if (stop.kind !== "review" || !stop.findings?.length) return [];
+    return [{ ...stop, kind: "serious-findings", missing: "Answer the open serious findings" }];
+  });
+}
+
 export function evaluateMayMerge(input: Input): Readonly<{ answer: MayMergeAnswer; rawReasons: readonly Reason[] }> {
   const stored = input.review.kind === "read" ? input.review.value : undefined;
   const need = reviewNeed(stored);
   const reviewStops = [...reviewReasons(input.review), ...sizeReasons(need, stored)];
-  const rawReasons = [...checkReasons(input), ...reviewStops.filter(({ kind }) => need.required !== "none" ||
-    !["review", "serious-findings", "repair-check", "review-size"].includes(kind))];
+  const rawReasons = [...checkReasons(input), ...need.required === "none" ? reviewStopsForText(reviewStops) : reviewStops];
   const reasons = input.lifts === undefined || input.lifts.length === 0 ? rawReasons : mergeReasonsLeft(rawReasons, input.lifts).left;
   const conflict = rawReasons.some(({ kind }) => kind === "conflict");
   const reads = [input.headReadAt, ...[input.review, input.checks, ...conflict ? [] : [input.required]]

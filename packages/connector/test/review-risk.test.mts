@@ -180,6 +180,14 @@ void test("readiness risk backs off and stops after repeated unread inputs", asy
   assert.match(JSON.stringify(terminal), /could-not-decide/u);
   await new Promise(setImmediate);
   assert.equal(host.github.asked.length, 3);
+  host.github.away = false;
+  host.step(180_000);
+  await host.send({ name: "review_report", arguments: { date: "2026-12-02" } });
+  await new Promise(setImmediate);
+  assert.ok(host.github.asked.length > 3, "the report starts a new exact risk request");
+  await host.until(() => exact()?.answer.attempts === 4);
+  assert.equal(exact()?.level, "quick");
+  assert.equal(exact()?.answer.baseCommit, mergeBase);
 });
 
 void test("readiness risk retries a stale file page for the same pinned pull", async (context) => {
@@ -592,6 +600,10 @@ void test("no panel is stored only with the switch on, and only for the text cha
   assert.equal((await withoutPr.ask({ commit: commit("a") })).pr, null);
   assert.match(await store(withoutPr), /^PANEL_NEEDED: no pull request is known for the commit/u);
   const text = await answered(true, "README.md", 1);
+  const legacy = await answered(true, "README.md", 1);
+  const legacyDB = legacy.opened(new DatabaseSync(legacy.databasePath));
+  legacyDB.exec("UPDATE review_risk_answer SET base = ''");
+  assert.equal(await store(legacy), "recorded");
   const said = await text.ask({ commit: commit("a") });
   assert.deepEqual([said.picksPanel, said.level, said.mergeBase, said.quickSeats, said.pr], [true, "none", mergeBase, [...RISK_RULES.quickSeats], 1]);
   for (const other of [{ commit: commit("b") }, { rulesVersion: RISK_RULES.version + 1 }]) assert.match(await store(text, other), /^PANEL_NEEDED: no answer is stored/u);

@@ -28,6 +28,19 @@ const repaired: MergeReview = { ...passed, headCount: absent, findings: [finding
 const base = { headReadAt: at, required: read([]), checks: read<ReadinessChecks>({ answer: "nothing-required" }), review: read(passed) };
 const kinds = (answer: ReturnType<typeof mayMerge>) => answer.reasons.map(({ kind }) => kind);
 
+void test("harmless text keeps serious findings and unread repair stops", () => {
+  const risk = { state: "answered", level: "none", reasons: ["harmless-text"] } as const;
+  for (const [repair, expected] of [[{ result: "not-checked", cause: "missing" }, "serious-findings"],
+    [{ result: "not-read", cause: "offline" }, "repair-check"]] as const) {
+    const answer = mayMerge({ ...base, review: read({ ...repaired, risk: { ...risk, reasons: [...risk.reasons] }, repair }) });
+    assert.equal(answer.answer, "waits");
+    assert.ok(kinds(answer).includes(expected));
+  }
+  const basis = { ...repaired.basis!, size: "quick" as const, fullMissing: ["reader still needed"] };
+  const shortfall = mayMerge({ ...base, review: read({ ...repaired, basis }) }).reasons.at(-1)?.shortfall;
+  assert.deepEqual(shortfall?.deficits, basis.fullMissing);
+});
+
 void test("review-size describes a shortfall only when review evidence is available and undersized", () => {
   const fullWithUnrecorded = { ...passed, headCount: { ...count, result: "findings-not-recorded" as const } };
   assert.deepEqual(kinds(mayMerge({ ...base, review: read(fullWithUnrecorded) })), ["review"]);
