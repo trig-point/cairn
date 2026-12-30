@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
+import { resolveConfigFilePath } from "@cairn/contract/config";
 import { HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { readGatewayMoveRefusal, readHostStanding, readRecordEntries, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
@@ -332,7 +333,7 @@ void test("role-move status names the step, what comes next and the reason, and 
   const [prepare, wait] = run.steps;
   await saveProgramRun({ ...run, steps: [{ ...prepare!, state: "begun", at: at(30), reason: "disk full" }, wait!] }, environment);
   assert.equal(await command("status"), 0);
-  assert.match(lines.join("\n"), /^gateways-7 goes on: prepare since Jan 15, 2027, .+\.\nNext: wait-for-yes\.\nReason: disk full\nTo end it: cairn role-move end$/u);
+  assert.match(lines.join("\n"), /^gateways-7 is open, no program behind it\.\ngateways-7 goes on: prepare since Jan 15, 2027, .+\.\nNext: wait-for-yes\.\nReason: disk full\nTo end it: cairn role-move end$/u);
   lines.length = 0;
   await saveProgramRun({ ...run, direction: "back", reason: "New has not reported.", end: "went-back" }, environment);
   assert.equal(await command("status"), 0);
@@ -345,15 +346,15 @@ void test("role-move status names the step, what comes next and the reason, and 
   await writeFile(journal, "{");
   await programSeen(31);
   assert.equal(await command("status"), 1);
-  assert.match(warnings[0]!, /^Can't read .*role-move\.json: /u);
-  assert.equal(warnings[1], "To remove it: cairn role-move end");
+  assert.match(warnings[0]!, /^Can't read .*role-move\.json since Jan 15, 2027, /u);
+  assert.equal(warnings[1], "To keep it under another name: cairn role-move end");
   await recordOpenMove(MOVE, environment);
   assert.equal(await command("status"), 1);
-  assert.equal(warnings[3], "Can't end it: moving gateways to new (number 7) is open.");
+  assert.match(warnings[3]!, /cairn role-move end --recover-open gateways-7/u);
   lines.length = 0;
   await rm(journal);
   assert.equal(await command("status"), 0);
-  const alone = ["Moving gateways to new (number 7) is open. No steps are saved here.", endMoveByHand(environment)];
+  const alone = ["Moving gateways to new (number 7) is open. No move program journal here.", endMoveByHand(environment)];
   assert.deepEqual(lines, alone);
   // The journal of an earlier move that is over says nothing about this one.
   await saveProgramRun({ ...run, id: "gateways-6", end: "completed" }, environment);
@@ -365,6 +366,108 @@ void test("role-move status names the step, what comes next and the reason, and 
   warnings.length = 0;
   assert.equal(await command("status"), 1);
   assert.match(warnings[1], /^See https:.*troubleshooting\.md#no-move-can-start$/u);
+});
+
+async function damagedMove(context: TestContext, nodeId = "old") {
+  const made = await machine(context);
+  const { environment, journal } = made;
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId } }), { mode: 0o600 });
+  const move = { ...MOVE, role: "host" as const };
+  await recordFirstHost("old", environment);
+  await recordOpenMove(move, environment);
+  await writeFile(journal, "{");
+  await made.programSeen(60);
+  return { ...made, move };
+}
+
+void test("end recovers a damaged open move on the record holder after a named confirmation", async (context) => {
+  const { command, environment, lines } = await damagedMove(context);
+  assert.equal(await command("end", "--recover-open", "host-7"), 0);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "went-back");
+  assert.equal((await readHostStanding(environment)).kind, "host");
+  assert.match(lines.join("\n"), /Check that old is running.*Check new for an incomplete copy/us);
+});
+
+void test("end refuses a damaged open move on a machine that only has a copy", async (context) => {
+  const { command, environment, warnings } = await damagedMove(context, "new");
+  assert.equal(await command("end", "--recover-open", "host-7"), 1);
+  assert.match(warnings.join("\n"), /Run .* on old/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
+});
+
+void test("end refuses a damaged started move because the destination may already run", async (context) => {
+  const { command, environment, move, warnings, journal } = await damagedMove(context);
+  await recordMoveOutcome(move, "started", environment);
+  assert.equal(await command("end", "--recover-open", "host-7"), 1);
+  assert.match(warnings.join("\n"), /started.*new may already run/u);
+  assert.equal(await readFile(journal, "utf8"), "{");
+});
+
+for (const outcome of ["done", "went-back"] as const) {
+  void test(`end keeps a damaged journal for a move recorded as ${outcome}`, async (context) => {
+    const { command, environment, journal, move } = await damagedMove(context);
+    if (outcome === "done") await recordMoveOutcome(move, "started", environment);
+    await recordMoveOutcome(move, outcome, environment);
+    assert.equal(await command("end"), 0);
+    assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, outcome);
+    assert.equal(existsSync(journal), false);
+    const [archive] = (await readdir(dirname(journal))).filter(name => name.startsWith(`${basename(journal)}.damaged-`));
+    assert.ok(archive);
+    assert.equal(await readFile(join(dirname(journal), archive, basename(journal)), "utf8"), "{");
+  });
+}
+
+void test("end refuses if the move changes during the single confirmation", async (context) => {
+  const { environment, move, warnings, journal } = await damagedMove(context);
+  const prompts: string[] = [];
+  assert.equal(await runRoleMoveCommand(["end"], {
+    environment, now: () => NOW, print: () => undefined, warn: line => { warnings.push(line); },
+    ask: async question => {
+      prompts.push(question);
+      await recordMoveOutcome(move, "went-back", environment);
+      await recordOpenMove({ ...move, number: 8 }, environment);
+      return true;
+    },
+  }), 1);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0]!, /old.*host-7/u);
+  assert.match(warnings.join("\n"), /record changed/u);
+  assert.equal(existsSync(journal), true);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
+});
+
+void test("end refuses damaged open recovery without a number off a terminal", async (context) => {
+  const { command, environment, warnings } = await damagedMove(context);
+  assert.equal(await command("end"), 1);
+  assert.match(warnings.join("\n"), /--recover-open host-7/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
+});
+
+void test("end refuses damaged open recovery when the journal was recently touched", async (context) => {
+  const { command, environment, warnings, programSeen } = await damagedMove(context);
+  await programSeen(1);
+  assert.equal(await command("end", "--recover-open", "host-7"), 1);
+  assert.match(warnings.join("\n"), /move program was at work/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
+});
+
+void test("end checks the confirmed move again after removing its job", async (context) => {
+  const { environment, move, journal, warnings } = await damagedMove(context);
+  const { manager, setServicePresent, setOnRemove } = await serviceSetup(context);
+  setServicePresent(true);
+  setOnRemove(async () => {
+    await recordMoveOutcome(move, "started", environment);
+    setServicePresent(false);
+    return { outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "test" };
+  });
+  assert.equal(await runRoleMoveCommand(["end", "--recover-open", "host-7"], {
+    environment, now: () => NOW, platform: "darwin", manager, print: () => undefined, warn: line => { warnings.push(line); },
+  }), 1);
+  assert.match(warnings.join("\n"), /record changed/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
+  assert.equal(await readFile(journal, "utf8"), "{");
 });
 
 void test("role-move end removes the journal, the plan, the yes and a question left behind, also when one is damaged, and can be repeated", async (context) => {

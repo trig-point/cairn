@@ -2808,7 +2808,7 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Saves state, reads keys, records go-back and end-wait",
+      "label": "Saves state and move requests, keeps damaged journals",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
@@ -2817,6 +2817,10 @@
         {
           "path": "packages/cli/src/role-move-command.ts",
           "symbol": "async function decideMove("
+        },
+        {
+          "path": "packages/cli/src/role-move-command.ts",
+          "symbol": "async function endMove("
         },
         {
           "path": "packages/cli/src/role-move-start.ts",

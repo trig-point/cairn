@@ -112,7 +112,7 @@ export async function readHostFile<Value>(path: string, schema: z.ZodType<Value>
   throw new UnreadableHostFile(path, cause);
 }
 
-async function configuredNodeId(environment: ConfigEnvironment): Promise<string> {
+export async function configuredNodeId(environment: ConfigEnvironment): Promise<string> {
   const path = resolveConfigFilePath(environment);
   try {
     return z.object({ daemon: z.object({ nodeId: machineSchema }) }).parse(JSON.parse(await readFile(path, "utf8"))).daemon.nodeId;
@@ -461,12 +461,15 @@ export async function recordOpenMove(move: OpenMove, environment: ConfigEnvironm
 const OUTCOME_BEFORE = { started: "open", done: "started", "went-back": "open" } as const;
 
 /** Changes what became of a move. Repeating an outcome changes nothing. */
-export async function recordMoveOutcome({ role, number }: Pick<HostRecordEntry, "role" | "number">, outcome: keyof typeof OUTCOME_BEFORE,
+export async function recordMoveOutcome({ role, number, at }: Pick<HostRecordEntry, "role" | "number"> & Partial<Pick<HostRecordEntry, "at">>, outcome: keyof typeof OUTCOME_BEFORE,
   environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {
   const { recordPath } = resolveHostRecordPaths(environment);
   const record = await readHostFile(recordPath, recordSchema);
   const entry = record?.entries.find((candidate) => candidate.role === role && candidate.number === number);
   if (record === undefined || entry === undefined) throw new Error(`No ${role} entry has number ${number}.`);
+  if (at !== undefined && (entry.at !== at || record.entries.findLast(candidate => candidate.role === role) !== entry)) {
+    throw new Error(`The host record changed. Check the current ${role} move.`);
+  }
   if (entry.outcome === outcome) return confirmConfigFileSurvives(recordPath, operations);
   if (entry.outcome !== OUTCOME_BEFORE[outcome]) throw new Error(`The ${role} move ${number} is ${entry.outcome}, so it can't become ${outcome}.`);
   await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? withOutcome(entry, outcome) : candidate), { flushFolder: true }, operations);
