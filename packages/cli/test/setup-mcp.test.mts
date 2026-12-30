@@ -578,19 +578,22 @@ async function geminiFixture(content?: string) {
 }
 const OTHER_SERVER = { command: "/usr/bin/true", env: { MADE_UP_KEY: "made-up-value" }, unknownField: 1 };
 
-void test("update warns about installed Gemini without the corpus registration and leaves agent configs alone", { ...options, skip: process.platform === "win32" }, async context => {
+void test("update warns about installed Gemini without the corpus registration and leaves agent configs alone", options, async context => {
   const world = await geminiFixture();
   context.after(world.sample.cleanup);
   const home = world.sample.home, shell = join(home, "login-shell");
-  await writeFixtureLoginShell(shell, 'export PATH="$HOME"');
-  const agy = join(home, "agy");
-  await writeFile(agy, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  const windows = process.platform === "win32";
+  if (windows) await writeFile(join(home, "agy.cmd"), "@exit /b 1\r\n");
+  else {
+    await writeFixtureLoginShell(shell, 'export PATH="$HOME"');
+    await writeFile(join(home, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  }
   const claude = join(home, ".claude.json"), codex = join(home, ".codex", "config.toml");
   await mkdir(dirname(codex), { recursive: true });
   await writeFile(claude, "{}");
   await writeFile(codex, "[mcp_servers]\n");
   const selected = { ...world.context, answers: { ...world.context.answers, agents: ["claude", "codex"] as const },
-    environment: { ...world.context.environment, SHELL: shell, PATH: home } };
+    environment: { ...world.context.environment, ...(windows ? { Path: home } : { SHELL: shell, PATH: home }) } };
   for (const content of ["", JSON.stringify({ mcpServers: { "aws-mcp": OTHER_SERVER } })]) {
     await writeFile(world.file, content);
     world.lines.length = 0;
