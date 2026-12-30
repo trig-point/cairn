@@ -1515,6 +1515,18 @@ void test("director_agent_stop closes orchestrators and sessionless lanes over a
 	}
 });
 
+void test("director_agent_stop sends crew scope and withLanesLeft for a name-only crew leader", async context => {
+	const target = {...LANE, name: "old-orch"};
+	const reason = `run cairn director role set ${target.name} first`;
+	const sidecar = await host(context, frame => frame.type === STOP_REQUEST
+		? {type: "error", code: "unauthorized", message: reason} : stopSnapshot(frame, target));
+	const {call} = await machine(context, sidecar.port);
+	const result = await call({...STOP, arguments: {agent: target.name, withLanesLeft: true}});
+	assert.deepEqual(result, {text: `refused (unauthorized): ${reason}`, isError: true});
+	assert.equal(sidecar.connections.length, 1);
+	assert.partialDeepStrictEqual(sidecar.connections[0].frames.at(-1), {type: STOP_REQUEST, callerScope: "crew", withLanesLeft: true});
+});
+
 void test("director_agent_stop preserves host refusals and process evidence, and lost replies are uncertain", async context => {
 	for (const scenario of ["unauthorized", "feed-unavailable", "survivors", "unknown", "socket", "timeout"]) {
 		const timer = new AbortController();

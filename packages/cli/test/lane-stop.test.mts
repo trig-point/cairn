@@ -137,7 +137,7 @@ void test("a director stopping a lane proves its pane and sends crew scope to th
   const staleRole = localDirector.map(entry => entry.name === "cairn-director" ? { ...entry, role: "lane" as const } : entry);
   for (const [roster, environment] of [[localDirector, inPane("cairn-director")],
     [nameOnlyDirector, inPane("cairn-director")],
-    [staleRole, { ...inPane("cairn-director"), CAIRN_AGENT_ROLE: " director " }],
+    [ROSTER, { ...inPane("cairn-director"), CAIRN_AGENT_ROLE: " director " }],
     [ROSTER, { ...inPane("cairn-director"), CAIRN_AGENT_KIND: "director" }]] as const) {
     const checked: string[] = [];
     const result = await run(["review-1"], { roster, kill: kill =>
@@ -147,20 +147,27 @@ void test("a director stopping a lane proves its pane and sends crew scope to th
     assert.deepEqual(kills(result.fake).map(kill => [kill.callerPaneId, kill.callerScope]), [["cairn-director-pane", "crew"]]);
     assert.deepEqual([result.code, result.warned], [1, ["cairn: stop refused (unauthorized): you do not direct this agent"]]);
   }
+  for (const stale of [{ CAIRN_AGENT_ROLE: " director " }, { CAIRN_AGENT_KIND: "director" }]) {
+    const checked: string[] = [];
+    const result = await run(["review-1"], { roster: staleRole }, { ...inPane("cairn-director"), ...stale },
+      pane => { checked.push(pane); return Promise.resolve(undefined); });
+    assert.deepEqual([result.code, checked, kills(result.fake), result.warned],
+      [1, [], [], ["cairn: stop refused: cairn-director is not review-1's parent (crew-orch), the director, or the operator"]]);
+  }
 });
 
 void test("with lanes left reaches host authorization for name-only leaders and still refuses plain lanes", async () => {
   const roster = [...ROSTER.filter(row => row.name !== "cairn-director"), agent("cairn-director", HERE, "director"),
-    agent("old-orch", HERE, undefined), agent("crew-lead", HERE, undefined),
+    agent("old-orch", HERE, undefined), agent("crew-lead", HERE, undefined), agent("demoted-orch", HERE, "lane"),
     agent("crew-child", HERE, "lane", under("crew-lead", HERE))];
-  for (const name of ["old-orch", "crew-lead", "build-1"]) {
+  for (const [name, needsCrewRole] of [["old-orch", true], ["crew-lead", true], ["build-1", false], ["demoted-orch", false]] as const) {
     const checked: string[] = [];
     const reason = `run cairn director role set ${name} first`;
     const result = await run([name, "--with-lanes-left"], { roster, kill: kill =>
       [{ type: "error", requestId: kill.requestId, code: "unauthorized", message: reason }] },
     inPane("cairn-director"), pane => { checked.push(pane); return Promise.resolve(undefined); });
     assert.equal(result.code, 1);
-    if (name === "build-1") {
+    if (!needsCrewRole) {
       assert.deepEqual([checked, kills(result.fake), result.warned],
         [[], [], ["cairn: stop refused: --with-lanes-left requires an orchestrator"]]);
     } else {

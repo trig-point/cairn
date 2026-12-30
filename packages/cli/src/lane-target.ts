@@ -55,8 +55,8 @@ export function callerIsLane(caller: FleetAgent | undefined, environment: NodeJS
 }
 
 function callerIsDirector(caller: FleetAgent | undefined, environment: NodeJS.ProcessEnv): boolean {
-  return (caller !== undefined && liveRole(caller) === "director") || environment.CAIRN_AGENT_ROLE?.trim() === "director"
-    || environment.CAIRN_AGENT_KIND === "director";
+  return caller !== undefined ? liveRole(caller) === "director"
+    : environment.CAIRN_AGENT_ROLE?.trim() === "director" || environment.CAIRN_AGENT_KIND === "director";
 }
 /** A refusal the user acts on, shown as its own line, with the exit code it ends in. */
 export class LaneRefusal extends Error {

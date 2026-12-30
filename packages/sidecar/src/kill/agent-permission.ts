@@ -8,7 +8,7 @@ import { checkNamedDirector, DIRECTOR_REFUSALS, type DirectorCheck } from "../na
 import type { RouterHandlerContext } from "../router/router.ts";
 import { toGroupable, type AgentRoleRef, type SenderIdentityStore } from "../sender-identity.ts";
 
-type Roster = Pick<FeedConsumer, "getRoster" | "getFeedStatuses" | "parentRosterUnread" | "absenceProvenFor" | "parentRefAbsent">;
+type Roster = Pick<FeedConsumer, "getRoster" | "getUnlistedAgents" | "getFeedStatuses" | "parentRosterUnread" | "absenceProvenFor" | "parentRefAbsent">;
 type RosterRows = ReturnType<Roster["getRoster"]>;
 type Ancestry = ReturnType<typeof parentWalk>;
 type CrewIdentity = Parameters<typeof crewTakenOff>[1][number];
@@ -64,7 +64,7 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
       if (crewStop && checkPorts !== undefined && message.callerPaneId !== undefined) {
         return directorStopPermission(feed, context, message, message.callerPaneId, checkPorts, diagnostics, { name, role });
       }
-      const descendants = descendantsOf(listedAgents(roster), target);
+      const descendants = descendantsOf([...listedAgents(roster), ...feed.getUnlistedAgents()], target);
       return plainLanePermission(message, name, role, descendants.length > 0);
     }
     if (checkPorts === undefined || message.callerPaneId === undefined) return { refused: "only the named director can stop an orchestrator" };
@@ -139,17 +139,22 @@ function directorStopRefusal(feed: Roster, ports: OrchestratorStop, crew: CrewSt
   if (fleetUnavailable !== undefined) return fleetUnavailable;
   const parentAbsent = lane === undefined ? undefined : (ref: FleetParentRef) => feed.parentRefAbsent(ref);
   const ancestry = parentWalk(agents, target, parentAbsent);
+  // Unlisted agents count toward safety checks without granting crew authority.
+  const unlisted = feed.getUnlistedAgents();
+  const safetyAgents = [...agents, ...unlisted];
+  const safetyWalk = (index: number) => parentWalk(safetyAgents, index, index < agents.length ? parentAbsent : undefined);
+  const targetSafety = ancestry.end === "top" && unlisted.length > 0 ? safetyWalk(target) : ancestry;
   const unsafe = unreadParentLinks(diagnostics, () => lane === undefined
-    ? unreadAncestry(feed, agents, ancestry, target)
-    : unreadFleetLinks(feed, agents, index => index === target ? ancestry : parentWalk(agents, index, parentAbsent)));
+    ? unreadAncestry(feed, safetyAgents, targetSafety, target)
+    : unreadFleetLinks(feed, safetyAgents, index => index === target ? targetSafety : safetyWalk(index)));
   if (unsafe !== undefined) return unsafe;
   const unauthorized = directorCrewRefusal(ports, crew, ancestry, diagnostics);
   if (unauthorized !== undefined) return unauthorized;
   if (lane !== undefined) {
-    const permission = plainLanePermission(message, lane.name, lane.role, descendantsOf(agents, target).length > 0);
+    const permission = plainLanePermission(message, lane.name, lane.role, descendantsOf(safetyAgents, target).length > 0);
     return "refused" in permission ? permission.refused : undefined;
   }
-  return message.withLanesLeft === true ? undefined : unattendedLanes(feed, ports, agents, target, diagnostics);
+  return message.withLanesLeft === true ? undefined : unattendedLanes(feed, ports, safetyAgents, target, diagnostics);
 }
 
 function identityUnread(status: ReturnType<typeof toGroupable>["cairnAgentIdStatus"]): boolean {

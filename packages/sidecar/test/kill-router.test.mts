@@ -571,6 +571,58 @@ function directorLaneStopFixture(context: TestContext) {
   return { db, lane, ports, stop };
 }
 
+void test("restoring a reused or offline name preserves refs from its only removal mark", async context => {
+  const removedCrew = { name: "new-orch", refs: [{ kind: "cairn", node: NODE_ID, value: "removed-crew" }] } as const;
+  const newHolder = { name: "old-orch", refs: [{ kind: "cairn", node: NODE_ID, value: "new-holder" }] } as const;
+  for (const scenario of ["single holder", "mixed refs", "offline"] as const) {
+    await context.test(scenario, subtest => {
+      const db = new DatabaseSync(":memory:");
+      subtest.after(() => db.close());
+      db.exec(DIRECTED_CREWS_SCHEMA);
+      const holders = scenario === "mixed refs" ? [removedCrew.refs, newHolder.refs] : [removedCrew.refs];
+      setCrewByOperator(db, [newHolder.name], newHolder.name, false, () => holders);
+      setCrewByOperator(db, [], newHolder.name, true, () => scenario === "offline" ? [] : [newHolder.refs]);
+
+      assert.equal(crewTakenOff(db, [newHolder]), false);
+      assert.equal(crewTakenOff(db, [removedCrew]), true);
+      assert.equal(addCrewByDirector(db, [], removedCrew.name, namedDirector.label, removedCrew.refs).outcome, "refused");
+      setCrewByOperator(db, [], removedCrew.name, true, () => [removedCrew.refs]);
+      assert.equal(crewTakenOff(db, [removedCrew]), false);
+    });
+  }
+});
+
+void test("unlisted live agents are included in running lane and parent link checks", async context => {
+  const { lane, ports, stop } = directorLaneStopFixture(context);
+  const hidden = unannouncedAgent("hidden");
+  const orchestrator = { ...lane, role: "orchestrator" as const };
+  const cases = [
+    { name: "running lane", target: orchestrator, hidden: { ...hidden, parent_agent_id: orchestrator.terminal_id },
+      reason: `running lanes: agent-hidden on ${NODE_ID}` },
+    { name: "plain lane with child", target: lane, hidden: { ...hidden, parent_name: lane.name, parent_node: NODE_ID },
+      reason: "run cairn director role set agent-a first", bare: true },
+    { name: "unreadable link", target: orchestrator, hidden: { ...hidden, parent_links_unavailable: true },
+      reason: `parent links unavailable: agent-hidden on ${NODE_ID}` },
+    { name: "unreadable dispatch roster", target: lane, hidden: { ...hidden, dispatch_roster_unavailable: true },
+      reason: `parent links unavailable: agent-hidden on ${NODE_ID}` },
+    { name: "unresolved link", target: lane, hidden: { ...hidden, parent_name: "missing-orch", parent_node: NODE_ID },
+      reason: `parent links unavailable: agent-hidden on ${NODE_ID}` },
+    { name: "no link", target: lane, hidden, reason: undefined },
+  ] as const;
+  for (const scenario of cases) {
+    await context.test(scenario.name, async subtest => {
+      const { target, reason } = scenario;
+      saveTargetRole(ports.identities, target, false);
+      const fixture = createRouterFixture([], [target, directorRow, scenario.hidden], ports);
+      subtest.after(fixture.close);
+      assert.equal(fixture.consumer.getRoster().some(row => row.message.agentId === hidden.terminal_id), false);
+      const answer = await routeStop(fixture, { ...stop, lane: "bare" in scenario, crewStop: target.role === "lane" });
+      assert.deepEqual([answer?.type, fixture.port.writeCount], reason === undefined ? ["agent.kill.ack", 1] : ["error", 0]);
+      if (reason !== undefined) assert.partialDeepStrictEqual(answer, { code: "unauthorized", message: reason });
+    });
+  }
+});
+
 void test("an unreadable live ancestor identity blocks a director-started lane stop", async context => {
   const { db, lane, ports, stop } = directorLaneStopFixture(context);
   const removed = { kind: "cairn", node: NODE_ID, value: "removed-crew" } as const;

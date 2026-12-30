@@ -24,6 +24,7 @@ export type DirectorCrewStore = Readonly<{
 
 const directedSchema = operatorAskResultSchema.shape.result.options[4].shape.directed;
 const keyOf = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
+const REMOVED_REF_PREFIX = ":removed:";
 const overlaps = (one: readonly AgentRoleRef[], other: readonly AgentRoleRef[]) => {
   const keys = new Set(one.map(keyOf));
   return other.some(ref => keys.has(keyOf(ref)));
@@ -51,7 +52,7 @@ type CrewIdentity = Readonly<{ name: string | undefined; refs: readonly AgentRol
 
 function hasRemoval(marks: ReadonlyMap<string, Mark>, agents: readonly CrewIdentity[]): boolean {
   return [...marks].some(([other, mark]) => mark.takenOffAt !== undefined
-    && agents.some(({ name, refs }) => other === name || overlaps(mark.refs, refs)));
+    && agents.some(({ name, refs }) => (!other.startsWith(REMOVED_REF_PREFIX) && other === name) || overlaps(mark.refs, refs)));
 }
 
 export function crewTakenOff(db: DatabaseSync, agents: readonly CrewIdentity[]): boolean {
@@ -85,6 +86,7 @@ export function setCrewByOperator(db: DatabaseSync, configured: readonly string[
       writeListed(db, [...without(listed, name), name]);
       deleteMark(db, name);
       clearRestoredRefs(db, marks, name, liveRefs);
+      preserveRemovedRefs(db, marks.get(name), liveRefs);
       return;
     }
     const refs = [...new Map([...(marks.get(name)?.refs ?? []), ...liveRefs].map(ref => [keyOf(ref), ref])).values()];
@@ -97,6 +99,15 @@ export function setCrewByOperator(db: DatabaseSync, configured: readonly string[
     const takenOffAt = new Date().toISOString();
     for (const off of gone) writeMark(db, off, { refs, takenOffAt });
   });
+}
+
+function preserveRemovedRefs(db: DatabaseSync, mark: Mark | undefined, liveRefs: readonly AgentRoleRef[]): void {
+  if (mark?.takenOffAt === undefined) return;
+  const { takenOffAt } = mark;
+  // A restored name may now belong to a different crew, so keep the previous removal by identity.
+  for (const ref of mark.refs) {
+    if (!overlaps([ref], liveRefs)) writeMark(db, `${REMOVED_REF_PREFIX}${keyOf(ref)}`, { refs: [ref], takenOffAt });
+  }
 }
 
 function clearRestoredRefs(db: DatabaseSync, marks: ReadonlyMap<string, Mark>, name: string, refs: readonly AgentRoleRef[]): void {

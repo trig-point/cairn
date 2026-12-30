@@ -19,6 +19,7 @@ import {
   type AgentFeedUnsubscribeMessage,
   type AgentGoneMessage as ContractAgentGoneMessage,
   type AgentStateMessage,
+  type FleetGroupableAgent,
   type FleetParentRef,
   type LaunchSeat,
   type SupportedAgentKind,
@@ -41,6 +42,8 @@ import {
   classifyRawAgent,
   displayNameForSnapshot,
   mapRawAgentSnapshot,
+  parentRefForSnapshot,
+  roleField,
   waitingFromHerdr,
   withoutSessionStatus,
   usableSessionId,
@@ -352,6 +355,7 @@ type MachineState = {
 };
 
 export type ListedAgent = Pick<InternalAgentRecord, "snapshot" | "message" | "screenMessage" | "mappedFromList" | "mappedWithSessionStatus">;
+type UnlistedAgent = FleetGroupableAgent & Readonly<{ herdrName: string | undefined; linksUnreadable: boolean }>;
 
 export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly options: FeedConsumerOptions;
@@ -940,6 +944,29 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       }
     }
     return roster;
+  }
+
+  /** Present agents that need to count in ancestry checks even though they publish no state. */
+  public getUnlistedAgents(): readonly UnlistedAgent[] {
+    const agents: UnlistedAgent[] = [];
+    for (const [nodeId, machine] of this.machines) {
+      if (!machine.available || !machine.rosterComplete) continue;
+      const context = this.mappingContextFor(machine);
+      for (const { snapshot, message, away, absenceObserved, sessionId } of machine.agents.values()) {
+        if (message !== undefined || away === true || absenceObserved) continue;
+        const parentRef = parentRefForSnapshot(snapshot, context);
+        const linksUnreadable = snapshot.parent_links_unavailable === true || snapshot.dispatch_roster_unavailable === true;
+        const herdrName = snapshot.name?.trim() ? snapshot.name : snapshot.restored_name?.trim() ? snapshot.restored_name : undefined;
+        agents.push({
+          nodeId, agentId: snapshot.terminal_id, name: displayNameForSnapshot(snapshot), herdrName,
+          agentKind: agentKindForSnapshot(snapshot), sessionId, cairnAgentId: snapshot.cairn_agent_id,
+          cairnAgentIdStatus: snapshot.cairn_agent_id_status, linksUnreadable,
+          ...roleField(snapshot, sessionId ?? null, context),
+          ...(linksUnreadable || parentRef === undefined ? {} : { parentRef }),
+        });
+      }
+    }
+    return agents;
   }
 
   /** A machine's agents as last listed, each with the state the page shows for it; undefined unless the list is whole. */

@@ -214,7 +214,7 @@ function launchObservations(
   };
 }
 
-function roleField(
+export function roleField(
   snapshot: RawAgentSnapshot,
   sessionId: string | null,
   mappingContext: SnapshotMappingContext | undefined,
