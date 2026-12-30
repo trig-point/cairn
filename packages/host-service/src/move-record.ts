@@ -21,6 +21,8 @@ export type RecordCopy = Readonly<{
   save(target: Entries, move: MoveReference): Promise<void>;
   /** What installs or updates Cairn there now, in words, or undefined. A throw means "can't tell". */
   installing(): Promise<string | undefined>;
+  /** The newly started host will receive done with its closed journal. */
+  deferHostOutcome?: true;
 }>;
 
 /** The copy on the machine the program runs on. */
@@ -117,6 +119,7 @@ export async function recordReceiverKey({ copies: { host, old }, reference, entr
 export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
   const { copies, reference, entry, isOldGivenUp, prepare, isOldRunning, startOldAgain, move, start, forgetPlan } = parts;
   const { host } = copies;
+  const deferHostOutcome = reference.role === "host" && copies.new.deferHostOutcome;
 
   /** The host's entries of both roles, with this move's own word as it is to be. */
   async function target(outcome: Outcome): Promise<Entries> {
@@ -137,8 +140,11 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
 
   let isAnyAhead = false;
   const openEverywhere: ProgramStep = {
-    ...repeatable("open", async () => {
+    ...repeatable("open", async (bindRecord) => {
       const open = await target("open");
+      const opening = findMove(open, reference);
+      if (opening === undefined) throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
+      await bindRecord?.(opening.at);
       try { for (const copy of await askAll(parts, open)) await follow(copy, open); } catch (error) {
         isAnyAhead = aheadIn(error) !== undefined;
         throw error;
@@ -186,21 +192,21 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
     repeatable("done", async () => {
       const done = await target("done");
       const isOldHost = copies.old.machine === host.machine;
-      // An old host that says "done" is no host any more, so the new one is told first.
       for (const copy of once(isOldHost ? [copies.new, host] : [host, copies.new, copies.old])) {
+        if (deferHostOutcome && copy === copies.new) continue;
         if (copy.machine !== copies.old.machine || isOldHost || !await isOldGivenUp()) await follow(copy, done);
       }
     }),
-    repeatable("forget-plan", forgetPlan),
+    repeatable("forget-plan", () => deferHostOutcome ? Promise.resolve() : forgetPlan()),
   ];
 }
 
 const findMove = (entries: Entries, { role, number }: MoveReference) => entries.find((entry) => entry.role === role && entry.number === number);
 
 /** Safe to repeat, so it runs at every try and counts as done once it worked. */
-function repeatable(name: string, work: () => Promise<void>): ProgramStep {
+function repeatable(name: string, work: ProgramStep["run"]): ProgramStep {
   let isDone = false;
-  return { name, isDone: () => Promise.resolve(isDone), run: async () => { await work(); isDone = true; }, undo: nothingToUndo };
+  return { name, isDone: () => Promise.resolve(isDone), run: async (bindRecord) => { await work(bindRecord); isDone = true; }, undo: nothingToUndo };
 }
 
 /** Goes on with the open move, unless its journal doesn't fit the records: then it stops, and a person ends it. */
@@ -243,6 +249,7 @@ async function checkJournal(run: ProgramRun, parts: RoleMoveParts): Promise<bool
   const newest = entries.findLast(({ role }) => role === reference.role);
   if (newest !== undefined && newest.number > reference.number) throw new Error(`The host's record has a newer ${reference.role} entry (number ${String(newest.number)}).`);
   const own = findMove(entries, reference);
+  if (own !== undefined && run.recordAt !== undefined && own.at !== run.recordAt) throw new Error("The journal belongs to another recorded yes.");
   const isPastStarted = own?.outcome === "started" || own?.outcome === "done";
   if (own === undefined) {
     if (stateOf("open") === "finished") throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);

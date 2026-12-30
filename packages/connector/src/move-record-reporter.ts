@@ -52,12 +52,12 @@ export function createMoveRecordReporter(environment: ConfigEnvironment) {
   };
 }
 
-/** A hint on the control leg wakes a participant. A saved move also resumes without that leg. */
+/** Without a control link, look for questions the heartbeat cannot deliver. */
 export function followMoveRecords(options: {
   environment: ConfigEnvironment; uplinkUrl: string; credential: MachineCredential; signal: AbortSignal;
-  log: (message: string) => void; clock?: RetryClock;
+  log: (message: string) => void; controlConnected: () => boolean; clock?: RetryClock;
 }) {
-  const { environment, uplinkUrl, credential, signal, log, clock = systemRetryClock } = options;
+  const { environment, uplinkUrl, credential, signal, log, controlConnected, clock = systemRetryClock } = options;
   const url = new URL(MOVE_RECORD_PATH, uplinkUrl).href;
   const protocols = machineSubprotocols(credential.secret);
   const reporter = createMoveRecordReporter(environment);
@@ -69,11 +69,18 @@ export function followMoveRecords(options: {
   let until = clock.now();
   const follow = async () => {
     let problem: string | undefined;
-    while (!signal.aborted && (clock.now() < until || await isParticipant())) {
+    while (!signal.aborted) {
+      const participating = await isParticipant();
+      if (!participating && controlConnected() && clock.now() >= until) return;
       await exchangeMoveRecord(url, protocols, MAX_CLIENT_FRAME_BYTES, signal, async (message) => {
         const question = moveQuestionMessageSchema.parse(message);
         if (question.question === null) return undefined;
         until = clock.now() + MOVE_ANSWER_WITHIN_MILLISECONDS;
+        const save = question.save;
+        if (save?.role === "host" && question.entries?.some(entry =>
+          entry.role === save.role && entry.number === save.number && entry.machine === credential.nodeId && entry.outcome === "done")) {
+          return { question: question.question, failed: "The new host needs the final move journal." };
+        }
         return reporter.answer(question);
       }).then(() => { problem = undefined; }, (error: unknown) => {
         const line = reason(error);

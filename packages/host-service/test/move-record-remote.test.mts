@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { readMoveAnswer, readMoveQuestion, saveMoveAnswer, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
-import { saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
+import { MOVE_END_REASON_MAX_LENGTH, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { openProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { MachineNotReached } from "../src/move-record.ts";
 import { askReceiverKey, deliverHostMoveEnd, remoteRecordCopy } from "../src/move-record-remote.ts";
@@ -84,14 +84,24 @@ void test("the new machine is asked for a key and the program gets its fingerpri
 
 void test("the standby confirms the rollback reason before the old host finishes delivery", async (context) => {
   const entry = { ...ENTRY, role: "host", outcome: "went-back" } as const;
-  const reason = "The transfer could not be confirmed.";
+  const reason = "x".repeat(MOVE_END_REASON_MAX_LENGTH - 1);
   const accepted = await program(context, question => answer(question, [...(question.save?.entries ?? [])]));
   await saveRecordCopy([entry], entry, accepted.environment);
   const run = await openProgramRun({ run: "role-move", id: "host-7", steps: ["open"] }, accepted.environment);
-  const ended: ProgramRun = { ...run, direction: "back", end: "went-back", reason };
+  const ended: ProgramRun = { ...run, direction: "back", end: "went-back", reason: `${reason} after the limit`, recordAt: entry.at };
   await deliverHostMoveEnd(ended, accepted.environment, accepted.clock);
   assert.deepEqual(accepted.asked[0]?.save?.entries, [{ ...entry, reason }]);
   const lostReason = await program(context, question => answer(question, [entry]));
   await saveRecordCopy([entry], entry, lostReason.environment);
   await assert.rejects(deliverHostMoveEnd(ended, lostReason.environment, lostReason.clock), /didn't save/u);
+});
+
+void test("an old runner cannot send a journal for a reused move number", async (context) => {
+  const restored = { ...ENTRY, role: "host", outcome: "went-back", at: "2027-01-15T19:00:00Z" } as const;
+  const { environment, asked, clock } = await program(context, question => answer(question, [...(question.save?.entries ?? [])]));
+  await saveRecordCopy([restored], restored, environment);
+  const run = await openProgramRun({ run: "role-move", id: "host-7", steps: ["open"] }, environment);
+  const old = { ...run, recordAt: ENTRY.at, direction: "back", end: "went-back" } as const;
+  await assert.rejects(deliverHostMoveEnd(old, environment, clock), /another recorded yes/u);
+  assert.deepEqual(asked, []);
 });

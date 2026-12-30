@@ -712,7 +712,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Connectors use the uplink for actions, feed and move questions. A heartbeat reply tells a participant when to ask for its record and confirm it after saving. The old sidecar can restart with only the move record route during a switch. The move program reports its presence and confirms the result with the new host. The move pipe passes bytes without storing them. Registry and revocations are saved. During a gateway move the uplink pauses changes and new starts. A stopped host or a machine left behind gets an ask.",
+      "details": "Connectors use the uplink for actions, feed and move questions. A heartbeat reply tells a participant when to ask for its record and confirm it after saving. A connector also checks for a question when its control link is down. During a host switch the old sidecar can restart with only the move record route. The move program reports its presence and confirms the result with the new host. The move pipe passes bytes without storing them. During a gateway move the uplink pauses changes and new starts. A stopped host or a machine left behind gets an ask.",
       "parent": "sidecar",
       "pointers": [
         {

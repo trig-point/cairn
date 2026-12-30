@@ -5,9 +5,10 @@ import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cair
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeSocketText } from "@cairn/contract/fleet";
 import WebSocket from "ws";
-import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeMoveAnswer, removeMoveQuestion, saveMoveQuestion, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes,
+  saveMoveQuestion, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import { followRecord, hostRecordEntrySchema, MOVE_END_REASON_MAX_LENGTH, readRecordEntries, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
-import { MOVE_PROGRAM_REPORT_PARAMETER, type MoveProgramReport, type ProgramRun } from "@cairn/contract/program-run";
+import { MOVE_PROGRAM_REPORT_PARAMETER, ROLE_MOVE_RUN, type MoveProgramReport, type ProgramRun } from "@cairn/contract/program-run";
 import { MachineNotReached, type RecordCopy } from "./move-record.ts";
 import { loadLanePlaneEndpoint } from "./plane-client.ts";
 import { transportDebugEnabled } from "./transport-debug.ts";
@@ -99,10 +100,14 @@ export async function deliverHostMoveEnd(journal: ProgramRun, environment: Confi
   const entries = await readRecordEntries(environment);
   const entry = entries.findLast(({ role }) => role === "host");
   if (entry === undefined || journal.id !== `host-${String(entry.number)}` || entry.previousMachine === null) return;
+  if (journal.run !== ROLE_MOVE_RUN || journal.recordAt !== entry.at) throw new Error("The journal belongs to another recorded yes.");
   if (journal.end === "completed" && entry.outcome === "done") {
-    await sendMoveProgramReport({ kind: "end", entry, journal }, environment);
+    const plan = (await readHostMove(environment))?.plan;
+    await sendMoveProgramReport({ kind: "end", entry, journal, plan }, environment);
+    await removeMoveYes(environment);
+    await removeHostMove(environment);
   } else if (journal.end === "went-back" && entry.outcome === "went-back") {
-    const reason = journal.reason?.trim().slice(0, MOVE_END_REASON_MAX_LENGTH);
+    const reason = journal.reason?.trim().slice(0, MOVE_END_REASON_MAX_LENGTH).trimEnd();
     const target = entries.map(candidate => candidate === entry && reason ? { ...entry, reason } : candidate);
     await saveRecordCopy(target, entry, environment);
     const answer = await askMachine({ machine: entry.machine, save: { role: entry.role, number: entry.number, entries: target } }, environment, clock);
@@ -123,6 +128,7 @@ export function remoteRecordCopy(machine: string, environment: ConfigEnvironment
   });
   return {
     machine,
+    deferHostOutcome: true,
     async read() {
       const host = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
       if (host?.machine === machine && (host.outcome === "started" || host.outcome === "done") && await canReachNewHost()) {
@@ -139,14 +145,8 @@ export function remoteRecordCopy(machine: string, environment: ConfigEnvironment
       return (await ask(null)).entries;
     },
     async save(target, { role, number }) {
-      const planned = target.find(entry => entry.role === role && entry.number === number);
-      if (planned?.role === "host" && planned.machine === machine && planned.outcome === "done" && await canReachNewHost()) {
-        try {
-          const plan = (await readHostMove(environment))?.plan;
-          await sendMoveProgramReport({ kind: "end", entry: planned, plan }, environment);
-          return;
-        }
-        catch (error) { if (!(error instanceof MachineNotReached)) throw error; }
+      if (role === "host" && target.some(entry => entry.number === number && entry.role === role && entry.machine === machine && entry.outcome === "done")) {
+        throw new Error("The new host needs the final move journal.");
       }
       const { entries } = await ask({ role, number, entries: [...target] });
       confirmCopy(entries, target, { role, number });

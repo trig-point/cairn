@@ -11,7 +11,7 @@ export type ProgramStep = Readonly<{
    * stays stopped for a question that failed. At that point and after it a throw means "can't tell", never "no".
    */
   isDone(): Promise<boolean>;
-  run(): Promise<void>;
+  run(bindRecord?: (at: string) => Promise<void>): Promise<void>;
   /** Takes the effect back, also after a break in the middle of `run`, or when `run` was never called. */
   undo(): Promise<void>;
   /**
@@ -87,6 +87,11 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     await saveProgramRun(next, environment, operations);
     journal = next;
   }
+  const bindRecord = (at: string) => {
+    if (journal.recordAt === at) return Promise.resolve();
+    if (journal.recordAt !== undefined) throw new Error("The journal belongs to another recorded yes.");
+    return save({ recordAt: at });
+  };
   // The machine ahead stays named until the step works: a later failure may only mean that nobody answered.
   const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null, error?: unknown): Pick<ProgramRun, "steps"> => ({
     steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, ahead: state === "finished" || state === "undone" ? undefined : aheadIn(error) ?? step.ahead, at: step.state === state ? step.at : new Date().toISOString() } : step),
@@ -100,7 +105,7 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     let failure: unknown;
     try {
       if (!await step.isDone()) {
-        await step.run();
+        await step.run(bindRecord);
         if (!await step.isDone()) failure = new Error(`${step.name} had no effect.`);
       }
     } catch (error) { failure = error ?? new Error(); }

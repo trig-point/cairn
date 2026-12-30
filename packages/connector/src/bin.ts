@@ -224,13 +224,14 @@ export function providerAccountOptions(
 }
 
 /** A machine that a move's last steps left out would refuse installs for good, so it asks the host how its running move ended. */
-export function followHostOnMoves(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void): NonNullable<FleetConnectorOptions["recordedMove"]> {
+export function followHostOnMoves(environment: NodeJS.ProcessEnv, onDiagnostic: (message: string, error?: unknown) => void,
+  localNodeId: string): NonNullable<FleetConnectorOptions["recordedMove"]> {
   return {
     open: () => {
       const move = readRunningMoveSync(environment);
       return move === undefined || move === "unread" ? undefined : { role: move.role, number: move.number };
     },
-    ended: (move) => void followEndedMove(move, environment).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
+    ended: (move) => void followEndedMove(move, environment, undefined, localNodeId).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
   };
 }
 
@@ -466,6 +467,7 @@ export async function buildConnector(
     stopReviewGateway?: () => void | Promise<void>;
     windowsGitHubReady?: () => boolean;
     onMoveQuestion?: () => void;
+    onMoveDisconnect?: () => void;
     /** The running GitHub relay and lane access, which only exist once the listeners are up. */
     githubRelayRoute?: () => Readonly<{ port: number; access: string }> | undefined;
     reviewAdmissionService?: (nodeId: string) => ReviewAdmissionService;
@@ -474,7 +476,7 @@ export async function buildConnector(
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
-  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute, onMoveQuestion,
+  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute, onMoveQuestion, onMoveDisconnect,
     reviewAdmissionService = installedReviewAdmissionService,
     verifyClaudeResume = verifyMemberClaudeResume,
     prepareClaudeResume = prepareMemberClaudeResume,
@@ -954,7 +956,8 @@ export async function buildConnector(
       void leftovers.look();
     },
     gatewayMove: fleetGateway,
-    recordedMove: { ...followHostOnMoves(environment, onDiagnostic), ...(onMoveQuestion === undefined ? {} : { asked: onMoveQuestion }) },
+    recordedMove: { ...followHostOnMoves(environment, onDiagnostic, credential.nodeId), ...(onMoveQuestion === undefined ? {} : { asked: onMoveQuestion }),
+      ...(onMoveDisconnect === undefined ? {} : { disconnected: onMoveDisconnect }) },
     roles: (answer) => fleetGateway.roles(answer),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
@@ -1308,13 +1311,14 @@ async function runConnector(
     relayClose: () => closeLocalListeners(), gatewayStop: () => modelGateway?.stop(), codexStop: () => codexAppServer.stop() });
   let githubRelayRoute: Readonly<{ port: number; access: string }> | undefined;
   const moveRecords = followMoveRecords({ environment: process.env, uplinkUrl: listenerConfig.uplink.url, credential,
-    signal: localStarting.signal, log: writeDiagnostic });
+    signal: localStarting.signal, log: writeDiagnostic, controlConnected: () => connector.controlConnected() });
   const connector = await buildConnector(config, (error) => {
     shutdown.arm(true);
     budget.attempt(() => writeLine(process.stderr, `${error.name}: ${error.message}`));
     announceStopped();
   }, undefined, nodeLockProvider, codexAppServer, process.env, modelGateway, budget,
-    { githubRelayRoute: () => githubRelayRoute, onMoveQuestion: () => { void moveRecords.asked(); }, ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
+    { githubRelayRoute: () => githubRelayRoute, onMoveQuestion: () => { void moveRecords.asked(); }, onMoveDisconnect: () => { void moveRecords.resume(); },
+      ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
       ...(windows ? { windowsGitHubReady: () => windowsGitHubReady } : {}) });
   let stopPipe: WindowsStopListener | undefined;
   const shutDown = (signal: string): void => {

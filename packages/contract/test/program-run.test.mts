@@ -7,11 +7,32 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { JOURNAL_REPLACE_DELAYS_MS, readRunJournal, saveRunJournal, setJournalDirection, writeRunJournalAtomically } from "../src/run-journal.ts";
 import { endedMoveOf } from "../src/fleet/role-number.ts";
+import { nodeConfigWriteOperations } from "../src/config-writer.ts";
 import { readEndedMoveSync, readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "../src/host-record.ts";
-import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "../src/program-run.ts";
+import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, saveReceivedMoveEnd, type ProgramRun } from "../src/program-run.ts";
 
 const START = "2027-01-15T18:30:00.000Z";
 const LATER = "2027-01-15T18:31:00.000Z";
+
+void test("the new host keeps its Update hold until the final journal reads back", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const entry = await recordOpenMove({ role: "host", machine: "new", previousMachine: "old", at: START, by: "operator", how: "button" }, environment);
+  await recordMoveOutcome(entry, "started", environment);
+  const done = { ...entry, outcome: "done" } as const;
+  const announced = { role: done.role, number: done.number, machine: done.machine, at: done.at, outcome: done.outcome };
+  assert.equal(await followEndedMove(announced, environment, undefined, "new"), false);
+  const journal: ProgramRun = { version: 1, run: "role-move", id: "host-1", startedAt: START, recordAt: START, direction: "forward", end: "completed",
+    steps: [{ name: "done", state: "finished", at: LATER, reason: null }], reason: null };
+  const lostWrite = { ...nodeConfigWriteOperations, commitReplacing: (temporary: string) => rm(temporary) };
+  await assert.rejects(saveReceivedMoveEnd(done, journal, environment, lostWrite), /did not read back/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
+  assert.equal(readUpdatesHeldSync(environment), "moving");
+  await saveReceivedMoveEnd(done, journal, environment);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "done");
+  assert.equal(readUpdatesHeldSync(environment), undefined);
+});
 
 void test("a new run is refused while one of its kind is open or unreadable, and replaces an ended one", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));

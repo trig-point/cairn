@@ -1,10 +1,17 @@
-import { resolveFleetStatePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { loadConfig, resolveFleetStatePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import { isSameMove, readHostStanding, readRecordEntries, readRunningMove } from "@cairn/contract/host-record";
 import { heardRemoteMoveProgram, moveProgramReportSchema, readProgramRun, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
 import { isMoveReplaced, moveAnswerMessageSchema, readHostMove, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, writeHostMove, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
-import { RevocableMachineRegistry } from "./connector-uplink/registry.ts";
+import { machineSecretHash, RevocableMachineRegistry } from "./connector-uplink/registry.ts";
+import { readMachineRegistryCredential } from "./connector-uplink/registry-reload.ts";
+
+type RecoveryConfig = {
+  daemon: Pick<CairnConfig["daemon"], "nodeId">;
+  sidecar: Pick<CairnConfig["sidecar"], "fleet" | "helloTimeoutMilliseconds">;
+  connector?: CairnConfig["connector"];
+};
 
 export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; awaitsReply?: true; take(answer: string): Promise<unknown> }>;
 /** Undefined for a machine that takes no part in an open move. */
@@ -29,21 +36,48 @@ export async function hostMoveRecovery(nodeId: string, environment: ConfigEnviro
   const entry = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
   return entry?.previousMachine === nodeId && (entry.outcome === "open" || entry.outcome === "started")
-    && journal.kind === "run" && journal.run.end === null && journal.run.id === `host-${String(entry.number)}` ? entry : undefined;
+    && journal.kind === "run" && journal.run.end === null && journal.run.id === `host-${String(entry.number)}`
+    && journal.run.recordAt === entry.at ? entry : undefined;
+}
+
+async function committedStandby(config: RecoveryConfig, machine: string, environment: ConfigEnvironment) {
+  const snapshot = await readRegistrySnapshot(resolveFleetStatePath(config.sidecar.fleet?.statePath, environment));
+  if (snapshot.kind !== "present") throw new Error(`Cannot read the machine registry for move recovery (${snapshot.kind}).`);
+  const [row, duplicate] = config.sidecar.fleet?.machines.filter(candidate => candidate.nodeId === machine) ?? [];
+  const committed = snapshot.snapshot.admitted.find(row => row.nodeId === machine);
+  if (row === undefined || duplicate !== undefined || committed === undefined) throw new Error("Cannot confirm the standby's committed credential.");
+  const configured = await readMachineRegistryCredential(row.credentialPath);
+  if (configured.nodeId !== machine || machineSecretHash(configured.secret) !== committed.secretHash
+    || snapshot.snapshot.revokedHashes.includes(committed.secretHash)) throw new Error("The standby's credential differs from the committed registry.");
+  return { snapshot: snapshot.snapshot, committed };
 }
 
 /** The old host can still answer its move after a restart, without opening a host store or browser route. */
-export async function startHostMoveRecovery(config: CairnConfig, environment: ConfigEnvironment, report: (line: string) => void) {
+export async function startHostMoveRecovery(config: RecoveryConfig, environment: ConfigEnvironment, report: (line: string) => void,
+  readConfig: () => Promise<RecoveryConfig> = () => loadConfig({ environment })) {
   const nodeId = config.daemon.nodeId;
   const uplink = config.sidecar.fleet?.uplink ?? config.connector?.uplink;
-  if (uplink === undefined || (await readHostStanding(environment, nodeId)).kind === "fault" || await hostMoveRecovery(nodeId, environment) === undefined) return undefined;
-  const snapshot = await readRegistrySnapshot(resolveFleetStatePath(config.sidecar.fleet?.statePath, environment));
-  if (snapshot.kind !== "present") throw new Error(`Cannot read the machine registry for move recovery (${snapshot.kind}).`);
+  const entry = await hostMoveRecovery(nodeId, environment);
+  if (uplink === undefined || entry === undefined || (await readHostStanding(environment, nodeId)).kind === "fault") return undefined;
+  const { snapshot, committed } = await committedStandby(config, entry.machine, environment);
+  const stillStandby = async (peer: string) => {
+    const active = await hostMoveRecovery(nodeId, environment);
+    if (active?.machine !== peer || !isSameMove(active, entry)) return false;
+    const seen = await committedStandby(await readConfig(), peer, environment);
+    return seen.committed.secretHash === committed.secretHash && seen.committed.credentialGeneration === committed.credentialGeneration;
+  };
   const { ConnectorUplinkServer } = await import("./connector-uplink/server.ts");
   const route = createMoveRecordRoute(environment);
   return ConnectorUplinkServer.start({ bindHost: uplink.bindHost, port: uplink.port,
-    verifier: new RevocableMachineRegistry(snapshot.snapshot), moveRecordOnly: true, helloTimeoutMs: config.sidecar.helloTimeoutMilliseconds,
-    onDiagnostic: report, moveRecord: async (peer, program) => !program && (await hostMoveRecovery(nodeId, environment))?.machine === peer ? route(peer) : undefined });
+    verifier: new RevocableMachineRegistry({ ...snapshot, admitted: [committed] }), moveRecordOnly: true, helloTimeoutMs: config.sidecar.helloTimeoutMilliseconds,
+    onDiagnostic: report, moveRecord: async (peer, program) => {
+      if (program || !await stillStandby(peer)) return undefined;
+      const turn = await route(peer);
+      return turn === undefined ? undefined : { ...turn, async take(answer) {
+        if (!await stillStandby(peer)) throw new Error("The standby no longer owns the recovery turn.");
+        return turn.take(answer);
+      } };
+    } });
 }
 
 export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeId?: string): MoveRecordRoute {
@@ -71,14 +105,15 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
         if (latest.role !== "host" || latest.machine !== localNodeId) throw new Error("This is not the host receiving that move.");
         if (report.kind === "read") return entries;
         const { plan } = report;
-        if (plan !== undefined && (plan.role !== "host" || plan.from.nodeId !== nodeId || plan.to.nodeId !== localNodeId || plan.madeAt > latest.at)) {
+        if (plan !== undefined && (plan.role !== "host" || plan.from.nodeId !== nodeId || plan.to.nodeId !== localNodeId || Date.parse(plan.madeAt) > Date.parse(latest.at))) {
           throw new Error("The plan does not fit the move outcome.");
         }
         await underMoveRunLock(environment, async () => {
           await saveReceivedMoveEnd(report.entry, report.journal, environment);
-          if (plan === undefined) return;
-          const current = await readHostMove(environment);
-          if (current === undefined || current.plan.madeAt < plan.madeAt) await writeHostMove({ plan, seenAt: latest.at }, environment);
+          if (plan !== undefined) {
+            const current = await readHostMove(environment);
+            if (current === undefined || Date.parse(current.plan.madeAt) < Date.parse(plan.madeAt)) await writeHostMove({ plan, seenAt: latest.at }, environment);
+          }
         });
         return undefined;
       },
@@ -89,7 +124,8 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
     const asked = await readMoveQuestion(environment);
     const backed = reading.kind === "run" && reading.run.end === "went-back" && asked?.save?.role === "host"
       && reading.run.id === `host-${String(asked.save.number)}` && asked.save.entries.some(entry =>
-        entry.role === "host" && entry.number === asked.save?.number && entry.machine === nodeId && entry.previousMachine === localNodeId && entry.outcome === "went-back");
+        entry.role === "host" && entry.number === asked.save?.number && entry.at === reading.run.recordAt
+        && entry.machine === nodeId && entry.previousMachine === localNodeId && entry.outcome === "went-back");
     if (!backed && !(await readMoveMachines(environment)).includes(nodeId)) return undefined;
     if (reading.kind !== "run" || isMoveReplaced(reading.run.id, await readRecordEntries(environment))) return nothingAsked;
     if (asked?.machine !== nodeId || (await readMoveAnswer(environment))?.question === asked.question) return nothingAsked;
