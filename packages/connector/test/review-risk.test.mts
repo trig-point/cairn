@@ -143,7 +143,9 @@ void test("readiness risk isolates pull requests sharing a commit and preserves 
   const read = async (asked: MergeReviewsInput["pullRequests"] = asks) => {
     const reply = await host.send({ name: "host_merge_reviews", arguments: { pullRequests: asked } });
     assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true);
-    return (JSON.parse((reply.result.content[0] as { text: string }).text) as { risk?: { state: string; level?: string } }[]).map(({ risk }) => risk);
+    const body = reply.result.content[0]?.text;
+    assert.ok(typeof body === "string");
+    return (JSON.parse(body) as { risk?: { state: string; level?: string } }[]).map(({ risk }) => risk);
   };
   assert.deepEqual(await read(withoutBase), [undefined, undefined]);
   assert.equal(host.github.asked.length, 0);
