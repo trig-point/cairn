@@ -20,7 +20,8 @@ import { geminiModelMismatch, hasGeminiStartupFooter, parseGeminiModelAndEffort,
 import type { NewGeminiStart } from "../fleet-gateway-follower.ts";
 import { ConfigPublicationError } from "@cairn/contract/config-writer";
 import type { ReviewRoundCheckpointQuery } from "../review-round-checkpoint.ts";
-import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isStartRefusalCause, mayBeOpenCause, type StartRefusalCause } from "@cairn/contract/fleet";
+import { gatewayGeminiModelListed } from "../launch-models.ts";
+import { EXPECTED_REPOSITORY_REFUSALS, GEMINI_GATEWAY_MODELS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, geminiModelUnlistedCause, isGeminiModelUnlistedCause, isStartRefusalCause, mayBeOpenCause, type StartRefusalCause } from "@cairn/contract/fleet";
 import type { TerminalCloseActionPayload, TerminalCloseActionResult, TerminalListActionPayload, TerminalListActionResult, TerminalOpenActionPayload, TerminalOpenActionResult, TerminalPaneRef } from "@cairn/contract/fleet";
 import type { TerminalRunActionPayload, TerminalRunActionResult, TerminalRunReadActionPayload, TerminalRunReadActionResult } from "@cairn/contract/fleet";
 import { commandShell, readTerminalRun, shellNameOf, terminalRunLine, terminalRunShellOf, type TerminalRunShell } from "./terminal-run.ts";
@@ -1217,7 +1218,7 @@ function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorA
   if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT
     || reason.cause?.startsWith("Paid key "))) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
-    && Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause)) return reason.cause;
+    && (Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause) || isGeminiModelUnlistedCause(reason.cause))) return reason.cause;
   if (reason.code === "gateway-unreachable") {
     const name = kind.slice(0, 1).toUpperCase() + kind.slice(1);
     return reason.cause === GATEWAY_CONFIGURATION_CAUSE ? `${name} gateway route missing or invalid` : `${name} gateway unavailable`;
@@ -5599,11 +5600,25 @@ export class ActionExecutor {
         this.onDiagnostic("Switch check failed: modelNotServed", safeErrorName(error));
         throw switchRefusal("modelNotServed");
       }
+      await this.requireInstalledGatewayModel(named);
       return;
     }
     const listed = await this.switchCheck("modelsUnread", async () => await this.geminiModels?.());
     if (listed === undefined) throw switchRefusal("modelsUnread");
     if (!listed.includes(named) && (effort === null || !listed.includes(`${model}-${effort}`))) throw switchRefusal("modelNotServed");
+  }
+
+  private async requireInstalledGatewayModel(model: string | undefined): Promise<void> {
+    if (model === undefined) return;
+    const listed = await this.geminiModels?.().catch((error: unknown) => {
+      this.onDiagnostic("Could not read the installed agy models", safeErrorName(error));
+      return undefined;
+    });
+    if (listed === undefined) {
+      this.onDiagnostic(`agy models unavailable; checking ${model} against the Gemini gateway list only`);
+      return;
+    }
+    if (!gatewayGeminiModelListed(model, listed)) throw geminiLaunchRefused(geminiModelUnlistedCause(model));
   }
 
   private geminiSwitchRoute(paneId: string, sessionId: string): ManagedRoute | undefined {
@@ -5635,7 +5650,7 @@ export class ActionExecutor {
     const listed = gemini ? "agy" : owner.agentKind;
     if (others.some((row) => row.name === name)) throw switchRefusal("nameTaken");
     if (others.some((row) => row.agent_session?.agent === listed && row.agent_session.value === sessionId)) throw switchRefusal("twoPanes");
-    if (gemini) await this.checkGeminiSwitch(entry, saved, cwd, name);
+    if (gemini) await this.checkGeminiSwitch(entry, saved, cwd, name, owner.launchSettings);
     else if (codex) await this.checkCodexSwitch(entry, saved, cwd, name, owner);
     else await this.checkSwitchRoute(entry, saved, cwd);
     // Outside the check below, so a refusal keeps its own reason before the session ends.
@@ -5801,9 +5816,10 @@ export class ActionExecutor {
   }
 
   /** The route the start will take, asked while the agent still runs. */
-  private async checkGeminiSwitch(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
+  private async checkGeminiSwitch(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string,
+    settings: SavedLaunchSettings | undefined): Promise<void> {
     this.checkGeminiSwitchRoute(saved);
-    await this.checkGeminiSwitchStart(entry, saved, cwd, name);
+    await this.checkGeminiSwitchStart(entry, saved, cwd, name, settings);
   }
 
   private checkGeminiSwitchRoute({ home, sessionId, expectedRoute }: SavedSwitch): void {
@@ -5842,7 +5858,8 @@ export class ActionExecutor {
   }
 
   /** Asks what a Gemini start would refuse on, so that nothing ends which could not be started again. */
-  private async checkGeminiSwitchStart(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
+  private async checkGeminiSwitchStart(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string,
+    settings: SavedLaunchSettings | undefined): Promise<void> {
     const { home: { paneId }, sessionId, permissionMode } = saved;
     const payload: AgentStartActionPayload = { kind: "gemini", name, paneId, resumeSessionId: sessionId, workingDirectory: cwd,
       permissionMode, args: [] };
@@ -5855,6 +5872,10 @@ export class ActionExecutor {
     try {
       await this.switchCheck("signIn", async () => await this.checkGeminiProgram(entry, route));
       if (saved.launch !== undefined) await this.checkGeminiSwitchModel(saved.launch.to, route.childEnv !== undefined);
+      else if (route.childEnv !== undefined) {
+        const effective = resumedModelAndEffort("gemini", replayedSettings(settings), settings, { newer: false });
+        if (effective.model !== undefined) await this.checkGeminiSwitchModel({ model: effective.model, effort: effective.effort ?? null }, true);
+      }
       // A separate agy answers this, which takes seconds: the last look at the screen comes after.
       const held = await this.switchCheck("conversationUnreadable", async () => await this.checkResume(entry, { kind: "gemini",
         sessionId, workingDirectory: folder, gatewayRoute: route.childEnv === undefined ? undefined : route }));
@@ -6731,7 +6752,7 @@ export class ActionExecutor {
     request = entry.request = await this.withSavedLaunch(entry, request, resume, { newResumePane, local, pinned });
     const launchFlags = buildLaunchFlags(request.payload);
     if (!launchFlags.accepted) throw new ActionRefusalError("invalid-payload", launchFlags.reason);
-    requireGatewayModel(asksGateway, launchFlags.flags);
+    await this.requireInstalledGatewayModel(requireGatewayModel(asksGateway, launchFlags.flags));
     await this.placeRole(entry, request.payload, resume);
     const github = await this.githubLaneDecision(entry, request.payload.workingDirectory, resume);
     requireSameRepository(request.payload.expectedRepository, github);
@@ -10908,12 +10929,12 @@ function startFolderLine(target: Readonly<{ startFolder?: string; sessionId: str
 }
 
 /** Refused before a session exists: the gateway would fail every turn of a model it lacks. */
-function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): void {
+function requireGatewayModel(asksGateway: boolean, flags: readonly string[]): string | undefined {
   const named = flags.indexOf("--model");
   if (!asksGateway || named === -1) return;
   const model = flags[named + 1];
   const served: readonly (string | undefined)[] = GEMINI_GATEWAY_MODELS;
-  if (served.includes(model)) return;
+  if (served.includes(model)) return model;
   throw geminiLaunchRefused(GEMINI_GATEWAY_REFUSALS["model-not-served"]);
 }
 

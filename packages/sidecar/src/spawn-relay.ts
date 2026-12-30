@@ -1,3 +1,4 @@
+import { GEMINI_REFUSED_FAILURE } from "./spawn/start-refusal-codes.ts";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { ReservationRefused, StartDispatched } from "./spawn/reservations.ts";
 import { isSlashPrompt, isValidAgentName, prependPromptSenderLine, roleForAgentName, type AgentRole, type AgentSpawnManagedMessage, type AgentSpawnPlacementMessage, type AgentSpawnedMessage, type AgentStateMessage, type DirectorSnapshot, type PromptSender, type ServerMessage, orchestratorStartRefusal } from "@cairn/contract";
@@ -8,7 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { LANE_CANARY_FOLDER, LANE_CANARY_NAME, startOnlyFailure } from "@cairn/connector";
 import { isProfileSpawnRefusal, SPAWN_PERSON_GATE_REASONS, SPAWN_RELAY_TIMEOUT_MS,
   type ConnectorAgentSpawnFrame, type SpawnRelayReply, type SpawnStartupReason as StartupReason,
-  SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
+  SIGN_IN_START_REFUSALS, GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, isMayBeOpenCause, isGeminiModelUnlistedCause, type AgentProfileIdentity, type ProfileSpawnRefusal, type SpawnProfile } from "@cairn/contract/fleet";
 import { checkSpawnProfile, type ReadSpawnProfile } from "./connector-uplink/agent-profile.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { DISPATCH_UNCONFIRMED, NOT_DISPATCHED, relaySpawnFailureText, spawnErrorDetails,
@@ -261,7 +262,7 @@ function startupTimedOut(cause: unknown, sent: boolean, timeout: AbortSignal, so
 export type LostBrief = "started-not-delivered" | "delivery-unconfirmed";
 
 // Reported as a refusal even when the pane stays: no launch was written, the agent has exited, or an unended gemini-model-mismatch still runs in the pane.
-const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set(["mcp-list-unavailable", "codex-version-mismatch", "gemini-model-mismatch", "session-not-found", "codex-sign-in-expired", "ticket-waits"]);
+const CONFIRMED_START_REFUSALS: ReadonlySet<string> = new Set([GEMINI_REFUSED_FAILURE, "mcp-list-unavailable", "codex-version-mismatch", "gemini-model-mismatch", "session-not-found", "codex-sign-in-expired", "ticket-waits"]);
 const MANAGED_SIGN_IN_REFUSALS: ReadonlySet<string> = new Set(SIGN_IN_START_REFUSALS);
 
 // An earlier start may have been dispatched, so its repeat must not say that nothing was.
@@ -295,7 +296,7 @@ function missingRefusal(team: string | undefined, parent: string | undefined): S
 
 function relayErrorText(message: string, dispatch: string): string {
   // A gateway refusal, or a conversation that may be open, is one sentence a person reads, with nothing added to it.
-  if ([...Object.values<string>(GEMINI_GATEWAY_REFUSALS), ...Object.values<string>(MUSE_GATEWAY_REFUSALS)].includes(message) || isMayBeOpenCause(message)) return message;
+  if ([...Object.values<string>(GEMINI_GATEWAY_REFUSALS), ...Object.values<string>(MUSE_GATEWAY_REFUSALS)].includes(message) || isMayBeOpenCause(message) || isGeminiModelUnlistedCause(message)) return message;
   const failure = spawnErrorDetails(message, dispatch);
   const fit = failure.message.length <= 4096 - failure.dispatch.length - 3
     ? failure.message : failure.message.slice(0, 4096 - failure.dispatch.length - 3);

@@ -101,6 +101,7 @@ import { CORPUS_WIRE_READ_TOOL_NAMES, typedCorpusDocumentSchema, type CorpusWire
 import { isPaneReadCoverage, type PaneReadCoverage } from "../pane-read-coverage.ts";
 import type { EncodedPromptAttachment } from "../prompt-attachments.ts";
 import {
+  GEMINI_GATEWAY_MODELS,
   GATEWAY_KEY_REFUSAL_CODES,
   isGatewayKey,
   isGatewayKeyFingerprint,
@@ -700,7 +701,11 @@ export const mayBeOpenCause = (agent: string) => `May be open in ${agent}.` as c
 const MAY_BE_OPEN_PATTERN = /^May be open in [A-Za-z0-9._:-]{1,64}\.$/u;
 export const isMayBeOpenCause = (cause: string): boolean => MAY_BE_OPEN_PATTERN.test(cause);
 
-export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause> | ReturnType<typeof mayBeOpenCause>;
+export const geminiModelUnlistedCause = (model: string) => `Installed agy does not list ${model}.` as const;
+const UNLISTED_GEMINI_MODEL_CAUSES: ReadonlySet<string> = new Set(GEMINI_GATEWAY_MODELS.map(geminiModelUnlistedCause));
+export const isGeminiModelUnlistedCause = (cause: string): cause is ReturnType<typeof geminiModelUnlistedCause> => UNLISTED_GEMINI_MODEL_CAUSES.has(cause);
+
+export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause> | ReturnType<typeof mayBeOpenCause> | ReturnType<typeof geminiModelUnlistedCause>;
 
 const allowedStartRefusalCauses: ReadonlySet<string> = new Set(START_REFUSAL_CAUSES);
 
@@ -727,7 +732,7 @@ export function paidModelCause(name: string, answer: "not-served" | "unreadable"
 }
 
 export function isStartRefusalCause(cause: string): cause is StartRefusalCause {
-  return allowedStartRefusalCauses.has(cause) || isMayBeOpenCause(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
+  return allowedStartRefusalCauses.has(cause) || isMayBeOpenCause(cause) || isGeminiModelUnlistedCause(cause) || /^This conversation runs on paid key [a-z0-9-]{1,32}\.$/u.test(cause)
     || /^Paid key [a-z0-9-]{1,32} (?:does not serve that model|could not be asked for its models)\.$/u.test(cause);
 }
 

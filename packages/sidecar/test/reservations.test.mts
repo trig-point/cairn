@@ -1019,6 +1019,20 @@ void test("accepted exit replies and stays durable when another session is in th
   } finally { pool.close(); }
 });
 
+void test("CLI replay marks an interrupted start ended only with proof of no launch", async () => {
+  const { pool, logical, start } = readyReplayFixture(null);
+  try {
+    const replay = (isCurrent: boolean) => pool.readManaged(logical, caller)!.replay(() => Promise.resolve({
+      outcome: { kind: "bound", pane: binding, start: "revoked", settlement: { kind: "no-write", attemptId: start.id } },
+      isCurrent: () => isCurrent,
+    }));
+    assert.equal((await replay(false)).ended, undefined);
+    const settled = { nodeId, refusal: "Start stopped before launch", ended: true };
+    assert.deepEqual(await replay(true), settled);
+    assert.deepEqual(await pool.readManaged(logical, caller)!.replay(), settled);
+  } finally { pool.close(); }
+});
+
 void test("a running proof vetoes release after Fleet empties during the read", async () => {
   const { pool, logical, start, observeReady, replay, read } = readyReplayFixture(null);
   try {
