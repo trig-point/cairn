@@ -376,7 +376,8 @@ function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullReque
   const { headReading, roundsFor } = reading;
   const headDiff = asked.mergeBase !== undefined && asked.headFiles !== undefined ? { mergeBase: asked.mergeBase, files: asked.headFiles } : undefined;
   const question = { ...asked, pr: number, moved: receipt?.moved ?? [], headDiff };
-  const selected = selectBasis(question, reading, receipt?.headDiff === undefined ? undefined : receipt.reviewed);
+  const previouslyReviewed = receipt?.headDiff !== undefined && receipt.headDiff.mergeBase === asked.mergeBase ? receipt.reviewed : undefined;
+  const selected = selectBasis(question, reading, previouslyReviewed);
   const basis = completeBasis(question, selected, stored.repository);
   const reviewed = selected.kind === "selected" ? selected.reviewed : selected.kind === "not-needed" ? head : undefined;
   const after = reviewed === undefined ? undefined : reviewed === head ? headReading.reviewAt : reading.count(reviewed).reviewAt;

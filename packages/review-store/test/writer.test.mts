@@ -2321,6 +2321,8 @@ void test("read-only readiness replay keeps the round that was active at merge t
       corroboratedBy: [], critical: true, assessment: "accepted", touches: ["concurrency"] }] });
   assert.equal(later.status, "recorded", JSON.stringify(later));
   sql.prepare("UPDATE review_round SET recorded_at = CASE WHEN round_key = ? THEN ? ELSE ? END").run(roundKey, before, after);
+  assert.equal(call("review_run_record", panelRun({ runId: "unadjudicated", commit: "d".repeat(40), seats,
+    pullRequest: { repository, number: 9 } })).status, "recorded");
   sql.prepare("UPDATE review_panel_run SET received_at = ?").run(before);
   writer.recordRiskAnswer({ repository, commit: head, pr: number, base: "main", mergeBase,
     scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version, cutOff: before, answeredAt: "2027-12-31T00:00:00.000Z",
@@ -2331,24 +2333,26 @@ void test("read-only readiness replay keeps the round that was active at merge t
     scope: { pr: number, targetBranch: "main", mergeBase } };
   writer.recordRiskAnswer(scoped);
   const textHead = "e".repeat(40);
-  writer.recordRiskAnswer({ repository, commit: textHead, pr: 8, base: "main", mergeBase,
+  writer.recordRiskAnswer({ repository, commit: textHead, pr: 8, base: "", mergeBase,
     scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version, cutOff: before, answeredAt: before,
     askedBy: "recording", level: "none", answer: { reasons: ["harmless-text"], causes: [] } });
   writer.recordRiskAnswer({ ...scoped, commit: textHead, pr: 8, scope: { ...scoped.scope, pr: 8 },
     level: "full", answer: { reasons: ["ordinary"], causes: [], fromHead: true } });
   const copy = new DatabaseSync(sql.location()!, { readOnly: true });
   try {
-    const [atMerge, afterMerge, text, noData, beforeScoped] = replayReadiness(copy, [
+    const [atMerge, afterMerge, text, noData, beforeScoped, unadjudicated] = replayReadiness(copy, [
       { repository, number, head, mergeBase, targetBranch: "main", mergedAt },
       { repository, number, head, mergeBase, targetBranch: "main", mergedAt: "2028-01-04T00:00:00.000Z" },
       { repository, number: 8, head: textHead, mergeBase, targetBranch: "main", mergedAt },
       { repository, number, head: "f".repeat(40), mergeBase, targetBranch: "main", mergedAt },
       { repository, number, head, mergeBase, targetBranch: "main", mergedAt: "2027-12-31T12:00:00.000Z" },
+      { repository, number: 9, head: "d".repeat(40), mergeBase, targetBranch: "main", mergedAt },
     ]);
     assert.deepEqual([atMerge?.bucket, atMerge?.achieved, atMerge?.usableCount], ["oversized", "full", 3]);
     assert.deepEqual([afterMerge?.bucket, afterMerge?.achieved], ["undersized", "full"]);
     assert.deepEqual([atMerge?.required, beforeScoped?.required, text?.required], ["quick", "none", "none"]);
     assert.deepEqual([text?.bucket, noData?.bucket], ["exact", "no-data"]);
+    assert.deepEqual([unadjudicated?.bucket, unadjudicated?.achieved], ["no-data", "full"]);
   } finally { copy.close(); }
 });
 
@@ -3040,6 +3044,15 @@ void test("a repair receipt counts for one head, is never the author's, and ends
     sql.prepare("UPDATE review_repair_receipt SET body_json = json_set(body_json, '$.targetBranch', 'release', '$.receivedAt', ?) WHERE pr = ?")
       .run("2099-01-01T00:00:00.000Z", asked.pr);
     assert.equal(replayReadiness(sql, [{ ...pull, mergedAt }])[0]?.bucket, "no-data");
+    sql.prepare("UPDATE review_repair_receipt SET body_json = json_set(body_json, '$.targetBranch', 'main') WHERE pr = ?").run(asked.pr);
+    sql.prepare("UPDATE review_round SET payload_json = json_set(payload_json, '$.findings', json('[]')) WHERE correlation_id = ?").run(correction.correlationId);
+    const newBase = "d".repeat(40);
+    assert.equal(call("review_run_record", panelRun({ runId: "clean-head", commit: head, mergeBase: newBase, seats: passing,
+      pullRequest: { repository: asked.repository, number: asked.pr } })).status, "recorded");
+    assert.equal(call("review_record", { ...round, correlationId: "clean-head", targetRef: head, findings: [],
+      runs: [{ machine: "one", runId: "clean-head" }] }).status, "recorded");
+    const [clean] = reader.queryMergeReviews({ pullRequests: [{ ...pull, mergeBase: newBase }] });
+    assert.deepEqual([clean?.headCount.result, clean?.repair.result, clean?.basis?.reviewed], ["passed", "not-needed", head]);
   } finally { reader.close(); }
   // A head with runs of its own answers for itself.
   const own = "9".repeat(40);

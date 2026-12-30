@@ -36,6 +36,9 @@ void test("harmless text keeps serious findings and unread repair stops", () => 
     assert.equal(answer.answer, "waits");
     assert.ok(kinds(answer).includes(expected));
   }
+  const covered = { ...repaired, risk: { ...risk, reasons: [...risk.reasons] },
+    headCount: { ...absent, result: "findings-not-recorded" as const } };
+  assert.equal(mayMerge({ ...base, review: read(covered) }).answer, "may-merge");
   const basis = { ...repaired.basis!, size: "quick" as const, fullMissing: ["reader still needed"] };
   const shortfall = mayMerge({ ...base, review: read({ ...repaired, basis }) }).reasons.at(-1)?.shortfall;
   assert.deepEqual(shortfall?.deficits, basis.fullMissing);

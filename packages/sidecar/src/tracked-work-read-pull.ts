@@ -84,11 +84,9 @@ function compareVerifiedHead(first: VerifiedHead, last: VerifiedHead, background
   if (head !== current.head || base !== current.base) {
     return { kind: "changed" as const, firstCommit: head, lastCommit: current.head, firstBranch: base, lastBranch: current.base };
   }
-  const state = current.state ?? first.value.state;
   return {
     kind: "verified" as const,
     reuseReview: baseTip === current.baseTip && (background === undefined || background.review.value.baseTip === current.baseTip),
-    fields: { ...(state === undefined ? {} : { state }), ...(current.baseTip && { baseTip: current.baseTip }) },
   };
 }
 const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
@@ -153,6 +151,11 @@ async function pullChecks(github: GitHub, options: Options, address: HeadReading
     address, required.kind === "read" ? { checks: required.value } : { failure: required.reason }, ownApp,
   );
   return answer.answer === "list-not-read" ? notRead(answer.reason) : read(answer, now().toISOString());
+}
+
+function verifiedFields({ state, baseTip }: HeadReading, previousState: string | undefined) {
+  const currentState = state ?? previousState;
+  return { ...(currentState !== undefined && { state: currentState }), ...(baseTip && { baseTip }) };
 }
 
 function verifyReread(pinned: VerifiedHead, verified: Fact<HeadReading>) {
@@ -325,7 +328,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
         headReadAt: first.readAt, required, checks: currentChecks, review: currentReview, ownCheckAppId: ownApp, lifts,
       });
       const result: FreshPullReading = {
-        kind: "reading", repository: present, ...verification.fields,
+        kind: "reading", repository: present, ...verifiedFields(verified.value, last.value.state ?? address.state),
         commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: verified.readAt,
         required, checks: currentChecks, review: displayReview(currentReview), ticket: ticketFact,
         mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,

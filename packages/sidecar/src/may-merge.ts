@@ -114,6 +114,8 @@ function reviewReasons(fact: Input["review"]): Reason[] {
   const details = reviewDetails(review);
   const problem = reviewProblem(review, details.unrecordedRuns.length);
   const serious = review.findings.filter((finding) => finding.declaredWrong === undefined && isOpenAndSerious(finding));
+  const receipt = passingReceipt(review);
+  const unanswered = serious.filter((finding) => !receipt?.findings.some((covered) => sameFinding(covered, finding)));
   // Never hide an unread repair check behind a liftable review or serious-findings stop.
   const unreadRepair: Reason[] = repair.result === "not-read"
     ? [{ kind: "repair-check", missing: `Could not read the repair check (${repair.cause})`, owner: "orchestrator", ...details, findings: [] }]
@@ -121,11 +123,9 @@ function reviewReasons(fact: Input["review"]): Reason[] {
   if (problem !== undefined) {
     return [{
       kind: "review", reviewState: problem.state, missing: problem.missing, owner: "pull-request-agent",
-      ...details, findings: serious.map(findingDetails),
+      ...details, findings: unanswered.map(findingDetails),
     }, ...unreadRepair];
   }
-  const receipt = passingReceipt(review);
-  const unanswered = serious.filter((finding) => !receipt?.findings.some((covered) => sameFinding(covered, finding)));
   if (unanswered.length > 0) {
     return [{
       kind: "serious-findings", missing: "Answer the open serious findings", owner: "pull-request-agent",

@@ -51,6 +51,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean; headCommit?: string; targetBranch?: string; pullNumber?: number;
   baseTips?: readonly [string, string, string?];
   conflictAfterVerification?: boolean;
+  closedOnFinalRead?: boolean;
   lifts?: LiftedStopStore; onReading?: (repository: string, number: number, reading: FreshPullReading) => void } = {}) {
   const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
@@ -103,7 +104,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       verified.resolve();
       if (options.holdVerification) await releaseVerification.promise;
     }
-    return { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && final ? OTHER : currentHead,
+    return { nameWithOwner: REPO, pullRequest: { state: options.closedOnFinalRead && heads > 2 ? "CLOSED" : "OPEN", headRefOid: options.changed && final ? OTHER : currentHead,
       baseRefName: options.retargeted && final ? "next" : currentBranch, baseRefOid: heads > 2 ? baseTips[2] ?? baseTips[1] : baseTips[final ? 1 : 0] } };
   };
   const answerRules = async (signal: AbortSignal | null | undefined) => {
@@ -220,8 +221,9 @@ void test("two asked reads displace the background read without an interactive b
 
 void test("a target advance rereads conflict checks and rejects a second move", async (context) => {
   const baseTips = ["d".repeat(40), "e".repeat(40), "f".repeat(40)] as const;
-  const conflict = await fixture(context, { baseTips: [baseTips[0], baseTips[1]], conflictAfterVerification: true, omitLinear: true }).read();
+  const conflict = await fixture(context, { baseTips: [baseTips[0], baseTips[1]], conflictAfterVerification: true, closedOnFinalRead: true, omitLinear: true }).read();
   assert.equal(conflict.kind, "reading");
+  assert.equal(conflict.state, "CLOSED");
   assert.deepEqual(conflict.mayMerge.reasons.map(({ kind }) => kind), ["conflict"]);
   const movedAgain = await fixture(context, { baseTips, omitLinear: true }).read();
   assert.deepEqual(movedAgain, { kind: "not-read", reason: "The target moved while rereading the checks" });

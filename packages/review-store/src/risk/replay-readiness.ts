@@ -14,9 +14,10 @@ export function replayReadiness(database: DatabaseSync, merges: readonly Merge[]
   return merges.map(({ mergedAt, ...pull }) => {
     const at = Date.parse(mergedAt);
     const matching = risks.filter((entry) => spell(entry.repository) === spell(pull.repository) && entry.pr === pull.number
-      && entry.commit === pull.head && entry.base === pull.targetBranch && entry.mergeBase === pull.mergeBase);
+      && entry.commit === pull.head && (entry.base === pull.targetBranch || entry.scope === undefined && entry.base === "")
+      && entry.mergeBase === pull.mergeBase);
     const eligible = matching.filter((entry) => entry.answer.fromHead !== true && Date.parse(entry.answeredAt) <= at);
-    const risk = eligible.find(({ scope }) => scope !== undefined) ?? eligible[0];
+    const risk = eligible.find(({ base }) => base === pull.targetBranch) ?? eligible[0];
     const need = requiredReviewLevel(risk === undefined ? undefined : { level: risk.level ?? undefined, reasons: [...risk.answer.reasons] },
       pull.mergeBase === undefined ? "historical merge base is missing" : undefined);
     const review = readMergeReviews(database, { pullRequests: [pull] }, requiredCompanies, mergedAt)[0]!;
@@ -26,8 +27,8 @@ export function replayReadiness(database: DatabaseSync, merges: readonly Merge[]
     const useBasis = sizeRank(basisSize ?? "neither") > sizeRank(headSize ?? "neither");
     const achieved = useBasis ? basisSize : headSize;
     const usableSize = useBasis ? basisSize : review.headCount.result === "passed" ? headSize : undefined;
-    const hasEvidence = pull.mergeBase !== undefined && (need.required === "none" || achieved !== undefined ||
-      (review.headCount.size !== undefined && review.headCount.result !== "findings-not-recorded" && review.basis === null));
+    const unadjudicated = review.headCount.result === "findings-not-recorded" && usableSize === undefined;
+    const hasEvidence = pull.mergeBase !== undefined && !unadjudicated && (need.required === "none" || achieved !== undefined);
     const delta = sizeRank(usableSize ?? "neither") - sizeRank(need.required);
     return {
       ...pull, mergedAt, required: need.required, ...(achieved && { achieved }),

@@ -425,12 +425,15 @@ void test("repositories take turns and an exhausted background share keeps their
 });
 
 void test("open-pull polling rotates a bounded set of comparisons", async (context) => {
-  const baseTip = "d".repeat(40);
-  const ids = Array.from({ length: 9 }, (_, index) => (index + 1).toString(16).repeat(40));
-  const world = await createWorld(context, () => pageReply(repository,
-    ids.map((head, index) => pullNode(index + 1, { head, baseTip, rollup: null }))));
+  const initialTip = "d".repeat(40);
+  let baseTip = initialTip;
+  const mergeBase = "e".repeat(40);
+  const ids = Array.from({ length: 11 }, (_, index) => (index + 1).toString(16).repeat(40));
+  const failed = ids.length;
+  const world = await createWorld(context, () => pageReply(repository, ids.map((head, index) =>
+    pullNode(index + 1, { head, baseTip: index + 1 === failed ? initialTip : baseTip, rollup: null }))));
   const compared: string[] = [];
-  const reviewed: number[] = [];
+  const batches: { number: number; mergeBase?: string; headFiles?: string[] }[][] = [];
   const store = world.openStore();
   const tool = (body: unknown) => ({ outcome: "tool-result" as const, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
   const loop = world.startLoop(store, undefined, null, {
@@ -438,27 +441,52 @@ void test("open-pull polling rotates a bounded set of comparisons", async (conte
     installed: () => Promise.resolve({ repositories: new Map(), incomplete: false }),
     reviews: (operation) => {
       if (operation.name !== "host_merge_reviews") return Promise.resolve(tool([repository]));
-      reviewed.push(...operation.arguments.pullRequests.map(({ number }) => number));
-      return Promise.resolve(tool(operation.arguments.pullRequests.map(passingReview)));
+      const { pullRequests } = operation.arguments;
+      assert.ok(Buffer.byteLength(JSON.stringify(operation.arguments)) <= 1_048_576);
+      batches.push(pullRequests);
+      return Promise.resolve(tool(pullRequests.map(passingReview)));
     },
     github: { freshSource: () => ({
       query: () => Promise.resolve({ failure: "fixture", record: false }),
       readBranch: () => Promise.resolve({ failure: "fixture" }),
       rest: (path) => {
-        compared.push(path.split("...")[1]!);
-        return Promise.resolve({ failure: "fixture" });
+        const [tip, commit] = path.split("/compare/")[1]!.split("...");
+        compared.push(commit!);
+        if (commit === ids.at(-1)) return Promise.resolve({ failure: "fixture" });
+        const length = commit === ids[2] ? 400_000 : 200_000;
+        return Promise.resolve({ body: { base_commit: { sha: tip }, merge_base_commit: { sha: mergeBase },
+          files: ids.slice(0, 3).includes(commit!) ? [{ filename: "界".repeat(length) }] : [] } });
       },
     }) },
-    readPull: () => Promise.resolve({ kind: "not-read", reason: "fixture" }),
+    readPull: (_repository, _number, _meter, input) => {
+      const { value, readAt } = input!.review;
+      return Promise.resolve({ kind: "reading", commit: value.head, branch: value.targetBranch,
+        ...(value.baseTip && { baseTip: value.baseTip }), headReadAt: readAt, verifiedAt: readAt,
+        required: { kind: "read", value: [], readAt }, checks: { kind: "read", value: { answer: "nothing-required" }, readAt },
+        review: { kind: "not-read", reason: "fixture" }, ticket: { kind: "not-read", reason: "fixture" }, mayMerge: goodAnswer });
+    },
   });
   await loop.settled();
-  assert.deepEqual(compared, ids.slice(0, 4));
-  assert.deepEqual(reviewed, [1, 2, 3, 4]);
-  store.observeReviews(repository, [{ number: 9, fingerprint: "prior" }], START);
-  store.saveAnswer(repository, 9, store.beginAnswer(repository, 9)!, goodAnswer, false, START);
+  assert.deepEqual(compared, ids);
+  assert.equal(batches.length, 2, "two 600 KB file lists must use separate requests");
+  const reviewed = batches.flat();
+  assert.deepEqual(reviewed.map(({ number }) => number), ids.slice(0, -1).map((_id, index) => index + 1));
+  assert.deepEqual(reviewed.slice(0, 3).map(({ headFiles, mergeBase: base }) => [headFiles?.length, base]),
+    [[1, mergeBase], [1, mergeBase], [undefined, mergeBase]]);
+  assert.equal(loop.answers(repository)?.pulls.filter(({ mayMerge }) => mayMerge?.answer === "may-merge").length, 10);
+  store.observeReviews(repository, [{ number: failed, fingerprint: "prior" }], START);
+  store.saveAnswer(repository, failed, store.beginAnswer(repository, failed)!, goodAnswer, false, START);
+  compared.length = 0;
+  batches.length = 0;
+  baseTip = "f".repeat(40);
   await world.stepTick(loop);
-  assert.deepEqual(compared, ids.slice(0, 8));
-  assert.equal(loop.answers(repository)?.pulls.find(({ number }) => number === 9)?.mayMerge?.answer, "may-merge");
+  assert.deepEqual(new Set(compared), new Set(ids));
+  assert.equal(batches.flat().length, 10);
+  assert.ok(world.diagnostics.includes("Pull request comparison failed"));
+  assert.equal(loop.answers(repository)?.pulls.filter(({ mayMerge }) => mayMerge?.answer === "may-merge").length, 11);
+  compared.length = 0;
+  await world.stepTick(loop);
+  assert.deepEqual(compared, [ids.at(-1)]);
 });
 
 void test("a stored target tip change fences an in-flight readiness answer", async (context) => {
