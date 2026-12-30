@@ -5783,7 +5783,7 @@ export class ActionExecutor {
       throw switchRefusal("unsupported");
     }
     if (await this.committedMuseSwitchMode(sessionId) === permissionMode) throw switchRefusal("sameMode");
-    this.checkMuseBypass({ kind: "muse", name, paneId, workingDirectory, permissionMode, args: [] });
+    this.checkMuseStart({ kind: "muse", name, paneId, workingDirectory, permissionMode, args: [] });
     const payload: AgentStartActionPayload = { kind: "muse", name, paneId, workingDirectory, resumeSessionId: sessionId,
       permissionMode, args: [] };
     const resolved = await this.switchCheck("signIn", async () => await this.resolveStartRoute(null, entry, payload, true, false));
