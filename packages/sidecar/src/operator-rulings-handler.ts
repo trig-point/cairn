@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { OperatorRulingRequestMessage, OperatorRulingResultMessage } from "@cairn/contract";
 import { CONTROL_CHARACTER_PATTERN } from "@cairn/contract/operator-ruling";
-import { normalizeTicketKey, type TrackedItem } from "@cairn/contract/tracked-work";
+import { normalizeTicketKey, type StoredSnapshot, type TrackedItem } from "@cairn/contract/tracked-work";
 import type { LookUpTicket } from "./linear-ticket-lookup.ts";
 import { openOperatorRulings } from "./operator-rulings.ts";
 import { checkReceipt, type ReceiptCheckOptions } from "./receipt-check.ts";
@@ -21,13 +21,16 @@ type RulingWorkSources = Readonly<{
   onError: (error: unknown) => void;
 }>;
 type WorkItemCheck =
-  | Readonly<{ kind: "live-closed" | "refused" }>
-  | Readonly<{ kind: "store-ticket"; key: string }>
+  | Readonly<{ kind: "refused" }>
+  | Readonly<{ kind: "live-ticket"; key: string; settle: Awaited<ReturnType<LookUpTicket>> }>
   | Readonly<{ kind: "store-project"; target: string }>;
+type StoredMember = StoredSnapshot<"membership">["members"][number];
+type PresentMember = Extract<StoredMember, { presence: "present" }>;
 
 const controlCharacters = new RegExp(CONTROL_CHARACTER_PATTERN.source, "gu");
 const SQLITE_BUSY = 5;
 const SQLITE_LOCKED = 6;
+const PROJECT_URL_SLUG = /^https:\/\/[^/?#]+\/(?:[^/?#]+\/)*project\/([^/?#]+)(?:[/?#]|$)/u;
 const PROJECT_CLOSURE_POLICY = {
   refreshIntervalMs: { project: Number.POSITIVE_INFINITY, membership: Number.POSITIVE_INFINITY },
   reviewStates: new Map<string, ReadonlySet<string>>(),
@@ -41,17 +44,32 @@ function isSqliteContention(error: unknown): boolean {
   return primaryCode === SQLITE_BUSY || primaryCode === SQLITE_LOCKED;
 }
 
+function isMatchingMember(member: StoredMember, keys: ReadonlySet<string>): member is PresentMember {
+  if (member.presence !== "present") return false;
+  return keys.has(member.identifier) || member.previousIdentifiers?.some(previous => keys.has(previous)) === true;
+}
+
 function ticketStateInMembers(store: TrackedWorkStore, item: TrackedItem, key: string): "closed" | "refuse" | "unknown" {
   const [latest] = store.listObservations("membership", item.projectRef);
   if (latest === undefined || latest.confirmed?.outcome !== "read") return "unknown";
+  const keys = new Set([key]);
   let sawClosed = false;
   for (const member of latest.confirmed.snapshot.members) {
-    if (member.presence !== "present") continue;
-    if (member.identifier !== key && member.previousIdentifiers?.includes(key) !== true) continue;
+    if (!isMatchingMember(member, keys)) continue;
     if (latest.latest.outcome === "failed" || !isClosedCategory(member.category)) return "refuse";
     sawClosed = true;
   }
   return sawClosed ? "closed" : "unknown";
+}
+
+function outsideTicketState(store: TrackedWorkStore, connectionId: string, key: string): "closed" | "refuse" | "unknown" {
+  if (store.outsideTicketsAsStored(connectionId).get(key)?.failure != null) return "refuse";
+  const entry = store.outsideTickets(connectionId).get(key);
+  if (entry === undefined) return "unknown";
+  if (entry.failure !== null) return "refuse";
+  const ticket = entry.answer?.ticket;
+  if (ticket == null) return "unknown";
+  return isClosedCategory(ticket.category) ? "closed" : "refuse";
 }
 
 function ticketClosedInStore(store: TrackedWorkStore, connectionIds: readonly string[], key: string): boolean {
@@ -64,22 +82,40 @@ function ticketClosedInStore(store: TrackedWorkStore, connectionIds: readonly st
     if (state === "closed") sawClosed = true;
   }
   for (const connectionId of seenConnections) {
-    const entry = store.outsideTickets(connectionId).get(key);
-    if (entry === undefined) continue;
-    if (entry.failure !== null) return false;
-    const ticket = entry.answer?.ticket;
-    if (ticket == null) continue;
-    if (!isClosedCategory(ticket.category)) return false;
-    sawClosed = true;
+    const state = outsideTicketState(store, connectionId, key);
+    if (state === "refuse") return false;
+    if (state === "closed") sawClosed = true;
   }
   return sawClosed;
+}
+
+function membershipVetoesLiveClosed(store: TrackedWorkStore, item: TrackedItem, keys: ReadonlySet<string>, liveReadAtMs: number): boolean {
+  const [latest] = store.listObservations("membership", item.projectRef);
+  if (latest === undefined || latest.confirmed?.outcome !== "read") return false;
+  const matching = latest.confirmed.snapshot.members.filter(member => isMatchingMember(member, keys));
+  if (matching.length === 0) return false;
+  if (latest.latest.outcome === "failed" && Date.parse(latest.latest.readAt) > liveReadAtMs) return true;
+  return Date.parse(latest.confirmed.readAt) > liveReadAtMs && matching.some(member => !isClosedCategory(member.category));
+}
+
+function hasNewerStoredVeto(
+  store: TrackedWorkStore, activeConnections: ReadonlySet<string>, askedKey: string, answeredKey: string, readAt: string,
+): boolean {
+  const liveReadAtMs = Date.parse(readAt);
+  if (!Number.isFinite(liveReadAtMs)) return true;
+  const keys = new Set([askedKey, answeredKey.toUpperCase()]);
+  for (const item of store.listItems()) {
+    if (!activeConnections.has(item.projectRef.connectionId)) continue;
+    if (membershipVetoesLiveClosed(store, item, keys, liveReadAtMs)) return true;
+  }
+  return false;
 }
 
 function matchesTrackedProject(store: TrackedWorkStore, item: TrackedItem, target: string): boolean {
   if (sameLinearProject([item.projectRef.externalId, item.canonicalProjectId], [target])) return true;
   const [latest] = store.listObservations("project", item.projectRef);
   const confirmed = latest?.confirmed;
-  return confirmed?.outcome === "read" && confirmed.snapshot.url.split("/").at(-1) === target;
+  return confirmed?.outcome === "read" && PROJECT_URL_SLUG.exec(confirmed.snapshot.url)?.[1] === target;
 }
 
 function projectClosedInStore(store: TrackedWorkStore, target: string): boolean {
@@ -98,41 +134,47 @@ async function resolveWorkItem(target: string, sources: RulingWorkSources): Prom
   const ticketKey = normalizeTicketKey(target);
   if (ticketKey === undefined) return { kind: "store-project", target };
   try {
-    const response = (await sources.lookUpTicket(ticketKey))();
-    if (response.outcome === "read") {
-      return { kind: isClosedCategory(response.ticket.status.category) ? "live-closed" : "refused" };
-    }
-    if (response.reason === "unavailable" || response.reason === "not-connected") {
-      return { kind: "store-ticket", key: ticketKey };
-    }
-    return { kind: "refused" };
+    return { kind: "live-ticket", key: ticketKey, settle: await sources.lookUpTicket(ticketKey) };
   } catch (error) {
     sources.onError(error);
     return { kind: "refused" };
   }
 }
 
+function confirmLiveTicket(
+  item: Extract<WorkItemCheck, { kind: "live-ticket" }>,
+  store: TrackedWorkStore | undefined,
+  connectionIds: readonly string[],
+  activeConnections: ReadonlySet<string>,
+): boolean {
+  const response = item.settle();
+  if (response.outcome === "read") {
+    if (!isClosedCategory(response.ticket.status.category)) return false;
+    return store === undefined || !hasNewerStoredVeto(store, activeConnections, item.key, response.ticket.key, response.readAt);
+  }
+  if (response.reason === "unavailable" || response.reason === "not-connected") {
+    return store !== undefined && ticketClosedInStore(store, connectionIds, item.key);
+  }
+  return false;
+}
+
 function confirmStoreChecks(checks: readonly WorkItemCheck[], sources: RulingWorkSources): boolean {
   if (checks.length === 0 || checks.some(item => item.kind === "refused")) return false;
-  const storeChecks = checks.filter(
-    (item): item is Extract<WorkItemCheck, { kind: "store-ticket" | "store-project" }> =>
-      item.kind === "store-ticket" || item.kind === "store-project",
-  );
-  if (storeChecks.length === 0) return true;
   try {
     const store = sources.trackedStore();
-    if (store === undefined) return false;
     const connectionIds = sources.connections().map(({ connectionId }) => connectionId);
-    return storeChecks.every(item => item.kind === "store-ticket"
-      ? ticketClosedInStore(store, connectionIds, item.key)
-      : projectClosedInStore(store, item.target));
+    const activeConnections = new Set(connectionIds);
+    return checks.every(item => {
+      if (item.kind === "live-ticket") return confirmLiveTicket(item, store, connectionIds, activeConnections);
+      return item.kind === "store-project" && store !== undefined && projectClosedInStore(store, item.target);
+    });
   } catch (error) {
     sources.onError(error);
     return false;
   }
 }
 
-/** Checks whether the host has read every named ticket or tracked project as closed, revalidating stored reads at commit time. */
+/** Checks whether the host has read every named ticket or tracked project as closed, settling and revalidating at commit time. */
 export function createRulingWorkClosed(sources: RulingWorkSources): WorkClosedResolver {
   return async work => {
     if (work.length === 0) return () => false;

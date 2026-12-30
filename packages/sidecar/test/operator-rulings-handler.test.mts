@@ -331,7 +331,12 @@ function commitPullRequestMerge(
   });
 }
 
-function seedTrackedProject(store: TrackedWorkStore, slugId: string, members: readonly SeedMember[]): string {
+function seedTrackedProject(
+  store: TrackedWorkStore,
+  slugId: string,
+  members: readonly SeedMember[],
+  url = `https://localhost/project/${slugId}`,
+): string {
   const projectRef = { connectionId: "linear-main", externalId: slugId };
   const registered = store.register({ projectRef, words: slugId, tier: "tier-1", doneCheck: { kind: "merged-prs" } });
   if (registered.kind !== "registered") assert.fail(`unexpected register result: ${registered.kind}`);
@@ -339,7 +344,7 @@ function seedTrackedProject(store: TrackedWorkStore, slugId: string, members: re
   if (projectTicket.kind !== "begun") assert.fail(`unexpected project refresh: ${projectTicket.kind}`);
   store.commitRefresh(projectTicket.ticket, {
     outcome: "read", readAt: at, sourceChangedAt: at,
-    snapshot: { name: slugId, url: `https://localhost/project/${slugId}` },
+    snapshot: { name: slugId, url },
   });
   commitMembership(store, slugId, registered.itemId, members);
   return registered.itemId;
@@ -540,4 +545,107 @@ void test("work-bound clear revalidates tracked-work state at commit time after 
   reopenDuringLookup = false;
   commitMembership(tracked, "race-proj", itemId, [{ id: "issue-50", identifier: "CAI-50", category: "completed" }], later);
   assert.equal(resultOf(await send({ action: "clear", id: "race-bound", setAt: at, clearedAt: later }), "entry").changed, true);
+});
+
+void test("work-bound clear invokes lookUpTicket settlement thunk at commit time", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
+  let connectionDropped = false;
+  const lookUpTicket: LookUpTicket = async key => {
+    if (key === "CAI-10") {
+      return () => connectionDropped
+        ? { outcome: "refused", reason: "failed" }
+        : {
+          outcome: "read", readAt: later,
+          ticket: { key, title: "Ticket 10", status: { name: "Done", category: "completed" }, project: null, updatedAt: later },
+        };
+    }
+    await Promise.resolve();
+    connectionDropped = true;
+    return () => ({
+      outcome: "read", readAt: later,
+      ticket: { key, title: "Ticket 11", status: { name: "Done", category: "completed" }, project: null, updatedAt: later },
+    });
+  };
+  const workClosed = createRulingWorkClosed({
+    lookUpTicket,
+    trackedStore: () => tracked,
+    connections: () => [{ connectionId: "linear-main" }],
+    onError: () => undefined,
+  });
+  const { connect, advance } = fixture(context, { workClosed });
+  const send = connect();
+  assert.equal(resultOf(await send({ action: "add", entry: ruling("settle-bound", "work-bound", ["CAI-10", "CAI-11"]), ...both }), "entry").changed, true);
+  advance();
+  assert.equal(resultOf(await send({ action: "clear", id: "settle-bound", setAt: at, clearedAt: later }), "error").code, "invalid");
+});
+
+void test("newer tracked-work reopen vetoes a cached closed Linear lookup", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
+  const itemId = seedTrackedProject(tracked, "veto-proj", [{ id: "issue-60", identifier: "CAI-60", category: "completed" }]);
+  commitMembership(tracked, "veto-proj", itemId, [{ id: "issue-60", identifier: "CAI-60", category: "started" }], later);
+  const lookUpTicket: LookUpTicket = key => Promise.resolve(() => ({
+    outcome: "read", readAt: at,
+    ticket: { key, title: "Ticket 60", status: { name: "Done", category: "completed" }, project: null, updatedAt: at },
+  }));
+  const workClosed = createRulingWorkClosed({
+    lookUpTicket,
+    trackedStore: () => tracked,
+    connections: () => [{ connectionId: "linear-main" }],
+    onError: () => undefined,
+  });
+  const { connect, advance } = fixture(context, { workClosed });
+  const send = connect();
+  assert.equal(resultOf(await send({ action: "add", entry: ruling("veto-bound", "work-bound", ["CAI-60"]), ...both }), "entry").changed, true);
+  advance();
+
+  assert.equal(resultOf(await send({ action: "clear", id: "veto-bound", setAt: at, clearedAt: later }), "error").code, "invalid");
+  commitMembership(tracked, "veto-proj", itemId, [{ id: "issue-60", identifier: "CAI-60", category: "completed" }], later);
+  assert.equal(resultOf(await send({ action: "clear", id: "veto-bound", setAt: at, clearedAt: later }), "entry").changed, true);
+});
+
+void test("raw outside-ticket failure refuses receiptless clear even when an aliased entry is closed", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
+  tracked.saveOutsideTickets("linear-main", new Map([
+    ["OLD-31", {
+      answer: { readAt: at, ticket: { issueId: "issue-31", key: "NEW-31", url: "https://localhost/issue/NEW-31", statusName: "Done", category: "completed" } },
+      failure: { at: later, reason: "timeout" },
+    }],
+    ["NEW-31", {
+      answer: { readAt: later, ticket: { issueId: "issue-31", key: "NEW-31", url: "https://localhost/issue/NEW-31", statusName: "Done", category: "completed" } },
+      failure: null,
+    }],
+  ]));
+  assert.equal(tracked.outsideTickets("linear-main").get("OLD-31")?.failure, null);
+  const workClosed = createRulingWorkClosed({
+    lookUpTicket: ticketsUnavailable,
+    trackedStore: () => tracked,
+    connections: () => [{ connectionId: "linear-main" }],
+    onError: () => undefined,
+  });
+  const { connect, advance } = fixture(context, { workClosed });
+  const send = connect();
+  assert.equal(resultOf(await send({ action: "add", entry: ruling("alias-bound", "work-bound", ["OLD-31"]), ...both }), "entry").changed, true);
+  advance();
+  assert.equal(resultOf(await send({ action: "clear", id: "alias-bound", setAt: at, clearedAt: later }), "error").code, "invalid");
+});
+
+void test("tracked project URL matching checks only the slug after /project/", { timeout: ceiling }, async context => {
+  const tracked = openTracked(context);
+  seedTrackedProject(tracked, "proj-uuid-1", [{ id: "issue-70", identifier: "CAI-70", category: "completed" }], "https://localhost/team/project/real-slug/overview");
+  seedTrackedProject(tracked, "proj-uuid-2", [{ id: "issue-71", identifier: "CAI-71", category: "completed" }], "https://localhost/other/fake-slug");
+  const workClosed = createRulingWorkClosed({
+    lookUpTicket: ticketsUnavailable,
+    trackedStore: () => tracked,
+    connections: () => [{ connectionId: "linear-main" }],
+    onError: () => undefined,
+  });
+  const { connect, advance } = fixture(context, { workClosed });
+  const send = connect();
+  for (const [id, work] of [["url-tail", ["overview"]], ["url-no-project", ["fake-slug"]], ["url-real", ["real-slug"]]] as const) {
+    assert.equal(resultOf(await send({ action: "add", entry: ruling(id, "work-bound", [...work]), ...both }), "entry").changed, true);
+  }
+  advance();
+  assert.equal(resultOf(await send({ action: "clear", id: "url-tail", setAt: at, clearedAt: later }), "error").code, "invalid");
+  assert.equal(resultOf(await send({ action: "clear", id: "url-no-project", setAt: at, clearedAt: later }), "error").code, "invalid");
+  assert.equal(resultOf(await send({ action: "clear", id: "url-real", setAt: at, clearedAt: later }), "entry").changed, true);
 });
