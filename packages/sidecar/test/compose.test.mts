@@ -170,15 +170,16 @@ void test("a composed host with an HTTPS browser address and no Access accepts l
   const socketAddress = socketFixtureAddress(process.platform);
   const daemon = new CompositionFeedServer(socketAddress.socketPath);
   context.after(() => daemon.close());
+  let composed: Awaited<ReturnType<typeof composeSidecar>> | undefined;
+  context.after(() => composed?.close());
   await useTemporaryStateHome(context);
   await daemon.ready();
   const base = compositionConfig(socketAddress);
-  const composed = await composeSidecar({
+  const sidecar = composed = await composeSidecar({
     ...base, sidecar: { ...base.sidecar, authToken: new SecretValue(VALID_TOKEN) },
     tunnel: { ...base.tunnel, browserHostname: new URL(ALLOWED_ORIGIN).hostname },
   });
-  context.after(() => composed.close());
-  const { origin, signIn } = await localPageCredentials(composed.address.port, VALID_TOKEN);
+  const { origin, signIn } = await localPageCredentials(sidecar.address.port, VALID_TOKEN);
   for (const [path, error] of [
     [WORKFLOW_CHANGE_PRESS_API_PATH, "Send the change's ID, version and digest"],
     [WORKFLOW_CHANGE_HAND_BACK_API_PATH, "Send the press's ID"],
