@@ -25,25 +25,32 @@ void test("Windows leftovers report the neutral WSL task unless its kept folder 
   context.after(() => rm(home, { recursive: true, force: true }));
   const name = "kept-model-gateways-wsl", folder = join(home, ".kept-model-gateways");
   const manifestPath = join(folder, "kept.json"), launcherName = `${name}.ps1`;
-  const listing = JSON.stringify({ tasks: [{ path: "\\", name }], services: [], processes: [{ pid: 4, ppid: 0, command: "System" }] });
-  const check = () => windowsRunning(listing, join(home, "Local"), undefined, home);
+  const launcherPath = win32.join(folder, launcherName);
+  const command = win32.join(folder, "task-host.exe"), args = `"${launcherPath}"`;
+  const check = (liveCommand = command) => windowsRunning(JSON.stringify({
+    tasks: [{ path: "\\", name, actions: [{ command: liveCommand, arguments: args }] }],
+    services: [], processes: [{ pid: 4, ppid: 0, command: "System" }],
+  }), join(home, "Local"), undefined, home);
   const leftover = [`Gateway WSL task has no valid kept folder: \\${name}`];
   assert.deepEqual(await check(), leftover);
   await mkdir(folder);
   await writeFile(manifestPath, "not JSON");
   assert.deepEqual(await check(), leftover);
   const ca = "test CA", launcher = "test launcher";
+  const field = (key: string, value: string) => `Task/Actions/Exec/${key}=${Buffer.from(value).toString("base64")}`;
   const manifest = { version: 1, containers: [], volumes: [], receiptImages: [], kinds: [],
     files: [{ name: "teamclaude-ca.pem", sha256: createHash("sha256").update(ca).digest("hex") }],
-    wslHolder: { name, distribution: "Ubuntu", definitions: [
-      { path: `windows-task:\\${name}`, text: "task definition" },
-      { path: win32.join(folder, launcherName), text: launcher },
+    wslHolder: { name, distribution: "Ubuntu", socket: "unix:///var/run/docker.sock", definitions: [
+      { path: `windows-task:\\${name}`, text: [field("Command", command), field("Arguments", args)].join("\n") },
+      { path: launcherPath, text: launcher },
     ] } };
   await writeFile(manifestPath, JSON.stringify(manifest));
   await writeFile(join(folder, launcherName), `\uFEFF${launcher}`);
+  await writeFile(join(folder, "remove.txt"), "task removal");
   assert.deepEqual(await check(), leftover);
   await writeFile(join(folder, "teamclaude-ca.pem"), ca);
   assert.deepEqual(await check(), []);
+  assert.deepEqual(await check("another task host"), leftover);
   await writeFile(join(folder, launcherName), "changed launcher");
   assert.deepEqual(await check(), leftover);
 });

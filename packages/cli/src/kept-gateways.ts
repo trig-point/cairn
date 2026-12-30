@@ -82,8 +82,12 @@ export async function decideKeeping(inputs: KeepInputs): Promise<Readonly<{ refu
   if (found.kind === "exposed") return refusal(`${folder} can't be read: it is not private to you. Make it private to you, or delete that folder, then run: ${COMMAND}`);
   if (found.kind === "damaged") return refusal(`${folder} can't be read: it is damaged. Restore it, or delete that folder, then run: ${COMMAND}`);
   if (found.kind === "complete") return { keeping: keepingOf(found.manifest, folder, inputs, true) };
-  if (!inputs.requested) return found.kind === "absent" ? { keeping: undefined }
-    : refusal(`${folder} is incomplete. To keep the gateways, run: ${COMMAND} ${KEEP_OPTION}. To delete them, delete that folder, then run: ${COMMAND}`);
+  if (!inputs.requested) {
+    if (found.kind === "absent") return { keeping: undefined };
+    const notes = join(folder, REMOVE_NOTES);
+    const recover = inputs.platform === "win32" && (await entryAt(notes))?.isFile() === true ? ` If a replacement WSL task was created, see ${notes} before deleting the folder.` : "";
+    return refusal(`${folder} is incomplete. To keep the gateways, run: ${COMMAND} ${KEEP_OPTION}.${recover} To delete them, delete that folder, then run: ${COMMAND}`);
+  }
   const planned = await planKept(inputs);
   return "refusal" in planned ? planned : { keeping: keepingOf(planned.manifest, folder, inputs, false, planned.sources) };
 }
@@ -257,12 +261,15 @@ function keepingOf(manifest: KeptManifest | Omit<KeptManifest, "files">, folder:
   const save = async () => {
     if (earlier || saved) return;
     await writeKeptFolder(folder, sources, inputs.platform, async () => {
-      const complete = wsl ? { ...manifest, wslHolder: await handover() } : manifest;
+      const complete = wsl ? { ...manifest, wslHolder: await handover().catch(cause => {
+        const detail = cause instanceof Error ? cause.message : String(cause);
+        throw new Error(`${detail}. If the replacement task was created, see ${join(folder, REMOVE_NOTES)}`, { cause });
+      }) } : manifest;
       const logins = sources.some((source) => source.name === "codex-lb-logins.json");
       const writtenFor = complete.wslHolder === undefined ? complete.dockerHost ?? await dockerContext(inputs.docker) : `in WSL distribution ${complete.wslHolder.distribution}`;
       removal = removalLines(complete, folder, inputs.platform, inputs.docker, { logins, writtenFor });
       return { manifest: complete, notes: `${removal.join("\n")}\n` };
-    });
+    }, wsl);
     saved = true;
   };
   return { folder, objects, earlier, stays, save,
@@ -281,12 +288,12 @@ async function dockerContext(docker: ModelGatewayDockerAdapter): Promise<string 
 /** Commands for what Cairn made; what it only uses is named and left to its owner. */
 function removalLines(manifest: Omit<KeptManifest, "files">, folder: string, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter,
   notes: Readonly<{ logins: boolean; writtenFor: string | undefined }>): string[] {
-  const command = manifest.wslHolder !== undefined ? keptWslDockerCommand(manifest.wslHolder.distribution)
+  const command = manifest.wslHolder !== undefined ? keptWslDockerCommand(manifest.wslHolder)
     : manifest.dockerHost === undefined ? docker.commandPrefix ?? "docker" : `docker --host ${quoted(manifest.dockerHost, platform)}`;
   const borrowed = manifest.containers.filter((container) => !container.created);
   const borrowedVolumes = new Set(borrowed.map((container) => container.volume));
   const borrowedImages = new Set(borrowed.map((container) => container.image));
-  const containers = manifest.containers.filter((container) => container.created).map((container) => container.name);
+  const containers = manifest.containers.filter((container) => container.created).map((container) => manifest.wslHolder === undefined ? container.name : container.id);
   const volumes = manifest.volumes.filter((volume) => volume.created && !borrowedVolumes.has(volume.name)).map((volume) => volume.name);
   // An update leaves the earlier image, which only the receipt still names.
   // Only the receipt says whether Cairn pulled a CLIProxyAPI image.
@@ -303,13 +310,14 @@ function removalLines(manifest: Omit<KeptManifest, "files">, folder: string, pla
 }
 
 async function writeKeptFolder(folder: string, sources: readonly Source[], platform: NodeJS.Platform,
-  finish: () => Promise<Readonly<{ manifest: Omit<KeptManifest, "files">; notes: string }>>): Promise<void> {
+  finish: () => Promise<Readonly<{ manifest: Omit<KeptManifest, "files">; notes: string }>>, wsl: boolean): Promise<void> {
   await mkdir(folder, { recursive: true, mode: 0o700 });
   if (!(await lstat(folder)).isDirectory()) throw new Error(`${folder} is not a folder`);
   if (platform === "win32") await securePrivateDirectory(folder, { platform });
   else await chmod(folder, 0o700);
   const operations = platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations;
   const write = (name: string, text: string) => writeConfigFileAtomically(join(folder, name), text, { replaceExisting: true, flushFolder: true }, operations);
+  if (wsl) await write(REMOVE_NOTES, `# If the replacement WSL task was created, remove it before deleting this folder.\n${keptWslRemoval.join("\n")}\n`);
   const files: { name: string; sha256: string }[] = [];
   for (const { name, path, required } of sources) {
     // An optional file may have been written, or not, while the question was open.
