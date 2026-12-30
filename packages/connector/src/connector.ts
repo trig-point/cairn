@@ -214,7 +214,7 @@ const systemFeedDeadlineTimer: UplinkTimer = {
 };
 
 /** How one token request settled: the host's reply kind, or why no reply arrived. */
-type GitHubTokenRequestKind = GitHubTokenResult["kind"] | "timeout" | "not-sent" | "stopped" | "link-closed";
+type GitHubTokenRequestKind = GitHubTokenResult["kind"] | "timeout" | "not-sent" | "stopped" | "link-down";
 type MemberLaunchRead = { link: OwnedSocket; fence: number; versions?: MemberLaunchVersions };
 
 export type ConnectorDaemonOptions = Readonly<{
@@ -684,7 +684,8 @@ export class FleetConnector {
   private readonly spawnRelay: SpawnRelayRequester;
   private readonly startAttempts: StartAttempts | undefined;
   private readonly mergedPullRequestsRequests = new Map<string, { link: OwnedSocket; resolve(result: MergedPullRequestsResult): void }>();
-  private readonly githubTokenRequests = new Map<string, { link: OwnedSocket; resolve(result: GitHubTokenResult, kind: GitHubTokenRequestKind): void }>();
+  private readonly githubTokenRequests = new Map<string, { link: OwnedSocket | undefined; send(link: OwnedSocket): void;
+    reportLinkDown: ((down: boolean) => void) | undefined; resolve(result: GitHubTokenResult, kind: GitHubTokenRequestKind): void }>();
   private readonly laneAttemptsRequests = new Map<string, { link: OwnedSocket; resolve(result: LaneAttemptsResult): void }>();
   private readonly corpusRelay: CorpusRelayRequester | undefined;
   private readonly agentProfile: AgentProfileRequester;
@@ -1423,32 +1424,53 @@ export class FleetConnector {
     return this.spawnRelay.relay(request);
   }
 
-  public requestGitHubToken(owner: string, signal: AbortSignal): Promise<GitHubTokenResult> {
+  public requestGitHubToken(owner: string, signal: AbortSignal, reportLinkDown?: (down: boolean) => void): Promise<GitHubTokenResult> {
     const started = performance.now();
     const requestId = randomUUID();
+    const parsedOwner = githubOwnerSchema.safeParse(owner);
     const { promise, resolve } = Promise.withResolvers<GitHubTokenResult>();
     const finish = (result: GitHubTokenResult, kind: GitHubTokenRequestKind): void => {
       signal.removeEventListener("abort", abort);
       this.githubTokenRequests.delete(requestId);
-      const logged = githubOwnerSchema.safeParse(owner);
-      this.onDiagnostic(JSON.stringify({ action: "github-token-request", requestId, owner: logged.success ? logged.data : "invalid-owner",
+      this.onDiagnostic(JSON.stringify({ action: "github-token-request", requestId, owner: parsedOwner.success ? parsedOwner.data : "invalid-owner",
         kind, elapsedMs: Math.round(performance.now() - started) }));
       resolve(result);
     };
     const unavailable = { kind: "unavailable" } as const;
-    const abort = () => finish(unavailable, "timeout");
+    const request = {
+      link: undefined as OwnedSocket | undefined,
+      reportLinkDown,
+      resolve: finish,
+      send: (link: OwnedSocket) => {
+        if (signal.aborted) { abort(); return; }
+        request.link = link;
+        reportLinkDown?.(false);
+        if (!link.sendChecked(serializeFrame({ type: "connector.github-token.request", owner, requestId })) && request.link === link) {
+          finish(unavailable, "not-sent");
+        }
+      },
+    };
+    const abort = () => finish(unavailable, request.link === undefined ? "link-down" : "timeout");
     const link = this.controlLink;
-    if (signal.aborted) abort();
-    else if (link === undefined || this.receiptAdmittedLink !== link || this.feedServingLink !== link
-      || !isSecretSafeLink(this.options.uplinkUrl)) finish(unavailable, "not-sent");
+    const ready = link !== undefined && this.receiptAdmittedLink === link && this.feedServingLink === link;
+    if (this.stopped) finish(unavailable, "stopped");
+    else if (!parsedOwner.success || !isSecretSafeLink(this.options.uplinkUrl)) finish(unavailable, "not-sent");
+    else if (signal.aborted) {
+      if (!ready) reportLinkDown?.(true);
+      finish(unavailable, ready ? "timeout" : "link-down");
+    }
     else {
       signal.addEventListener("abort", abort, { once: true });
-      this.githubTokenRequests.set(requestId, { link, resolve: finish });
-      try {
-        if (!link.sendChecked(serializeFrame({ type: "connector.github-token.request", owner, requestId }))) finish(unavailable, "not-sent");
-      } catch { finish(unavailable, "not-sent"); }
+      this.githubTokenRequests.set(requestId, request);
+      if (ready) request.send(link);
+      else reportLinkDown?.(true);
     }
     return promise;
+  }
+
+  private sendQueuedGitHubTokenRequests(link: OwnedSocket): void {
+    if (this.controlLink !== link || this.receiptAdmittedLink !== link || this.feedServingLink !== link) return;
+    for (const request of this.githubTokenRequests.values()) if (request.link === undefined) request.send(link);
   }
 
   private receiveMergedPullRequestsReply(frame: MergedPullRequestsReplyFrame, link: OwnedSocket): void {
@@ -1956,7 +1978,9 @@ export class FleetConnector {
       this.profileLinkGone(link);
       this.selfRevoke.linkGone(link); this.spawnRelay.linkGone(link);
       for (const request of this.githubTokenRequests.values()) {
-        if (request.link === link) request.resolve({ kind: "unavailable" }, "link-closed");
+        if (request.link !== link) continue;
+        request.link = undefined;
+        request.reportLinkDown?.(true);
       }
       for (const request of this.mergedPullRequestsRequests.values()) {
         if (request.link === link) request.resolve({ kind: "unread" });
@@ -2864,6 +2888,7 @@ export class FleetConnector {
     this.feedServingLink = link;
     if (this.controlLink === link) {
       this.clearFeedDeadline();
+      this.sendQueuedGitHubTokenRequests(link);
     }
     this.corpusRelay?.readinessChanged();
     this.reconcileAgentProfile(link);
@@ -3030,6 +3055,7 @@ export class FleetConnector {
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
       this.startAdmittedFeed(originatingLink);
+      this.sendQueuedGitHubTokenRequests(originatingLink);
       this.refusedPlaneVersion = undefined;
       this.corpusRelay?.readinessChanged();
       this.reconcileAgentProfile(originatingLink);
