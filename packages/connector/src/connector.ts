@@ -2573,7 +2573,7 @@ export class FleetConnector {
   }
 
   private strictInputLineHello(capabilities: readonly UplinkActionName[]): Readonly<{ strictInputLine?: true }> {
-    return capabilities.includes("agent.prompt") ? { strictInputLine: true } : {};
+    return capabilities.some(action => action === "agent.prompt") ? { strictInputLine: true } : {};
   }
 
   private ticketHello(): Readonly<{ agentTicketSet?: true }> {
