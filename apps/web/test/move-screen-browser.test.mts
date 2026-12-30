@@ -72,9 +72,25 @@ function readEnded(page: Page): Promise<unknown> {
 }
 
 void test("the interrupted host move page warns about giving up a lost destination", async (context) => {
-  const { page } = await open(context, { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true });
-  await page.getByText(/only if the new machine is lost for good/iu).waitFor();
+  const { page, next } = await open(context, { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true });
+  const hint = page.getByText(/only if the new machine is lost for good/iu);
+  await page.getByText("Finishing the move").waitFor();
+  assert.equal(await hint.count(), 0);
+  await next("no-answer");
+  await hint.waitFor();
   assert.match(await page.getByRole("main").innerText(), /blocked when it reconnects.*while offline/us);
+});
+
+void test("a silent journal offers lost-machine recovery only after the move started", async (context) => {
+  const progress = { end: null, switchBegun: false, steps: [] };
+  const journal: MoveView = { kind: "journal", role: "gateways", progress, programSilent: true };
+  const { page, next } = await open(context, journal);
+  const hint = page.getByText(/only if the new machine is lost for good/iu);
+  await page.getByText("Waiting for the move program").waitFor();
+  assert.equal(await hint.count(), 0);
+  const started = { ...progress, started: true, steps: [{ label: "Started", state: "done" as const }] };
+  await next({ ...journal, progress: started });
+  await hint.waitFor();
 });
 
 /** Notes every status line and every lever that the page shows from now on, however briefly. */

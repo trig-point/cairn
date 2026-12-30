@@ -113,9 +113,13 @@ export async function readHostFile<Value>(path: string, schema: z.ZodType<Value>
 }
 
 export async function configuredNodeId(environment: ConfigEnvironment): Promise<string> {
+  return (await readRecordConfig(environment, z.object({ daemon: z.object({ nodeId: machineSchema }) }))).daemon.nodeId;
+}
+
+async function readRecordConfig<Value>(environment: ConfigEnvironment, schema: z.ZodType<Value>): Promise<Value> {
   const path = resolveConfigFilePath(environment);
   try {
-    return z.object({ daemon: z.object({ nodeId: machineSchema }) }).parse(JSON.parse(await readFile(path, "utf8"))).daemon.nodeId;
+    return schema.parse(JSON.parse(await readFile(path, "utf8")));
   } catch (error) { throw new UnreadableHostFile(path, error); }
 }
 
@@ -357,8 +361,12 @@ export async function readKnownRoles(statePath: string) {
  * host's own record means that the host was restored from an old copy. `statePath` is the fleet state file, whose place
  * the Cairn config can set.
  */
-export async function readMoveRefusal(role: RoleNumber["role"], statePath: string, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+export async function readMoveRefusal(role: RoleNumber["role"], statePath: string | undefined, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
   try {
+    if (statePath === undefined) {
+      const config = await readRecordConfig(environment, z.object({ sidecar: z.object({ fleet: z.object({ statePath: z.string().optional() }).optional() }).optional() }));
+      statePath = resolveFleetStatePath(config.sidecar?.fleet?.statePath, environment);
+    }
     const own = await readAnnouncedRole(role, environment);
     const known = (await readKnownRoles(statePath)).flatMap(({ nodeId, roles = [] }) => roles.filter((one) => one.role === role).map((one) => ({ ...one, nodeId })));
     const ahead = known.sort((one, other) => other.number - one.number).find((one) => ["newer", "same-number"].includes(compareRoleNumber(own, one)));

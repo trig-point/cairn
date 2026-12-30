@@ -49,6 +49,7 @@ const moveProgressSchema = z.strictObject({
     detail: z.string().min(1).max(MOVE_LINE_MAX_LENGTH).optional() })),
   /** From here on the new machine is the one that has to answer. */
   switchBegun: z.boolean(),
+  started: z.literal(true).optional(),
   end: z.enum(["moved", "stayed"]).nullable(),
   reason: z.string().min(1).max(MOVE_LINE_MAX_LENGTH).optional(),
   agentsWithoutHandoff: z.array(z.strictObject({ name: z.string().min(1), machine: z.string().min(1) })).optional(),

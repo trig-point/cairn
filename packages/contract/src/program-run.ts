@@ -1,5 +1,5 @@
 import { readFileSync, statSync } from "node:fs";
-import { mkdtemp, rename } from "node:fs/promises";
+import { mkdtemp, rename, rmdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { basename, dirname, join } from "node:path";
@@ -247,12 +247,21 @@ export const programRunSeenAt = (run: string, environment: ConfigEnvironment = p
 export const removeProgramRun = (run: string, environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(resolveProgramRunPath(run, environment));
 
 /** The caller holds the run lock and has confirmed the journal is unreadable. */
-export async function archiveDamagedProgramRun(run: string, environment: ConfigEnvironment): Promise<string> {
+export async function archiveDamagedProgramRun(run: string, environment: ConfigEnvironment): Promise<string | undefined> {
   const path = resolveProgramRunPath(run, environment);
-  const folder = await mkdtemp(`${path}.damaged-`);
-  const saved = join(folder, basename(path));
-  await rename(path, saved);
-  return saved;
+  let folder: string | undefined;
+  try {
+    folder = await mkdtemp(`${path}.damaged-`);
+    const saved = join(folder, basename(path));
+    await rename(path, saved);
+    return saved;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (folder !== undefined) await rmdir(folder).catch((cleanupError: unknown) => {
+      if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT") throw cleanupError;
+    });
+    return undefined;
+  }
 }
 
 /** Writes the journal of a new run with every step waiting. An open or unreadable run of the same kind refuses it. */

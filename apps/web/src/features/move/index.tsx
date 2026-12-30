@@ -245,7 +245,7 @@ export function MoveScreen(): React.JSX.Element {
         {view?.recordUnreadable === true ? <p className="m-0">The host record can't be read</p> : null}
         {view?.kind !== "ready" || view.lastRefusal === undefined ? null : <p className="m-0 break-words text-needs-human">Not moved: {view.lastRefusal}</p>}
       </div>
-      <LostMachineHint view={view} />
+      <LostMachineHint view={view} error={error} />
       {error instanceof MoveSignInError ? <Button type="button" className="min-h-11" onClick={() => window.location.reload()}>Sign in again</Button> : null}
       {view?.kind === "given" ? <Progress role={view.plan.role} from={view.plan.from.name} to={view.plan.to.name} progress={view.progress} at={view.at} />
         : view?.kind === "handoff" ? <Progress role="host" from={view.from} to={view.to} progress={view.progress} at={view.at} />
@@ -261,9 +261,10 @@ export function MoveScreen(): React.JSX.Element {
   );
 }
 
-function LostMachineHint({ view }: { view: MoveView | undefined }): React.JSX.Element | null {
-  const interrupted = view?.kind === "handoff" ? view.pending : (view?.kind === "given" || view?.kind === "journal")
-    && view.progress?.end == null && view.programSilent === true;
+function LostMachineHint({ view, error }: { view: MoveView | undefined; error: Error | null }): React.JSX.Element | null {
+  const interrupted = view?.kind === "handoff" ? view.pending && error !== null && describeOutage(view, error) === "Waiting for the new machine"
+    : (view?.kind === "given" || view?.kind === "journal") && view.progress?.started === true
+      && view.progress.end === null && view.programSilent === true;
   return interrupted ? <p className="m-0 text-ink-2">
     Only if the new machine is lost for good, check <code>cairn role-move status</code> on the machine that holds the record.
     A returning machine is blocked when it reconnects and sees the newer record. It may still start while offline.
