@@ -11,7 +11,7 @@ import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { quoted } from "../src/uninstall-state.ts";
 import { receiptPath, recordReceipt } from "@cairn/contract/install-receipt";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
+import { createWindowsConfigWriteOperations, runScript, securePrivateDirectory } from "@cairn/host-service";
 import { absentCorpusSyncServiceManager } from "./support/corpus-sync-service-manager.mts";
 import { NO_LAUNCHD_JOBS } from "./support/fake-launchd.mts";
 import { runInstallCommand, runUninstallCommand } from "./support/isolated-install-commands.mts";
@@ -785,13 +785,40 @@ void test("WSL uninstall confirms the new holder before removing the old task an
   assert.deepEqual(manifest.wslHolder, { name: wsl.name, distribution: wsl.distro, socket: wsl.socket, definitions: wsl.definitions });
   const notes = await readFile(join(wsl.folder, "remove.txt"), "utf8");
   const end = "schtasks.exe /End /TN '\\kept-model-gateways-wsl'", remove = "schtasks.exe /Delete /TN '\\kept-model-gateways-wsl' /F";
-  assert.ok(notes.includes(`${end}\n${remove}\n`), notes);
+  const taskRemoval = `${end}\n${remove}\n`;
+  assert.ok(notes.includes(taskRemoval), notes);
   assert.ok(keeping.closing().includes(`  ${remove}`));
   assert.ok(notes.includes(`wsl.exe --distribution 'Ubuntu Gateway' --exec env -u DOCKER_HOST -u DOCKER_CONTEXT docker --host ${quoted(wsl.socket, "win32")} container rm`), notes);
   assert.ok(notes.includes(quoted(fakeContainerId("teamclaude"), "win32")), notes);
-  assert.ok(notes.includes(`Remove-Item -LiteralPath '${wsl.folder.replaceAll("'", "''")}' -Recurse -Force`), notes);
+  const cleanup = notes.slice(notes.indexOf(taskRemoval) + taskRemoval.length).trimEnd();
+  assert.match(cleanup, /^for \(\$attempt = 1; \$attempt -le 20; \$attempt\+\+\) \{/u);
+  assert.ok(cleanup.includes(`Remove-Item -LiteralPath '${wsl.folder.replaceAll("'", "''")}' -Recurse -Force -ErrorAction Stop; break`), cleanup);
+  assert.match(cleanup, /catch \{ if \(\$attempt -eq 20\) \{ throw \}; Start-Sleep -Milliseconds 250 \}/u);
+  assert.deepEqual(keeping.closing().slice(-5, -1), cleanup.split("\n").map(line => `  ${line}`));
   assert.equal((await wsl.replay()).earlier, true);
   assert.deepEqual(wsl.events, ["register", "start", "read child", "read linux", "remove old"]);
+  if (process.platform === "win32") {
+    const lockedFile = join(wsl.folder, "cairn-task-host-fixture.exe");
+    const result = await runScript(undefined, "kept-folder-cleanup", `
+& {
+  $ErrorActionPreference = 'Continue'
+  $lock = [IO.File]::Open(${quoted(lockedFile, "win32")}, 'CreateNew', 'Write', 'None')
+  $fixture = @{waits=0}
+  function Start-Sleep {
+    param([int]$Milliseconds)
+    $fixture.waits++
+    $lock.Dispose()
+  }
+  try {
+${cleanup}
+    Emit $fixture
+  } finally { $lock.Dispose() }
+}
+`);
+    assert.ok("answer" in result, JSON.stringify(result));
+    assert.equal(result.answer.waits, 1);
+    assert.equal(await entryAt(wsl.folder), undefined);
+  }
 }));
 
 void test("WSL uninstall leaves the old task and prints the failed handover step when the new holder is unconfirmed", async () => {

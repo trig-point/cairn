@@ -317,9 +317,15 @@ function removalLines(manifest: Omit<KeptManifest, "files">, folder: string, pla
   const line = (kind: string, names: readonly string[]) => names.length === 0 ? [] : [`${command} ${kind} ${names.map((name) => quoted(name, platform)).join(" ")}`];
   const password = notes.logins && !volumes.includes(CODEX_LB_VOLUME)
     ? [`# This folder holds the only saved password for volume ${CODEX_LB_VOLUME}.`] : [];
+  const removeFolder = removalCommand([folder], platform);
+  const cleanup = manifest.wslHolder === undefined ? [removeFolder] : [...keptWslRemoval,
+    "for ($attempt = 1; $attempt -le 20; $attempt++) {",
+    `  try { ${removeFolder} -ErrorAction Stop; break }`,
+    "  catch { if ($attempt -eq 20) { throw }; Start-Sleep -Milliseconds 250 }",
+    "}"];
   return [...notes.writtenFor === undefined ? [] : [`# Written for Docker ${notes.writtenFor}.`], ...line("container rm --force", containers), ...line("volume rm", volumes), ...line("image rm", images),
     ...foreign.length === 0 ? [] : [`# Not made by Cairn, so not listed: ${foreign.join(", ")}`],
-    ...password, "# Only after the commands above worked:", ...manifest.wslHolder === undefined ? [] : keptWslRemoval, removalCommand([folder], platform)];
+    ...password, "# Only after the commands above worked:", ...cleanup];
 }
 
 async function writeKeptFolder(folder: string, sources: readonly Source[], platform: NodeJS.Platform,
