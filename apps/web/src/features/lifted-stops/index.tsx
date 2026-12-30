@@ -151,13 +151,13 @@ function LookupForms({ onOpen }: Readonly<{ onOpen: (target: OpenTarget) => void
       event.preventDefault();
       const parsed = parsePullRequestRef(typedPull.trim());
       if (parsed === undefined) {
-        setPullError("Give a pull request as owner/name#123");
+        setPullError("Give a pull request as owner/name#42");
         return;
       }
       setPullError(undefined);
       onOpen({ kind: "merge", ...parsed });
     }}>
-      <Input aria-label="Pull request" placeholder="owner/repo#123" value={typedPull} onChange={(event) => { setTypedPull(event.target.value); setPullError(undefined); }} />
+      <Input aria-label="Pull request" placeholder="owner/repo#42" value={typedPull} onChange={(event) => { setTypedPull(event.target.value); setPullError(undefined); }} />
       <Button type="submit" variant="outline">Check</Button>
     </form>
     {pullError !== undefined && <p className="m-0" role="alert">{pullError}</p>}
