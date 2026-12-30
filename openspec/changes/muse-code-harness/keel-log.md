@@ -16,3 +16,4 @@ The line above uses the numbers from before the plan was sorted by the work on D
 - 2026-12-28 | 4.5 | added | split | Taken out of 4.2 for its size
 - 2026-12-28 | 3.1 | dependency | review | The host reads the permission mode from the conversation that 2.4 gives its rows
 - 2026-12-29 | 2.7 | added | bug | Observed on Mac lane starts; parked until child-PID and report fixes deploy
+- 2026-12-29 | 2.5 | removed | operator | Trigger-only ticket belongs in Known issues (CAI-7691), not active project plans.
