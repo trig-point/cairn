@@ -2562,7 +2562,7 @@ async function composeStartedSidecar(
       hostMove: createHostMoveRoute({ origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       liftedStops: createLiftedStopsRoute({
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons,
-        readPull: () => readPullForStops, waitingPullRequests: () => waitingPullRequests.list(),
+        readPull: () => readPullForStops, waitingPulls: waitingPullRequests,
         onDiagnostic: diagnostics,
       }),
       workflowChanges: composeWorkflowChanges({

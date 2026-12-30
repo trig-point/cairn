@@ -190,6 +190,7 @@ export function Stops(): React.JSX.Element {
             <li className="grid min-w-0 gap-1 rounded border border-border p-4" key={`${pull.repository}#${pull.number}`}>
               <strong>{pull.repository}#{pull.number}</strong>
               <span className="text-ink-2">{pull.targetBranch}, {pull.commit.slice(0, 7)}</span>
+              <span className="text-ink-2">Read {formatEastern(pull.factsAt)}</span>
               <Lines lines={pull.reasons} />
               <Button variant="outline" onClick={() => setOpen({ kind: "merge", repository: pull.repository, number: pull.number })}>Lift</Button>
             </li>

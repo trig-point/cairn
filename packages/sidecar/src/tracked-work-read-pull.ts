@@ -26,7 +26,7 @@ type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
 
 export type FreshPullReading = NotRead
   | Readonly<{ kind: "changed"; firstCommit: string; lastCommit: string; firstBranch: string; lastBranch: string }>
-  | Readonly<{ kind: "reading"; commit: string; branch: string; headReadAt: string; verifiedAt: string;
+  | Readonly<{ kind: "reading"; repository?: string; state?: string; commit: string; branch: string; headReadAt: string; verifiedAt: string;
       required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket>;
       mayMerge: MayMergeAnswer; rawReasons?: readonly MergeReason[] }>;
 
@@ -66,12 +66,13 @@ function waitWithin(schedule: LeaseScheduler, milliseconds: number, signal: Abor
   });
 }
 type GitHub = ReturnType<GitHubMergeReader["freshSource"]>;
+type HeadReading = CommitAddress & Readonly<{ state?: string }>;
 const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
   rateLimit { cost limit remaining resetAt }
-  repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName } }
+  repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName state } }
 }`;
 
-async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number): Promise<Fact<CommitAddress>> {
+async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number): Promise<Fact<HeadReading>> {
   const reply = await github.query({ query: HEAD_QUERY, variables: { owner, name, number } });
   if ("failure" in reply) return notRead(reply.failure);
   if (reply.errors.length > 0) return notRead("GitHub could not read the pull request");
@@ -79,11 +80,12 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
   const pull = record(repository?.pullRequest);
   const commit = pull?.headRefOid;
   const branch = pull?.baseRefName;
+  const state = typeof pull?.state === "string" && pull.state.length > 0 ? pull.state : undefined;
   if (typeof repository?.nameWithOwner !== "string" || repository.nameWithOwner.toLowerCase() !== `${owner}/${name}` ||
     typeof commit !== "string" || !REVISION.test(commit) || typeof branch !== "string" || branch.length === 0) {
     return notRead("GitHub did not identify the pull request and its head");
   }
-  return read({ owner, name, number, head: commit, base: branch }, reply.readAt.toISOString());
+  return read({ owner, name, number, head: commit, base: branch, ...(state === undefined ? {} : { state }) }, reply.readAt.toISOString());
 }
 
 async function review(options: Options, repository: string, address: CommitAddress, now: () => Date, signal: AbortSignal) {
@@ -243,8 +245,10 @@ export function createReadPullNow(options: Options): ReadPullNow {
       };
       const lifts = readSubjectLifts(options.lifts, subject, options.diagnostics);
       const evaluated = evaluateMayMerge({ headReadAt: first.readAt, required, checks, review: reviewFact, lifts });
+      const state = last.value.state ?? first.value.state;
       const result: FreshPullReading = {
-        kind: "reading", commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
+        kind: "reading", repository: present, ...(state === undefined ? {} : { state }),
+        commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
         required, checks, review: displayReview(reviewFact), ticket: ticketFact,
         mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,
       };

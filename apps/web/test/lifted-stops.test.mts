@@ -313,6 +313,7 @@ void test("Stops renders waiting pull requests and merge lifts beside tickets, a
   assert.match(populated, /<strong>CAI-1<\/strong>/u);
   assert.match(populated, /<strong>trig-point\/cairn#7<\/strong>/u);
   assert.match(populated, /main, aaaaaaa/u);
+  assert.match(populated, /Read Dec 29, 1:15 PM ET/u);
   assert.match(populated, /<strong>trig-point\/cairn#8<\/strong>/u);
   assert.match(populated, /release, aaaaaaa/u);
   assert.match(populated, /Take back/u);

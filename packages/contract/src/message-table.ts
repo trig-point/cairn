@@ -153,6 +153,7 @@ const pullJudgedCheck = {
 const pullJudgedCheckList: FieldTable = {
   checks: { kind: "array", items: pullJudgedCheck },
   inQueue: { kind: "literal", value: true, optional: true },
+  conflictUnknown: { kind: "literal", value: true, optional: true },
 };
 
 const pullRequiredField: FieldDefinition = {
@@ -301,6 +302,7 @@ const pullMayMergeField = {
       missing: nonEmptyStringField,
       owner: { kind: "enum", values: ["pull-request-agent", "orchestrator", "github-ci"] },
       check: { ...pullJudgedCheck, optional: true },
+      reviewState: { kind: "enum", values: ["held", "findings-not-recorded", "not-recorded", "no-result", "not-read"], optional: true },
       reviewed: optionalTextField,
       findings: { kind: "array", items: { kind: "object", fields: mergeFindingFields }, optional: true },
       openHolds: { kind: "array", items: { kind: "object", fields: { ...mergeRunFields, reviewer: nonEmptyStringField } }, optional: true },

@@ -363,6 +363,7 @@ function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["
   if (value.answer === "list-not-read") return { kind: "not-read", reason: value.reason };
   if (value.answer === "conflict") return { kind: "read", readAt: checks.readAt, value: { answer: "conflict" } };
   const inQueue = value.inQueue === true ? { inQueue: true as const } : {};
+  const conflictUnknown = value.conflictUnknown === true ? { conflictUnknown: true as const } : {};
   if (value.answer === "nothing-required") return { kind: "read", readAt: checks.readAt, value };
   return {
     kind: "read",
@@ -370,6 +371,7 @@ function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["
     value: {
       answer: value.answer,
       ...inQueue,
+      ...conflictUnknown,
       checks: value.checks.map(({ name, app, answer, reason, checkRun, workflowRun }) => ({
         name,
         app,

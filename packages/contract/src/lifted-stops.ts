@@ -14,6 +14,7 @@ export type StartReason = Readonly<{ holds: boolean }> & (
 export type MergeReason = MayMergeAnswer["reasons"][number];
 type MergeReviewHold = Readonly<{ commit: string; machine: string; runId: string; reviewer: string }>;
 type MergeReviewRun = Readonly<{ commit: string; machine: string; runId: string }>;
+type MergeReviewState = NonNullable<MergeReason["reviewState"]>;
 type MergeRepairResult = NonNullable<MergeReason["repair"]>["result"];
 
 /** What a lift covers. Never display text or a time, so the same reason read again is the same one. */
@@ -24,7 +25,7 @@ export type StopReason =
   | Readonly<{ kind: "wait"; where: "description"; words: string }>
   | Readonly<{ kind: "design-decision"; decisionId: string; line: string }>
   | Readonly<{ kind: "required-check"; name: string; app: number | null; checkRun: number | null; workflowRun: number | null; answer: RequiredCheckAnswer }>
-  | Readonly<{ kind: "review"; reviewed: string | null; openHolds: readonly MergeReviewHold[]; unrecordedRuns: readonly MergeReviewRun[] }>
+  | Readonly<{ kind: "review"; reviewState: MergeReviewState | null; reviewed: string | null; openHolds: readonly MergeReviewHold[]; unrecordedRuns: readonly MergeReviewRun[] }>
   | Readonly<{ kind: "finding"; commit: string; round: string; id: string; critical: boolean | null; touches: readonly string[] | null }>
   | Readonly<{ kind: "repair-check"; pr: number; head: string; targetBranch: string; reviewDigest: string | null; result: MergeRepairResult; cause: string | null }>;
 
@@ -51,7 +52,7 @@ export function stopReasonOf(reason: StartReason): StopReason | undefined {
 
 function checkStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
   const check = reason.check;
-  if (check === undefined || check.reason === "mergeable-unknown") return [];
+  if (check === undefined || check.reason === "mergeable-unknown" || check.answer === "not-read") return [];
   return [{
     reason: {
       kind: "required-check", name: check.name, app: check.app,
@@ -62,12 +63,18 @@ function checkStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
 }
 
 function reviewStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
-  if (reason.openHolds === undefined || reason.unrecordedRuns === undefined || reason.missing === "Could not read the head review") {
+  if (
+    reason.openHolds === undefined
+    || reason.unrecordedRuns === undefined
+    || reason.reviewState === "not-read"
+    || reason.missing === "Could not read the head review"
+  ) {
     return [];
   }
   return [{
     reason: {
       kind: "review",
+      reviewState: reason.reviewState ?? null,
       reviewed: reason.reviewed ?? null,
       openHolds: reason.openHolds.map(({ commit, machine, runId, reviewer }) => ({ commit, machine, runId, reviewer })),
       unrecordedRuns: reason.unrecordedRuns.map(({ commit, machine, runId }) => ({ commit, machine, runId })),
@@ -90,7 +97,7 @@ function findingStopEntries(reason: MergeReason): readonly MergeStopEntry[] {
 
 function repairStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
   const repair = reason.repair;
-  if (repair === undefined) return [];
+  if (repair === undefined || repair.result === "not-read") return [];
   return [{
     reason: {
       kind: "repair-check", pr: repair.pr, head: repair.head, targetBranch: repair.targetBranch,
@@ -138,7 +145,7 @@ export function stopReasonKey(reason: StopReason): string {
     case "review": {
       const holds = canonicalTuples(reason.openHolds.map(({ commit, machine, runId, reviewer }) => [commit, machine, runId, reviewer] as const));
       const runs = canonicalTuples(reason.unrecordedRuns.map(({ commit, machine, runId }) => [commit, machine, runId] as const));
-      return JSON.stringify([reason.kind, reason.reviewed, holds, runs]);
+      return JSON.stringify([reason.kind, reason.reviewState ?? null, reason.reviewed, holds, runs]);
     }
     case "finding": {
       const touches = reason.touches === null ? null : [...new Set(reason.touches)].sort();

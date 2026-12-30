@@ -24,33 +24,78 @@ const MAX_WAITING_PULLS = 200;
 const PULL_NUMBER = /^[1-9][0-9]{0,9}$/u;
 
 type WaitingPullRequest = LiftedStops["waitingPullRequests"][number];
+type WaitingPullEntry = Readonly<{ item: WaitingPullRequest; recordedAtMs: number }>;
 
 /** Tracks waiting pull requests from fresh host readings so Stops and `lifted_stops` list them beside tickets. */
 export class WaitingPullRequests {
-  readonly #entries = new Map<string, WaitingPullRequest>();
+  readonly #now: () => number;
+  readonly #entries = new Map<string, WaitingPullEntry>();
+
+  public constructor(now: () => number = Date.now) {
+    this.#now = now;
+  }
 
   public record(repository: string, number: number, reading: FreshPullReading): void {
     if (reading.kind !== "reading") return;
-    const normalized = repository.toLowerCase();
-    const key = `${normalized}#${number}`;
-    this.#entries.delete(key);
-    if (reading.mayMerge.answer === "may-merge") return;
-    this.#entries.set(key, {
-      repository: normalized,
+    const requested = repository.toLowerCase();
+    const canonical = (reading.repository ?? repository).toLowerCase();
+    this.#entries.delete(`${requested}#${number}`);
+    this.#entries.delete(`${canonical}#${number}`);
+    if ((reading.state !== undefined && reading.state !== "OPEN") || reading.mayMerge.answer === "may-merge") return;
+    this.#store(`${canonical}#${number}`, {
+      repository: canonical,
       number,
       targetBranch: reading.branch,
       commit: reading.commit.toLowerCase(),
       reasons: reading.mayMerge.reasons.map(({ missing }) => missing),
       factsAt: reading.mayMerge.factsAt,
     });
+  }
+
+  public updateAfterLift(subject: MergeStopSubject, remaining: readonly MergeReason[], factsAt: string): void {
+    const canonical = subject.repository.toLowerCase();
+    const key = `${canonical}#${subject.number}`;
+    this.#entries.delete(key);
+    if (remaining.length === 0) return;
+    this.#store(key, {
+      repository: canonical,
+      number: subject.number,
+      targetBranch: subject.targetBranch,
+      commit: subject.commit.toLowerCase(),
+      reasons: remaining.map(({ missing }) => missing),
+      factsAt,
+    });
+  }
+
+  public markWaiting(subject: MergeStopSubject, reasons: readonly string[], factsAt: string): void {
+    const canonical = subject.repository.toLowerCase();
+    const key = `${canonical}#${subject.number}`;
+    this.#entries.delete(key);
+    this.#store(key, {
+      repository: canonical,
+      number: subject.number,
+      targetBranch: subject.targetBranch,
+      commit: subject.commit.toLowerCase(),
+      reasons: [...reasons],
+      factsAt,
+    });
+  }
+
+  public list(sinceMs = this.#now() - WAITING_MS): WaitingPullRequest[] {
+    const kept: WaitingPullRequest[] = [];
+    for (const [key, entry] of this.#entries) {
+      if (entry.recordedAtMs < sinceMs) this.#entries.delete(key);
+      else kept.push(entry.item);
+    }
+    return kept.reverse();
+  }
+
+  #store(key: string, item: WaitingPullRequest): void {
+    this.#entries.set(key, { item, recordedAtMs: this.#now() });
     if (this.#entries.size > MAX_WAITING_PULLS) {
       const oldest = this.#entries.keys().next().value;
       if (oldest !== undefined) this.#entries.delete(oldest);
     }
-  }
-
-  public list(): WaitingPullRequest[] {
-    return [...this.#entries.values()].reverse();
   }
 }
 
@@ -62,9 +107,10 @@ type Options = Readonly<{
   starts: Pick<ReadinessStartStore, "waitingTickets" | "liftsStarted">;
   /** Host-only pull request lookup (`omitLinear: true`), independent of Linear. */
   readPull?: (() => ReadPullNow | undefined) | undefined;
+  waitingPulls?: Pick<WaitingPullRequests, "list" | "updateAfterLift" | "markWaiting"> | undefined;
   waitingPullRequests?: (() => readonly WaitingPullRequest[]) | undefined;
-  /** Triggered right after storing or taking back a merge lift so the host answers again at once. */
-  onMergeLiftChanged?: ((subject: MergeStopSubject) => Promise<void> | void) | undefined;
+  /** Triggered asynchronously after storing or taking back a merge lift so the host answers again at once. */
+  onMergeLiftChanged?: ((subject: MergeStopSubject) => Promise<FreshPullReading | void> | FreshPullReading | void) | undefined;
   now?: () => number;
   deadline?: () => AbortSignal;
   onDiagnostic: (message: string) => void;
@@ -80,8 +126,10 @@ const UNREAD: Readonly<Record<StartUnreadKind, string>> = {
 
 function isUnreadMergeReason(reason: MergeReason): boolean {
   if (reason.kind === "required-checks-not-read" || reason.kind === "checks-not-read") return true;
+  if (reason.kind === "required-check" && reason.check?.answer === "not-read") return true;
+  if (reason.kind === "repair-check" && reason.repair?.result === "not-read") return true;
   return reason.kind === "review"
-    && (reason.openHolds === undefined || reason.unrecordedRuns === undefined || reason.missing === "Could not read the head review");
+    && (reason.openHolds === undefined || reason.unrecordedRuns === undefined || reason.reviewState === "not-read" || reason.missing === "Could not read the head review");
 }
 
 function classifyMergeHolds(left: readonly MergeReason[]): Readonly<{ holds: PullRequestStops["holds"]; unread: string[] }> {
@@ -167,6 +215,11 @@ export function liftedStopsDisposition({ store, starts, waitingPullRequests, may
   } };
 }
 
+function sameMergeSubject(subject: MergeStopSubject | undefined, repository: string, shown: MergeStopSubject): subject is MergeStopSubject {
+  return subject !== undefined && subject.repository === repository && subject.number === shown.number
+    && subject.targetBranch === shown.targetBranch && subject.commit === shown.commit.toLowerCase();
+}
+
 function parsePullQuery(query: URLSearchParams): Readonly<{ repository: string; number: number }> | undefined {
   const numberText = query.get("number") ?? "";
   if (!PULL_NUMBER.test(numberText)) return undefined;
@@ -200,36 +253,43 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
   }
 
   function judgePullRequest(repository: string, number: number, reading: FreshPullReading): Readonly<{
-    view: PullRequestStops; subject: MergeStopSubject | undefined; entries: MergeStopEntry[]; canLift: boolean;
+    view: PullRequestStops; subject: MergeStopSubject | undefined; entries: MergeStopEntry[];
+    rawReasons: readonly MergeReason[]; factsAt: string; canLift: boolean;
   }> {
     if (reading.kind === "not-read") {
       return { view: { repository, number, holds: [], unread: [pullRequestReasonText(reading.reason)], lifted: [] },
-        subject: undefined, entries: [], canLift: false };
+        subject: undefined, entries: [], rawReasons: [], factsAt: "", canLift: false };
     }
     if (reading.kind === "changed") {
       return { view: { repository, number, holds: [], unread: ["Changed while reading, check again"], lifted: [] },
-        subject: undefined, entries: [], canLift: false };
+        subject: undefined, entries: [], rawReasons: [], factsAt: "", canLift: false };
     }
+    const canonical = (reading.repository ?? repository).toLowerCase();
     const subject: MergeStopSubject = {
-      kind: "merge", repository: repository.toLowerCase(), number, targetBranch: reading.branch, commit: reading.commit.toLowerCase(),
+      kind: "merge", repository: canonical, number, targetBranch: reading.branch, commit: reading.commit.toLowerCase(),
     };
     const rawReasons = reading.rawReasons ?? reading.mayMerge.reasons;
     const { left, entries, lifted } = mergeReasonsLeft(rawReasons, store.list(subject));
     const { holds, unread } = classifyMergeHolds(left);
     const view: PullRequestStops = {
-      repository: subject.repository, number, subject,
+      repository: canonical, number, subject,
       digest: digestOf(subject, entries.map(({ reason }) => reason)),
       holds, unread, lifted: [...new Set(lifted.map(({ lift }) => lift))],
     };
-    return { view, subject, entries, canLift: entries.length > 0 };
+    return { view, subject, entries, rawReasons, factsAt: reading.mayMerge.factsAt, canLift: entries.length > 0 };
   }
 
-  async function reanswerMerge(subject: MergeStopSubject): Promise<void> {
+  async function reanswerMerge(subject: MergeStopSubject, action: "lift" | "take-back"): Promise<void> {
     try {
-      if (options.onMergeLiftChanged !== undefined) await options.onMergeLiftChanged(subject);
-      else await options.readPull?.()?.(subject.repository, subject.number);
+      const outcome = options.onMergeLiftChanged !== undefined
+        ? await options.onMergeLiftChanged(subject)
+        : await options.readPull?.()?.(subject.repository, subject.number);
+      if (outcome !== undefined && outcome.kind !== "reading") {
+        const detail = outcome.kind === "not-read" ? `: ${outcome.reason}` : "";
+        options.onDiagnostic(`merge stop re-answer after ${action} for ${subject.repository}#${subject.number} returned ${outcome.kind}${detail}`);
+      }
     } catch (error: unknown) {
-      options.onDiagnostic(`merge stop re-answer failed: ${error instanceof Error ? error.message : String(error)}`);
+      options.onDiagnostic(`merge stop re-answer after ${action} for ${subject.repository}#${subject.number} failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -265,13 +325,11 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     if (read === undefined) return replySettings(response, 503, { error: "Pull request stops can't be read" });
     const shown = sent.subject;
     const repository = shown.repository.toLowerCase();
-    const judged = judgePullRequest(repository, shown.number, await read(repository, shown.number));
-    const { view, subject, entries, canLift } = judged;
+    const reading = await read(repository, shown.number);
+    if (reading.kind === "not-read") return replySettings(response, 503, { error: "Pull request stops can't be read" });
+    const { view, subject, entries, rawReasons, factsAt, canLift } = judgePullRequest(repository, shown.number, reading);
     const changed = () => replySettings(response, 409, { refused: "changed", view });
-    if (
-      subject === undefined || subject.repository !== repository || subject.number !== shown.number
-      || subject.targetBranch !== shown.targetBranch || subject.commit !== shown.commit.toLowerCase()
-    ) return changed();
+    if (!sameMergeSubject(subject, repository, shown)) return changed();
     // A second click shows the digest of a lift in force; anything else that differs has changed.
     const again = store.list(subject).find((each) => each.takenBack === undefined && digestOf(subject, each.reasons.map(({ reason }) => reason)) === sent.digest);
     if (again === undefined && (!canLift || view.digest !== sent.digest)) return changed();
@@ -279,7 +337,11 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
     const stored = again ?? store.liftMerge({ subject, why: sent.why, by: access.email, entries });
     if (stored === undefined) return changed();
-    if (again === undefined) await reanswerMerge(subject);
+    if (again === undefined) {
+      const remaining = mergeReasonsLeft(rawReasons, store.list(subject)).left;
+      options.waitingPulls?.updateAfterLift(subject, remaining, factsAt);
+      void reanswerMerge(subject, "lift");
+    }
     replySettings(response, 200, { lift: stored });
   }
 
@@ -296,7 +358,10 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
     const lift = store.takeBack(sent.data.id, access.email);
     if (lift === undefined) return replySettings(response, 404, { error: "No such lift" });
-    if (lift.subject.kind === "merge") await reanswerMerge(lift.subject);
+    if (lift.subject.kind === "merge") {
+      options.waitingPulls?.markWaiting(lift.subject, lift.reasons.map(({ text }) => text), new Date(now()).toISOString());
+      void reanswerMerge(lift.subject, "take-back");
+    }
     replySettings(response, 200, { lift });
   }
 
@@ -320,7 +385,8 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
   function handleGet(url: Readonly<{ path: string; query: URLSearchParams }>, response: ServerResponse): Promise<void> | undefined {
     if (url.path === LIFTED_STOPS_API_PATH) {
       const reportError = (error: unknown) => options.onDiagnostic(`lifted stops could not be read: ${error instanceof Error ? error.message : String(error)}`);
-      replySettings(response, 200, listLiftedStops(store, options.starts, options.waitingPullRequests, now(), reportError));
+      const waitingPulls = options.waitingPullRequests ?? (options.waitingPulls === undefined ? undefined : () => options.waitingPulls!.list());
+      replySettings(response, 200, listLiftedStops(store, options.starts, waitingPulls, now(), reportError));
       return Promise.resolve();
     }
     if (url.path === LIFT_TICKET_API_PATH) {

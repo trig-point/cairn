@@ -1677,6 +1677,7 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       } | {
         answer: "not-read";
         checks: Array<{
@@ -1688,6 +1689,7 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       } | {
         answer: "running";
         checks: Array<{
@@ -1699,6 +1701,7 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       } | {
         answer: "missing";
         checks: Array<{
@@ -1710,6 +1713,7 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       } | {
         answer: "from-queue";
         checks: Array<{
@@ -1721,6 +1725,7 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       } | {
         answer: "skipped";
         checks: Array<{
@@ -1732,6 +1737,7 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       } | {
         answer: "neutral";
         checks: Array<{
@@ -1743,6 +1749,7 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       } | {
         answer: "passed";
         checks: Array<{
@@ -1754,6 +1761,7 @@ export type TrackedWorkPullRequestResultMessage = {
           workflowRun?: number | undefined;
         }>;
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       });
       readAt: string;
     } | {
@@ -1836,6 +1844,7 @@ export type TrackedWorkPullRequestResultMessage = {
           checkRun?: number | undefined;
           workflowRun?: number | undefined;
         } | undefined;
+        reviewState?: "held" | "findings-not-recorded" | "not-recorded" | "no-result" | "not-read" | undefined;
         reviewed?: string | undefined;
         findings?: Array<{
           commit: string;

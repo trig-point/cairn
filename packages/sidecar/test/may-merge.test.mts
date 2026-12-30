@@ -132,21 +132,49 @@ void test("Active lifts clear each liftable merge reason and return to waits on 
   assert.equal(mayMerge({ ...heldReview(), lifts: [reviewLift] }).answer, "may-merge");
   assert.equal(mayMerge({ ...heldReview({ newerRuns: [{ machine: "host", runId: "r2", commit: head, at }] }), lifts: [reviewLift] }).answer, "waits");
 
-  const seriousInput = (findings: MergeReview["findings"]) => ({
-    ...base, review: read({ ...repaired, repair: { result: "not-checked" as const, cause: "missing" }, findings }),
+  // Lifting no-result on the head does not cover held (0 openHolds) or findings-not-recorded on the same head.
+  const reviewStateInput = (result: MergeReview["headCount"]["result"]) => ({
+    ...base, review: read({ ...passed, headCount: { ...count, result } }),
+  });
+  const noResultLift = liftOf("l-no-result", mayMerge(reviewStateInput("no-result")).reasons);
+  assert.equal(mayMerge({ ...reviewStateInput("no-result"), lifts: [noResultLift] }).answer, "may-merge");
+  assert.equal(mayMerge({ ...reviewStateInput("held"), lifts: [noResultLift] }).answer, "waits");
+  assert.equal(mayMerge({ ...reviewStateInput("findings-not-recorded"), lifts: [noResultLift] }).answer, "waits");
+
+  const seriousInput = (findings: MergeReview["findings"], repair: MergeReview["repair"] = { result: "not-checked" as const, cause: "missing" }) => ({
+    ...base, review: read({ ...repaired, repair, findings }),
   });
   const findingLift = liftOf("l-finding", mayMerge(seriousInput([finding])).reasons);
   assert.equal(mayMerge({ ...seriousInput([finding]), lifts: [findingLift] }).answer, "may-merge");
   assert.equal(mayMerge({ ...seriousInput([{ ...finding, critical: true }]), lifts: [findingLift] }).answer, "waits");
   const secondFinding = { ...finding, id: "finding-2" };
   assert.deepEqual(mayMerge({ ...seriousInput([finding, secondFinding]), lifts: [findingLift] }).reasons[0]?.findings?.map(({ id }) => id), ["finding-2"]);
+  // An unread repair check never hides behind open serious findings when those findings are lifted.
+  const unreadWithFindings = mayMerge({ ...seriousInput([finding], { result: "not-read", cause: "offline" }), lifts: [findingLift] });
+  assert.equal(unreadWithFindings.answer, "waits");
+  assert.deepEqual(kinds(unreadWithFindings), ["repair-check"]);
 
   const repairInput = (repair: MergeReview["repair"]) => ({ ...base, review: read({ ...repaired, findings: [], repair }) });
-  const repairLift = liftOf("l-repair", mayMerge(repairInput({ result: "not-read", cause: "offline" })).reasons);
-  assert.equal(mayMerge({ ...repairInput({ result: "not-read", cause: "offline" }), lifts: [repairLift] }).answer, "may-merge");
-  assert.equal(mayMerge({ ...repairInput({ result: "not-read", cause: "corrupt" }), lifts: [repairLift] }).answer, "waits");
+  const repairLift = liftOf("l-repair", mayMerge(repairInput({ result: "not-checked", cause: "missing" })).reasons);
+  assert.equal(mayMerge({ ...repairInput({ result: "not-checked", cause: "missing" }), lifts: [repairLift] }).answer, "may-merge");
+  assert.equal(mayMerge({ ...repairInput({ result: "not-checked", cause: "stale" }), lifts: [repairLift] }).answer, "waits");
   assert.equal(mayMerge({ ...repairInput({ result: "fail", receipt: { ...receipt, result: "fail" } }), lifts: [repairLift] }).answer, "waits");
+  const unreadRepair = mayMerge(repairInput({ result: "not-read", cause: "offline" }));
+  assert.deepEqual(liftOf("l-unread-repair", unreadRepair.reasons).reasons, []);
 
+  // Lifting a failed required check never hides unknown mergeability.
+  const unknownWithFailed = {
+    ...base,
+    required: read([failed101]),
+    checks: read<ReadinessChecks>({ answer: "failed", checks: [failed101], conflictUnknown: true }),
+  };
+  const afterCheckLift = mayMerge({ ...unknownWithFailed, lifts: [checkLift] });
+  assert.equal(afterCheckLift.answer, "waits");
+  assert.deepEqual(kinds(afterCheckLift), ["mergeable-unknown"]);
+
+  // Unread required checks, conflicts, queue, and unknown mergeability are unliftable.
+  const unreadCheck = { name: "ci-result", app: 17, answer: "not-read" as const, reason: "http-403" };
+  assert.deepEqual(liftOf("l-unread-check", mayMerge(checkInput(unreadCheck)).reasons).reasons, []);
   for (const unliftableChecks of [
     read<ReadinessChecks>({ answer: "conflict" }),
     read<ReadinessChecks>({ answer: "nothing-required", inQueue: true }),

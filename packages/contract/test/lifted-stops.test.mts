@@ -83,13 +83,22 @@ void test("merge stop identities distinguish check reruns, missing-to-failed che
   const holdA = { commit: head, machine: "m1", runId: "r1", reviewer: "codex" };
   const holdB = { commit: head, machine: "m1", runId: "r2", reviewer: "claude" };
   const reviewHold: MergeReason = {
-    kind: "review", missing: "The head review is held", owner: "pull-request-agent",
+    kind: "review", reviewState: "held", missing: "The head review is held", owner: "pull-request-agent",
     reviewed: head, openHolds: [holdA, holdB], unrecordedRuns: [],
   };
   const reviewReordered: MergeReason = { ...reviewHold, openHolds: [holdB, holdA] };
   const reviewWithUnrecorded: MergeReason = { ...reviewHold, unrecordedRuns: [{ commit: head, machine: "m1", runId: "r3" }] };
   assert.equal(mergeReasonsLeft([reviewReordered], [mergeLift("r1", [reviewHold])]).left.length, 0);
   assert.equal(mergeReasonsLeft([reviewWithUnrecorded], [mergeLift("r1", [reviewHold])]).left.length, 1);
+
+  const reviewNoResult: MergeReason = {
+    kind: "review", reviewState: "no-result", missing: "The head review has no result", owner: "pull-request-agent",
+    reviewed: head, openHolds: [], unrecordedRuns: [],
+  };
+  const reviewHeldNoHolds: MergeReason = { ...reviewNoResult, reviewState: "held", missing: "The head review is held" };
+  const reviewUnrecordedFlag: MergeReason = { ...reviewNoResult, reviewState: "findings-not-recorded", missing: "Record the review findings" };
+  assert.equal(mergeReasonsLeft([reviewHeldNoHolds], [mergeLift("r-no-res", [reviewNoResult])]).left.length, 1);
+  assert.equal(mergeReasonsLeft([reviewUnrecordedFlag], [mergeLift("r-no-res", [reviewNoResult])]).left.length, 1);
 
   const findingOne = { commit: head, round: "round-1", id: "f1", summary: "Fix auth", critical: false, touches: ["security" as const] };
   const findingTwo = { commit: head, round: "round-1", id: "f2", summary: "Fix lock", critical: true, touches: ["concurrency" as const] };
@@ -101,13 +110,13 @@ void test("merge stop identities distinguish check reruns, missing-to-failed che
   const upgraded: MergeReason = { ...findingsReason, findings: [{ ...findingOne, critical: true }] };
   assert.equal(mergeReasonsLeft([upgraded], [mergeLift("f1", [{ ...findingsReason, findings: [findingOne] }])]).left.length, 1);
 
-  const repairOffline: MergeReason = {
-    kind: "repair-check", missing: "Could not read the repair check (offline)", owner: "orchestrator",
-    repair: { result: "not-read", cause: "offline", pr: 7, head, targetBranch: "main", reviewDigest: "d1" },
+  const repairMissing: MergeReason = {
+    kind: "repair-check", missing: "A passing repair check is needed for this head", owner: "pull-request-agent",
+    repair: { result: "not-checked", cause: "missing", pr: 7, head, targetBranch: "main", reviewDigest: "d1" },
   };
-  const repairCorrupt: MergeReason = { ...repairOffline, repair: { ...repairOffline.repair!, cause: "corrupt" } };
-  assert.equal(mergeReasonsLeft([repairOffline], [mergeLift("p1", [repairOffline])]).left.length, 0);
-  assert.equal(mergeReasonsLeft([repairCorrupt], [mergeLift("p1", [repairOffline])]).left.length, 1);
+  const repairStale: MergeReason = { ...repairMissing, repair: { ...repairMissing.repair!, cause: "stale" } };
+  assert.equal(mergeReasonsLeft([repairMissing], [mergeLift("p1", [repairMissing])]).left.length, 0);
+  assert.equal(mergeReasonsLeft([repairStale], [mergeLift("p1", [repairMissing])]).left.length, 1);
 
   for (const unliftable of [
     { kind: "conflict", missing: "Resolve the merge conflict", owner: "pull-request-agent" },
@@ -115,7 +124,10 @@ void test("merge stop identities distinguish check reruns, missing-to-failed che
     { kind: "in-merge-queue", missing: "GitHub is processing the pull request in the merge queue", owner: "github-ci" },
     { kind: "required-checks-not-read", missing: "Could not read branch rules", owner: "github-ci" },
     { kind: "checks-not-read", missing: "Could not read required checks", owner: "github-ci" },
+    { kind: "required-check", missing: "ci-result could not be read", owner: "github-ci", check: { name: "ci-result", app: 17, answer: "not-read", reason: "http-403" } },
     { kind: "review", missing: "Could not read the review store (offline)", owner: "orchestrator" },
+    { kind: "review", reviewState: "not-read", missing: "Could not read the head review", owner: "pull-request-agent", reviewed: head, openHolds: [], unrecordedRuns: [] },
+    { kind: "repair-check", missing: "Could not read the repair check (offline)", owner: "orchestrator", repair: { result: "not-read", cause: "offline", pr: 7, head, targetBranch: "main", reviewDigest: "d1" } },
     { kind: "required-check", missing: "GitHub is still determining", owner: "github-ci", check: { name: "ci-result", app: 17, answer: "running", reason: "mergeable-unknown" } },
   ] satisfies MergeReason[]) {
     assert.deepEqual(mergeStopReasonsOf(unliftable), [], unliftable.kind);

@@ -493,6 +493,7 @@ void test("Fresh pull request reads apply active merge lifts only for the exact 
 
   const before = await readOne();
   assert.equal(before.kind, "reading");
+  assert.equal(before.repository, REPO);
   assert.equal(before.mayMerge.answer, "waits");
   const stored = lifts.liftMerge({
     subject: { kind: "merge", repository: REPO, number: 1, targetBranch: "main", commit: HEAD },
