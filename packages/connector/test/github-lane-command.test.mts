@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
+import { withNativeFileHelper } from "@cairn/host-service/native-file";
 import { quote } from "@cairn/host-service/windows-powershell";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
@@ -237,7 +238,7 @@ void test("a Windows upgrade installs new shims while the old launcher is runnin
   }
 });
 
-void test("a lane's gh says GitHub access timed out once the token deadline passed, and a refusal before then keeps its text", async context => {
+void test("a lane's gh says GitHub access timed out once the token deadline passed, and a refusal before then keeps its text", context => withNativeFileHelper(async () => {
   const root = await makePrivateFixtureDirectory("cai-gh-deadline-", profileScratchParent());
   context.after(() => rm(root, { recursive: true, force: true }));
   const secret = "machine-fixture-secret";
@@ -274,7 +275,7 @@ void test("a lane's gh says GitHub access timed out once the token deadline pass
   assert.equal(await run((_reply, clock) => { clock.now += 2_000; clock.tick?.(); clock.now += limit - 2_000; clock.deadline.abort(); }), progress + "\n" + timedOut);
   assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "missing", browserOrigin: "https://cairn-host" }); }),
     "No GitHub token for first. Add it at https://cairn-host/settings#github-access.");
-});
+}));
 
 // The watching is the same on every system, and each gh run on Windows starts PowerShell several times.
 void test("a lane's gh reports the pull request it created, and keeps its output and exit code", { skip: process.platform === "win32" }, async context => {
