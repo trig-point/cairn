@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { REVIEWS_SUBJECT, type ApproachCheck, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { pullRequestReview, REVIEWS_SUBJECT, type ApproachCheck, type ExternalRef, type WorkflowCategory } from "@cairn/contract/tracked-work";
+import { reviewRoundText } from "@cairn/contract/tracked-work-page";
 import { loadBoardFacts, type BoardSources } from "../src/tracked-work-board-facts.ts";
 import { boardStep, type BoardInput } from "../src/tracked-work-board-step.ts";
 import { loadItemEvidence } from "../src/tracked-work-read.ts";
@@ -86,7 +87,7 @@ void test("an old or never read fact says so and is never handed over as none", 
   assert.equal(run.facts().pullRequests.doubt, "pull-requests-not-read");
   run.links("CAI-1", 7);
   run.status(7);
-  const read = () => { const { open: [open], doubt } = run.facts().pullRequests; return [open?.checks, open === undefined || "doubt" in open.review ? open?.review : open.review.value?.result, doubt]; };
+  const read = () => { const { open: [open], doubt } = run.facts().pullRequests; return [open?.checks, open === undefined || "doubt" in open.review ? open?.review : open.review.value === "not-needed" ? open.review.value : open.review.value?.result, doubt]; };
   assert.deepEqual(read(), ["passed", { doubt: "not-read" }, null]);
   run.reviews(8);
   assert.deepEqual(read(), ["passed", { doubt: "not-read" }, null]);
@@ -539,7 +540,7 @@ void test("the board finds the last round of a pull request stored under a renam
   run.commit(REVIEWS_SUBJECT, { role: "reviews" }, { snapshot: { tickets: [], links: [{ githubId: 7, present: "new/engine", first: "o/r", names: ["o/r", "new/engine"] }],
     pullRequests: [{ repository: "o/r", number: 7, round: { number: 1, result: "SHIP", commit: "a".repeat(40), at: at(run.now), worst: "none", touches: [] } }] } });
   const [open] = run.facts().pullRequests.open;
-  assert.equal(open === undefined || "doubt" in open.review ? open?.review.doubt : open.review.value?.result, "SHIP");
+  assert.equal(open === undefined || "doubt" in open.review ? open?.review.doubt : open.review.value === "not-needed" ? open.review.value : open.review.value?.result, "SHIP");
 });
 
 void test("a finished ticket's open pull request says who works on it", (context) => {
@@ -547,4 +548,30 @@ void test("a finished ticket's open pull request says who works on it", (context
   run.merged("CAI-5", 5, "open");
   const [input] = run.load({ workersOf: () => ({ state: "nobody", agents: [] }) }).inputs;
   assert.deepEqual(input?.agents, [{ pullRequest: "o/r#5", state: "nobody", agents: [] }]);
+});
+
+void test("only the current pull request, head and base can skip review", (context) => {
+  const run = host(context, { "CAI-1": "started" });
+  const head = "a".repeat(40), targetBranch = "main";
+  run.links("CAI-1", 7);
+  const publish = (currentHead: string, baseBranch?: string, repository = "o/r", number = 7) => {
+    run.commit(pull(7), { role: "pr-status" }, { snapshot: {
+      repositoryRef: { connectionId: "github", externalId: "o/r" }, state: "open", draft: false,
+      checks: "pending", headOid: currentHead, ...(baseBranch === undefined ? {} : { baseBranch }),
+    } });
+    run.commit(REVIEWS_SUBJECT, { role: "reviews" }, { snapshot: { tickets: [], pullRequests:
+      [{ repository, number, round: null, noPanel: { head, targetBranch } },
+        ...(repository === "o/r" && number === 7 ? [] : [{ repository: "o/r", number: 7, round: null }])] } });
+    return nameOf(run.facts());
+  };
+  assert.equal(publish(head, targetBranch), "checks-pending");
+  const reviews = run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" });
+  const review = pullRequestReview(reviews, { repository: "o/r", number: 7 }, head, run.now, targetBranch);
+  assert.deepEqual(review, { state: "not-needed" });
+  assert.equal(reviewRoundText(review), "No review needed");
+  assert.equal(publish("b".repeat(40), targetBranch), "start-review-round");
+  assert.equal(publish(head, "release"), "start-review-round");
+  assert.equal(publish(head), "start-review-round");
+  assert.equal(publish(head, targetBranch, "o/r", 8), "start-review-round");
+  assert.equal(publish(head, targetBranch, "other/repo"), "start-review-round");
 });

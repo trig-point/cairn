@@ -18,12 +18,12 @@ Each task is one pull request and one Linear ticket, named at the start of the t
 - [x] 2.1 CAI-7476: The repository's address has one owner
 - [x] 2.2 CAI-7517: After a repository is renamed, its reviews stay together
 - [x] 2.3 CAI-7612: The host and the architecture pages read a renamed repository under both of its names
-- [ ] 2.4 CAI-7484: The new repository address is accepted and live on the host
+- [x] 2.4 CAI-7484: The new repository address is accepted and live on the host
 - [ ] 2.5 CAI-7485: OPS (no PR): the organization and the repository get their new addresses
   It gets its own approach check first.
 - [x] 2.6 CAI-7613: The architecture pages keep a renamed repository's map
 - [x] 2.7 CAI-7744: The answer which agent works on a pull request follows a renamed repository
-- [ ] 2.8 CAI-7745: agent-config accepts the new GitHub addresses
+- [x] 2.8 CAI-7745: agent-config accepts the new GitHub addresses
 
 ## 3. The product says Harborwall
 

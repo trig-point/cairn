@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -94,7 +94,190 @@ void test("a boot probe that runs out of time is run once more and the answer is
   assert.deepEqual([read(probe), read(probe), probes], ["answer", "answer", 2]);
 });
 
+void test("a boot probe retries on the next call after both attempts time out", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-timeout-retry", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  let probes = 0;
+  let time = 0;
+  const now = () => time;
+  const timeout = Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+  const probe = () => {
+    probes += 1;
+    if (probes <= 2) throw timeout;
+    return "1/2026-01-01T00:00:00.0000000Z";
+  };
+  const bothTimeouts = (error: unknown) => error instanceof Error && error.cause instanceof AggregateError &&
+    error.cause.errors[0] === timeout && error.cause.errors[1] === timeout;
+  assert.throws(() => read(probe, now), bothTimeouts);
+  time += powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000 - 1;
+  assert.throws(() => read(probe, now), bothTimeouts);
+  assert.equal(probes, 2);
+  time += 1;
+  assert.equal(read(probe, now), "1/2026-01-01T00:00:00.0000000Z");
+  assert.equal(read(probe, now), "1/2026-01-01T00:00:00.0000000Z");
+  assert.equal(probes, 3);
+});
+
+void test("a boot probe keeps a non-timeout failure", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-other-error", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  let probes = 0;
+  let time = 0;
+  const now = () => time;
+  const failure = new Error("invalid boot identity");
+  const probe = () => { probes += 1; throw failure; };
+  const bothFailures = (error: unknown) => error instanceof Error && error.cause instanceof AggregateError &&
+    error.cause.errors[0] === failure && error.cause.errors[1] === failure;
+  assert.throws(() => read(probe, now), bothFailures);
+  time += powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  assert.throws(() => read(probe, now), bothFailures);
+  assert.equal(probes, 2);
+});
+
+void test("a timeout followed by another failure keeps both errors and retries after cooldown", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-mixed-errors", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  const failure = new Error("invalid boot identity");
+  let time = 0;
+  let attempts = 0;
+  const probe = () => {
+    attempts += 1;
+    if (attempts === 1) throw timeout;
+    if (attempts === 2) throw failure;
+    return "1/2026-01-01T00:00:00.0000000Z";
+  };
+  const bothFailures = (error: unknown) => error instanceof Error && error.cause instanceof AggregateError &&
+    error.cause.errors[0] === timeout && error.cause.errors[1] === failure;
+  assert.throws(() => read(probe, () => time), bothFailures);
+  time += powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000 - 1;
+  assert.throws(() => read(probe, () => time), bothFailures);
+  assert.equal(attempts, 2);
+  time += 1;
+  assert.equal(read(probe, () => time), "1/2026-01-01T00:00:00.0000000Z");
+  assert.equal(attempts, 3);
+});
+
+void test("a boot probe does not start PowerShell after staging exhausts its budget", async context => {
+  const copy = new URL("../src/windows-powershell.ts?boot-staging-budget", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  context.after(() => Object.defineProperty(process, "platform", platform));
+  let reads = 0;
+  const now = () => ++reads < 3 ? 0 : powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  assert.throws(() => read(undefined, now), error => error instanceof Error &&
+    error.cause instanceof Error && "code" in error.cause && error.cause.code === "ETIMEDOUT");
+});
+
+void test("boot probe attempts share the PowerShell time budget", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-budget", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  const budget = powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  const limits: number[] = [];
+  let time = 0;
+  const probe = (limit: number) => {
+    limits.push(limit);
+    if (limits.length === 1) {
+      time += budget * 0.75;
+      throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+    }
+    return "1/2026-01-01T00:00:00.0000000Z";
+  };
+  assert.equal(read(probe, () => time), "1/2026-01-01T00:00:00.0000000Z");
+  assert.deepEqual(limits, [budget / 2, budget / 4]);
+  assert.ok(limits.reduce((total, limit) => total + limit, 0) <= budget);
+
+  const exhaustedCopy = new URL("../src/windows-powershell.ts?boot-budget-exhausted", import.meta.url).href;
+  const { readWindowsBootIdentity: readExhausted } = await import(exhaustedCopy) as typeof powershell;
+  let attempts = 0;
+  const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  const slowProbe = () => { attempts += 1; time += budget; throw timeout; };
+  assert.throws(() => readExhausted(slowProbe, () => time), error => error instanceof Error && error.cause === timeout);
+  assert.equal(attempts, 1);
+});
+
 const windowsOnly = { skip: process.platform !== "win32", timeout: ceiling };
+
+function presenceFileSession(lock: string) {
+  return powershell.openScriptSession("test-presence-file", `
+$handle = $null
+try {
+  while ($null -ne ($line = [Console]::ReadLine())) {
+    $request = ConvertFrom-Json $line
+    $requestId = $request.id
+    $sharing = if ($request.denySharing) { 'None' } else { 'ReadWrite, Delete' }
+    $handle = [IO.File]::Open(${powershell.quote(lock)}, 'Open', 'ReadWrite', $sharing)
+    if ($request.exclusive) { $handle.Lock(0, 1) }
+    Emit @{ pid = $PID; started = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); nativeBits = [IntPtr]::Size * 8 }
+  }
+} finally { if ($null -ne $handle) { $handle.Dispose() } }
+`);
+}
+
+void test("Windows presence returns one row and one lock path for a real byte-zero locker", windowsOnly, async context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-presence-"));
+  const lock = join(folder, "conversation.lock");
+  writeFileSync(lock, "");
+  const holder = presenceFileSession(lock);
+  const opener = presenceFileSession(lock);
+  let openerClosed = false;
+  try {
+    const locked = await holder.request({ exclusive: true }, context.signal);
+    assert.ok("answer" in locked && !("failure" in locked), JSON.stringify(locked));
+    const { pid, started, nativeBits } = locked.answer;
+    assert.ok(typeof pid === "number");
+    assert.match(String(started), /^\d{4}-\d{2}-\d{2}T.*Z$/u);
+    assert.equal(nativeBits, process.arch === "ia32" ? 32 : 64);
+    const read = () => powershell.readWindowsPresence([pid], folder, ".lock", ceiling, context.signal);
+    assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
+    const other = await opener.request({ exclusive: false }, context.signal);
+    assert.ok("answer" in other && !("failure" in other), JSON.stringify(other));
+    assert.notEqual(other.answer.pid, pid);
+    assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: "", Paths: [] }] } });
+    await opener.close();
+    openerClosed = true;
+    assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
+  } finally {
+    await Promise.all([holder.close(), openerClosed ? undefined : opener.close()]);
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+void test("Windows presence keeps readable locks when another file refuses sharing", windowsOnly, async context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-presence-"));
+  const lock = join(folder, "conversation.lock");
+  const blocked = join(folder, "blocked.lock");
+  writeFileSync(lock, "");
+  writeFileSync(blocked, "");
+  const holder = presenceFileSession(lock);
+  const blocker = presenceFileSession(blocked);
+  try {
+    const locked = await holder.request({ exclusive: true }, context.signal);
+    assert.ok("answer" in locked && !("failure" in locked), JSON.stringify(locked));
+    const denied = await blocker.request({ denySharing: true }, context.signal);
+    assert.ok("answer" in denied && !("failure" in denied), JSON.stringify(denied));
+    const { pid, started } = locked.answer;
+    assert.ok(typeof pid === "number");
+    assert.throws(() => readFileSync(blocked), { code: "EBUSY" });
+    assert.deepEqual(await powershell.readWindowsPresence([pid], folder, ".lock", ceiling, context.signal),
+      { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
+  } finally {
+    await Promise.all([holder.close(), blocker.close()]);
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+void test("a cancelled Windows presence read that never reaches the helper is skipped", windowsOnly, async () => {
+  const stop = new AbortController();
+  stop.abort();
+  await powershell.withSharedPowerShell(async () => {
+    const result = await powershell.withWindowsScriptSignal(stop.signal,
+      () => powershell.readWindowsPresence([process.pid], tmpdir(), ".lock", ceiling));
+    assert.equal(result, "skipped");
+  }, { report: result => assert.equal(result.starts, 0) });
+});
+
 type Who = Readonly<{ pid: number; file: string; folder: string; probe: string | null }>;
 const WHO = "Emit @{ pid = $PID; file = [Environment]::GetCommandLineArgs()[-1]; folder = [Environment]::CurrentDirectory; probe = $env:CAIRN_DEFAULT_PROBE }";
 

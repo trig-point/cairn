@@ -56,6 +56,7 @@ jobs:
       storybook_reason: ${{ steps.selection.outputs.storybook_reason }}
       coverage_reason: ${{ steps.selection.outputs.coverage_reason }}
       # ci-result reads each outcome by its step's name.
+      source_list_tests: ${{ steps.source_list_tests.outcome }}
       quick_checks: '{"Config guard":"${{ steps.config_guard.outcome }}","Dependency-cruiser shrink-only baseline":"${{ steps.dependency_baseline.outcome }}","Knip shrink-only baseline":"${{ steps.unused_code.outcome }}","Cross-package source-import fence":"${{ steps.import_fence.outcome }}"}'
     steps:
       # The shrink-only baselines compare with origin/main, which needs the full history.
@@ -109,6 +110,12 @@ jobs:
         id: import_fence
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.selection.outputs.docs_only == 'false' }}
         run: pnpm depcruise:cross-package
+
+      - name: Source list tests
+        id: source_list_tests
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.selection.outputs.docs_only == 'false' }}
+        timeout-minutes: 10
+        run: pnpm check:source-lists
 
   build-test-cli:
     if: ${{ !cancelled() && needs.route.result == 'success' && needs.route.outputs.form != 'quick' && (github.event_name != 'pull_request' || github.event.pull_request.draft == false) && needs.route.outputs.cli_test == 'true' }}

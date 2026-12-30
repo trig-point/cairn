@@ -57,7 +57,7 @@ async function hostDigests(fixture: Fixture, platform: "darwin" | "win32"): Prom
   const problems: string[] = [];
   const paths = resolveHostInstallPaths(fixture.context.environment, memberRequest.nodeId!);
   const context = { ...fixture.context, platform, nodeProgram: fixtureNodeProgram, resolveCli: fixtureCliResolver, servicePrefix: "cairn." };
-  const services = [...await requiredHostServices(config, text, "tunnel bytes", paths, context, "cloudflared", "herdr", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null })];
+  const services = [...await requiredHostServices(config, text, { text: "tunnel bytes", program: "cloudflared" }, paths, context, "herdr", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null })];
   const notify = notificationHostService(config, text, paths, context);
   if (notify !== undefined) services.push(notify);
   assert.deepEqual(problems, []);
@@ -211,7 +211,7 @@ async function hostHerdr(fixture: Fixture, platform: Platform, releaseRoot: stri
   const context = { ...fixture.context, platform, repositoryRoot: releaseRoot, nodeProgram: node, resolveCli: platform === "win32" ? windowsCli : fixtureCliResolver,
     servicePrefix: "cairn.", releaseDigest: () => `${releaseRoot} sidecar`, connectorDigest: () => `${releaseRoot} connector` };
   const services = await requiredHostServices(configSchema.parse(input), JSON.stringify(input), undefined, platform === "win32" ? windowsPaths(paths) : paths, context,
-    "cloudflared", herdr, problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
+    herdr, problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
   const service = services.find((entry) => serviceName(entry.spec.target).endsWith("herdr"))!;
   const rendered = await renderer(platform).render(service.spec);
   assert.equal(rendered.status, "rendered", JSON.stringify(rendered));

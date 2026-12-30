@@ -783,6 +783,53 @@ void test("the review store is asked every five minutes, one request at a time, 
   assert.deepEqual(run.store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }), before, "the late answer is not stored");
 });
 
+void test("the review read uses the latest GitHub head and base and the board drops the old decision", async () => {
+  const head = "a".repeat(40);
+  let current = head;
+  const identities: unknown[] = [];
+  const readReviewHistory: HostReviewRead = (operation) => {
+    if (operation.name !== "host_reviews") return assert.fail(operation.name);
+    const { pullRequests } = operation.arguments;
+    identities.push(pullRequests[0]?.noPanel);
+    return Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify({
+      tickets: [], pullRequests: pullRequests.map(({ repository, number }) => ({
+        repository, number, round: null, noPanel: { head, targetBranch: "main" },
+      })),
+    }) }] } });
+  };
+  const run = mergeSetup({ caps: { pointsSharePercent: 100 }, readReviewHistory, status: async () => {
+    const reply = await statusReply("PENDING", false, current).json() as { data: { pr0: { pullRequest: object } } };
+    Object.assign(reply.data.pr0.pullRequest, { baseRefName: "main" });
+    return Response.json(reply);
+  } });
+  try {
+    run.link("1", [cairnPr(1)], X, "started");
+    await run.refresher.start();
+    await run.poll(0);
+    for (const minute of [2, 4, 5]) {
+      run.fireDue(minute);
+      await run.refresher.idle();
+      await nextTick();
+    }
+    const review = () => {
+      const { selection } = run.page();
+      assert.equal(selection.kind, "project");
+      if (selection.kind !== "project") return undefined;
+      return selection.detail.members?.find(({ identifier }) => identifier === "CAI-1")?.pullRequests?.[0]?.reviewRound;
+    };
+    assert.deepEqual(identities.at(-1), { head, targetBranch: "main" });
+    assert.equal(review(), "No review needed");
+    current = "b".repeat(40);
+    run.fireDue(8);
+    await run.refresher.idle();
+    const status = stored(run.store.readObservation({ connectionId: "github-work", externalId: cairnPr(1) }, { role: "pr-status" }));
+    assert.equal(status.confirmed?.snapshot?.headOid, current);
+    assert.equal(review(), "No review yet");
+  } finally {
+    await run.refresher.stop();
+  }
+});
+
 void test("open tickets whose class was read as judgment start the review read on their own, and one with an unread class reads not read yet", async () => {
   const reviews = heldReviews();
   const run = mergeSetup({ intervalMs: 600 * MINUTE, readReviewHistory: reviews.read });

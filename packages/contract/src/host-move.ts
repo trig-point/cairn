@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import type { ConfigEnvironment } from "./config.ts";
-import { writeConfigFileAtomically } from "./config-writer.ts";
+import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { machineRoleSchema, recordNumberSchema } from "./fleet/role-number.ts";
 import { movePlanSchema, type MovePlan } from "./host-move-view.ts";
 import { hostRecordEntrySchema, type HostRecordEntry, keyFingerprintSchema, readHostFile, readRunningMove, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
@@ -32,13 +32,15 @@ export type MoveYes = Omit<z.infer<typeof moveYesSchema>, "version">;
 
 const pathOf = (name: string, environment: ConfigEnvironment) => join(dirname(resolveHostRecordPaths(environment).recordPath), name);
 
-async function save<Value extends object>(name: string, schema: z.ZodType, value: Value, environment: ConfigEnvironment): Promise<void> {
+async function save<Value extends object>(name: string, schema: z.ZodType, value: Value, environment: ConfigEnvironment,
+  durable?: Readonly<{ flushFolder: true; operations?: ConfigWriteOperations }>): Promise<void> {
   const text = `${JSON.stringify(schema.parse({ version: 1, ...value }), null, 2)}\n`;
-  await writeConfigFileAtomically(pathOf(name, environment), text, { replaceExisting: true });
+  await writeConfigFileAtomically(pathOf(name, environment), text, { replaceExisting: true, ...(durable && { flushFolder: true }) }, durable?.operations);
 }
 
-export const writeHostMove = (move: HostMove, environment: ConfigEnvironment = process.env): Promise<void> =>
-  save(HOST_MOVE_FILE_NAME, hostMoveSchema, move, environment);
+export const writeHostMove = (move: HostMove, environment: ConfigEnvironment = process.env,
+  durable?: Readonly<{ flushFolder: true; operations?: ConfigWriteOperations }>): Promise<void> =>
+  save(HOST_MOVE_FILE_NAME, hostMoveSchema, move, environment, durable);
 export const readHostMove = (environment: ConfigEnvironment = process.env): Promise<HostMove | undefined> =>
   readHostFile(pathOf(HOST_MOVE_FILE_NAME, environment), hostMoveSchema);
 export const saveMoveYes = (yes: MoveYes, environment: ConfigEnvironment = process.env): Promise<void> =>

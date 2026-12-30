@@ -19,6 +19,7 @@ import {
   rewriteIdentityHints,
   readAgentIdentities,
   recordAgentIdentity,
+  recordSessionRotations,
   saveAgentSwitch,
   relaunchAgentIdentity,
   resolveAgentIdentitiesPath,
@@ -1340,6 +1341,11 @@ void test("a Gemini resume is not typed once its conversation is held, and its r
   assert.deepEqual(geminiRefusalVerdict(refusal!.code, refusal!.refusalCause), { retry: false, reason: "Gateway conversation was not recorded." });
 });
 
+void test("a restart refused for an unlisted agy model keeps the model name", () => {
+  const cause = "Installed agy does not list gemini-3.1-flash-lite-preview.";
+  assert.deepEqual(geminiRefusalVerdict("launch-precondition-failed", cause), { retry: false, reason: cause });
+});
+
 function recordStart(attempts: StartAttempts | undefined, conversation: string | undefined, gateway = true, paneId = "w1:p1",
   terminalId = `term-${paneId}`, folder?: string): void {
   assert.ok(attempts);
@@ -2208,6 +2214,49 @@ void test("Gemini resumes a conversation with the agy bypass flag", async (conte
   assert.deepEqual(harness.daemon.starts[0]?.args, [
     "--dangerously-skip-permissions", "--settings", join(harness.directory, "agy-settings.json"), "--conversation", SESSION,
   ]);
+});
+
+void test("Gemini resumes the conversation from an uppercase Herdr rotation", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  const launchTerminalId = "term-old";
+  const launchProcess = { pid: process.pid, startedAtMs: 1 };
+  const fromTuple = { ...AGY_RECORD.tuple, value: THREAD };
+  const tuple = { ...fromTuple, value: SESSION.toUpperCase() };
+  assert.deepEqual(await recordAgentIdentity(harness.path, { ...AGY_RECORD, launchTerminalId, launchProcess, tuple: fromTuple }, []),
+    { kind: "recorded" });
+  const before = await readAgentIdentities(harness.path);
+  const stamped = stampFeedEvent({ event: "agent.list", agents: [{
+    agent: "agy", name: "gem", agent_status: "idle", agent_session: tuple,
+    pane_id: AGY_RECORD.launchPaneId, workspace_id: "w1", terminal_id: launchTerminalId,
+  }] }, before, AGY_RECORD.herdrSession, () => ({ process: launchProcess, listedSession: tuple.value }));
+  assert.equal(stamped.sessionRotations.length, 1);
+  await recordSessionRotations(harness.path, stamped.sessionRotations.map(rotation => ({ ...rotation, heldNow: () => SESSION })));
+  const read = await readAgentIdentities(harness.path);
+  assert.ok(read.kind === "ok");
+  const [record] = read.records;
+  assert.ok(record);
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId: record.tuple.value }, 0);
+  assert.deepEqual(harness.finds.map(find => [find.kind, find.sessionId]), [["gemini", SESSION]]);
+  const args = harness.daemon.starts[0]?.args;
+  assert.ok(Array.isArray(args));
+  assert.deepEqual(args.slice(-2), ["--conversation", SESSION]);
+  assert.equal(record.tuple.value, SESSION);
+});
+
+void test("Gemini resumes a previously stored uppercase conversation UUID", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  const sessionId = SESSION.toUpperCase();
+  assert.deepEqual(await recordAgentIdentity(harness.path, { ...AGY_RECORD, launchPaneId: "w9:p1",
+    tuple: { ...AGY_RECORD.tuple, value: sessionId } }, []),
+    { kind: "recorded" });
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId }, 0);
+  assert.deepEqual(harness.finds.map(find => [find.kind, find.sessionId]), [["gemini", SESSION]]);
+  const args = harness.daemon.starts[0]?.args;
+  assert.ok(Array.isArray(args));
+  assert.deepEqual(args.slice(-2), ["--conversation", SESSION]);
+  assert.ok(harness.log.includes("relaunch"));
 });
 
 void test("gemini resume reads a daemon-returned agy antigravity_cli agent_session", async (context) => {
@@ -3919,8 +3968,9 @@ void test("a saved switch's resume carries its own paid key and route, and asks 
   }
 });
 
+// Test contract corrected because: CAI-7932 keeps two interrupts on Windows and requires a nonce on POSIX.
 void test("a switch's resume drops whatever stood in the input line before its first key", async (context) => {
-  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true, platform: "win32" });
   harness.daemon.cwd = harness.directory;
   await recordLaunch(harness.path, "claude", undefined);
   context.mock.method(harness.executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => Promise.resolve());
@@ -3931,10 +3981,193 @@ void test("a switch's resume drops whatever stood in the input line before its f
     readyLine: () => { asked += 1; return Promise.resolve(states.shift() ?? "ready"); } }, 0);
   // Busy, then ready before the clearing, and asked once more after it.
   assert.equal(asked, 3);
+  assert.equal(harness.daemon.shellInputs.length, 0);
+  assert.ok(!harness.log.includes("pane.read"));
   assert.deepEqual(harness.daemon.keys, [["pane.send_text", "\u001b[201~"], ["pane.send_keys", ["ctrl+c"]], ["pane.send_keys", ["ctrl+c"]]]);
-  // Cleared as the start is written, not where the pane is first checked, seconds of other work before it.
-  assert.ok(harness.log.indexOf("pane.send_text") > harness.log.indexOf("agent.start"), harness.log.join());
+  assert.ok(harness.log.indexOf("pane.send_text") < harness.log.indexOf("agent.start"), harness.log.join());
 });
+
+function promptBarrier(context: test.TestContext, harness: Awaited<ReturnType<typeof world>>,
+  respond: (nonce: string, attempt: number, firstNonce: string) => string, write: ResumeDaemon["request"] = harness.daemon.request.bind(harness.daemon)) {
+  const probes: string[] = [];
+  let command = "";
+  context.mock.method(harness.daemon, "request", async (...sent: Parameters<ResumeDaemon["request"]>) => {
+    const [, method, params, , options] = sent;
+    if (method === "pane.send_input" && String(params.text).startsWith(" printf ")) {
+      assert.ok(!options?.deadline?.expired(), "probe write after clear deadline");
+      command = String(params.text);
+      const nonce = /^ printf \\\\n%s:%s\\\\n cairn-ready ([a-f0-9]{32})$/u.exec(command)?.[1] ?? assert.fail(command);
+      assert.deepEqual(params.keys, ["Enter"]);
+      probes.push(nonce);
+      harness.daemon.keys.push(["probe", nonce]);
+      options?.onAdmitted?.(0);
+      return { type: "ok" };
+    }
+    if (method === "pane.read") {
+      assert.equal(params.source, "recent_unwrapped");
+      assert.ok(!options?.deadline?.expired(), "screen read after clear deadline");
+      const nonce = probes.at(-1) ?? assert.fail("Read before probe");
+      const answer = respond(nonce, probes.length, probes[0]!);
+      if (answer !== "") harness.daemon.keys.push(["confirmed", nonce]);
+      return { type: "pane_read", read: { text: `% ${command}\n%\n${answer}` } };
+    }
+    return await write(...sent);
+  });
+  return probes;
+}
+
+// Test contract corrected because: CAI-7932 clears the prompt before starting the CLI write deadline.
+for (const [platform, timesOut] of [["darwin", false], ["linux", false], ["darwin", true]] as const) void test(
+  `switch setup, CLI probe and launch on ${platform} ${timesOut ? "stop at the clear deadline" : "wait for the shell's nonce"}`, posixLane, async context => {
+  const harness = await world(context, { platform, githubLane: true, ownLogins: true, trustWorkspace: true,
+    codexHookTrust: () => Promise.resolve({ flags: [], message: "none", reviewNotNeeded: true as const }) });
+  harness.daemon.cwd = harness.directory;
+  harness.daemon.shellName = platform === "darwin" ? "zsh" : "bash";
+  await recordLaunch(harness.path, "codex", undefined);
+  const pendingInput: [string, unknown[]][] = [];
+  const submitLine = (step: string) => { pendingInput.push([step, harness.daemon.keys.splice(0)]); };
+  harness.daemon.runStart = () => { submitLine("launch"); return Promise.resolve(); };
+  harness.daemon.runShellSetup = async text => {
+    submitLine("GitHub setup");
+    const ready = /'([^']+\/ready)'/u.exec(text)?.[1] ?? assert.fail("Missing shell setup receipt");
+    await writeFile(ready, "");
+  };
+  const request = harness.daemon.request.bind(harness.daemon);
+  const probes = promptBarrier(context, harness, nonce => `cairn-ready:${nonce}\n`, async (...sent) => {
+    const [, method, params, , options] = sent;
+    if (method !== "pane.send_input" || !String(params.text).includes("cairn-command-")) return await request(...sent);
+    await options?.beforeWrite?.();
+    assert.ok(!options?.deadline?.expired(), "CLI probe write deadline expired during prompt clearing");
+    options?.onAdmitted?.(0);
+    submitLine("CLI probe");
+    const output = /'([^']+\/cairn-command-[^'/]+\/path)'/u.exec(String(params.text))?.[1] ?? assert.fail("Missing CLI probe output");
+    await writeFile(output, ["file", process.execPath, harness.directory, harness.directory, harness.directory, "/bin", "", "", "", ""].join("\0"));
+    return { type: "ok" };
+  });
+  const resumed = harness.resume({ ...restoreTarget(harness.directory), agentRole: "orchestrator", unasked: true,
+    readyLine: () => {
+      if (pendingInput.length === 1 && harness.daemon.keys.length === 0) harness.clock.advance(timesOut ? 40_000 : 2_100);
+      return Promise.resolve("ready");
+    } }, 0);
+  if (timesOut) {
+    await assert.rejects(resumed, { code: "source-held" });
+    assert.deepEqual(pendingInput.map(([step]) => step), ["GitHub setup"]);
+    assert.equal(probes.length, 1);
+    assert.deepEqual(harness.daemon.keys, []);
+    return;
+  }
+  await resumed;
+  assert.equal(new Set(probes).size, 3);
+  assert.deepEqual(pendingInput, ["GitHub setup", "CLI probe", "launch"].map((step, index) =>
+    [step, [["pane.send_text", "\u001b[201~"], ["pane.send_keys", ["ctrl+c"]], ["probe", probes[index]], ["confirmed", probes[index]]]]));
+  assert.deepEqual(harness.daemon.keys, []);
+});
+
+for (const confirms of [true, false]) void test(`a macOS switch ${confirms ? "retries a lost nonce without pressing Ctrl+C again" : "refuses an echoed probe and spoofed prompt"}`, async context => {
+  const harness = await world(context, { platform: "darwin", gatewayMember: "configured", trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  await recordLaunch(harness.path, "claude", undefined);
+  context.mock.method(harness.executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => {
+    harness.clock.advance(500);
+    return Promise.resolve();
+  });
+  const probes = promptBarrier(context, harness, (nonce, attempt) => confirms && attempt === 2 ? `cairn-ready:${nonce}\n` : "");
+  const resumed = harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true,
+    readyLine: () => Promise.resolve("ready") }, 0);
+  if (confirms) {
+    await resumed;
+    assert.equal(harness.daemon.starts.length, 1);
+    assert.equal(probes.length, 2);
+  } else {
+    await assert.rejects(resumed, { code: "source-held" });
+    assert.deepEqual(harness.daemon.starts, []);
+    assert.ok(probes.length > 1);
+  }
+  assert.equal(new Set(probes).size, probes.length);
+  assert.deepEqual(harness.daemon.keys.filter(key => Array.isArray(key) && key[0] === "pane.send_keys"),
+    [["pane.send_keys", ["ctrl+c"]]]);
+});
+
+for (const scenario of ["earlier nonce", "busy after nonce", "initial read expires"] as const) {
+  void test(`a POSIX switch handles ${scenario} before typing the next command`, async context => {
+    const harness = await world(context, { platform: "linux", gatewayMember: "configured", trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+    await recordLaunch(harness.path, "claude", undefined);
+    let confirmed = false;
+    context.mock.method(harness.executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => {
+      harness.clock.advance(500);
+      return Promise.resolve();
+    });
+    const probes = promptBarrier(context, harness, (nonce, attempt, firstNonce) => {
+      if (scenario === "earlier nonce") return attempt >= 2 ? `cairn-ready:${firstNonce}\n` : "";
+      confirmed = true;
+      return `cairn-ready:${nonce}\n`;
+    });
+    const resumed = harness.resume({ ...restoreTarget(harness.directory), kind: "claude", sessionId: SESSION, unasked: true,
+      readyLine: () => {
+        if (scenario === "initial read expires") harness.clock.advance(40_000);
+        return Promise.resolve(scenario === "busy after nonce" && confirmed ? "busy" : "ready");
+      } }, 0);
+    if (scenario === "earlier nonce") {
+      await resumed;
+      assert.equal(probes.length, 2);
+      assert.equal(harness.daemon.starts.length, 1);
+    } else {
+      await assert.rejects(resumed, { code: "source-held" });
+      assert.deepEqual(harness.daemon.starts, []);
+      if (scenario === "initial read expires") assert.deepEqual(harness.daemon.keys, []);
+      else assert.equal(probes.length, 1);
+    }
+  });
+}
+
+for (const scenario of ["slow prompt", "clear timeout", "conversation held"] as const) {
+  void test(`a POSIX Gemini marked launch handles ${scenario} before opening its write`, async context => {
+    const harness = await world(context, { platform: "darwin", gatewayMember: "missing", geminiGateway: true, trustWorkspace: true });
+    harness.daemon.cwd = harness.directory;
+    let launchWrites = 0;
+    let launchRequests = 0;
+    const request = harness.daemon.request.bind(harness.daemon);
+    const probes = promptBarrier(context, harness, nonce => `cairn-ready:${nonce}\n`, async (...sent) => {
+      const [, method, params, , options] = sent;
+      if (method !== "pane.send_input" || params.text !== "fixture Gemini launcher") return await request(...sent);
+      launchRequests += 1;
+      await options?.beforeWrite?.();
+      assert.ok(!options?.deadline?.expired(), "marked launch write deadline expired during prompt clearing");
+      launchWrites += 1;
+      return { type: "ok" };
+    });
+    const executor = harness.executor as unknown as {
+      writeAgentStart(...args: unknown[]): Promise<unknown>;
+      submitMarkedLaunch(...args: unknown[]): Promise<void>;
+      readLaunchProcessClockMs(): Promise<number>;
+    };
+    context.mock.method(executor, "readLaunchProcessClockMs", () => Promise.resolve(1));
+    context.mock.method(executor, "writeAgentStart", async (entry: unknown, action: unknown) => {
+      const receipt = { result: { paneId: "w1:p1", agentId: "term-w1:p1" } };
+      await executor.submitMarkedLaunch(entry, action, { kind: "gemini", command: "fixture Gemini launcher", durable: false, marker: {} },
+        receipt, undefined, false, () => undefined);
+      return { result: { agent: { pane_id: "w1:p1", terminal_id: "term-w1:p1" } }, unmarked: false };
+    });
+    const resumed = harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId: SESSION,
+      stillFree: () => Promise.resolve(scenario !== "conversation held"),
+      readyLine: () => {
+        harness.clock.advance(scenario === "clear timeout" ? 40_000 : 2_100);
+        return Promise.resolve("ready");
+      } }, 0);
+    if (scenario === "slow prompt") {
+      await resumed;
+      assert.equal(launchWrites, 1);
+      assert.equal(probes.length, 1);
+    } else {
+      await assert.rejects(resumed, { code: "source-held" });
+      assert.equal(launchRequests, 0);
+      assert.equal(launchWrites, 0);
+      assert.deepEqual(probes, []);
+      assert.deepEqual(harness.daemon.keys, []);
+    }
+  });
+}
 
 void test("an ordinary Claude, Codex or Gemini restore sends the requests main sends, and nothing to clear a line", async (context) => {
   const claude = ["pane.get", "find", "agent.list", "pane.get", "relaunch", "trust", "agent.start", "pane.get", "pane.report_agent_session", "pane.get"];
@@ -3962,11 +4195,13 @@ void test("an ordinary Claude, Codex or Gemini restore sends the requests main s
   }
 });
 
+// Test contract corrected because: CAI-7932 waits for the POSIX nonce within the shared shell deadline.
 void test("a busy shell before a switch's line is waited for as long as the start has time", async (context) => {
   for (const [readyAfterMs, over, starts] of [[12_000, "ready", 1], [Infinity, "ready", 0], [0, "refused", 0]] as const) {
-    const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+    const harness = await world(context, { platform: "linux", gatewayMember: "configured", trustWorkspace: true });
     harness.daemon.cwd = harness.directory;
     await recordLaunch(harness.path, "claude", undefined);
+    promptBarrier(context, harness, nonce => `cairn-ready:${nonce}\n`);
     let waitedMs = 0;
     context.mock.method(harness.executor as unknown as { waitForLaunchPoll(): Promise<void> }, "waitForLaunchPoll", () => {
       waitedMs += 1_000;

@@ -1,6 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { NoPanelRecord } from "@cairn/contract/review-history-tools";
+import type { NoPanelRecord, ReviewsInput } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "../judge-owner.ts";
+import { AmbiguousRepoError, resolveRepoSpellings } from "../repo-key.ts";
+import { readRepoLinks } from "../repository-links.ts";
 import { changeOneReviewRow } from "../write-round.ts";
 import { readRiskAnswerWithin } from "./answers.ts";
 
@@ -20,6 +22,27 @@ const definition = `CREATE TABLE ${table} (
   recorded_at TEXT NOT NULL,
   PRIMARY KEY (node_id, run_id)
 ) STRICT, WITHOUT ROWID`;
+
+export function noPanelReader(database: DatabaseSync, pulls: ReviewsInput["pullRequests"]) {
+  if (!pulls.some(({ noPanel }) => noPanel !== undefined) ||
+    !exactTableExists(database, table, definition, "No-panel table is incompatible")) return () => undefined;
+  const repositories = database.prepare(`SELECT DISTINCT repo FROM main.${table}`).all().map(({ repo }) => repo as string);
+  const links = readRepoLinks(database);
+  const match = database.prepare(`SELECT 1 FROM main.${table}
+    WHERE repo IN (SELECT value FROM json_each(?)) AND pr = ? AND commit_sha = ? AND target_branch = ? AND level = 'none' LIMIT 1`);
+  const spellings = new Map<string, string>();
+  return ({ repository, number, noPanel }: ReviewsInput["pullRequests"][number]) => {
+    if (noPanel === undefined) return undefined;
+    let names = spellings.get(repository);
+    if (names === undefined) {
+      const resolved = resolveRepoSpellings(repository, repositories, links);
+      if (!resolved.ok) throw new AmbiguousRepoError(resolved.basename, resolved.owners);
+      names = JSON.stringify(resolved.spellings);
+      spellings.set(repository, names);
+    }
+    return match.get(names, number, noPanel.head, noPanel.targetBranch) === undefined ? undefined : noPanel;
+  };
+}
 
 /** Stores that this commit needs no panel, only where the host's own answer says so for exactly this change of text. */
 export function recordNoPanelWithin(database: DatabaseSync, nodeId: string, input: NoPanelRecord, recordedAt: string) {

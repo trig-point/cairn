@@ -179,8 +179,8 @@ void test("localhost Settings shows credential controls and saves with the sign-
 
   await section.getByText(pushApp.name, { exact: true }).waitFor();
   assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isEnabled(), true);
-  await section.getByText("Needs a web address", { exact: true }).waitFor();
-  assert.equal(await form(PUSH).count(), 0);
+  assert.equal(await form(PUSH).count(), 1);
+  assert.equal(await form(PUSH).getByRole("button", { name: "Create GitHub app" }).isEnabled(), true);
   await remove();
   const linear = tab.locator(`#${LINEAR_ACCESS_SECTION_ID}`);
   await linear.getByRole("button", { name: "Add workspace" }).waitFor();

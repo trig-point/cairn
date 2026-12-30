@@ -7,6 +7,7 @@ import {
   styledCharacters,
   type PromptDeliveryAgentKind,
 } from "@cairn/contract";
+import { readMusePrompt } from "@cairn/contract/fleet";
 
 /** The image prompt the connector typed: the operator's text and the paths it appended. */
 export type ClaudeImagePrompt = Readonly<{
@@ -67,6 +68,7 @@ const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
 const ANY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+(?: \+(\d+) lines?)?\]$/u;
 const AGY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+ (\d+) chars\]$/u;
+const AGY_PASTED_LINES_PLACEHOLDER = /^\[Pasted text #\d+ \+(\d+) lines?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
 const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 
@@ -307,6 +309,18 @@ export type PromptLineState = "empty" | "held" | "unclear";
  * Reads typed text from Claude, Codex, or Gemini composer boxes, ignoring dim placeholders.
  * Only accepts the lowest active box above the footer so scrollback cannot mask a screen change.
  */
+export function readStrictInputLine(kind: string | undefined, screen: string): InputLineReading {
+  if (kind === "muse") {
+    const rows = screenLines(screen).map(row => stripVTControlCharacters(row).trim());
+    while (rows.at(-1) === "") rows.pop();
+    return readMusePrompt(rows) === "unknown" ? { state: "unclear" } : { state: "empty" };
+  }
+  if (kind !== "claude" && kind !== "codex" && kind !== "gemini") return { state: "unclear" };
+  const reading = readDeliveryScreen(kind, screen);
+  if (reading.state === "draft") return { state: "text", rows: reading.rows };
+  return { state: reading.state === "empty" ? "empty" : "unclear" };
+}
+
 export function readAgentInputLine(kind: string | undefined, screen: string): InputLineReading {
   if (kind === "claude") return readInputLine(screen);
   const reading = readDeliveryScreenForKind(kind, screen);
@@ -473,8 +487,24 @@ export function promptStandsInLine(
   if (actualWords === expectedWords || withoutWhitespace(joined) === compactExpected) return "held";
   if (kind === "codex") return actualWords === codexPasteMarker(safe) ? "held" : "unclear";
   if (kind === "claude") return matchesClaudePaste(joined.trim(), safe) ? "held" : "unclear";
-  const agyPlaceholder = AGY_PASTED_TEXT_PLACEHOLDER.exec(joined.trim());
-  return agyPlaceholder !== null && Number(agyPlaceholder[1]) === [...safe].length ? "held" : "unclear";
+  return matchesAgyPaste(joined.trim(), safe) ? "held" : "unclear";
+}
+
+function matchesAgyPaste(trimmed: string, safe: string): boolean {
+  const newlines = safe.split("\n").length - 1;
+  const linesPlaceholder = AGY_PASTED_LINES_PLACEHOLDER.exec(trimmed);
+  if (linesPlaceholder !== null) {
+    const extraLines = Number(linesPlaceholder[1]);
+    return extraLines > 0 && extraLines === newlines;
+  }
+  const charsPlaceholder = AGY_PASTED_TEXT_PLACEHOLDER.exec(trimmed);
+  if (charsPlaceholder === null) return false;
+  const chars = Number(charsPlaceholder[1]);
+  const codePoints = [...safe].length;
+  return chars === codePoints
+    || chars === codePoints + newlines
+    || chars === safe.length
+    || chars === safe.length + newlines;
 }
 
 function matchesClaudePaste(trimmed: string, safe: string): boolean {

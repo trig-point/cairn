@@ -2,7 +2,7 @@ import { readFile, lstat, readdir, unlink } from "node:fs/promises";
 import { dirname, basename, isAbsolute } from "node:path";
 import { configSchema, DEFAULT_MODEL_BALANCER_IDS, isOperatorEmail, MODEL_BALANCER_IDS, RETIRED_AGENT_CREDENTIALS_KEY, type CairnConfigInput } from "@cairn/contract/config";
 import { readConfigFileSnapshot, serializeConfig, type ConfigFileSnapshot, type ConfigWriteOperations } from "@cairn/contract/config-writer";
-import { buildHostInstallConfig, DEFAULT_INSTALL_TUNNEL_NAME, DEFAULT_INSTALL_WEBHOOK_PORT, gatewayListenerPorts, hostListenerPorts, InstallInputError, LOOPBACK_BIND_HOST, requireInstallPort, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { buildHostInstallConfig, DEFAULT_INSTALL_TUNNEL_NAME, DEFAULT_INSTALL_WEBHOOK_PORT, gatewayListenerPorts, hostInstallMode, hostListenerPorts, InstallInputError, LOOPBACK_BIND_HOST, requireInstallPort, resolveHostInstallPaths, type HostInstallMode } from "@cairn/contract/install-config";
 import { parseCorpusConfig, shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { parseGithubRepository } from "./backup/git.ts";
 import { selectSnapshotRoots } from "./host-install-corpus-paths.ts";
@@ -86,6 +86,9 @@ export async function resolveHostInstallRequest(request: ParsedHostInstallReques
   }
   const record = await readIdentityFile(paths.recordPath);
   if ("refused" in record) return record;
+  if (request.local === true && record.text !== undefined && await recordHasTunnelService(paths.recordPath)) {
+    return { refused: "Cannot use --local with an existing tunnel service; run cairn uninstall first." };
+  }
   if (nodeIdDefaulted === true && record.text !== undefined) return { refused: `${paths.configPath} is absent with an install record; supply the original --node-id` };
   validateHostNodeId(resolved.nodeId);
   return { request: resolved };
@@ -107,8 +110,38 @@ function validateHostNodeId(nodeId: string): void {
   if (!validHostNodeId(nodeId)) throw new Error("invalid --node-id");
 }
 
+function webAddressFlags(request: ParsedHostInstallRequest): string[] {
+  const flags: string[] = [];
+  const named = [
+    ["--browser-origin", request.browserOrigin],
+    ["--uplink-hostname", request.uplinkHostname],
+    ["--tunnel-name", request.tunnelName],
+    ["--tunnel-id", request.tunnelId],
+    ["--tunnel-credentials-file", request.tunnelCredentialsFile],
+    ["--access-team-domain", request.accessTeamDomain],
+    ["--access-audience-tag", request.accessAudienceTag],
+    ["--access-operator-email", request.accessOperatorEmail],
+    ["--cloudflared", request.cloudflared],
+    ["--relay-hostname", request.relayHostname],
+    ["webhook hostname", request.webhookHostname],
+    ["--model-gateway-machine", request.modelGatewayMachine],
+    ["--model-gateway-kinds", request.modelGatewayKinds],
+    ["--relay-port", request.relayPort],
+  ] as const;
+  for (const [flag, value] of named) if (value !== undefined) flags.push(flag);
+  if (request.modelGateway === true) flags.push("--model-gateway");
+  return flags;
+}
+
+function validateLocalFlag(request: ParsedHostInstallRequest): void {
+  if (request.local !== true) return;
+  const conflicts = webAddressFlags(request);
+  if (conflicts.length > 0) throw new InstallInputError(`--local cannot be combined with ${conflicts.join(", ")}`);
+}
+
 export function validateHostFlags(request: ParsedHostInstallRequest): void {
   validateHostNodeId(request.nodeId);
+  validateLocalFlag(request);
   const plain = ["reviewResearchHost", "tunnelName"] as const;
   for (const key of plain) {
     const value = request[key];
@@ -236,6 +269,53 @@ function hostPlanIdentity(request: HostInstallRequest, existing: CairnConfigInpu
   return browserOrigin === undefined || uplinkHostname === undefined || reviewResearchHost === undefined ? undefined : { browserOrigin, uplinkHostname, reviewResearchHost };
 }
 
+async function recordHasTunnelService(recordPath: string): Promise<boolean> {
+  const recordProblems: string[] = [];
+  const record = await readInstallRecord(recordPath, recordProblems);
+  return recordProblems.length === 0 && Object.keys(record.services).some((name) => name.endsWith(".tunnel"));
+}
+
+function planDesiredHostConfig(request: HostInstallRequest, existing: CairnConfigInput | undefined, context: HostInstallContext, paths: HostPaths, session: string | undefined, problems: string[], hasTunnelRecord: boolean): CairnConfigInput | undefined {
+  const existingMode: HostInstallMode | undefined = existing === undefined ? undefined : hostInstallMode(existing);
+  const webFlags = webAddressFlags(request);
+  if (existingMode === "local" && webFlags.length > 0) {
+    problems.push(`Cannot use ${webFlags.join(", ")} on a local host; uninstall first.`);
+    return undefined;
+  }
+  if (existingMode === "web-address" && request.local === true) {
+    problems.push("Cannot use --local on a web-address host; uninstall first.");
+    return undefined;
+  }
+  const mode: HostInstallMode = request.local === true ? "local" : existingMode ?? "web-address";
+  if (mode === "local" && hasTunnelRecord) {
+    problems.push(request.local === true
+      ? "Cannot use --local with an existing tunnel service; run cairn uninstall first."
+      : "Cannot keep local host mode with an existing tunnel service; run cairn uninstall first.");
+    return undefined;
+  }
+  const sharedInputs = {
+    nodeId: request.nodeId,
+    environment: context.environment,
+    repositoryRoot: definitionRoot(context).root,
+    nodeProgram: context.nodeProgram ?? process.execPath,
+    connectorLabel: `${context.servicePrefix}connector`,
+    ...(session === undefined ? {} : { session }),
+    ports: savedPorts(request, existing),
+  };
+  if (mode === "local") {
+    if (problems.length > 0) return undefined;
+    const reviewResearchHostNodeId = request.reviewResearchHost ?? existing?.fleet?.reviewResearchHostNodeId ?? request.nodeId;
+    return buildDesiredHostConfig({ hostMode: "local", ...sharedInputs, reviewResearchHostNodeId }, context, paths, problems);
+  }
+  const identity = hostPlanIdentity(request, existing, problems);
+  if (identity === undefined || problems.length > 0) return undefined;
+  return buildDesiredHostConfig({
+    ...sharedInputs, ...identity,
+    tunnelName: request.tunnelName ?? existing?.tunnel.name ?? DEFAULT_INSTALL_TUNNEL_NAME,
+    reviewResearchHostNodeId: identity.reviewResearchHost,
+  }, context, paths, problems);
+}
+
 export async function planHostConfig(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, problems: string[]): Promise<ConfigPlan | undefined> {
   if (Object.hasOwn(request, "nodeIdDefaulted")) { problems.push("host install request must resolve nodeIdDefaulted before planning"); return undefined; }
   const { legacy, priorConfigText, priorPublisherText, windowsPrior } = await readPriorHostPlan(request, context, paths);
@@ -248,19 +328,9 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
   let roots;
   try { roots = await selectSnapshotRoots(existing, publisher === undefined ? undefined : parseCorpusConfig(priorPublisherText!)!, paths, request.corpus?.authoringRoot); }
   catch (error) { problems.push(legacy !== undefined ? LEGACY_CORPUS_CHANGED : error instanceof Error ? error.message : "cannot resolve snapshot roots"); return undefined; }
-  const identity = hostPlanIdentity(request, existing, problems);
   validateInheritedValues(request, paths, request.uplinkHostname ?? existing?.tunnel.uplinkHostname, request.corpusRepository ?? publisher?.remoteUrl, problems);
-  if (identity === undefined || problems.length > 0) return undefined;
-  const desired = buildDesiredHostConfig({
-    nodeId: request.nodeId, ...identity,
-    tunnelName: request.tunnelName ?? existing?.tunnel.name ?? DEFAULT_INSTALL_TUNNEL_NAME,
-    reviewResearchHostNodeId: identity.reviewResearchHost,
-    environment: context.environment, repositoryRoot: definitionRoot(context).root,
-    nodeProgram: context.nodeProgram ?? process.execPath,
-    connectorLabel: `${context.servicePrefix}connector`,
-    ...(session === undefined ? {} : { session }),
-    ports: savedPorts(request, existing),
-  }, context, paths, problems);
+  const hasTunnelRecord = request.local === true || existing?.sidecar.hostMode === "local" ? await recordHasTunnelService(paths.recordPath) : false;
+  const desired = planDesiredHostConfig(request, existing, context, paths, session, problems, hasTunnelRecord);
   if (desired === undefined) return undefined;
   desired.paths.corpusRoot = roots.corpusRoot;
   desired.corpus = { ...desired.corpus, ...request.corpus,
@@ -463,6 +533,8 @@ function mergeHostConfig(existing: CairnConfigInput | undefined, desired: CairnC
     ["connector.corpusMcpHost", unmatchedDetail(releaseDecisions, "connector.corpusMcpHost.serverPath")],
   ]);
   for (const path of OWNED_CONFIG_PATHS) setOwned(result, path, getPath(desired, path), request.overwrite, problems, details.get(path.join(".")));
+  // Compare host kind rather than the raw field so an explicit "web-address" stays intact on reruns.
+  if (hostInstallMode(desired) === "local") setPath(result, ["sidecar", "hostMode"], "local");
   if (request.tunnelId !== undefined) {
     setOwned(result, ["tunnel", "id"], request.tunnelId, request.overwrite, problems);
     setOwned(result, ["tunnel", "credentialsFile"], request.tunnelCredentialsFile, request.overwrite, problems);

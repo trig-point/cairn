@@ -85,3 +85,6 @@
 - 2026-12-28 | 6.26 | added | bug | The review launcher ignored `--leave-out` and sent the whole patch.
 - 2026-12-28 | 6.27 | added | bug | On a busy machine a read of the remotes that ran out of time was reported as a wrong checkout.
 - 2026-12-28 | 21.6 | added | bug | The test file for the review command ran into its 150-second limit on the macOS job and held up finished pull requests.
+- 2026-12-29 | 13.21 | added | operator | Muse Ember 1.1 returns as a voting reviewer in the full review.
+- 2026-12-29 | 18.23 | added | bug | The Windows install-folder test checked a shared path instead of its own folder.
+- 2026-12-29 | 23.1, 23.2, 23.3 | added | operator | The operator wants review, approach and crucible models chosen in Settings.

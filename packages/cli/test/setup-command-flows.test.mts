@@ -64,7 +64,8 @@ mock.module("../src/setup-runner.ts", { namedExports: {
 } });
 const { runSetupCommand } = await import("../src/setup-command.ts");
 // No real question to the host, which starts PowerShell on Windows; the case about the line passes its own.
-const OFFLINE = { docker: ABSENT_DOCKER, recordSetUp: () => Promise.resolve({ state: "not-read" as const }) };
+const OFFLINE = { docker: ABSENT_DOCKER, recordSetUp: () => Promise.resolve({ state: "not-read" as const }),
+  resolveAgentCli: (command: string) => Promise.resolve({ found: false as const, command, absent: true as const, detail: "fixture CLI absent" }) };
 const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
 const elevatedUser = () => Promise.resolve({ exitCode: 0, stdout: "True", stderr: "" });
 const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {

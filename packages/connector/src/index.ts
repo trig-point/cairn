@@ -1,5 +1,5 @@
 export { resolveCodexHome } from "./transcript/codex/app-server.ts";
-export { GEMINI_TASK_ROW, geminiActivity, isGeminiTurnFooter, promptStandsInLine, readAgentInputLine, readComposer, readDeliveryScreen, readIdleEmptyComposer, readInputLine } from "./actions/claude-prompt-input.ts";
+export { GEMINI_TASK_ROW, geminiActivity, isGeminiTurnFooter, promptStandsInLine, readAgentInputLine, readComposer, readDeliveryScreen, readIdleEmptyComposer, readInputLine, readStrictInputLine } from "./actions/claude-prompt-input.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";
 export { readAgentVersion } from "./launch-models.ts";
 export { CLAUDE_ROUTE_STOPPED, CODEX_ROUTE_STOPPED, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute, type ReviewClaudeRoute, type ReviewCodexRoute,
@@ -16,6 +16,7 @@ export {
   connectorFramePayload,
 } from "./connector.ts";
 export { roleFaultSender } from "./role-fault-reporter.ts";
+export { createMoveRecordReporter, followMoveRecords } from "./move-record-reporter.ts";
 export type { ReviewCapacityPublisher } from "./uplink/review-capacity.ts";
 export {
   ClaudeSessionStatusReader,

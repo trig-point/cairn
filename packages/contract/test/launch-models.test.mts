@@ -15,7 +15,8 @@ import { parseConnectorFrame, UplinkWireError, type ConnectorHelloFrame } from "
 // Written by hand, never derived from the tables: Stryker cannot see inside an as-const literal.
 const expectedBuiltInLaunchModels = {
   claude: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
-  codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol"],
+  // Test contract corrected because: Terra is now a built-in Codex choice.
+  codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-6.1-terra"],
   // Test contract corrected because: Muse offers muse-ember-1.1 first while keeping Wonder and Spark selectable.
   muse: ["muse-ember-1.1", "muse-wonder-full-1.0", "muse-spark-1.3"], gemini: [],
 };
@@ -37,11 +38,43 @@ void test("the built-in launch table holds exactly the hand-written models for e
   assert.deepEqual(CLAUDE_MODEL_ALIASES, expectedClaudeAliases);
 });
 
-void test("the default Muse lane model line uses muse-ember-1.1 at max effort while saved Wonder lines stay valid", () => {
-  assert.deepEqual(DEFAULT_LANE_MODEL_SETTINGS.providers.muse, {
-    steps: [{ model: "muse-ember-1.1", effort: "max" }],
-    starts: { helper: 0, normal: 0, hard: 0, orchestrator: 0 },
-    workerRetryThrough: 0,
+void test("the defaults match every approved model line and saved Wonder settings stay valid", () => {
+  // Test contract corrected because: the approved defaults set new lines and provider order.
+  assert.deepEqual(DEFAULT_LANE_MODEL_SETTINGS, {
+    version: 1,
+    providers: {
+      claude: {
+        steps: [
+          { model: "claude-opus-5-6", effort: "low" }, { model: "claude-opus-5-6", effort: "medium" },
+          { model: "claude-opus-5-6", effort: "high" }, { model: "claude-opus-5-6", effort: "xhigh" },
+        ],
+        starts: { helper: 0, normal: 0, hard: 0, orchestrator: 2 }, workerRetryThrough: 3,
+      },
+      codex: {
+        steps: [
+          { model: "gpt-6.1-terra", effort: "high" }, { model: "gpt-6.1-terra", effort: "xhigh" },
+          { model: "gpt-6.2-sol", effort: "medium" },
+          { model: "gpt-6.2-sol", effort: "high" }, { model: "gpt-6.2-sol", effort: "xhigh" }, { model: "gpt-6.2-sol", effort: "max" },
+        ],
+        starts: { helper: 0, normal: 1, hard: 2, orchestrator: 3 }, workerRetryThrough: 5,
+      },
+      gemini: {
+        steps: [
+          { model: "gemini-helium", effort: "minimal" }, { model: "gemini-helium", effort: "low" },
+          { model: "gemini-helium", effort: "medium" }, { model: "gemini-helium", effort: "high" }, { model: "gemini-helium", effort: "xhigh" },
+          { model: "gemini-4-neon", effort: "high" }, { model: "gemini-4-neon", effort: "xhigh", neverByItself: true },
+        ],
+        starts: { helper: 2, normal: 3, hard: 4, orchestrator: 5 }, workerRetryThrough: 4,
+      },
+      muse: {
+        steps: [
+          { model: "muse-ember-1.1", effort: "high" }, { model: "muse-ember-1.1", effort: "xhigh" },
+          { model: "muse-ember-1.1", effort: "max" },
+        ],
+        starts: { helper: 0, normal: 2, hard: 2, orchestrator: 2 }, workerRetryThrough: 2,
+      },
+    },
+    newLanes: { providers: ["muse", "codex", "gemini", "claude"] },
   });
   assert.equal(agentKindAcceptsEffort("muse", "max"), true);
   const savedWonder = {
@@ -55,7 +88,8 @@ void test("the default Muse lane model line uses muse-ember-1.1 at max effort wh
       },
     },
   };
-  assert.deepEqual(laneModelSettingsSchema.parse(savedWonder).providers.muse.steps, [{ model: "muse-wonder-full-1.0", effort: "high" }]);
+  // Test contract corrected because: a saved line keeps its entire document across a default change.
+  assert.deepEqual(laneModelSettingsSchema.parse(savedWonder), savedWonder);
 });
 
 void test("a connector hello carries a per-kind launch list", () => {

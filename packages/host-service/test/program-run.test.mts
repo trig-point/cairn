@@ -9,6 +9,7 @@ import type { RetryClock } from "@cairn/contract/connect-retry";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, programRunSeenAt, readProgramRun, resolveProgramRunPath, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { continueProgramRun, type ProgramStep } from "../src/program-run.ts";
+import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 const RUN = "role-move";
 /** Gives no second sign of life, and holds no timer for a program that a test cuts. */
@@ -194,7 +195,8 @@ void test("before the point of no return, a step without effect or a failed ques
   }
 });
 
-void test("a program shows that it is alive at its start and every 10 seconds, in a step and on the way back, and stops with its work", async (context) => {
+void test("a program shows that it is alive at its start and every 10 seconds, in a step and on the way back, and stops with its work",
+  { timeout: HOST_SERVICE_TEST_HANG_CEILING_MS }, async (context) => {
   const environment = await home(context);
   const opened = await openProgramRun({ run: RUN, id: "host-2", steps: ["copy"] }, environment);
   // Already begun, so the start itself writes no journal and only the sign can renew the time stamp.
@@ -220,7 +222,14 @@ void test("a program shows that it is alive at its start and every 10 seconds, i
   };
   await utimes(path, old, old);
   const steps: ProgramStep[] = [{ name: "copy", isDone: async () => { await nextWait(1); signs.push(await programRunSeenAt(RUN, environment) !== old.getTime()); return false; }, run: async () => { await work(); throw new Error("disk full"); }, undo: work }];
-  assert.equal(await continueProgramRun({ run: RUN, steps, environment, clock }), "went-back");
+  const reports: AbortSignal[] = [];
+  const reportAlive = (signal: AbortSignal) => new Promise<void>(resolve => {
+    reports.push(signal);
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+  assert.equal(await continueProgramRun({ run: RUN, steps, environment, clock, reportAlive }), "went-back");
+  assert.equal(reports.length, 1);
+  assert.equal(reports[0]?.aborted, true);
   assert.deepEqual(signs, [true, true, true]);
   assert.ok(waits.every(({ milliseconds, signal }) => milliseconds === PROGRAM_RUN_SEEN_EVERY_MILLISECONDS && signal.aborted));
 });

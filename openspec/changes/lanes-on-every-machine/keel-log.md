@@ -161,3 +161,6 @@ The lines above use the numbers from before the plan was sorted by the work on D
 - 2026-12-29 | 13.13 | added | split | First half of 13.6: the orchestrator guide, start brief line, version line and lane commands
 - 2026-12-29 | 13.13 | out-of-order | split | 8.13's cairn agent send is on main and not ticked yet
 - 2026-12-29 | 13.6 | dependency | split | CAI-7473's review guide is on main; 13.6 now waits for 13.13 too
+- 2026-12-29 | 13.14 | added | split | Live acceptance for the orchestrator and director guides after install
+- 2026-12-29 | 1.25, 4.20 | removed | operator | Trigger-only tickets belong in Known issues (CAI-7691), not active project plans.
+- 2026-12-29 | 13.14 | dependency | operator | Waits for an installed build carrying #1526 and #1530.

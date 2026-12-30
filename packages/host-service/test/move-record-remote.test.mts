@@ -1,15 +1,22 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { readMoveAnswer, readMoveQuestion, saveMoveAnswer, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
-import type { HostRecordEntry } from "@cairn/contract/host-record";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
+import { MOVE_RECORD_PATH, readMoveAnswer, readMoveQuestion, saveMoveAnswer, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
+import { MOVE_END_REASON_MAX_LENGTH, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
+import { buildMemberInstallConfig } from "@cairn/contract/install-config";
+import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, type ProgramRun } from "@cairn/contract/program-run";
+import { WebSocketServer } from "ws";
 import { MachineNotReached } from "../src/move-record.ts";
-import { askReceiverKey, remoteRecordCopy } from "../src/move-record-remote.ts";
+import { askReceiverKey, deliverHostMoveEnd, exchangeMoveRecord, remoteRecordCopy, sendMoveProgramReport } from "../src/move-record-remote.ts";
+import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" };
 
@@ -79,4 +86,68 @@ void test("the new machine is asked for a key and the program gets its fingerpri
   assert.deepEqual(made.asked.map(({ save, makeKey }) => ({ save, makeKey })), [{ save: null, makeKey: true }]);
   const none = await program(context, (question) => answer(question, [ENTRY]));
   await assert.rejects(askReceiverKey("new", none.environment, none.clock), /new made no key/u);
+});
+
+void test("the standby confirms the rollback reason before the old host finishes delivery", async (context) => {
+  const entry = { ...ENTRY, role: "host", outcome: "went-back" } as const;
+  const reason = "x".repeat(MOVE_END_REASON_MAX_LENGTH - 1);
+  const accepted = await program(context, question => answer(question, [...(question.save?.entries ?? [])]));
+  await saveRecordCopy([entry], entry, accepted.environment);
+  const run = await openProgramRun({ run: "role-move", id: "host-7", steps: ["open"] }, accepted.environment);
+  const ended: ProgramRun = { ...run, direction: "back", end: "went-back", reason: `${reason} after the limit`, recordAt: entry.at };
+  await deliverHostMoveEnd(ended, accepted.environment, accepted.clock);
+  assert.deepEqual(accepted.asked[0]?.save?.entries, [{ ...entry, reason }]);
+  const legacy = { ...ended };
+  delete legacy.recordAt;
+  await deliverHostMoveEnd({ ...legacy, steps: [{ name: "open", at: entry.at, state: "undone", reason: null }] }, accepted.environment, accepted.clock);
+  assert.deepEqual(accepted.asked[1]?.save?.entries, [{ ...entry, reason }]);
+  const lostReason = await program(context, question => answer(question, [entry]));
+  await saveRecordCopy([entry], entry, lostReason.environment);
+  await assert.rejects(deliverHostMoveEnd(ended, lostReason.environment, lostReason.clock), /didn't save/u);
+});
+
+void test("an old runner cannot send a journal for a reused move number", async (context) => {
+  const restored = { ...ENTRY, role: "host", outcome: "went-back", at: "2027-01-15T19:00:00Z" } as const;
+  const { environment, asked, clock } = await program(context, question => answer(question, [...(question.save?.entries ?? [])]));
+  await saveRecordCopy([restored], restored, environment);
+  const run = await openProgramRun({ run: "role-move", id: "host-7", steps: ["open"] }, environment);
+  const old = { ...run, recordAt: ENTRY.at, direction: "back", end: "went-back" } as const;
+  await assert.rejects(deliverHostMoveEnd(old, environment, clock), /another recorded yes/u);
+  const legacy: ProgramRun = { ...old };
+  delete legacy.recordAt;
+  await assert.rejects(deliverHostMoveEnd({ ...legacy, steps: [{ name: "open", at: ENTRY.at, state: "undone", reason: null }] }, environment, clock), /another recorded yes/u);
+  assert.deepEqual(asked, []);
+});
+
+void test("move reports dial the configured connector uplink and keep socket errors", { timeout: HOST_SERVICE_TEST_HANG_CEILING_MS }, async (context) => {
+  const { environment } = await program(context, () => undefined);
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  context.after(() => new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())));
+  await once(server, "listening");
+  const address = server.address();
+  assert.ok(address !== null && typeof address !== "string");
+  const uplink = `127.0.0.1:${String(address.port)}`;
+  const config = buildMemberInstallConfig({ nodeId: "old", uplinkUrl: `ws://${uplink}/connector`, environment,
+    repositoryRoot: environment.HOME, nodeProgram: process.execPath, connectorLabel: "fixture" });
+  assert.ok(config.connector);
+  const path = resolveConfigFilePath(environment);
+  const credential = { nodeId: "old", secret: "test-move-report-credential" };
+  await mkdir(dirname(path), { recursive: true });
+  await mkdir(dirname(config.connector.uplink.credentialPath), { recursive: true });
+  await writeFile(config.connector.uplink.credentialPath, JSON.stringify(credential), { mode: 0o600 });
+  await writeFile(path, JSON.stringify({ ...config, tunnel: { ...config.tunnel, uplinkHostname: uplink } }), { mode: 0o600 });
+  const stop = new AbortController();
+  await assert.rejects(exchangeMoveRecord(`wss://${uplink}${MOVE_RECORD_PATH}`, machineSubprotocols(credential.secret), 1_000, stop.signal,
+    () => Promise.resolve(undefined)), (error: unknown) => error instanceof MachineNotReached && error.cause instanceof Error);
+  const received = Promise.withResolvers<unknown>();
+  server.once("connection", (socket, request) => {
+    socket.once("message", data => {
+      received.resolve({ path: request.url, report: JSON.parse(decodeSocketText(data)) as unknown, protocol: socket.protocol });
+      socket.close(1000);
+    });
+    socket.send(JSON.stringify({ question: null }));
+  });
+  const report = { kind: "alive", entry: ENTRY } as const;
+  await sendMoveProgramReport(report, environment, stop.signal);
+  assert.deepEqual(await received.promise, { path: `${MOVE_RECORD_PATH}?${MOVE_PROGRAM_REPORT_PARAMETER}=1`, report, protocol: machineSubprotocols(credential.secret)[0] });
 });

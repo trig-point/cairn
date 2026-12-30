@@ -21,6 +21,7 @@ export type RunJournal = {
   run: string;
   id: string;
   startedAt: string;
+  recordAt?: string;
   direction: JournalDirection;
   directionAt?: string;
   reason: string | null;
@@ -68,10 +69,10 @@ function isStep(value: unknown): value is JournalStep {
 }
 
 export function isRunJournal(value: unknown): value is RunJournal {
-  return fields(value, ["version", "run", "id", "startedAt", "direction", "directionAt", "reason", "end", "steps"])
+  return fields(value, ["version", "run", "id", "startedAt", "recordAt", "direction", "directionAt", "reason", "end", "steps"])
     && value.version === 1 && isJournalName(value.run) && nonempty(value.id) && timestamp(value.startedAt)
     && ["forward", "open", "back"].some(direction => direction === value.direction)
-    && (value.directionAt === undefined || timestamp(value.directionAt)) && reason(value.reason)
+    && (value.directionAt === undefined || timestamp(value.directionAt)) && (value.recordAt === undefined || timestamp(value.recordAt)) && reason(value.reason)
     && (value.end === null || JOURNAL_ENDS.some(end => end === value.end))
     && Array.isArray(value.steps) && value.steps.length > 0 && value.steps.every(isStep)
     && new Set(value.steps.map(step => step.name)).size === value.steps.length;

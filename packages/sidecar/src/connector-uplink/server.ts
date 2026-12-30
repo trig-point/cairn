@@ -151,9 +151,9 @@ import {
 } from "./action-dispatcher.ts";
 import { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "@cairn/contract";
 import type { Deadline } from "@cairn/herdr-client";
-import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH, MOVE_RECORD_PATH } from "@cairn/contract/host-move";
+import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH, MOVE_RECORD_PATH, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import type { JoinMovePipe, MovePipe } from "../move-pipe.ts";
-import type { MoveRecordRoute, MoveRecordTurn } from "../move-record-route.ts";
+import { MOVE_PROGRAM_REPORT_PARAMETER } from "@cairn/contract/program-run";
 import { MachineAuthorityRegistry, type AuthorityCaller } from "./machine-authority.ts";
 import { launchStatusChanged } from "./launch-status.ts";
 import type { HarnessReading } from "../harness-status.ts";
@@ -161,6 +161,10 @@ import type { CorpusPublicationObserver } from "../corpus-publication/store.ts";
 import type { CorpusReadHost, CorpusReadRouter } from "../corpus-read/index.ts";
 
 export { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
+
+export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; awaitsReply?: true; take(answer: string, stillAdmitted?: () => boolean): Promise<unknown> }>;
+/** Undefined for a machine that takes no part in an open move. */
+export type MoveRecordRoute = (nodeId: string, program?: boolean) => Promise<MoveRecordTurn | undefined>;
 
 const CLOSE_PROTOCOL_VIOLATION = 1002;
 const CLOSE_NORMAL = 1000;
@@ -219,6 +223,8 @@ export type ConnectorUplinkServerOptions = Readonly<{
   onRoleFault?: ((nodeId: string, report: RoleFaultReport) => RoleFaultReply | undefined) | undefined;
   /** Serves a machine of an open move at MOVE_RECORD_PATH. Absent refuses that path. */
   moveRecord?: MoveRecordRoute | undefined;
+  moveQuestionPending?: (nodeId: string) => Promise<boolean>;
+  moveRecordOnly?: true;
   /** Joins the two machines of an open move at MOVE_PIPE_PATH. Absent refuses that path. */
   movePipe?: MovePipe | undefined;
   helloTimeoutMs: number;
@@ -434,6 +440,7 @@ type AdmittedLeg = {
   promptAttachments: boolean;
   guardedStop: boolean;
   clearLine: boolean;
+  strictInputLine: boolean;
   museRead: boolean;
   sessionCommands: boolean;
   /** True when this connector's hello said it stamps Claude agents with their session status. */
@@ -504,6 +511,7 @@ type UplinkTransportOptions = Readonly<{
   hostNumber?: number | undefined;
   onRoleFault?: ConnectorUplinkServerOptions["onRoleFault"];
   moveRecord?: MoveRecordRoute | undefined;
+  moveRecordOnly?: true;
   movePipe?: MovePipe | undefined;
   /** Called with a socket that the pipe takes. */
   admitMovePipe: (nodeId: string, credentialGeneration: number, socket: WebSocket, join: (socket: WebSocket, revoked: AbortSignal) => void) => void;
@@ -904,6 +912,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly modelGatewayFor: ConnectorUplinkServerOptions["modelGatewayFor"];
   private readonly gatewaysMoving: ConnectorUplinkServerOptions["gatewaysMoving"];
   private readonly endedMove: ConnectorUplinkServerOptions["endedMove"];
+  private readonly moveQuestionPending: ConnectorUplinkServerOptions["moveQuestionPending"];
   private readonly reviewHistory: ReviewHistoryRouter;
   private readonly canonicalCorpusNodeId: string | undefined;
   private readonly feedSources = new Map<string, MachineFeedSource>();
@@ -986,6 +995,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.modelGatewayFor = options.modelGatewayFor;
     this.gatewaysMoving = options.gatewaysMoving;
     this.endedMove = options.endedMove;
+    this.moveQuestionPending = options.moveQuestionPending;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
     this.reviewHistory = new ReviewHistoryRouter(options.reviewDataHostNodeId, (nodeId) => {
       const leg = this.connections.get(nodeId)?.leg;
@@ -1188,6 +1198,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
 
   public clearLineFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.clearLine === true;
+  }
+
+  public strictInputLineFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.strictInputLine === true;
   }
 
   /** False while no connector is attached or its hello did not offer prompt images. */
@@ -1408,6 +1422,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       hostNumber: options.hostNumber,
       onRoleFault: options.onRoleFault,
       moveRecord: options.moveRecord,
+      ...(options.moveRecordOnly === true ? { moveRecordOnly: true } : {}),
       movePipe: options.movePipe,
       admitMovePipe: (nodeId, credentialGeneration, socket, join) => {
         if (starting.server === undefined) socket.terminate();
@@ -1640,6 +1655,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       promptAttachments: false,
       guardedStop: false,
       clearLine: false,
+      strictInputLine: false,
       museRead: false,
       sessionCommands: false,
       claudeSessionStatus: false,
@@ -1733,6 +1749,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.promptAttachments = frame.promptAttachments === true;
     leg.guardedStop = frame.guardedStop === true;
     leg.clearLine = frame.clearLine === true;
+    leg.strictInputLine = frame.strictInputLine === true;
     leg.museRead = frame.museRead === true;
     leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.some((action) => action === "agent.prompt");
     leg.claudeSessionStatus = frame.claudeSessionStatus === "read";
@@ -2646,7 +2663,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (frame.gatewayKey !== undefined) this.onGatewayKeyReport?.(nodeId, frame.gatewayKey);
     if (frame.roles !== undefined) this.onRoleReports?.(nodeId, frame.roles);
     if (currentControl && frame.corpusTools !== undefined) this.onCorpusTools?.(nodeId, frame.corpusTools);
-    this.acknowledgeHeartbeat(leg, frame, currentControl);
+    this.acknowledgeHeartbeatWithMoveHint(leg, frame, currentControl);
     if (currentControl && (modelsChanged || !isDeepStrictEqual(presenceBefore, leg.agentCliPresence)
       || slashRevisionBefore !== leg.slashCommands?.revision || launchStatusChanged(launchStatusBefore, leg)
       || !isDeepStrictEqual(settingsBefore, this.lastFleetSettings.get(nodeId))
@@ -2692,7 +2709,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   private acknowledgeHeartbeat(
-    leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.heartbeat" }>, currentControl: boolean,
+    leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.heartbeat" }>, currentControl: boolean, moveQuestion = false,
   ): void {
     if (currentControl && frame.machineLoad !== undefined && frame.machineLoad.sequence > (leg.machineLoad?.sample.sequence ?? 0)) {
       leg.machineLoad = { sessionId: leg.id, sample: frame.machineLoad, receivedAt: performance.now() };
@@ -2710,6 +2727,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       nonce: frame.nonce,
       ...this.tellMove(leg),
       ...(endedMove === undefined ? {} : { endedMove }),
+      ...(moveQuestion ? { moveQuestion: true } : {}),
       ...this.signInPairFields(leg, frame.signInPairRequest),
       ...(currentControl ? { laneCalibrationSupported: true } : {}),
       ...(laneCalibrationReceipt === undefined ? {} : { laneCalibrationReceipt }),
@@ -2726,6 +2744,17 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       : sendHeartbeat();
     if (currentControl && heartbeatSent) leg.laneCalibrationNegotiated = true;
     if (reviewProbe && heartbeatSent) leg.reviewCapacityNegotiated = true;
+  }
+
+  private acknowledgeHeartbeatWithMoveHint(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.heartbeat" }>, currentControl: boolean): void {
+    const check = currentControl ? this.moveQuestionPending?.(leg.nodeId) : undefined;
+    if (check === undefined) { this.acknowledgeHeartbeat(leg, frame, currentControl); return; }
+    void check.then((pending) => {
+      if (this.currentPairLeg(leg)) this.acknowledgeHeartbeat(leg, frame, true, pending);
+    }, (error: unknown) => {
+      this.onDiagnostic("Move record question unavailable", error);
+      if (this.currentPairLeg(leg)) this.acknowledgeHeartbeat(leg, frame, true);
+    });
   }
 
   private registerControlConnection(leg: AdmittedLeg): void {
@@ -3181,20 +3210,20 @@ function answerRoleFault(
 /** One question to a machine of a move and its one answer, on a socket that then closes. */
 async function answerMoveRecord(
   request: IncomingMessage, socket: Duplex, head: Buffer, server: WebSocketServer, nodeId: string,
-  moveRecord: MoveRecordRoute, onDiagnostic: UplinkDiagnostic,
+  moveRecord: MoveRecordRoute, onDiagnostic: UplinkDiagnostic, stillAdmitted: () => boolean,
 ): Promise<void> {
   const reset = () => socket.destroy();
   socket.on("error", reset);
+  const params = new URLSearchParams((request.url ?? MOVE_RECORD_PATH).split("?", 2)[1]);
   let turn: MoveRecordTurn | undefined;
-  try { turn = await moveRecord(nodeId); }
-  catch (error: unknown) {
+  try { turn = await moveRecord(nodeId, params.has(MOVE_PROGRAM_REPORT_PARAMETER)); }
+  catch (error) {
     onDiagnostic("Move record question unavailable", error);
     refuseUpgrade(socket, UNAVAILABLE_UPGRADE_RESPONSE);
     return;
   }
-  // The same answer for a third machine and for a closed move.
-  if (turn === undefined) { refuseUpgrade(socket, FORBIDDEN_UPGRADE_RESPONSE); return; }
-  const { message, take } = turn;
+  if (turn === undefined || !stillAdmitted()) { refuseUpgrade(socket, FORBIDDEN_UPGRADE_RESPONSE); return; }
+  const { message, take, awaitsReply } = turn;
   server.handleUpgrade(request, socket, head, (webSocket) => {
     socket.off("error", reset);
     webSocket.on("error", () => webSocket.terminate());
@@ -3202,14 +3231,18 @@ async function answerMoveRecord(
     silent.unref();
     webSocket.once("close", () => clearTimeout(silent));
     webSocket.once("message", (data: RawData) => {
-      void take(decodeSocketText(data)).then(() => webSocket.close(CLOSE_NORMAL), (error: unknown) => {
+      if (!stillAdmitted()) { webSocket.terminate(); return; }
+      void take(decodeSocketText(data), stillAdmitted).then((reply) => {
+        if (reply !== undefined) webSocket.send(JSON.stringify(reply));
+        webSocket.close(CLOSE_NORMAL);
+      }, (error: unknown) => {
         onDiagnostic("Move record answer not saved", error);
         webSocket.terminate();
       });
     });
     webSocket.send(JSON.stringify(message), (error) => {
       if (error) webSocket.terminate();
-      else if (message.question === null) webSocket.close(CLOSE_NORMAL);
+      else if (message.question === null && !awaitsReply) webSocket.close(CLOSE_NORMAL);
     });
   });
 }
@@ -3305,12 +3338,13 @@ async function startHttpUplinkTransport(
     if (!admitting) return { kind: "unavailable" };
     try { return authorizeLane(request, options.verifier); }
     catch (error: unknown) {
-      options.onDiagnostic("a move pipe was refused after its authorization threw", error);
+      options.onDiagnostic("a move connection was refused after its authorization threw", error);
       return { kind: "unavailable" };
     }
   };
   /** Takes the paths that decide on admission themselves. */
   const upgradeSelfAdmitting = (path: string | undefined, request: IncomingMessage, socket: Duplex, head: Buffer): boolean => {
+    if (options.moveRecordOnly && path !== MOVE_RECORD_PATH) { refuseUpgrade(socket, FORBIDDEN_UPGRADE_RESPONSE); return true; }
     if (path === JOIN_UPLINK_PATH) { join.upgrade(request, socket, head); return true; }
     if (path !== MOVE_PIPE_PATH || options.movePipe === undefined) return false;
     void upgradeMovePipe(request, socket, head, pipeWebSocketServer, () => authorizeOnce(request), options);
@@ -3358,7 +3392,10 @@ async function startHttpUplinkTransport(
       return;
     }
     if (moveRecord !== undefined) {
-      void answerMoveRecord(request, socket, head, laneWebSocketServer, admitted.nodeId, moveRecord, options.onDiagnostic);
+      void answerMoveRecord(request, socket, head, laneWebSocketServer, admitted.nodeId, moveRecord, options.onDiagnostic, () => {
+          const current = authorizeOnce(request);
+          return current.kind === "admitted" && current.nodeId === admitted.nodeId && current.credentialGeneration === admitted.credentialGeneration;
+        });
       return;
     }
     if (lane && admitLane !== undefined) {

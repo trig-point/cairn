@@ -4,6 +4,7 @@ import { MAY_START_DEADLINE_MS } from "./tracked-work-may-start.ts";
 
 /** One pull request's fresh reading from the host. */
 export type PullRequestReadAnswer = TrackedWorkPullRequestResultMessage["answer"];
+export type MayMergeAnswer = Extract<PullRequestReadAnswer, { kind: "reading" }>["mayMerge"];
 export type PullRequestConnectFailure = "not-configured" | "refused" | "host-unreachable";
 
 export const PULL_REQUEST_READ_NOTICE = "A reading, not permission to merge.";

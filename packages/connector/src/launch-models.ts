@@ -6,6 +6,7 @@ import {
   BUILT_IN_LAUNCH_MODELS,
   CLAUDE_MODEL_ALIASES,
   GEMINI_HELIUM_MODEL,
+  GEMINI_HELIUM_MODELS,
   GEMINI_MODEL_EFFORT_SUFFIX,
   agentCliExecutableFor,
   geminiEffortsInModelName,
@@ -24,7 +25,8 @@ import { GEMINI_GATEWAY_MODELS, harnessVersionIn, type HarnessReading, type Harn
 import { parseAgentSignIn, type AgentSignIn } from "./agent-sign-in.ts";
 import { AGY_PATH_KEY, createAgentCliResolver, runResolvedAgentCli, withWindowsAgentPath, type AgentCliResolution } from "@cairn/host-service";
 import type { UplinkTimer } from "./uplink/socket.ts";
-import { withoutMuseKeys } from "./child-environment.ts";
+import { childEnvironment, withoutMuseKeys } from "./child-environment.ts";
+import { MUSE_LIST_LAUNCH } from "./muse-launch-env.ts";
 
 /**
  * Result of running `codex debug models`. `missing` means no codex is installed, the only case
@@ -142,7 +144,7 @@ type RunContext = KillContext & Readonly<{
 
 function reportKillFailure(context: KillContext, pid: number, error: unknown): void {
   if ((error as NodeJS.ErrnoException).code !== "ESRCH") {
-    context.onDiagnostic(`could not stop codex process tree ${String(pid)}: ${String(error)}`);
+    context.onDiagnostic(`could not stop ${context.label ?? "codex"} process tree ${String(pid)}: ${String(error)}`);
   }
 }
 
@@ -151,6 +153,8 @@ export type KillContext = Readonly<{
   platform: NodeJS.Platform;
   onDiagnostic: (message: string) => void;
   stopWindowsTree?: StopWindowsTree | undefined;
+  label?: string | undefined;
+  onChild?: ((child: ProbeExit) => void) | undefined;
 }>;
 
 async function stopWindowsCodexTree(child: ProbeExit, pid: number, context: KillContext): Promise<void> {
@@ -170,9 +174,9 @@ async function stopWindowsCodexTree(child: ProbeExit, pid: number, context: Kill
       outcome = "failed";
     }
     if (outcome === "failed") {
-      context.onDiagnostic(`could not stop codex process tree ${String(pid)}: taskkill failed`);
+      context.onDiagnostic(`could not stop ${context.label ?? "codex"} process tree ${String(pid)}: taskkill failed`);
     } else if (!(await exited)) {
-      context.onDiagnostic(`could not stop codex process tree ${String(pid)}: child exit not observed`);
+      context.onDiagnostic(`could not stop ${context.label ?? "codex"} process tree ${String(pid)}: child exit not observed`);
     }
   } finally {
     context.timer.clearTimeout(grace);
@@ -216,10 +220,11 @@ function runBounded(
       env: withoutMuseKeys(context.env, context.platform),
       cwd: context.cwd,
       stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
       // Its own process group on POSIX, so the deadline can signal every descendant at once.
       detached: context.platform !== "win32",
+      windowsHide: true,
     });
+    context.onChild?.(child);
     const deadline = context.timer.setTimeout(() => {
       settle({ kind: "expired" });
     }, context.deadlineMs);
@@ -288,6 +293,13 @@ export function codexCatalogRunner(options: CodexCatalogRunnerOptions = {}): Run
 
 function agyCatalogRunner(options: CodexCatalogRunnerOptions): RunCodexCatalog {
   const run = nativeAgentCommandRunner("gemini", ["models"], options, { sharedDeadline: true });
+  return async () => catalogRunOf(await run());
+}
+
+/** Muse's own skill list, under the catalog's deadline and output cap. */
+export function museSkillsRunner(options: CodexCatalogRunnerOptions): RunCodexCatalog {
+  const run = nativeAgentCommandRunner("muse", ["skills", "list", "--source", "all", "--json"],
+    { ...options, env: childEnvironment(options.env ?? process.env, MUSE_LIST_LAUNCH.env, [], options.platform) }, { sharedDeadline: true });
   return async () => catalogRunOf(await run());
 }
 
@@ -416,6 +428,26 @@ function agentCommandRunner(
   };
 }
 
+async function runWindowsNative(
+  kind: "gemini" | "muse", executable: string, subcommand: readonly string[], environment: NodeJS.ProcessEnv,
+  run: (command: string, args: readonly string[], shell: boolean) => Promise<BoundedRun>,
+): Promise<BoundedRun> {
+  const lookup = await run("where.exe", [executable], false);
+  if (lookup.kind === "exited" && lookup.code === 1) {
+    return { kind: "spawn-error", code: "ENOENT", message: `where.exe found no ${executable} on PATH` };
+  }
+  if (lookup.kind !== "exited") return lookup.kind === "spawn-error" ? { ...lookup, code: undefined } : lookup;
+  if (lookup.code !== 0) return { kind: "spawn-error", code: undefined, message: `where.exe lookup for ${executable} exited with code ${String(lookup.code)}` };
+  if (kind === "muse") {
+    const resolved = lookup.stdout.split(/\r?\n/u).find((line) => line.trim().length > 0)?.trim();
+    if (resolved === undefined) return { kind: "spawn-error", code: undefined, message: "where.exe returned no Muse executable" };
+    return runResolvedAgentCli({ found: true, command: executable, directory: "", executable: resolved, environment }, subcommand, "win32",
+      (program, args) => run(program, args, false));
+  }
+  const launched = await run([executable, ...subcommand].join(" "), [], true);
+  return launched.kind === "spawn-error" ? { ...launched, code: undefined } : launched;
+}
+
 function nativeAgentCommandRunner(
   kind: "gemini" | "muse",
   subcommand: readonly string[],
@@ -424,7 +456,13 @@ function nativeAgentCommandRunner(
 ): () => Promise<BoundedRun> {
   const platform = options.platform ?? process.platform;
   const baseEnv = options.env ?? process.env;
+  let running = false;
+  let activeChild: ProbeExit | undefined;
   return async () => {
+    if (kind === "muse" && (running || activeChild !== undefined)) {
+      return { kind: "spawn-error", code: undefined, message: "previous Muse skills process has not exited" };
+    }
+    running = true;
     try {
       const now = options.now ?? (() => performance.now());
       const deadline = bounds === undefined ? undefined : now() + (options.deadlineMs ?? CODEX_CATALOG_DEADLINE_MS);
@@ -432,8 +470,15 @@ function nativeAgentCommandRunner(
         const context = agentRunContext(options, platform, baseEnv);
         const remaining = deadline === undefined ? context.deadlineMs : Math.ceil(deadline - now());
         if (remaining <= 0 && deadline !== undefined) return { kind: "expired" };
+        const onChild = kind !== "muse" ? undefined : (child: ProbeExit) => {
+          activeChild = child;
+          const release = () => { if (activeChild === child) activeChild = undefined; };
+          child.once("exit", release);
+          child.once("error", () => { if (child.pid === undefined) release(); });
+          child.once("close", release);
+        };
         const result = await (options.run?.(command, args, shell)
-          ?? runBounded(command, args, shell, { ...context, deadlineMs: remaining }));
+          ?? runBounded(command, args, shell, { ...context, deadlineMs: remaining, label: kind, onChild }));
         return deadline !== undefined && now() >= deadline ? { kind: "expired" } : result;
       };
       const configuredAgy = kind === "gemini" && typeof baseEnv[AGY_PATH_KEY] === "string" && baseEnv[AGY_PATH_KEY].length > 0
@@ -446,19 +491,11 @@ function nativeAgentCommandRunner(
         const launched = await run(configuredAgy, subcommand, false);
         return launched.kind === "spawn-error" ? { ...launched, code: undefined } : launched;
       }
-      // A missing command through cmd.exe yields exit 1 and localized text instead of ENOENT;
-      // where.exe documents exit 1 as "not found".
-      const lookup = await run("where.exe", [executable], false);
-      if (lookup.kind === "exited" && lookup.code === 1) {
-        return { kind: "spawn-error", code: "ENOENT", message: `where.exe found no ${executable} on PATH` };
-      }
-      if (lookup.kind !== "exited") return lookup.kind === "spawn-error" ? { ...lookup, code: undefined } : lookup;
-      if (lookup.code !== 0) return { kind: "spawn-error", code: undefined, message: `where.exe lookup for ${executable} exited with code ${String(lookup.code)}` };
-      // Node requires a shell to run Windows command shims.
-      const launched = await run([executable, ...subcommand].join(" "), [], true);
-      return launched.kind === "spawn-error" ? { ...launched, code: undefined } : launched;
+      return await runWindowsNative(kind, executable, subcommand, agentRunContext(options, platform, baseEnv).env, run);
     } catch (error) {
       return { kind: "spawn-error", code: undefined, message: error instanceof Error ? error.message : String(error) };
+    } finally {
+      running = false;
     }
   };
 }
@@ -631,6 +668,11 @@ function gatewayGeminiModels(listed: readonly string[]): readonly string[] {
     }
   }
   return [...models];
+}
+
+export function gatewayGeminiModelListed(model: string, listed: readonly string[]): boolean {
+  const heliumModels: readonly string[] = GEMINI_HELIUM_MODELS;
+  return heliumModels.includes(model) || gatewayGeminiModels(listed).includes(model);
 }
 
 /** Writes a problem's line when it begins or changes, not at every read while it lasts. */

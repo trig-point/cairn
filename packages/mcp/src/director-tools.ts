@@ -110,7 +110,7 @@ import {askPullRequestAgent, originRepository, PullRequestAgentError} from "@cai
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "move-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -143,6 +143,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"fleet-unread": "The fleet could not be read.",
 	"asks-unavailable": "The host could not read its asks.",
 	"machines-unavailable": "The host could not read its machines.",
+	"move-unavailable": "The host could not read its move status.",
 	"change-unconfirmed": "Not confirmed; read the list before trying again.",
 	"decision-unconfirmed": "Not confirmed; wait ten seconds, then read the list before adding it again.",
 	"command-unconfirmed": "Not confirmed; do not send it again.",
@@ -203,6 +204,8 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 		case "paid-agents": return line(JSON.stringify(result.agents));
 		case "board-setting": return line(JSON.stringify(result.setting));
 		case "machines": return line(JSON.stringify(result.machines));
+		case "move-status": return {...line(JSON.stringify(result.reading)),
+			...(result.reading.kind === "damaged" || (result.reading.kind === "journal" && result.reading.recordProblem !== undefined) ? {isError: true as const} : {})};
 		case "error": return failure(result.code);
 	}
 }
@@ -224,14 +227,16 @@ async function connectHost({environment, clock, timeoutSignal}: DirectorToolOpti
 	catch (error) { return connectFailure(error); }
 }
 
+// A shared mcp-mux process on a Mac host cannot prove which session called.
+const isSharedToolServer = (environment: NodeJS.ProcessEnv): boolean => environment.MCPMUX_ENGINE === "1";
+
 /** Every call that names its session's pane goes through here, and says whether what it does can be undone. */
 async function askAsSession(request: (paneId: string) => ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>,
 	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS,
 	isReply?: (reply: ServerMessage) => boolean) {
 	const caller = callerPane(options.environment);
 	if ("refusal" in caller) return failure(caller.refusal);
-	// Claude's servers on a Mac host run behind one shared mcp-mux process, so their parents say nothing about the session.
-	const shared = options.environment.MCPMUX_ENGINE === "1";
+	const shared = isSharedToolServer(options.environment);
 	if (shared && !undoable) return failure("pane-proof-needed");
 	const link = await connectHost(options, MAX_REPLY_BYTES, PANE_CHECK_MILLISECONDS + replyMilliseconds);
 	if (typeof link === "string") return failure(link);
@@ -250,8 +255,10 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 }
 
 export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) => {
-	const lost = ["board-setting", "directed-crews", "paid-agents", "machines"].includes(operation.action) ? "no-answer" : "unconfirmed";
-	const answerWith = operation.action === "machines" ? machinesAnswer : (reply: ServerMessage) => answer(reply, lost);
+	const lost = ["board-setting", "directed-crews", "paid-agents", "machines", "move-status"].includes(operation.action) ? "no-answer" : "unconfirmed";
+	const answerWith = operation.action === "machines" ? machinesAnswer
+		: operation.action === "move-status" ? moveStatusAnswer
+		: (reply: ServerMessage) => answer(reply, lost);
 	return askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), answerWith, lost, change, options);
 };
 
@@ -260,6 +267,13 @@ function machinesAnswer(reply: ServerMessage) {
 	if (reply.type !== "tracked-work.director.result") return answer(reply, "no-answer");
 	const {result} = reply;
 	return result.kind === "error" && result.code === "unavailable" ? failure("machines-unavailable") : answer(reply, "no-answer");
+}
+
+// "unavailable" is worded for Tracked work, which this read does not touch.
+function moveStatusAnswer(reply: ServerMessage) {
+	if (reply.type !== "tracked-work.director.result") return answer(reply, "no-answer");
+	const {result} = reply;
+	return result.kind === "error" && result.code === "unavailable" ? failure("move-unavailable") : answer(reply, "no-answer");
 }
 
 const OPERATORS = "Answering an ask and stopping an agent stay with the operator.";
@@ -340,7 +354,7 @@ async function findTarget(options: DirectorToolOptions, {agent, machine, sendId}
 async function commandAgent(options: SessionToolOptions, input: AgentCommandInput) {
 	const {agent, command, machine, sendId} = input;
 	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		const named = (machine === undefined ? "" : ` --machine ${machine}`) + (sendId === undefined ? "" : ` --send-id ${sendId}`);
 		return {...line(`[pane-proof-needed] Run \`cairn agent command ${agent} ${command}${named}\` instead.`), isError: true as const};
 	}
@@ -402,7 +416,7 @@ async function sendAgentMessage(options: SessionToolOptions, input: AgentSendToo
 	const {agent, machine} = input;
 	const toParent = input.parent === true;
 	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		const command = formatAgentSendCommand({
 			agent: toParent ? undefined : agent,
 			machine,
@@ -481,7 +495,7 @@ function paneSizeAnswer(reply: ServerMessage) {
 
 async function paneSize(options: SessionToolOptions, {agent, action, machine}: ReturnType<typeof directorPaneSizeToolInputSchema.parse>) {
 	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") return {...line("[pane-proof-needed] A shared server cannot change this setting."), isError: true as const};
+	if (isSharedToolServer(options.environment)) return {...line("[pane-proof-needed] A shared server cannot change this setting."), isError: true as const};
 	const target = await findTarget(options, {agent, machine});
 	return "content" in target ? target : await askAsSession(
 		paneId => ({type: "director.pane-size.request", requestId: randomUUID(), paneId, operation: {action, ...target}}),
@@ -489,8 +503,8 @@ async function paneSize(options: SessionToolOptions, {agent, action, machine}: R
 }
 
 async function setRole(options: SessionToolOptions, {agent, action, machine}: ReturnType<typeof directorRoleToolInputSchema.parse>) {
-	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	// Refuse before looking up the target so an unknown session opens no connection.
+	if (isSharedToolServer(options.environment)) {
 		const named = machine === undefined ? "" : ` --machine ${machine}`;
 		return {...line(`[pane-proof-needed] Run \`cairn director role ${action} ${agent}${named}\` instead.`), isError: true as const};
 	}
@@ -513,7 +527,7 @@ function crewAnswer(reply: ServerMessage, action: "add" | "remove") {
 
 async function changeCrew(options: SessionToolOptions, {crew, action}: ReturnType<typeof directorCrewToolInputSchema.parse>) {
 	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		return {...line(`[pane-proof-needed] Run \`cairn director crew ${action} ${crew}\` instead.`), isError: true as const};
 	}
 	return askAsSession(paneId => ({type: "director.crew.request", requestId: randomUUID(), paneId, operation: {action, crew}}),
@@ -951,7 +965,7 @@ const refusedInput = (text: string) => ({...line(`[invalid] ${text}`), isError: 
 
 async function workflowChange(options: SessionToolOptions, {action, checkout, branch, title, ticket, reason, id}: WorkflowChangeToolInput) {
 	// The shared server of a Mac host cannot prove whose changes these are, list included.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		return {...line(`[pane-proof-needed] Run \`cairn workflow-change ${action}\` instead.`), isError: true as const};
 	}
 	const lost = action === "list" ? "no-answer" : "unconfirmed";
@@ -1005,7 +1019,7 @@ const receiptCheck = (options: DirectorToolOptions, fields: ReceiptCheckToolInpu
 function designDecision(options: SessionToolOptions, {action, offset, ...fields}: DesignDecisionToolInput) {
 	if (action === "list") return listDesignDecisions(options, {...fields, action, offset: offset ?? 0});
 	// The shared server of a Mac host cannot prove which agent heard the decision.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		return {...line(`[pane-proof-needed] Run \`cairn decision ${action}\` instead.`), isError: true as const};
 	}
 	// A repeat with different would store a second entry that nobody can remove.
@@ -1025,7 +1039,7 @@ async function askedPullRequest(environment: NodeJS.ProcessEnv, {number, reposit
 function namingPane(environment: NodeJS.ProcessEnv, {number, agent, machine}: PullRequestAgentToolInput, repository: string):
 	{paneId: string} | {answer: ReturnType<typeof refusedInput> | ReturnType<typeof failure>} {
 	// The shared server of a Mac host cannot prove who asks.
-	if (environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(environment)) {
 		const named = `${agent ?? "--self"}${machine === undefined ? "" : ` --machine ${machine}`} --repository ${repository}`;
 		return {answer: {...line(`[pane-proof-needed] Run \`cairn lane pull-request ${number} ${named}\` instead.`), isError: true as const}};
 	}
@@ -1080,7 +1094,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		type: "lane-model-settings.request", requestId: randomUUID(),
 		operation: {op: "write", paneId, change: JSON.stringify(input)},
 	}), reply => modelSettingsResult(modelSettingsAnswer(reply, true)), "change-unconfirmed", {undoable: false}, options));
-	const [add, setOrchestrator, , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
+	const [add, setOrchestrator, , , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("design_decision", {
 		roles: EVERY_AGENT,
 		title: "Record the operator's design decision",
@@ -1138,7 +1152,12 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: `Stores which orchestrator leads a project on the Tracked work board. ${FOR_WHOM} ` +
 			"itemId is the ID that tracked_work_add_project answers. name is the agent's exact name, or null to clear it.",
 		inputSchema: setOrchestrator.omit({action: true}),
-	}, ({itemId, name}) => askHost({action: "set-orchestrator", itemId, name}, {undoable: true}, options));
+	}, ({itemId, name}) => {
+		if (isSharedToolServer(options.environment)) {
+			return {...line("[pane-proof-needed] Ask the operator to set or clear the orchestrator on the Tracked work page."), isError: true as const};
+		}
+		return askHost({action: "set-orchestrator", itemId, name}, {undoable: true}, options);
+	});
 	registrar.registerTool("tracked_work_ready_read", {
 		roles: ROLES,
 		title: "Read the ready tickets that nobody works on",
@@ -1178,6 +1197,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"nodeId is given where two machines share a name.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "machines"}, {undoable: true}, options));
+	registrar.registerTool("role_move_read", {
+		roles: ROLES,
+		title: "Read a move",
+		description: `Reads the host's move journal and record. ${FOR_WHOM} Returns the move's current step, when it began, the next step, direction and reason. ` +
+			"If the detailed journal is elsewhere, returns the active move recorded on the host. A damaged file is reported with its reason.",
+		annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
+	}, () => askHost({action: "move-status"}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_board_setting_read", {
 		roles: ROLES,
 		title: "Read which projects the board works out next steps for",
@@ -1201,7 +1227,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "A limit shown by a CLI is one account of a pool; this reads the whole pool. " +
 			"Returns a summary, the same as cairn usage, then the snapshot as JSON, the same as cairn usage --json: " +
 			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read; " +
-			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state.",
+			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state. Includes reset news when available.",
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
 	registrar.registerTool("gateway_keys_read", {
@@ -1407,7 +1433,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: LANE_STARTERS,
 		title: "Read one pull request fresh",
 		description: `Reads one pull request fresh on the host and returns JSON, the same as cairn tracked-work pr-read --json. ${PULL_REQUEST_READ_NOTICE} ` +
-			"Use it for one pull request at a decision, not for watching. " +
+			"Use it for one pull request at a decision, not for watching. The mayMerge answer is watching only. Review need and size were not checked. " +
 			"kind is reading (head commit, target branch, required checks, review result for that commit and linked ticket, each with readAt or not-read with reason), " +
 			"changed (Changed, ask again when the head commit or target branch moved during the read), or not-read. " +
 			"A review round without a stored review run has targetBranch null and says in words that its target branch is not known. repository is owner/name and number is the pull request number.",
