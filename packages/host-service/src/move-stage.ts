@@ -27,7 +27,7 @@ async function stagingFree(path: string): Promise<bigint> {
   return bavail * bsize;
 }
 
-/** The setup-owned root is private. The lock keeps a second receiver from sweeping a live attempt. */
+/** Setup secures the Windows state root and its inherited ACL. Callers must supply that root, since Node's stat cannot check the ACL. */
 export async function openMoveStaging(root: string, maxBytes?: number) {
   const directory = await lstat(root);
   const uid = process.getuid?.();
@@ -56,7 +56,9 @@ export async function openMoveStaging(root: string, maxBytes?: number) {
         written += storedBytes;
       },
       async close(): Promise<void> {
-        try { await removeStaging(path); } finally { attempt.lock.release(); }
+        try { await removeStaging(path); }
+        catch (error) { process.emitWarning(moveTransferError("Move staging could not be removed. The next move will retry cleanup.", error).message); }
+        finally { attempt.lock.release(); }
       },
     };
   } catch (error) {

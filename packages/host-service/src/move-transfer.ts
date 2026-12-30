@@ -29,7 +29,7 @@ class PipeReader {
 
   #readAhead(): Promise<Buffer | MovePipeCut> {
     return this.#iterator.next().then(result => result.done ? new MovePipeCut() : result.value,
-      (error: unknown) => error instanceof MovePipeCut ? error : new MovePipeCut());
+      (error: unknown) => error instanceof MovePipeCut ? error : new MovePipeCut(undefined, { cause: error }));
   }
 
   async read(size: number): Promise<Buffer> {
@@ -69,7 +69,7 @@ async function acrossPipe(
       signal.throwIfAborted();
       if (!(error instanceof MovePipeCut)) throw error;
       onCut?.();
-      return position() > before ? "progress" as const : "cut" as const;
+      return position() > before ? "progress" as const : error;
     } finally {
       pipe?.close();
     }
@@ -77,9 +77,9 @@ async function acrossPipe(
   // A connected pipe can spend longer pairing than the reconnect budget.
   let result = await attempt();
   while (result !== "done") {
-    result = await retryConnect(attempt, value => value === "cut" ? "The pipe was cut." : undefined, { signal, clock });
+    result = await retryConnect(attempt, value => value instanceof MovePipeCut ? "The pipe was cut." : undefined, { signal, clock });
     signal.throwIfAborted();
-    if (result === "cut") throw new MovePipeCut("The move pipe was cut. Try the move again.");
+    if (result instanceof MovePipeCut) throw new MovePipeCut("The move pipe was cut. Try the move again.", { cause: result });
   }
 }
 
@@ -116,8 +116,12 @@ export async function sendMoveItems(options: MoveTransferOptions, items: readonl
   let sender: Awaited<ReturnType<typeof openMoveSender>> | undefined;
   let next = 0;
   let pending: Buffer | undefined;
+  const receiptDeadline = new AbortController();
+  const stopWaiting = new AbortController();
+  const signal = AbortSignal.any([options.signal, receiptDeadline.signal]);
+  let waitingForAcceptance = false;
   try {
-    await acrossPipe(options, fingerprint, () => next, async (pipe, reader) => {
+    await acrossPipe({ ...options, signal }, fingerprint, () => next, async (pipe, reader) => {
       const publicKey = await reader.read(MOVE_SEAL_KEY_BYTES);
       if (moveFingerprint(publicKey) !== fingerprint) throw new Error("The receiver fingerprint does not match the open move.");
       sender ??= await openMoveSender(publicKey, info);
@@ -143,16 +147,30 @@ export async function sendMoveItems(options: MoveTransferOptions, items: readonl
         pending = undefined;
         next += 1;
       }
+      if (!waitingForAcceptance) {
+        waitingForAcceptance = true;
+        waitForReceipt(options.clock, receiptDeadline, stopWaiting.signal);
+      }
       await pipe.send(checkpoint.make("received", next));
-      // Closing here could discard the receipt while it crosses the relay.
+      if (!checkpoint.matches(await reader.read(MOVE_SEAL_CHECKPOINT_BYTES), "accepted", next)) throw damagedMove();
+      await pipe.send(checkpoint.make("confirmed", next));
+      // Keep the connection open while the confirmation crosses the relay.
       await reader.read(1).then(() => { throw damagedMove(); }, (error: unknown) => {
         options.signal.throwIfAborted();
         if (!(error instanceof MovePipeCut)) throw error;
       });
     });
   } finally {
+    stopWaiting.abort();
     await chunks.return(undefined);
   }
+}
+
+function waitForReceipt(clock: RetryClock | undefined, deadline: AbortController, stopped: AbortSignal): void {
+  void (clock ?? systemRetryClock).wait(CONNECT_RETRY_BUDGET_MILLISECONDS, stopped).then(
+    () => { if (!stopped.aborted) deadline.abort(new MovePipeCut("The move did not confirm the final receipt.")); },
+    (error: unknown) => deadline.abort(error),
+  );
 }
 
 /** Makes one receiver attempt. Report its fingerprint before either machine dials the move pipe. */
@@ -181,11 +199,12 @@ export async function createMoveReceiver() {
       const stopWaiting = new AbortController();
       const signal = AbortSignal.any([options.signal, receiptDeadline.signal]);
       let waitingForReceipt = false;
+      let acceptedSent = false;
       try {
         const received: MoveReceivedItem[] = [];
         let session: Awaited<ReturnType<typeof receiver.open>> | undefined;
         let next = 0, bytes = 0, started = performance.now();
-        await acrossPipe({ ...options, signal }, fingerprint, () => next, async (pipe, reader) => {
+        const transfer = acrossPipe({ ...options, signal }, fingerprint, () => next, async (pipe, reader) => {
           await pipe.send(receiver.publicKey);
           const enc = await reader.read(MOVE_SEAL_KEY_BYTES);
           session ??= await receiver.open(enc, info);
@@ -215,22 +234,26 @@ export async function createMoveReceiver() {
                 bytes += chunk.bytes.length;
               }
               next += 1;
-              await pipe.send(session.checkpoint.make("saved", next));
               if (completed !== undefined) {
                 try { progress?.(completed); }
                 catch (error) { process.emitWarning(moveTransferError("Could not report move progress.", error).message); }
-                break;
               }
+              await pipe.send(session.checkpoint.make("saved", next));
+              if (completed !== undefined) break;
             }
           }
           if (!session.checkpoint.matches(await reader.read(MOVE_SEAL_CHECKPOINT_BYTES), "received", next)) throw damagedMove();
+          await pipe.send(session.checkpoint.make("accepted", next));
+          acceptedSent = true;
+          if (!session.checkpoint.matches(await reader.read(MOVE_SEAL_CHECKPOINT_BYTES), "confirmed", next)) throw damagedMove();
         }, () => {
           if (received.length !== names.length || waitingForReceipt) return;
           waitingForReceipt = true;
-          void (options.clock ?? systemRetryClock).wait(CONNECT_RETRY_BUDGET_MILLISECONDS, stopWaiting.signal).then(
-            () => { if (!stopWaiting.signal.aborted) receiptDeadline.abort(new MovePipeCut()); },
-            (error: unknown) => receiptDeadline.abort(error),
-          );
+          waitForReceipt(options.clock, receiptDeadline, stopWaiting.signal);
+        });
+        await transfer.catch((error: unknown) => {
+          // A lost confirmation cannot undo the receipt we verified. Refusals still fail the move.
+          if (!acceptedSent || !(error instanceof MovePipeCut)) throw error;
         });
         stopWaiting.abort();
         options.signal.throwIfAborted();

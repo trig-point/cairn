@@ -31,7 +31,7 @@ const receiptLabel = Buffer.from("move checkpoint v1");
 
 async function checkpoints(context: Context) {
   const key = Buffer.from(await context.export(receiptLabel, MOVE_SEAL_KEY_BYTES));
-  const make = (kind: "saved" | "received", next: number) => {
+  const make = (kind: "saved" | "received" | "accepted" | "confirmed", next: number) => {
     const checkpoint = Buffer.alloc(MOVE_SEAL_CHECKPOINT_BYTES);
     checkpoint.writeBigUInt64BE(BigInt(next));
     createHmac("sha256", key).update(kind).update(checkpoint.subarray(0, 8)).digest().copy(checkpoint, 8);
@@ -39,7 +39,7 @@ async function checkpoints(context: Context) {
   };
   return {
     make,
-    matches: (bytes: Buffer, kind: "saved" | "received", next: number) => timingSafeEqual(bytes, make(kind, next)),
+    matches: (bytes: Buffer, kind: Parameters<typeof make>[0], next: number) => timingSafeEqual(bytes, make(kind, next)),
   };
 }
 

@@ -70,7 +70,9 @@ export async function openMovePipe({ url, protocols, headers, maxPayload }: Plan
     async send(bytes) {
       for (let at = 0; at < bytes.length; at += MOVE_PIPE_MESSAGE_BYTES) {
         await new Promise<void>((resolve, reject) => {
-          socket.send(bytes.subarray(at, at + MOVE_PIPE_MESSAGE_BYTES), (error) => { if (error) reject(new MovePipeCut()); else resolve(); });
+          socket.send(bytes.subarray(at, at + MOVE_PIPE_MESSAGE_BYTES), (error) => {
+            if (error) reject(new MovePipeCut(undefined, { cause: error })); else resolve();
+          });
         });
       }
     },

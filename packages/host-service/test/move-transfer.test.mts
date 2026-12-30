@@ -13,6 +13,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { MovePipeCut, MovePipeRefused, openMovePipe, type DialMovePipe, type MovePipeEnd } from "../src/move-pipe-client.ts";
 import { makeMoveReceiver, moveSealInfo, openMoveSender } from "../src/move-seal.ts";
 import { createMoveReceiver, sendMoveItems, type MoveItemProgress, type MoveTransferOptions } from "../src/move-transfer.ts";
+import { tryTakeRunLock } from "../src/run-lock.ts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
 const ceiling = { timeout: HOST_SERVICE_TEST_HANG_CEILING_MS };
@@ -22,7 +23,7 @@ const ITEM = "gateway-pack";
 const damaged = /damaged or out of order/;
 type Part = "sender" | "receiver";
 type Packet = Readonly<{ side: Part; connection: number; index: number; bytes: Buffer }>;
-type Route = (packet: Packet, cut: () => void) => Buffer | undefined;
+type Route = (packet: Packet, cut: () => void) => Buffer | MovePipeCut | undefined;
 
 function transport(route: Route = ({ bytes }) => bytes) {
   const connections: Array<Record<Part, MovePipeEnd> & { finishSending(): void }> = [];
@@ -51,6 +52,7 @@ function transport(route: Route = ({ bytes }) => bytes) {
         send: bytes => {
           if (closed) return Promise.reject(new MovePipeCut());
           const forwarded = route({ side, connection, index: index++, bytes }, close);
+          if (forwarded instanceof MovePipeCut) return Promise.reject(forwarded);
           if (forwarded !== undefined) target.write(forwarded);
           return Promise.resolve();
         },
@@ -74,7 +76,9 @@ async function fixture(context: TestContext, route?: Route, elapsed: () => numbe
     let now = 0;
     return { record, dial: network.dial(side), signal: context.signal,
       clock: { now: () => elapsed() + now, wait: (milliseconds, signal) => {
-        if (milliseconds === CONNECT_RETRY_BUDGET_MILLISECONDS && receiptWait !== undefined) return receiptWait(milliseconds, signal);
+        if (milliseconds === CONNECT_RETRY_BUDGET_MILLISECONDS) {
+          return receiptWait?.(milliseconds, signal) ?? once(signal, "abort").then(() => undefined);
+        }
         now += CONNECT_RETRY_BUDGET_MILLISECONDS;
         return Promise.resolve();
       } } };
@@ -86,7 +90,7 @@ async function fixture(context: TestContext, route?: Route, elapsed: () => numbe
     handoffs++;
     return buffer(item!.open());
   }, progress);
-  const send = (items = [FIRST, SECRET]) => sendMoveItems(options("sender"), [{
+  const send = (items = [FIRST, SECRET], changes: Partial<MoveTransferOptions> = {}) => sendMoveItems({ ...options("sender"), ...changes }, [{
     name: ITEM,
     chunks: Readable.from(items),
   }]);
@@ -235,15 +239,111 @@ void test("a cut after the final end followed by refusal never hands off", ceili
     }
     return bytes;
   }, () => 0, (_milliseconds, signal) => once(signal, "abort").then(() => undefined));
+  const refuseReconnect = (side: Part): DialMovePipe => {
+    let dials = 0;
+    return (fingerprint, signal) => {
+      if (dials++ > 0) return Promise.reject(new MovePipeRefused("The host refused the pipe."));
+      return move.network.dial(side)(fingerprint, signal);
+    };
+  };
+  await Promise.all([
+    assert.rejects(move.receive({ dial: refuseReconnect("receiver") }), MovePipeRefused),
+    assert.rejects(move.send(undefined, { dial: refuseReconnect("sender") }), MovePipeRefused),
+  ]);
+  assert.equal(move.handoffs(), 0);
+});
+
+void test("a dropped final receipt is resent and the sender waits for authenticated acceptance", ceiling, async context => {
+  for (const drop of ["receipt", "acceptance"]) {
+    let reconnected = false;
+    let replyOnReconnect = false;
+    const move = await fixture(context, ({ side, connection, index, bytes }, cut) => {
+      if (connection === 0 && ((drop === "receipt" && side === "sender" && index === 4) ||
+          (drop === "acceptance" && side === "receiver" && index === 5))) {
+        cut();
+        return undefined;
+      }
+      if (connection === 1 && side === "sender" && index === 1) reconnected = true;
+      if (connection === 1 && side === "receiver" && index === 2) replyOnReconnect = true;
+      return bytes;
+    }, () => 0, (_milliseconds, signal) => once(signal, "abort").then(() => undefined));
+    const stop = new AbortController();
+    const receiving = move.receive({ signal: AbortSignal.any([context.signal, stop.signal]) });
+    const received = receiving.then(result => ({ result }), (error: unknown) => ({ error }));
+    try {
+      await move.send();
+      assert.ok(reconnected && replyOnReconnect, "Sender must retry and receive authenticated acceptance.");
+      const outcome = await received;
+      if ("error" in outcome) throw outcome.error;
+      assert.ok(outcome.result.equals(Buffer.concat([FIRST, SECRET])));
+      assert.equal(move.handoffs(), 1);
+    } finally { stop.abort(); move.network.close(); await received; }
+  }
+});
+
+void test("a forged final acceptance never counts as success", ceiling, async context => {
+  const move = await fixture(context, ({ side, connection, index, bytes }) => {
+    if (side !== "receiver" || connection !== 0 || index !== 5) return bytes;
+    const changed = Buffer.from(bytes);
+    changed[0] = changed[0]! ^ 1;
+    return changed;
+  }, () => 0, (_milliseconds, signal) => once(signal, "abort").then(() => undefined));
   let dials = 0;
   const received = move.receive({ dial: (fingerprint, signal) => {
     if (dials++ > 0) return Promise.reject(new MovePipeRefused("The host refused the pipe."));
     return move.network.dial("receiver")(fingerprint, signal);
   } });
-  const refused = assert.rejects(received, MovePipeRefused);
-  await move.send();
-  await refused;
+  const outcome = received.then(() => undefined, (error: unknown) => error);
+  await assert.rejects(move.send(), damaged);
+  assert.ok(await outcome instanceof MovePipeRefused);
   assert.equal(move.handoffs(), 0);
+});
+
+void test("a missing final acceptance fails when the receipt deadline expires", ceiling, async context => {
+  const { promise: expired, resolve: expire } = Promise.withResolvers<void>();
+  const move = await fixture(context, ({ side, connection, index, bytes }, cut) => {
+    if (side === "sender" && connection === 0 && index === 4) {
+      expire();
+      cut();
+      return undefined;
+    }
+    return bytes;
+  }, () => 0, () => expired);
+  await Promise.all([
+    assert.rejects(move.receive(), MovePipeCut),
+    assert.rejects(move.send(), /did not confirm the final receipt/u),
+  ]);
+  assert.equal(move.handoffs(), 0);
+});
+
+void test("a lost confirmation preserves a receipt the receiver already authenticated", ceiling, async context => {
+  let dropped = false;
+  const { promise: expired, resolve: expire } = Promise.withResolvers<void>();
+  const move = await fixture(context, ({ side, connection, index, bytes }, cut) => {
+    if (side === "sender" && connection === 0 && index === 5) {
+      dropped = true;
+      cut();
+      return undefined;
+    }
+    return bytes;
+  }, () => 0, () => expired);
+  let dials = 0;
+  const [saved] = await Promise.all([move.receive({ dial: (fingerprint, signal) => {
+    if (dials++ === 0) return move.network.dial("receiver")(fingerprint, signal);
+    expire();
+    return Promise.reject(new MovePipeCut());
+  } }), move.send()]);
+  assert.ok(dropped && saved.equals(Buffer.concat([FIRST, SECRET])));
+  assert.equal(move.handoffs(), 1);
+});
+
+void test("a cut keeps the underlying read failure when retries run out", ceiling, async context => {
+  const move = await fixture(context);
+  const cause = new Error("Fixture read failure.");
+  const received = { [Symbol.asyncIterator]: () => ({ next: (): Promise<IteratorResult<Buffer>> => Promise.reject(cause) }) };
+  await assert.rejects(move.send(undefined, { dial: () => Promise.resolve({
+    received, close: () => {}, send: () => Promise.resolve(),
+  }) }), (error: unknown) => error instanceof MovePipeCut && error.cause instanceof MovePipeCut && error.cause.cause === cause);
 });
 
 void test("a lost final acknowledgement waits for a fresh receipt before handing off", ceiling, async context => {
@@ -294,26 +394,43 @@ void test("the staging cap counts encrypted bytes across items", ceiling, async 
   assert.ok(await sent instanceof MovePipeCut);
 });
 
-void test("a busy staging cleanup preserves the successful handoff", ceiling, async context => {
-  const move = await fixture(context);
+void test("a staging cleanup error preserves the successful handoff and releases the lock", ceiling, async context => {
   const remove = fs.rm;
-  let removed = false;
-  const mocked = context.mock.method(fs, "rm", (path: Parameters<typeof remove>[0], options?: Parameters<typeof remove>[1]) => {
-    if (typeof path === "string" && basename(path).startsWith(".move-")) {
-      removed = true;
-      return Promise.reject(Object.assign(new Error("File is busy"), { code: "EBUSY" }));
-    }
-    return remove(path, options);
-  });
-  syncBuiltinESMExports();
-  try {
-    const [saved] = await Promise.all([move.receive(), move.send()]);
-    assert.ok(saved.equals(Buffer.concat([FIRST, SECRET])));
-    assert.ok(removed);
-  } finally {
-    mocked.mock.restore();
+  for (const code of ["EBUSY", "EACCES"]) {
+    const move = await fixture(context);
+    let removed = false;
+    const mocked = context.mock.method(fs, "rm", (path: Parameters<typeof remove>[0], options?: Parameters<typeof remove>[1]) => {
+      if (typeof path === "string" && basename(path).startsWith(".move-")) {
+        removed = true;
+        return Promise.reject(Object.assign(new Error("Cannot remove fixture."), { code }));
+      }
+      return remove(path, options);
+    });
     syncBuiltinESMExports();
+    try {
+      const [saved] = await Promise.all([move.receive(), move.send()]);
+      assert.ok(saved.equals(Buffer.concat([FIRST, SECRET])));
+      assert.ok(removed);
+      const attempt = await tryTakeRunLock(join(move.root, ".move-staging.db"));
+      assert.equal(attempt.kind, "held");
+      attempt.lock.release();
+    } finally {
+      mocked.mock.restore();
+      syncBuiltinESMExports();
+    }
   }
+});
+
+void test("a failed end acknowledgement still reports item progress once", ceiling, async context => {
+  const move = await fixture(context, ({ side, connection, index, bytes }, cut) => {
+    if (side === "receiver" && connection === 0 && index === 4) {
+      cut();
+      return new MovePipeCut();
+    }
+    return bytes;
+  }, () => 0, (_milliseconds, signal) => once(signal, "abort").then(() => undefined));
+  await Promise.all([move.receive(), move.send()]);
+  assert.deepEqual(move.reports.map(({ name, bytes }) => ({ name, bytes })), [{ name: ITEM, bytes: FIRST.length + SECRET.length }]);
 });
 
 void test("a progress callback that throws does not interrupt the verified handoff", ceiling, async context => {
@@ -334,13 +451,6 @@ void test("a synced staging file contains no plaintext before the transfer compl
   });
   const sqliteSidecar = join(move.root, ".move-staging.db-shm");
   await writeFile(sqliteSidecar, "Keep the SQLite sidecar.");
-  const list = fs.readdir;
-  const sidecarName = basename(sqliteSidecar);
-  const ordered = context.mock.method(fs, "readdir", (path: string, options?: { withFileTypes?: boolean }) => {
-    if (options?.withFileTypes) return list(path, { withFileTypes: true });
-    return list(path).then(entries => entries.sort((left, right) => Number(right === sidecarName) - Number(left === sidecarName)));
-  });
-  syncBuiltinESMExports();
   const received = move.receive();
   const sending = sendMoveItems({
     record: move.record, signal: context.signal, dial: move.network.dial("sender"),
@@ -353,12 +463,7 @@ void test("a synced staging file contains no plaintext before the transfer compl
     assert.ok(file.length >= FIRST.length);
     assert.ok(!file.includes(SECRET), "Synced staging would leave readable sign-in bytes after a kill.");
     assert.equal(await readFile(sqliteSidecar, "utf8"), "Keep the SQLite sidecar.");
-  } finally {
-    ordered.mock.restore();
-    syncBuiltinESMExports();
-    release();
-    await Promise.all([received, sending]);
-  }
+  } finally { release(); await Promise.all([received, sending]); }
 });
 
 void test("a fresh receiver starts empty and refuses the prior fingerprint", ceiling, async context => {
@@ -433,6 +538,13 @@ void test("a TLS error during the pipe upgrade fails without a retryable cut", c
   const endpoint = { ...network.endpoint, url: network.endpoint.url.replace("ws:", "wss:") };
   await assert.rejects(openMovePipe(endpoint, context.signal), (error: unknown) =>
     error instanceof Error && !(error instanceof MovePipeCut) && /Could not connect to the move pipe/u.test(error.message));
+});
+
+void test("a WebSocket send on a cut pipe keeps the write failure", ceiling, async context => {
+  const network = await relay(context, (_socket, peer, bytes) => { peer.send(bytes); });
+  const pipe = await network.dial("", context.signal);
+  pipe.close();
+  await assert.rejects(pipe.send(SECRET), (error: unknown) => error instanceof MovePipeCut && error.cause instanceof Error);
 });
 
 void test("a real partial frame cut resumes across named items without another seal", ceiling, async context => {

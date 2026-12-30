@@ -397,7 +397,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. It takes a SQLite run lock and resumes from its journal. For a started host move it sends signs of life directly to the sidecar over WebSocket, using the fleet address if the connector points to the old host's local listener. After the move the old machine waits for confirmation before removing its job. macOS unlinks the plist before bootout. Windows disables, unregisters and deletes the job files without stopping the running job.",
+      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. A SQLite lock protects journal updates. For a started host move it reports liveness over WebSocket, using the fleet address if the connector points to the old host. The old machine waits for confirmation before removing its job. The host-service transfer stages ciphertext in private state. It requires authenticated receipts. HPKE Base mode protects against passive observers and leftover bytes. A dishonest host can inject items or replace the receiver fingerprint. Sender authentication is deferred.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -411,6 +411,10 @@
         {
           "path": "packages/host-service/src/role-move-service.ts",
           "symbol": "export function roleMoveServiceSpec("
+        },
+        {
+          "path": "packages/host-service/src/move-transfer.ts",
+          "symbol": "export async function sendMoveItems("
         }
       ]
     },
@@ -750,7 +754,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Each participant saves its move record under a lock and then confirms it. The old sidecar can serve move records during a switch. The new host can acknowledge retries from its finished record. The relay forwards bytes without storing them. HPKE Base mode protects against passive eavesdropping and exposure of leftover bytes. A dishonest host can inject items or substitute the receiver fingerprint. HPKE Auth mode waits for move-path PR #5. The receiver stages ciphertext in private state and hands off after the authenticated final receipt. Gateway changes and starts pause.",
+      "details": "Connectors use the uplink for actions, feed and move questions. A heartbeat prompts the participant to confirm its record after saving under the move lock. Connectors check for questions while control is down. During a switch the old sidecar can restart with just the move record route. The program reports its presence and sends the result. The new host can acknowledge retries from its finished record. The move pipe passes bytes without storing them. During a gateway move the uplink pauses changes and new starts. A stopped host or a machine left behind gets an ask.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -760,10 +764,6 @@
         {
           "path": "packages/sidecar/src/move-pipe.ts",
           "symbol": "export function createMovePipe("
-        },
-        {
-          "path": "packages/host-service/src/move-transfer.ts",
-          "symbol": "export async function sendMoveItems("
         },
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
