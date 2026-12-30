@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isGatewayKeyFingerprint } from "./fleet/gateway-keys.ts";
+import { PERSON_CHECK_PROOF_HEADER } from "./person-check.ts";
 
 export const PROVIDER_KEYS_PATH = "/settings/provider-keys";
 
@@ -80,9 +81,10 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
 };
 
 /** Sends no Authorization header: the route requires a person's browser sign-in. */
-export async function requestProviderKeys(request: ProviderKeysRequest, signal?: AbortSignal): Promise<ProviderKeysResult> {
+export async function requestProviderKeys(request: ProviderKeysRequest, signal?: AbortSignal, personProof?: string): Promise<ProviderKeysResult> {
+  const headers = { "content-type": "application/json", ...(personProof === undefined ? {} : { [PERSON_CHECK_PROOF_HEADER]: personProof }) };
   const response = await fetch(PROVIDER_KEYS_PATH, {
-    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
+    method: "POST", headers, body: JSON.stringify(request),
     cache: "no-store", mode: "same-origin", redirect: "error", signal: signal ?? null,
   });
   // A request the host turned away never reached the gateway.

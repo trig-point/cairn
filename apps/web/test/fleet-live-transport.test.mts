@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { PERSON_CHECK_UNCHANGED, SWITCH_CORPUS_APPROVAL } from "@cairn/contract";
 import { emptyInboxText, waitingDocumentsText, waitingListing } from "../src/features/corpus/approval-texts.ts";
 import { KeyboardStateStore } from "../src/features/keyboard/state.ts";
 
@@ -1735,6 +1736,28 @@ function approvalHarness() {
   acknowledgeFleetHello(harness, "host-a");
   return { harness, publishApproval, offer, requests, reply };
 }
+
+void test("publish approval waits for confirmation and keeps the old setting when cancelled", async context => {
+  const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+  context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+  offer("active");
+  context.after(publishApproval.activate());
+  reply(requests()[0]!, "state");
+
+  const answer = Promise.withResolvers<{ kind: "cancelled"; notice: string }>();
+  publishApproval.save(false, (text, action, fields) => {
+    assert.match(text, /without approval/u);
+    assert.equal(action, SWITCH_CORPUS_APPROVAL);
+    assert.ok("approvalRequired" in fields && fields.approvalRequired === false);
+    return answer.promise;
+  });
+  assert.equal(requests().length, 1);
+  answer.resolve({ kind: "cancelled", notice: PERSON_CHECK_UNCHANGED });
+  await answer.promise;
+  assert.equal(requests().length, 1);
+  assert.equal(publishApproval.read().approvalRequired, true);
+  assert.equal(publishApproval.read().notice, PERSON_CHECK_UNCHANGED);
+});
 
 void test("publish approval keeps why a setting could not be proved, and why a save was refused", (context) => {
   const { harness, publishApproval, offer, requests } = approvalHarness();

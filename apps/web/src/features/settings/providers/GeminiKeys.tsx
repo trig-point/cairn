@@ -1,10 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
 import {
-  otherProvidersKey, paidKeyName, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, type ProviderKeysRequest, type ProviderKeysResult,
+  otherProvidersKey, paidKeyName, PERSON_CHECK_UNCHANGED, PROVIDER_KEYS_REASON_TEXT, providerKey, requestProviderKeys, SAVE_PROVIDER_KEY, type ProviderKeysRequest, type ProviderKeysResult,
   type ProviderKeysUnavailable,
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
+import { confirmPerson } from "../../person-check/index.ts";
 import { Input } from "../../../shared/ui/input.tsx";
 import { DocsLink } from "./CodexAccounts.tsx";
 
@@ -132,14 +133,18 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
     setPending(request.op === "remove" ? "remove" : "add");
     setTold(null);
     try {
+      const check = request.op === "add" ? await confirmPerson("Confirm saving this provider key.", SAVE_PROVIDER_KEY, request) : undefined;
+      if (check?.kind === "cancelled") { setTold(check.notice); return; }
       let result: ProviderKeysResult | undefined;
       try {
-        result = await requestProviderKeys(request);
+        result = await requestProviderKeys(request, undefined, check?.proof);
       } catch (error) {
         // A lost or unreadable reply leaves the result unset.
         if (!(error instanceof Error)) throw error;
       }
-      setTold(notice(request, result, view.reasons));
+      const summary = check?.proof !== undefined && result?.status === "unavailable" && result.reason === "write-refused"
+        ? PERSON_CHECK_UNCHANGED : notice(request, result, view.reasons);
+      setTold(check?.notice === undefined ? summary : `${summary}. ${check.notice}`);
       onSent?.();
       // Drops the list from before the send, and any read of it still under way.
       void client.resetQueries({ queryKey });

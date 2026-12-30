@@ -76,3 +76,19 @@ requires the configured Access sign-in.
 
 If you roll back to a release that predates this setting, remove
 `operatorEmail` from the host config before starting that release.
+
+## Confirm Settings changes on a local host
+
+Saving a provider API key or changing whether agent documents need approval
+asks you to verify with your device. Read the action shown in Settings, then
+choose **Verify** and use Touch ID, Windows Hello, or your device PIN.
+
+If you have a setup permit from installation, enter it when Settings asks and
+choose **Set up device key**. Otherwise, run `cairn open --recover-key` on the
+host, choose **Set up device key**, and follow the prompt. Run `cairn open` again
+after the key is saved. Settings asks for verification each time you save.
+
+For a local host without a device authenticator, set
+`sidecar.localPersonCheckWithoutAuthenticator` to `true` in the host
+configuration and restart the sidecar. When this host has never had an active
+device key, Settings tells you that it will use your sign-in alone.

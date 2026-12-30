@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, rm } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_USE_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_NO_KEY, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_REPAIR, PERSON_CHECK_SIGN_IN_RECOVERY, UNKNOWN_LOCAL_BROWSER, type LocalSignInList, type LocalSignInRow, type SignInReading } from "@cairn/contract";
+import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_USE_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_REPAIR, PERSON_CHECK_SIGN_IN_RECOVERY, UNKNOWN_LOCAL_BROWSER, type LocalSignInList, type LocalSignInRow, type SignInReading } from "@cairn/contract";
 import type { SecretValue } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier, VerifiedOperatorAccess } from "./access/index.ts";
@@ -116,6 +116,7 @@ async function readStored(path: string): Promise<Reading> {
 }
 
 export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
+  withoutAuthenticator?: boolean;
   authToken: SecretValue | undefined;
   requirePersonAtSignIn?: boolean;
   /** Where the page is served, e.g. http://localhost:4319; absent while another program may answer there. */
@@ -127,7 +128,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
 }>): Promise<LocalSignIns> {
   const now = options.now ?? Date.now;
   const report = (message: string): void => options.onDiagnostic?.(message);
-  const personChecks = options.personCheckPath === undefined ? undefined : openPersonChecks(options.personCheckPath, now, report);
+  const personChecks = options.personCheckPath === undefined ? undefined : openPersonChecks(options.personCheckPath, now, report, options.withoutAuthenticator);
   const permitPath = options.personCheckPath;
   const permittedRecovery = (code: string) => permitPath === undefined ? Promise.resolve(false) :
     hasPersonRecoveryPermit(permitPath, code).catch((error: unknown) => {
@@ -360,7 +361,11 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     } else if (result.outcome === "closed") replySettings(response, 200, {
       recovery: permitted, error: permitted ? PERSON_CHECK_SIGN_IN_RECOVERY : `Run ${LOCAL_SIGN_IN_COMMAND} ${PERSON_CHECK_RECOVERY_FLAG} to replace your key.`,
     });
-    else if (result.outcome === "no-key") replySettings(response, 409, { error: PERSON_CHECK_NO_KEY });
+    else if (result.outcome === "no-key") replySettings(response, 200, { recovery: permitted, firstKey: true });
+    else if (result.outcome === "first-key-saved") {
+      changed();
+      replySettings(response, 200, { error: PERSON_CHECK_FIRST_KEY_SAVED });
+    }
     else if (result.outcome === "waiting") replySettings(response, 200, { error: PERSON_CHECK_RECOVERY_PENDING });
     else if (recovering && result.outcome === "verified") {
       changed();

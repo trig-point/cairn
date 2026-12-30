@@ -1,14 +1,16 @@
 import { isLiveOperator, type VerifiedOperatorAccess } from "../access/index.ts";
-import { LOCAL_OPERATOR_NAME, type CorpusApprovalMessage, type CorpusApprovalResultMessage } from "@cairn/contract";
+import { LOCAL_OPERATOR_NAME, SWITCH_CORPUS_APPROVAL, type CorpusApprovalMessage, type CorpusApprovalResultMessage } from "@cairn/contract";
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { waitUntilBeforeDeadline, withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import { shownReason } from "@cairn/corpus-core/errors";
 import type { CorpusApprovalPort } from "@cairn/connector/corpus-approval";
 import type { AuthorityCaller, MachineAuthorityRegistry } from "../connector-uplink/machine-authority.ts";
+import { parsePersonProof, personCheckContentDigest, personCheckCompleted, type PersonWriteCheck } from "../person-check-http.ts";
 
 type ApprovalCaller = Readonly<{
   ownerId: string;
   operatorAccess?: VerifiedOperatorAccess;
+  personWriteCheck?: PersonWriteCheck | undefined;
   signal: AbortSignal;
 }>;
 
@@ -26,6 +28,7 @@ type Options = Readonly<{
 export type LocalCorpusApproval = Readonly<{
   writer: CorpusApprovalPort;
   onDiagnostic: (error: unknown) => void;
+  requirePerson?: boolean;
 }>;
 
 type Reply = CorpusApprovalResultMessage["result"];
@@ -46,8 +49,9 @@ export class CorpusApprovalHandler {
     });
   }
 
-  async #handleLocal(local: LocalCorpusApproval, request: CorpusApprovalMessage["request"], caller: ApprovalCaller,
+  async #handleLocal(local: LocalCorpusApproval, message: CorpusApprovalMessage, caller: ApprovalCaller,
     deadline: Deadline, current: () => boolean, refuse: Refuse): Promise<Reply> {
+    const { request, nodeId, controlEpoch } = message;
     const sessionEnded = new Error("operator-session-required");
     const check = () => {
       if (!isLiveOperator(caller)) throw sessionEnded;
@@ -69,9 +73,19 @@ export class CorpusApprovalHandler {
           const result = await local.writer.read({ accessIdentity: LOCAL_OPERATOR_NAME }, check);
           return isLiveOperator(caller) ? result : requireSession();
         }
-        const { saveId, rootId, approvalRequired } = request;
-        const result = await local.writer.save({ accessIdentity: LOCAL_OPERATOR_NAME, saveId, rootId, approvalRequired },
+        const { saveId, rootId, approvalRequired, personProof } = request;
+        const save = () => local.writer.save({ accessIdentity: LOCAL_OPERATOR_NAME, saveId, rootId, approvalRequired },
           check, () => { accepted = true; });
+        let result: Awaited<ReturnType<typeof save>> | undefined;
+        if (local.requirePerson) {
+          const proof = parsePersonProof(personProof);
+          if (personProof !== undefined && proof === undefined) return refuse("person-check-refused", "refused", true);
+          const checked = await caller.personWriteCheck?.(SWITCH_CORPUS_APPROVAL,
+            personCheckContentDigest({ nodeId, controlEpoch, saveId, rootId, approvalRequired }), proof,
+            async () => { check(); result = await save(); });
+          if (checked === undefined || !personCheckCompleted(checked)) return refuse("person-check-refused", "refused", true);
+        } else result = await save();
+        if (result === undefined) return refuse("person-check-refused", "refused", true);
         if (result.outcome === "refused" || result.outcome === "audit-failed") {
           if (!isLiveOperator(caller)) return requireSession();
           if (result.outcome === "refused") return refuse(result.reason ?? "policy-refused", "refused", result.reason !== undefined);
@@ -103,7 +117,7 @@ export class CorpusApprovalHandler {
     if (local !== undefined) {
       const result = nodeId !== canonicalNodeId ? refuse("not-canonical-machine")
         : !isLiveOperator(caller) ? refuse("operator-session-required", "operator-session-required")
-        : !current() ? refuse("route-unavailable") : await this.#handleLocal(local, request, caller, deadline, current, refuse);
+        : !current() ? refuse("route-unavailable") : await this.#handleLocal(local, message, caller, deadline, current, refuse);
       return { type: "corpus.approval.result", requestId, nodeId, controlEpoch, result };
     }
     const accessAssertion = caller.operatorAccess?.assertion;

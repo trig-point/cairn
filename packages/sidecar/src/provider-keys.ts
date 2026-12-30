@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
-  otherProvidersKey, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, providerKeysRequestSchema,
+  otherProvidersKey, PROVIDER_KEYS_DEADLINE_MILLISECONDS, PROVIDER_KEYS_PATH, providerKeysRequestSchema, SAVE_PROVIDER_KEY,
   type ProviderKeysRequest, type ProviderKeysResult, type ProviderKeysUnavailable,
 } from "@cairn/contract";
 import type { CairnConfig } from "@cairn/contract/config";
@@ -78,6 +78,7 @@ export function createProviderKeysHandler(
 ): (request: IncomingMessage, response: ServerResponse) => boolean {
   return createOperatorPostHandler(config, {
     path: PROVIDER_KEYS_PATH, schema: providerKeysRequestSchema, label: "Provider keys", dispatch,
+    guardedAction: request => request.op === "add" ? SAVE_PROVIDER_KEY : undefined,
     // The page reads the list every minute, so only a read that failed is logged.
     poll: { op: "list", ended: (result) => result.status === "unavailable" },
   }, verifier, onDiagnostic);

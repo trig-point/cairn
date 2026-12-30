@@ -3,6 +3,31 @@ export const PERSON_CHECK_LATCH_FILE_NAME = "local-person-check.active";
 export const PERSON_CHECK_RECOVERY_FILE_NAME = "local-person-check.recovery";
 export const PERSON_CHECK_RECOVERY_LOCK_FILE_NAME = `${PERSON_CHECK_RECOVERY_FILE_NAME}.sqlite`;
 export const PERSON_CHECK_RECOVERY_FLAG = "--recover-key";
+export const PERSON_CHECK_PATH = "/cairn/person-check";
+export const PERSON_CHECK_PROOF_HEADER = "x-cairn-person-proof";
+export const PERSON_CHECK_PROOF_MAX = 4_096;
+export const SAVE_PROVIDER_KEY = "save-provider-key";
+export const SWITCH_CORPUS_APPROVAL = "switch-corpus-approval";
+export const PERSON_CHECK_NO_AUTHENTICATOR = "This computer has no device key, so Cairn uses your sign-in alone.";
+export const PERSON_CHECK_FIRST_KEY_SAVED = "Device key saved. Run cairn open to sign in.";
+export const PERSON_CHECK_UNCHANGED = "Confirmation stopped. Nothing changed.";
+
+export type PersonCheckAnswer = Readonly<{ id: string; response: object }>;
+type PersonCheckRequest = { action: string; content: string } | { permit: string; proof?: PersonCheckAnswer };
+export type PersonCheckReply = { outcome: string; id?: unknown; options?: unknown };
+
+export async function requestPersonCheck(request: PersonCheckRequest): Promise<PersonCheckReply> {
+  const response = await fetch(PERSON_CHECK_PATH, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
+    mode: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(7_000),
+  });
+  if (!response.ok) throw new Error(`Person check request failed (${response.status})`);
+  return await response.json() as PersonCheckReply;
+}
+
+export function personCheckContent(fields: object): string {
+  return JSON.stringify(Object.entries(fields).sort(([left], [right]) => left < right ? -1 : left === right ? 0 : 1));
+}
 const HOUR_MS = 60 * 60_000;
 export const PERSON_CHECK_WAIT_MS = 24 * HOUR_MS;
 export const PERSON_CHECK_SETUP_MS = 5 * 60_000;

@@ -71,6 +71,7 @@ import { directLoopbackRequest, FLEET_OCCUPANCY_PATH, LANE_COUNT_PATH, loopbackP
 import { replySettings } from "./settings-http.ts";
 import { createStaticWebHandler } from "./static-web.ts";
 import { openLocalSignIns, type LocalSignIn, type LocalSignInOptions, type LocalSignIns } from "./local-sign-in.ts";
+import { requirePersonForCaller, servePersonCheck, type PersonWriteCheck } from "./person-check-http.ts";
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
 import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
 
@@ -105,6 +106,7 @@ export type SidecarConnection = Readonly<{
   /** Absent only for a connection built without a handshake, which no client ever sees. */
   ownerId?: string;
   operatorAccess?: VerifiedOperatorAccess;
+  personWriteCheck?: PersonWriteCheck;
   automationExpiresAt?: number;
   operatorEmailMissing?: boolean;
   /** How the upgrade authenticated. Absent means automation. */
@@ -190,8 +192,10 @@ export async function startSidecar(
   const accessConfigured = cloudflareVerifier !== undefined;
   // Set once the first listener has its port.
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
+  const localHost = validatedConfig.hostMode === "local";
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
-    { authToken: configuredToken, requirePersonAtSignIn: validatedConfig.hostMode === "local",
+    { authToken: configuredToken, requirePersonAtSignIn: localHost,
+      withoutAuthenticator: localHost && validatedConfig.localPersonCheckWithoutAuthenticator === true,
       origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
@@ -239,6 +243,14 @@ export async function startSidecar(
     const accessEmail = readAccessEmail(request);
     const { [SETUP_HOST_PROPERTY]: setupHostCurrent, [OPERATOR_ACCESS_PROPERTY]: operatorAccess, [LOCAL_SIGN_IN_PROPERTY]: localSignIn,
       [AUTOMATION_EXPIRY_PROPERTY]: automationExpiresAt } = request as AccessTaggedRequest;
+    const origin = request.headers.origin;
+    const caller = localSignIn === undefined || origin === undefined ? undefined : {
+      origin, signIn: localSignIn.ownerId,
+      live: () => local.host?.origin() === origin && !localSignIn.revoked.aborted && webSocket.readyState === webSocket.OPEN
+        && Date.now() < localSignIn.operatorAccess.expiresAt,
+    };
+    const personWriteCheck: PersonWriteCheck = (action, content, proof, write) =>
+      requirePersonForCaller(accessVerifier?.personChecks, caller, action, content, proof, write);
     // Before the keepalive and the hello, so every close they make is seen.
     if (setupHostCurrent === undefined) {
       logPageConnectionEnd(webSocket, request.headers["user-agent"], automationExpiresAt !== undefined ? "automation"
@@ -253,6 +265,7 @@ export async function startSidecar(
       ...(options.onConnection === undefined ? {} : { onConnection: options.onConnection }),
       ...(accessEmail === undefined ? {} : { accessEmail }),
       ...(operatorAccess === undefined ? {} : { operatorAccess }),
+      ...(localHost ? { personWriteCheck } : {}),
       ...(automationExpiresAt === undefined ? {} : { automationExpiresAt }),
       ...signedInSocket(webSocket, localSignIn, localSignIns?.onChange),
       localSignInHosted: localSignIns !== undefined,
@@ -268,6 +281,7 @@ export async function startSidecar(
 
   const verification = accessVerification(accessConfigured, localSignIns);
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
+    if (servePersonCheck(request, response, accessVerifier, localHost, options.localSignIns?.onDiagnostic)) return;
     const path = requestPath(request.url);
     if (path === LANE_COUNT_PATH) {
       serveLoopbackReading(request, response, options.readLaneCounts ?? (() => ({ machines: [], total: null })));
@@ -351,6 +365,7 @@ export type BrowserSocketOptions = Readonly<{
   resolveIdentity?: (presentedResumeToken: string | undefined) => HelloIdentity;
   accessEmail?: string;
   operatorAccess?: VerifiedOperatorAccess;
+  personWriteCheck?: PersonWriteCheck;
   automationExpiresAt?: number;
   operatorEmailMissing?: boolean;
   inputOrigin: InputOrigin;
@@ -452,6 +467,7 @@ export function serveBrowserSocket(webSocket: WebSocket, options: BrowserSocketO
         peerCapabilities: helloResult.peerCapabilities,
         ownerId: helloResult.ownerId,
         ...(options.operatorAccess === undefined ? {} : { operatorAccess: options.operatorAccess }),
+        ...(options.personWriteCheck === undefined ? {} : { personWriteCheck: options.personWriteCheck }),
         ...(options.automationExpiresAt === undefined ? {} : { automationExpiresAt: options.automationExpiresAt }),
         operatorEmailMissing: options.operatorEmailMissing === true,
         inputOrigin: options.inputOrigin,
@@ -484,6 +500,7 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
     helloTimeoutMilliseconds: config.helloTimeoutMilliseconds,
     allowedOrigins: config.allowedOrigins,
     hostMode: config.hostMode,
+    localPersonCheckWithoutAuthenticator: config.localPersonCheckWithoutAuthenticator,
     authToken:
       !config.authToken.isConfigured()
         ? null
@@ -529,7 +546,7 @@ function answeredSignInReading(request: IncomingMessage, response: ServerRespons
 function localSignInsWithoutAccess(
   accessConfigured: boolean,
   options: LocalSignInOptions | undefined,
-  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn">,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn" | "withoutAuthenticator">,
 ): Promise<LocalSignIns | undefined> {
   if (accessConfigured || options === undefined) return Promise.resolve(undefined);
   return openLocalSignIns({ ...options, ...host });

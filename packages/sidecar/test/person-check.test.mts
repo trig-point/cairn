@@ -72,12 +72,12 @@ async function fixture(context: TestContext) {
   context.after(() => rm(directory, { recursive: true, force: true }));
   const path = join(directory, PERSON_CHECK_FILE_NAME);
   const time = { value: Date.now() };
-  const open = () => openPersonChecks(path, () => time.value);
+  const open = (withoutAuthenticator = false) => openPersonChecks(path, () => time.value, undefined, withoutAuthenticator);
   const request = new IncomingMessage(new Socket());
   request.headers.origin = ORIGIN;
   const access = { email: "local", localOwnerId: "first-browser", expiresAt: Date.now() + 48 * HOUR };
-  const verifier = (): AccessAssertionVerifier => ({
-    localSignIn: true, ownOrigin: () => ORIGIN, personChecks: open(),
+  const verifier = (withoutAuthenticator = false): AccessAssertionVerifier => ({
+    localSignIn: true, ownOrigin: () => ORIGIN, personChecks: open(withoutAuthenticator),
     verify: () => Promise.resolve({ kind: "identity", email: access.email, operatorAccess: access }),
   });
   const caller: LocalCaller = {
@@ -88,14 +88,16 @@ async function fixture(context: TestContext) {
   return { path, latch: join(directory, PERSON_CHECK_LATCH_FILE_NAME), time, open, request, verifier, caller, seed };
 }
 
-void test("a program is refused and a live browser writes unchecked on an unconfigured host", async context => {
+void test("an unchecked write requires a host opt-in and a signed-in page", async context => {
   const host = await fixture(context);
   const write = context.mock.fn(() => Promise.resolve());
   host.request.headers.authorization = "Bearer program";
   assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "refused" });
   assert.equal(write.mock.callCount(), 0);
   delete host.request.headers.authorization;
-  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "no-key" });
+  assert.equal(write.mock.callCount(), 0);
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(true), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
   assert.equal(write.mock.callCount(), 1);
 });
 
@@ -148,9 +150,9 @@ void test("pending first key writes unchecked until its saved deadline even afte
   await host.seed({ everActive: false, keys: [], pending: { key, activatesAt }, events: [{ kind: "registered", at: registeredAt }] });
   const write = context.mock.fn(() => Promise.resolve());
   host.time.value = activatesAt - 1;
-  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(true), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
   host.time.value = registeredAt - 1;
-  assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
+  assert.deepEqual(await requirePersonFor(host.request, host.verifier(true), ACTION, CONTENT, undefined, write), { outcome: "written-unchecked" });
   host.time.value = activatesAt;
   assert.deepEqual(await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail), { outcome: "required" });
   assert.equal(write.mock.callCount(), 2);

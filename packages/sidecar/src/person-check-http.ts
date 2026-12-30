@@ -1,7 +1,41 @@
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
+import { PERSON_CHECK_PATH, PERSON_CHECK_PROOF_MAX, SAVE_PROVIDER_KEY, SWITCH_CORPUS_APPROVAL, personCheckContent } from "@cairn/contract";
 import { isLiveOperator, type AccessAssertionVerifier } from "./access/index.ts";
-import { savesFromPage, verifySettingsOperator } from "./settings-http.ts";
-import type { LocalCaller, PersonCheckProof } from "./person-check.ts";
+import { readSettingsJson, replySettings, savesFromPage, verifySettingsOperator } from "./settings-http.ts";
+import { directLoopbackRequest } from "./lane-count-http.ts";
+import type { LocalCaller, PersonCheckProof, PersonChecks } from "./person-check.ts";
+
+type Answer = Readonly<{ id: string; response: object }>;
+export const personCheckContentDigest = (fields: object): string => createHash("sha256").update(personCheckContent(fields)).digest("hex");
+export type PersonWriteCheck = (action: string, content: string, proof: PersonCheckProof | undefined, write: () => Promise<void>)
+  => ReturnType<typeof requirePersonForCaller>;
+function readAnswer(value: unknown): Answer | undefined {
+  const proof = value as Partial<Answer> | null;
+  return typeof proof?.id === "string" && typeof proof.response === "object" && proof.response !== null ? proof as Answer : undefined;
+}
+
+export function parsePersonProof(value: string | undefined): PersonCheckProof | undefined {
+  if (value === undefined || value.length > PERSON_CHECK_PROOF_MAX) return undefined;
+  try {
+    return readAnswer(JSON.parse(value)) as PersonCheckProof | undefined;
+  } catch (error) {
+    if (error instanceof SyntaxError) return undefined;
+    throw error;
+  }
+}
+
+export function personCheckCompleted(result: { outcome: string }): boolean {
+  return result.outcome === "verified" || result.outcome === "written-unchecked";
+}
+
+export function requirePersonForCaller(
+  checks: PersonChecks | undefined, caller: LocalCaller | undefined, action: string, content: string,
+  proof: PersonCheckProof | undefined, write: () => Promise<void>,
+) {
+  return checks === undefined || caller === undefined ? Promise.resolve({ outcome: "refused" } as const)
+    : checks.write(caller, action, content, proof, write);
+}
 
 export async function localPersonCaller(request: IncomingMessage, verifier: AccessAssertionVerifier | undefined): Promise<LocalCaller | undefined> {
   const origin = request.headers.origin;
@@ -27,6 +61,38 @@ export async function requirePersonFor(
     return { outcome: "verified" } as const;
   }
   const caller = await localPersonCaller(request, verifier);
-  if (caller === undefined || verifier.personChecks === undefined) return { outcome: "refused" } as const;
-  return verifier.personChecks.write(caller, action, content, proof, write);
+  return requirePersonForCaller(verifier.personChecks, caller, action, content, proof, write);
+}
+
+export function servePersonCheck(
+  request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined, local: boolean,
+  report: ((message: string) => void) | undefined,
+): boolean {
+  if (request.url !== PERSON_CHECK_PATH) return false;
+  const refused = () => replySettings(response, 403, { outcome: "refused" });
+  void (async () => {
+    if (request.method !== "POST") return refused();
+    if (!local) return replySettings(response, 200, { outcome: "not-local" });
+    if (!directLoopbackRequest(request, { originCheckedSeparately: true })) return refused();
+    const caller = await localPersonCaller(request, verifier);
+    const checks = verifier?.personChecks;
+    if (caller === undefined || checks === undefined) return refused();
+    const body = await readSettingsJson(request, 16 * 1024) as {
+      action?: unknown; content?: unknown; permit?: unknown; proof?: unknown;
+    } | null | undefined;
+    if (typeof body?.permit === "string" && body.permit.length <= 128) {
+      const proof = readAnswer(body.proof) as Parameters<PersonChecks["register"]>[1] | undefined;
+      if (body.proof !== undefined && proof === undefined) return refused();
+      const result = proof === undefined ? await checks.setupRegistration(caller, body.permit)
+        : await checks.register(caller, proof, body.permit, undefined, true);
+      return replySettings(response, 200, result);
+    }
+    if ((body?.action !== SAVE_PROVIDER_KEY && body?.action !== SWITCH_CORPUS_APPROVAL)
+      || typeof body.content !== "string" || !/^[a-f0-9]{64}$/u.test(body.content)) return refused();
+    replySettings(response, 200, await checks.question(caller, body.action, body.content));
+  })().catch((error: unknown) => {
+    report?.(`Person check request failed (${error instanceof Error ? error.name : "unknown error"})`);
+    if (!response.headersSent && !response.destroyed) replySettings(response, 503, { outcome: "unavailable" });
+  });
+  return true;
 }

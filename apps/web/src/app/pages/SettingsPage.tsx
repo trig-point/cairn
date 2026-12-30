@@ -1,6 +1,7 @@
 import { LocalSignInsSection } from "../LocalSignIns.js";
 import { useEffect, useSyncExternalStore } from "react";
 import { useLocation, useNavigate, useRouteContext } from "@tanstack/react-router";
+import { confirmPerson } from "../../features/person-check/index.ts";
 
 import {
   CHAT_REFRESH_INTERVALS_MS,
@@ -95,11 +96,12 @@ function PublishApprovalSettings({ control, waiting }: {
           role="switch"
           checked={reading.approvalRequired}
           disabled={reading.kind !== "ready"}
-          onChange={(event) => control?.save(event.currentTarget.checked)}
+          onChange={(event) => control?.save(event.currentTarget.checked, confirmPerson)}
         />
         <span>Require my approval before agent docs are published</span>
       </label>
       {notice === undefined ? null : <p className="m-0 text-step--1 text-ink-2" role="status">{notice}</p>}
+      {reading.notice === undefined ? null : <p className="m-0 text-step--1 text-ink-2" role="status">{reading.notice}</p>}
       {reading.kind === "ready" && reading.unproved !== undefined ? (
         <>
           <p className="m-0 text-step--1 text-ink-2" role="status">Documents still wait: Cairn couldn't confirm this setting.</p>

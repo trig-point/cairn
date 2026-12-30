@@ -2,10 +2,10 @@ import { LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_SIGN_IN
 
 type Choice = "key" | "recovery" | "cancel";
 type Question = { id: string; options: unknown };
-type Reply = Partial<Question> & { signIn?: unknown; outcome?: unknown; error?: unknown; recovery?: unknown };
+type Reply = Partial<Question> & { signIn?: unknown; outcome?: unknown; error?: unknown; recovery?: unknown; firstKey?: unknown };
 type Answer = { id: string; response: unknown };
 
-function choose(text: string, keyLabel: string | undefined, allowRecovery: boolean, useKey: () => void): Promise<Choice> {
+function choose(text: string, keyLabel: string | undefined, recoveryLabel: string | undefined, useKey: () => void): Promise<Choice> {
   const dialog = document.createElement("dialog");
   dialog.className = "m-auto max-w-sm space-y-3 rounded-lg bg-surface p-6 text-ink backdrop:bg-black/60";
   dialog.setAttribute("aria-label", text);
@@ -25,7 +25,7 @@ function choose(text: string, keyLabel: string | undefined, allowRecovery: boole
       dialog.append(element);
     };
     if (keyLabel !== undefined) button(keyLabel, "key");
-    if (allowRecovery) button("Replace key", "recovery");
+    if (recoveryLabel !== undefined) button(recoveryLabel, "recovery");
     button("Cancel", "cancel");
     dialog.addEventListener("close", () => {
       dialog.remove();
@@ -63,14 +63,15 @@ export async function answerSignInQuestion(
       .catch((error: unknown) => { console.warn("Could not use the sign-in key", error); return null; });
   };
   const prompt = cancelling ? "Verify with your original key to cancel recovery." : "Verify with your device to sign in.";
-  const choice = await choose(authenticate === undefined ? PERSON_CHECK_SIGN_IN_RECOVERY : prompt,
-    authenticate === undefined ? undefined : "Verify", start?.recovery === true, () => { if (authenticate !== undefined) openKey(authenticate, false); });
+  const recoveryText = start?.firstKey === true ? "Set up a device key for this computer." : PERSON_CHECK_SIGN_IN_RECOVERY;
+  const choice = await choose(authenticate === undefined ? recoveryText : prompt,
+    authenticate === undefined ? undefined : "Verify", start?.recovery === true ? start.firstKey === true ? "Set up device key" : "Replace key" : undefined, () => { if (authenticate !== undefined) openKey(authenticate, false); });
   if (choice === "key" && authenticate !== undefined) return answer(authenticate, false);
   if (choice !== "recovery") return { error: "Key check cancelled" };
   const reply = await send(true);
   const replacement = question(reply);
   if (replacement === undefined) return reply;
-  if (await choose(PERSON_CHECK_SIGN_IN_RECOVERY, "Register replacement", false, () => openKey(replacement, true)) !== "key") {
+  if (await choose(recoveryText, start?.firstKey === true ? "Register device key" : "Register replacement", undefined, () => openKey(replacement, true)) !== "key") {
     return { error: "Key check cancelled" };
   }
   return answer(replacement, true);
