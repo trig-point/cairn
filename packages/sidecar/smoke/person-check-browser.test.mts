@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_FILE_NAME, PERSON_CHECK_NO_KEY, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
 import { openPersonChecks } from "../src/person-check.ts";
 import { savePersonRecoveryPermit, savePersonSetupPermit } from "../src/person-check-store.ts";
 import { closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN } from "../test/helpers.mts";
@@ -130,7 +130,12 @@ void test("two browser sign-ins require separate verified answers and a replacem
   const browser = await chromium.launch({ headless: true, env: { HOME: home, TMPDIR: home, PATH: process.env.PATH } });
   try {
     const enrolling = await browser.newPage();
-    await enrolling.goto(origin);
+    await enrolling.goto(await mintPage());
+    await enrolling.waitForFunction(() => localStorage.getItem("cairn.sign-in") !== null);
+    const heldBeforeEnrollment = await enrolling.evaluate(() => localStorage.getItem("cairn.sign-in"));
+    await enrolling.goto(await mintPage(true));
+    await enrolling.getByText(PERSON_CHECK_NO_KEY, { exact: true }).waitFor();
+    assert.equal(await enrolling.evaluate(() => localStorage.getItem("cairn.sign-in")), heldBeforeEnrollment);
     const enrollCdp = await enrolling.context().newCDPSession(enrolling);
     await enrollCdp.send("WebAuthn.enable");
     const options = { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true } as const;
@@ -213,6 +218,7 @@ void test("two browser sign-ins require separate verified answers and a replacem
     await verifyCancel.click();
     assert.equal((await cancelled).status(), 200);
     await cancel.waitFor({ state: "hidden" });
+    assert.equal(await signedInPage.getByText(PERSON_CHECK_RECOVERY_SAVED, { exact: true }).count(), 0);
     const restored = await checks.status(caller);
     assert.ok("recoveryAt" in restored);
     assert.equal(restored.recoveryAt, undefined);

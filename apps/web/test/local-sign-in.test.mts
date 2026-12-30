@@ -4,7 +4,7 @@ import { createServer, type RequestListener } from "node:http";
 import { extname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { PERSON_CHECK_RECOVERY_SAVED, LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_LIST_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type LocalSignInRow, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
+import { PERSON_CHECK_NO_KEY, PERSON_CHECK_RECOVERY_SAVED, LANE_TEMPLATES_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_LIST_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, type LocalSignInRow, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH, SIDECAR_HEALTHZ_PATH } from "@cairn/contract";
 import { chromium, type Page, type Route, type WebSocketRoute } from "playwright";
 import { signOut } from "../src/app/signOut.ts";
 import { signedInAs, startSignIn } from "../src/app/startSignIn.ts";
@@ -33,11 +33,15 @@ const json = (body: object, status = 200): Answer => () => Response.json(body, {
 const gone: Answer = () => Promise.reject(new TypeError("Failed to fetch"));
 
 void test("an already signed-in browser keeps the replacement saved notice", async () => {
-  const storage = memory(SIGN_IN);
-  const { send } = host(json({ error: PERSON_CHECK_RECOVERY_SAVED }), json({ mode: "local", person: true }));
-  const auth = await startSignIn({ code: "recovery-code", tunnelServed: false, developing: false, onWaiting: () => undefined, send, storage });
-  assert.equal(auth.localSignIn, SIGN_IN);
-  assert.equal(auth.signInNotice, PERSON_CHECK_RECOVERY_SAVED);
+  for (const answer of [json({ error: PERSON_CHECK_RECOVERY_SAVED }), json({ error: PERSON_CHECK_NO_KEY }, 409),
+    json({ error: USED }, 401), json({ error: "Key answer refused" }, 403)]) {
+    const storage = memory(SIGN_IN);
+    const expected = await (await answer()).json() as { error: string };
+    const { send } = host(answer, json({ mode: "local", person: true }));
+    const auth = await startSignIn({ code: "recovery-code", tunnelServed: false, developing: false, onWaiting: () => undefined, send, storage });
+    assert.equal(auth.localSignIn, SIGN_IN);
+    assert.equal(auth.signInNotice, expected.error);
+  }
 });
 
 void test("the address gives up its code before anything else, and only the sign-in address does", () => {

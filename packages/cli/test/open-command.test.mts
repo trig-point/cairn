@@ -69,9 +69,7 @@ void test("cairn open prints address and code on separate lines when no browser 
   assert.equal(await refused.run(), 1);
   assert.deepEqual(refused.printed, ["Another program answers on this port at localhost"]);
   assert.deepEqual(refused.opened, []);
-  const unreadableReply = { error: LOCAL_SIGN_IN_REPAIR };
-  assert.deepEqual(Object.keys(unreadableReply), ["error"]);
-  const unreadable = await world(context, { status: 503, body: unreadableReply }, true);
+  const unreadable = await world(context, { status: 503, body: { error: LOCAL_SIGN_IN_REPAIR } }, true);
   assert.equal(await unreadable.run(), 1);
   assert.deepEqual(unreadable.printed, [LOCAL_SIGN_IN_REPAIR]);
   assert.deepEqual(unreadable.opened, []);

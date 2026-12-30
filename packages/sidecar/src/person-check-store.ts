@@ -44,11 +44,23 @@ export async function hasPersonRecoveryPermit(path: string, code: string): Promi
   return text === personDigest(code);
 }
 
+function removeRecoveryPermit(stateDirectory: string): Promise<void> {
+  return rm(join(stateDirectory, PERSON_CHECK_RECOVERY_FILE_NAME), { force: true });
+}
+
+export async function cancelWithRecoveryPermitRevoked(path: string, save: () => Promise<void>): Promise<void> {
+  const directory = dirname(path);
+  await withRecoveryPermit(directory, async () => {
+    await removeRecoveryPermit(directory);
+    await save();
+  });
+}
+
 export async function usePersonRecoveryPermit(path: string, code: string, claim: () => boolean, save: () => Promise<void>, report: (message: string) => void): Promise<boolean> {
   return withRecoveryPermit(dirname(path), async () => {
     if (!await hasPersonRecoveryPermit(path, code) || !claim()) return false;
     await save();
-    await rm(join(dirname(path), PERSON_CHECK_RECOVERY_FILE_NAME), { force: true }).catch((error: unknown) => {
+    await removeRecoveryPermit(dirname(path)).catch((error: unknown) => {
       report(`Replacement saved but its permit could not be removed: ${String(error)}`);
     });
     return true;

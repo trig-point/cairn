@@ -74,6 +74,7 @@ export function LocalSignInsProvider({ children }: { children: ReactNode }): Rea
 }
 
 function LocalSignInsSession({ signIn, children }: { signIn: string | undefined; children: ReactNode }): React.JSX.Element {
+  const auth = useOptionalAuth();
   const revision = useSignInRevision();
   const [revisionRequest, setRevisionRequest] = useState(0);
   const refresh = useCallback(() => setRevisionRequest(value => value + 1), []);
@@ -163,6 +164,7 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
       };
       const outcome = await answerSignInQuestion(await send(), send, true);
       if (typeof outcome?.error === "string") setRecoveryError(outcome.error);
+      else if (outcome !== null && auth?.signInNotice === PERSON_CHECK_RECOVERY_SAVED) auth.clearSignInNotice?.();
     } catch (error) {
       console.warn("Could not cancel replacement", error);
       setRecoveryError("Could not cancel replacement");
@@ -179,11 +181,11 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
 
 export function LocalSignInNotice(): React.JSX.Element | null {
   const state = useContext(signInsContext);
-  const saved = useOptionalAuth()?.signInNotice === PERSON_CHECK_RECOVERY_SAVED;
-  if (state === null || (!saved && state.notices.length === 0 && state.endFailed === undefined && state.list?.recoveryAt === undefined)) return null;
+  const notice = useOptionalAuth()?.signInNotice;
+  if (state === null || (notice === undefined && state.notices.length === 0 && state.endFailed === undefined && state.list?.recoveryAt === undefined)) return null;
   return (
     <aside aria-label="New local sign-ins" aria-live="polite" className="cairn-local-sign-in-notice max-h-[28dvh] overflow-y-auto border-b border-caution bg-bg-sunk px-5 py-2 text-ink">
-      {saved ? <p role="status">{PERSON_CHECK_RECOVERY_SAVED}</p> : null}
+      {notice === undefined ? null : <p role="status">{notice}</p>}
       {state.list?.recoveryAt === undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
           <span>{state.list.replacementAt === undefined ? PERSON_CHECK_RECOVERY_OPEN : PERSON_CHECK_RECOVERY_PENDING}</span>

@@ -4,7 +4,7 @@ import {
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
 import { PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_DAMAGED, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_REPAIR, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
-import { DamagedPersonCheckFile, openPersonCheckStore, personCheckStatus, personDigest, PersonCheckLatchError, type PersonState } from "./person-check-store.ts";
+import { cancelWithRecoveryPermitRevoked, DamagedPersonCheckFile, openPersonCheckStore, personCheckStatus, personDigest, PersonCheckLatchError, type PersonState } from "./person-check-store.ts";
 
 const CHALLENGE_MS = PERSON_CHECK_CHALLENGE_MS;
 const MAX_CHALLENGES_PER_SIGN_IN = 16;
@@ -247,7 +247,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     cancel(caller: LocalCaller, proof?: PersonCheckProof) {
       const answer = authentication(proof);
       return run(async (state, save) => {
-        if (!caller.live() || (state.recoveryAt === undefined && state.pending === undefined)) return REFUSED;
+        if (!caller.live() || (state.recoveryAt === undefined && (answer !== undefined || state.pending === undefined))) return REFUSED;
         const endingRecovery = state.recoveryAt !== undefined && (answer !== undefined || state.pending === undefined);
         if (endingRecovery) {
           const result = await verify(state, caller, cancellationIntent, answer);
@@ -256,8 +256,10 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         }
         delete state.pending;
         state.events.push({ kind: "cancelled", at: now(), ...eventSignIn(caller) });
-        await save();
-        if (endingRecovery) invalidateQuestions();
+        if (endingRecovery) {
+          await cancelWithRecoveryPermitRevoked(path, save);
+          invalidateQuestions();
+        } else await save();
         return VERIFIED;
       });
     },

@@ -142,6 +142,7 @@ export function App({
   const { signInMode } = hostAuth;
   const [localSignIn, setLocalSignIn] = useState(auth.localSignIn);
   const [signInNotice, setSignInNotice] = useState(auth.signInNotice);
+  const clearSignInNotice = useCallback(() => setSignInNotice(undefined), []);
   const [needsSignOutRetry, setNeedsSignOutRetry] = useState(() => auth.signInNotice === SIGN_OUT_PENDING || hasPendingSignOuts());
   const forgetManagedToken = useCallback((notice?: string): void => {
     clearStoredAuthToken();
@@ -259,13 +260,13 @@ export function App({
     ...(token === undefined ? {} : { token }),
     ...(accessSession ? { accessSession: true, signInExpiry, signInExpired } : {}),
     ...(signInMode === undefined ? {} : { signInMode }),
-    ...(signInNotice === undefined ? {} : { signInNotice }),
+    ...(signInNotice === undefined ? {} : { signInNotice, clearSignInNotice }),
     ...(signInMode === "local" ? { localSignIn, enterCode } : {}),
     ...(localSignIn === undefined ? {} : { checkSignIn }),
     endLocalSession,
     setToken: setManagedToken,
     forgetToken: forgetManagedToken,
-  }), [accessSession, checkSignIn, endLocalSession, enterCode, localSignIn, signInMode, signInNotice, forgetManagedToken, setManagedToken, signInExpired, signInExpiry, token]);
+  }), [accessSession, checkSignIn, clearSignInNotice, endLocalSession, enterCode, localSignIn, signInMode, signInNotice, forgetManagedToken, setManagedToken, signInExpired, signInExpiry, token]);
 
   if (fleetSource === undefined) {
     return (

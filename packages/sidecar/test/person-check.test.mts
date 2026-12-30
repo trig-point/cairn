@@ -164,6 +164,12 @@ void test("a different live sign-in can cancel first enrollment and the notice l
     events: [{ kind: "registered", at: cancelledAt }],
   });
   const other = { ...host.caller, signIn: "other-browser" };
+  assert.deepEqual(await host.open().cancel(other, {
+    id: "no-recovery-question", response: softwareKey().assertion("no-recovery-challenge"),
+  }), { outcome: "refused" });
+  const pending = await host.open().status(other);
+  assert.ok("activatesAt" in pending);
+  assert.equal(pending.activatesAt, cancelledAt + 24 * HOUR);
   assert.deepEqual(await host.open().cancel(other), { outcome: "verified" });
   host.time.value = cancelledAt + 7 * 24 * HOUR - 1;
   const during = await host.open().status(other);
@@ -450,11 +456,13 @@ void test("replacement rechecks the current permit at commit and removes only th
   assert.ok("recoveryAt" in unchanged && unchanged.recoveryAt === undefined);
   assert.deepEqual(await replace(current), { outcome: "verified" });
   await assert.rejects(readFile(permitPath), { code: "ENOENT" });
+  await savePersonRecoveryPermit(directory, "outstanding-test-code");
   const cancellation = await checks.cancellationQuestion(host.caller);
   assert.equal(cancellation.outcome, "challenge");
   assert.deepEqual(await checks.cancel(host.caller, {
     id: cancellation.id, response: original.assertion(cancellation.options.challenge),
   }), { outcome: "verified" });
+  await assert.rejects(readFile(permitPath), { code: "ENOENT" });
   const status = await checks.status(host.caller);
   assert.ok("keyCount" in status);
   assert.equal(status.recoveryAt, undefined);

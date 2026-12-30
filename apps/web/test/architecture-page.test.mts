@@ -48,7 +48,7 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await node(page, "sidecar-web-server").click();
     await page.waitForURL((url) => url.searchParams.get("box") === "sidecar-web-server");
     await details.getByRole("heading", { level: 2, name: "Web server" }).waitFor();
-    for (const text of ["503 if unready or Access lacks an operator email", "single-computer local installs", "The operator authorizes starts"]) {
+    for (const text of ["503 if unready or Access lacks an operator email", "WebAuthn verifies new browser sign-ins on single-computer local installs", "The operator authorizes starts"]) {
       assert.ok((await details.textContent())?.includes(text), text);
     }
     await details.getByRole("tab", { name: "Connections" }).click();
