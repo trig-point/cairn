@@ -178,8 +178,6 @@ One click on the page updates the whole fleet, and a failed update goes back.
 - [ ] 11.22 CAI-4431 After the host's update the members follow by themselves, one after the other, from the operator's one click (depends on: 11.6, 11.21)
 - [x] 11.25 CAI-7374 The nightly build test fails when Cairn names a file that is not on its list of what an update can change (depends on: 11.10)
 - [x] 11.26 CAI-7451 Update from the app works on a machine whose terminal shell is not zsh or Windows PowerShell
-- [ ] 11.28 CAI-7432 A failed update of a machine that is off still shows after the host restarts
-  - Waits for: CAI-7329 is merged.
 - [x] 11.29 CAI-7444 A first restore can go on over changed stores, and keeps each one beside, when the new release doesn't run either
 - [x] 11.30 CAI-5232 The fleet page shows the command that updates a machine which is behind the host (depends on: 11.31)
 - [x] 11.31 CAI-6723 An installed release says which build is newer, so the fleet page reads behind or ahead
@@ -459,7 +457,6 @@ A red test means a fault in Cairn, and no test touches the settings of the perso
     { "task": "11.22", "ticket": "CAI-4431", "noPr": null, "dependsOn": ["11.6", "11.21"], "complexity": "judgment", "gate": "none" },
     { "task": "11.25", "ticket": "CAI-7374", "noPr": null, "dependsOn": ["11.10"], "complexity": null, "gate": "none" },
     { "task": "11.26", "ticket": "CAI-7451", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "11.28", "ticket": "CAI-7432", "noPr": null, "dependsOn": [], "waitsFor": "CAI-7329 is merged", "complexity": "standard", "gate": "none" },
     { "task": "11.29", "ticket": "CAI-7444", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "11.30", "ticket": "CAI-5232", "noPr": null, "dependsOn": ["11.31"], "waitsFor": "The real run of CAI-6982 on a Mac and on a Windows member.", "complexity": "judgment", "gate": "none" },
     { "task": "11.31", "ticket": "CAI-6723", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

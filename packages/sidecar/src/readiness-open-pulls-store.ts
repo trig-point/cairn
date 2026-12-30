@@ -1,7 +1,7 @@
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import type { MayMergeAnswer, RequiredCheckAnswer } from "@cairn/contract";
+import type { MayMergeAnswer, OpenPullRequests, RequiredCheckAnswer } from "@cairn/contract";
 import { MERGE_READINESS_ANSWERS_TABLE } from "@cairn/contract/host-state-list";
 import { readinessWait } from "./may-merge.ts";
 import { PR_STATUS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
@@ -275,7 +275,7 @@ export class ReadinessOpenPullsStore {
     });
   }
 
-  public answers(repository: string, now: number) {
+  public answers(repository: string, now: number): OpenPullRequests | undefined {
     return this.#read((database) => {
       const status = this.repositoryStatus(repository);
       if (status == null || status.failure === REPOSITORY_MISMATCH) return undefined;

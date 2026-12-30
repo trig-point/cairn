@@ -48,7 +48,7 @@ import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops } fr
 import { LiftedStopStore } from "./lifted-stops.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
-import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
+import { createRulingWorkClosed, operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { ResetNews } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
@@ -2144,6 +2144,10 @@ async function composeStartedSidecar(
     lacksTeam,
     startRole: () => operatorStartRole(directorRoleOptions),
     killHandler,
+    orchestratorStop: { identities: senderIdentity, machines: () => agentMessageMachines(), asks: {
+      readDirectorDesignation: () => asks.readDirectorDesignation(),
+      readDirectedCrews: () => asks.readDirectedCrews(),
+    } },
     startRelease: reservations,
     listStuckStarts: reservations?.listStuckStarts.bind(reservations),
     checkStartPane,
@@ -2226,7 +2230,6 @@ async function composeStartedSidecar(
   askRuns.resume();
   updates.resume();
   const receiptChecks = { database: asks.openDatabase, identities: senderIdentity, onError: (error: unknown) => diagnostics(error) };
-  const rulings = operatorRulingDisposition(statePath, uplink !== undefined, receiptChecks);
   const inbox = directorInboxDisposition({
     path: `${statePath}.director-inbox.sqlite`,
     hosted: configuredUplink !== undefined, feed: consumer,
@@ -2333,6 +2336,18 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
+  const rulings = operatorRulingDisposition(
+    statePath,
+    uplink !== undefined,
+    receiptChecks,
+    undefined,
+    createRulingWorkClosed({
+      lookUpTicket: trackedWork.lookUpTicket,
+      trackedStore: () => trackedWork.access?.store(),
+      connections: () => trackedWork.access?.connections ?? [],
+      onError: error => diagnostics(error),
+    }),
+  );
   const openPullsLoop = composeReadinessOpenPulls(github, readinessOpenPulls, () => trackedWork.access?.store(),
     trackedWork.access?.readPullNow, readReviewHistory, githubAppsVault(vaultDirectory), diagnostics);
   judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, liftedStops, diagnostics);

@@ -21,3 +21,10 @@ void test("a stop parses with the flag, with it false, and without it", () => {
   assert.deepEqual(parseClientMessage({ ...kill, takeover: false }), { ...kill, takeover: false });
   assert.deepEqual(parseClientMessage(kill), kill);
 });
+
+void test("a director stop carries the caller pane and the optional running-lane override", () => {
+  const request = { ...kill, callerPaneId: "director-pane", withLanesLeft: true };
+  assert.deepEqual(parseClientMessage(request), request);
+  assert.throws(() => parseClientMessage({ ...request, callerPaneId: "" }));
+  assert.throws(() => parseClientMessage({ ...request, withLanesLeft: "true" }));
+});

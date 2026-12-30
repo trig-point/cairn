@@ -1,7 +1,7 @@
 /** Periodically reads each watched repository's open pull requests and tracks what changed on each one. */
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { normalizeRepositoryKey, pullRequestReasonText, READINESS_CHECK_NAMES, type MayMergeAnswer } from "@cairn/contract";
+import { normalizeRepositoryKey, pullRequestReasonText, READINESS_CHECK_NAMES, type MayMergeAnswer, type OpenPullRequests } from "@cairn/contract";
 import { MAX_REVIEWS_PULL_REQUESTS, type MergeReview } from "@cairn/contract/review-history-tools";
 import { readMergeReviews, readReviewedRepositories, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseCancel, LeaseScheduler } from "./lease/index.ts";
@@ -445,7 +445,7 @@ export class ReadinessOpenPullsLoop {
     await this.#refreshing;
   }
 
-  public answers(repository: string) {
+  public answers(repository: string): OpenPullRequests | undefined {
     const present = normalizeRepositoryKey(this.#options.readiness?.present(repository) ?? repository);
     return present !== undefined && this.#covered.has(present) && !this.#mismatched.has(present)
       ? this.#options.store.answers(present, this.#now()) : undefined;

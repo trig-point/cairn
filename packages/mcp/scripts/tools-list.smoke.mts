@@ -70,7 +70,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["tracked_work_board_setting_change", []],
 	["tracked_work_board_setting_read", []],
 	["tracked_work_may_start", ["key"]],
-	["tracked_work_pull_request_read", ["repository", "number"]],
+	["tracked_work_pull_request_read", ["repository"]],
 	["tracked_work_ready_read", []],
 	["tracked_work_set_orchestrator", ["itemId", "name"]],
 	["tracked_work_starts_read", []],
@@ -164,7 +164,7 @@ try {
 		for (const field of required) {
 			const fieldType = field === "operator_confirmed" ? "boolean"
 				: name === "knowledge_read" || name === "knowledge_record" && field === "context" ? "object"
-				: (name === "review_risk_wrong" || name === "pull_request_agent" || name === "tracked_work_pull_request_read") && field === "number" || name === "review_repair" && field === "pr" ? "integer"
+				: (name === "review_risk_wrong" || name === "pull_request_agent") && field === "number" || name === "review_repair" && field === "pr" ? "integer"
 				: name === "review_repair" && field === "authors" || name === "review_findings_record" && field === "findings" ? "array" : "string";
 			if (name === "knowledge_record" && field === "subject") {
 				const subject = schema.properties?.subject;
@@ -190,6 +190,9 @@ try {
 		if (name === "knowledge_record") {
 			assert.partialDeepStrictEqual(schema.properties?.event, {enum: ["attested", "level-lowered", "answered-question", "prompted-elaboration"]});
 			assert.ok(!Object.hasOwn(schema.properties ?? {}, "source"));
+		}
+		if (name === "tracked_work_pull_request_read") {
+			assert.partialDeepStrictEqual(schema.properties?.number, {type: "integer"}, `${name}.number`);
 		}
 		if (name === "create_handoff") {
 			const status = schema.properties?.status;
