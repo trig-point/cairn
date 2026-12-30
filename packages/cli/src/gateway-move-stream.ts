@@ -1,5 +1,4 @@
 /** The framing of a packed gateway: one byte of kind, four of length, then the bytes. */
-import { createReadStream } from "node:fs";
 import type { Readable } from "node:stream";
 import { sendMoveItems, type createMoveReceiver, type MoveTransferOptions } from "@cairn/host-service/move-transfer";
 
@@ -16,7 +15,7 @@ export async function receiveGatewayMove<Result>(
   use: (input: Readable) => Promise<Result>,
 ): Promise<Result> {
   return receiver.receive(options, [GATEWAY_PACK_ITEM], privateRoot, async ([item]) => {
-    const input = createReadStream(item!.path);
+    const input = item!.open();
     try { return await use(input); } finally {
       input.destroy();
       if (!input.closed) await new Promise<void>(resolve => { input.once("close", resolve); });

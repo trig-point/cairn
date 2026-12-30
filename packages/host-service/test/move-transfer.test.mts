@@ -4,8 +4,9 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
-import { CONNECT_RETRY_BUDGET_MILLISECONDS } from "@cairn/contract/connect-retry";
+import { CONNECT_RETRY_BUDGET_MILLISECONDS, type RetryClock } from "@cairn/contract/connect-retry";
 import { MOVE_PIPE_MESSAGE_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES } from "@cairn/contract/host-move";
 import { WebSocketServer, type WebSocket } from "ws";
 import { MovePipeCut, openMovePipe, type DialMovePipe, type MovePipeEnd } from "../src/move-pipe-client.ts";
@@ -61,7 +62,8 @@ function transport(route: Route = ({ bytes }) => bytes) {
     close: () => { for (const pair of connections) pair.sender.close(); } };
 }
 
-async function fixture(context: TestContext, route?: Route) {
+async function fixture(context: TestContext, route?: Route, elapsed: () => number = () => 0,
+  receiptWait?: RetryClock["wait"]) {
   const root = await mkdtemp(join(tmpdir(), "cairn-sealed-move-"));
   const receiver = await createMoveReceiver();
   const network = transport(route);
@@ -70,13 +72,17 @@ async function fixture(context: TestContext, route?: Route) {
   const options = (side: Part): MoveTransferOptions => {
     let now = 0;
     return { record, dial: network.dial(side), signal: context.signal,
-      clock: { now: () => now, wait: () => { now += CONNECT_RETRY_BUDGET_MILLISECONDS; return Promise.resolve(); } } };
+      clock: { now: () => elapsed() + now, wait: (milliseconds, signal) => {
+        if (milliseconds === CONNECT_RETRY_BUDGET_MILLISECONDS && receiptWait !== undefined) return receiptWait(milliseconds, signal);
+        now += CONNECT_RETRY_BUDGET_MILLISECONDS;
+        return Promise.resolve();
+      } } };
   };
   const reports: MoveItemProgress[] = [];
   let handoffs = 0;
-  const receive = () => receiver.receive(options("receiver"), [ITEM], root, async ([item]) => {
+  const receive = () => receiver.receive(options("receiver"), [ITEM], root, ([item]) => {
     handoffs++;
-    return readFile(item!.path);
+    return buffer(item!.open());
   }, item => reports.push(item));
   const send = (items = [FIRST, SECRET]) => sendMoveItems(options("sender"), [{
     name: ITEM,
@@ -185,6 +191,25 @@ void test("a mid-chunk break resends the exact sealed bytes and completes the it
   assert.equal(move.handoffs(), 1);
 });
 
+void test("a slow first pairing still allows replay after the first chunk is cut", ceiling, async context => {
+  let elapsed = 0;
+  const sent: Buffer[] = [];
+  const move = await fixture(context, ({ side, connection, index, bytes }, cut) => {
+    if (side === "sender" && bytes.length === MOVE_SEAL_FRAME_BYTES) {
+      sent.push(bytes);
+      if (connection === 0 && index === 1) {
+        elapsed = CONNECT_RETRY_BUDGET_MILLISECONDS + 1;
+        cut();
+        return undefined;
+      }
+    }
+    return bytes;
+  }, () => elapsed);
+  const [received] = await Promise.all([move.receive(), move.send()]);
+  assert.ok(sent[0]!.equals(sent[1]!));
+  assert.ok(received.equals(Buffer.concat([FIRST, SECRET])));
+});
+
 void test("resume skips a committed chunk when its acknowledgement was lost", ceiling, async context => {
   const frames: Buffer[] = [];
   const move = await fixture(context, ({ side, connection, index, bytes }, cut) => {
@@ -201,18 +226,66 @@ void test("resume skips a committed chunk when its acknowledgement was lost", ce
 });
 
 void test("a lost final receipt still hands off the item proved complete by its sealed end", ceiling, async context => {
+  const { promise: receiptExpired, resolve: expire } = Promise.withResolvers<void>();
   const move = await fixture(context, ({ side, connection, index, bytes }, cut) => {
     if (side === "sender" && connection === 0 && index === 4) {
       cut();
       return undefined;
     }
     return bytes;
+  }, () => 0, () => receiptExpired);
+  const received = move.receive();
+  const sending = move.send();
+  await sending;
+  const { promise: checked, resolve } = Promise.withResolvers<number>();
+  setImmediate(() => {
+    resolve(move.handoffs());
+    expire();
+    move.network.close();
+  });
+  const [saved, deliveredBeforeExpiry] = await Promise.all([received, checked]);
+  assert.equal(deliveredBeforeExpiry, 1);
+  assert.ok(saved.equals(Buffer.concat([FIRST, SECRET])));
+  assert.equal(move.handoffs(), 1);
+});
+
+void test("a lost final acknowledgement does not delay the verified handoff", ceiling, async context => {
+  let handedOffOnReconnect = -1;
+  const move = await fixture(context, ({ side, connection, index, bytes }, cut) => {
+    if (side === "receiver" && connection === 0 && index === 4) {
+      cut();
+      return undefined;
+    }
+    if (side === "receiver" && connection === 1 && index === 1) handedOffOnReconnect = move.handoffs();
+    return bytes;
+  }, () => 0, (_milliseconds, signal) => new Promise(resolve => {
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  }));
+  const [saved] = await Promise.all([move.receive(), move.send()]);
+  assert.ok(saved.equals(Buffer.concat([FIRST, SECRET])));
+  assert.equal(handedOffOnReconnect, 1);
+  assert.equal(move.handoffs(), 1);
+});
+
+void test("a synced staging file contains no plaintext before the transfer completes", ceiling, async context => {
+  const { promise: synced, resolve } = Promise.withResolvers<void>();
+  const { promise: continueSend, resolve: release } = Promise.withResolvers<void>();
+  const move = await fixture(context, packet => {
+    if (packet.side === "receiver" && packet.index === 2) resolve();
+    return packet.bytes;
   });
   const received = move.receive();
-  await move.send();
-  (await move.open()).close();
-  assert.ok((await received).equals(Buffer.concat([FIRST, SECRET])));
-  assert.equal(move.handoffs(), 1);
+  const sending = sendMoveItems({
+    record: move.record, signal: context.signal, dial: move.network.dial("sender"),
+  }, [{ name: ITEM, chunks: (async function* () { yield SECRET; yield FIRST.subarray(SECRET.length); await continueSend; })() }]);
+  try {
+    await synced;
+    const [directory] = await readdir(move.root);
+    assert.ok(directory);
+    const file = await readFile(join(move.root, directory, "0"));
+    assert.ok(file.length >= FIRST.length);
+    assert.ok(!file.includes(SECRET), "Synced staging would leave readable sign-in bytes after a kill.");
+  } finally { release(); await Promise.all([received, sending]); }
 });
 
 void test("a fresh receiver starts empty and refuses the prior fingerprint", ceiling, async context => {
@@ -267,7 +340,7 @@ void test("plaintext and key material stay out of progress and plaintext stays o
   const reports: MoveItemProgress[] = [];
   const options = { record: { ...move.record, receiverKey: receiver.fingerprint }, dial, signal: context.signal };
   const [saved] = await Promise.all([
-    receiver.receive(options, [ITEM], move.root, async ([item]) => readFile(item!.path), event => reports.push(event)),
+    receiver.receive(options, [ITEM], move.root, ([item]) => buffer(item!.open()), event => reports.push(event)),
     sendMoveItems(options, [{ name: ITEM, chunks: (async function* () { yield SECRET; })() }]),
   ]);
   assert.ok(saved.equals(SECRET));
