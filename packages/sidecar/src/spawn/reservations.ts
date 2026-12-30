@@ -419,7 +419,8 @@ export class LaneReservations {
 
   public beginLaunch(target: LaunchTarget, record: AgentLaunchRecord): LaunchKey | undefined {
     this.finishPendingLaunch(target);
-    return this.withLaunchStore(target.management, launches => launches.transaction(() => launches.insert(randomUUID(), target, record)));
+    return this.withLaunchStore(target.management, launches =>
+      retryBusyOnce(() => launches.transaction(() => launches.insert(randomUUID(), target, record))));
   }
 
   public describeLaunch(nodeId: string, paneId: string, record: AgentLaunchRecord): void {
@@ -435,7 +436,7 @@ export class LaneReservations {
     this.withLaunchStore(target.management, launches => launches.requireSlot(target));
   }
 
-  private finishLaunch(launch: LaunchKey, management: boolean): void {
+  public finishLaunch(launch: LaunchKey, management: boolean): void {
     this.withLaunchStore(false, launches => {
       try { retryBusyOnce(() => launches.finish(launch)); }
       catch (error) {
@@ -774,7 +775,7 @@ export class LaneReservations {
 
   private releaseReplay(key: string, row: Row, browser: BrowserReplay | undefined, proof: ReplayProof | undefined): boolean {
     if (browser === undefined || browser.isCurrent?.() === false) return false;
-    if (row.managementLaunch === true || this.readLaunch(row.id)?.management === 1) return false;
+    if (row.managementLaunch === true || this.readLaunch(row.id, false, { refuseBusy: true })?.management === 1) return false;
     const decision = decideStartReplay(row, this.#liveFleet === undefined ? { kind: "unavailable" } : this.replayFleet(row), proof,
       { active: this.#active.has(key), allowRelease: true });
     if (decision.kind !== "released" || decision.cause !== "legacy") return false;
@@ -1472,12 +1473,12 @@ export class LaneReservations {
       ...(row.binding === undefined ? {} : { paneId: row.binding.paneId }) };
   }
 
-  private readLaunch(id: string, required = false) {
-    return this.withLaunchStore(required, launches => retryBusyOnce(() => launches.read(id)), { refuseBusy: true });
+  private readLaunch(id: string, required = false, options?: { refuseBusy: true }) {
+    return this.withLaunchStore(required, launches => retryBusyOnce(() => launches.read(id)), options);
   }
 
   public launchForRelease(nodeId: string, attemptId: string) {
-    const launch = this.readLaunch(attemptId);
+    const launch = this.readLaunch(attemptId, false, { refuseBusy: true });
     return launch?.nodeId === nodeId ? launch : undefined;
   }
 
@@ -1529,7 +1530,7 @@ export class LaneReservations {
     const matches = (row: Row): boolean => {
       const occurrence = pinnedOccurrence(row);
       return row.operatorRelease === undefined && row.binding?.paneId === paneId && row.binding.terminalId === agentId
-        && row.managementLaunch !== true && this.readLaunch(row.id)?.management !== 1
+        && row.managementLaunch !== true && this.readLaunch(row.id, false, { refuseBusy: true })?.management !== 1
         && row.start?.predecessor !== occurrenceId && (occurrence === undefined || occurrence === occurrenceId)
         && (row.phase === "create" || row.phase === "start"
           || (row.phase === "live" && row.live?.occurrenceId === occurrenceId && row.live.sessionId === null));

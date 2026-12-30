@@ -69,7 +69,7 @@ async function reservationDatabase(context: TestContext) {
   });
   const pool = connections.pool = LaneReservations.open(path, { ...policy, ceilings: { [nodeId]: 1 } }, () => reading(connections.pool, 0));
   const locker = connections.locker = new DatabaseSync(path);
-  return { pool, locker };
+  return { pool, locker, path };
 }
 
 function assertDatabaseLocked(error: unknown): void {
@@ -189,6 +189,57 @@ void test("the next management start finishes a launch whose cleanup was busy", 
   assert.equal(pool.launches.read(held.id)?.phase, "ended");
   next.closed();
   next.finish();
+});
+
+void test("a standalone launch retries after SQLite releases a write lock", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const target = { nodeId, generation: 7, management: true };
+  const exec = Object.getOwnPropertyDescriptors(DatabaseSync.prototype).exec.value;
+  assert.ok(exec);
+  let contention: unknown;
+  locker.exec("BEGIN IMMEDIATE");
+  context.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    try { return exec.call(this, sql); }
+    catch (error) {
+      if (sql === "BEGIN IMMEDIATE" && locker.isTransaction) {
+        contention = error;
+        locker.exec("ROLLBACK");
+      }
+      throw error;
+    }
+  });
+  const key = pool.beginLaunch(target, { agentName: request.name, harness: request.kind });
+  assertDatabaseLocked(contention);
+  assert.ok(key);
+  assert.deepEqual(pool.launches.held(nodeId).map(row => row.id), [key.id]);
+});
+
+void test("a busy optional launch read still saves the reservation binding", async (context) => {
+  const { pool, locker, path } = await reservationDatabase(context);
+  const reader = new DatabaseSync(path);
+  const held = claim(pool).reserve();
+  held.beforeCreate();
+  let attempts = 0;
+  try {
+    context.mock.method(pool.launches, "read", () => {
+      try { reader.prepare("SELECT id FROM launches").get(); }
+      catch (error) {
+        assertDatabaseLocked(error);
+        attempts += 1;
+        if (attempts === 2) locker.exec("ROLLBACK");
+        throw error;
+      }
+      assert.fail("Expected the launch read to be locked");
+    });
+    locker.exec("BEGIN EXCLUSIVE");
+    held.bind(binding);
+    const saved = locker.prepare("SELECT state FROM lane_attempts").get();
+    assert.partialDeepStrictEqual(JSON.parse(String(saved?.state)), { binding });
+
+    attempts = 0;
+    locker.exec("BEGIN EXCLUSIVE");
+    assert.throws(() => pool.launchForRelease(nodeId, held.id), isBusyRefusal);
+  } finally { reader.close(); }
 });
 
 void test("a changed launch leaves management starts and member release available", () => {
