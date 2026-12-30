@@ -2,7 +2,7 @@ import { agyAcpFolder } from "@cairn/host-service";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, SETUP_PROBE_DIRECTORY, VAULT_DIRECTORIES } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME, SETUP_PROBE_DIRECTORY, VAULT_DIRECTORIES } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { LEFT_BY_A_RESTORE, UPDATE_NOTICE_FILE_NAME } from "@cairn/contract/host-state-list";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
@@ -36,7 +36,7 @@ export const GATEWAY_ROLE_SAVED_FILE = "gateway-role-change.json";
 // Credentials and keys go first: a record-less rerun refuses while either remains, so a failure later still leaves a rerun that finishes.
 // review-runs and review-unsent are not listed: they stay, so a later install still sends a waiting run.
 const STATE_TREES = ["credentials", "keys", ...VAULT_DIRECTORIES, "setup-cloudflare", "connector", "logs", "install-admission", "model-gateway", "corpus-sync", "backup", "launchers", "services", "corpus", "narrowed-folders", "ask-receipts", "program-runs", `fleet-revocation.json${SENT_IMAGES_SUFFIX}`];
-const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, "setup-lock.db", ...withJournals("setup-lock.db.admission"),
+const STATE_FILES = [GATEWAY_ROLE_SAVED_FILE, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, ...withJournals(PERSON_CHECK_RECOVERY_LOCK_FILE_NAME), "setup-lock.db", ...withJournals("setup-lock.db.admission"),
   ...Object.values(installLockDiagnosticPaths("setup-lock.db.admission")), "setup-parts.json", "deploy-keys.json", "setup-known-hosts.json", "corpus-bootstrap.json", "corpus-bootstrap-known-hosts", ...withJournals("corpus-write-lock.db"),
   "fleet-revocation.json", "fleet-revocation.json.lock", ...runLockFiles("fleet-revocation.json"), "fleet-revocation.json.gateway-instance.json", "fleet-revocation.json.gateway-keys.json",
   resolveArchitectureStorePath("fleet-revocation.json"), resolveMachineReportsPath("fleet-revocation.json"),

@@ -557,11 +557,13 @@ function serveLocalRequest(
   origin: string | undefined,
 ): boolean {
   const navigation = loopbackPageNavigation(request);
-  if (!directLoopbackRequest(request, { pageNavigation: navigation, exactAuthority: true })) {
+  const ownSignInPost = request.method === "POST" && requestPath(request.url) === LOCAL_SIGN_IN_PATH
+    && origin !== undefined && request.headers.origin === origin;
+  if (!directLoopbackRequest(request, { pageNavigation: navigation, exactAuthority: true, originCheckedSeparately: ownSignInPost })) {
     replySettings(response, 403, { error: "Loopback only" });
     return true;
   }
-  if (request.headers[LOCAL_SIGN_IN_HEADER] !== undefined && !isOwnPage(request, origin)) {
+  if (request.headers[LOCAL_SIGN_IN_HEADER] !== undefined && !ownSignInPost && !isOwnPage(request, origin)) {
     replySettings(response, 403, { error: "Use the host's own page" });
     return true;
   }

@@ -1,7 +1,8 @@
-import { LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_RECOVERY_PENDING, type LocalSignInList, type LocalSignInRow } from "@cairn/contract";
+import { LOCAL_SIGN_IN_END_OTHER_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_RECOVERY_OPEN, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, type LocalSignInList, type LocalSignInRow } from "@cairn/contract";
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useOptionalFleetSource } from "../shared/fleet/source.js";
 import { REQUEST_LIMIT_MS } from "../features/transport/localSignIn.js";
+import { answerSignInQuestion } from "../features/transport/localSignInPersonCheck.js";
 import { useOptionalAuth } from "./auth.js";
 
 const KNOWN_KEY = "cairn.known-local-sign-ins";
@@ -151,12 +152,17 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
     if (signIn === undefined) return;
     setRecoveryError(undefined);
     try {
-      const response = await fetch(LOCAL_SIGN_IN_PATH, {
-        method: "POST", redirect: "error", signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
-        headers: { "content-type": "application/json", [LOCAL_SIGN_IN_HEADER]: signIn },
-        body: JSON.stringify({ cancelRecovery: true }),
-      });
-      if (!response.ok) throw new Error(`Cancel replacement returned ${response.status}`);
+      const send = async (_recovery?: boolean, proof?: { id: string; response: unknown }) => {
+        const response = await fetch(LOCAL_SIGN_IN_PATH, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(REQUEST_LIMIT_MS),
+          headers: { "content-type": "application/json", [LOCAL_SIGN_IN_HEADER]: signIn },
+          body: JSON.stringify({ cancelRecovery: true, proof }),
+        });
+        if (!response.ok) throw new Error(`Cancel replacement returned ${response.status}`);
+        return await response.json() as Parameters<typeof answerSignInQuestion>[0];
+      };
+      const outcome = await answerSignInQuestion(await send(), send, true);
+      if (typeof outcome?.error === "string") setRecoveryError(outcome.error);
     } catch (error) {
       console.warn("Could not cancel replacement", error);
       setRecoveryError("Could not cancel replacement");
@@ -173,13 +179,15 @@ function LocalSignInsSession({ signIn, children }: { signIn: string | undefined;
 
 export function LocalSignInNotice(): React.JSX.Element | null {
   const state = useContext(signInsContext);
-  if (state === null || (state.notices.length === 0 && state.endFailed === undefined && state.list?.replacementAt === undefined)) return null;
+  const saved = useOptionalAuth()?.signInNotice === PERSON_CHECK_RECOVERY_SAVED;
+  if (state === null || (!saved && state.notices.length === 0 && state.endFailed === undefined && state.list?.recoveryAt === undefined)) return null;
   return (
     <aside aria-label="New local sign-ins" aria-live="polite" className="cairn-local-sign-in-notice max-h-[28dvh] overflow-y-auto border-b border-caution bg-bg-sunk px-5 py-2 text-ink">
-      {state.list?.replacementAt === undefined ? null : (
+      {saved ? <p role="status">{PERSON_CHECK_RECOVERY_SAVED}</p> : null}
+      {state.list?.recoveryAt === undefined ? null : (
         <div className="flex flex-wrap items-center gap-3">
-          <span>{PERSON_CHECK_RECOVERY_PENDING}</span>
-          <button type="button" onClick={() => { void state.cancelRecovery(); }}>Cancel replacement</button>
+          <span>{state.list.replacementAt === undefined ? PERSON_CHECK_RECOVERY_OPEN : PERSON_CHECK_RECOVERY_PENDING}</span>
+          <button type="button" onClick={() => { void state.cancelRecovery(); }}>{state.list.replacementAt === undefined ? "Cancel recovery" : "Cancel replacement"}</button>
           {state.recoveryError === undefined ? null : <span role="status">{state.recoveryError}</span>}
         </div>
       )}

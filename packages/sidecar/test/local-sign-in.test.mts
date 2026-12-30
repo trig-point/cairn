@@ -14,7 +14,7 @@ import {
   LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, type LocalSignInList, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
   LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
   PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH, LOCAL_SIGN_IN_CODE_MS, PROFILE_CONTROL_PATH, PROFILE_REVIEW_API_PATH,
-  UPDATE_NOTICE_CAPABILITY, PERSON_CHECK_FILE_NAME, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_REPAIR,
+  UPDATE_NOTICE_CAPABILITY, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_NO_KEY, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_REPAIR,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
@@ -27,6 +27,7 @@ import { createHostMoveRoute } from "../src/host-move.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { createOperatorList } from "../src/operator-list.ts";
 import { LOCAL_SIGN_IN_IDLE_MS, LOCAL_SIGN_IN_SAVE_RETRY_MS, LOCAL_SIGN_IN_USE_SAVE_MS } from "../src/local-sign-in.ts";
+import { savePersonRecoveryPermit } from "../src/person-check-store.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
 import { FeedLeaseRouterController, MessageRouter } from "../src/router/index.ts";
 import { savesCredentialsFromPage, savesFromPage, serveSettingsRoute } from "../src/settings-http.ts";
@@ -151,7 +152,7 @@ async function host(context: TestContext, extra: { personCheck?: "local" | "publ
   const activateKey = (recoveryAt?: number) => writeFile(personCheckPath, JSON.stringify({
     version: 1, everActive: true, keys: [{ id: "test", rpId: "localhost", publicKey: "unused", counter: 0 }], events: [], recoveryAt,
   }));
-  return { handle, start, path, local, call, mint, redeem, signIn, check, advance, connections, diagnostics, writes, clock, broken, held, save, use, directory, activateKey };
+  return { handle, start, path, local, numeric, call, mint, redeem, signIn, check, advance, connections, diagnostics, writes, clock, broken, held, save, use, directory, activateKey };
 }
 
 async function openPage(handle: SidecarHandle, token: string) {
@@ -198,6 +199,14 @@ void test("a local code during recovery gives one sentence and no sign-in", asyn
     status: 200, body: { recovery: false, error: `Run cairn open ${PERSON_CHECK_RECOVERY_FLAG} to replace your key.` },
   });
   await assert.rejects(readFile(world.path), { code: "ENOENT" });
+  const worldWithBrowser = await host(context, { personCheck: "local" });
+  const held = await worldWithBrowser.signIn();
+  await worldWithBrowser.activateKey(worldWithBrowser.clock.now);
+  const headers = { origin: worldWithBrowser.local, [LOCAL_SIGN_IN_HEADER]: held, "content-type": "application/json" };
+  const list = await worldWithBrowser.call(LOCAL_SIGN_IN_LIST_PATH, { method: "POST", headers });
+  assert.equal((await list.json() as LocalSignInList).recoveryAt, worldWithBrowser.clock.now);
+  const cancel = await worldWithBrowser.call(LOCAL_SIGN_IN_PATH, { method: "POST", headers, body: JSON.stringify({ cancelRecovery: true }) });
+  assert.equal((await cancel.json() as { outcome?: string }).outcome, "challenge");
 });
 
 void test("a browser sign-in survives a host restart with an active key", async context => {
@@ -262,6 +271,35 @@ void test("cairn open refreshes a held sign-in if no key was set up", async cont
   const { signIn } = await response.json() as { signIn: string };
   assert.equal(typeof signIn, "string");
   assert.notEqual(signIn, previous);
+});
+
+void test("repeated key questions cannot keep a sign-in code past its mint deadline", async context => {
+  const world = await host(context, { personCheck: "local" });
+  await world.activateKey();
+  const { code } = (await world.mint()).body;
+  world.advance(LOCAL_SIGN_IN_CODE_MS - 1);
+  assert.equal((await world.redeem(code!)).status, 200);
+  world.advance(PERSON_CHECK_CHALLENGE_MS - 1);
+  assert.equal((await world.redeem(code!)).status, 200);
+  world.advance(2);
+  assert.equal((await world.redeem(code!)).status, 401);
+});
+
+void test("numeric loopback redemption accepts the pinned localhost origin", async context => {
+  const world = await host(context, { personCheck: "local" });
+  const { code } = (await world.mint()).body;
+  const response = await fetch(world.numeric + LOCAL_SIGN_IN_PATH, {
+    method: "POST", headers: { origin: world.local, "content-type": "application/json" }, body: JSON.stringify({ code }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(typeof (await response.json() as { signIn?: string }).signIn, "string");
+});
+
+void test("recovery without an enrolled key says there is no key to replace", async context => {
+  const world = await host(context, { personCheck: "local" });
+  const { code } = (await world.mint()).body;
+  await savePersonRecoveryPermit(world.directory, code!);
+  assert.deepEqual(await world.redeem(code!), { status: 409, body: { error: PERSON_CHECK_NO_KEY } });
 });
 
 void test("ending a sign-in closes its open page at once and leaves the others", async context => {

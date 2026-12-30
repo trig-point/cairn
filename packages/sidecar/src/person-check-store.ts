@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, open, readFile } from "node:fs/promises";
+import { lstat, open, readFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
+import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
+import { tryTakeRunLock } from "@cairn/host-service";
 import { confirmConfigFileSurvives, nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { writeOwnerOnlyFile } from "./credential-vault.ts";
 
@@ -23,14 +24,35 @@ export type PersonState = {
 };
 
 export const personDigest = (value: string): string => createHash("sha256").update(value).digest("base64url");
+async function withRecoveryPermit<Result>(stateDirectory: string, operation: () => Promise<Result>): Promise<Result> {
+  const lock = await tryTakeRunLock(join(stateDirectory, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME));
+  if (lock.kind !== "held") throw new Error("Could not lock the recovery permit");
+  try {
+    return await operation();
+  } finally {
+    lock.lock.release();
+  }
+}
+
 export async function savePersonRecoveryPermit(stateDirectory: string, code: string): Promise<void> {
-  await writeOwnerOnlyFile(join(stateDirectory, PERSON_CHECK_RECOVERY_FILE_NAME), personDigest(code));
+  await withRecoveryPermit(stateDirectory, () => writeOwnerOnlyFile(join(stateDirectory, PERSON_CHECK_RECOVERY_FILE_NAME), personDigest(code)));
 }
 
 export async function hasPersonRecoveryPermit(path: string, code: string): Promise<boolean> {
   const text = await readText(join(dirname(path), PERSON_CHECK_RECOVERY_FILE_NAME));
   if (text instanceof Error) throw text;
   return text === personDigest(code);
+}
+
+export async function usePersonRecoveryPermit(path: string, code: string, claim: () => boolean, save: () => Promise<void>, report: (message: string) => void): Promise<boolean> {
+  return withRecoveryPermit(dirname(path), async () => {
+    if (!await hasPersonRecoveryPermit(path, code) || !claim()) return false;
+    await save();
+    await rm(join(dirname(path), PERSON_CHECK_RECOVERY_FILE_NAME), { force: true }).catch((error: unknown) => {
+      report(`Replacement saved but its permit could not be removed: ${String(error)}`);
+    });
+    return true;
+  });
 }
 const empty = (): PersonState => ({ version: 1, everActive: false, keys: [], events: [] });
 const timestamp = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;

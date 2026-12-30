@@ -7,15 +7,15 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { IncomingMessage } from "node:http";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "../src/access/index.ts";
 import { openPersonChecks, type LocalCaller } from "../src/person-check.ts";
 import { localPersonCaller, requirePersonFor } from "../src/person-check-http.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
-import { openPersonCheckStore, savePersonSetupPermit, type PersonState } from "../src/person-check-store.ts";
+import { openPersonCheckStore, savePersonRecoveryPermit, savePersonSetupPermit, usePersonRecoveryPermit, type PersonState } from "../src/person-check-store.ts";
 
 const HOUR = 60 * 60_000;
 const ORIGIN = "http://localhost:8319";
@@ -419,9 +419,49 @@ void test("replacement cannot change key state after another request claims its 
   const challenge = await checks.recoveryRegistration(host.caller, true);
   assert.equal(challenge.outcome, "challenge");
   const proof = { id: challenge.id, response: softwareKey().registration(challenge.options.challenge) };
-  assert.deepEqual(await checks.register(host.caller, proof, undefined, () => false), { outcome: "refused" });
+  assert.deepEqual(await checks.register(host.caller, proof, undefined, () => Promise.resolve(false)), { outcome: "refused" });
   const status = await checks.status(host.caller);
   assert.ok("activatesAt" in status);
   assert.equal(status.activatesAt, undefined);
   assert.equal(status.recoveryAt, undefined);
+});
+
+void test("replacement rechecks the current permit at commit and removes only the permit it used", async context => {
+  const host = await fixture(context);
+  const original = softwareKey();
+  await host.seed({ everActive: true, keys: [original.key], events: [] });
+  const checks = host.open();
+  const directory = dirname(host.path);
+  const permitPath = join(directory, PERSON_CHECK_RECOVERY_FILE_NAME);
+  const previous = "first-test-code";
+  const current = "second-test-code";
+  await savePersonRecoveryPermit(directory, previous);
+  const replace = async (code: string, beforeCommit?: () => Promise<void>) => {
+    const question = await checks.recoveryRegistration(host.caller, true);
+    assert.equal(question.outcome, "challenge");
+    const proof = { id: question.id, response: softwareKey().registration(question.options.challenge) };
+    return checks.register(host.caller, proof, undefined, async (save, isLive) => {
+      await beforeCommit?.();
+      return usePersonRecoveryPermit(host.path, code, isLive, save, assert.fail);
+    });
+  };
+  assert.deepEqual(await replace(previous, () => savePersonRecoveryPermit(directory, current)), { outcome: "refused" });
+  const unchanged = await checks.status(host.caller);
+  assert.ok("recoveryAt" in unchanged && unchanged.recoveryAt === undefined);
+  assert.deepEqual(await replace(current), { outcome: "verified" });
+  await assert.rejects(readFile(permitPath), { code: "ENOENT" });
+  const cancellation = await checks.cancellationQuestion(host.caller);
+  assert.equal(cancellation.outcome, "challenge");
+  assert.deepEqual(await checks.cancel(host.caller, {
+    id: cancellation.id, response: original.assertion(cancellation.options.challenge),
+  }), { outcome: "verified" });
+  const status = await checks.status(host.caller);
+  assert.ok("keyCount" in status);
+  assert.equal(status.recoveryAt, undefined);
+  assert.equal(status.activatesAt, undefined);
+  const asked = await checks.question(host.caller, ACTION, CONTENT);
+  assert.equal(asked.outcome, "challenge");
+  assert.deepEqual(await checks.write(host.caller, ACTION, CONTENT, {
+    id: asked.id, response: original.assertion(asked.options.challenge),
+  }, () => Promise.resolve()), { outcome: "verified" });
 });

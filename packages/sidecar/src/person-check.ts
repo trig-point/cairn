@@ -3,10 +3,10 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { PERSON_CHECK_DAMAGED, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_REPAIR, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
+import { PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_DAMAGED, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_REPAIR, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
 import { DamagedPersonCheckFile, openPersonCheckStore, personCheckStatus, personDigest, PersonCheckLatchError, type PersonState } from "./person-check-store.ts";
 
-const CHALLENGE_MS = 2 * 60_000;
+const CHALLENGE_MS = PERSON_CHECK_CHALLENGE_MS;
 const MAX_CHALLENGES_PER_SIGN_IN = 16;
 const LOCAL_RP = "localhost";
 const REFUSED = { outcome: "refused" } as const;
@@ -21,6 +21,7 @@ const DAMAGED = { outcome: "damaged", message: PERSON_CHECK_DAMAGED } as const;
 const UNAVAILABLE = { outcome: "unavailable", message: PERSON_CHECK_REPAIR } as const;
 
 type Proof<Response> = Readonly<{ id: string; response: Response }>;
+type SaveReplacement = (save: () => Promise<void>, challengeIsLive: () => boolean) => Promise<boolean>;
 export type PersonCheckProof = Proof<AuthenticationResponseJSON>;
 type Intent = Readonly<{ kind: "write" | "enroll" | "cancel-recovery"; action: string; content: string }>;
 export type LocalCaller = Readonly<{ origin: string; signIn: string; row?: LocalSignInRow; live: () => boolean }>;
@@ -126,13 +127,22 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     state.pending = { key, activatesAt: at + PERSON_CHECK_WAIT_MS, ...eventSignIn(caller) };
     state.events.push({ kind: "registered", at, ...eventSignIn(caller) });
   }
+  async function saveRegistration(save: () => Promise<void>, entry: Challenge, saveReplacement?: SaveReplacement) {
+    if (saveReplacement === undefined) {
+      await save();
+      return VERIFIED;
+    }
+    if (!await saveReplacement(save, () => now() < entry.expiresAt)) return REFUSED;
+    invalidateQuestions();
+    return VERIFIED;
+  }
 
   return {
     async signIn(caller: LocalCaller, proof: PersonCheckProof | undefined, issue: (keepHeld: boolean) => Promise<string | undefined>, hasHeld: boolean, recoveryPermitted: boolean) {
       const answer = authentication(proof);
       const allowed = await run(async (state, save) => {
         if (!caller.live()) return REFUSED;
-        if (!state.everActive) return recoveryPermitted ? REFUSED : WRITTEN_UNCHECKED;
+        if (!state.everActive) return recoveryPermitted ? NO_KEY : WRITTEN_UNCHECKED;
         if (recoveryPermitted && state.pending === undefined) return CLOSED;
         if (hasHeld && answer === undefined && !recoveryPermitted) return { outcome: "held" } as const;
         if (state.pending !== undefined) return WAITING;
@@ -170,7 +180,8 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     },
     registration: (caller: LocalCaller) => run(state => askRegistration(state, caller)),
     recoveryRegistration: (caller: LocalCaller, permitted: boolean) => run(async state => {
-      if (!caller.live() || !state.everActive || !permitted) return REFUSED;
+      if (!caller.live() || !permitted) return REFUSED;
+      if (!state.everActive) return NO_KEY;
       if (state.pending !== undefined) return WAITING;
       return askRegistration(state, caller, replacement);
     }),
@@ -188,10 +199,10 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         return VERIFIED;
       });
     },
-    register(caller: LocalCaller, proof: Proof<RegistrationResponseJSON>, permit?: string, claimReplacement?: () => boolean) {
+    register(caller: LocalCaller, proof: Proof<RegistrationResponseJSON>, permit?: string, saveReplacement?: SaveReplacement) {
       const submitted = consume(proof.id);
       return run(async (state, save) => {
-        const replacing = claimReplacement !== undefined;
+        const replacing = saveReplacement !== undefined;
         const entry = match(submitted, caller, replacing ? replacement : registration);
         if (entry === undefined) return REFUSED;
         if (replacing && !state.everActive) return REFUSED;
@@ -211,7 +222,6 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         if (state.keys.some(key => key.id === credential.id && key.rpId === LOCAL_RP)) return REFUSED;
         const key = { id: credential.id, rpId: LOCAL_RP, publicKey: Buffer.from(credential.publicKey).toString("base64url"), counter: credential.counter };
         if (immediate && state.setup !== undefined && now() >= state.setup.expiresAt) return REFUSED;
-        if (claimReplacement?.() === false) return REFUSED;
         const registeredAt = Math.max(now(), state.events.at(-1)?.at ?? 0);
         if (additional || immediate) {
           if (state.pending !== undefined) state.events.push({ kind: "cancelled", at: registeredAt, ...eventSignIn(caller) });
@@ -223,9 +233,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
         } else {
           pendingRegistration(state, caller, key, registeredAt, replacing);
         }
-        await save();
-        if (replacing) invalidateQuestions();
-        return VERIFIED;
+        return saveRegistration(save, entry, saveReplacement);
       });
     },
     recover: (caller: LocalCaller) => run(async (state, save) => {

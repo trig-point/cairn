@@ -48,6 +48,9 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await node(page, "sidecar-web-server").click();
     await page.waitForURL((url) => url.searchParams.get("box") === "sidecar-web-server");
     await details.getByRole("heading", { level: 2, name: "Web server" }).waitFor();
+    for (const text of ["503 if unready or Access lacks an operator email", "single-computer local installs", "The operator authorizes starts"]) {
+      assert.ok((await details.textContent())?.includes(text), text);
+    }
     await details.getByRole("tab", { name: "Connections" }).click();
     const outLinks = await details.getByRole("region", { name: "Out" }).getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
     const onMain = (path: string) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/${path}`;

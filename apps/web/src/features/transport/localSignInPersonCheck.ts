@@ -45,6 +45,7 @@ function question(reply: Reply | null): Question | undefined {
 export async function answerSignInQuestion(
   start: Reply | null,
   send: (recovery?: boolean, proof?: Answer) => Promise<Reply | null>,
+  cancelling = false,
 ): Promise<Reply | null> {
   const authenticate = question(start);
   if (authenticate === undefined && start?.recovery !== true) return start;
@@ -53,7 +54,7 @@ export async function answerSignInQuestion(
     const chosen = await credential;
     return chosen != null && chosen instanceof PublicKeyCredential
       ? send(recovery ? true : undefined, { id: prompt.id, response: chosen.toJSON() })
-      : { error: recovery ? "Key check cancelled" : `Run ${LOCAL_SIGN_IN_COMMAND} ${PERSON_CHECK_RECOVERY_FLAG} if you lost your key.` };
+      : { error: recovery || cancelling ? "Key check cancelled" : `Run ${LOCAL_SIGN_IN_COMMAND} ${PERSON_CHECK_RECOVERY_FLAG} if you lost your key.` };
   };
   const openKey = (prompt: Question, recovery: boolean) => {
     credential = (async () => recovery
@@ -61,7 +62,8 @@ export async function answerSignInQuestion(
       : navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(prompt.options as PublicKeyCredentialRequestOptionsJSON) }))()
       .catch((error: unknown) => { console.warn("Could not use the sign-in key", error); return null; });
   };
-  const choice = await choose(authenticate === undefined ? PERSON_CHECK_SIGN_IN_RECOVERY : "Verify with your device to sign in.",
+  const prompt = cancelling ? "Verify with your original key to cancel recovery." : "Verify with your device to sign in.";
+  const choice = await choose(authenticate === undefined ? PERSON_CHECK_SIGN_IN_RECOVERY : prompt,
     authenticate === undefined ? undefined : "Verify", start?.recovery === true, () => { if (authenticate !== undefined) openKey(authenticate, false); });
   if (choice === "key" && authenticate !== undefined) return answer(authenticate, false);
   if (choice !== "recovery") return { error: "Key check cancelled" };

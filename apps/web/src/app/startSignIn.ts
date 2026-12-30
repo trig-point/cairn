@@ -1,4 +1,4 @@
-import { LOCAL_SIGN_IN_REPAIR } from "@cairn/contract";
+import { LOCAL_SIGN_IN_REPAIR, PERSON_CHECK_RECOVERY_SAVED } from "@cairn/contract";
 import { SIGNED_OUT, SIGN_IN_RETRY_MS, SIGN_OUT_PENDING, clearLocalSignIn, hasPendingSignOuts, readHostSignIn, readLocalSignIn, redeemSignInCode, retryPendingSignOuts, type HostSignIn, type SignInStorage } from "../features/transport/localSignIn.ts";
 import type { AuthContext } from "./auth.ts";
 
@@ -28,7 +28,9 @@ export function signedInAs(host: HostSignIn, tunnelServed: boolean, localSignIn:
       ? { auth: { signInMode: "local-unavailable", signInNotice: "The host can't read its sign-ins" }, discard: false }
       : undefined;
   }
-  if (host.mode === "local") return { auth: { signInMode: "local", ...(localSignIn === undefined ? { signInNotice } : { localSignIn }) }, discard: false };
+  if (host.mode === "local") return { auth: { signInMode: "local",
+    ...(localSignIn === undefined ? { signInNotice } : { localSignIn, ...(signInNotice === PERSON_CHECK_RECOVERY_SAVED ? { signInNotice } : {}) }),
+  }, discard: false };
   return {
     auth: { signInMode: host.mode, ...(host.mode === "access" && (host.person || tunnelServed) ? { accessSession: true } : {}) },
     discard: localSignIn !== undefined,

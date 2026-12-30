@@ -579,7 +579,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. HTTP serves the page, settings, reads, images, profiles, moves, stops and workflow changes. Without Access, both require direct loopback. Local sign-ins use localhost and, with an active key, WebAuthn. A terminal permit allows delayed key recovery. Signed-in browsers can see and cancel a pending replacement. Leases and confirmations use the sign-in ID. Static HTML has a CSP. /ws verifies access and hello before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTTP serves pages, settings, reads, images, profiles, moves, stops and workflow changes. Without Access, both require direct loopback. WebAuthn verifies guarded writes and new sign-ins on single-computer local installs with an active key. Signed-in browsers can see and cancel key recovery. Leases and confirmations use the sign-in ID. The operator authorizes starts. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
