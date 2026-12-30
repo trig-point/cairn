@@ -144,7 +144,7 @@ void test("a switch's end goes out as the operator's own act, and its wrap-up pr
   const rig = world();
   const at = { paneId: PANE, terminalId: "terminal", sessionId: "session" };
   const leg = rig.port.connection(NODE_ID)!;
-  const prompted = rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up", leg);
+  const prompted = rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up", leg, "claude");
   const prompt = await rig.firstFrame;
   // What the machine must find, so that it refuses to type over anything else.
   assert.partialDeepStrictEqual(prompt.payload,
@@ -167,8 +167,19 @@ void test("a switch's end goes out as the operator's own act, and its wrap-up pr
   assert.deepEqual(await rig.port.switchStep(NODE_ID, CALLER, { step: "cancel", switchId: "switch" }, {}),
     { kind: "refused", code: "stale-daemon-generation" });
   assert.equal(rig.sentFrames.length, 3);
-  for (const write of [rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up", {}), rig.port.escapeQuestion(NODE_ID, CALLER, at, {})]) {
+  for (const write of [rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up", {}, "claude"), rig.port.escapeQuestion(NODE_ID, CALLER, at, {})]) {
     assert.deepEqual(await write, { kind: "refused", code: "stale-daemon-generation" });
   }
   assert.equal(rig.sentFrames.length, 3);
+});
+
+void test("a Muse wrap-up requires the input line to be empty", async () => {
+  const rig = world();
+  const at = { paneId: PANE, terminalId: "terminal", sessionId: "session" };
+  const prompted = rig.port.promptWrapUp(NODE_ID, CALLER, at, "wrap up", rig.port.connection(NODE_ID)!, "muse");
+  const frame = await rig.firstFrame;
+  rig.reply(frame, { outcome: "ok", result: { accepted: true, submission: "held" } });
+  assert.deepEqual(await prompted, { kind: "done", submission: "held" });
+  assert.partialDeepStrictEqual(frame.payload, { requireEmptyInputLine: true, composerGuard: true, inputLineCheck: true,
+    expectedAgent: { sessionId: "session", terminalId: "terminal" } });
 });

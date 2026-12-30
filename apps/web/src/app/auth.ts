@@ -26,8 +26,9 @@ export interface AuthContext {
   localSignIn?: string | undefined;
   /** Asks the host whether the local sign-in still counts, and drops it if it ended. */
   checkSignIn?: () => Promise<SidecarReachability>;
-  /** Why the sign-in page is shown. */
+  /** Feedback from the most recent sign-in attempt. */
   signInNotice?: string | undefined;
+  clearSignInNotice?: () => void;
   /** Resolves to why the code was refused. */
   enterCode?: (code: string) => Promise<string | undefined>;
   signInExpiry?: SignInExpiryGuard;

@@ -1,5 +1,5 @@
 import type { GeminiWaitingReason, RESTARTING_REASON, SWITCH_OPEN_REASON, WAITING_REASON } from "@cairn/contract";
-import type { GEMINI_GATEWAY_REFUSALS, geminiModelUnlistedCause, RawAgentSnapshot } from "@cairn/contract/fleet";
+import type { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, MUSE_UNCHECKED_REFUSALS, geminiModelUnlistedCause, RawAgentSnapshot } from "@cairn/contract/fleet";
 import type { ListedPane } from "@cairn/herdr-client";
 
 import type { AgentIdentityRecord } from "./agent-identities.ts";
@@ -7,13 +7,16 @@ import type { AgentIdentityRecord } from "./agent-identities.ts";
 export type GeminiSentence = (typeof GEMINI_GATEWAY_REFUSALS)[keyof typeof GEMINI_GATEWAY_REFUSALS]
   | ReturnType<typeof geminiModelUnlistedCause>;
 
+export type MuseSentence = (typeof MUSE_GATEWAY_REFUSALS)[keyof typeof MUSE_GATEWAY_REFUSALS]
+  | typeof MUSE_UNCHECKED_REFUSALS.resume;
+
 export type RestartReason =
   | typeof RESTARTING_REASON | typeof WAITING_REASON | "no pane" | "folder gone" | "another folder" | "another session"
   | "held by two panes" | "no name or settings recorded" | "bypass not allowed" | "no login route"
   | "pinned profile" | "started but not seen" | "not supported yet" | "no saved conversation for its folder"
   | "running elsewhere" | "waiting for you" | "another Codex version" | "paid key" | `paid key ${string}` | "start refused"
   | "terminal not ready, start it in a new pane"
-  | typeof SWITCH_OPEN_REASON | "switch stopped" | GeminiWaitingReason | GeminiSentence;
+  | typeof SWITCH_OPEN_REASON | "switch stopped" | GeminiWaitingReason | GeminiSentence | MuseSentence;
 
 /** No reason until a pass has looked at it. */
 export type MissingAgent = Readonly<{ reason?: RestartReason; switchOpen?: true }>;

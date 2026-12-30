@@ -268,3 +268,82 @@ void test("a restart for the role whose switch no row has shown takes a new clic
   store.settleSwitch(target, row({ agentSwitch: saved("waiting") }));
   assert.equal(begin(), false);
 });
+
+void test("Muse waits for the committed mode before reclaiming input", () => {
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  for (const lost of [false, true]) {
+    const store = new RestartStateStore();
+    store.begin(target, "default", "muse", "scratch-lane", key);
+    store.markSending(target, "restart-1");
+    if (lost) store.markConnectionLost();
+    else store.receive({ type: "agent.restart.result", requestId: "restart-1", ...target, permissionMode: "default",
+      outcome: "switching", sessionId: SESSION_ID, switchId: "switch-1" });
+    assert.equal(store.settleSwitch(target, row({ bypass: false })), undefined);
+    assert.equal(store.get(target)?.status, "switching");
+    assert.deepEqual(store.settleSwitch(target, row({ bypass: false, livePermissionMode: "default" })), key);
+    assert.equal(store.get(target)?.status, "restarted");
+    assert.equal(store.settleSwitch(target, row({ bypass: false })), undefined);
+  }
+});
+
+void test("Muse adopts a saved switch that appears after reconnect and reclaims input on cancellation", () => {
+  const store = new RestartStateStore();
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  store.begin(target, "bypass", "muse", "scratch-lane", key);
+  store.markSending(target, "restart-1");
+  store.markConnectionLost();
+  store.settleSwitch(target, row());
+  store.settleSwitch(target, row({ agentSwitch: saved("waiting") }));
+  const cancelled = { ...saved("closed"), reason: "cancelled" } as const;
+  assert.deepEqual(store.settleSwitch(target, row({ agentSwitch: cancelled })), key);
+  assert.equal(store.get(target)?.cancelled, true);
+});
+
+void test("Muse keeps reconnect adoption open when an intermediate row still shows the old mode", () => {
+  const store = new RestartStateStore();
+  const key = { nodeId: target.nodeId, sessionId: SESSION_ID };
+  store.begin(target, "bypass", "muse", "scratch-lane", key);
+  store.markSending(target, "restart-1");
+  store.markConnectionLost();
+  store.settleSwitch(target, row());
+  store.settleSwitch(target, row({ livePermissionMode: "default" }));
+  assert.equal(store.get(target)?.status, "switching");
+  const cancelled = { ...saved("closed"), reason: "cancelled" } as const;
+  assert.deepEqual(store.settleSwitch(target, row({ agentSwitch: cancelled })), key);
+});
+
+void test("Muse ends an unread mode wait without another feed row", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const store = new RestartStateStore();
+  store.begin(target, "bypass", "muse", "scratch-lane", { nodeId: target.nodeId, sessionId: SESSION_ID });
+  store.markSending(target, "restart-1");
+  store.markConnectionLost();
+  store.settleSwitch(target, row());
+  context.mock.timers.tick(14_999);
+  store.settleSwitch(target, row());
+  assert.equal(store.get(target)?.status, "switching");
+  context.mock.timers.tick(1);
+  assert.equal(store.get(target)?.status, "ended");
+  assert.equal(store.begin(target, "bypass", "muse", "scratch-lane"), true);
+});
+
+void test("Muse offers a permission switch only with live mode and the machine offer", () => {
+  const muse = { machine: target.nodeId, id: target.agentId, occurrenceId: target.occurrenceId, sessionId: SESSION_ID,
+    agentKind: "muse", feed: "live" } as const as AgentRow;
+  const offer = { bypass: "allowed", museSwitch: true } as const;
+  const choose = () => undefined;
+  assert.equal(restartItem(muse, offer as never, { busy: false } as never, choose).disabled, true);
+  assert.equal(restartItem(muse, offer as never, { busy: true } as never, choose).title, "Restarting");
+  assert.equal(restartItem({ ...muse, livePermissionMode: "default" }, { bypass: "allowed" } as never, { busy: false } as never, choose).disabled, true);
+  assert.equal(restartItem({ ...muse, livePermissionMode: "default" }, offer as never, { busy: false } as never, choose).disabled, false);
+});
+
+void test("the Muse permission switch offer is withdrawn when the browser loses transport", () => {
+  const source = new LiveFleetSource();
+  source.setTransportState("live");
+  const status = { type: "agent.feed.status", nodeId: target.nodeId, status: "feed-available", museSwitch: true } as const;
+  source.receive(status);
+  assert.equal(source.snapshot().feeds[0]?.museSwitch, true);
+  source.markTransportUnavailable();
+  assert.equal(source.snapshot().feeds[0]?.museSwitch, undefined);
+});

@@ -5,7 +5,7 @@ import {
   AGENT_SWITCH_REFUSALS as WORDS, type AgentSwitch, type AgentSwitchActionPayload, type AgentSwitchActionResult, type ManagedRoute, type ModelPair, type RawAgentSnapshot,
   type SwitchLaunch,
 } from "@cairn/contract/fleet";
-import { agentKindAcceptsEffort } from "@cairn/contract";
+import { agentKindAcceptsEffort, type AgentPermissionMode } from "@cairn/contract";
 
 import {
   shownSwitch, type AgentIdentityRecord, type AgentIdentityStoreRead, type CancelSwitchOutcome, type ProcessIdentity,
@@ -13,6 +13,7 @@ import {
 } from "./agent-identities.ts";
 import { listedTuple, markFolders } from "./agent-identity-binder.ts";
 import type { ModelSwitchRefusal } from "./actions/claude-prompt-input.ts";
+import { museInFront } from "./muse-sessions.ts";
 import { geminiPair, sameGeminiPair } from "./gemini-session-launch.ts";
 import { CLAUDE_PERMISSION_MODES, isKeptClaudeMode, type KeptClaudeMode } from "./claude-mode.ts";
 import { readSettingsSource, type SettingsBypass } from "./claude-settings-launch.ts";
@@ -47,6 +48,7 @@ export type AgentSwitchDependencies = Readonly<{
   readMode(sessionId: string, processStartedAt?: number): Promise<string | undefined>;
   /** The mode the newest record of a Codex session says; undefined where none is read. */
   readCodexMode(sessionId: string): Promise<string | undefined>;
+  muse?: Readonly<{ mode(sessionId: string): Promise<AgentPermissionMode> }>;
   /** The route this machine recorded for a Gemini conversation; undefined is agy's own sign-in. Throws where unread. */
   geminiRoute(paneId: string, sessionId: string): ManagedRoute | undefined;
   /** What a model switch reads at its save; a connector without it saves none. */
@@ -240,17 +242,16 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   if (agents.filter((row) => listedTuple(row)?.value === sessionId).length > 1) throw refuse("launch-precondition-failed", WORDS.twoPanes);
   if (!agent.name) throw refuse("launch-precondition-failed", WORDS.unnamed);
   if (kind === "codex") requireRestartableCodex(payload, deps, records);
+  const muse = kind === "muse" ? requireRestartableMuse(payload, deps) : undefined;
   const info = await deps.processInfo(paneId);
-  const pid = agentProcessId(info);
-  const process = pid === undefined ? undefined : await deps.readBirth(pid);
-  if (process === undefined) throw refuse("launch-precondition-failed", WORDS.process);
+  const process = await switchProcess(deps, kind, info);
   const known = records.find((record) => sameConversation(record, sessionId));
   const { cwd, agentFolder } = markFolders(kind, agent, known?.attached);
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
   const launch = wanted === undefined ? undefined
     : await modelAim(deps, wanted.to, { kind, paneId, status: agent.agent_status, sessionId, info, startedAtMs: process.startedAtMs });
   const { permissionMode, mode, keptMode } = await switchModes(deps, payload,
-    { kind, info, startedAtMs: process.startedAtMs, cwd: agentFolder ?? cwd, recorded: known?.launchSettings?.permissionMode });
+    { kind, info, startedAtMs: process.startedAtMs, cwd: agentFolder ?? cwd, recorded: known?.launchSettings?.permissionMode }, muse);
   const route = kind === "gemini" ? geminiSavedRoute(deps, paneId, sessionId) : claudeRoute(kind, expectedRoute);
   return {
     cairnAgentId: deps.newAgentId(),
@@ -275,6 +276,16 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   };
 }
 
+async function switchProcess(deps: AgentSwitchDependencies, kind: SwitchKind, info: unknown): Promise<ProcessIdentity> {
+  const pid = kind === "muse" ? await museInFront(info, {}).catch((error: unknown) => {
+    deps.onError?.("Could not identify the foreground Muse", error);
+    throw deps.refuse("launch-precondition-failed", WORDS.process);
+  }) : agentProcessId(info);
+  const process = pid === undefined ? undefined : await deps.readBirth(pid);
+  if (process === undefined) throw deps.refuse("launch-precondition-failed", WORDS.process);
+  return process;
+}
+
 function claudeRoute(kind: SwitchKind, route: ManagedRoute | undefined): ManagedRoute | undefined {
   return kind === "claude" ? route : undefined;
 }
@@ -288,9 +299,18 @@ function requireRestartableCodex({ forRole, sessionId, launch }: Extract<AgentSw
   }
 }
 
+function requireRestartableMuse({ forRole, launch, paidKey }: Extract<AgentSwitchActionPayload, { step: "save" }>,
+  { muse, refuse }: AgentSwitchDependencies): NonNullable<AgentSwitchDependencies["muse"]> {
+  if (muse === undefined || forRole === true || launch !== undefined || typeof paidKey === "string") {
+    throw refuse("unsupported-action", WORDS.unsupported);
+  }
+  return muse;
+}
+
 /** The mode the switch starts in, and the one the record says the agent ran in before. */
 async function switchModes(deps: AgentSwitchDependencies, payload: Extract<AgentSwitchActionPayload, { step: "save" }>,
-  agent: Readonly<{ kind: SwitchKind; info: unknown; startedAtMs: number; cwd: string; recorded: "default" | "bypass" | undefined }>) {
+  agent: Readonly<{ kind: SwitchKind; info: unknown; startedAtMs: number; cwd: string; recorded: "default" | "bypass" | undefined }>,
+  muse: AgentSwitchDependencies["muse"]) {
   const { kind, info, startedAtMs, cwd, recorded } = agent;
   // A model switch and a restart for the role both keep the running mode, which only this machine reads.
   const running = payload.forRole === true || payload.launch !== undefined
@@ -299,6 +319,11 @@ async function switchModes(deps: AgentSwitchDependencies, payload: Extract<Agent
   if (permissionMode === undefined) throw deps.refuse("launch-precondition-failed", WORDS.modeUnread);
   // Asked once the mode is known, which for those two is only here.
   if (permissionMode === "bypass" && !deps.allowBypass) throw deps.refuse("launch-precondition-failed", WORDS.bypass);
+  if (muse !== undefined) {
+    const mode = await muse.mode(payload.sessionId);
+    if (mode === permissionMode) throw deps.refuse("launch-precondition-failed", WORDS.sameMode);
+    return { permissionMode, mode, keptMode: undefined };
+  }
   const mode = (payload.launch !== undefined || kind === "codex" ? permissionMode : undefined) ?? recorded
     ?? await unrecordedMode(deps, kind, payload.sessionId, info);
   return { permissionMode, mode, keptMode: running?.keptMode };
@@ -417,10 +442,10 @@ async function liveMode(deps: AgentSwitchDependencies, sessionId: string): Promi
   });
 }
 
-type SwitchKind = "claude" | "codex" | "gemini";
+type SwitchKind = "claude" | "codex" | "gemini" | "muse";
 
 function switchKind(listed: string | undefined): SwitchKind | undefined {
-  if (listed === "claude" || listed === "codex") return listed;
+  if (listed === "claude" || listed === "codex" || listed === "muse") return listed;
   return listed === "agy" ? "gemini" : undefined;
 }
 

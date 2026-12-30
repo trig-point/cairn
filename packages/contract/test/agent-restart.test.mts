@@ -133,3 +133,8 @@ void test("a saved switch crosses the uplink with a mode or a pair to start, and
     open_switches: [{ ...shown, pane_id: "w1:p1", terminal_id: "term-1", session_id: "session-1" }] });
   assert.deepEqual(list.event === "agent.list" && list.open_switches?.[0]?.launch, launch);
 });
+
+void test("the feed preserves the Muse permission switch offer", () => {
+  const offer = { type: "agent.feed.status", nodeId: "office-mac", status: "feed-available", museSwitch: true };
+  assert.deepEqual(parseServerMessage(offer), offer);
+});

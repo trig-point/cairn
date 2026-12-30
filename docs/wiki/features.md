@@ -281,7 +281,9 @@ pane can be another session's. So is a session whose pane was moved to another w
 through Cairn. Codex must run without its shared server (`codex --no-daemon`).
 
 Replies go to `--pane`, or to the pane in `HERDR_PANE_ID` once Cairn confirms that the command runs
-in it; with neither, the ask only alerts you.
+in it; if `HERDR_PANE_ID` is set (or the shell is a Claude background session) and cannot be
+confirmed, the post fails instead of falling back to alert-only. Outside a Claude background
+session, with neither `--pane` nor a nonblank `HERDR_PANE_ID`, the ask only alerts you.
 `--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See
 [Tracked work states](tracked-work-states.md).
 
@@ -593,7 +595,10 @@ ended starts `ended`, and `cairn lane starts clear <attempt-id> --machine <node>
 has not ended.
 
 After a reboot or a Herdr restart, Cairn starts the Claude, Codex and Gemini agents it has been following
-again, in their own panes and with their sessions. On Windows a Gemini agent waits while another agy runs
+again, in their own panes and with their sessions. On macOS, it also brings back Muse agents with
+their conversations and saved permission modes. Use `cairn lane resume --kind muse` to resume into an
+existing pane on macOS. On Linux and Windows, open the Muse conversation in a new pane.
+On Windows a Gemini agent waits while another agy runs
 that Cairn cannot tell apart, such as one you started yourself; it is listed as `another Gemini agent runs here`
 and starts once that agy has ended. Cairn cannot read the command line of an agy that runs as
 Administrator, so no Gemini agent starts until that one has ended. Do not open an agent's conversation with `/resume` in another agy while

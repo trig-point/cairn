@@ -50,7 +50,7 @@ import { LOCAL_RESUME_BUDGET_MS, LocalResumeRefusal, UnwrittenResumeFenceError, 
 import type { resumeClaudeInPane } from "../claude-resume-pane.ts";
 import { CodexProfileFileTooLargeError, codexPaneProbe, type CodexProfileLaunch } from "../codex-profile-launch.ts";
 import { foregroundShellVerdict } from "../environment-probe.ts";
-import { readSessionSettingsWithin, type SessionSettingsReader } from "../session-settings.ts";
+import { readSessionSettingsWithin, SESSION_READ_LIMIT_MS, type SessionSettingsReader } from "../session-settings.ts";
 import type { SettingsBypass } from "../claude-settings-launch.ts";
 import { claudeModeArgument, type KeptClaudeMode } from "../claude-mode.ts";
 import { agentProcessId, flagValues, foregroundProcessSummary, geminiProcessPermissionMode, harnessArgv, harnessCwd, programName, settingsFilePath } from "../launch-readback.ts";
@@ -210,6 +210,9 @@ import type {
 import { providerTupleValue, switchOpen } from "../agent-identities.ts";
 import { CodexThreadError, type OpenCodexThread } from "../codex-thread.ts";
 import type { MuseLaunch } from "../muse-launch-env.ts";
+import { isMuseSentence } from "../muse-restart.ts";
+import { museInFront } from "../muse-sessions.ts";
+import { museSessionLaunchReader, resolveMuseHome } from "../muse-session-launch.ts";
 import { MuseSessionError, type OpenMuseSession } from "../muse-session.ts";
 import {
   listedTupleOfAgentRecord,
@@ -232,6 +235,7 @@ import {
   readComposer,
   codexComposerRows,
   readDeliveryScreen,
+  readMuseScreen,
   readClaudeStopScreen,
   modelSwitchRefusal, type ModelSwitchRefusal, readGeminiSwitchScreen, readIdleEmptyComposer,
   readAgentInputLine,
@@ -489,6 +493,7 @@ export type ActionExecutorOptions = Readonly<{
   /** Present on macOS: what Muse processes show, since Herdr lists no Muse conversation. */
   museProof?: Readonly<{
     held(conversation: string): Promise<boolean | undefined>;
+    back?(processInfo: unknown, endpoint: string | undefined, timeoutMs: number, signal: AbortSignal): Promise<string | false | undefined>;
     paneRuns(processInfo: unknown): Promise<boolean | undefined>;
   }>;
   parentAssignment?: (event: Extract<RawFeedEvent, { event: "agent.list" }>, terminalId: string, parent: AgentParentLink | null, check: (committing?: boolean) => Promise<void>) => Promise<void>;
@@ -1178,7 +1183,7 @@ function unconfirmedPublisherCause(code: string, message: string): string {
   return code === "internal" ? "The relay reported an internal error" : `${code}: ${message}`;
 }
 
-type SwitchedKind = "claude" | "codex" | "gemini";
+type SwitchedKind = "claude" | "codex" | "gemini" | "muse";
 
 /** A resume whose folder is settled. */
 type PlacedResume = LocalResume & Readonly<{ cwd: string }>;
@@ -1189,6 +1194,7 @@ type LocalResumeAttempt = {
   choseDefault?: boolean;
   settings?: SavedLaunchSettings;
   permissionNotice?: "permission-defaulted" | "bypass-denied";
+  museEndpoint?: string;
   reply: (result: ConnectorActionReplyFrame) => void;
   asks?: true;
   paidRefused?: boolean;
@@ -1218,6 +1224,7 @@ function resumeRefusalLine(kind: LocalResume["kind"], reason: Extract<ConnectorA
   if ("cause" in reason && (reason.cause === SWITCH_WORDS.open || reason.cause === GATEWAYS_MOVING)) return reason.cause;
   if ("cause" in reason && (reason.cause === PAID_RECORD_UNREADABLE || reason.cause === PAID_NOT_THIS_AGENT
     || reason.cause?.startsWith("Paid key "))) return reason.cause;
+  if (kind === "muse" && "cause" in reason && isMuseSentence(reason.cause)) return reason.cause;
   if (kind === "gemini" && "cause" in reason && reason.cause !== undefined
     && (Object.values<string>(GEMINI_GATEWAY_REFUSALS).includes(reason.cause) || isGeminiModelUnlistedCause(reason.cause))) return reason.cause;
   if (reason.code === "gateway-unreachable") {
@@ -1338,6 +1345,7 @@ export class ActionExecutor {
   private readonly supportsStartRefusalCause: ActionExecutorOptions["supportsStartRefusalCause"];
   private readonly rosterMutation: ActionRosterMutation | undefined;
   private readonly museProof: ActionExecutorOptions["museProof"];
+  private readonly readMuseMode: ReturnType<typeof museSessionLaunchReader>;
   private readonly parentAssignment: ActionExecutorOptions["parentAssignment"];
   private readonly laneIdentity: LaneIdentityPort | undefined;
   private readonly seedTrust: ActionExecutorOptions["seedTrust"];
@@ -1504,6 +1512,8 @@ export class ActionExecutor {
     this.supportsStartRefusalCause = options.supportsStartRefusalCause;
     this.rosterMutation = options.rosterMutation;
     this.museProof = options.museProof;
+    this.readMuseMode = museSessionLaunchReader({ museHome: resolveMuseHome(options.environment), seeks: "mode",
+      limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS) });
     this.parentAssignment = options.parentAssignment;
     this.laneIdentity = options.laneIdentity;
     this.seedTrust = options.seedTrust;
@@ -1586,6 +1596,11 @@ export class ActionExecutor {
     return this.allowBypass ? "allowed" : "not-allowed";
   }
 
+  private servesMuseSwitch(): boolean {
+    return this.platform === "darwin" && this.museProof?.back !== undefined
+      && this.sessionLister !== undefined && this.supportedActions.has("agent.switch");
+  }
+
   /** A resume first checks that the conversation can be resumed, which needs the session reader. */
   public servesResume(): boolean {
     return this.sessionLister !== undefined;
@@ -1614,6 +1629,7 @@ export class ActionExecutor {
       reviewRoundCheckpoint: control && this.supportedActions.has("review-round.checkpoint"),
       reviewRoundWrite: control && this.supportedActions.has("review-round.write") && (this.reviewRoundWrite?.available?.() ?? true),
       supportsManagedStarts: this.supportedActions.has("agent.start.attempt"),
+      museSwitch: this.servesMuseSwitch() ? { museSwitch: true as const } : {},
       sourceHold: bulkMoveHold === undefined ? {} : { bulkMoveHold },
       observeManagedStarts: (generation: number | undefined, agents: readonly RawAgentSnapshot[]) => this.observeManagedStarts(generation, agents),
     };
@@ -1644,13 +1660,18 @@ export class ActionExecutor {
   }
 
   private async resumeRequestedPane(request: LocalResume, fence: number): Promise<void | LocalResumeNotice> {
-    const target = { ...request, sessionId: request.kind === "gemini" ? request.sessionId.toLowerCase() : request.sessionId,
+    if (request.kind === "muse" && this.museProof?.back === undefined) {
+      throw new LocalResumeRefusal("Muse pane resume is unavailable on this machine.", "reader-unavailable", true);
+    }
+    const cutoff = Deadline.after(Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), this.clock);
+    const target = { ...request, sessionId: request.kind === "gemini" || request.kind === "muse" ? request.sessionId.toLowerCase() : request.sessionId,
       cwd: request.cwd ?? await this.paneFolder(request.paneId) };
     const connection = this.currentLaunchConnection?.();
     if (!this.accepting || connection === undefined) {
       throw new LocalResumeRefusal("Connector resume is unavailable.", "not-connected", true);
     }
-    if ([...this.localResumes.values()].some(local => local.target.paneId === target.paneId)) {
+    if ([...this.localResumes.values()].some(local => local.target.paneId === target.paneId
+      || (target.kind === "muse" && local.target.kind === "muse" && local.target.sessionId === target.sessionId))) {
       throw new LocalResumeRefusal("Session resume refused (busy).", "busy", true);
     }
     const { link, generation } = connection;
@@ -1661,15 +1682,11 @@ export class ActionExecutor {
     const response = Promise.withResolvers<ConnectorActionReplyFrame>();
     const local: LocalResumeAttempt = { target, reply: response.resolve };
     this.localResumes.set(requestId, local);
-    let reply: ConnectorActionReplyFrame;
-    let unwritten: boolean;
     try {
-      if (target.duringUpgrade === true) await this.readUpgradeLaunch(local);
-      // Read before the request is built: the permission check and the launch flags come from it.
-      else await this.readRecordedLaunch(local);
+      const budgetMs = await this.prepareLocalResume(local, cutoff);
       this.receive({
         type: "connector.action.request", requestId, nodeId: this.nodeId, fence, daemonGeneration: generation,
-        budgetMs: Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
+        budgetMs, action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.startFolder ?? target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
           ...(target.launch === undefined
@@ -1681,9 +1698,38 @@ export class ActionExecutor {
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
       // Unset means receive() refused before admitting the action, so nothing was sent.
-      [reply, unwritten] = await Promise.all([response.promise, local.settledUnwritten ?? true]);
+      const [reply, unwritten] = await Promise.all([response.promise, local.settledUnwritten ?? true]);
+      return await this.checkLocalResumeReply(local, reply, unwritten, generation, cutoff);
     } finally {
       this.localResumes.delete(requestId);
+    }
+  }
+
+  private async prepareLocalResume(local: LocalResumeAttempt, cutoff: Deadline): Promise<number> {
+    const { target } = local;
+    if (target.kind === "muse") {
+      await this.readRecordedLaunch(local);
+      try {
+        local.settings = { ...local.settings, permissionMode: await this.readMuseResumeMode(target) };
+      } catch (error: unknown) {
+        if (!(error instanceof ActionRefusalError)) throw error;
+        throw new LocalResumeRefusal(error.message, error.code, true, false, false, false, false, error.startCause);
+      }
+      const remaining = Math.floor(cutoff.remainingMs());
+      if (remaining < 1) throw new LocalResumeRefusal("Session resume timed out before launch.", "budget-expired", true);
+      return remaining;
+    }
+    if (target.duringUpgrade === true) await this.readUpgradeLaunch(local);
+    else await this.readRecordedLaunch(local);
+    return Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS);
+  }
+
+  private async checkLocalResumeReply(local: LocalResumeAttempt, reply: ConnectorActionReplyFrame, unwritten: boolean,
+    generation: number, cutoff: Deadline): Promise<void | LocalResumeNotice> {
+    const { target } = local;
+    if (target.kind === "muse" && (reply.outcome === "ok" || reply.outcome === "unknown" || !unwritten)) {
+      if (await this.confirmMuseResume(local, generation, cutoff)) return resumeNotice(local);
+      throw new Error(withRecordWarning("Session resume is unconfirmed.", local));
     }
     if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) return resumeNotice(local);
     if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error(withRecordWarning("Session resume is unconfirmed.", local));
@@ -1695,6 +1741,47 @@ export class ActionExecutor {
       && DAEMON_NO_EFFECT_REFUSALS["agent.start"].get(reason.cause ?? "") === "daemon-refused";
     throw new LocalResumeRefusal(withRecordWarning(refusal, local), reason.code, unwritten, routeMissing, argumentsRefused, local.asks === true, local.paidRefused === true,
       "cause" in reason ? reason.cause : undefined);
+  }
+
+  private async confirmMuseResume(local: LocalResumeAttempt, generation: number, cutoff: Deadline): Promise<boolean> {
+    const { target, museEndpoint } = local;
+    const back = this.museProof?.back;
+    if (back === undefined || museEndpoint === undefined || cutoff.expired() || this.backgroundWork.signal.aborted) return false;
+    const budget = new AbortController();
+    const signal = AbortSignal.any([budget.signal, this.backgroundWork.signal]);
+    const cancelTimer = this.timer(() => budget.abort(), cutoff.remainingMs());
+    try {
+      return await Promise.race([
+        this.pollMuseResume(target, museEndpoint, back, generation, cutoff, signal),
+        abortedOrSettled(budget.signal, this.backgroundWork.signal).then(() => false),
+      ]);
+    } finally {
+      cancelTimer();
+      budget.abort();
+    }
+  }
+
+  private async pollMuseResume(target: PlacedResume, museEndpoint: string, back: NonNullable<NonNullable<ActionExecutorOptions["museProof"]>["back"]>,
+    generation: number, cutoff: Deadline, signal: AbortSignal): Promise<boolean> {
+    const params = { pane_id: target.paneId };
+    const bounds = () => ({ expectedGeneration: generation, deadline: cutoff, signal });
+    while (!cutoff.expired() && !signal.aborted) {
+      try {
+        const reply = await this.client.request(this.nodeId, "pane.get", params, "pane_info", bounds());
+        if (asOptionalRecord(reply.pane)?.terminal_id !== target.terminalId) return false;
+        const info = await this.client.request(this.nodeId, "pane.process_info", params, "pane_process_info", bounds());
+        const timeoutMs = Math.floor(cutoff.remainingMs());
+        if (timeoutMs < 1 || signal.aborted) return false;
+        if (await back(info.process_info, museEndpoint, timeoutMs, signal) === target.sessionId && !signal.aborted && !cutoff.expired()) {
+          const confirmed = await this.client.request(this.nodeId, "pane.get", params, "pane_info", bounds());
+          return !cutoff.expired() && asOptionalRecord(confirmed.pane)?.terminal_id === target.terminalId;
+        }
+      } catch (error: unknown) {
+        this.onDiagnostic("Muse resume proof unreadable.", error);
+      }
+      if (!cutoff.expired() && !signal.aborted) await this.waitForLaunchPoll(cutoff);
+    }
+    return false;
   }
 
   private async runCounted(entry: PendingAction): Promise<void> {
@@ -5587,6 +5674,8 @@ export class ActionExecutor {
       allowBypass: this.allowBypass,
       readMode: async (sessionId, startedAt) => await this.claudePermissionMode?.(sessionId, startedAt),
       readCodexMode: async (sessionId) => await this.codexPermissionMode?.(sessionId),
+      ...(this.servesMuseSwitch()
+        ? { muse: { mode: (sessionId: string) => this.committedMuseSwitchMode(sessionId) } } : {}),
       geminiRoute: (paneId, sessionId) => this.geminiSwitchRoute(paneId, sessionId),
       settingsBypass: async (argv, cwd) => await this.claudeSettingsBypass?.(argv, cwd) ?? "unread",
       // The words go as the cause too, which is what reaches the caller.
@@ -5670,6 +5759,7 @@ export class ActionExecutor {
     if (others.some((row) => row.agent_session?.agent === listed && row.agent_session.value === sessionId)) throw switchRefusal("twoPanes");
     if (gemini) await this.checkGeminiSwitch(entry, saved, cwd, name, owner.launchSettings);
     else if (codex) await this.checkCodexSwitch(entry, saved, cwd, name, owner);
+    else if (owner.agentKind === "muse") await this.checkMuseSwitch(entry, saved, cwd, name);
     else await this.checkSwitchRoute(entry, saved, cwd);
     // Outside the check below, so a refusal keeps its own reason before the session ends.
     if (owner.githubRepo === undefined) await this.githubWorktreeStep(() => this.withoutRepository());
@@ -5679,11 +5769,58 @@ export class ActionExecutor {
       await probeGitHubWorktree(cwd, this.githubLaneCommands, entry.abort.signal, owner.githubRepo, this.environment, true);
     });
     // agy's and Codex's own checks answer for their folder trust.
-    if (gemini || codex) return;
+    if (gemini || codex || owner.agentKind === "muse") return;
     const trust = await this.switchCheck("trust", async () => await this.seedTrust?.({
       kind: "claude", workingDirectory: cwd, permissionMode, checkOnly: true,
     }));
     if (trust !== "already-trusted" && trust !== "seeded") throw switchRefusal("trust");
+  }
+
+  private async checkMuseSwitch(entry: PendingAction, saved: SavedSwitch, workingDirectory: string, name: string): Promise<void> {
+    const { sessionId, permissionMode, home: { paneId } } = saved;
+    const proof = this.museProof;
+    if (!this.servesMuseSwitch() || proof?.back === undefined || saved.forRole === true || saved.launch !== undefined) {
+      throw switchRefusal("unsupported");
+    }
+    if (await this.committedMuseSwitchMode(sessionId) === permissionMode) throw switchRefusal("sameMode");
+    this.checkMuseBypass({ kind: "muse", name, paneId, workingDirectory, permissionMode, args: [] });
+    const payload: AgentStartActionPayload = { kind: "muse", name, paneId, workingDirectory, resumeSessionId: sessionId,
+      permissionMode, args: [] };
+    const resolved = await this.switchCheck("signIn", async () => await this.resolveStartRoute(null, entry, payload, true, false));
+    try {
+      const route = await this.switchCheck("signIn", () => this.museStartRoute(payload, true, () => resolved));
+      const verify = museLaunchCheck(route);
+      if (verify === undefined || route.muse === undefined) throw switchRefusal("signIn");
+      await this.switchCheck("signIn", async () => {
+        this.requireMusePaneSetup(route);
+        await this.checkAgentPresence(entry, "muse");
+        await verify();
+      });
+      const available = await this.switchCheck("conversationUnreadable", () => this.checkResume(entry,
+        { kind: "muse", sessionId, workingDirectory, gatewayRoute: undefined, muse: route.muse }));
+      if (!available) throw switchRefusal("conversationUnavailable");
+      const trust = await this.switchCheck("museTrust", async () => await this.seedTrust?.({
+        kind: "muse", workingDirectory, permissionMode, checkOnly: true,
+      }));
+      if (trust !== "already-trusted" && trust !== "seeded") throw switchRefusal("museTrust");
+      const endpoint = museGatewayEndpoint(route.muse);
+      const info = await this.switchCheck("process", async () => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
+        "pane_process_info", undefined, { readOnly: true })).process_info);
+      const matches = await this.switchCheck("process", async () => await proof.back?.(info, endpoint, museSwitchBudget(entry), entry.abort.signal));
+      if (matches === undefined) throw switchRefusal("process");
+      if (matches !== sessionId) throw switchRefusal("processChanged");
+      const held = await this.switchCheck("process", () => proof.held(sessionId));
+      if (held === undefined) throw switchRefusal("process");
+      if (!held) throw switchRefusal("processChanged");
+    } finally {
+      if (resolved.accepted) resolved.release?.();
+    }
+  }
+
+  private async committedMuseSwitchMode(sessionId: string): Promise<AgentPermissionMode> {
+    const { mode, cutOff, missing } = await this.switchCheck("modeUnread", () => this.readMuseMode({ sessionId }));
+    if (cutOff || missing || (mode !== "default" && mode !== "bypass")) throw switchRefusal("modeUnread");
+    return mode;
   }
 
   private async checkSwitchRoute(entry: PendingAction, saved: SavedSwitch, cwd: string): Promise<void> {
@@ -5939,61 +6076,73 @@ export class ActionExecutor {
   }
 
   private async sendSwitchEnd(entry: PendingAction, saved: SavedSwitch, dispatch: (deadlineAtMs?: number) => void): Promise<boolean | "endLate"> {
-    const { home, process: target, sessionId } = saved;
-    const { paneId, terminalId } = home;
+    const { home, process: target } = saved;
+    const { paneId } = home;
+    const kind = await this.switchedKind(saved);
     const windows = this.platform === "win32";
-    if (!windows && this.platform !== "darwin" && this.platform !== "linux") throw switchRefusal("unsupported");
+    if (kind === "muse" ? this.platform !== "darwin" : !windows && this.platform !== "darwin" && this.platform !== "linux") {
+      throw switchRefusal("unsupported");
+    }
     const readInfo = async () => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
       "pane_process_info", undefined, { readOnly: true })).process_info;
     const tree = windows ? await this.switchWindowsTree(entry, target, await this.switchCheck("tree", readInfo)) : undefined;
+    await this.checkSwitchEndTarget(entry, saved, kind, readInfo, tree);
+    const lastLookAtMs = await this.requireSwitchIdleAndEmpty(entry, saved, kind);
+    if (this.admit(entry).kind !== "ok") throw switchRefusal("waiting");
+    const deadlineAtMs = Math.min(lastLookAtMs + SWITCH_END_MAX_SCREEN_AGE_MS,
+      this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
+    const latestWriteAtMs = Math.min(this.wallClock().getTime() + entry.deadline.remainingMs() + SWITCH_END_MAX_SCREEN_AGE_MS,
+      saved.deadlineAtMs);
+    dispatch(tree === undefined && kind !== "codex" ? undefined : latestWriteAtMs);
+    entry.sent = true;
+    if (tree !== undefined && kind !== "muse") return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs, kind, latestWriteAtMs);
+    return kind === "codex" ? this.endSwitchByExit(entry, saved, kind, latestWriteAtMs)
+      : this.signalSwitchProcess(entry, target.pid, kind === "muse" ? "Muse" : "Claude");
+  }
+
+  private async checkSwitchEndTarget(entry: PendingAction, saved: SavedSwitch, kind: SwitchedKind,
+    readInfo: () => Promise<unknown>, tree: Awaited<ReturnType<ActionExecutor["switchWindowsTree"]>> | undefined): Promise<void> {
+    const { home, process: target, sessionId } = saved;
+    const { paneId, terminalId } = home;
     await this.resizesSettled(entry, paneId);
     const pane = asOptionalRecord((await this.switchCheck("paneUnread", () => this.requestDaemon(entry, "pane.get", { pane_id: paneId },
       "pane_info", undefined, { readOnly: true }))).pane);
     if (pane?.terminal_id !== terminalId) throw this.switchChanged(saved, "pane terminal other");
     if (pane.cwd !== home.cwd) throw this.switchChanged(saved, "pane folder other");
-    const kind = await this.switchedKind(saved);
-    const sessions = await this.switchCheck("process", async () => await this.switchSessions(kind, saved, pane));
+    const museInfo = kind === "muse" ? await this.switchCheck("process", readInfo) : undefined;
+    const sessions = await this.switchCheck("process", () => this.switchSessions(entry, kind, saved, pane, museInfo));
     const running = sessions?.get(target.pid);
     // Not read is not changed: only another session that was read is another conversation.
     if (sessions === undefined || running === undefined) throw switchRefusal("process");
     if (running !== sessionId) throw this.switchChanged(saved, `process conversation ${conversationKind(running, sessionId)}`);
     if ([...sessions].some(([pid, session]) => pid !== target.pid
       && (session === sessionId || tree?.targets.some((member) => member.pid === pid)))) throw switchRefusal("twoPanes");
-    const info = await this.switchCheck("process", readInfo);
+    const info = kind === "muse" ? museInfo : await this.switchCheck("process", readInfo);
     await this.checkSwitchPaidProcess(saved, kind, info);
     const birth = await this.switchCheck("process", async () => await this.startProcessReader?.readBirth(target.pid,
       { timeoutMs: entry.deadline.remainingMs(), signal: entry.abort.signal }));
     if (birth === undefined) throw switchRefusal("process");
     if (birth.startedAtMs !== target.startedAtMs) throw switchRefusal("processChanged");
     const finalInfo = await this.switchCheck("process", readInfo);
-    if (agentProcessId(finalInfo) !== target.pid || (tree !== undefined && asOptionalRecord(finalInfo)?.shell_pid !== tree.shellPid)) {
+    const finalPid = kind === "muse" ? await this.switchCheck("process", () => museInFront(finalInfo, {
+      signal: entry.abort.signal, timeoutMs: museSwitchBudget(entry),
+    })) : agentProcessId(finalInfo);
+    if (finalPid !== target.pid || (tree !== undefined && asOptionalRecord(finalInfo)?.shell_pid !== tree.shellPid)) {
       throw switchRefusal("processChanged");
     }
-    const lastLookAtMs = await this.requireSwitchIdleAndEmpty(entry, saved, kind);
-    if (this.admit(entry).kind !== "ok") throw switchRefusal("waiting");
-    const deadlineAtMs = Math.min(lastLookAtMs + SWITCH_END_MAX_SCREEN_AGE_MS,
-      this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
-    // Until then nobody else may call the end over. A key needs the action's time, and a hard end begun within it has its own limit.
-    const latestWriteAtMs = Math.min(this.wallClock().getTime() + entry.deadline.remainingMs() + SWITCH_END_MAX_SCREEN_AGE_MS,
-      saved.deadlineAtMs);
-    // Codex is asked to leave by typing on every machine, so its end has a last time to act too.
-    dispatch(tree === undefined && kind !== "codex" ? undefined : latestWriteAtMs);
-    entry.sent = true;
-    if (tree !== undefined) return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs, kind, latestWriteAtMs);
-    return kind === "codex" ? this.endSwitchByExit(entry, saved, kind, latestWriteAtMs) : this.signalSwitchClaude(entry, target.pid);
+    if (kind === "muse" && await this.committedMuseSwitchMode(sessionId) === saved.permissionMode) throw switchRefusal("sameMode");
   }
 
   private async checkSwitchPaidProcess(saved: SavedSwitch, kind: SwitchedKind, info: unknown): Promise<void> {
     const account = this.switchPaidAccount(saved);
-    // A Gemini agent holds no paid key of its own.
-    const seenKey = kind === "gemini" ? null
+    const seenKey = kind === "gemini" || kind === "muse" ? null
       : await this.switchCheck("paidUnreadable", () => Promise.resolve((kind === "codex" ? codexPaidKey : claudePaidKey)(info)));
     if (seenKey === undefined) throw switchRefusal(kind === "codex" ? "codexLaunchUnreadable" : "launchUnreadable");
     if (seenKey !== account) throw switchRefusal("paidChanged");
   }
 
   private async endSwitchTreeOnWindows(entry: PendingAction, saved: SavedSwitch,
-    targets: readonly WindowsProcessIdentity[], deadlineAtMs: number, kind: SwitchedKind, latestWriteAtMs: number): Promise<boolean | "endLate"> {
+    targets: readonly WindowsProcessIdentity[], deadlineAtMs: number, kind: Exclude<SwitchedKind, "muse">, latestWriteAtMs: number): Promise<boolean | "endLate"> {
     const { process: target } = saved;
     // A killed Claude leaves the pane's terminal in its own input modes, so on Windows it is first asked to leave.
     if (this.wallClock().getTime() >= deadlineAtMs) {
@@ -6111,12 +6260,20 @@ export class ActionExecutor {
     const stored = await this.identities?.read();
     if (stored?.kind !== "ok") throw switchRefusal("unreadable");
     const kind = stored.records.find((record) => record.switch?.id === id)?.agentKind;
-    return kind === "codex" || kind === "gemini" ? kind : "claude";
+    if (kind === "claude" || kind === "codex" || kind === "gemini" || kind === "muse") return kind;
+    throw switchRefusal("unsupported");
   }
 
   /** The conversation the checked process holds. Codex names none, so what Herdr lists in the pane stands for it. */
-  private async switchSessions(kind: SwitchedKind, saved: SavedSwitch,
-    pane: Record<string, unknown>): Promise<ReadonlyMap<number, string> | undefined> {
+  private async switchSessions(entry: PendingAction, kind: SwitchedKind, saved: SavedSwitch,
+    pane: Record<string, unknown>, info: unknown): Promise<ReadonlyMap<number, string> | undefined> {
+    if (kind === "muse") {
+      if (this.platform !== "darwin" || this.museProof?.back === undefined) throw switchRefusal("unsupported");
+      const bounds = { timeoutMs: museSwitchBudget(entry), signal: entry.abort.signal };
+      const pid = await museInFront(info, bounds);
+      const held = await this.museProof.back(info, undefined, bounds.timeoutMs, bounds.signal);
+      return pid !== undefined && typeof held === "string" ? new Map([[pid, held]]) : undefined;
+    }
     if (kind === "gemini") return await this.geminiSwitchSessions(saved, () => Promise.resolve(pane));
     if (kind === "claude") return await this.switchClaudeSessions?.();
     const listed = asOptionalRecord(pane.agent_session)?.value;
@@ -6194,8 +6351,8 @@ export class ActionExecutor {
     }
   }
 
-  private signalSwitchClaude(entry: PendingAction, pid: number): boolean {
-    if (this.signalProcessTerm(pid, "Claude") === "sent") return true;
+  private signalSwitchProcess(entry: PendingAction, pid: number, label: "Claude" | "Muse"): boolean {
+    if (this.signalProcessTerm(pid, label) === "sent") return true;
     entry.sent = false;
     return false;
   }
@@ -6229,6 +6386,10 @@ export class ActionExecutor {
       const reply = await this.requestDaemon(entry, "pane.read",
         { pane_id: paneId, source: "visible", lines: maxPaneReadLines("visible"), format: "ansi" }, "pane_read", undefined, { readOnly: true });
       const text = requireText(requireRecord(reply.read, "pane.read read"), "text", "pane.read read");
+      if (kind === "muse") {
+        const state = readMuseScreen(text);
+        return state === "empty" ? "ready" : state === "working" ? "busy" : "input";
+      }
       if (kind === "codex") return readCodexSwitchScreen(text);
       return kind === "gemini" ? readGeminiSwitchScreen(text) : readIdleEmptyComposer(text);
     });
@@ -6831,7 +6992,7 @@ export class ActionExecutor {
   /** A resume in a pane takes the gateway, except on a machine known to use its own logins; an upgrade always does. */
   private resumeNeedsGateway(local: LocalResume | undefined, kind: string): boolean {
     if (local === undefined) return false;
-    return local.duringUpgrade === true || kind === "gemini" || this.ownSignIn?.() !== true;
+    return local.duringUpgrade === true || kind === "gemini" || kind === "muse" || this.ownSignIn?.() !== true;
   }
 
   private async checkStartRoute(entry: PendingAction, payload: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>["payload"],
@@ -7088,7 +7249,9 @@ export class ActionExecutor {
     const route = await resolveRoute();
     if (!route.accepted) throw launchRouteRefusal(route, restoring);
     // Without its settings Muse would start on whatever sign-in the machine holds.
-    if (route.muse === undefined) throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["route-missing"]);
+    if (route.muse === undefined || route.childEnv !== undefined || (restoring && museLaunchCheck(route) === undefined)) {
+      throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["route-missing"]);
+    }
     assertManagedRoute(route.managedRoute, payload.expectedRoute);
     return route;
   }
@@ -7195,6 +7358,21 @@ export class ActionExecutor {
     local.choseDefault = record.defaultModeSession === local.target.sessionId;
     local.ranHere = ranInPane(record, stored, local.target.paneId, this.identities?.herdrSession);
     if (record.launchSettings !== undefined) local.settings = record.launchSettings;
+  }
+
+  private async readMuseResumeMode(target: PlacedResume): Promise<AgentPermissionMode> {
+    const reading = await this.readMuseMode(target).catch((error: unknown) => {
+      this.onDiagnostic("Muse permission mode unreadable.", error);
+      throw new ActionRefusalError("launch-precondition-failed", "Muse permission mode is unreadable.");
+    });
+    if (reading.missing) throw new ActionRefusalError("session-not-found", "Muse session log is missing.");
+    if (reading.cutOff) throw new ActionRefusalError("busy", "Muse permission check is still running.", "mode change pending");
+    if (reading.mode === "unread") throw new ActionRefusalError("launch-precondition-failed", "Muse permission mode is unreadable.");
+    if (reading.mode === undefined) throw new ActionRefusalError("launch-precondition-failed", "Muse has no saved permission mode.");
+    if (reading.mode === "bypass" && target.permissionMode === "default" && target.switchId === undefined) {
+      throw new ActionRefusalError("launch-precondition-failed", "Change this conversation to Ask-me in Muse before resuming it in that mode.");
+    }
+    return target.permissionMode ?? reading.mode;
   }
 
   private async readUpgradeLaunch(local: LocalResumeAttempt): Promise<void> {
@@ -7558,8 +7736,13 @@ export class ActionExecutor {
     }
     // Claude's option: agy prints its usage and exits on it.
     const named = request.payload.kind === "claude" ? namedClaudeMode(this.localResumes.get(request.requestId)) : undefined;
-    const defaultFlags = named === undefined ? [] : ["--permission-mode", claudeModeArgument(named)];
-    const permissionFlags = permissionMode === "bypass" ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
+    const local = this.localResumes.get(request.requestId)?.target;
+    const museDefault = local?.kind === "muse" && local.switchId !== undefined && local.permissionMode === "default";
+    const defaultFlags = museDefault ? ["--permission-profile", ":ask-me"]
+      : named === undefined ? [] : ["--permission-mode", claudeModeArgument(named)];
+    // Muse 1.5.5 reopens a conversation with its committed mode.
+    const musePlain = local?.kind === "muse" && local.permissionMode === undefined;
+    const permissionFlags = permissionMode === "bypass" && !musePlain ? bypassLaunchFlags(request.payload.kind) : defaultFlags;
     if (permissionFlags === undefined) {
       throw new ActionRefusalError("invalid-payload", `harness ${request.payload.kind} has no bypass mode`);
     }
@@ -7849,8 +8032,8 @@ export class ActionExecutor {
       const flags = [...routeFlags, ...request.payload.args, ...harnessFlags];
       const run = this.carryGeminiTrust(request, withCheckRule(request.payload, flags, resume), trustSeeded);
       trustSeeded = run.trustSeeded;
-      // A kind with no trust step (not-applicable) resumes as a fresh start would; Claude's case was refused above.
-      if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted" && trustSeeded !== "not-applicable") {
+      if ((local?.duringUpgrade === true || local?.unasked === true) && trustSeeded !== "seeded" && trustSeeded !== "already-trusted"
+        && (request.payload.kind === "muse" || trustSeeded !== "not-applicable")) {
         this.noteAsks(request.requestId);
         throw new ActionRefusalError("not-authorized", "Resume workspace trust could not be confirmed.");
       }
@@ -7921,6 +8104,7 @@ export class ActionExecutor {
     const { name, kind, paneId, attempt } = request.payload;
     this.requireMusePaneSetup(route);
     const verifyMuse = museLaunchCheck(route);
+    this.noteMuseEndpoint(request.requestId, route.muse);
     const startEnvironment = { ...this.startEnvironment(entry, request.payload), ...route.muse?.env };
     const announce = resumeSessionId === undefined;
     const receipt = managedStartReceipt(request.payload, identity, resumeSessionId, trustSeeded, repo);
@@ -7963,6 +8147,12 @@ export class ActionExecutor {
     const result = await this.writeFallbackStart(entry, request, launch, { args: unaskedArgs ?? args, firstArgs: launchArgs }, resumeSessionId, fallback, verifyMuse ?? probe?.verify);
     if (kind === "claude") this.onDiagnostic(noHookTrustBypass("Claude launch").message);
     return { result, unmarked: true };
+  }
+
+  private noteMuseEndpoint(requestId: string, muse: MuseLaunch | undefined): void {
+    const resume = this.localResumes.get(requestId);
+    if (resume?.target.kind !== "muse" || muse === undefined) return;
+    resume.museEndpoint = museGatewayEndpoint(muse);
   }
 
   /** A Muse start's settings reach it through the pane's shell, which only the lane setup can type. */
@@ -9061,6 +9251,10 @@ export class ActionExecutor {
     return this.platform === "win32" && launcher.kind === "gemini";
   }
 
+  private startAttemptsFor(requestId: string): StartAttempts | undefined {
+    return this.localResumes.get(requestId)?.target.kind === "muse" ? undefined : this.startAttempts;
+  }
+
   private async writeManagedStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     method: "agent.start" | "pane.send_input", write: Readonly<{ params: Readonly<Record<string, unknown>>;
       terminalId?: string | undefined; receipt?: Parameters<StartAttempts["consumeStart"]>[4] | undefined;
@@ -9068,7 +9262,7 @@ export class ActionExecutor {
       retry?: Readonly<{ fallback: FallbackStartWrite; expired(): boolean }> | undefined; onWritten(): void }>) {
     const { name, paneId, attempt } = request.payload;
     const { requestId, daemonGeneration } = request;
-    const store = this.startAttempts;
+    const store = this.startAttemptsFor(requestId);
     const consume = attempt === undefined ? undefined
       : () => store!.consumeStart(attempt.id, daemonGeneration, paneId, attempt.terminalId, write.receipt!);
     // Read before this start is journaled, so it can never read itself as the earlier launch.
@@ -9129,11 +9323,30 @@ export class ActionExecutor {
       await this.checkLocalResumePane(entry, local);
       await verifyRoute?.();
       await this.requireConversationFree(local);
+      if (local.kind === "muse" && entry.request.action === "agent.start") {
+        await this.requireSameMuseMode(local, entry.request.payload.permissionMode);
+      }
     } };
   }
 
+  private async requireSameMuseMode(local: PlacedResume, planned: AgentPermissionMode | undefined): Promise<void> {
+    const current = await this.readMuseResumeMode(local);
+    if (current === "bypass" && !this.allowBypass) {
+      throw new ActionRefusalError("bypass-not-allowed", "This machine's config does not allow bypass.");
+    }
+    if (current !== planned) throw new ActionRefusalError("busy", "Muse permission mode changed before launch.", "mode change pending");
+  }
+
   private async requireConversationFree(local: PlacedResume): Promise<void> {
-    if (local.stillFree !== undefined && !await local.stillFree()) {
+    if (local.kind === "muse") {
+      const free = local.stillFree === undefined
+        ? await this.museProof?.held(local.sessionId).then((held) => held === undefined ? undefined : !held)
+        : await local.stillFree();
+      if (free === undefined) throw new ActionRefusalError("session-live", MUSE_UNCHECKED_REFUSALS.resume, MUSE_UNCHECKED_REFUSALS.resume);
+      if (!free) throw new ActionRefusalError("session-live", "The Muse conversation is already running.");
+      return;
+    }
+    if (local.stillFree !== undefined && await local.stillFree() !== true) {
       throw new ActionRefusalError("source-held", "The conversation is open in another agy.");
     }
   }
@@ -9494,7 +9707,8 @@ export class ActionExecutor {
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
-      ...(this.museProof === undefined || this.platform !== "darwin" ? {} : { museHeld: this.museProof.held }),
+      ...(this.museProof === undefined || (this.platform !== "darwin" && this.museProof.back === undefined)
+        ? {} : { museHeld: this.museProof.held }),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
       assertRunnable: () => this.assertRunnable(entry),
       refuse: (code, message) => new ActionRefusalError(code, message,
@@ -11089,6 +11303,19 @@ function withCheckRule({ kind, name }: AgentStartActionPayload, flags: readonly 
 /** The early route also answers for Muse; only Gemini's own, or a gateway launch, counts for the Gemini steps. */
 function geminiStartOutcome<Route extends Readonly<{ childEnv?: unknown }>>(kind: string, early: Route | undefined): Route | undefined {
   return early?.childEnv === undefined && kind !== "gemini" ? undefined : early;
+}
+
+function museSwitchBudget(entry: PendingAction): number {
+  const timeoutMs = Math.floor(entry.deadline.remainingMs());
+  if (timeoutMs < 1 || entry.abort.signal.aborted) throw switchRefusal("process");
+  return timeoutMs;
+}
+
+function museGatewayEndpoint(muse: MuseLaunch): string {
+  const option = muse.flags.indexOf("--base-url");
+  const endpoint = option < 0 ? undefined : muse.flags[option + 1];
+  if (!endpoint || endpoint.startsWith("-")) throw geminiLaunchRefused(MUSE_GATEWAY_REFUSALS["route-missing"]);
+  return endpoint;
 }
 
 /** Run before each write of a Muse start, a retry after a busy pane included. */

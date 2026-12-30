@@ -386,6 +386,10 @@ export class LivePermissionModeReader {
     return await this.#options.codex?.readFresh(sessionId);
   }
 
+  public async muse(sessionId: string): Promise<LivePermissionMode | undefined> {
+    return await this.#options.readMuse?.(sessionId);
+  }
+
   public async claudeSettingsBypass(argv: readonly string[], cwd: string): Promise<SettingsBypass> {
     return await this.#options.readClaudeSettingsBypass?.(argv, cwd) ?? "unread";
   }

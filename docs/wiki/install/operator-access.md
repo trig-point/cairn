@@ -15,9 +15,20 @@ email. Use `--overwrite` to replace it with a different address.
 
 A host without Cloudflare Access signs your browser in itself.
 
-1. On the host computer, run `cairn open`. Your browser opens and is signed in.
+1. On the host computer, run `cairn open`.
 2. If no browser opens, open the printed address on the host computer and enter the printed code
    within 60 seconds. A code works once.
+
+On a single-computer install without a web address, a new browser asks you to
+verify with your fingerprint, Windows Hello, or PIN if you set up a key.
+You only answer once per sign-in. A browser already signed in keeps its session
+when Cairn updates.
+
+If you lose the key, run `cairn open --recover-key` on the host, then choose
+**Replace key**. You can sign in with the new key after 24 hours. Run
+`cairn open` again then. A browser that is already signed in shows the
+pending replacement and can cancel it.
+Use the original key to confirm cancellation.
 
 Programs running under your computer account can request a sign-in code too.
 Open pages show new local sign-ins. Choose **End it** to stop one.
