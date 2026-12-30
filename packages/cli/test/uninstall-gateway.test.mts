@@ -632,8 +632,8 @@ async function keptHost(fixture: Fixture) {
   return { ...gateway, docker: keepingDocker(gateway), keys, logins };
 }
 
-type WslFailure = "create" | "start" | "confirm" | "distribution" | "linux" | "endpoint" | "notes" | "manifest" | "readback" | "old removal";
-async function wslKeepFixture(fixture: Fixture, failure?: WslFailure, contextShape: "array" | "object" = "array") {
+type WslFailure = "create" | "start" | "register reply lost" | "register failed readback" | "confirm" | "distribution" | "linux" | "endpoint" | "notes" | "manifest" | "manifest cleanup" | "readback" | "old removal";
+async function wslKeepFixture(fixture: Fixture, failure?: WslFailure, contextShape: "array" | "object" = "array", processImage = "wsl.exe") {
   const gateway = await keptHost(fixture);
   const name = "kept-model-gateways-wsl", oldName = "cairn-wsl-holder", distro = "Ubuntu Gateway";
   const socket = "unix:///run/synthetic-docker-socket";
@@ -659,7 +659,10 @@ async function wslKeepFixture(fixture: Fixture, failure?: WslFailure, contextSha
     run: (program, args) => {
       if (program.endsWith("tasklist.exe")) {
         events.push("read child");
-        return Promise.resolve({ exitCode: 0, stdout: `"wsl.exe","${problem === "confirm" ? 77 : 42}","Console","1","1 K"\r\n`, stderr: "" });
+        const processes = [["wsl.exe", 77], [processImage, problem === "confirm" ? 78 : 42]] as const;
+        const filter = args[args.indexOf("/FI") + 1];
+        const rows = processes.filter(([image]) => !args.includes("/FI") || filter === `IMAGENAME eq ${image}`);
+        return Promise.resolve({ exitCode: 0, stdout: rows.map(([image, pid]) => `"${image}","${pid}","Console","1","1 K"\r\n`).join(""), stderr: "" });
       }
       assert.equal(program, spec.program);
       if (args[0] === "--exec") {
@@ -696,6 +699,8 @@ async function wslKeepFixture(fixture: Fixture, failure?: WslFailure, contextSha
           exists = true;
           running = true;
           events.push("start");
+          if (problem === "register reply lost") return Promise.reject(new Error("registration reply lost"));
+          if (problem === "register failed readback") return Promise.resolve({ outcome: "failed", name, step: "read-back", message: "registration readback failed" });
           return Promise.resolve({ outcome: "registered", name, path: launcherPath, definitionPath: launcherPath });
         },
         inspect: (_target, detail) => Promise.resolve(exists
@@ -732,9 +737,11 @@ async function wslKeepFixture(fixture: Fixture, failure?: WslFailure, contextSha
       commitWithoutReplacing: async (source: string, target: string) => {
         await operations.commitWithoutReplacing(source, target);
         assert.equal(target, join(folder, "kept.json"));
-        if (problem === "manifest") throw new ConfigPublicationError("unconfirmed", "manifest write failed after publication");
+        if (problem === "manifest" || problem === "manifest cleanup") throw new ConfigPublicationError("unconfirmed", "manifest write failed after publication");
         if (problem === "readback") await writeFile(join(folder, "teamclaude-ca.pem"), "different CA");
       },
+      removeFile: (path: string) => problem === "manifest cleanup" && path === join(folder, "kept.json")
+        ? Promise.reject(new Error("destination still in use")) : operations.removeFile(path),
     },
   };
   const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
@@ -804,6 +811,22 @@ void test("WSL uninstall leaves the old task and prints the failed handover step
   });
 });
 
+void test("WSL uninstall rolls back the new holder when task registration loses its reply or readback", async () => {
+  for (const problem of ["register reply lost", "register failed readback"] as const) await sandbox(async (fixture) => {
+    const wsl = await wslKeepFixture(fixture, problem);
+    await assert.rejects(wsl.replay(), /registration (?:reply lost|readback failed)/u);
+    assert.equal(wsl.oldExists(), true);
+    assert.equal(wsl.neutralExists(), false);
+    assert.deepEqual(wsl.events, ["register", "start", "roll back neutral"]);
+  });
+});
+
+void test("WSL uninstall accepts wslhost in the replacement task job when Linux confirms the holder", async () => sandbox(async (fixture) => {
+  const wsl = await wslKeepFixture(fixture, undefined, "array", "wslhost.exe");
+  await wsl.replay();
+  assert.deepEqual(wsl.events, ["register", "start", "read child", "read linux", "remove old"]);
+}));
+
 void test("WSL uninstall rolls back a newly registered holder when notes, manifest or readback fail", async () => {
   for (const [failure, detail] of [["notes", "notes write failed"], ["manifest", "manifest write failed"], ["readback", "could not be read back"]] as const) await sandbox(async (fixture) => {
     const wsl = await wslKeepFixture(fixture, failure);
@@ -838,6 +861,20 @@ void test("WSL uninstall preserves the saved holder on failed confirmation and r
   assert.equal((await wsl.replay()).earlier, true);
   assert.equal(wsl.oldExists(), false);
   assert.equal(wsl.events.filter(event => event === "register").length, 1);
+}));
+
+void test("WSL uninstall can retry after unconfirmed publication leaves a valid kept manifest", async () => sandbox(async (fixture) => {
+  const wsl = await wslKeepFixture(fixture, "manifest cleanup");
+  await assert.rejects(wsl.replay(), /Could not discard the kept manifest: destination still in use/u);
+  assert.equal(wsl.oldExists(), true);
+  assert.equal(wsl.neutralExists(), false);
+  const path = join(wsl.folder, "kept.json");
+  const saved = await readFile(path, "utf8");
+  wsl.setProblem();
+  assert.equal((await wsl.replay()).earlier, true);
+  assert.equal(wsl.oldExists(), false);
+  assert.equal(wsl.neutralExists(), true);
+  assert.equal(await readFile(path, "utf8"), saved);
 }));
 
 void test("WSL uninstall accepts a singleton Docker context object as well as the one-item array", async () => sandbox(async (fixture) => {

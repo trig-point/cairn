@@ -27,7 +27,8 @@ void test("Windows leftovers report the neutral WSL task unless its kept folder 
   const name = "kept-model-gateways-wsl", folder = join(home, ".kept-model-gateways");
   const manifestPath = join(folder, "kept.json"), launcherName = `${name}.ps1`;
   const launcherPath = win32.join(folder, launcherName);
-  const command = win32.join(folder, "task-host.exe"), args = `"${launcherPath}"`;
+  const hostName = `cairn-task-host-${"a".repeat(64)}.exe`;
+  const command = win32.join(folder, hostName), args = `"${launcherPath}"`;
   const action = { command, arguments: args };
   const check = (actions: unknown = [action], profile = home) => windowsRunning(JSON.stringify({
     tasks: [{ path: "\\", name, actions }],
@@ -51,6 +52,8 @@ void test("Windows leftovers report the neutral WSL task unless its kept folder 
   await writeFile(join(folder, "remove.txt"), "task removal");
   assert.deepEqual(await check(), leftover);
   await writeFile(join(folder, "teamclaude-ca.pem"), ca);
+  assert.deepEqual(await check(), leftover);
+  await writeFile(join(folder, hostName), "task host");
   assert.deepEqual(await check(), []);
   assert.deepEqual(await check(action), []);
   assert.deepEqual(await check([action, action]), leftover);

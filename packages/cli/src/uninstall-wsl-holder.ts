@@ -92,10 +92,10 @@ async function confirmTask(runtime: KeptWslRuntime, manager: ReturnType<KeptWslR
       || !windowsTaskAssetHealthy(task.definitions, task.assetHealth)) throw new Error(`could not verify task ${KEPT_WSL_TASK}`);
     if (task.running && task.processIds !== undefined) {
       // Scheduler can report Running while only the launcher has started.
-      const listing = await runtime.run(win32.join(win32.dirname(program), "tasklist.exe"), ["/FI", "IMAGENAME eq wsl.exe", "/FO", "CSV", "/NH"], signal);
+      const listing = await runtime.run(win32.join(win32.dirname(program), "tasklist.exe"), ["/FO", "CSV", "/NH"], signal);
       if (listing.exitCode !== 0) throw new Error("could not check the task's WSL process");
       const pids = listing.stdout.split(/\r?\n/u).flatMap((line) => {
-        const pid = /^"wsl\.exe","(\d+)",/iu.exec(line.trim())?.[1];
+        const pid = /^"wsl(?:host)?\.exe","(\d+)",/iu.exec(line.trim())?.[1];
         return pid === undefined ? [] : [Number(pid)];
       });
       if (!signal.aborted && task.processIds.some((pid) => pids.includes(pid)) && await linuxHolderRunning(runtime, program, docker.distribution, signal)) {
@@ -115,8 +115,15 @@ async function startTask(manager: ReturnType<KeptWslRuntime["manager"]>, spec: S
     if (existing !== undefined && (!existing.isFile() || (await readFile(launcher.path, "utf8")).replace(/^\uFEFF/u, "") !== launcher.text)) {
       throw new Error(`the launcher for ${KEPT_WSL_TASK} differs`);
     }
-    const result = await manager.register(spec);
-    if (result.outcome !== "registered") throw new Error("message" in result ? result.message : `could not register task ${KEPT_WSL_TASK}`);
+    const result = await manager.register(spec).catch(async cause => {
+      await rollBackTask(manager, expected, cause);
+      throw cause;
+    });
+    if (result.outcome !== "registered") {
+      const cause = new Error("message" in result ? result.message : `could not register task ${KEPT_WSL_TASK}`);
+      if (result.outcome === "failed") await rollBackTask(manager, expected, cause);
+      throw cause;
+    }
     return true;
   }
   if (current.status !== "present" || !isDeepStrictEqual(enabledTaskDefinitions(current.definitions), expected)
@@ -131,6 +138,9 @@ async function rollBackTask(manager: ReturnType<KeptWslRuntime["manager"]>, expe
   try {
     const current = await manager.inspect(TARGET);
     if (current.status === "absent") return;
+    if (current.status !== "present" || !isDeepStrictEqual(enabledTaskDefinitions(current.definitions), expected)) {
+      throw new Error(`could not verify ownership of ${KEPT_WSL_TASK}`);
+    }
     const removed = await manager.remove(TARGET, expected);
     if (removed.outcome !== "removed" || (await manager.inspect(TARGET)).status !== "absent") {
       throw new Error("message" in removed ? removed.message : `could not confirm removal of ${KEPT_WSL_TASK}`);

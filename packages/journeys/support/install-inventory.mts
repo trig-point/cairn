@@ -144,17 +144,18 @@ type KeptManifestReading = {
   wslHolder?: { name?: unknown; distribution?: unknown; socket?: unknown; definitions?: readonly KeptDefinitionReading[] };
 };
 
-function matchesKeptAction(definition: string, task: WindowsTaskRow): boolean {
+function keptActionCommand(definition: string, task: WindowsTaskRow): string | undefined {
   const value = task.actions;
   const actions: readonly unknown[] = Array.isArray(value) ? value : value !== null && typeof value === "object" ? [value] : [];
-  if (actions.length !== 1) return false;
+  if (actions.length !== 1) return undefined;
   const action = actions[0] as WindowsTaskAction | undefined;
   const read = (field: string) => {
     const prefix = `Task/Actions/Exec/${field}=`;
     const line = definition.split("\n").find((entry) => entry.startsWith(prefix));
     return line === undefined ? undefined : Buffer.from(line.slice(prefix.length), "base64").toString("utf8");
   };
-  return typeof action?.command === "string" && action.command === read("Command") && typeof action.arguments === "string" && action.arguments === read("Arguments");
+  return typeof action?.command === "string" && action.command === read("Command") && typeof action.arguments === "string" && action.arguments === read("Arguments")
+    ? action.command : undefined;
 }
 
 async function validKeptWslFolder(home: string, running: WindowsTaskRow): Promise<boolean> {
@@ -172,8 +173,15 @@ async function validKeptWslFolder(home: string, running: WindowsTaskRow): Promis
     if (holder?.name !== KEPT_WSL_TASK.slice(1) || typeof holder.distribution !== "string" || holder.distribution.trim() !== holder.distribution
       || holder.distribution === "" || /["\p{Cc}]/u.test(holder.distribution)
       || typeof holder.socket !== "string" || !/^unix:\/\/\/[^"\p{Cc}]+$/u.test(holder.socket)
-      || task?.path !== `windows-task:${KEPT_WSL_TASK}` || typeof task.text !== "string" || !matchesKeptAction(task.text, running)
+      || task?.path !== `windows-task:${KEPT_WSL_TASK}` || typeof task.text !== "string"
       || launcher?.path !== win32.join(folder, launcherName) || typeof launcher.text !== "string" || launcher.text === "") return false;
+    const command = keptActionCommand(task.text, running);
+    if (command === undefined) return false;
+    if (command !== "powershell.exe") {
+      const host = win32.basename(command);
+      if (!/^cairn-task-host-[0-9a-f]{64}\.exe$/u.test(host) || command.toLowerCase() !== win32.join(folder, host).toLowerCase()
+        || !(await lstat(join(folder, host))).isFile()) return false;
+    }
     const launcherPath = join(folder, launcherName);
     if (!(await lstat(launcherPath)).isFile() || (await readFile(launcherPath, "utf8")).replace(/^\uFEFF/u, "") !== launcher.text) return false;
     for (const file of manifest.files!) {
