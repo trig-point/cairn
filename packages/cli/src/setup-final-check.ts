@@ -26,6 +26,7 @@ export interface SetupFinalOptions {
   /** Keeps printing the elapsed time where there is no terminal, for a run nobody answers. */
   heartbeat?: boolean;
   clock?: Pick<AdmissionClock, "now" | "schedule">;
+  onReport?: (report: SetupPlaneReport) => void;
 }
 /** Replaceable in tests; production reads and protects the real folder. */
 type ProbeFolderAccess = Readonly<{ inspect?: typeof inspectNativeFile; protect?: typeof protectPrivateDirectory }>;
@@ -136,6 +137,7 @@ export async function runSetupPlaneProbe(context: SetupContext<SetupCheckMachine
       () => { endLine(); progress?.write(`cairn: waiting up to ${SETUP_TOOL_REPORT_WAIT_MS / 1_000}s for the machines' tool reports\n`); })),
       options.machine === undefined ? [context.answers.nodeId, context.answers.destination.hostNodeId] : [options.machine]);
     for (const notice of report.notices ?? []) options.print(notice);
+    options.onReport?.(report);
     if (!report.ok) {
       failure = failureLine(report.failure);
       options.print(failure);

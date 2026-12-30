@@ -15,6 +15,7 @@ Each task is one pull request and one Linear ticket, named at the start of the t
 - [x] 2.4 CAI-7697: The documentation pages that exist match what the product does today
 - [ ] 2.5 CAI-7347: Cairn's README says what is true today
 - [x] 2.6 CAI-7761: Release notes tell a user what changed for them
+- [ ] 2.7 CAI-7939: One documentation page lists every Cairn command and MCP tool, and who may use it: you, the director, an orchestrator or a lane
 
 ## Keel
 
@@ -31,7 +32,8 @@ Each task is one pull request and one Linear ticket, named at the start of the t
     { "task": "2.3", "ticket": "CAI-7696", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.4", "ticket": "CAI-7697", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.5", "ticket": "CAI-7347", "noPr": null, "dependsOn": ["2.2"], "complexity": "standard", "gate": "none" },
-    { "task": "2.6", "ticket": "CAI-7761", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" }
+    { "task": "2.6", "ticket": "CAI-7761", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
+    { "task": "2.7", "ticket": "CAI-7939", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```

@@ -409,15 +409,17 @@ void test("behind the shared process of a Mac host the pane is not checked, and 
 });
 
 void test("the usage read sends no pane ID and returns the summary, then the snapshot whole", async context => {
-	const sidecar = await host(context, () => usageReply(JSON.stringify(SNAPSHOT)));
+	const snapshot: UsageSnapshot = {...SNAPSHOT, resetNews: {si: "read", when: "unread", announced: ["codex"]}};
+	const sidecar = await host(context, () => usageReply(JSON.stringify(snapshot)));
 	const {call} = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "orchestrator"});
 	const answer = await call(USAGE);
 	assert.equal(answer.isError, false);
 	const lines = answer.text.split("\n");
 	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
-	assert.deepEqual(JSON.parse(lines.at(-1)!), SNAPSHOT);
+	assert.match(answer.text, /Codex reset announced · WhenAIReset not read · Data from SI Resets: https:\/\/si-resets.com\//u);
+	assert.deepEqual(JSON.parse(lines.at(-1)!), snapshot);
 	const request = sidecar.connections[0]?.frames.at(-1);
-	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true});
+	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true, resetNews: true});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
 });
 

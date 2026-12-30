@@ -16,6 +16,7 @@ type PlaceRoot = HostStateRoot | "home";
 export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
 /** Appended to the host's state path. */
+export const RESET_NEWS_SUFFIX = ".reset-news.sqlite";
 export const PULL_REQUEST_AGENTS_SUFFIX = ".pull-request-agents.sqlite";
 export const MERGE_READINESS_ANSWERS_TABLE = "merge_readiness_answers";
 export const REVIEW_ADMISSION_DIRECTORY = "review-admission";
@@ -73,6 +74,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "tracked-work", root: "fleet", path: ".tracked-work", kind: "sqlite", after: "refuses" },
   { name: "operator-asks", root: "fleet", path: ".operator-asks", kind: "sqlite", after: "refuses" },
   { name: "operator-rulings", root: "fleet", path: ".operator-rulings", kind: "sqlite", after: "refuses" },
+  { name: "reset-news", root: "fleet", path: RESET_NEWS_SUFFIX, kind: "sqlite", after: "kept" },
   { name: "director-inbox", root: "fleet", path: ".director-inbox.sqlite", kind: "sqlite", after: "refuses" },
   // The agent still has the text and can hand it in again, and a hand-in must not stop a way back.
   { name: "workflow-changes", root: "fleet", path: ".workflow-changes.sqlite", kind: "sqlite", after: "stays" },

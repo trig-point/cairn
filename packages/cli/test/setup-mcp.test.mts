@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mock, test } from "node:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
-import { loginShellAgent } from "../../../test-support/agent-cli.mts";
+import { loginShellAgent, writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { launchFixture } from "./support/corpus-launch-fixture.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS as ceiling } from "./support/backup-hang-ceiling.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
@@ -31,7 +31,9 @@ mock.module("../src/setup-tool-process.ts", { namedExports: { ...toolProcess, ca
 } } });
 const { readClaudeCorpusDefinition } = await import("../src/mcp-install.ts");
 const { claudeTarget, readRegistrationRecord, saveRegistrationRecord } = await import("../src/mcp-registration-record.ts");
-const { cairnShaped, setupMcpSteps, repointStaleMcpRegistrations } = await import("../src/setup-mcp.ts");
+const { cairnShaped, missingMcpRegistrationWarnings, setupMcpSteps, repointStaleMcpRegistrations: repointRegistrations } = await import("../src/setup-mcp.ts");
+const repointStaleMcpRegistrations = (...args: Parameters<typeof repointRegistrations>) =>
+  repointRegistrations(args[0], args[1], args[2], args[3], command => Promise.resolve({ found: false, command, absent: true, detail: "fixture CLI absent" }));
 const { withLoggedServiceCommands } = await import("../src/setup-command-runner.ts");
 const signal = new AbortController().signal;
 const options = { timeout: ceiling };
@@ -175,17 +177,20 @@ const NEW_WINDOWS = { nodePath: "C:\\tools\\node-v22.23.4\\node.exe", serverPath
 
 let claudeProject = process.cwd();
 while (!existsSync(join(claudeProject, ".git")) && dirname(claudeProject) !== claudeProject) claudeProject = dirname(claudeProject);
-/** A fake agent CLI holding one registration that Claude persists in `.claude.json`, so `remove` and `add` change what `list` and the file report. */
+/** A fake agent CLI with separate storage for Claude and Codex. */
 async function registrationFixture(platform: "linux" | "win32" | "darwin", agent: "claude" | "codex", host: typeof NEW_POSIX) {
   const sample = await fixture();
   await writeFile(sample.paths.configPath, JSON.stringify({ ...sample.raw, connector: { ...sample.raw.connector, corpusMcpHost: host } }));
   const selected = { ...sample.context, platform, answers: { ...sample.context.answers, agents: [agent] } };
   const environment = selected.environment.XDG_CONFIG_HOME === undefined ? {} : { XDG_CONFIG_HOME: selected.environment.XDG_CONFIG_HOME };
   let registered: Launch | undefined;
-  const state = { scope: "user" as "user" | "local", calls: [] as (readonly string[])[], failAdd: false, get registered() { return registered; }, set registered(value: Launch | undefined) {
-    registered = value;
+  const saveClaude = (value: Launch | undefined) => {
     const servers = value === undefined ? {} : { "cairn-corpus": value };
     writeFileSync(join(sample.home, ".claude.json"), JSON.stringify(state.scope === "user" ? { mcpServers: servers } : { projects: { [claudeProject]: { mcpServers: servers } } }));
+  };
+  const state = { scope: "user" as "user" | "local", calls: [] as (readonly string[])[], failAdd: false, get registered() { return registered; }, set registered(value: Launch | undefined) {
+    registered = value;
+    if (agent === "claude") saveClaude(value);
   } };
   const run: Parameters<typeof setupMcpSteps>[0] = (_context, called, args) => Promise.resolve(reply(called, args));
   const reply = (called: string, args: readonly string[]) => {
@@ -203,7 +208,7 @@ async function registrationFixture(platform: "linux" | "win32" | "darwin", agent
     state.registered = { command: args[separator + 1]!, args: args.slice(separator + 2), env: Object.fromEntries(written) };
     return response("");
   };
-  return { sample, selected, environment, state, run, step: setupMcpSteps(run).find(candidate => candidate.id === `setup-mcp-${agent}`)! };
+  return { sample, selected, environment, state, saveClaude, run, step: setupMcpSteps(run).find(candidate => candidate.id === `setup-mcp-${agent}`)! };
 }
 
 void test("a registration naming an earlier release or Node is repointed to the installed ones", options, async context => {
@@ -240,8 +245,6 @@ void test("a registration pins an own XDG_STATE_HOME, adds it to an earlier one 
       assert.deepEqual(state.registered, pinned);
     }
     state.registered = { ...launch, env: environment };
-    // The fake CLI mirrors every registration into `.claude.json`, so Codex's run needs it removed.
-    if (agent === "codex") await rm(join(sample.home, ".claude.json"));
     assert.deepEqual(await repointStaleMcpRegistrations(own, signal, run), [agent]);
     assert.deepEqual(state.registered, pinned);
     state.registered = { ...launch, env: { ...environment, XDG_STATE_HOME: "/elsewhere" } };
@@ -261,6 +264,7 @@ void test("an upgrade repoints only a stale registration and leaves macOS Claude
     const { sample, selected, environment, state, run } = await registrationFixture(platform, agent, host);
     context.after(sample.cleanup);
     state.registered = { ...registered, env: environment };
+    if (agent === "codex") assert.equal(existsSync(join(sample.home, ".claude.json")), false);
     assert.deepEqual(await repointStaleMcpRegistrations(selected, signal, run), repointed);
     assert.deepEqual(state.registered, repointed.length === 0 ? { ...registered, env: environment } : { command: host.nodePath, args: [host.serverPath], env: environment });
     // Install runs the repoint in its own process; the receipt run its record opens ends there too (CAI-3781).
@@ -355,11 +359,11 @@ void test("a failed repoint names each agent, call, exit code and error without 
     [() => { throw new Error("Tool command timed out"); }, `codex MCP remove failed: Tool command timed out\n${earlier}`],
     [() => response(""), "codex MCP read-back does not match. Expected release /new/release, found /old/release. It still names the earlier release."],
   ] as const) {
-    const { sample, selected, environment, state, run } = await registrationFixture("linux", "codex", NEW_POSIX);
+    const { sample, selected, environment, state, saveClaude, run } = await registrationFixture("linux", "codex", NEW_POSIX);
     context.after(sample.cleanup);
     state.registered = { ...old, env: environment };
     const scoped = { ...selected, environment: { ...selected.environment, EXAMPLE_TOKEN: "synthetic-env-value" } };
-    // Claude reads the same saved entry and its remove fails first, so Codex must still be tried.
+    saveClaude({ ...old, env: environment });
     const failing: typeof run = (called, agent, args, cancel) => agent === "claude" ? Promise.resolve(response("", 1, "claude broke"))
       : args[1] === "list" ? run(called, agent, args, cancel) : Promise.resolve().then(fail);
     await assert.rejects(repointStaleMcpRegistrations(scoped, signal, failing), (error: Error & { agents?: readonly string[] }) => {
@@ -371,8 +375,6 @@ void test("a failed repoint names each agent, call, exit code and error without 
   const { sample, selected, environment, state } = await registrationFixture("linux", "codex", NEW_POSIX);
   context.after(sample.cleanup);
   state.registered = { ...old, env: environment };
-  // Without a Claude entry the first call is Codex's first read, so a swallowed cancel would show here.
-  await rm(join(sample.home, ".claude.json"));
   await assert.rejects(repointStaleMcpRegistrations(selected, signal, () => Promise.reject(new SetupCancelled())), SetupCancelled);
 });
 
@@ -389,7 +391,6 @@ void test("a registration that cannot be read is named without failing, and a fa
     const printed: string[] = [];
     const failing: typeof run = (called, agent, args, cancel) => agent === "codex" && args[1] === "list" && ++reads === unreadable
       ? Promise.resolve(response("", 1, "no config")) : agent === "claude" ? Promise.resolve(response("")) : run(called, agent, args, cancel);
-    await rm(join(sample.home, ".claude.json"));
     assert.deepEqual(await repointStaleMcpRegistrations(selected, signal, failing, text => { printed.push(text); }), repointed);
     assert.deepEqual(printed, [line]);
   }
@@ -414,7 +415,9 @@ void test("an upgrade says nothing about an agent CLI that is not installed, and
     ["registered but its CLI is not found", undefined, true, undefined, []],
     ["Gemini's earlier entry without agy", undefined, false, undefined, [/^gemini MCP registration skipped: gemini MCP add failed: .*did not find agy\nIt still names the earlier release\./u]],
     ["installed and unreadable", "process.exit(1);", false, undefined, [new RegExp(`^${unread}codex MCP read-back failed \\(exit 1\\)`, "u")]],
-    ["lookup failed", undefined, false, undefined, [new RegExp(`^${unread}.*lookup failed \\(exit 3\\)`, "u")]],
+    // Test contract corrected because: CAI-7936 reports CLI lookup failures for all installed-agent checks.
+    ["lookup failed", undefined, false, undefined, [new RegExp(`^${unread}.*lookup failed \\(exit 3\\)`, "u"),
+      /^Warning: Could not check whether Claude Code is installed\.$/u, /^Warning: Could not check whether Gemini is installed\.$/u]],
   ] as const) {
     const { sample, selected, environment, state } = await registrationFixture("linux", "claude", NEW_POSIX);
     context.after(sample.cleanup);
@@ -435,7 +438,7 @@ void test("an upgrade says nothing about an agent CLI that is not installed, and
     }
     const scoped = { ...selected, environment: { ...selected.environment, ...agent.environment, CODEX_HOME: codexHome && join(sample.home, codexHome) } };
     const printed: string[] = [];
-    const work = repointStaleMcpRegistrations(scoped, signal, undefined, line => { printed.push(line); });
+    const work = repointRegistrations(scoped, signal, undefined, line => { printed.push(line); });
     if (claudeEntry) await assert.rejects(work, { agents: ["claude"], message: /^claude MCP remove failed: .*did not find claude\nIt still names the earlier release\./u });
     else assert.deepEqual(await work, [], label);
     assert.equal(printed.length, printedLines.length, label);
@@ -512,9 +515,7 @@ void test("setup writes no default XDG_CONFIG_HOME, a Windows install repoint ke
     context.after(sample.cleanup);
     const label = JSON.stringify({ platform, agent, configured, registeredEnv, serverPath, via });
     if (via === "setup") assert.equal((await runSetupSteps([step], scoped, { print: () => undefined })).exitCode, written === "conflict" ? 1 : 0, label);
-    // The fake CLI mirrors every registration into `.claude.json`, so it goes to leave Claude with no entry to repoint.
     else {
-      await rm(join(sample.home, ".claude.json"));
       assert.deepEqual(await repointStaleMcpRegistrations(scoped, signal, run), written === "conflict" ? [] : [agent], label);
     }
     const rewritten = written === "omitted" || written === "default";
@@ -559,10 +560,13 @@ async function geminiFixture(content?: string) {
   if (content !== undefined) await writeFile(file, content);
   const context = { ...sample.context, environment: { ...sample.context.environment, USERPROFILE: sample.home }, answers: { ...sample.context.answers, agents: ["gemini" as const] } };
   const configHome = context.environment.XDG_CONFIG_HOME!, launch = { command: process.execPath, args: [sample.serverPath], env: { XDG_CONFIG_HOME: configHome }, disabled: false };
-  const calls: (readonly string[])[] = [], lines: string[] = [];
+  const calls: (readonly string[])[] = [], codexCalls: (readonly string[])[] = [], lines: string[] = [];
   const run: Parameters<typeof setupMcpSteps>[0] = (_context, agent, args) => {
     // An upgrade also asks Codex.
-    if (agent === "codex") return Promise.resolve(response("[]"));
+    if (agent === "codex") {
+      codexCalls.push(args);
+      return Promise.resolve(response("[]"));
+    }
     assert.equal(agent, "gemini");
     calls.push(args);
     const text = existsSync(file) ? readFileSync(file, "utf8") : "", saved = JSON.parse(text || "{}") as { mcpServers?: Record<string, unknown> };
@@ -574,9 +578,59 @@ async function geminiFixture(content?: string) {
   };
   const setup = () => runSetupSteps(setupMcpSteps(run), context, { print: line => lines.push(line) });
   const add = ["mcp", "add", "--env", `XDG_CONFIG_HOME=${configHome}`, "cairn-corpus", "--", process.execPath, sample.serverPath];
-  return { sample, context, file, launch, calls, lines, run, setup, add };
+  return { sample, context, file, launch, calls, codexCalls, lines, run, setup, add };
 }
 const OTHER_SERVER = { command: "/usr/bin/true", env: { MADE_UP_KEY: "made-up-value" }, unknownField: 1 };
+
+void test("registration warnings distinguish an absent CLI from an unsuccessful lookup", options, async context => {
+  const world = await geminiFixture("");
+  context.after(world.sample.cleanup);
+  const warnings = (absent: boolean) => missingMcpRegistrationWarnings(world.context, signal, ["gemini"],
+    command => Promise.resolve({ found: false, command, ...(absent ? { absent: true as const } : { timedOut: true as const }), detail: "lookup timed out" }));
+  assert.deepEqual(await warnings(true), []);
+  assert.deepEqual(await warnings(false), ["Warning: Could not check whether Gemini is installed."]);
+});
+
+void test("Windows drive paths can produce a missing Gemini registration warning", options, async context => {
+  const world = await geminiFixture("");
+  context.after(world.sample.cleanup);
+  const windows = { platform: "win32" as const, environment: { HOME: world.sample.home, Path: "C:\\Fixture\\bin" } };
+  const paths: string[] = [];
+  const warnings = await missingMcpRegistrationWarnings(windows, signal, ["gemini"], undefined, path => {
+    paths.push(path);
+    return Promise.resolve(path === "C:\\Fixture\\bin\\agy.cmd");
+  });
+  assert.ok(paths.includes("C:\\Fixture\\bin\\agy.cmd"));
+  assert.match(warnings.join("\n"), /Gemini lacks cairn-corpus/u);
+});
+
+void test("update warns about installed Gemini without the corpus registration and leaves agent configs alone", options, async context => {
+  const world = await geminiFixture();
+  context.after(world.sample.cleanup);
+  const home = world.sample.home, shell = join(home, "login-shell");
+  const windows = process.platform === "win32";
+  if (windows) await writeFile(join(home, "agy.cmd"), "@exit /b 1\r\n");
+  else {
+    await writeFixtureLoginShell(shell, 'export PATH="$HOME"');
+    await writeFile(join(home, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  }
+  const claude = join(home, ".claude.json"), codex = join(home, ".codex", "config.toml");
+  await mkdir(dirname(codex), { recursive: true });
+  await writeFile(claude, "{}");
+  await writeFile(codex, "[mcp_servers]\n");
+  const selected = { ...world.context, answers: { ...world.context.answers, agents: ["claude", "codex"] as const },
+    environment: { ...world.context.environment, ...(windows ? { Path: home } : { SHELL: shell, PATH: home }) } };
+  for (const content of ["", JSON.stringify({ mcpServers: { "aws-mcp": OTHER_SERVER } })]) {
+    await writeFile(world.file, content);
+    world.lines.length = 0;
+    world.codexCalls.length = 0;
+    assert.deepEqual(await repointRegistrations(selected, signal, world.run, line => world.lines.push(line)), []);
+    assert.deepEqual(world.codexCalls, [["mcp", "list", "--json"]]);
+    assert.ok(world.lines.some(line => line.includes("Gemini") && line.includes("cairn-corpus") && line.includes("cairn setup")), world.lines.join("\n"));
+    assert.deepEqual(await Promise.all([world.file, claude, codex].map(file => readFile(file, "utf8"))), [content, "{}", "[mcp_servers]\n"]);
+    assert.deepEqual(world.calls, []);
+  }
+});
 
 void test("setup gives a chosen Gemini the tools once, repoints an earlier release's entry and writes no receipt line that the release before can't read", options, async context => {
   for (const before of ["no file", "an empty file", "another server", "an earlier release", "an upgrade"]) {

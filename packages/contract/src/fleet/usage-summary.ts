@@ -1,3 +1,4 @@
+import { RESET_NEWS_SOURCES, resetNewsText } from "./provider-account-usage.ts";
 import type { GeminiAccountUsage, GeminiKeyUsage, GeminiUsage, GeminiUsageWindow } from "./gemini-usage.ts";
 import type { PlaneUsageWindow, UsageProviderState, UsageSnapshot } from "./provider-account-usage.ts";
 
@@ -185,11 +186,13 @@ function geminiLines(gemini: GeminiUsage | undefined, now: number, format: Forma
 }
 
 /** One line per provider at the left edge, then its accounts indented, then the zone. Times are in `timeZone`, by default the reader's. */
-export function usageSummary({ providers: { claude, codex }, gemini }: UsageSnapshot, now: number, timeZone?: string): string {
-  if (claude.status === "unconfigured" && codex.status === "unconfigured" && (gemini?.status ?? "not-installed") === "not-installed") {
+export function usageSummary({ providers: { claude, codex }, gemini, resetNews }: UsageSnapshot, now: number, timeZone?: string): string {
+  if (claude.status === "unconfigured" && codex.status === "unconfigured" && (gemini?.status ?? "not-installed") === "not-installed" && resetNews === undefined) {
     return NO_GATEWAY;
   }
   const format = timeFormat(now, timeZone);
   return [...providerLines("Claude", claude, now, format), ...providerLines("Codex", codex, now, format), ...geminiLines(gemini, now, format),
+    ...(resetNews === undefined ? [] : [[resetNewsText(resetNews),
+      ...Object.values(RESET_NEWS_SOURCES).map(source => `Data from ${source.name}: ${source.url}`)].join(" · ")]),
     `Times: ${zoneName(now, timeZone)}`].join("\n");
 }

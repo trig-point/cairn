@@ -248,20 +248,17 @@ export class GitHubAppRoutes {
         return live() ? replySettings(reply, 200, body) : replySettings(reply, SIGN_IN.code, SIGN_IN.body);
       },
       change: async (change, context) => {
-        const { code, body } = await this.#change(change, context, verifier?.localSignIn === true);
+        const { code, body } = await this.#change(change, context);
         replySettings(context.response, code, body);
       },
     });
     return true;
   }
 
-  async #change(change: GitHubAppChange, context: SettingsChangeContext, localSignIn: boolean): Promise<Reply> {
+  async #change(change: GitHubAppChange, context: SettingsChangeContext): Promise<Reply> {
     context.signal.throwIfAborted();
     if (!context.live()) return SIGN_IN;
-    if (change.operation === "begin") {
-      if (localSignIn && change.kind === "workflow-push") return refusal(403, "Needs a web address");
-      return this.#begin(change, context);
-    }
+    if (change.operation === "begin") return this.#begin(change, context);
     if (change.operation === "finish") return this.#finish(change.state, change.code, context.request.headers.origin ?? "", context.live);
     return this.#remove(change.appId, context.live);
   }
