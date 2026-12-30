@@ -1095,7 +1095,7 @@ void test("only the herdr track passes restart consent and gates on the agents",
 /** Stands in for the Windows reads and children of a run, and records what it was asked to run in order. */
 type FakeOptions = {
   releaseUsers?: number | Error; served?: string; unhealthy?: string; notStopped?: string; notStarted?: string; endsWhileAwaited?: string; startedMeanwhile?: string; startedByInstall?: string; startFails?: Error;
-  child?: (args: string[]) => ChildResult | undefined; herdrWentBack?: true; left?: () => number;
+  child?: (args: string[]) => ChildResult | undefined; restoreAdmission?: ChildResult; herdrWentBack?: true; left?: () => number;
   updateState?: string; tasks?: Record<string, string>;
 };
 function stopAnswer(script: string, env: Record<string, string>, options: FakeOptions, disabled: Set<string>, clock: number) {
@@ -1168,6 +1168,10 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       }
       if ([0, 3, 4, 5].includes(install.code)) installed = args[0]!.includes(`cairn-${target}`) || args[0] === "bin.js" ? target : rollback;
       return Promise.resolve({ code: install.code, stdout: "", timedOut: false, stderr: install.stderr ?? "" });
+    },
+    restoreAdmission: (_paths, bin, _release, backup) => {
+      children.push([bin, "host-state", "check-restore", backup]);
+      return Promise.resolve(options.restoreAdmission ?? { code: 0, stdout: "Host-state restore can begin\n", timedOut: false });
     },
     loopbackRead: () => Promise.resolve({ served: options.served ?? installed, health: installed === options.unhealthy ? "unhealthy" : "ok" }),
     pause: (ms) => { clock += ms; return Promise.resolve(); },
@@ -1707,6 +1711,17 @@ void test("at sign-in a missing stop list falls back to the matching archived go
   assert.deepEqual([after.code, after.events], [0, [`stop ${cairnOnly}`, "host-state restore", `start ${allTasks}`]]);
 });
 
+void test("a move refusal at sign-in leaves the restore pending and stops no tasks", async (context) => {
+  const { paths } = await cutOff(context, "files", true);
+  const after = fakeIo({ code: 0 }, { restoreAdmission: {
+    code: 1, stdout: "", timedOut: false, stderr: "Gateways are moving to next.\n",
+  } });
+  assert.equal(await runner.scheduledUpdate(paths, false, after.io), 1);
+  assert.ok(existsSync(planOf(paths)));
+  assert.ok(!after.events.some(event => event.startsWith("stop ") || event.startsWith("start ") || event === "host-state restore"));
+  assert.match(reasonsIn(paths).join("\n"), /Gateways are moving to next/u);
+});
+
 void test("a restore that a restart of Windows cut off goes on at sign-in, with the new release's own command, and the old release starts", async (context) => {
   assert.equal(runner.RESTORE_PLAN_FILE, /PLAN_FILE = "([^"]+)"/u.exec(readFileSync(new URL("../packages/cli/src/host-state.ts", import.meta.url), "utf8"))?.[1]);
   // While the restore switches the tasks off, some still run and some are off already.
@@ -1715,7 +1730,10 @@ void test("a restore that a restart of Windows cut off goes on at sign-in, with 
     const { paths, resume } = await cutOff(context, step, receiptStays);
     const after = await resume({ ...step === undefined ? { tasks: halfOff } : {}, child: (args) => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; } });
     assert.equal(after.code, 0, step);
-    assert.deepEqual(after.children, [["bin.js", "host-state", "restore", join(planOf(paths), "..")]], "never with --replace-changed");
+    assert.deepEqual(after.children, [
+      ["bin.js", "host-state", "check-restore", join(planOf(paths), "..")],
+      ["bin.js", "host-state", "restore", join(planOf(paths), "..")],
+    ], "checks the move before stopping, then restores without --replace-changed");
     assert.deepEqual(after.events, [`stop ${cairnOnly}`, "host-state restore", `start ${allTasks}`], step);
     const receipt = receiptOf(paths);
     assert.deepEqual([receipt.outcome, receipt.restored?.at(-1)], ["ROLLED-BACK", "Cairn was started again."], step);

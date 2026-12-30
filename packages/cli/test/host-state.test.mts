@@ -17,6 +17,8 @@ import { serializeConfig } from "@cairn/contract/config-writer";
 import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, MERGE_READINESS_ANSWERS_TABLE, unlistedHostState } from "@cairn/contract/host-state-list";
 import { takeReservationLock } from "@cairn/critic-harness";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
+import { recordOpenMove } from "@cairn/contract/host-record";
+import { readRunningInstall } from "@cairn/host-service";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
 import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
@@ -1478,3 +1480,16 @@ cases.push(suite.test("the command follows the config's own places and the relea
 
 await Promise.all(cases);
 }));
+
+void test("Windows host-state restore refuses after a move checks the locks", async (context) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-restore-move-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const environment = { HOME: root, USERPROFILE: root, XDG_STATE_HOME: join(root, "state"), XDG_CONFIG_HOME: join(root, "config") };
+  await recordOpenMove({ role: "gateways", machine: "next", previousMachine: "old", by: "operator", how: "button" }, environment);
+  assert.equal(await readRunningInstall(environment, "darwin"), undefined);
+  const lines: string[] = [];
+  const print = (line: string) => lines.push(line);
+  assert.equal(await runHostStateCommand(["restore", join(root, "missing")], { environment, platform: "win32", repositoryRoot: root, warn: print, print }), 1);
+  assert.match(lines.join("\n"), /Gateways are moving to next/u);
+  assert.equal(await readRunningInstall(environment, "darwin"), undefined);
+});
