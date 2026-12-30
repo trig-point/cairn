@@ -2193,6 +2193,8 @@ export const trackedWorkDirectorRequestSchema = zod.object({
     "projects": zod.array(zod.string().min(1)).optional(),
     "limit": zod.number().int().optional(),
     "operatorFromRound": zod.number().int().optional(),
+  }).strict(), zod.object({
+    "action": zod.literal("move-status"),
   }).strict()]),
 }).strict();
 export const trackedWorkDirectorResultSchema = zod.object({
@@ -2262,6 +2264,38 @@ export const trackedWorkDirectorResultSchema = zod.object({
         }).strict()]).nullable(),
       }).strip().nullable(),
     }).strip(),
+  }).strict(), zod.object({
+    "kind": zod.literal("move-status"),
+    "reading": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("journal"),
+      "id": zod.string().min(1),
+      "direction": zod.enum(["forward", "back"]),
+      "end": zod.enum(["completed", "went-back"]).nullable(),
+      "step": zod.string().min(1).nullable(),
+      "since": zod.string().min(1),
+      "next": zod.string().min(1).nullable(),
+      "reason": zod.string().min(1).nullable(),
+      "recordProblem": zod.object({
+        "path": zod.string().min(1),
+        "reason": zod.string().min(1),
+      }).strip().optional(),
+    }).strict(), zod.object({
+      "kind": zod.literal("damaged"),
+      "path": zod.string().min(1),
+      "reason": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("record"),
+      "role": zod.enum(["host", "gateways"]),
+      "number": zod.number().int().min(1),
+      "machine": zod.string().min(1),
+      "previousMachine": zod.string().min(1).nullable(),
+      "outcome": zod.enum(["open", "started"]),
+      "since": zod.string().min(1),
+      "detail": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "detail": zod.string().min(1),
+    }).strict()]),
   }).strict(), zod.object({
     "kind": zod.literal("machines"),
     "machines": zod.array(zod.object({

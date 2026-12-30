@@ -203,6 +203,8 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 		case "paid-agents": return line(JSON.stringify(result.agents));
 		case "board-setting": return line(JSON.stringify(result.setting));
 		case "machines": return line(JSON.stringify(result.machines));
+		case "move-status": return {...line(JSON.stringify(result.reading)),
+			...(result.reading.kind === "damaged" || (result.reading.kind === "journal" && result.reading.recordProblem !== undefined) ? {isError: true as const} : {})};
 		case "error": return failure(result.code);
 	}
 }
@@ -250,7 +252,7 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 }
 
 export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) => {
-	const lost = ["board-setting", "directed-crews", "paid-agents", "machines"].includes(operation.action) ? "no-answer" : "unconfirmed";
+	const lost = ["board-setting", "directed-crews", "paid-agents", "machines", "move-status"].includes(operation.action) ? "no-answer" : "unconfirmed";
 	const answerWith = operation.action === "machines" ? machinesAnswer : (reply: ServerMessage) => answer(reply, lost);
 	return askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), answerWith, lost, change, options);
 };
@@ -1178,6 +1180,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"nodeId is given where two machines share a name.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "machines"}, {undoable: true}, options));
+	registrar.registerTool("role_move_read", {
+		roles: ROLES,
+		title: "Read a move",
+		description: "Reads the host's move journal and record. Returns the move's current step, when it began, the next step, direction and reason. " +
+			"If the detailed journal is elsewhere, returns the active move recorded on the host. A damaged file is reported with its reason.",
+		annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
+	}, () => askHost({action: "move-status"}, {undoable: true}, options));
 	registrar.registerTool("tracked_work_board_setting_read", {
 		roles: ROLES,
 		title: "Read which projects the board works out next steps for",

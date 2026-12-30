@@ -10,6 +10,8 @@ import {AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CL
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
 import {buildMemberInstallConfig} from "@cairn/contract/install-config";
+import {recordFirstHost, recordOpenMove, resolveHostRecordPaths} from "@cairn/contract/host-record";
+import {openProgramRun, programRunProgress, removeProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun} from "@cairn/contract/program-run";
 import {trackedWorkSummarySchema} from "@cairn/contract/tracked-work-page";
 import {trackedWorkSamplePage} from "@cairn/contract/tracked-work-page/testing";
 import {runWindowsServiceTool, withNativeFileHelper} from "@cairn/host-service";
@@ -25,6 +27,7 @@ import {createToolRegistrar} from "../src/tool-registrar.ts";
 import {readLaneModelSettings} from "../src/lane-model-settings.ts";
 import {configHome, fakeSidecar, LOOPBACK_HOST, SIDECAR_AUTH_TOKEN} from "./support.mts";
 import {bundlePath} from "../scripts/smoke-support.mts";
+import {createTrackedWorkDispositions} from "../../sidecar/dist/tracked-work-read.js";
 
 const PANE = "w1:p7";
 const ADDRESS = `https://${["tracker", "example", "test"].join(".")}/acme/project/example-1`;
@@ -54,6 +57,7 @@ const DIRECTOR_TOOLS = [
 	"review_risk_read",
 	"review_risk_wrong",
 	"review_run_read",
+	"role_move_read",
 	"startup_asks_read",
 	"tracked_work_add_project",
 	"tracked_work_board_setting_change",
@@ -151,6 +155,114 @@ const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[
 };
 const result = (value: Record<string, unknown>) => ({type: "tracked-work.director.result", result: value});
 const modelSettingsReply = (answer: string) => ({type: "lane-model-settings.result", answer});
+
+async function moveHost(context: TestContext, environment: NodeJS.ProcessEnv, checkDirector = () => ({ref: {}, name: "Director"}) as unknown) {
+	const dispositions = createTrackedWorkDispositions(undefined, {stateEnvironment: environment,
+		checkDirector: checkDirector as never});
+	const handler = dispositions["tracked-work.director.request"];
+	assert.equal(handler.kind, "handler");
+	return host(context, (frame, socket) => {
+		void handler.handle(frame as never, {send: (reply: unknown) => socket.send(JSON.stringify(reply))} as never);
+		return undefined;
+	});
+}
+
+void test("move read returns the host journal's shared progress over the plane", async context => {
+	const state = await makePrivateFixtureDirectory("move-read-");
+	context.after(() => rm(state, {recursive: true, force: true}));
+	const environment = {XDG_STATE_HOME: state};
+	const run = await openProgramRun({run: ROLE_MOVE_RUN, id: "gateways-2", steps: ["copy", "start"]}, environment);
+	const changed = {...run, steps: [{...run.steps[0], state: "begun" as const, at: run.startedAt, reason: "Waiting for the new machine"}, run.steps[1]]};
+	await saveProgramRun(changed, environment);
+	const sidecar = await moveHost(context, environment);
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "role_move_read", arguments: {}});
+	assert.equal(answer.isError, false);
+	assert.deepEqual(programRunProgress(changed), {step: "copy", since: changed.startedAt, next: "start", reason: "Waiting for the new machine"});
+	assert.deepEqual(JSON.parse(answer.text), {kind: "journal", id: changed.id, direction: changed.direction, end: changed.end, ...programRunProgress(changed)});
+	assert.deepEqual(sidecar.connections[0]?.frames.at(-1)?.operation, {action: "move-status"});
+	const back = {...changed, direction: "back" as const};
+	await saveProgramRun(back, environment);
+	const goingBack = await call({name: "role_move_read", arguments: {}});
+	assert.deepEqual(JSON.parse(goingBack.text), {kind: "journal", id: back.id, direction: back.direction, end: back.end, ...programRunProgress(back)});
+	await removeProgramRun(ROLE_MOVE_RUN, environment);
+	const cleared = await call({name: "role_move_read", arguments: {}});
+	assert.deepEqual(JSON.parse(cleared.text), {kind: "none", detail: "No move journal or active move is recorded on the host."});
+});
+
+void test("move read reports a damaged host journal with its reason", async context => {
+	const state = await makePrivateFixtureDirectory("move-read-damaged-");
+	context.after(() => rm(state, {recursive: true, force: true}));
+	const environment = {XDG_STATE_HOME: state};
+	await openProgramRun({run: ROLE_MOVE_RUN, id: "host-2", steps: ["copy"]}, environment);
+	const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
+	await writeFile(path, "{broken");
+	const sidecar = await moveHost(context, environment);
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "role_move_read", arguments: {}});
+	assert.equal(answer.isError, true);
+	const reading = JSON.parse(answer.text) as {kind: string; path: string; reason: string};
+	assert.equal(reading.kind, "damaged");
+	assert.equal(reading.path, path);
+	assert.ok(reading.reason.length > 0);
+});
+
+void test("move read keeps journal progress when the host record is damaged", async context => {
+	const state = await makePrivateFixtureDirectory("move-read-damaged-record-");
+	context.after(() => rm(state, {recursive: true, force: true}));
+	const environment = {XDG_STATE_HOME: state};
+	const run = await openProgramRun({run: ROLE_MOVE_RUN, id: "host-2", steps: ["copy"]}, environment);
+	await recordFirstHost("host", environment);
+	const {recordPath} = resolveHostRecordPaths(environment);
+	await writeFile(recordPath, "{broken");
+	const sidecar = await moveHost(context, environment);
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "role_move_read", arguments: {}});
+	assert.equal(answer.isError, true);
+	const reading = JSON.parse(answer.text) as {kind: string; id: string; recordProblem: {path: string; reason: string}};
+	assert.equal(reading.kind, "journal");
+	assert.equal(reading.id, run.id);
+	assert.equal(reading.recordProblem.path, recordPath);
+	assert.ok(reading.recordProblem.reason.length > 0);
+});
+
+void test("move read reports a recorded move when the host has no journal", async context => {
+	const state = await makePrivateFixtureDirectory("move-read-record-");
+	context.after(() => rm(state, {recursive: true, force: true}));
+	const environment = {XDG_STATE_HOME: state};
+	const entry = await recordOpenMove({role: "gateways", machine: "new", previousMachine: "old", by: "Operator", how: "button"}, environment);
+	const sidecar = await moveHost(context, environment);
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "role_move_read", arguments: {}});
+	assert.equal(answer.isError, false);
+	const expected = {kind: "record", role: entry.role, number: entry.number, machine: entry.machine,
+		previousMachine: entry.previousMachine, outcome: entry.outcome, since: entry.at,
+		detail: "The detailed step journal is on the machine running the move."};
+	assert.deepEqual(JSON.parse(answer.text), expected);
+	const old = await openProgramRun({run: ROLE_MOVE_RUN, id: "host-1", steps: ["copy"]}, environment);
+	await saveProgramRun({...old, end: "completed"}, environment);
+	const withOldJournal = await call({name: "role_move_read", arguments: {}});
+	assert.deepEqual(JSON.parse(withOldJournal.text), expected);
+});
+
+void test("move read reports when the host cannot be reached", async context => {
+	const sidecar = await host(context, () => ({}), {closeOnRequest: 1011});
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call({name: "role_move_read", arguments: {}}),
+		{text: "[no-answer] The host did not answer the request.", isError: true});
+});
+
+void test("move read checks the director again after reading the journal", async context => {
+	const state = await makePrivateFixtureDirectory("move-read-director-");
+	context.after(() => rm(state, {recursive: true, force: true}));
+	let checks = 0;
+	const sidecar = await moveHost(context, {XDG_STATE_HOME: state}, () => ++checks === 1
+		? {ref: {}, name: "Director"} : {refused: "not-the-director"});
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "role_move_read", arguments: {}});
+	assert.equal(answer.isError, true);
+	assert.match(answer.text, /not-the-director/u);
+});
 
 void test("lane model settings read uses machine admission before a pane exists and saves the last answer", async context => {
 	const document = DEFAULT_LANE_MODEL_SETTINGS;
