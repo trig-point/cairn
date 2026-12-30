@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveFleetStatePath, resolveMachineReportsPath } from "../src/config.ts";
@@ -15,6 +16,22 @@ const entry = (number: number, machine: string, rest: Partial<HostRecordEntry> =
 
 const MOVE = { role: "host", machine: "other", previousMachine: "this", by: "operator", how: "button" } as const;
 const entriesIn = async (path: string) => (JSON.parse(await readFile(path, "utf8")) as { entries: HostRecordEntry[] }).entries;
+
+void test("move refusal finds fleet reports with the system home when HOME is absent", async (context) => {
+  const { environment, recordPath, configPath, save } = await machine(context);
+  await save(configPath, { daemon: { nodeId: "this" } });
+  await save(recordPath, { version: 1, entries: [entry(1, "this")] });
+  await save(resolveMachineReportsPath(resolveFleetStatePath(undefined, environment)), { machines: [
+    { nodeId: "peer", credentialGeneration: 1, build: "test", roles: [{ role: "host", number: 2, machine: "other" }] },
+  ] });
+  const systemHome = context.mock.method(os, "homedir", () => environment.HOME);
+  syncBuiltinESMExports();
+  try { assert.match(await readMoveRefusal("host", undefined, {}) ?? "", /peer knows other.*number 2/u); }
+  finally {
+    systemHome.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 async function machine(context: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-host-record-")));

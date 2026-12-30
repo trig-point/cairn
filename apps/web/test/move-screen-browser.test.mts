@@ -78,7 +78,19 @@ void test("the interrupted host move page warns about giving up a lost destinati
   assert.equal(await hint.count(), 0);
   await next("no-answer");
   await hint.waitFor();
-  assert.match(await page.getByRole("main").innerText(), /blocked when it reconnects.*while offline/us);
+  assert.match(await page.getByRole("main").innerText(), /starts or restarts.*already running.*before reconnecting/us);
+});
+
+void test("the open Move page keeps the lost-machine hint through a handoff outage", async (context) => {
+  const { page, next } = await open(context, { ...given, progress: { started: true, switchBegun: true, end: null,
+    steps: [{ label: "Switch", state: "now" }] } });
+  await page.getByText("Switch").waitFor();
+  await next({ kind: "handoff", from: plan.from.nodeId, to: plan.to.nodeId, at: AT, pending: true,
+    progress: { started: true, switchBegun: true, end: null, steps: [{ label: "Waiting for final record", state: "now" }] } });
+  await page.getByText("Waiting for final record").waitFor();
+  await next("no-answer");
+  await page.getByText("Waiting for the new machine").waitFor();
+  assert.equal(await page.getByText(/only if the new machine is lost for good/iu).count(), 1);
 });
 
 void test("a silent journal offers lost-machine recovery only after the move started", async (context) => {

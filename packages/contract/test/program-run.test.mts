@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -24,6 +26,25 @@ void test("archiving a damaged journal that disappeared leaves no empty archive"
   await mkdir(dirname(path), { recursive: true });
   assert.equal(await archiveDamagedProgramRun(ROLE_MOVE_RUN, environment), undefined);
   assert.deepEqual(await readdir(dirname(path)), []);
+});
+
+void test("a failed journal rename preserves the journal and removes the empty archive", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "{");
+  const failure = Object.assign(new Error("rename denied"), { code: "EACCES" });
+  const rename = context.mock.method(fs, "rename", () => Promise.reject(failure));
+  syncBuiltinESMExports();
+  try { await assert.rejects(archiveDamagedProgramRun(ROLE_MOVE_RUN, environment), failure); }
+  finally {
+    rename.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await readdir(dirname(path)), ["role-move.json"]);
+  assert.equal(await readFile(path, "utf8"), "{");
 });
 
 void test("an end-wait decision applies only to the host entry that was confirmed", async (context) => {

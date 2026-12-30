@@ -365,7 +365,7 @@ export async function readMoveRefusal(role: RoleNumber["role"], statePath: strin
   try {
     if (statePath === undefined) {
       const config = await readRecordConfig(environment, z.object({ sidecar: z.object({ fleet: z.object({ statePath: z.string().optional() }).optional() }).optional() }));
-      statePath = resolveFleetStatePath(config.sidecar?.fleet?.statePath, environment);
+      statePath = resolveFleetStatePath(config.sidecar?.fleet?.statePath, withSystemHome(environment));
     }
     const own = await readAnnouncedRole(role, environment);
     const known = (await readKnownRoles(statePath)).flatMap(({ nodeId, roles = [] }) => roles.filter((one) => one.role === role).map((one) => ({ ...one, nodeId })));

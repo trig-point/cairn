@@ -256,10 +256,12 @@ export async function archiveDamagedProgramRun(run: string, environment: ConfigE
     await rename(path, saved);
     return saved;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     if (folder !== undefined) await rmdir(folder).catch((cleanupError: unknown) => {
-      if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT") throw cleanupError;
+      if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw new AggregateError([error, cleanupError], `Can't remove the empty journal archive at ${folder}.`, { cause: error });
+      }
     });
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return undefined;
   }
 }

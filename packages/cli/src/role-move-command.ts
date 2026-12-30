@@ -29,8 +29,9 @@ const RECOVER_OPEN_FLAG = "--recover-open";
 const NEW_LOST_FLAG = "--new-lost";
 const lostMoveCommand = `${ROLE_MOVE_END_COMMAND} ${NEW_LOST_FLAG}`;
 const endWaitReference = ({ id, startedAt }: ProgramRun, recordAt: string): string => `${id}@${startedAt}@${recordAt}`;
+const recoveryReference = (move: HostRecordEntry): string => `${roleMoveId(move)}@${move.at}`;
 
-export const ROLE_MOVE_USAGE = `  cairn role-move <status|go-back|end-wait <move>|end [--give-up <move>|${RECOVER_OPEN_FLAG} <move>|${NEW_LOST_FLAG} [<move>]]|start --role <host|gateways> --to <machine>> (a move of the host or the gateways on this machine)`;
+export const ROLE_MOVE_USAGE = `  cairn role-move <status|go-back|end-wait <move>|end [--give-up <move>|${RECOVER_OPEN_FLAG} <id@recordAt>|${NEW_LOST_FLAG} [<id@recordAt>]]|start --role <host|gateways> --to <machine>> (a move of the host or the gateways on this machine)`;
 
 type Context = Output & Readonly<{
   environment: NodeJS.ProcessEnv;
@@ -304,7 +305,7 @@ async function unreadableJournalHint(context: Context, now: number): Promise<str
   }
   const recorded = await readRunningMove(context.environment);
   if (recorded?.outcome === "started") return `${startedRecoveryRefusal(recorded)} ${lostMoveHint(recorded)}`;
-  if (recorded?.outcome === "open") return `On the machine that holds the record, run ${ROLE_MOVE_END_COMMAND} ${RECOVER_OPEN_FLAG} ${roleMoveId(recorded)}.`;
+  if (recorded?.outcome === "open") return `On the machine that holds the record, run ${ROLE_MOVE_END_COMMAND} ${RECOVER_OPEN_FLAG} ${recoveryReference(recorded)}.`;
   return undefined;
 }
 
@@ -519,7 +520,8 @@ async function whyNotEndUnderLock(run: ProgramRun | undefined, entries: Entries,
   }
   if (halfway === undefined) {
     const recorded = await readRunningMove(context.environment);
-    if (recorded !== undefined) return [`Can't end it: moving ${recorded.role} to ${recorded.machine} (number ${String(recorded.number)}) is ${recorded.outcome}.`];
+    if (recorded !== undefined) return [`Can't end it: moving ${recorded.role} to ${recorded.machine} (number ${String(recorded.number)}) is ${recorded.outcome}.`,
+      ...recorded.outcome === "started" ? [lostMoveHint(recorded)] : []];
   }
   if (!hasServiceManager(context) && await isJournalRecentlySeen(context.environment, now)) {
     return [`Can't end it: the move program was at work in the last ${String(PROGRAM_RUN_SILENT_AFTER_MILLISECONDS / 1_000)} seconds.`];
@@ -551,23 +553,24 @@ const startedRecoveryRefusal = (move: HostRecordEntry) =>
   `Can't recover ${roleMoveId(move)} as open. The record says started and ${move.machine} may already run the role.`;
 
 const lostMoveHint = (move: HostRecordEntry) =>
-  `Only if ${move.machine} is lost for good, run ${lostMoveCommand} ${roleMoveId(move)} on the machine that holds the record.`;
+  `Only if ${move.machine} is lost for good, run ${lostMoveCommand} ${recoveryReference(move)} on the machine that holds the record.`;
 const lostMoveWarning = (move: HostRecordEntry) =>
-  `${move.machine} is blocked from the role when it reconnects and sees the newer record. It may still start while offline.`;
+  `The newer record blocks ${move.machine} when it starts or restarts and hears from the fleet. It can still start offline. If it is already running, stop it or block its access before reconnecting.`;
 
 async function confirmRecovery(context: Context, owner: string, move: HostRecordEntry, lost: boolean, expected?: string): Promise<void> {
   const id = roleMoveId(move);
-  if (expected !== undefined && expected !== id) throw new Error(`You named ${expected}, but the move here is ${id}.`);
+  const reference = recoveryReference(move);
+  if (expected !== undefined && expected !== reference) throw new Error(`You named ${expected}, but the move here is ${reference}. Copy the current move reference from ${ROLE_MOVE_STATUS_COMMAND}.`);
   if (lost) {
     context.print(`Use this only if ${move.machine} is lost for good.`);
     context.print(lostMoveWarning(move));
   }
-  if (expected === id) return;
+  if (expected === reference) return;
   const question = lost ? `On ${owner}, confirm that ${move.machine} is lost for good and return ${id} to ${move.previousMachine ?? "the old machine"}? [y/N] `
     : `On ${owner}, record ${id} as went back and keep the damaged journal? [y/N] `;
   const ask = context.ask ?? (process.stdin.isTTY === true && process.stdout.isTTY === true ? askTerminal : undefined);
   const flag = lost ? NEW_LOST_FLAG : RECOVER_OPEN_FLAG;
-  if (ask === undefined) throw new Error(`Run ${ROLE_MOVE_END_COMMAND} ${flag} ${id} on ${owner} to confirm without a terminal.`);
+  if (ask === undefined) throw new Error(`Run ${ROLE_MOVE_END_COMMAND} ${flag} ${reference} on ${owner} to confirm without a terminal.`);
   if (!await ask(question)) throw new Error("Recovery cancelled.");
 }
 
@@ -609,7 +612,7 @@ async function prepareRecovery(context: Context, entries: Entries, manager: Serv
     throw new Error("Lost machine recovery requires a started move with an old machine.");
   }
   if (recorded === undefined) return undefined;
-  if (!lost && recorded.outcome === "started") throw new Error(startedRecoveryRefusal(recorded));
+  if (!lost && recorded.outcome === "started") throw new Error(`${startedRecoveryRefusal(recorded)} ${lostMoveHint(recorded)}`);
   if (lost && run?.end === null) {
     if (!journalMatchesMove(run, recorded)) throw new Error("The move journal belongs to a different move.");
     const ahead = whoIsAhead(run, entries);
@@ -618,15 +621,17 @@ async function prepareRecovery(context: Context, entries: Entries, manager: Serv
   const owner = moveRecordHolder(recorded, entries);
   if (owner === null) throw new Error("Can't tell which machine holds the host record.");
   if (await configuredNodeId(context.environment) !== owner) throw new Error(`Run ${ROLE_MOVE_END_COMMAND} on ${owner}.`);
-  if (lost) {
-    const refusal = await readMoveRefusal(recorded.role, undefined, context.environment);
-    if (refusal !== undefined) throw new Error(`Can't recover this move: ${refusal}`);
-  }
+  await requireRecoveryRecordCurrent(recorded, context.environment);
   await requireRecoveryQuiet(context, now(), manager);
   await confirmRecovery(context, owner, recorded, lost, expected);
   await requireRecoveryQuiet(context, now(), manager);
   if (!lost) await requireSameRecovery(recorded, context, owner);
   return { recorded, owner };
+}
+
+async function requireRecoveryRecordCurrent(move: HostRecordEntry, environment: ConfigEnvironment): Promise<void> {
+  const refusal = await readMoveRefusal(move.role, undefined, environment);
+  if (refusal !== undefined) throw new Error(`Can't recover this move: ${refusal}`);
 }
 
 async function mayEndNormally(run: ProgramRun | undefined, entries: Entries, flag: string | undefined, giveUp: string | undefined,
@@ -640,6 +645,8 @@ async function mayEndNormally(run: ProgramRun | undefined, entries: Entries, fla
 
 async function writeRecovery(context: Context, { recorded, owner }: { recorded: HostRecordEntry; owner: string }, lost: boolean): Promise<void> {
   const { environment, print, writeOperations } = context;
+  if (!lost) await requireSameRecovery(recorded, context, owner);
+  await requireRecoveryRecordCurrent(recorded, environment);
   if (lost) {
     const restored = await recordLostMove(recorded, environment, writeOperations);
     print(`${restored.machine} holds ${restored.role} at number ${String(restored.number)}. Check its services and fleet routing. See ${recordGuide(restored.role)}`);
@@ -648,7 +655,6 @@ async function writeRecovery(context: Context, { recorded, owner }: { recorded: 
     }
     return;
   }
-  await requireSameRecovery(recorded, context, owner);
   await recordMoveOutcome({ role: recorded.role, number: recorded.number, expectedAt: recorded.at }, "went-back", environment, writeOperations);
   print(`Check that ${recorded.previousMachine ?? "the old machine"} is running. Check ${recorded.machine} for an incomplete copy.`);
 }
@@ -714,14 +720,14 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
     const own = run === undefined ? undefined : ownEntry(run, entries);
     if (recovery !== undefined) await writeRecovery(context, recovery, lost);
     if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
-    await clearEndedMove(context, entries, lost ? undefined : run, damaged, serviceRemoval.removed || lost);
+    await clearEndedMove(context, entries, lost ? undefined : run, damaged, serviceRemoval.removed || recovery !== undefined);
     return 0;
   } finally {
     try { releaseDecision?.(); } finally { held.lock.release(); }
   }
 }
 
-async function clearEndedMove({ environment, print }: Context, entries: Entries, run: ProgramRun | undefined, damaged: boolean, removedJob: boolean): Promise<void> {
+async function clearEndedMove({ environment, print }: Context, entries: Entries, run: ProgramRun | undefined, damaged: boolean, ended: boolean): Promise<void> {
   if (run !== undefined) for (const line of describe(run)) print(line);
   const yes = await removeMoveYes(environment);
   const plan = await removeHostMove(environment);
@@ -734,7 +740,7 @@ async function clearEndedMove({ environment, print }: Context, entries: Entries,
   const archived = damaged ? await archiveDamagedProgramRun(ROLE_MOVE_RUN, environment) : undefined;
   if (archived !== undefined) print(`Damaged journal kept at ${archived}.`);
   const journal = damaged ? archived !== undefined : await removeProgramRun(ROLE_MOVE_RUN, environment);
-  print(yes || plan || view || journal || removedJob ? "Ended." : "No move is running.");
+  print(yes || plan || view || journal || ended ? "Ended." : "No move is running.");
   if (run !== undefined) for (const line of leftBehind(run, entries)) print(line);
 }
 
