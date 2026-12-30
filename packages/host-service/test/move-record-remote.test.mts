@@ -7,9 +7,10 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { readMoveAnswer, readMoveQuestion, saveMoveAnswer, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
-import type { HostRecordEntry } from "@cairn/contract/host-record";
+import { saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
+import { openProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { MachineNotReached } from "../src/move-record.ts";
-import { askReceiverKey, remoteRecordCopy } from "../src/move-record-remote.ts";
+import { askReceiverKey, deliverHostMoveEnd, remoteRecordCopy } from "../src/move-record-remote.ts";
 
 const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" };
 
@@ -79,4 +80,18 @@ void test("the new machine is asked for a key and the program gets its fingerpri
   assert.deepEqual(made.asked.map(({ save, makeKey }) => ({ save, makeKey })), [{ save: null, makeKey: true }]);
   const none = await program(context, (question) => answer(question, [ENTRY]));
   await assert.rejects(askReceiverKey("new", none.environment, none.clock), /new made no key/u);
+});
+
+void test("the standby confirms the rollback reason before the old host finishes delivery", async (context) => {
+  const entry = { ...ENTRY, role: "host", outcome: "went-back" } as const;
+  const reason = "The transfer could not be confirmed.";
+  const accepted = await program(context, question => answer(question, [...(question.save?.entries ?? [])]));
+  await saveRecordCopy([entry], entry, accepted.environment);
+  const run = await openProgramRun({ run: "role-move", id: "host-7", steps: ["open"] }, accepted.environment);
+  const ended: ProgramRun = { ...run, direction: "back", end: "went-back", reason };
+  await deliverHostMoveEnd(ended, accepted.environment, accepted.clock);
+  assert.deepEqual(accepted.asked[0]?.save?.entries, [{ ...entry, reason }]);
+  const lostReason = await program(context, question => answer(question, [entry]));
+  await saveRecordCopy([entry], entry, lostReason.environment);
+  await assert.rejects(deliverHostMoveEnd(ended, lostReason.environment, lostReason.clock), /didn't save/u);
 });

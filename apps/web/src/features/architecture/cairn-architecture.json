@@ -152,7 +152,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "It starts only on the host the operator's record names. One port serves the web build, /healthz and the browser WebSocket, checking origin and Access or a token; another takes uplinks. It keeps machines and revocations, routes spawns, prompts and keys, hands out the typing lease, relays the corpus. It reads Linear and GitHub for Tracked Work, repository maps, the host's herdr for agents, and agent-config master to judge each machine's copy, but never changes a pane itself. On the operator's Run or Update, a connector runs the command in a new terminal and closes it, never mid-update.",
+      "details": "The host named in the operator's record serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -382,7 +382,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler, outside the sidecar, relay, connector and Herdr. Each tick takes a SQLite run lock in program-runs, reads the move journal and runs steps through continueRoleMove with per-role builders. After a crash, kill or reboot it resumes on its next tick. Once the journal ends and is confirmed on disk, it removes its job under the lock: macOS unlinks the plist before launchctl bootout ends the process; Windows disables, unregisters and deletes its files without stopping its job. Start, end and uninstall remove owned jobs.",
+      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. It takes a SQLite run lock, reads its journal and continues the steps. After a crash, kill or reboot it resumes on the next tick. A remote move program sends signs of life to the host uplink. After a host move the old machine sends the outcome over that uplink and waits for confirmation before removing its job. macOS unlinks the plist before bootout. Windows disables, unregisters and deletes the job files without stopping the running job.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -712,7 +712,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Only an open move's two machines get its record question, and a pipe between them that stores nothing here but sees what passes. Connectors dial this server on its own port. A connector needs a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, time-limited; pane states, spawn requests and replies come back. Registry and revocations are saved. While gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets an ask.",
+      "details": "Connectors use the uplink for actions, feed and move questions. A heartbeat reply tells a participant when to ask for its record and confirm it after saving. The old sidecar can restart with only the move record route during a switch. The move program reports its presence and confirms the result with the new host. The move pipe passes bytes without storing them. Registry and revocations are saved. During a gateway move the uplink pauses changes and new starts. A stopped host or a machine left behind gets an ask.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1880,6 +1880,23 @@
         {
           "path": "packages/sidecar/src/role-fault-alerts.ts",
           "symbol": "export class RoleFaultAlerts {"
+        }
+      ]
+    },
+    {
+      "id": "move-record-confirmations",
+      "from": "connector-uplink",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Move participants save and confirm the host's record",
+      "pointers": [
+        {
+          "path": "packages/connector/src/move-record-reporter.ts",
+          "symbol": "export function followMoveRecords("
+        },
+        {
+          "path": "packages/sidecar/src/move-record-route.ts",
+          "symbol": "export function createMoveRecordRoute("
         }
       ]
     },

@@ -22,6 +22,7 @@ export const recordGuide = (role: RoleNumber["role"]) => `${GITHUB_WEB_ORIGIN}/$
 const machineSchema = z.string().min(1);
 /** SHA-256 of a public key. */
 export const keyFingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/u);
+export const MOVE_END_REASON_MAX_LENGTH = 1_000;
 const entrySchema = z.strictObject({
   role: machineRoleSchema,
   number: recordNumberSchema,
@@ -32,9 +33,12 @@ const entrySchema = z.strictObject({
   how: z.enum(["button", "terminal", "setup"]),
   /** Open: neither machine starts. Started: the new machine may start, and the move can no longer go back. */
   outcome: z.enum(["open", "started", "done", "went-back"]),
+  /** Why the move went back, as reported to the standby. */
+  reason: z.string().trim().min(1).max(MOVE_END_REASON_MAX_LENGTH).optional(),
   /** The key the new machine made for the current transfer. Each attempt has its own, so this names the attempt too. Only an open entry has one. */
   receiverKey: keyFingerprintSchema.optional(),
-}).refine((entry) => entry.how !== "setup" || entry.outcome === "done", "a setup entry is done at once");
+}).refine((entry) => entry.how !== "setup" || entry.outcome === "done", "a setup entry is done at once")
+  .refine((entry) => entry.reason === undefined || entry.outcome === "went-back", "a rollback reason needs a rolled-back move");
 export const hostRecordEntrySchema = entrySchema;
 const recordSchema = z.strictObject({ version: z.literal(1), entries: z.array(entrySchema) })
   .refine(({ entries }) => entries.every((entry, index) => {

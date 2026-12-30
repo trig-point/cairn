@@ -8,7 +8,9 @@ import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
 import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
 import { readAnnouncedRole } from "@cairn/contract/host-record";
-import { requireHostStart } from "./host-start.ts";
+import { systemRetryClock } from "@cairn/contract/connect-retry";
+import { NotHostError, requireHostStart } from "./host-start.ts";
+import { hostMoveRecovery, startHostMoveRecovery } from "./move-record-route.ts";
 import { armShutdownDeadline } from "./shutdown.ts";
 
 function describeError(error: unknown): string {
@@ -105,8 +107,22 @@ async function main(): Promise<void> {
       );
     }
     // Before the import that opens stores: a machine that is not the host opens none.
-    const hostStart = await requireHostStart({ nodeId: config.daemon.nodeId, uplinkHostname: config.tunnel.uplinkHostname, environment: process.env,
-      signal: shutdown.signal, report: (line) => { process.stderr.write(`cairn-sidecar: ${line}\n`); } });
+    const report = (line: string) => { process.stderr.write(`cairn-sidecar: ${line}\n`); };
+    const startup = { nodeId: config.daemon.nodeId, uplinkHostname: config.tunnel.uplinkHostname, environment: process.env,
+      signal: shutdown.signal, report };
+    let hostStart = await requireHostStart(startup).catch(error => { if (!(error instanceof NotHostError)) throw error; return error; });
+    if (hostStart instanceof NotHostError) {
+      const recovery = await startHostMoveRecovery(config, process.env, report);
+      if (recovery === undefined) throw hostStart;
+      closeSidecar = () => recovery.close();
+      report("Answering the host move while the host is switching.");
+      try {
+        while (!shutdownRequested && await hostMoveRecovery(startup.nodeId, startup.environment) !== undefined) await systemRetryClock.wait(1_000, shutdown.signal);
+      } finally { await recovery.close(); }
+      if (shutdownRequested) { await closePromise; return; }
+      closeSidecar = undefined;
+      hostStart = await requireHostStart(startup);
+    }
     const { composeSidecar } = await import("./compose.ts");
     const warnOfRelease = (message: string) => { process.stderr.write(`cairn-sidecar: warning: ${message}\n`); };
     const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), warnOfRelease);

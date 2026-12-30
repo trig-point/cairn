@@ -31,6 +31,7 @@ export type ProgramRunOptions = Readonly<{
   operations?: ConfigWriteOperations;
   clock?: RetryClock;
   report?: (line: string) => void;
+  reportAlive?: (signal: AbortSignal) => Promise<void>;
 }>;
 
 type Direction = "on" | "back" | "again";
@@ -46,19 +47,22 @@ async function readStartedRun(run: string, steps: readonly ProgramStep[], enviro
 }
 
 /** Until the work ends, whatever step it is at. One missed sign is harmless, so a failure doesn't stop the work. */
-async function keepShowingAlive(run: string, environment: ConfigEnvironment, clock: RetryClock, signal: AbortSignal, report: (line: string) => void): Promise<void> {
+async function keepShowingAlive(run: string, environment: ConfigEnvironment, clock: RetryClock, signal: AbortSignal, report: (line: string) => void,
+  reportAlive: ProgramRunOptions["reportAlive"]): Promise<void> {
   while (!signal.aborted) {
     try { await showProgramRunAlive(run, environment); } catch (error) { report(`can't show that ${run} is running: ${text(error)}`); }
-    await clock.wait(PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, signal);
+    const delay = clock.wait(PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, signal);
+    await reportAlive?.(signal).catch((error: unknown) => { if (!signal.aborted) report(`can't tell the host that ${run} is running: ${text(error)}`); });
+    await delay;
   }
 }
 
 /** Renews the journal's sign of life for as long as the work takes, starting before its first action. */
-export async function whileShowingAlive<Value>({ run, environment = process.env, clock = systemRetryClock, report = (line) => { process.emitWarning(line); } }: Omit<ProgramRunOptions, "steps">,
+export async function whileShowingAlive<Value>({ run, environment = process.env, clock = systemRetryClock, report = (line) => { process.emitWarning(line); }, reportAlive }: Omit<ProgramRunOptions, "steps">,
   work: () => Promise<Value>): Promise<Value> {
   await showProgramRunAlive(run, environment);
   const working = new AbortController();
-  const alive = keepShowingAlive(run, environment, clock, working.signal, report);
+  const alive = keepShowingAlive(run, environment, clock, working.signal, report, reportAlive);
   try { return await work(); } finally {
     working.abort();
     await alive;

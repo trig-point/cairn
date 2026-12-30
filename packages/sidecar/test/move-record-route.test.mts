@@ -1,25 +1,154 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { machineSubprotocols } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
 import { MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, saveMoveQuestion, writeHostMove } from "@cairn/contract/host-move";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
-import { openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
-import { continueRoleMove, localRecordCopy, remoteRecordCopy, roleMoveSteps, type RoleMoveParts } from "@cairn/host-service";
+import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS,
+  readProgramRun, readUpdatesHeldSync, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
+import { continueRoleMove, exchangeMoveRecord, localRecordCopy, remoteRecordCopy, roleMoveSteps, type RoleMoveParts } from "@cairn/host-service";
+import { followMoveRecords } from "@cairn/connector";
 import WebSocket from "ws";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
-import { createMoveRecordRoute } from "../src/move-record-route.ts";
+import { createMoveRecordRoute, hostMoveRecovery, moveQuestionPending } from "../src/move-record-route.ts";
+import { memoryUplink } from "./connector-uplink-memory-transport.mts";
 import { startUplink } from "./connector-uplink-harness.mts";
 import { withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
 const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" };
 const PLAN = { role: "gateways" as const, from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The model gateways"],
   away: { minutes: 3, measuredAt: ENTRY.at }, copyCheckedAt: ENTRY.at, modelCalls: "stop" as const, agents: [], leftovers: [], notReported: [], wayBack: "Move them back.", waitsForWindowsSignIn: false, madeAt: ENTRY.at };
+
+const credential = (nodeId: string) => ({ nodeId, secret: `test-move-credential-${nodeId}` });
+
+void test("only the asked machine gets a move hint on its existing control connection", async (context) => {
+  const { environment } = await host(context);
+  await saveMoveQuestion({ question: 41, machine: "new", save: null }, environment);
+  const machines = [credential("new"), credential("third")];
+  await withBoundedUplinkFixture(async (register) => {
+    const memory = memoryUplink(secret => machines.find(machine => machine.secret === secret)?.nodeId);
+    await startUplink(register, { bindHost: "127.0.0.1", port: 0, verifier: new StaticMachineRegistry(machines), helloTimeoutMs: 2_000,
+      transportFactory: memory.transportFactory, moveQuestionPending: nodeId => moveQuestionPending(nodeId, environment) });
+    return memory;
+  }, async memory => {
+    for (const machine of machines) {
+      const socket = memory.dialRawLeg(machine.secret);
+      assert.ok(socket);
+      const hinted = Promise.withResolvers<true | undefined>();
+      socket.onMessage(text => {
+        const frame = parseSidecarFrame(text);
+        if (frame.type === "connector.heartbeat.ack") hinted.resolve(frame.moveQuestion);
+      });
+      socket.send(serializeFrame({ type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf", daemonProtocolVersion: 20 }));
+      socket.send(serializeFrame({ type: "connector.feed.status", status: "feed-available" }));
+      socket.send(serializeFrame({ type: "connector.heartbeat", nonce: "ready", sentAtMilliseconds: 1 }));
+      assert.equal(await hinted.promise, machine.nodeId === "new" ? true : undefined);
+    }
+  });
+});
+
+void test("a member reconnects for fresh confirmations across each cut and the old host's switch gap", async (context) => {
+  const { environment, record } = await host(context);
+  const newFolder = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-target-")));
+  context.after(() => rm(newFolder, { recursive: true, force: true }));
+  const member = { HOME: newFolder };
+  const entry = { ...ENTRY, role: "host" } as const;
+  const verifier = new StaticMachineRegistry([credential("new"), credential("third")]);
+  await removeProgramRun("role-move", environment);
+  await openProgramRun({ run: "role-move", id: "host-7", steps: ["open", "started"] }, environment);
+  const stop = new AbortController();
+  context.after(() => stop.abort());
+  let follower: ReturnType<typeof followMoveRecords> | undefined;
+  let port = 0;
+  let disconnected = Promise.withResolvers<() => void>();
+  const clock: RetryClock = { now: () => 0, wait: () => new Promise(resolve => {
+    disconnected.resolve(resolve);
+    stop.signal.addEventListener("abort", () => resolve(), { once: true });
+  }) };
+  for (const [index, outcome] of (["open", "started", "done"] as const).entries()) {
+    const target = { ...entry, outcome };
+    await record([outcome === "done" ? { ...entry, outcome: "started" } : target]);
+    const recovery = outcome !== "open";
+    if (recovery) assert.equal((await hostMoveRecovery("old", environment))?.machine, "new");
+    const saved = Promise.withResolvers<void>();
+    const route = createMoveRecordRoute(environment, "old");
+    await saveMoveQuestion({ question: index + 1, machine: "new", save: { role: "host", number: 7, entries: [target] } }, environment);
+    if (index > 0) {
+      const retry = await disconnected.promise;
+      disconnected = Promise.withResolvers();
+      retry();
+      await disconnected.promise;
+    }
+    await withBoundedUplinkFixture(async register => startUplink(register, { bindHost: "127.0.0.1", port, helloTimeoutMs: 2_000,
+      verifier, ...(recovery ? { moveRecordOnly: true as const } : {}), moveRecord: async (peer, program) => {
+        const turn = await route(peer, program);
+        return turn === undefined ? undefined : { ...turn, async take(answer: string) { await turn.take(answer); saved.resolve(); } };
+      } }), async server => {
+      port = server.address().port;
+      const url = `ws://127.0.0.1:${String(port)}`;
+      if (follower === undefined) {
+        follower = followMoveRecords({ environment: member, uplinkUrl: url, credential: credential("new"), signal: stop.signal, log: () => undefined, clock });
+        await follower.resume();
+        assert.equal(await readMoveAnswer(environment), undefined);
+        void follower.asked();
+      }
+      else {
+        const retry = await disconnected.promise;
+        disconnected = Promise.withResolvers();
+        retry();
+      }
+      await saved.promise;
+      assert.deepEqual(await readRecordEntries(member), [target]);
+      assert.equal((await readMoveAnswer(environment))?.question, index + 1);
+      if (recovery) {
+        assert.equal(await exchangeMoveRecord(`${url}/connector`, machineSubprotocols(credential("new").secret), 1_000_000,
+          new AbortController().signal, () => Promise.reject(new Error("A recovery server served a full uplink."))), false);
+      }
+    });
+    assert.deepEqual(await readRecordEntries(member), [target]);
+  }
+  stop.abort();
+  await follower?.resume();
+});
+
+void test("the new host takes the end only from the old host for its own move and detects a silent program", async (context) => {
+  const { environment, record } = await host(context);
+  await removeProgramRun("role-move", environment);
+  const entry = { ...ENTRY, role: "host", outcome: "started" } as const;
+  await record([entry]);
+  const route = createMoveRecordRoute(environment, "new");
+  const old = await route("old", true);
+  assert.equal(await route("third", true), undefined);
+  assert.ok(old);
+  const journal = { run: "role-move", version: 1, id: "host-7", startedAt: ENTRY.at, steps: [{ name: "done", state: "finished", at: ENTRY.at, reason: null }],
+    direction: "forward", end: "completed", reason: null };
+  const ended = { kind: "end", entry: { ...entry, outcome: "done" }, journal };
+  await assert.rejects(old.take(JSON.stringify({ ...ended, entry: { ...ended.entry, number: 8 } })), /does not own/u);
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const oldEnough = new Date(Date.now() - 2 * PROGRAM_RUN_SILENT_AFTER_MILLISECONDS);
+  await utimes(recordPath, oldEnough, oldEnough);
+  const recordedAt = (await stat(recordPath)).mtimeMs;
+  assert.equal(readUpdatesHeldSync(environment, undefined, recordedAt + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), "move-stuck");
+  await old.take(JSON.stringify({ kind: "alive", entry }));
+  assert.equal(readUpdatesHeldSync(environment), "moving");
+  assert.equal(readUpdatesHeldSync(environment, undefined, Date.now() + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), "move-stuck");
+  await withBoundedUplinkFixture(async register => startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, moveRecord: route,
+    verifier: new StaticMachineRegistry([credential("old"), credential("third")]) }), async server => {
+    const url = `ws://127.0.0.1:${String(server.address().port)}${MOVE_RECORD_PATH}?${MOVE_PROGRAM_REPORT_PARAMETER}=1`;
+    const send = (nodeId: string) => exchangeMoveRecord(url, machineSubprotocols(credential(nodeId).secret), 1_000_000, new AbortController().signal, () => Promise.resolve(ended));
+    assert.equal(await send("third"), false);
+    assert.equal(await send("old"), true);
+    assert.equal(await send("old"), true);
+  });
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "done");
+  assert.deepEqual(await readProgramRun("role-move", environment), { kind: "run", run: journal });
+  assert.equal(readUpdatesHeldSync(environment), undefined);
+});
 
 /** A host's state folder with a plan and an open journal, and no entry yet. */
 async function host(context: TestContext) {

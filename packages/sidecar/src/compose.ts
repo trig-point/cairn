@@ -46,7 +46,7 @@ import { createHostMoveRoute } from "./host-move.ts";
 import { createMovePipe } from "./move-pipe.ts";
 import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops } from "./lifted-stops-route.ts";
 import { LiftedStopStore } from "./lifted-stops.ts";
-import { createMoveRecordRoute } from "./move-record-route.ts";
+import { createMoveRecordRoute, moveQuestionPending } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
@@ -1389,7 +1389,8 @@ async function composeStartedSidecar(
         joinDestination: hostJoinDestination(config),
         hostNumber: options.hostNumber,
         onRoleFault: (nodeId, report) => roleFaultAlerts.current?.take(nodeId, report),
-        moveRecord: createMoveRecordRoute(options.stateEnvironment ?? process.env),
+        moveRecord: createMoveRecordRoute(options.stateEnvironment ?? process.env, config.daemon.nodeId),
+        moveQuestionPending: (nodeId) => moveQuestionPending(nodeId, options.stateEnvironment ?? process.env),
         movePipe: createMovePipe(options.stateEnvironment ?? process.env, diagnostics),
         incarnation: sidecarIncarnation,
         build: options.releaseBuild,

@@ -1,11 +1,14 @@
 import { readFileSync, statSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { dirname, join } from "node:path";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import type { UpdateHold } from "./machine-update.ts";
 import type { EndedMove } from "./fleet/role-number.ts";
-import { endRunningMove, movingLine, readHostFile, readRunningMove, readRunningMoveSync, removeHostFile, resolveHostRecordPaths, UnreadableHostFile, type HostRecordEntry } from "./host-record.ts";
+import { movePlanSchema } from "./host-move-view.ts";
+import { endRunningMove, hostRecordEntrySchema, isSameMove, movingLine, readHostFile, readRecordEntries, readRunningMove, readRunningMoveSync, removeHostFile,
+  resolveHostRecordPaths, saveRecordCopy, UnreadableHostFile, withOutcome, type HostRecordEntry } from "./host-record.ts";
 import { isJournalName, isRunJournal, journalSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, saveRunJournal, setJournalDirection, showJournalAlive,
   type JournalAhead, type JournalReading, type JournalWriter, type RunJournal } from "./run-journal.ts";
 
@@ -54,6 +57,52 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
 
 const moveJournalSchema = z.custom<ProgramRun>(value => isRunJournal(value) && isMoveJournal(value), "Not a journal of a move");
 
+export const MOVE_PROGRAM_REPORT_PARAMETER = "program";
+const reportEntry = { entry: hostRecordEntrySchema };
+export const moveProgramReportSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("alive"), ...reportEntry }),
+  z.strictObject({ kind: z.literal("read"), ...reportEntry }),
+  z.strictObject({ kind: z.literal("end"), ...reportEntry, journal: moveJournalSchema.optional(), plan: movePlanSchema.optional() }),
+]);
+export type MoveProgramReport = z.infer<typeof moveProgramReportSchema>;
+
+/** Bound to the durable entry, including the time of the yes since a restore can reuse a number. */
+export async function saveReceivedMoveEnd(entry: HostRecordEntry, journal: ProgramRun | undefined, environment: ConfigEnvironment): Promise<void> {
+  const entries = await readRecordEntries(environment);
+  const current = entries.findLast(({ role }) => role === entry.role);
+  const local = await readProgramRun(ROLE_MOVE_RUN, environment);
+  const end = entry.outcome === "done" ? "completed" : "went-back";
+  if (entry.role !== "host" || (entry.outcome !== "done" && entry.outcome !== "went-back") || current === undefined || !isSameMove(current, entry)
+    || local.kind === "unreadable" || (local.kind === "run" && local.run.end === null)
+    || (journal !== undefined && (journal.run !== ROLE_MOVE_RUN || journal.id !== `host-${String(entry.number)}` || journal.end !== end))) {
+    throw new Error("The move outcome does not fit this machine's record.");
+  }
+  if (journal !== undefined && local.kind === "run" && local.run.id === journal.id && !isDeepStrictEqual(local.run, journal)) {
+    throw new Error("The move already ended differently here.");
+  }
+  await saveRecordCopy(entries.map(candidate => candidate === current ? withOutcome(current, entry.outcome) : candidate), entry, environment);
+  const confirmed = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
+  if (confirmed === undefined || !isSameMove(confirmed, entry) || confirmed.outcome !== entry.outcome) throw new Error("The move outcome did not read back.");
+  if (journal === undefined) return;
+  await saveProgramRun(journal, environment);
+  const saved = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (saved.kind !== "run" || !isDeepStrictEqual(saved.run, journal)) throw new Error("The end of the move did not read back.");
+}
+
+const remoteSeen = new Map<string, Readonly<{ entry: HostRecordEntry; seenAt: number }>>();
+
+export function heardRemoteMoveProgram(entry: HostRecordEntry, environment: ConfigEnvironment, now = Date.now()): void {
+  remoteSeen.set(resolveHostRecordPaths(environment).recordPath, { entry, seenAt: now });
+}
+
+function remoteUpdateHold(entry: HostRecordEntry | undefined, environment: ConfigEnvironment, now: number): UpdateHold | undefined {
+  if (entry === undefined) return undefined;
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const heard = remoteSeen.get(recordPath);
+  const seenAt = heard !== undefined && isSameMove(heard.entry, entry) ? heard.seenAt : statSync(recordPath).mtimeMs;
+  return Math.abs(now - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS ? "move-stuck" : "moving";
+}
+
 async function readMoveJournal(path: string): Promise<ProgramRunReading> {
   try {
     const run = await readHostFile(path, moveJournalSchema);
@@ -93,20 +142,23 @@ export async function followEndedMove(ended: EndedMove, environment: ConfigEnvir
 export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined, now = Date.now()): UpdateHold | undefined {
   const recorded = readRunningMoveSync(environment, onUnreadable);
   if (recorded === "unread") return "move-unknown";
+  const remote = (): UpdateHold | undefined => {
+    try { return remoteUpdateHold(recorded, environment, now); }
+    catch (error) { onUnreadable(new UnreadableHostFile(resolveHostRecordPaths(environment).recordPath, error)); return "move-unknown"; }
+  };
   const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
   try {
     const value: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (!isRunJournal(value) || !isMoveJournal(value)) throw new Error("Invalid move journal");
     const { id, end, steps } = value;
-    const recordHold = recorded === undefined ? undefined : "moving";
-    if (end !== null) return recordHold;
+    if (end !== null) return remote();
     const matches = recorded === undefined
       ? steps.some(({ name, state }) => name === "open" && state !== "waiting")
       : id === `${recorded.role}-${String(recorded.number)}`;
-    if (!matches) return recordHold;
+    if (!matches) return remote();
     return Math.abs(now - statSync(path).mtimeMs) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS ? "move-stuck" : "moving";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return recorded === undefined ? undefined : "moving";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return remote();
     onUnreadable(new UnreadableHostFile(path, error));
     return "move-unknown";
   }

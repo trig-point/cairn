@@ -1,21 +1,87 @@
-import type { ConfigEnvironment } from "@cairn/contract/config";
-import { readRecordEntries } from "@cairn/contract/host-record";
-import { readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
-import { isMoveReplaced, moveAnswerMessageSchema, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
+import { resolveFleetStatePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
+import { isSameMove, readHostStanding, readRecordEntries, readRunningMove } from "@cairn/contract/host-record";
+import { heardRemoteMoveProgram, moveProgramReportSchema, readProgramRun, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
+import { isMoveReplaced, moveAnswerMessageSchema, readHostMove, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, writeHostMove, type MoveQuestionMessage } from "@cairn/contract/host-move";
+import { RevocableMachineRegistry } from "./connector-uplink/registry.ts";
 
-export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; take(answer: string): Promise<void> }>;
+export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; awaitsReply?: true; take(answer: string): Promise<unknown> }>;
 /** Undefined for a machine that takes no part in an open move. */
-export type MoveRecordRoute = (nodeId: string) => Promise<MoveRecordTurn | undefined>;
+export type MoveRecordRoute = (nodeId: string, program?: boolean) => Promise<MoveRecordTurn | undefined>;
 
 const nothingAsked: MoveRecordTurn = { message: { question: null }, take: () => Promise.resolve() };
 
-export function createMoveRecordRoute(environment: ConfigEnvironment): MoveRecordRoute {
-  return async (nodeId) => {
-    if (!(await readMoveMachines(environment)).includes(nodeId)) return undefined;
+export async function moveQuestionPending(nodeId: string, environment: ConfigEnvironment): Promise<boolean> {
+  const asked = await readMoveQuestion(environment);
+  return asked?.machine === nodeId && (await readMoveAnswer(environment))?.question !== asked.question;
+}
+
+export async function hostMoveRecovery(nodeId: string, environment: ConfigEnvironment) {
+  const entry = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
+  const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+  return entry?.previousMachine === nodeId && (entry.outcome === "open" || entry.outcome === "started")
+    && journal.kind === "run" && journal.run.end === null && journal.run.id === `host-${String(entry.number)}` ? entry : undefined;
+}
+
+/** The old host can still answer its move after a restart, without opening a host store or browser route. */
+export async function startHostMoveRecovery(config: CairnConfig, environment: ConfigEnvironment, report: (line: string) => void) {
+  const nodeId = config.daemon.nodeId;
+  const uplink = config.sidecar.fleet?.uplink ?? config.connector?.uplink;
+  if (uplink === undefined || (await readHostStanding(environment, nodeId)).kind === "fault" || await hostMoveRecovery(nodeId, environment) === undefined) return undefined;
+  const snapshot = await readRegistrySnapshot(resolveFleetStatePath(config.sidecar.fleet?.statePath, environment));
+  if (snapshot.kind !== "present") throw new Error(`Cannot read the machine registry for move recovery (${snapshot.kind}).`);
+  const { ConnectorUplinkServer } = await import("./connector-uplink/server.ts");
+  const route = createMoveRecordRoute(environment);
+  return ConnectorUplinkServer.start({ bindHost: uplink.bindHost, port: uplink.port,
+    verifier: new RevocableMachineRegistry(snapshot.snapshot), moveRecordOnly: true, helloTimeoutMs: config.sidecar.helloTimeoutMilliseconds,
+    onDiagnostic: report, moveRecord: async (peer) => (await hostMoveRecovery(nodeId, environment))?.machine === peer ? route(peer) : undefined });
+}
+
+export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeId?: string): MoveRecordRoute {
+  const ownsMove = async (nodeId: string) => {
+    const entries = await readRecordEntries(environment);
+    const host = entries.findLast(({ role }) => role === "host");
+    const gateways = entries.findLast(({ role }) => role === "gateways");
+    return (host?.machine === localNodeId && host?.previousMachine === nodeId)
+      || (gateways?.previousMachine === nodeId && (gateways.outcome === "open" || gateways.outcome === "started"));
+  };
+  return async (nodeId, program) => {
+    if (program) return localNodeId === undefined || !await ownsMove(nodeId) ? undefined : {
+      message: { question: null }, awaitsReply: true,
+      async take(answer) {
+        const report = moveProgramReportSchema.parse(JSON.parse(answer));
+        const entries = await readRecordEntries(environment);
+        const latest = entries.findLast(({ role }) => role === report.entry.role);
+        if (latest?.previousMachine !== nodeId || !isSameMove(latest, report.entry)) throw new Error("The machine does not own this move.");
+        if (report.kind === "alive") {
+          const move = await readRunningMove(environment);
+          if (move === undefined || !isSameMove(latest, move)) throw new Error("The move is no longer running.");
+          heardRemoteMoveProgram(move, environment);
+          return undefined;
+        }
+        if (latest.role !== "host" || latest.machine !== localNodeId) throw new Error("This is not the host receiving that move.");
+        if (report.kind === "read") return entries;
+        const { plan } = report;
+        if (plan !== undefined && (plan.role !== "host" || plan.from.nodeId !== nodeId || plan.to.nodeId !== localNodeId || plan.madeAt > latest.at)) {
+          throw new Error("The plan does not fit the move outcome.");
+        }
+        await saveReceivedMoveEnd(report.entry, report.journal, environment);
+        if (plan !== undefined) {
+          const current = await readHostMove(environment);
+          if (current === undefined || current.plan.madeAt < plan.madeAt) await writeHostMove({ plan, seenAt: latest.at }, environment);
+        }
+        return undefined;
+      },
+    };
     // A move that was given up may have left its last save, which would hand out a role that was since given elsewhere.
     const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
-    if (reading.kind !== "run" || isMoveReplaced(reading.run.id, await readRecordEntries(environment))) return nothingAsked;
+    if (reading.kind === "unreadable") throw new Error(`Can't read ${reading.path}: ${reading.cause}`);
     const asked = await readMoveQuestion(environment);
+    const backed = reading.kind === "run" && reading.run.end === "went-back" && asked?.save?.role === "host"
+      && reading.run.id === `host-${String(asked.save.number)}` && asked.save.entries.some(entry =>
+        entry.role === "host" && entry.number === asked.save?.number && entry.machine === nodeId && entry.previousMachine === localNodeId && entry.outcome === "went-back");
+    if (!backed && !(await readMoveMachines(environment)).includes(nodeId)) return undefined;
+    if (reading.kind !== "run" || isMoveReplaced(reading.run.id, await readRecordEntries(environment))) return nothingAsked;
     if (asked?.machine !== nodeId || (await readMoveAnswer(environment))?.question === asked.question) return nothingAsked;
     const { question, save, makeKey } = asked;
     return {

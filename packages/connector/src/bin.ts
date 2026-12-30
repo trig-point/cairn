@@ -26,6 +26,7 @@ import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.t
 import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
 import { CorpusReader } from "./corpus/reader.ts";
 import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
+import { followMoveRecords } from "./move-record-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
@@ -464,6 +465,7 @@ export async function buildConnector(
     keepaliveTimer?: UplinkTimer;
     stopReviewGateway?: () => void | Promise<void>;
     windowsGitHubReady?: () => boolean;
+    onMoveQuestion?: () => void;
     /** The running GitHub relay and lane access, which only exist once the listeners are up. */
     githubRelayRoute?: () => Readonly<{ port: number; access: string }> | undefined;
     reviewAdmissionService?: (nodeId: string) => ReviewAdmissionService;
@@ -472,7 +474,7 @@ export async function buildConnector(
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
-  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute,
+  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute, onMoveQuestion,
     reviewAdmissionService = installedReviewAdmissionService,
     verifyClaudeResume = verifyMemberClaudeResume,
     prepareClaudeResume = prepareMemberClaudeResume,
@@ -952,7 +954,7 @@ export async function buildConnector(
       void leftovers.look();
     },
     gatewayMove: fleetGateway,
-    recordedMove: followHostOnMoves(environment, onDiagnostic),
+    recordedMove: { ...followHostOnMoves(environment, onDiagnostic), ...(onMoveQuestion === undefined ? {} : { asked: onMoveQuestion }) },
     roles: (answer) => fleetGateway.roles(answer),
     geminiGatewayCoverage: () => ({ served: fleetGateway.servesGemini(), baseUrl: modelGateway?.route.geminiBaseUrl }),
     sampleGatewayHealth: modelGateway?.sampleHealth.bind(modelGateway),
@@ -1305,12 +1307,14 @@ async function runConnector(
     operationStoreClose: () => closeOperationStore(connector),
     relayClose: () => closeLocalListeners(), gatewayStop: () => modelGateway?.stop(), codexStop: () => codexAppServer.stop() });
   let githubRelayRoute: Readonly<{ port: number; access: string }> | undefined;
+  const moveRecords = followMoveRecords({ environment: process.env, uplinkUrl: listenerConfig.uplink.url, credential,
+    signal: localStarting.signal, log: writeDiagnostic });
   const connector = await buildConnector(config, (error) => {
     shutdown.arm(true);
     budget.attempt(() => writeLine(process.stderr, `${error.name}: ${error.message}`));
     announceStopped();
   }, undefined, nodeLockProvider, codexAppServer, process.env, modelGateway, budget,
-    { githubRelayRoute: () => githubRelayRoute, ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
+    { githubRelayRoute: () => githubRelayRoute, onMoveQuestion: () => { void moveRecords.asked(); }, ...(reviewGateway === undefined ? {} : { stopReviewGateway: reviewGateway.stop }),
       ...(windows ? { windowsGitHubReady: () => windowsGitHubReady } : {}) });
   let stopPipe: WindowsStopListener | undefined;
   const shutDown = (signal: string): void => {
@@ -1363,6 +1367,7 @@ async function runConnector(
       await reviewGateway?.start(localStarting.signal);
       if (stopAnnounced) return;
       connector.start();
+      void moveRecords.resume();
       const { uplinkHostname } = config.tunnel;
       // Only a host's config names its own public address.
       if (uplinkHostname !== undefined) {

@@ -86,7 +86,7 @@ function assertUnreadableMove(said: string | undefined, path: string, journal: s
 async function assertMoveCanStall(state: string | null | undefined, environment: { HOME: string }, journal: string, name: string): Promise<void> {
   if (state !== null && state !== "goes back" && state !== "unrelated") return;
   const seenAt = (await stat(journal)).mtimeMs;
-  const expected = state === "unrelated" ? "moving" : name === "plan" ? undefined : "move-stuck";
+  const expected = name === "plan" ? undefined : "move-stuck";
   assert.equal(readUpdatesHeldSync(environment, undefined, seenAt + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), expected, name);
 }
 
