@@ -1046,6 +1046,8 @@ void test("a Google sign-in sends the pasted address once, reads the list before
   hold = false;
   (held as () => void)();
   await page.getByLabel("Google API key").waitFor();
+  await frames();
+  assert.equal(await page.getByLabel("Google API key").evaluate(element => document.activeElement === element), true, "focus returns after the accounts refresh");
   assert.equal(await page.evaluate(() => JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.body.innerHTML]).includes("Zq9vKx")), false);
 });
 

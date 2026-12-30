@@ -1,4 +1,4 @@
-import { PERSON_CHECK_REFUSED, PERSON_CHECK_UNCHANGED, SWITCH_CORPUS_APPROVAL, type CorpusApprovalMessage, type CorpusApprovalResultMessage, type ServerMessage } from "@cairn/contract";
+import { PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_REFUSED, PERSON_CHECK_UNCHANGED, SWITCH_CORPUS_APPROVAL, type CorpusApprovalMessage, type CorpusApprovalResultMessage, type ServerMessage } from "@cairn/contract";
 import type { confirmPerson } from "../person-check/index.ts";
 import { createClientRequestId } from "./hello.ts";
 
@@ -18,6 +18,8 @@ export interface PublishApprovalControl {
   save: (approvalRequired: boolean, confirm?: typeof confirmPerson) => void;
   refresh: () => void;
 }
+
+const stoppedNotice = (enrolled: boolean | undefined) => enrolled ? PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED : PERSON_CHECK_UNCHANGED;
 
 const replyTimeoutMs = 35_000;
 
@@ -39,7 +41,7 @@ export function createPublishApproval(send: (payload: string) => boolean) {
   let saveToken = 0;
   let readingVersion = 0;
   let staleNotice: string | undefined;
-  let pending: { requestId: string; op: "read" | "save"; next: PublishApprovalReading; timer: ReturnType<typeof setTimeout> } | undefined;
+  let pending: { requestId: string; op: "read" | "save"; next: PublishApprovalReading; enrolled?: boolean; timer: ReturnType<typeof setTimeout> } | undefined;
 
   function publish(next: PublishApprovalReading): void {
     readingVersion += 1;
@@ -57,7 +59,7 @@ export function createPublishApproval(send: (payload: string) => boolean) {
     issue({ op: "read" }, { kind: "loading", approvalRequired: true });
   }
 
-  function issue(request: CorpusApprovalMessage["request"], next: PublishApprovalReading): void {
+  function issue(request: CorpusApprovalMessage["request"], next: PublishApprovalReading, enrolled = false): void {
     if (target === undefined) return;
     const requestId = createClientRequestId("publish-approval");
     const message: CorpusApprovalMessage = { type: "corpus.approval", requestId, ...target, request };
@@ -67,7 +69,7 @@ export function createPublishApproval(send: (payload: string) => boolean) {
       if (request.op === "save") refresh();
       else publish({ kind: "failed", approvalRequired: true });
     }, replyTimeoutMs);
-    pending = { requestId, op: request.op, timer, next };
+    pending = { requestId, op: request.op, timer, next, enrolled };
     publish(next);
     try {
       if (send(JSON.stringify(message))) return;
@@ -112,13 +114,13 @@ export function createPublishApproval(send: (payload: string) => boolean) {
       void confirm(text, SWITCH_CORPUS_APPROVAL, { nodeId, controlEpoch, rootId, saveId, approvalRequired }).then(result => {
         if (!active || token !== saveToken) return;
         if (readingVersion !== version) {
-          staleNotice = result.kind === "cancelled" ? result.notice : PERSON_CHECK_UNCHANGED;
+          staleNotice = result.kind === "cancelled" ? result.notice : stoppedNotice(result.enrolled);
           publish(reading);
           return;
         }
         if (result.kind === "cancelled") publish({ ...previous, notice: result.notice });
         else issue({ op: "save", ...fields, ...(result.proof === undefined ? {} : { personProof: result.proof }) },
-          result.notice === undefined ? saving : { ...saving, notice: result.notice });
+          result.notice === undefined ? saving : { ...saving, notice: result.notice }, result.enrolled);
       }, (error: unknown) => {
         console.warn("Could not confirm corpus approval", error);
         if (token === saveToken && readingVersion === version) publish({ ...previous, notice: PERSON_CHECK_UNCHANGED });
@@ -140,13 +142,13 @@ export function createPublishApproval(send: (payload: string) => boolean) {
     if (message.type !== "corpus.approval.result") return false;
     if (target === undefined || message.nodeId !== target.nodeId || message.controlEpoch !== target.controlEpoch
       || pending === undefined || message.requestId !== pending.requestId) return true;
-    const { op, next } = pending;
+    const { op, next, enrolled } = pending;
     clearPending();
     if (!active) return true;
     const { result } = message;
     if (op === "save" && result.outcome === "unknown") refresh();
     else if (op === "save" && next.kind === "saving" && result.outcome === "refused" && result.reason === PERSON_CHECK_REFUSED) {
-      publish({ ...next, kind: "ready", notice: PERSON_CHECK_UNCHANGED });
+      publish({ ...next, kind: "ready", notice: stoppedNotice(enrolled) });
     } else if (next.notice !== undefined) publish({ ...readingOf(result), notice: next.notice });
     else publish(readingOf(result));
     return true;
@@ -158,6 +160,7 @@ export function createPublishApproval(send: (payload: string) => boolean) {
     observe(next: Target | undefined) {
       if (target?.nodeId === next?.nodeId && target?.controlEpoch === next?.controlEpoch) return;
       clearPending();
+      staleNotice = undefined;
       target = next;
       if (next === undefined) publish(unavailablePublishApproval);
       else refresh();

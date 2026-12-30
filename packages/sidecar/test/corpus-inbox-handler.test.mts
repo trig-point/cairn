@@ -1,8 +1,8 @@
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { randomUUID } from "node:crypto";
-import { existsSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -11,8 +11,9 @@ import { resolveConfigFilePath } from "@cairn/contract/config";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { PUBLISH_POLICY_FILENAME } from "@cairn/corpus-core";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
+import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
-import { parseServerMessage, type CorpusApprovalMessage, type ServerMessage } from "@cairn/contract";
+import { parseServerMessage, personCheckContent, PERSON_CHECK_REFUSED, SWITCH_CORPUS_APPROVAL, type CorpusApprovalMessage, type ServerMessage } from "@cairn/contract";
 import type {
   ConnectorActionReplyFrame,
   ConnectorActionRequestFrame,
@@ -474,31 +475,62 @@ void test("local approval preserves completed and unknown saves after sign-in ex
   }
 });
 
-void test("an accepted corpus save keeps its unknown outcome after person authorization expires", async () => {
+void test("an accepted corpus save keeps its unknown outcome after person authorization expires", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-approval-guard-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const staged = join(directory, "policy.tmp");
+  const target = join(directory, PUBLISH_POLICY_FILENAME);
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
   for (const writerThrows of [true, false]) {
+    let attempts = 0;
+    const windows = createWindowsConfigWriteOperations(args => {
+      const script = readFileSync(args.at(-1)!, "utf8");
+      if (script.includes("# cairn-operation: native-file-replace")) {
+        attempts += 1;
+        return Promise.resolve({ exitCode: 1, stdout: "", stderr: "Unexpected policy move" });
+      }
+      return Promise.resolve({ exitCode: 0, stdout: 'cairn-private-publication:{"status":"secured","identity":"1:2:3"}\n', stderr: "" });
+    });
+    await windows.writeNewFile(staged, "new policy");
     let live = true;
+    let failure: unknown;
     const { route, save } = localRoute({
       ...readyWriter,
-      save: (_payload, check, accept) => Promise.resolve().then(() => {
+      async save(_payload, check, accept) {
         check();
         accept();
         live = false;
-        try { check(); }
+        Object.defineProperty(process, "platform", { value: "win32" });
+        try { await windows.commitWithoutReplacing(staged, target); }
         catch (error) {
+          failure = error;
           if (writerThrows) throw error;
           return { outcome: "unknown" };
+        } finally {
+          Object.defineProperty(process, "platform", platform);
         }
         return assert.fail("expired answer reached the policy write");
-      }),
+      },
     }, undefined, true);
+    const message = save();
+    assert.equal(message.request.op, "save");
+    const { nodeId, controlEpoch, request: { saveId, rootId, approvalRequired } } = message;
+    let intent: { action: string; content: string } | undefined;
     const caller: Parameters<CorpusApprovalHandler["handle"]>[1] = {
       ...localCaller(),
-      personWriteCheck: async (_action, _content, _proof, write) => {
+      personWriteCheck: async (action, content, _proof, write) => {
+        intent = { action, content };
         await write(() => live);
         return { outcome: "verified" };
       },
     };
-    assert.deepEqual((await route.handle(save(), caller)).result, { outcome: "unknown" });
+    assert.deepEqual((await route.handle(message, caller)).result, { outcome: "unknown" });
+    assert.deepEqual(intent, {
+      action: SWITCH_CORPUS_APPROVAL,
+      content: createHash("sha256").update(personCheckContent({ nodeId, controlEpoch, saveId, rootId, approvalRequired })).digest("hex"),
+    });
+    assert.equal(attempts, 0);
+    assert.ok(failure instanceof Error && failure.message.includes(PERSON_CHECK_REFUSED));
   }
 });
 

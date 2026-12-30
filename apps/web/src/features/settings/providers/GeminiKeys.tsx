@@ -107,10 +107,11 @@ function KeyForm({ balancer, onSubmit, input }: Readonly<{ balancer: Balancer; i
  * that field until then. Gemini's keys are listed here by fingerprint and Codex's paid
  * keys by name; Claude's paid keys are rows of the accounts list.
  */
-export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = true }: {
+export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = true, refreshingAccounts = false }: {
   readonly operator: boolean; readonly balancer?: Balancer; readonly onSent?: () => void;
   /** False while a Google account may be there: no key is offered, and with no key the section is not shown. */
   readonly offerKey?: boolean;
+  readonly refreshingAccounts?: boolean;
 }): React.JSX.Element | null {
   const view = views[balancer];
   const queryKey = providerKeysQueryKey(balancer);
@@ -171,10 +172,10 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
   const read = live.isError ? undefined : live.data;
   useEffect(() => {
     if (!restoreFocus.current || pending !== undefined) return;
-    if (keyInput.current === null && live.isFetching && operator && offerKey) return;
+    if (operator && (refreshingAccounts || (keyInput.current === null && live.isFetching && offerKey))) return;
     restoreFocus.current = false;
     keyInput.current?.focus();
-  }, [pending, live.data, live.isFetching, operator, offerKey]);
+  }, [pending, live.data, live.isFetching, operator, offerKey, refreshingAccounts]);
   if (!operator || (balancer !== "codex" && read?.status === "unavailable" && read.reason === "not-configured")) return null;
   const available = (read?.status === "available" || read?.status === "paid") && pending === undefined ? read : undefined;
   const reason = read?.status === "unavailable" ? view.reasons[read.reason] : live.isError ? "request refused" : null;

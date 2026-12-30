@@ -6,7 +6,7 @@ import { createRoot } from "react-dom/client";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "../../shared/ui/button.tsx";
 
-type Result = { kind: "passed"; proof?: string; notice?: string } | { kind: "cancelled"; notice: string };
+type Result = { kind: "passed"; proof?: string; notice?: string; enrolled?: boolean } | { kind: "cancelled"; notice: string };
 type Question = { id: string; options: object };
 const cancelled: Result = { kind: "cancelled", notice: PERSON_CHECK_UNCHANGED };
 
@@ -81,7 +81,7 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
         const proof = await credential(assertion, false, abort.signal);
         if (abort.signal.aborted) return;
         if (proof === undefined) cancel();
-        else finish({ kind: "passed", proof: JSON.stringify(proof) });
+        else finish({ kind: "passed", proof: JSON.stringify(proof), enrolled: enrolled.current });
       }
     } catch (cause) {
       console.warn("Could not confirm with the device key", cause);

@@ -109,7 +109,7 @@ function PublishApprovalSettings({ control, waiting }: {
           onChange={(event) => {
             control?.save(event.currentTarget.checked, async (...args) => {
               try { return await confirmPerson(...args); }
-              finally { restoreFocus.current = true; }
+              finally { restoreFocus.current = control.read().kind === "saving"; }
             });
           }}
         />

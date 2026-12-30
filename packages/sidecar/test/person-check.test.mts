@@ -9,7 +9,7 @@ import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_SETUP_MS } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "../src/access/index.ts";
 import { openPersonChecks, type LocalCaller } from "../src/person-check.ts";
 import { localPersonCaller, requirePersonFor } from "../src/person-check-http.ts";
@@ -269,6 +269,23 @@ void test("a first key waits without a permit and a refused registration preserv
   assert.deepEqual(await register(permit), { outcome: "required" }, "second key requires approval");
 });
 
+void test("setup-only registration refuses a wrong or expired permit without saving a key", async context => {
+  const host = await fixture(context);
+  const permit = await savePersonSetupPermit(host.path, host.time.value);
+  host.time.value += PERSON_CHECK_SETUP_MS - 1;
+  const checks = host.open();
+  for (const submitted of ["wrong", permit]) {
+    const question = await checks.setupRegistration(host.caller, permit);
+    assert.equal(question.outcome, "challenge");
+    if (submitted === permit) host.time.value += 1;
+    const before = await readFile(host.path, "utf8");
+    assert.deepEqual(await checks.register(host.caller, {
+      id: question.id, response: softwareKey().registration(question.options.challenge),
+    }, submitted, undefined, true), { outcome: "refused" });
+    assert.equal(await readFile(host.path, "utf8"), before);
+  }
+});
+
 void test("a saved key recreates the latch and missing person state is refused", async context => {
   const host = await fixture(context);
   const signInPath = join(host.path, "..", LOCAL_SIGN_IN_FILE_NAME);
@@ -342,13 +359,16 @@ void test("a hanging guarded write leaves the person-check queue free for questi
 });
 
 void test("queued writes lose authorization on expiry, recovery, or first activation", { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
-  for (const transition of ["expiry", "recovery", "first activation"]) {
+  for (const transition of ["expiry", "recovery", "first activation", "pending activation deadline"]) {
     const host = await fixture(context);
     const authenticator = softwareKey();
     const first = transition === "first activation";
-    const checks = host.open(first);
+    const pending = transition === "pending activation deadline";
+    const activatesAt = host.time.value + HOUR;
+    if (pending) await host.seed({ everActive: false, keys: [], events: [], pending: { key: authenticator.key, activatesAt } });
+    const checks = host.open(first || pending);
     let proof: Parameters<typeof checks.write>[3];
-    if (!first) {
+    if (!first && !pending) {
       await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
       const challenge = await checks.question(host.caller, ACTION, CONTENT);
       assert.equal(challenge.outcome, "challenge");
@@ -364,7 +384,8 @@ void test("queued writes lose authorization on expiry, recovery, or first activa
     });
     await started.promise;
     try {
-      if (transition === "expiry") host.time.value += PERSON_CHECK_CHALLENGE_MS;
+      if (pending) host.time.value = activatesAt;
+      else if (transition === "expiry") host.time.value += PERSON_CHECK_CHALLENGE_MS;
       else if (transition === "recovery") assert.equal((await checks.recover(host.caller)).outcome, "verified");
       else {
         const permit = await savePersonSetupPermit(host.path, host.time.value);

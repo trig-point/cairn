@@ -245,19 +245,25 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
   const saved: string[] = [];
   let gatewayRefuses = false;
   let expireAtDispatch = false;
+  let expiredDispatches = 0;
   let expireAtCommit = false;
   let approvalRequired = true;
   let approvalReadFails = false;
   let approvalSaveUnknown = false;
   const corpusNode = "host";
-  const controlEpoch = "ready";
+  let controlEpoch = "ready";
+  let publishEpoch: (() => void) | undefined;
+  let readingHeld: Promise<void> | undefined;
   const rootId = "a".repeat(64);
   const approval = new CorpusApprovalHandler({
     authority: new MachineAuthorityRegistry({ sendOnControlLeg: assert.fail }),
     canonicalNodeId: corpusNode, epochFor: () => controlEpoch, callDeadlineMs: 5_000,
     onRefusal: context.diagnostic.bind(context),
     local: { requirePerson: true, onDiagnostic: error => { throw new Error("Unexpected approval writer failure", { cause: error }); }, writer: {
-      read: () => Promise.resolve(approvalReadFails ? { outcome: "refused" } : { outcome: "state", rootId, approvalRequired }),
+      read: async () => {
+        await readingHeld;
+        return approvalReadFails ? { outcome: "refused" } : { outcome: "state", rootId, approvalRequired };
+      },
       save: (input, check) => {
         if (expireAtCommit) now += PERSON_CHECK_CHALLENGE_MS;
         check();
@@ -277,7 +283,8 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
       connection.socket.on("message", raw => {
         const frame = parseClientMessage(JSON.parse(decodeSocketText(raw)));
         if (frame.type === "agent.feed.subscribe") {
-          connection.socket.send(JSON.stringify({ type: "agent.feed.status", status: "feed-available", nodeId: corpusNode, corpusApprovalEpoch: controlEpoch }));
+          publishEpoch = () => connection.socket.send(JSON.stringify({ type: "agent.feed.status", status: "feed-available", nodeId: corpusNode, corpusApprovalEpoch: controlEpoch }));
+          publishEpoch();
         }
         if (frame.type === "corpus.approval") {
           void approval.handle(frame, { ...connection, ownerId: connection.ownerId!, signal: context.signal }).then(
@@ -288,7 +295,7 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
     providerKeys: {
       dispatch: (request, live) => {
         if (request.op === "list") return Promise.resolve({ status: "paid", names: [] });
-        if (expireAtDispatch) now += PERSON_CHECK_CHALLENGE_MS;
+        if (expireAtDispatch) { expiredDispatches += 1; now += PERSON_CHECK_CHALLENGE_MS; }
         if (!live()) return Promise.resolve(undefined);
         if (gatewayRefuses) return Promise.resolve({ status: "unavailable", reason: "write-refused" });
         if (request.op === "add") saved.push(request.key);
@@ -333,8 +340,8 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
       if (body.proof === undefined) return route.fallback();
       posted.resolve();
       await release.promise;
-      await route.fulfill({ json: { outcome: "refused" } });
-      replied.resolve();
+      try { await route.fulfill({ json: { outcome: "refused" } }); }
+      finally { replied.resolve(); }
     });
     try {
       await dialog.getByLabel("Setup permit").fill(permit);
@@ -363,6 +370,7 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
     await dialog.getByRole("button", { name: "Verify" }).click();
     await page.getByText(PERSON_CHECK_UNCHANGED, { exact: true }).waitFor();
     assert.deepEqual(saved, []);
+    assert.equal(expiredDispatches, 1);
     expireAtDispatch = false;
 
     gatewayRefuses = true;
@@ -377,6 +385,23 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
 
     const toggle = page.getByRole("switch", { name: /Require my approval/u });
     const approvalDialog = page.getByRole("dialog", { name: "Confirm publishing agent documents without approval." });
+    await toggle.click();
+    await approvalDialog.getByRole("button", { name: "Verify" }).waitFor();
+    const releaseRead = Promise.withResolvers<void>();
+    readingHeld = releaseRead.promise;
+    try {
+      controlEpoch = "changed";
+      assert.ok(publishEpoch);
+      publishEpoch();
+      await page.getByText("Loading approval setting", { exact: true }).waitFor();
+      await approvalDialog.getByRole("button", { name: "Cancel" }).click();
+      await page.getByText(PERSON_CHECK_UNCHANGED, { exact: true }).waitFor();
+    } finally {
+      releaseRead.resolve();
+    }
+    await page.waitForFunction(() => document.querySelector<HTMLInputElement>('input[role="switch"]')?.disabled === false);
+    assert.equal(await toggle.evaluate(element => element === document.activeElement), false, "a stale confirmation does not focus a later reading");
+
     expireAtCommit = true;
     await toggle.click();
     await approvalDialog.getByRole("button", { name: "Verify" }).click();
