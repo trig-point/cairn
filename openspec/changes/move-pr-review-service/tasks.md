@@ -72,7 +72,6 @@ A Codex reviewer on another machine was built here (4.1 to 4.11) and then remove
 - [x] 5.18 A review query whose answer is too large says so, instead of reporting a lost connection (CAI-6780, #594 merged, 786db8747)
 - [x] 5.19 `cairn review-request` waits for its turn when another review request runs on the machine, instead of failing at once with "busy" (CAI-6850, #667 merged, 213ca47bc)
 - [x] 5.20 A stored review run keeps the effort each reviewer was asked for (CAI-7842)
-  - After 1.0.0. First check whether the readiness ledger's page already shows the same facts.
 
 Tasks 5.3 to 5.5 wait on the switch (2.2). Task 5.1 also blocks the switch in Linear (CAI-4181), but the row for 2.2 does not list it.
 
@@ -176,7 +175,7 @@ Task 7.10 raises the ceiling only after 7.1's idle check ends stalled seats. Tas
 - [x] 13.18 agent-config: a full review runs without Muse Wonder, with nine reviewers (CAI-7629, agent-config #902 merged, b6787c555)
 - [x] 13.19 The GLM reviewer runs on GLM 5.4 instead of 5.3 (CAI-7800)
 - [x] 13.20 agent-config: the GLM roles and the lists of the cheap and fast panels name GLM 5.4 (CAI-7801)
-- [ ] 13.21 Muse reviews pull requests again, on Muse Ember 1.1 at max, as a voting reviewer in the full review (CAI-7918)
+- [x] 13.21 Muse reviews pull requests again, on Muse Ember 1.1 at max, as a voting reviewer in the full review (CAI-7918, #1546 merged, b4d573de0)
 
 ## 14. Reviewers use the gateways and the shared accounts
 
@@ -259,8 +258,8 @@ Task 17.1 (CAI-6211) is a container with no PR of its own; its children 17.2 to 
 - [x] 18.20 agent-config: the review launcher starts the gateway reviewers on native Windows (CAI-6974, agent-config #772 merged, 229c65aa)
 - [x] 18.21 On native Windows a full review round starts all nine reviewers, instead of losing the Codex and Claude ones to a 5-second version check (CAI-6988, #831 merged, b6915b3b)
 - [x] 18.22 On native Windows, one reviewer's helper that ends without proof costs that reviewer, not the whole review, and a clean end is no longer read as a failed start (CAI-7043, #941 merged, 7b3a264a)
-- [x] 18.23 The test for the Cairn folder of a new Windows installation checks a folder of its own, so GitHub really proves it (CAI-7906, #1558 merged, 635453358)
   - Judgment, with an approach round first. The proof on member-b: a helper killed on purpose in the middle of a full review, and the other reviewers finish.
+- [x] 18.23 The test for the Cairn folder of a new Windows installation checks a folder of its own, so GitHub really proves it (CAI-7906, #1558 merged, 635453358)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine.
 
