@@ -5,7 +5,6 @@ import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
 import { readGatewaysMovingSync, readGatewayWritesPaused, readRunningMoveSync } from "@cairn/contract/host-record";
-import { followEndedMove } from "@cairn/contract/program-run";
 import { createLaneCopies } from "./lane-copies/setup.ts";
 import { GITHUB_CLI_NOT_FOUND, GITHUB_LANE_GIT_NOT_FOUND, installGitHubLaneCommands } from "./github-lane-environment.ts";
 import { scheduledGitFetch } from "./github-scheduled-fetch.ts";
@@ -26,7 +25,7 @@ import { manageCodexProfile, reconcileCodexHookRuntime } from "./codex-profile.t
 import { readVerifiedAgentProfile } from "./agent-profile-store.ts";
 import { CorpusReader } from "./corpus/reader.ts";
 import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
-import { followMoveRecords } from "./move-record-reporter.ts";
+import { followMoveEnd, followMoveRecords } from "./move-record-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
@@ -231,7 +230,7 @@ export function followHostOnMoves(environment: NodeJS.ProcessEnv, onDiagnostic: 
       const move = readRunningMoveSync(environment);
       return move === undefined || move === "unread" ? undefined : { role: move.role, number: move.number };
     },
-    ended: (move) => void followEndedMove(move, environment, undefined, localNodeId).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
+    ended: (move) => void followMoveEnd(move, environment, localNodeId).catch((error: unknown) => onDiagnostic("The end of a move wasn't saved.", error)),
   };
 }
 

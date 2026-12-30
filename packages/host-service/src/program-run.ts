@@ -49,11 +49,14 @@ async function readStartedRun(run: string, steps: readonly ProgramStep[], enviro
 /** Until the work ends, whatever step it is at. One missed sign is harmless, so a failure doesn't stop the work. */
 async function keepShowingAlive(run: string, environment: ConfigEnvironment, clock: RetryClock, signal: AbortSignal, report: (line: string) => void,
   reportAlive: ProgramRunOptions["reportAlive"]): Promise<void> {
+  let sending: Promise<void> | undefined;
   while (!signal.aborted) {
     try { await showProgramRunAlive(run, environment); } catch (error) { report(`can't show that ${run} is running: ${text(error)}`); }
-    const delay = clock.wait(PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, signal);
-    await reportAlive?.(signal).catch((error: unknown) => { if (!signal.aborted) report(`can't tell the host that ${run} is running: ${text(error)}`); });
-    await delay;
+    if (reportAlive !== undefined && sending === undefined && !signal.aborted) {
+      sending = reportAlive(signal).catch((error: unknown) => { if (!signal.aborted) report(`can't tell the host that ${run} is running: ${text(error)}`); })
+        .finally(() => { sending = undefined; });
+    }
+    await clock.wait(PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, signal);
   }
 }
 

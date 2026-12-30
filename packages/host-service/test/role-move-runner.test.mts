@@ -93,6 +93,24 @@ void test("runRoleMove holds the run lock across self-removal so a concurrent st
   after.lock.release();
 });
 
+void test("a gateway runner does not report liveness with the host machine credential", async (context) => {
+  const { environment, reports, report } = await fixture(context);
+  const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+  const base = fakeParts(request, environment);
+  const parts = { ...base, report, copies: { ...base.copies, old: { ...base.copies.old, machine: "old" } } };
+  const entry = await recordOpenMove(await parts.entry(), environment);
+  const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: roleMoveSteps(parts).map(step => step.name) }, environment);
+  const open = run.steps.findIndex(step => step.name === "open");
+  await saveProgramRun({ ...run, recordAt: entry.at, steps: run.steps.map((step, index) =>
+    index <= open ? { ...step, state: "finished", at: entry.at } : step) }, environment);
+  const manager: Pick<ServiceManager, "removeSelf"> = { removeSelf: () => Promise.resolve({
+    outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "/tmp/cairn.role-move.plist",
+  }) };
+  assert.deepEqual(await runRoleMove({ request, target, manager, steps: { gateways: () => parts }, environment, clock: fastClock, report }),
+    { outcome: "completed", removed: true });
+  assert.deepEqual(reports.filter(line => line.includes("can't tell the host")), []);
+});
+
 void test("a stray tick that finds a newer run in the journal removes nothing", async (context) => {
   const { environment, report } = await fixture(context);
   await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-2", steps: ["open"] }, environment);
@@ -326,11 +344,11 @@ void test("with no step left, recordRunnerFailure writes journal.reason only goi
     const parts = fakeParts(request, environment);
     const stepNames = roleMoveSteps(parts).map(({ name }) => name);
     const opened = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: stepNames }, environment);
-    const moveEntry = { role: request.role, number: request.number, machine: request.targetMachine, previousMachine: "host", by: "operator", how: "button" } as const;
+    const moveEntry = await parts.entry();
     await recordOpenMove(moveEntry, environment);
     await recordMoveOutcome(moveEntry, "started", environment);
     await recordMoveOutcome(moveEntry, "done", environment);
-    const finishedSteps = opened.steps.map((step) => ({ ...step, state: "finished" as const, at: "2027-01-15T18:30:00.000Z" }));
+    const finishedSteps = opened.steps.map((step) => ({ ...step, state: "finished" as const, at: moveEntry.at }));
     await saveProgramRun({ ...opened, direction: "forward", reason: null, end: null, steps: finishedSteps }, environment);
 
     const manager: Pick<ServiceManager, "removeSelf"> = {

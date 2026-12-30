@@ -88,7 +88,9 @@ void test("standby recovery failure keeps the host startup refusal and its cause
   });
   assert.ok(refusal instanceof NotHostError);
   const cause = new Error("The standby credential differs from the registry.");
-  await assert.rejects(refusal.recover(() => Promise.reject(cause)), { name: "NotHostError", message: refusal.message, cause });
+  await assert.rejects(refusal.recover(() => Promise.reject(cause)), {
+    name: "NotHostError", message: new RegExp(cause.message, "u"), cause,
+  });
   await assert.rejects(refusal.recover(() => Promise.resolve(undefined)), error => error === refusal);
 });
 

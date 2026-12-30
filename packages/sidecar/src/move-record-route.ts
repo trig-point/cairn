@@ -1,6 +1,7 @@
 import { loadConfig, resolveFleetStatePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
+import { systemRetryClock } from "@cairn/contract/connect-retry";
 import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
-import { isSameMove, readHostStanding, readRecordEntries, readRunningMove } from "@cairn/contract/host-record";
+import { isSameMove, readHostStanding, readRecordEntries, readRunningMove, UnreadableHostFile } from "@cairn/contract/host-record";
 import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, readProgramRun, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
 import { isMoveReplaced, moveAnswerMessageSchema, readHostMove, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, writeHostMove } from "@cairn/contract/host-move";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
@@ -32,8 +33,25 @@ export async function moveQuestionPending(nodeId: string, environment: ConfigEnv
 export async function hostMoveRecovery(nodeId: string, environment: ConfigEnvironment) {
   const entry = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (journal.kind === "unreadable") throw new UnreadableHostFile(journal.path, new Error(journal.cause));
   return entry?.previousMachine === nodeId && (entry.outcome === "open" || entry.outcome === "started")
     && journal.kind === "run" && journal.run.end === null && journalMatchesMove(journal.run, entry) ? entry : undefined;
+}
+
+export async function waitForHostMoveRecovery(nodeId: string, environment: ConfigEnvironment, signal: AbortSignal,
+  report: (line: string) => void, clock = systemRetryClock): Promise<void> {
+  let problem: string | undefined;
+  while (!signal.aborted) {
+    try {
+      if (await hostMoveRecovery(nodeId, environment) === undefined) return;
+      problem = undefined;
+    } catch (error) {
+      if (!(error instanceof UnreadableHostFile)) throw error;
+      if (problem !== error.message) report(error.message);
+      problem = error.message;
+    }
+    await clock.wait(1_000, signal);
+  }
 }
 
 async function committedStandby(config: RecoveryConfig, machine: string, environment: ConfigEnvironment) {
@@ -69,9 +87,9 @@ export async function startHostMoveRecovery(config: RecoveryConfig, environment:
     onDiagnostic: report, moveRecord: async (peer, program) => {
       if (program || !await stillStandby(peer)) return undefined;
       const turn = await route(peer);
-      return turn === undefined ? undefined : { ...turn, async take(answer) {
+      return turn === undefined ? undefined : { ...turn, async take(answer, stillAdmitted) {
         if (!await stillStandby(peer)) throw new Error("The standby no longer owns the recovery turn.");
-        return turn.take(answer);
+        return turn.take(answer, stillAdmitted);
       } };
     } });
 }
@@ -88,7 +106,7 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
   return async (nodeId, program) => {
     if (program) return localNodeId === undefined || !await ownsMove(nodeId) ? undefined : {
       message: { question: null }, awaitsReply: true,
-      async take(answer) {
+      async take(answer, stillAdmitted = () => true) {
         const report = moveProgramReportSchema.parse(JSON.parse(answer));
         const entries = await readRecordEntries(environment);
         const latest = entries.findLast(({ role }) => role === report.entry.role);
@@ -110,12 +128,14 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
           throw new Error("The plan does not fit the move outcome.");
         }
         await underMoveRunLock(environment, async () => {
+          const checkAdmission = () => { if (!stillAdmitted()) throw new Error("The move sender is no longer admitted."); };
           await saveReceivedMoveEnd(report.entry, report.journal, environment, undefined, plan === undefined ? undefined : async () => {
             const current = await readHostMove(environment);
             if (current === undefined || Date.parse(current.plan.madeAt) <= Date.parse(plan.madeAt)) {
+              checkAdmission();
               await writeHostMove({ plan, seenAt: own.at }, environment, { flushFolder: true });
             }
-          });
+          }, checkAdmission);
         });
         return undefined;
       },
@@ -134,11 +154,12 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
     const { question, save, makeKey } = asked;
     return {
       message: save === null ? { question, save, ...makeKey && { makeKey } } : { question, save: { role: save.role, number: save.number }, entries: save.entries },
-      async take(answer) {
+      async take(answer, stillAdmitted = () => true) {
         const parsed = moveAnswerMessageSchema.parse(JSON.parse(answer));
         if (parsed.question !== question) throw new Error("The answer is to another question.");
         // A late answer must not replace the one to the question asked since.
         if ((await readMoveQuestion(environment))?.question !== question) return;
+        if (!stillAdmitted()) throw new Error("The move sender is no longer admitted.");
         // A still later question between these two lines goes unanswered: "open" then turns back, a later step waits.
         await saveMoveAnswer({ ...parsed, machine: nodeId }, environment);
       },

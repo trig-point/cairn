@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import "../../../test-support/isolated-home.mts";
+import "../../../test-support/require-isolated-home.mts";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +9,7 @@ import type { HostRecordEntry } from "@cairn/contract/host-record";
 import { readRecordEntries, saveRecordCopy } from "@cairn/contract/host-record";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
-import { createMoveRecordReporter } from "../src/move-record-reporter.ts";
+import { createMoveRecordReporter, followMoveEnd } from "../src/move-record-reporter.ts";
 
 async function machine(context: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-member-")));
@@ -37,6 +39,24 @@ void test("a member confirms each question from its own saved copy", async (cont
   } finally { finishing.lock.release(); }
   assert.match((await member.answer({ question: 6, save, entries: [started] })).failed ?? "", /record/u);
   assert.deepEqual(await readRecordEntries(environment), [done]);
+});
+
+void test("a heartbeat cannot write while a rollback reason is being saved", async (context) => {
+  const { environment, member } = await machine(context);
+  const open = { role: "gateways", number: 2, machine: "new", previousMachine: "old", outcome: "open",
+    how: "button", by: "operator", at: "2026-12-29T12:00:00Z" } as const;
+  await member.answer({ question: 1, save: open, entries: [open] });
+  const ended = { role: open.role, number: open.number, machine: open.machine, at: open.at, outcome: "went-back" } as const;
+  const holding = await tryTakeRunLock(resolveRoleMoveLockPath(environment));
+  assert.equal(holding.kind, "held");
+  const backed = { ...open, outcome: "went-back", reason: "The copy failed." } as const;
+  try {
+    assert.equal(await followMoveEnd(ended, environment, "new"), false);
+    assert.deepEqual(await readRecordEntries(environment), [open]);
+    await saveRecordCopy([backed], open, environment);
+  } finally { holding.lock.release(); }
+  assert.equal(await followMoveEnd(ended, environment, "new"), false);
+  assert.deepEqual(await readRecordEntries(environment), [backed]);
 });
 
 void test("a receiver makes a new memory-only key on a new request or restart", async (context) => {

@@ -194,8 +194,7 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
       const parts = await factory(request, { environment, report });
       const reportAlive = async (signal: AbortSignal) => {
         const move = await readRunningMove(environment);
-        if (move?.role !== request.role || move.number !== request.number || signal.aborted) return;
-        if (parts.copies.old.machine !== parts.copies.host.machine || (move.role === "host" && move.outcome === "started")) {
+        if (request.role === "host" && move?.role === "host" && move.number === request.number && move.outcome === "started" && !signal.aborted) {
           await sendMoveProgramReport({ kind: "alive", entry: move }, environment, signal);
         }
       };

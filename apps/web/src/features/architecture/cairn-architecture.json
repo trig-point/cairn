@@ -382,7 +382,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. It takes a SQLite run lock and resumes from its journal. It sends signs of life to the configured connector uplink, or the fleet address if the connector points to the old host's local listener. After a host move the old machine waits for confirmation of the outcome before removing its job. macOS unlinks the plist before bootout. Windows disables, unregisters and deletes the job files without stopping the running job.",
+      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. It takes a SQLite run lock and resumes from its journal. For a started host move it sends signs of life directly to the sidecar over WebSocket, using the fleet address if the connector points to the old host's local listener. After the move the old machine waits for confirmation before removing its job. macOS unlinks the plist before bootout. Windows disables, unregisters and deletes the job files without stopping the running job.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -1888,7 +1888,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Move participants save and confirm the host's record",
+      "label": "Connectors ask the sidecar and confirm saved records",
       "pointers": [
         {
           "path": "packages/connector/src/move-record-reporter.ts",

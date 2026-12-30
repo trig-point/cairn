@@ -14,9 +14,9 @@ import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, PROGRAM_RUN_SEEN_EVERY_M
 import { continueRoleMove, exchangeMoveRecord, localRecordCopy, remoteRecordCopy, resolveRoleMoveLockPath, roleMoveSteps, tryTakeRunLock, type RoleMoveParts } from "@cairn/host-service";
 import { followMoveRecords } from "@cairn/connector";
 import WebSocket from "ws";
-import { machineSecretHash, StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
+import { machineSecretHash, RevocableMachineRegistry, StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { DurableRevocationStore } from "../src/connector-uplink/revocation-store.ts";
-import { createMoveRecordRoute, hostMoveRecovery, moveQuestionPending, startHostMoveRecovery } from "../src/move-record-route.ts";
+import { createMoveRecordRoute, hostMoveRecovery, moveQuestionPending, startHostMoveRecovery, waitForHostMoveRecovery } from "../src/move-record-route.ts";
 import { memoryUplink } from "./connector-uplink-memory-transport.mts";
 import { startUplink } from "./connector-uplink-harness.mts";
 import { withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
@@ -58,12 +58,25 @@ void test("a recovering sidecar refuses a standby credential changed since the r
   assert.equal(await ask("new"), true);
   await writeFile(credentialPath, JSON.stringify({ ...standby, secret: credential("rotated").secret }));
   await saveMoveQuestion({ question: 10, machine: "new", save: null }, environment);
-  await assert.rejects(ask("new"), /move record/u);
+  await assert.rejects(exchangeMoveRecord(`ws://127.0.0.1:${String(recovered.address().port)}${MOVE_RECORD_PATH}`,
+    machineSubprotocols(standby.secret), 1_000_000, new AbortController().signal,
+    () => assert.fail("a rotated standby got a question")), /answered with HTTP 503/u);
+  assert.equal((await readMoveAnswer(environment))?.question, 9);
   await recovered.close();
   await assert.rejects(async () => {
     const unexpected = await startHostMoveRecovery(config, environment, () => undefined);
     await unexpected?.close();
   }, /differs from the committed registry/u);
+  const { recordPath } = resolveHostRecordPaths(environment);
+  await writeFile(recordPath, "{");
+  const reported: string[] = [];
+  let waits = 0;
+  await waitForHostMoveRecovery("old", environment, new AbortController().signal, line => reported.push(line), {
+    now: () => 0,
+    async wait() { waits += 1; await record([{ ...ENTRY, role: "host", outcome: "done" }]); },
+  });
+  assert.equal(waits, 1);
+  assert.match(reported[0] ?? "", /host-record\.json/u);
 });
 
 void test("only the asked machine gets a move hint on its existing control connection", async (context) => {
@@ -119,18 +132,20 @@ void test("a member reconnects for fresh confirmations across each cut and the o
     const saved = Promise.withResolvers<void>();
     const route = createMoveRecordRoute(environment, "old");
     const ask = () => saveMoveQuestion({ question: index + 1, machine: "new", save: { role: "host", number: 7, entries: [target] } }, environment);
-    if (index > 0) {
-      await ask();
-      const retry = await disconnected.promise;
-      disconnected = Promise.withResolvers();
-      retry();
-      await disconnected.promise;
-    }
-    await withBoundedUplinkFixture(async register => startUplink(register, { bindHost: "127.0.0.1", port, helloTimeoutMs: 2_000,
-      verifier, moveRecordOnly: true, moveRecord: async (peer, program) => {
-        const turn = await route(peer, program);
-        return turn === undefined ? undefined : { ...turn, async take(answer: string) { await turn.take(answer); saved.resolve(); } };
-      } }), async server => {
+    await withBoundedUplinkFixture(async register => {
+      if (index > 0) {
+        await ask();
+        const retry = await disconnected.promise;
+        disconnected = Promise.withResolvers();
+        retry();
+        await disconnected.promise;
+      }
+      return startUplink(register, { bindHost: "127.0.0.1", port, helloTimeoutMs: 2_000,
+        verifier, moveRecordOnly: true, moveRecord: async (peer, program) => {
+          const turn = await route(peer, program);
+          return turn === undefined ? undefined : { ...turn, async take(answer, stillAdmitted) { await turn.take(answer, stillAdmitted); saved.resolve(); } };
+        } });
+    }, async server => {
       port = server.address().port;
       const url = `ws://127.0.0.1:${String(port)}`;
       if (follower === undefined) {
@@ -188,6 +203,8 @@ void test("the new host takes the end only from the old host for its own move an
   try { await assert.rejects(old.take(JSON.stringify(ended)), /lock/u); }
   finally { starting.lock.release(); }
   assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
+  await assert.rejects(old.take(JSON.stringify(ended), () => false), /admitted/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
   await assert.rejects(old.take(JSON.stringify({ ...ended, journal: { ...journal, direction: "back" } })), /completed|journal/u);
   await assert.rejects(old.take(JSON.stringify({ ...ended, journal: { ...journal, steps: [{ ...journal.steps[0], state: "waiting" }] } })), /completed|journal/u);
   const { recordPath } = resolveHostRecordPaths(environment);
@@ -198,15 +215,32 @@ void test("the new host takes the end only from the old host for its own move an
   await old.take(JSON.stringify({ kind: "alive", entry }));
   assert.equal(readUpdatesHeldSync(environment), "moving");
   assert.equal(readUpdatesHeldSync(environment, undefined, Date.now() + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), "move-stuck");
-  await withBoundedUplinkFixture(async register => startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, moveRecord: route,
-    verifier: new StaticMachineRegistry([credential("old"), credential("third")]) }), async server => {
+  const admitted = ["old", "third"].map(nodeId => ({ nodeId, secretHash: machineSecretHash(credential(nodeId).secret), credentialGeneration: 1 }));
+  const registry = new RevocableMachineRegistry({ generation: 1, admitted, revokedHashes: [] });
+  let revokeAtWrite = true;
+  await withBoundedUplinkFixture(async register => startUplink(register, { bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, verifier: registry,
+    moveRecord: async (nodeId, program) => {
+      const turn = await route(nodeId, program);
+      if (turn === undefined) return undefined;
+      return { ...turn, take(answer, stillAdmitted) {
+        if (revokeAtWrite) registry.applySnapshot({ generation: 2, admitted: admitted.slice(1), revokedHashes: [admitted[0]!.secretHash] });
+        return turn.take(answer, stillAdmitted);
+      } };
+    } }), async server => {
     const url = `ws://127.0.0.1:${String(server.address().port)}${MOVE_RECORD_PATH}?${MOVE_PROGRAM_REPORT_PARAMETER}=1`;
     const send = (nodeId: string) => exchangeMoveRecord(url, machineSubprotocols(credential(nodeId).secret), 1_000_000, new AbortController().signal, () => Promise.resolve(ended));
     assert.equal(await send("third"), false);
+    await assert.rejects(send("old"), /closed without confirmation/u);
+    assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
+    revokeAtWrite = false;
+    registry.applySnapshot({ generation: 3, admitted, revokedHashes: [] });
     assert.equal(await send("old"), true);
     assert.equal(await send("old"), true);
   });
   assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "done");
+  const { accepted, ...withoutAcceptance } = plan;
+  assert.equal(accepted, true);
+  await old.take(JSON.stringify({ ...ended, plan: { ...withoutAcceptance, wayBack: "Changed after confirmation." } }));
   assert.deepEqual((await readHostMove(environment))?.plan, plan);
   await assert.rejects(old.take(JSON.stringify({ kind: "read", entry })), /over/u);
   assert.deepEqual(await readProgramRun("role-move", environment), { kind: "run", run: { ...journal, recordAt: entry.at } });

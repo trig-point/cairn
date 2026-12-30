@@ -162,7 +162,7 @@ import type { CorpusReadHost, CorpusReadRouter } from "../corpus-read/index.ts";
 
 export { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
 
-export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; awaitsReply?: true; take(answer: string): Promise<unknown> }>;
+export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; awaitsReply?: true; take(answer: string, stillAdmitted?: () => boolean): Promise<unknown> }>;
 /** Undefined for a machine that takes no part in an open move. */
 export type MoveRecordRoute = (nodeId: string, program?: boolean) => Promise<MoveRecordTurn | undefined>;
 
@@ -3225,7 +3225,7 @@ async function answerMoveRecord(
     webSocket.once("close", () => clearTimeout(silent));
     webSocket.once("message", (data: RawData) => {
       if (!stillAdmitted()) { webSocket.terminate(); return; }
-      void take(decodeSocketText(data)).then((reply) => {
+      void take(decodeSocketText(data), stillAdmitted).then((reply) => {
         if (reply !== undefined) webSocket.send(JSON.stringify(reply));
         webSocket.close(CLOSE_NORMAL);
       }, (error: unknown) => {

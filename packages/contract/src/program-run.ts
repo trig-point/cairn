@@ -92,7 +92,7 @@ function validateMoveEnd(entry: HostRecordEntry, journal: ProgramRun): void {
 
 /** Bound to the durable entry, including the time of the yes since a restore can reuse a number. */
 export async function saveReceivedMoveEnd(entry: HostRecordEntry, journal: ProgramRun, environment: ConfigEnvironment,
-  journalOperations?: ConfigWriteOperations, savePlan?: () => Promise<void>): Promise<void> {
+  journalOperations?: ConfigWriteOperations, savePlan?: () => Promise<void>, checkAdmission?: () => void): Promise<void> {
   validateMoveEnd(entry, journal);
   const entries = await readRecordEntries(environment);
   const recorded = entries.find(candidate => isSameMove(candidate, entry));
@@ -100,6 +100,7 @@ export async function saveReceivedMoveEnd(entry: HostRecordEntry, journal: Progr
   const local = await readProgramRun(ROLE_MOVE_RUN, environment);
   const newerJournal = local.kind === "run" && (local.run.id !== journal.id || local.run.recordAt !== entry.at)
     && Date.parse(local.run.recordAt ?? local.run.startedAt) >= Date.parse(entry.at);
+  checkAdmission?.();
   // A recorded completion acknowledges a retry after another move has taken over the journal.
   if (entry.outcome === "done" && recorded?.outcome === "done" && (recorded !== current || newerJournal)) return;
   const before = entry.outcome === "done" ? "started" : "open";
@@ -112,10 +113,15 @@ export async function saveReceivedMoveEnd(entry: HostRecordEntry, journal: Progr
     && (local.run.recordAt === entry.at || newerJournal)) {
     throw new Error("A newer or different move journal is already here.");
   }
+  if (current.outcome === entry.outcome && local.kind === "run" && isDeepStrictEqual(local.run, journal)) {
+    await saveRecordCopy(entries, entry, environment);
+    return;
+  }
   await saveProgramRun(journal, environment, journalOperations);
   const saved = await readProgramRun(ROLE_MOVE_RUN, environment);
   if (saved.kind !== "run" || !isDeepStrictEqual(saved.run, journal)) throw new Error("The end of the move did not read back.");
-  await savePlan?.();
+  if (current.outcome !== entry.outcome) await savePlan?.();
+  checkAdmission?.();
   await saveRecordCopy(entries.map(candidate => candidate === current ? withOutcome(current, entry.outcome) : candidate), entry, environment);
   const confirmed = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
   if (confirmed === undefined || !isSameMove(confirmed, entry) || confirmed.outcome !== entry.outcome) throw new Error("The move outcome did not read back.");

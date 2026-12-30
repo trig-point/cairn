@@ -13,7 +13,9 @@ export class NotHostError extends Error {
   public override readonly name = "NotHostError";
 
   public async recover<Recovery>(start: () => Promise<Recovery | undefined>): Promise<Recovery> {
-    const recovery = await start().catch((cause: unknown) => { throw new NotHostError(this.message, { cause }); });
+    const recovery = await start().catch((cause: unknown) => {
+      throw new NotHostError(`${this.message} Move recovery failed: ${cause instanceof Error ? cause.message : String(cause)}`, { cause });
+    });
     if (recovery === undefined) throw this;
     return recovery;
   }

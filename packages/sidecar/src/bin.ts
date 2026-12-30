@@ -8,9 +8,8 @@ import type { FleetReloadOutcome } from "./connector-uplink/registry-reload.ts";
 import { ExactReloadConfigError, captureRegistryReloadReporter, createRequestedReload, readExactReloadConfig, reportRegistryReload, type RequestedReloadResult } from "./connector-uplink/registry-reload-report.ts";
 import { startRegistryReloadTrigger } from "./connector-uplink/registry-reload-trigger.ts";
 import { readAnnouncedRole } from "@cairn/contract/host-record";
-import { systemRetryClock } from "@cairn/contract/connect-retry";
 import { NotHostError, requireHostStart } from "./host-start.ts";
-import { hostMoveRecovery, startHostMoveRecovery } from "./move-record-route.ts";
+import { startHostMoveRecovery, waitForHostMoveRecovery } from "./move-record-route.ts";
 import { armShutdownDeadline } from "./shutdown.ts";
 
 function describeError(error: unknown): string {
@@ -116,7 +115,7 @@ async function main(): Promise<void> {
       closeSidecar = () => recovery.close();
       report("Answering the host move while the host is switching.");
       try {
-        while (!shutdownRequested && await hostMoveRecovery(startup.nodeId, startup.environment) !== undefined) await systemRetryClock.wait(1_000, shutdown.signal);
+        await waitForHostMoveRecovery(startup.nodeId, startup.environment, shutdown.signal, report);
       } finally { await recovery.close(); }
       if (shutdownRequested) { await closePromise; return; }
       closeSidecar = undefined;

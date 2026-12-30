@@ -3,14 +3,26 @@ import { isDeepStrictEqual } from "node:util";
 import { MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import { machineSubprotocols, type MachineCredential } from "@cairn/contract/fleet";
+import { machineSubprotocols, type EndedMove, type MachineCredential } from "@cairn/contract/fleet";
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from "@cairn/contract/host-record";
+import { followEndedMove } from "@cairn/contract/program-run";
 import { describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 
 type Question = Extract<MoveQuestionMessage, { question: number }>;
 type Answer = Omit<MoveAnswer, "machine">;
 type ReceiverKey = Readonly<{ question: number; fingerprint: string; privateKey: KeyObject; publicKey: KeyObject }>;
+
+export async function followMoveEnd(move: EndedMove, environment: ConfigEnvironment, localNodeId: string): Promise<boolean> {
+  const path = resolveRoleMoveLockPath(environment);
+  const attempt = await tryTakeRunLock(path);
+  if (attempt.kind === "busy") return false;
+  if (attempt.kind !== "held") throw new Error(describeLockRefusal(attempt));
+  try {
+    await protectInstallLock(path);
+    return await followEndedMove(move, environment, undefined, localNodeId);
+  } finally { attempt.lock.release(); }
+}
 
 function makeReceiverKey(question: number): ReceiverKey {
   const pair = generateKeyPairSync("x25519");
