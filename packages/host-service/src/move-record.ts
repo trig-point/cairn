@@ -264,30 +264,32 @@ export async function continueRoleMove(parts: RoleMoveParts, options: Pick<Progr
   return continueProgramRun({ ...options, run: ROLE_MOVE_RUN, steps: roleMoveSteps(parts, control), report: parts.report });
 }
 
-/**
- * A disk that was put back, or a person, can leave a journal older than the records. So every machine is asked at each
- * start while a side can still be started. Returns whether that was so.
- */
+const journalStepState = (run: ProgramRun, step: string) => run.steps.find(({ name }) => name === step)?.state;
+
+function checkHostProgress(run: ProgramRun, host: RecordCopy, reference: MoveReference, own: HostRecordEntry | undefined, operatorBack: boolean): boolean {
+  const isPastStarted = own?.outcome === "started" || own?.outcome === "done";
+  if (own === undefined) {
+    if (journalStepState(run, "open") === "finished") throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
+    return false;
+  }
+  const reason = `The host's record says ${own.outcome}, but this journal hasn't come that far.`;
+  if (isPastStarted && (journalStepState(run, "started") === "waiting" || (operatorBack && run.direction === "back"))) {
+    throw new MachineAhead(reason, { machine: host.machine, role: own.role, number: own.number, runsOn: own.machine });
+  }
+  if (own.outcome === "went-back" ? run.direction === "forward" : journalStepState(run, own.outcome) === "waiting") throw new Error(reason);
+  return isPastStarted;
+}
+
 async function checkJournal(run: ProgramRun, parts: RoleMoveParts, operatorBack: boolean): Promise<boolean> {
   const { copies, reference } = parts;
   const { host } = copies;
-  const stateOf = (step: string) => run.steps.find(({ name }) => name === step)?.state;
   const entries = await ask(host, host.read);
   const newest = entries.findLast(({ role }) => role === reference.role);
   if (newest !== undefined && newest.number > reference.number) throw new Error(`The host's record has a newer ${reference.role} entry (number ${String(newest.number)}).`);
   const own = findMove(entries, reference);
-  const isPastStarted = own?.outcome === "started" || own?.outcome === "done";
-  if (own === undefined) {
-    if (stateOf("open") === "finished") throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
-  } else {
-    const reason = `The host's record says ${own.outcome}, but this journal hasn't come that far.`;
-    if (isPastStarted && (stateOf("started") === "waiting" || (operatorBack && run.direction === "back"))) {
-      throw new MachineAhead(reason, { machine: host.machine, role: own.role, number: own.number, runsOn: own.machine });
-    }
-    if (own.outcome === "went-back" ? run.direction === "forward" : stateOf(own.outcome) === "waiting") throw new Error(reason);
-  }
+  const isPastStarted = checkHostProgress(run, host, reference, own, operatorBack);
   // Until "open" begins, no other machine may be admitted yet. "open" itself asks them all before it writes.
-  if (stateOf("open") === "waiting" || !canStillStartASide(run)) return false;
+  if (journalStepState(run, "open") === "waiting" || !canStillStartASide(run)) return false;
   const strictBack = run.direction === "back" && operatorBack;
   const staysOff = run.direction === "back" && !strictBack ? copies.new : isPastStarted ? copies.old : undefined;
   // One that is known to be ahead may run by now, so its silence is no yes.
