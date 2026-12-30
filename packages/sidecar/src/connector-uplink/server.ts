@@ -999,7 +999,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.saveMachineName = options.saveMachineName;
     this.saveMachineReport = options.saveMachineReport;
     this.modelGatewayFor = () => options.updateHeld?.() ? undefined : options.modelGatewayFor?.();
-    this.gatewaysMoving = () => options.updateHeld?.() ? undefined : options.gatewaysMoving?.();
+    this.gatewaysMoving = () => options.updateHeld?.() ? false : options.gatewaysMoving?.() ?? false;
     this.endedMove = options.endedMove;
     this.moveQuestionPending = options.moveQuestionPending;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
