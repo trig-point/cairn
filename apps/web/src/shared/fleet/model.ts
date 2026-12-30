@@ -169,6 +169,7 @@ export interface AgentRow {
   /** A saved dismissal keeps this reading quiet in the status word. */
   inputUnknownDismissed?: true;
   changedAt?: string | null;
+  apiErrorRetry?: AgentStateMessage["apiErrorRetry"];
   quietAgeReference?: QuietAgeReference;
   startingAgeReference?: QuietAgeReference;
   quietSeconds: number | null;

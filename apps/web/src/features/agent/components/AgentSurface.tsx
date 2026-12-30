@@ -67,6 +67,7 @@ import {
   draftRouteChanged,
   terminalStateLine,
   latestSendOutcomeLine,
+  apiErrorRetryNotice,
   type TerminalConnectionState,
   type SendOutcomeLine,
 } from "../surfaceState.js";
@@ -1551,6 +1552,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
   const killNotice = canUseKill && killButtonDrawn({ leaseState: displayedLeaseState, takeoverAvailable, killAvailable, killState })
     ? killControlState(agent.occurrenceId).notice
     : null;
+  const retryNotice = apiErrorRetryNotice(agent, props.machineWaiting);
   return (
     <div className={`${props.phone ? `${PHONE_NOTICES} ${EMPTY_GIVES_WAY}` : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
       aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>
@@ -1558,6 +1560,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
       <span data-send-outcome-line="" data-outcome="" role="status" className="text-caution" title={sendOutcome === null ? undefined : [sendOutcome.text, sendOutcome.detail].filter((part) => part !== null).join(": ")}>
         {sendOutcome?.text}
       </span>
+      {retryNotice === undefined ? null : <span data-api-error-retry="" role="status" className="text-caution" title={retryNotice}>{retryNotice}</span>}
       {props.machineWaiting === true ? null : <TerminalConnectionNotice terminal={terminal} />}
       <span data-epoch-reason={terminal.resetReason} role="status" className="text-caution" title={terminal.resetReason}>
         {terminal.resetReason === undefined ? null : "Screen reset"}
@@ -1872,6 +1875,7 @@ const PHONE_NOTICES = "h-7 overflow-x-auto overscroll-x-contain px-3 [scrollbar-
 // The result of an action of the operator (data-outcome) comes first and is cut last, then Retry, then the rest.
 const WIDE_NOTICES = "min-w-[4.5rem] flex-1 basis-0 overflow-hidden px-1 [&>*]:min-h-0! [&>*]:min-w-0 [&>*]:shrink-[999] [&>*]:truncate"
   + " [&>[data-outcome]]:order-first [&>[data-outcome]]:max-w-full [&>[data-outcome]]:shrink-0!"
+  + " [&>[data-api-error-retry]]:order-[-1] [&>[data-api-error-retry]]:shrink!"
   + " [&>[data-terminal-not-connected]]:min-w-14! [&>[data-terminal-not-connected]]:shrink!";
 
 const WIDE_SURFACE_CLASSES: SurfaceClasses = {

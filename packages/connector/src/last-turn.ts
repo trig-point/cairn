@@ -9,12 +9,12 @@ export type LiveReading = Readonly<{ permissionMode?: RawAgentSnapshot["live_per
 
 // A retry can cure only these; every list of the vendors' codes is here.
 const CLAUDE_CURABLE: ReadonlySet<string> = new Set(["server_error"]);
-const CLAUDE_FINAL: ReadonlySet<string> = new Set([
+export const CLAUDE_FINAL: ReadonlySet<string> = new Set([
   "authentication_failed", "oauth_org_not_allowed", "billing_error", "rate_limit", "invalid_request",
   "model_not_found", "max_output_tokens", "unknown",
 ]);
 const CODEX_CURABLE: ReadonlySet<string> = new Set(["response_stream_disconnected"]);
-const CODEX_FINAL: ReadonlySet<string> = new Set([
+export const CODEX_FINAL: ReadonlySet<string> = new Set([
   "context_window_exceeded", "usage_limit_exceeded", "server_overloaded", "http_connection_failed",
   "response_stream_connection_failed", "response_too_many_failed_attempts", "internal_server_error",
   "unauthorized", "bad_request", "sandbox_error", "thread_rollback_failed", "cyber_policy", "other",

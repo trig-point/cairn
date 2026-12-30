@@ -2753,6 +2753,8 @@ async function composeStartedSidecar(
       parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
     },
   });
+  consumer.setApiErrorRetry(retries.current.view);
+  consumer.restateApiErrorRetry();
   let resetNewsTimer: ReturnType<typeof setTimeout> | undefined;
   const pollResetNews = async (): Promise<void> => {
     await resetNews.poll();

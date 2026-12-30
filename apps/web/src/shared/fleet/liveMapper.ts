@@ -217,6 +217,7 @@ export function mapAgentStateMessage(
     ...FLEET_WIRE_MAPPING.agentState[message.state],
     ...inputUnknownReasonField(message.unknownReason),
     ...(message.changedAt === undefined ? {} : { changedAt: message.changedAt }),
+    ...(message.apiErrorRetry === undefined ? {} : { apiErrorRetry: message.apiErrorRetry }),
     ...(quietAgeReference === undefined ? {} : { quietAgeReference }),
     ...(startingAgeReference === undefined ? {} : { startingAgeReference }),
     quietSeconds: quietAgeReference?.baseSeconds ?? null,

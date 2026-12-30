@@ -2,6 +2,7 @@ import type { LaneReservations, LiveFleetInventory } from "../spawn/reservations
 import { ManagedOccupancy, type ManagedLaunchTarget } from "./managed-occupancy.ts";
 import type { MachineSlashCommands } from "@cairn/contract";
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import {
   fleetParentRefFromWire,
   fleetParentRefKey,
@@ -354,6 +355,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly now: () => string;
   private readonly questionState: QuestionStateOptions | undefined;
   private readonly machines: Map<string, MachineState>;
+  private readonly broadcastApiErrorRetries = new Map<string, Map<string, NonNullable<AgentStateMessage["apiErrorRetry"]>>>();
   private readonly slashRevisions = new Map<number, Map<string, string | null>>();
   private readonly listeners = new Map<number, { listener: FeedMessageListener; screenOnly: boolean }>();
   private readonly paneEndedListeners = new Map<number, PaneEndedListener>();
@@ -494,6 +496,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     machine.rawObservers.clear();
     this.collectFailure(failures, () => this.cancelPendingKills(machine));
     this.machines.delete(nodeId);
+    this.broadcastApiErrorRetries.delete(nodeId);
     this.turns.forget(nodeId);
     this.collectFailure(failures, () => unsubscribe?.());
     if (failures.length === 1) {
@@ -821,6 +824,28 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
+  private readApiErrorRetry: ((nodeId: string, message: AgentStateMessage) => AgentStateMessage["apiErrorRetry"]) | undefined;
+
+  public setApiErrorRetry(read: NonNullable<FeedConsumer["readApiErrorRetry"]>): void {
+    this.readApiErrorRetry = read;
+  }
+
+  public restateApiErrorRetry(): void {
+    if (this.closed) return;
+    for (const [nodeId, machine] of this.machines) {
+      if (!machine.available) continue;
+      for (const { message } of machine.agents.values()) {
+        if (message === undefined) continue;
+        const frame = this.attributed(nodeId, refreshAgentStateSidecarNow(message, this.now()));
+        if (this.apiErrorRetryChanged(frame)) this.publish(frame);
+      }
+    }
+  }
+
+  private apiErrorRetryChanged({ nodeId, message }: AttributedAgentStateMessage): boolean {
+    return !isDeepStrictEqual(message.apiErrorRetry, this.broadcastApiErrorRetries.get(nodeId)?.get(message.occurrenceId));
+  }
+
   /** Sets what the host knows about each ticket, and re-sends the rows whose answer changed. */
   public setTicketStamps(next: TicketStamps): void {
     const previous = this.ticketStamps;
@@ -842,8 +867,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const oneShot = message.role === "lane" && this.reservations?.isOneShot(nodeId, message) === true;
     const paneSize = this.paneSizes?.(nodeId, message);
     const compactPress = message.sessionId === null ? undefined : this.compactPresses?.(nodeId, message.sessionId);
+    const apiErrorRetry = this.readApiErrorRetry?.(nodeId, message);
     return attributedState(nodeId, { ...message, ...stampsOf(message, this.ticketStamps), ...(oneShot ? { oneShot } : {}),
-      ...(paneSize === undefined ? {} : { paneSize }), ...(compactPress === undefined ? {} : { compactPress }) });
+      ...(paneSize === undefined ? {} : { paneSize }), ...(compactPress === undefined ? {} : { compactPress }),
+      ...(apiErrorRetry === undefined ? {} : { apiErrorRetry }) });
   }
 
   public republishStatus(nodeId: string): void {
@@ -2551,10 +2578,22 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     const screenChanged = screenMessage === undefined && previous?.screenMessage === undefined ? fleetChanged
       : !sameAgentState(previous?.screenMessage ?? previous?.message, screenMessage ?? message);
-    if (fleetChanged || screenChanged) this.publish(this.attributed(nodeId, message), { fleetChanged, screenChanged });
+    if (fleetChanged || screenChanged) {
+      const frame = this.attributed(nodeId, message);
+      const retryChanged = this.apiErrorRetryChanged(frame);
+      this.publish(frame, { fleetChanged: fleetChanged || retryChanged, screenChanged: screenChanged || retryChanged });
+    }
   }
 
   private publish(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean }): void {
+    const frame = message.message;
+    const retry = frame.type === "agent.state" ? frame.apiErrorRetry : undefined;
+    if (frame.type === "agent.state" || frame.type === "agent.gone") {
+      const retries = this.broadcastApiErrorRetries.get(message.nodeId);
+      if (retry === undefined) retries?.delete(frame.occurrenceId);
+      else if (retries !== undefined) retries.set(frame.occurrenceId, retry);
+      else this.broadcastApiErrorRetries.set(message.nodeId, new Map([[frame.occurrenceId, retry]]));
+    }
     for (const [listenerId, { screenOnly }] of this.listeners) {
       if (changes === undefined || (screenOnly ? changes.screenChanged : changes.fleetChanged)) {
         this.deliverToListener(listenerId, message);

@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { LOOPBACK_BIND_HOST } from "@cairn/contract/install-config";
+import { CLAUDE_FINAL, CODEX_FINAL } from "@cairn/connector";
+import { agentStateSchema, type AgentStateMessage } from "@cairn/contract";
 
 import { QuestionAnswerHandler } from "../src/answer/index.ts";
-import { apiErrorRetries, observeQuestionAnswers } from "../src/api-error-retries.ts";
+import { API_ERROR_LABELS, apiErrorRetries, observeQuestionAnswers } from "../src/api-error-retries.ts";
 import { FeedConsumer, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
@@ -39,6 +41,8 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   let clock = start;
   const typed: { after: number; turnId: string | undefined }[] = [];
   const port = { refuse: false, turnChanged: false, claimFails: false };
+  let connected = true;
+  let delivery: ((lateReceipt: Port[4]) => Promise<void>) | undefined;
   const lines: string[] = [];
   const notices: string[] = [];
   const completions: string[] = [];
@@ -51,14 +55,14 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     leases, occurrenceLocator: feed,
     locator: { locate: (nodeId, sessionId) => feed.locateSession(nodeId, sessionId) },
     port: {
-      submitPrompt: (...[, , , validator, , , options]: Port) => {
+      submitPrompt: (...[, , , validator, lateReceipt, , options]: Port) => {
         assert.equal(validator.admit().kind, "ok");
         if (port.refuse) return Promise.reject(Object.assign(new Error("prompt-composer-unconfirmed"), { nothingTyped: true }));
         // The words name no code: only the field may carry it.
         if (port.turnChanged) return Promise.reject(Object.assign(new Error("refused"), { nothingTyped: true, refusal: "failed-turn-changed" }));
         validator.onWriteSent?.();
         typed.push({ after: (clock - start) / 60_000, turnId: options?.requireFailedTurn?.turnId });
-        return Promise.resolve();
+        return delivery?.(lateReceipt) ?? Promise.resolve();
       },
     } as Partial<DaemonInputPort> as DaemonInputPort,
     observer: { readRecent: () => Promise.resolve("") },
@@ -70,7 +74,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
       if (port.claimFails) throw new Error("claim failed");
       return leases.claim(...args);
     } },
-    authority: { holderOf: () => undefined }, holdsOperatorView: () => false, isConnected: () => true,
+    authority: { holderOf: () => undefined }, holdsOperatorView: () => false, isConnected: () => connected,
     log: line => { lines.push(line); }, now: () => clock,
     notices: {
       asks: { ...asks, postPressAsk: details => refuseAsk ? "Operator asks unavailable" : asks.postPressAsk(details) },
@@ -85,6 +89,12 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     },
   });
   let retries = open();
+  feed.setApiErrorRetry((...args) => retries.view(...args));
+  const states: AgentStateMessage[] = [];
+  const record = (frames: AgentStateMessage[]) => feed.subscribe(({ nodeId, message }) => {
+    if (nodeId === node && message.type === "agent.state") frames.push(agentStateSchema.parse(message));
+  });
+  const unsubscribeStates = record(states);
   const completionNotices = finished ? new LaneFinishedNotices({
     feed, readApiErrorTurn: (...parts) => retries.finishedTurn(...parts),
     reports: { onReportAttempts: () => () => undefined, submitNotice: (_target, text) => { completions.push(text); } },
@@ -92,6 +102,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   context.after(async () => {
     completionNotices?.close();
     retries.close();
+    unsubscribeStates();
     feed.close();
     asks.close();
     await rm(directory, { recursive: true, force: true });
@@ -105,6 +116,15 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   };
   return {
     typed, port, lines, directory, notices, completions, openAsks: () => asks.openAskIds(),
+    states,
+    view: () => feed.getRoster().find(frame => frame.nodeId === node)?.message.apiErrorRetry,
+    replay() {
+      const frames: AgentStateMessage[] = [];
+      record(frames)();
+      return frames.at(-1)?.apiErrorRetry;
+    },
+    connected: (value: boolean) => { connected = value; },
+    delivery: (send: typeof delivery) => { delivery = send; },
     receipt: (outcome: ReportOutcome | undefined) => { receipt = outcome; },
     refuseAsk: (refused: boolean) => { refuseAsk = refused; },
     wanted: () => queued?.wanted?.(),
@@ -184,6 +204,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     restart() {
       retries.close();
       retries = open();
+      feed.restateApiErrorRetry();
     },
   };
 }
@@ -198,6 +219,205 @@ void test("an agent that stopped on an API error goes on after a minute, over th
   await agent.ends("turn-2", { clean: true });
   await agent.pass(300);
   assert.equal(agent.typed.length, 1);
+});
+
+void test("broadcasts and replays confirmed continuation until a clean turn ends", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("first");
+  const at = new Date(start + minutes(1)).toISOString();
+  const waiting = { kind: "waiting", nextTryAt: at };
+  assert.deepEqual(agent.states.at(-1)?.apiErrorRetry, waiting);
+  assert.deepEqual(agent.replay(), waiting);
+  assert.deepEqual(agent.view(), waiting);
+  await agent.pass(1);
+  const continued = { kind: "continued", continuedAt: at };
+  assert.deepEqual(agent.states.at(-1)?.apiErrorRetry, continued);
+  assert.deepEqual(agent.replay(), continued);
+  assert.match(await agent.savedText(), /"continuedAt":\d+/u);
+  await agent.works();
+  agent.restart();
+  assert.deepEqual(agent.replay(), continued);
+  agent.write();
+  assert.deepEqual(agent.view(), continued);
+  await agent.ends("clean", { clean: true });
+  assert.equal(agent.states.at(-1)?.apiErrorRetry, undefined);
+  agent.restart();
+  assert.equal(agent.replay(), undefined);
+});
+
+void test("changes waiting time only when the broadcast value changes", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("failed");
+  const initial = agent.states.length;
+  agent.connected(false);
+  assert.deepEqual(agent.view(), { kind: "waiting" });
+  assert.deepEqual(agent.replay(), { kind: "waiting" });
+  await agent.list();
+  assert.equal(agent.states.length, initial + 1);
+  assert.deepEqual(agent.states.at(-1)?.apiErrorRetry, { kind: "waiting" });
+  await agent.list();
+  assert.equal(agent.states.length, initial + 1);
+  agent.connected(true);
+  agent.port.refuse = true;
+  await agent.pass(1);
+  assert.deepEqual(agent.states.at(-1)?.apiErrorRetry, { kind: "waiting", nextTryAt: new Date(start + minutes(2)).toISOString() });
+  agent.port.refuse = false;
+  agent.port.turnChanged = true;
+  await agent.pass(1);
+  assert.equal(agent.states.at(-1)?.apiErrorRetry, undefined);
+});
+
+void test("an unconfirmed send survives restart as waiting and a late receipt confirms only the current attempt", { timeout }, async context => {
+  const agent = await fixture(context);
+  let firstReceipt: Port[4];
+  agent.delivery(receipt => {
+    firstReceipt = receipt;
+    return Promise.reject(new Error("connection lost before receipt"));
+  });
+  await agent.ends("first");
+  await agent.pass(1);
+  assert.equal(agent.view()?.kind, "waiting");
+  agent.restart();
+  firstReceipt?.();
+  assert.equal(agent.view()?.kind, "waiting");
+
+  let nextReceipt: Port[4];
+  agent.delivery(receipt => {
+    nextReceipt = receipt;
+    return Promise.reject(new Error("connection lost before receipt"));
+  });
+  await agent.pass(2);
+  assert.equal(agent.view()?.kind, "waiting");
+  nextReceipt?.();
+  const continued = { kind: "continued", continuedAt: new Date(agent.now()).toISOString() };
+  assert.deepEqual(agent.states.at(-1)?.apiErrorRetry, continued);
+  agent.wait(1);
+  nextReceipt?.();
+  agent.restart();
+  assert.deepEqual(agent.view(), continued);
+});
+
+void test("holds the fifth in-flight try at waiting and publishes continued on receipt", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("first");
+  for (const [index, delay] of [1, 2, 5, 30].entries()) {
+    await agent.pass(delay);
+    await agent.ends(`failure-${index}`);
+  }
+  const delivery = Promise.withResolvers<void>();
+  agent.delivery(() => delivery.promise);
+  try {
+    await agent.pass(120);
+    assert.equal(agent.typed.length, 5);
+    assert.deepEqual(agent.view(), { kind: "waiting" });
+  } finally {
+    delivery.resolve();
+  }
+  await settle();
+  assert.deepEqual(agent.states.at(-1)?.apiErrorRetry, { kind: "continued", continuedAt: new Date(agent.now()).toISOString() });
+  await agent.ends("same-code");
+  assert.deepEqual(agent.view(), { kind: "exhausted", reason: "tries-used" });
+  await agent.pass(12 * 60 + 1);
+  assert.deepEqual(agent.view(), { kind: "exhausted", reason: "too-old" });
+});
+
+void test("a reply, Stop or a new failed turn overrides a pending retry receipt", { timeout }, async context => {
+  for (const replacedBy of ["reply", "stop", "failure"] as const) {
+    const agent = await fixture(context);
+    const delivery = Promise.withResolvers<void>();
+    await agent.ends("first");
+    agent.delivery(() => delivery.promise);
+    const expected = replacedBy === "failure"
+      ? { kind: "waiting", nextTryAt: new Date(agent.now() + minutes(3)).toISOString() } : undefined;
+    try {
+      await agent.pass(1);
+      assert.deepEqual(agent.view(), { kind: "waiting" });
+      if (replacedBy === "reply") agent.write();
+      if (replacedBy === "stop") agent.stop();
+      if (replacedBy === "failure") await agent.ends("second");
+      assert.deepEqual(agent.view(), expected);
+    } finally {
+      delivery.resolve();
+    }
+    await settle();
+    assert.deepEqual(agent.states.at(-1)?.apiErrorRetry, expected);
+  }
+});
+
+void test("an old non-curable turn needs no saved stop and can be answered", { timeout }, async context => {
+  const agent = await fixture(context);
+  const age = minutes(12 * 60 + 1);
+  await agent.ends("old", { curable: false, code: "model_not_found", at: agent.now() - age });
+  assert.deepEqual(agent.view(), { kind: "not-curable", label: "Wrong model name" });
+  await assert.rejects(agent.savedText(), { code: "ENOENT" });
+  agent.write();
+  assert.equal(agent.states.at(-1)?.apiErrorRetry, undefined);
+  agent.wait(1);
+  await agent.ends("new", { curable: false, code: "constructor" });
+  assert.deepEqual(agent.view(), { kind: "not-curable", label: "Stopped on an API error" });
+});
+
+void test("an older retry streak uses the newest turn's age after restart", { timeout }, async context => {
+  const saved = JSON.stringify({ [JSON.stringify([node, session])]: {
+    turnId: "old", code: "overloaded", firstAt: start - minutes(13 * 60), tries: 1, triedAt: start - minutes(13 * 60),
+  } });
+  const agent = await fixture(context, { saved });
+  await agent.ends("new");
+  const expected = { kind: "waiting", nextTryAt: new Date(start + minutes(2)).toISOString() };
+  assert.deepEqual(agent.view(), expected);
+  agent.restart();
+  assert.deepEqual(agent.replay(), expected);
+});
+
+void test("a disabled or invalid retry record contributes no retry status", { timeout }, async context => {
+  for (const options of [{ enabled: false }, { saved: '{"invalid":{"turnId":"one","code":"other","firstAt":0,"tries":0,"triedAt":"now"}}' },
+    { saved: '{"invalid":{"turnId":"one","code":"other","firstAt":0,"tries":0,"continuedAt":null}}' }]) {
+    const agent = await fixture(context, options);
+    await agent.ends("failed", { curable: false, code: "model_not_found" });
+    assert.equal(agent.replay(), undefined);
+  }
+});
+
+void test("API error labels cover each final provider code with fixed text", () => {
+  const expected = {
+    authentication_failed: "Sign-in failed",
+    oauth_org_not_allowed: "Organization not allowed",
+    billing_error: "Billing error",
+    rate_limit: "Rate limit reached",
+    invalid_request: "Invalid request",
+    model_not_found: "Wrong model name",
+    max_output_tokens: "Output limit reached",
+    unknown: "Stopped on an API error",
+    context_window_exceeded: "Context window full",
+    usage_limit_exceeded: "Usage limit reached",
+    server_overloaded: "API overloaded",
+    http_connection_failed: "API connection failed",
+    response_stream_connection_failed: "API stream connection failed",
+    response_too_many_failed_attempts: "Too many failed API attempts",
+    internal_server_error: "API server error",
+    unauthorized: "API access denied",
+    bad_request: "Invalid request",
+    sandbox_error: "Sandbox error",
+    thread_rollback_failed: "Conversation rollback failed",
+    cyber_policy: "Blocked by cyber policy",
+    other: "Stopped on an API error",
+    session_budget_exceeded: "Session budget reached",
+    api_key_spend_limit_exceeded: "API key spending limit reached",
+    project_spend_limit_exceeded: "Project spending limit reached",
+    organization_spend_limit_exceeded: "Organization spending limit reached",
+    gateway_spend_limit_exceeded: "Gateway spending limit reached",
+    rate_limit_exceeded: "Rate limit reached",
+    flex_unavailable: "Flex unavailable",
+    policy_capacity_unavailable: "Policy capacity unavailable",
+    inference_hook_denied: "Request denied by inference hook",
+    bio_policy: "Blocked by biology policy",
+    misalignment_policy_violation: "Blocked by alignment policy",
+    too_many_denials: "Too many denied requests",
+    invalid_prompt: "Invalid prompt",
+    active_turn_not_steerable: "Active turn cannot be steered",
+  };
+  assert.deepEqual(new Set(Object.keys(expected)), new Set([...CLAUDE_FINAL, ...CODEX_FINAL]));
+  assert.deepEqual(Object.fromEntries(API_ERROR_LABELS), expected);
 });
 
 void test("errors in a row are tried after 1, 2, 5, 30 and 120 minutes, then no more", { timeout }, async context => {
