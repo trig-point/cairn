@@ -266,6 +266,7 @@ export {
   pullRequestReasonText,
   type PullRequestConnectFailure,
   type PullRequestReadAnswer,
+  type OpenPullRequests,
   type MayMergeAnswer,
 } from "./tracked-work-pull-request.ts";
 export { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, REVIEW_ROUND_DEADLINE_MS, parseReviewRoundCheckpointCounters, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult, type ReviewRoundCheckpointRefusal } from "./review-round-checkpoint.ts";

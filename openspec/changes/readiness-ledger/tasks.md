@@ -120,7 +120,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "3.6", "ticket": "CAI-7887", "noPr": null, "dependsOn": ["3.5", "6.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-7888", "noPr": null, "dependsOn": ["3.3"], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-7520", "noPr": null, "dependsOn": ["1.2", "1.5", "1.8", "2.3", "2.4", "4.8", "4.9", "6.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "4.2", "ticket": "CAI-7521", "noPr": null, "dependsOn": ["2.4", "4.1"], "complexity": "judgment", "gate": "none", "waitsFor": "the review service says for a change whether it needs no review, a quick one or a full one (CAI-5069)" },
+    { "task": "4.2", "ticket": "CAI-7521", "noPr": null, "dependsOn": ["2.4", "4.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-7522", "noPr": null, "dependsOn": ["4.1", "4.7", "8.6"], "complexity": "standard", "gate": "none" },
     { "task": "4.4", "ticket": "CAI-7528", "noPr": null, "dependsOn": ["4.2", "6.4"], "complexity": "judgment", "gate": "none" },
     { "task": "4.5", "ticket": "CAI-7529", "noPr": null, "dependsOn": ["3.3", "4.4"], "complexity": "standard", "gate": "none", "waitsFor": "every machine runs a Cairn version that has the merge command and the switch for starts" },

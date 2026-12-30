@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { MAY_START_LIMIT_MS } from "@cairn/contract";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import type { ExternalRef, RefreshScope, ScopeFor } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
@@ -175,9 +176,45 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       } } }),
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
-  return { read: () => reader(REPO, 1), deadlines, github, enteredBoard, releaseBoard, store, verified,
+  return { read: () => reader(REPO, 1), reader, deadlines, github, enteredBoard, releaseBoard, store, verified,
     advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess, mergeableWaitEntered, secondMergeableWaitEntered };
 }
+
+void test("two asked reads displace the background read without an interactive busy reply", async (context) => {
+  const world = fixture(context, { holdAccess: true });
+  const background = world.reader(REPO, 1, undefined, {
+    ownApp: null, signal: new AbortController().signal,
+    required: { value: { checks: [REQUIRED] }, readAt: STORED_AT },
+    review: { readAt: STORED_AT, value: {
+      repository: REPO, number: 1, head: HEAD, targetBranch: "main", round: null, basis: { reviewed: HEAD },
+      repair: { result: "not-needed" }, headCount: { result: "passed", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] },
+      newerRuns: [], findings: [], declinedHolds: [],
+    } },
+  });
+  await world.accessEntered.promise;
+  const first = world.read(), second = world.read();
+  assert.deepEqual(await background, { kind: "not-read", reason: "Displaced by an interactive read" });
+  world.releaseAccess.resolve();
+  assert.deepEqual((await Promise.all([first, second])).map(({ kind }) => kind), ["reading", "reading"]);
+});
+
+void test("an interactive read finishes while the background branch lookup is held", async (context) => {
+  const world = fixture(context, { holdAccess: true });
+  const controller = new AbortController();
+  context.after(() => { controller.abort(); world.releaseAccess.resolve(); });
+  const background = world.github.freshSource("trig-point", controller.signal, "readiness-background");
+  await background.query({ query: "ReadinessHead", variables: {} });
+  const rules = background.readBranch(REPO, "main");
+  await world.accessEntered.promise;
+  const reading = world.read();
+  await new Promise<void>((resolve) => { setImmediate(resolve); });
+  world.advance(MAY_START_LIMIT_MS);
+  const result = await reading;
+  assert.equal(result.kind, "reading");
+  controller.abort();
+  world.releaseAccess.resolve();
+  assert.deepEqual(await rules, { failure: "aborted" });
+});
 
 void test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
   const world = fixture(context, { holdBoard: true });

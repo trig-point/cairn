@@ -90,9 +90,10 @@ const operationSchema = zod.discriminatedUnion("name", [
 /** The host's own read. Only the frame the sidecar sends to the data host allows it, so no connector or command can ask for it. */
 const HOST_REVIEWS = "host_reviews";
 const HOST_MERGE_REVIEWS = "host_merge_reviews";
+const HOST_REVIEWED_REPOSITORIES = "host_reviewed_repositories";
 /** The host's write of a rename it has checked with GitHub, held to the host the same way. */
 const HOST_REPOSITORY_LINK = "host_repository_link";
-const hostOnlyNames = zod.enum([HOST_REVIEWS, HOST_MERGE_REVIEWS, HOST_REPOSITORY_LINK]);
+const hostOnlyNames = zod.enum([HOST_REVIEWS, HOST_MERGE_REVIEWS, HOST_REVIEWED_REPOSITORIES, HOST_REPOSITORY_LINK]);
 const serveOperationSchema = zod.union([operationSchema, zod.strictObject({ name: hostOnlyNames, arguments: jsonObject })]);
 
 const reviewRequestSchema = zod.union([
@@ -130,6 +131,7 @@ export type HostReviewOperation =
   | Readonly<{ name: "review_report"; arguments: { date: string } }>
   | Readonly<{ name: typeof HOST_REVIEWS; arguments: ReviewsInput }>
   | Readonly<{ name: typeof HOST_MERGE_REVIEWS; arguments: MergeReviewsInput }>
+  | Readonly<{ name: typeof HOST_REVIEWED_REPOSITORIES; arguments: Record<string, never> }>
   | Readonly<{ name: typeof HOST_REPOSITORY_LINK; arguments: RepositoryLinkInput }>;
 
 /** The host's own request, in the shape a connector sends. */

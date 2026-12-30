@@ -397,7 +397,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. A SQLite lock protects journal updates. For a started host move it reports liveness over WebSocket, using the fleet address if the connector points to the old host. The old machine waits for confirmation before removing its job. The host-service transfer stages ciphertext in private state. It requires authenticated receipts. HPKE Base mode protects against passive observers and leftover bytes. A dishonest host can inject items or replace the receiver fingerprint. Sender authentication is deferred.",
+      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite lock on its journal. The CLI records go-back and end-wait. A separate lock guards the request check and open and started writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages ciphertext in private state and verifies authenticated receipts. Sender authentication is deferred.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -454,7 +454,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open readiness PRs, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. host-state-list.ts lists these files and folders.",
+      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. See host-state-list.ts for files and folders.",
       "parent": "cairn",
       "pointers": [
         {
@@ -754,7 +754,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Connectors use the uplink for actions, feed and move questions. A heartbeat prompts the participant to confirm its record after saving under the move lock. Connectors check for questions while control is down. During a switch the old sidecar can restart with just the move record route. The program reports its presence and sends the result. The new host can acknowledge retries from its finished record. The move pipe passes bytes without storing them. During a gateway move the uplink pauses changes and new starts. A stopped host or a machine left behind gets an ask.",
+      "details": "The uplink carries actions, feed and move questions. A heartbeat asks participants to confirm records saved under the move lock. Connectors check while control is down. During a switch, the old sidecar can restart with only its move record route. The program reports presence and result. The new host acknowledges retries from its finished record. During a gateway move, changes and new starts pause. A stopped host or a machine left behind gets an ask. The pipe stores no bytes. HPKE Base mode protects against passive observers and leftovers. The host can inject items or swap receiver keys.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -819,7 +819,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, outside plan tickets, approach requirements and initiatives. Follows renamed repos. Stores PR bases, rounds, no-review decisions, approach checks, review tokens, merges, checks and ready waits. Fresh PR reads report merge readiness. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Director adds projects and initiatives and sets orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Saves unset orchestrator roles and notifies them. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, plan tickets, approach requirements and initiatives. Follows renamed repositories. Stores PR bases, reviews, review tokens, merges, checks and ready waits. Batches review reads and refreshes kept readiness answers for covered repositories. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Directors register projects and initiatives and set orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Notifies orchestrators and marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1674,7 +1674,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads open PRs every 2m, checks, required checks, workflows",
+      "label": "Reads open PRs, app installs, checks and branch rules",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
@@ -2479,7 +2479,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Tracked work, director, PR, decision, agent messages; reads",
+      "label": "Reads work, PR readiness and decisions, sends messages",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
@@ -2791,7 +2791,7 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Saves/restores stores; starts, shows or ends a move; keys",
+      "label": "Saves state, reads keys, records go-back and end-wait",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
@@ -2799,7 +2799,7 @@
         },
         {
           "path": "packages/cli/src/role-move-command.ts",
-          "symbol": "export async function runRoleMoveCommand("
+          "symbol": "async function decideMove("
         },
         {
           "path": "packages/cli/src/role-move-start.ts",
@@ -2816,7 +2816,7 @@
       "from": "role-move",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Journal, run lock, plan, yes and host record",
+      "label": "Journal, plan, approval, record, decision and locks",
       "pointers": [
         {
           "path": "packages/host-service/src/role-move-runner.ts",
@@ -2825,6 +2825,10 @@
         {
           "path": "packages/host-service/src/move-record.ts",
           "symbol": "export async function continueRoleMove("
+        },
+        {
+          "path": "packages/contract/src/program-run.ts",
+          "symbol": "export async function readRoleMoveDecision("
         }
       ]
     },

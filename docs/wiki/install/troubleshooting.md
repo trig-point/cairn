@@ -366,6 +366,12 @@ names the file.
 
 ## No move can start
 
+Run `cairn role-move status` on the machine running the move to see its current step and any pending request.
+
+- Before the host records `started`, run `cairn role-move go-back`. The move program confirms the rollback on the new machine, the host, and the old machine before it restarts the old side.
+- If the move has switched and is waiting for the old machine to answer, copy the `cairn role-move end-wait <id@startedAt@recordAt>` command from `status`. The reference includes the journal and host record times so a command copied before a restore cannot finish a different move. The unreachable old machine's record stays `open` and blocks it from starting.
+- If a pending request cannot finish and `status` offers `cairn role-move end --give-up <move-id>`, use that exact command to clear the unfinished move. Follow the cleanup instructions it prints before starting either side. If the move has no registered or loaded service, `cairn role-move end` can clear a pending request where the host record allows cleanup.
+
 The sidecar log has a line such as:
 
 ```text

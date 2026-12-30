@@ -2,8 +2,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { isSameMove, readMoveRefusal, readRecordEntries } from "@cairn/contract/host-record";
-import type { MoveEntry } from "./move-record.ts";
-import type { ProgramStep } from "./program-run.ts";
+import type { MoveEntry, MovePreparationStep } from "./move-record.ts";
 import { readReportedMachines } from "./reported-machines.ts";
 
 /** A new plan is made this long before the shown one is over, so there is always one on the screen that counts. */
@@ -44,7 +43,7 @@ const text = (error: unknown): string => error instanceof Error ? error.message 
 
 /** The step that shows the plan and waits for the operator's yes. It writes no record: that is the next step's work. */
 export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes extends Readonly<{ digest: string; at: string }>>(
-  port: YesPort<Plan, Yes>, report: (line: string) => void, clock: YesClock = systemClock): ProgramStep {
+  port: YesPort<Plan, Yes>, report: (line: string) => void, clock: YesClock = systemClock): MovePreparationStep {
   let isGiven = false;
   const at = () => new Date(clock.now()).toISOString();
   const isOver = (time: string, limit = MOVE_PLAN_VALID_MILLISECONDS) => isOlder(time, limit, clock.now());
@@ -78,13 +77,15 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
   return {
     name: "wait-for-yes",
     isDone: () => Promise.resolve(isGiven),
-    async run() {
+    async run(checkGoingBack) {
       let shown = await port.readShown() ?? { plan: await check(), seenAt: at() };
       await port.saveShown(shown);
       for (let checkedAt: number | undefined; ;) {
+        await checkGoingBack?.();
         const yes = await port.readYes();
         if (yes !== undefined) {
           const refused = await judge(shown, yes);
+          await checkGoingBack?.();
           if (refused === undefined) { isGiven = true; return; }
           shown = refused;
           await port.saveShown(shown);
