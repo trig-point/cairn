@@ -3423,8 +3423,8 @@
       "reason": "claudeRegistrationDrift in registerInstalledCorpus; finish in runInstallOperation (2); planMemberHerdrTakeOver in runInstallCommand; registerInstalledCorpus in finish; resolveMemberContext in runInstallCommand; runHostInstall in runInstallOperation (3); runInstallOperation in prepareHostInstallConfig; runInstallOperation in runInstall; runInstallOperation in runInstallCommand; runMcpCommand in registerInstalledCorpus; runMemberInstall in runInstallOperation"
     },
     "packages/cli/src/kept-gateways.ts": {
-      "count": 10,
-      "reason": "createWindowsConfigWriteOperations in writeKeptFolder; inspectNativeFile in isPrivate; isPrivate in readKeptFolder (2); keepingOf in decideKeeping (2); readKeptFolder in decideKeeping; readKeptFolder in writeKeptFolder; securePrivateDirectory in writeKeptFolder; writeKeptFolder in save"
+      "count": 9,
+      "reason": "createWindowsConfigWriteOperations in writeKeptFolder; inspectNativeFile in isPrivate; isPrivate in readKeptFolder; keepingOf in decideKeeping (2); readKeptFolder in decideKeeping; readKeptFolder in writeKeptFolder; securePrivateDirectory in writeKeptFolder; writeKeptFolder in save"
     },
     "packages/cli/src/lane-direct-runtime.ts": {
       "count": 5,

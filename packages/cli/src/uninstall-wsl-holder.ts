@@ -18,7 +18,7 @@ export type KeptWslTask = WslDocker & Readonly<{ name: typeof KEPT_WSL_TASK; def
 export type KeptWslRuntime = Readonly<{
   program: () => string;
   run: (program: string, args: readonly string[], signal?: AbortSignal) => Promise<ToolRun>;
-  manager: (folder: string) => Pick<ServiceManager, "inspect" | "render" | "register" | "start">;
+  manager: (folder: string) => Pick<ServiceManager, "inspect" | "render" | "register" | "start" | "remove">;
   clock?: Pick<AdmissionClock, "now" | "wait">;
 }>;
 
@@ -60,10 +60,11 @@ async function gatewayDistribution(runtime: KeptWslRuntime, program: string, con
 function dockerSocket(reading: ToolRun, distribution: string): string {
   if (reading.exitCode !== 0) throw new Error(`could not read the Docker context in ${distribution}`);
   type Context = { Endpoints?: { docker?: { Host?: unknown } } } | null;
-  let contexts: readonly Context[];
-  try { contexts = JSON.parse(reading.stdout) as readonly Context[]; }
+  let readingValue: unknown;
+  try { readingValue = JSON.parse(reading.stdout) as unknown; }
   catch (cause) { throw new Error(`could not read the Docker context in ${distribution}`, { cause }); }
-  const socket: unknown = Array.isArray(contexts) && contexts.length === 1 ? (contexts as readonly Context[])[0]?.Endpoints?.docker?.Host : undefined;
+  const context = (Array.isArray(readingValue) ? readingValue.length === 1 ? (readingValue as readonly unknown[])[0] : undefined : readingValue) as Context | undefined;
+  const socket = context?.Endpoints?.docker?.Host;
   if (!unixSocket(socket)) throw new Error(`Docker in ${distribution} must use a local Unix socket`);
   return socket;
 }
@@ -106,7 +107,7 @@ async function confirmTask(runtime: KeptWslRuntime, manager: ReturnType<KeptWslR
   throw new Error(`task ${KEPT_WSL_TASK} did not start its WSL process in ${docker.distribution}`);
 }
 
-async function startTask(manager: ReturnType<KeptWslRuntime["manager"]>, spec: ServiceSpec, expected: readonly ServiceDefinition[]): Promise<void> {
+async function startTask(manager: ReturnType<KeptWslRuntime["manager"]>, spec: ServiceSpec, expected: readonly ServiceDefinition[]): Promise<boolean> {
   const current = await manager.inspect(TARGET);
   if (current.status === "absent") {
     const launcher = expected[1]!;
@@ -116,16 +117,32 @@ async function startTask(manager: ReturnType<KeptWslRuntime["manager"]>, spec: S
     }
     const result = await manager.register(spec);
     if (result.outcome !== "registered") throw new Error("message" in result ? result.message : `could not register task ${KEPT_WSL_TASK}`);
-    return;
+    return true;
   }
   if (current.status !== "present" || !isDeepStrictEqual(enabledTaskDefinitions(current.definitions), expected)
     || !windowsTaskAssetHealthy(current.definitions, current.assetHealth)) throw new Error(`could not verify ownership of task ${KEPT_WSL_TASK}`);
-  if (current.running) return;
+  if (current.running) return false;
   const result = await manager.start(TARGET, current.definitions);
   if (result.outcome !== "started") throw new Error("message" in result ? result.message : `could not start task ${KEPT_WSL_TASK}`);
+  return false;
 }
 
-export async function keepWslHolder(runtime: KeptWslRuntime, folder: string, containers: readonly Container[], saved?: KeptWslTask): Promise<KeptWslTask> {
+async function rollBackTask(manager: ReturnType<KeptWslRuntime["manager"]>, expected: readonly ServiceDefinition[], cause: unknown): Promise<void> {
+  try {
+    const current = await manager.inspect(TARGET);
+    if (current.status === "absent") return;
+    const removed = await manager.remove(TARGET, expected);
+    if (removed.outcome !== "removed" || (await manager.inspect(TARGET)).status !== "absent") {
+      throw new Error("message" in removed ? removed.message : `could not confirm removal of ${KEPT_WSL_TASK}`);
+    }
+  } catch (rollback) {
+    const detail = (error: unknown) => error instanceof Error ? error.message : String(error);
+    throw new AggregateError([cause, rollback], `${detail(cause)}. Could not remove the replacement WSL task: ${detail(rollback)}. Remove it with:\n${keptWslRemoval.join("\n")}`, { cause: rollback });
+  }
+}
+
+export async function keepWslHolder(runtime: KeptWslRuntime, folder: string, containers: readonly Container[], saved: KeptWslTask | undefined,
+  publish?: (task: KeptWslTask) => Promise<void>): Promise<void> {
   const program = runtime.program();
   const docker = saved === undefined ? await gatewayDistribution(runtime, program, containers) : { distribution: saved.distribution, socket: saved.socket };
   const manager = runtime.manager(folder);
@@ -134,7 +151,13 @@ export async function keepWslHolder(runtime: KeptWslRuntime, folder: string, con
   const rendered = await manager.render(spec);
   if (rendered.status !== "rendered") throw new Error(`could not render task ${KEPT_WSL_TASK}`);
   const expected = rendered.definitions;
-  if (saved !== undefined && !isDeepStrictEqual(saved.definitions, expected)) throw new Error(`the saved definition for ${KEPT_WSL_TASK} differs`);
-  await startTask(manager, spec, expected);
-  return confirmTask(runtime, manager, program, docker, expected);
+  if (saved !== undefined && !isDeepStrictEqual(enabledTaskDefinitions(saved.definitions), expected)) throw new Error(`the saved definition for ${KEPT_WSL_TASK} differs`);
+  const created = await startTask(manager, spec, expected);
+  try {
+    const task = await confirmTask(runtime, manager, program, docker, expected);
+    await publish?.(task);
+  } catch (cause) {
+    if (created) await rollBackTask(manager, expected, cause);
+    throw cause;
+  }
 }

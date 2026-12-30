@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import test from "node:test";
-import { cairnKeyPaths, cairnProcesses, changedOwnedFiles, keychainInventory, launchdInventory, macRunning, plantOwnedFiles, scheduledTaskInventory, unnamedKeys, windowsRunning } from "../support/install-inventory.mts";
+import { cairnKeyPaths, cairnProcesses, changedOwnedFiles, keychainInventory, launchdInventory, macRunning, plantOwnedFiles, scheduledTaskInventory, unnamedKeys, WINDOWS_RUNNING_SOURCE, windowsRunning } from "../support/install-inventory.mts";
 
 void test("nothing-running names a Cairn task, service and process and passes the harness's own processes", async () => {
   const listing = (tasks: unknown[], processes: unknown[], services = ["Spooler"]) => JSON.stringify({ tasks, services, processes });
@@ -27,10 +28,11 @@ void test("Windows leftovers report the neutral WSL task unless its kept folder 
   const manifestPath = join(folder, "kept.json"), launcherName = `${name}.ps1`;
   const launcherPath = win32.join(folder, launcherName);
   const command = win32.join(folder, "task-host.exe"), args = `"${launcherPath}"`;
-  const check = (liveCommand = command) => windowsRunning(JSON.stringify({
-    tasks: [{ path: "\\", name, actions: [{ command: liveCommand, arguments: args }] }],
+  const action = { command, arguments: args };
+  const check = (actions: unknown = [action], profile = home) => windowsRunning(JSON.stringify({
+    tasks: [{ path: "\\", name, actions }],
     services: [], processes: [{ pid: 4, ppid: 0, command: "System" }],
-  }), join(home, "Local"), undefined, home);
+  }), join(home, "Local"), undefined, profile);
   const leftover = [`Gateway WSL task has no valid kept folder: \\${name}`];
   assert.deepEqual(await check(), leftover);
   await mkdir(folder);
@@ -50,9 +52,27 @@ void test("Windows leftovers report the neutral WSL task unless its kept folder 
   assert.deepEqual(await check(), leftover);
   await writeFile(join(folder, "teamclaude-ca.pem"), ca);
   assert.deepEqual(await check(), []);
-  assert.deepEqual(await check("another task host"), leftover);
+  assert.deepEqual(await check(action), []);
+  assert.deepEqual(await check([action, action]), leftover);
+  assert.deepEqual(await check("System.Collections.Hashtable"), leftover);
+  assert.deepEqual(await check([{ ...action, command: "another task host" }]), leftover);
+  assert.deepEqual(await check([action], manifestPath), leftover);
   await writeFile(join(folder, launcherName), "changed launcher");
   assert.deepEqual(await check(), leftover);
+});
+
+void test("Windows PowerShell inventory preserves the nested task action fields", (context) => {
+  assert.match(WINDOWS_RUNNING_SOURCE, /\bConvertTo-Json -Depth 6\b/u);
+  if (process.platform !== "win32") { context.skip("Windows PowerShell 5.1 required for serialization"); return; }
+  const fixture = `function Get-ScheduledTask { @{TaskPath='\\';TaskName='kept-model-gateways-wsl';Actions=@(@{Execute='test-host.exe';Arguments='test launcher'})} }
+function Get-Service { @{Name='Spooler'} }
+function Get-CimInstance { param($ClassName) @{ProcessId=4;ParentProcessId=0;ExecutablePath='System';CommandLine=''} }`;
+  const stdout = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", `${fixture}\n${WINDOWS_RUNNING_SOURCE}`], {
+    encoding: "utf8", windowsHide: true,
+  });
+  const inventory = JSON.parse(stdout) as { tasks: { actions?: unknown }[] };
+  const actions = inventory.tasks[0]?.actions;
+  assert.deepEqual(Array.isArray(actions) ? actions : [actions], [{ command: "test-host.exe", arguments: "test launcher" }]);
 });
 
 void test("keys-removed names a key Cairn made that uninstall neither removed nor named", () => {

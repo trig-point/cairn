@@ -131,13 +131,13 @@ export async function macRunning(home: string, command: InventoryCommand): Promi
 }
 
 export const WINDOWS_RUNNING_SOURCE = "$ErrorActionPreference='Stop'; @{tasks=@(Get-ScheduledTask | ForEach-Object { @{path=$_.TaskPath;name=$_.TaskName;actions=@($_.Actions | ForEach-Object { @{command=$_.Execute;arguments=$_.Arguments} })} }); services=@(Get-Service | ForEach-Object { $_.Name }); "
-  + "processes=@(Get-CimInstance Win32_Process | ForEach-Object { @{pid=[int]$_.ProcessId;ppid=[int]$_.ParentProcessId;command=(@($_.ExecutablePath,$_.CommandLine) -join ' ')} })} | ConvertTo-Json -Depth 4 -Compress";
+  + "processes=@(Get-CimInstance Win32_Process | ForEach-Object { @{pid=[int]$_.ProcessId;ppid=[int]$_.ParentProcessId;command=(@($_.ExecutablePath,$_.CommandLine) -join ' ')} })} | ConvertTo-Json -Depth 6 -Compress";
 
 // The CLI's kept-gateways manifest owns the folder and task definition used by this black-box check.
 const KEPT_WSL_TASK = "\\kept-model-gateways-wsl";
 type KeptDefinitionReading = { path?: unknown; text?: unknown } | null;
 type WindowsTaskAction = { command?: unknown; arguments?: unknown } | null;
-type WindowsTaskRow = { path: string; name: string; actions?: readonly WindowsTaskAction[] };
+type WindowsTaskRow = { path: string; name: string; actions?: unknown };
 type KeptManifestReading = {
   version?: unknown; containers?: unknown; volumes?: unknown; receiptImages?: unknown; kinds?: unknown;
   files?: readonly ({ name?: unknown; sha256?: unknown } | null)[];
@@ -145,8 +145,10 @@ type KeptManifestReading = {
 };
 
 function matchesKeptAction(definition: string, task: WindowsTaskRow): boolean {
-  if (!Array.isArray(task.actions) || task.actions.length !== 1) return false;
-  const action = task.actions[0] as WindowsTaskAction | undefined;
+  const value = task.actions;
+  const actions: readonly unknown[] = Array.isArray(value) ? value : value !== null && typeof value === "object" ? [value] : [];
+  if (actions.length !== 1) return false;
+  const action = actions[0] as WindowsTaskAction | undefined;
   const read = (field: string) => {
     const prefix = `Task/Actions/Exec/${field}=`;
     const line = definition.split("\n").find((entry) => entry.startsWith(prefix));
@@ -182,7 +184,7 @@ async function validKeptWslFolder(home: string, running: WindowsTaskRow): Promis
     }
     return true;
   } catch (error) {
-    if (error instanceof SyntaxError || (error instanceof Error && "code" in error && error.code === "ENOENT")) return false;
+    if (error instanceof SyntaxError || (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR"))) return false;
     throw error;
   }
 }
