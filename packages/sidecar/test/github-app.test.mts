@@ -148,19 +148,21 @@ void test("GitHub app begin uses a person's address and keeps the longest name w
   assert.equal((answer.body.manifest as { name: string }).name.length, 34);
 }));
 
-void test("local Settings starts the checks app and refuses to start the workflow app", async () => {
+void test("local Settings registers the workflow callback and saves both kinds of GitHub app", async () => {
   const origin = "http://localhost:4319";
   const verifier = {
     localSignIn: true, ownOrigin: () => origin, ownAddress: () => origin,
     verify: () => Promise.resolve({ kind: "identity" as const, email: TEST_OPERATOR_ACCESS.email, operatorAccess: TEST_OPERATOR_ACCESS }),
   };
-  await using({ verifier, ownOrigin: origin }, async ({ send, github, begin, finish }) => {
-    assert.deepEqual(await send({ operation: "begin", owner: "trig-point", kind: "workflow-push" }),
-      { status: 403, body: { error: "Needs a web address" } });
-    assert.equal(github.calls.length, 0);
+  await using({ verifier, ownOrigin: origin }, async ({ send, begin, finish }) => {
+    const pushed = await send({ operation: "begin", owner: "trig-point", kind: "workflow-push" });
+    assert.equal(pushed.status, 200);
+    const manifest = pushed.body.manifest as { redirect_url: string; callback_urls: string[] };
+    assert.deepEqual([manifest.redirect_url, manifest.callback_urls], [`${origin}/settings`, [`${origin}${GITHUB_WORKFLOW_PUSH_CALLBACK_PATH}`]]);
+    assert.equal((await finish(new URL(pushed.body.action!).searchParams.get("state")!)).status, 200);
     assert.equal((await finish(await begin())).status, 200);
     const listed = await send(undefined);
-    assert.equal(githubAppListSchema.parse(listed.body).apps[0]?.kind, "checks");
+    assert.deepEqual(githubAppListSchema.parse(listed.body).apps.map(app => app.kind), ["checks", "workflow-push"]);
   });
 });
 
@@ -495,7 +497,7 @@ void test("a planted key, code and short-lived key appear in no answer, log or e
   assert.equal(SECRETS.some(secret => seen.includes(secret)), false);
 }));
 
-void test("GitHub app begin asks for the workflow-push app's three rights and one callback, over https only", () => using({}, async ({ send, workflow, workflowProbe, probe }) => {
+void test("GitHub app begin asks for the workflow-push app's three rights and one public callback", () => using({}, async ({ send, workflow, workflowProbe, probe }) => {
   const body = { operation: "begin", kind: "workflow-push", owner: "Trig-Point" };
   const manifest = (await send(body)).body.manifest as Record<string, unknown>;
   assert.match(manifest.name as string, new RegExp(`^${PRODUCT_NAME} push trig-point [a-z0-9]{4}$`, "u"));

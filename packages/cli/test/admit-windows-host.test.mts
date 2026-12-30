@@ -273,7 +273,7 @@ void test("admit expects the sidecar spec the Windows host install registers", (
 ], PLAIN, async (host) => {
   const context = { docker: ABSENT_DOCKER, resolveCli: fixtureCliResolver, environment: host.environment, platform: "win32" as const, repositoryRoot: host.repositoryRoot, runningNodeVersion: "v22.23.4", servicePrefix: "cairn-smoke-2533-host.", releaseDigest: () => "0".repeat(64) };
   const problems: string[] = [];
-  const installed = await hostInstallServices.requiredHostServices(parseExistingConfig(host.original, host.paths.configPath), host.original, undefined, host.paths, context, "cloudflared", "herdr", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
+  const installed = await hostInstallServices.requiredHostServices(parseExistingConfig(host.original, host.paths.configPath), host.original, undefined, host.paths, context, "herdr", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
   assert.deepEqual(problems, []);
   const registered = installed.find((service) => serviceKey(service.spec.target) === SIDECAR_TASK.taskName)?.spec;
   assert.deepEqual(registered, host.sidecarSpec);

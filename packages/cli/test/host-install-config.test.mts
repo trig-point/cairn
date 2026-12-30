@@ -8,9 +8,9 @@ import { configureReviewHistoryHost } from "@cairn/connector";
 import { readWindowsBootIdentity } from "@cairn/host-service";
 import { createReviewHistory } from "@cairn/review-store";
 import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
-import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, hostInstallMode, LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
-import { planHostConfig } from "../src/host-install-config.ts";
+import { planHostConfig, resolveHostInstallRequest } from "../src/host-install-config.ts";
 import type { HostInstallRequest } from "../src/install-types.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { parseSetupAnswers } from "../src/setup-answer-schema.ts";
@@ -436,4 +436,106 @@ void test("a setup case gives the home folder back to the next one", async (cont
     assert.equal(homedir(), home);
   });
   assert.equal(homedir(), before);
+});
+
+void test("fresh host install requires --local or a domain, keeps local on rerun, and refuses mode switches", async (context) => {
+  const { planRequest, request, save } = await setupPlan(context);
+  const plain: HostInstallRequest = { role: "host", nodeId: "fixture", overwrite: false };
+  const omitted = await planRequest(plain);
+  assert.equal(omitted.planned, undefined);
+  assert.ok(omitted.problems.includes("missing browserOrigin") && omitted.problems.includes("missing uplinkHostname"), omitted.problems.join("; "));
+
+  const localFirst = await planRequest({ ...plain, local: true });
+  assert.deepEqual(localFirst.problems, []);
+  const parsedLocal = configSchema.parse(localFirst.planned!.config);
+  assert.equal(hostInstallMode(parsedLocal), "local");
+  assert.deepEqual(parsedLocal.sidecar.allowedOrigins, [`http://localhost:${DEFAULT_INSTALL_SIDECAR_PORT}`]);
+  assert.deepEqual(parsedLocal.tunnel, { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER });
+  assert.equal(localFirst.planned!.tunnelText, undefined);
+  await save(localFirst.planned!);
+
+  const localRerun = await planRequest(plain);
+  assert.deepEqual(localRerun.problems, []);
+  assert.equal(hostInstallMode(configSchema.parse(localRerun.planned!.config)), "local");
+
+  for (const overwrite of [false, true]) {
+    const toWeb = await planRequest({ ...request(), overwrite });
+    assert.equal(toWeb.planned, undefined);
+    assert.equal(toWeb.problems.length, 1);
+    assert.match(toWeb.problems[0]!, /^Cannot use --browser-origin, --uplink-hostname.* on a local host; uninstall first\.$/u);
+  }
+
+  const web = await setupPlan(context);
+  const webFirst = await web.plan();
+  assert.deepEqual(webFirst.problems, []);
+  await web.save(webFirst.planned!);
+  for (const overwrite of [false, true]) {
+    const toLocal = await web.planRequest({ role: "host", nodeId: "fixture", local: true, overwrite });
+    assert.equal(toLocal.planned, undefined);
+    assert.deepEqual(toLocal.problems, ["Cannot use --local on a web-address host; uninstall first."]);
+  }
+});
+
+void test("explicit web-address hostMode and absent hostMode are the same host on a rerun", async (context) => {
+  const { plan, planRequest, request, save } = await setupPlan(context);
+  const fresh = await plan();
+  assert.deepEqual(fresh.problems, []);
+  assert.equal(Object.hasOwn(fresh.planned!.config.sidecar, "hostMode"), false);
+  await save(fresh.planned!, { ...fresh.planned!.config, sidecar: { ...fresh.planned!.config.sidecar, hostMode: "web-address" } });
+  for (const overwrite of [false, true]) {
+    const rerun = await planRequest({ ...request(), overwrite });
+    assert.deepEqual(rerun.problems, []);
+    assert.equal(rerun.planned!.config.sidecar.hostMode, "web-address");
+    assert.equal(hostInstallMode(configSchema.parse(rerun.planned!.config)), "web-address");
+  }
+});
+
+void test("fresh --local install refuses when an existing install record still holds a tunnel service", async (context) => {
+  const { paths, planRequest } = await setupPlan(context);
+  await mkdir(dirname(paths.recordPath), { recursive: true });
+  await writeFile(paths.recordPath, JSON.stringify({
+    version: 1,
+    services: {
+      "cairn.tunnel": { target: { kind: "launchd", label: "cairn.tunnel" }, recorded: [{ path: join(paths.home, "cairn.tunnel.plist"), text: "tunnel" }], pending: null, adopted: false, appliedDigest: null },
+    },
+    pendingRestarts: [],
+    tunnelDigest: null,
+  }));
+  const result = await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false });
+  assert.equal(result.planned, undefined);
+  assert.deepEqual(result.problems, ["Cannot use --local with an existing tunnel service; run cairn uninstall first."]);
+});
+
+void test("resolveHostInstallRequest refuses --local over a recorded tunnel service before asking for --node-id", async (context) => {
+  const { environment, paths } = await setupPlan(context);
+  await mkdir(dirname(paths.recordPath), { recursive: true });
+  await writeFile(paths.recordPath, JSON.stringify({
+    version: 1,
+    services: {
+      "cairn.tunnel": { target: { kind: "launchd", label: "cairn.tunnel" }, recorded: [{ path: join(paths.home, "cairn.tunnel.plist"), text: "tunnel" }], pending: null, adopted: false, appliedDigest: null },
+    },
+    pendingRestarts: [],
+    tunnelDigest: null,
+  }));
+  const resolved = await resolveHostInstallRequest({ role: "host", nodeId: "default-node", nodeIdDefaulted: true, local: true, overwrite: false }, environment);
+  assert.deepEqual(resolved, { refused: "Cannot use --local with an existing tunnel service; run cairn uninstall first." });
+});
+
+void test("plain rerun of a local host with a recorded tunnel service refuses without mentioning --local", async (context) => {
+  const { paths, planRequest, save } = await setupPlan(context);
+  const local = await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false });
+  assert.deepEqual(local.problems, []);
+  await save(local.planned!);
+  await mkdir(dirname(paths.recordPath), { recursive: true });
+  await writeFile(paths.recordPath, JSON.stringify({
+    version: 1,
+    services: {
+      "cairn.tunnel": { target: { kind: "launchd", label: "cairn.tunnel" }, recorded: [{ path: join(paths.home, "cairn.tunnel.plist"), text: "tunnel" }], pending: null, adopted: false, appliedDigest: null },
+    },
+    pendingRestarts: [],
+    tunnelDigest: null,
+  }));
+  const rerun = await planRequest({ role: "host", nodeId: "fixture", overwrite: false });
+  assert.equal(rerun.planned, undefined);
+  assert.deepEqual(rerun.problems, ["Cannot keep local host mode with an existing tunnel service; run cairn uninstall first."]);
 });

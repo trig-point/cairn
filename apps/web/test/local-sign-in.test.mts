@@ -339,8 +339,13 @@ function managePlayedSignIns(route: Route, at: string, list: LocalSignInRow[] | 
 /** The built page in one browser, with a played host that signs browsers in itself. */
 async function browserAtHost(context: TestContext, options: { list?: LocalSignInRow[]; replacement?: string; endStatus?: number } = {}) {
   const browser = await chromium.launch();
-  context.after(() => browser.close());
+  const opened: { session?: Awaited<ReturnType<typeof browser.newContext>> } = {};
+  context.after(async () => {
+    await opened.session?.unrouteAll({ behavior: "ignoreErrors" });
+    await browser.close();
+  });
   const session = await browser.newContext();
+  opened.session = session;
   session.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   const codes = new Set(["one-time", "second"]);
   let live = false;

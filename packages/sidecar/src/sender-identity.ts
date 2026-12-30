@@ -338,6 +338,17 @@ export class SenderIdentityStore {
     return undefined;
   }
 
+  public storedRoleForStop(refs: readonly AgentRoleRef[]): AgentRole | undefined {
+    const lookup = this.#store().prepare("SELECT role FROM agent_roles WHERE ref_key = ?");
+    for (const ref of refs) {
+      const row = lookup.get(refKeyOf(ref));
+      if (row === undefined) continue;
+      if (!isAgentRole(row.role)) throw new Error("The stored agent role is invalid");
+      return row.role;
+    }
+    return undefined;
+  }
+
   public isDesignatedDirector(refs: readonly AgentRoleRef[]): boolean {
     const designated = this.#readDesignatedDirector?.();
     if (designated === null || designated === undefined) return false;
@@ -471,8 +482,13 @@ export class SenderIdentityStore {
       + "ON CONFLICT DO NOTHING").run(nodeId, cairnAgentId, JSON.stringify(director), new Date(this.#nowMs()).toISOString());
   }
 
-  public startedByDirector(nodeId: string, cairnAgentId: string): boolean {
-    return this.#store().prepare("SELECT 1 FROM director_starts WHERE node_id = ? AND cairn_agent_id = ?").get(nodeId, cairnAgentId) !== undefined;
+  public startedByDirector(nodeId: string, cairnAgentId: string, director?: AgentRoleRef): boolean {
+    if (director === undefined) {
+      return this.#store().prepare("SELECT 1 FROM director_starts WHERE node_id = ? AND cairn_agent_id = ?").get(nodeId, cairnAgentId) !== undefined;
+    }
+    return this.#store().prepare("SELECT 1 FROM director_starts WHERE node_id = ? AND cairn_agent_id = ? "
+      + "AND json_extract(director_json, '$.ref.kind') = ? AND json_extract(director_json, '$.ref.node') = ? "
+      + "AND json_extract(director_json, '$.ref.value') = ?").get(nodeId, cairnAgentId, director.kind, director.node, director.value) !== undefined;
   }
 
   public primaryDirectorKey(): string | undefined {

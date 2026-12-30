@@ -246,6 +246,8 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
     checks: { kind: "read", value: { answer: "failed", checks: [{ name: "ci-result", app: null, answer: "failed", reason: "job failed" }] }, readAt: stamp },
     review: { kind: "read", value: { kind: "round", round: { number: 1, result: "SHIP", commit: head, at: stamp, worst: "none", touches: [], targetBranch: null } }, readAt: stamp },
     ticket: { kind: "not-read", reason: "Membership of board was not read" },
+    mayMerge: { answer: "waits", ruleVersion: 1, watchingOnly: true, factsAt: stamp, note: "Watching only. Review need and size were not checked.",
+      reasons: [{ kind: "required-check", missing: "ci-result failed", owner: "pull-request-agent" }], declaredWrong: [], declinedHolds: [] },
   };
   const plain = await pullRequestRead(context, [pullAnswered(reading)]);
   assert.equal(plain.code, 0);
@@ -255,9 +257,11 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
   assert.match(text, /ci-result: failed \(job failed\)/u);
   assert.ok(text.includes(PULL_REQUEST_REVIEW_NO_TARGET_BRANCH), text);
   assert.match(text, /Ticket: not read \(Membership of board was not read\)/u);
+  assert.match(text, /Merge readiness: waits.*\n {2}ci-result failed \(pull request agent\)\nWatching only\. Review need and size were not checked\./u);
   assert.equal(plain.out.at(-1), PULL_REQUEST_READ_NOTICE);
   const json = await pullRequestRead(context, [pullAnswered(reading)], ["--json"]);
   assert.deepEqual([json.code, JSON.parse(json.out[0]!)], [0, pullRequestReadPayload("acme/app", 42, reading)]);
+  assert.deepEqual((JSON.parse(json.out[0]!) as { mayMerge?: unknown }).mayMerge, reading.mayMerge);
   const movedTicket: PullRequestReadAnswer = {
     ...reading,
     ticket: {
@@ -287,6 +291,7 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
     ["conflict", { answer: "conflict" }, /Required checks: merge conflict \(/u],
     ["nothing-required", { answer: "nothing-required" }, /Required checks: none required \(/u],
     ["nothing-required in queue", { answer: "nothing-required", inQueue: true }, /Required checks: none required, in the merge queue \(/u],
+    ["nothing-required with unknown mergeability", { answer: "nothing-required", conflictUnknown: true }, /Required checks: none required, mergeability unknown \(/u],
     ["passed in queue", { answer: "passed", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "passed", checkRun: 12, workflowRun: 3 }] },
       /Required checks: passed, in the merge queue \(/u, / {2}ci-result: passed \(app 15368\)/u],
     ["from-queue", { answer: "from-queue", checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }] },

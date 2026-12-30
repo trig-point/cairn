@@ -203,7 +203,9 @@ async function operatorMove(context: TestContext, role: MoveReference["role"], b
     start: [{ name: "start-new", isDone: () => Promise.resolve(running.has("new")), run: () => Promise.resolve().then(() => { start("new"); }), undo: () => Promise.reject(new assert.AssertionError({ message: "new start must not be undone" })) }],
     isOldGivenUp: () => Promise.resolve(false), forgetPlan: () => Promise.resolve(), report: (line) => { lines.push(line); },
   };
-  await saveProgramRun({ ...run, id, steps: roleMoveSteps(parts).map(({ name }) => step(name, ["check-host-installs", "start-old-again", "open", "check-installs"].includes(name) ? "finished" : "waiting")) }, environment);
+  const finished = new Set(["check-host-installs", "start-old-again", "open", "check-installs"]);
+  await saveProgramRun({ ...run, id, startedAt: at(60), steps: roleMoveSteps(parts).map(({ name }) =>
+    step(name, finished.has(name) ? "finished" : "waiting", { at: finished.has(name) ? at(45) : null })) }, environment);
   const tick = () => runRoleMove({ request: { role, number: entry.number, targetMachine: entry.machine }, target: roleMoveServiceTarget("darwin"),
     manager: { removeSelf: () => Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) }, steps: { [role]: () => parts }, environment });
   return { command, warnings, lines, tick, state, writes, running, environment, oldHome, newHome, programSeen };
@@ -222,6 +224,9 @@ void test("go-back confirms new, host and old in order before restarting old, ev
   state.failHostBack = true;
   assert.equal((await tick()).outcome, "again");
   assert.deepEqual(writes, ["new went-back"]);
+  const backing = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(backing.kind, "run");
+  assert.equal(backing.run.recordAt, at(50));
   assert.deepEqual([...running], []);
   state.failHostBack = false;
   assert.equal((await tick()).outcome, "went-back");

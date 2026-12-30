@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { resolveConfigFilePath, type CairnConfigInput } from "@cairn/contract/config";
-import { ReviewAdmission, reviewPanelRoster } from "@cairn/critic-harness";
+import { optInReviewSeatIds, ReviewAdmission, reviewPanelRoster } from "@cairn/critic-harness";
 import { createReviewHistory } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
@@ -48,7 +48,7 @@ export async function oneCompanyAtSetupEnd({ environment, platform }: Pick<Conte
           if (ended.aborted) stop();
         });
         return Promise.race([stopped, record(
-          reviewersSetUp(reviewPanelRoster, readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
+          reviewersSetUp(reviewPanelRoster.filter(seat => !optInReviewSeatIds.has(seat.id)), readReviewConfig(environment), undefined, environment, installHome(environment, platform)),
           ended, environment)]);
       }));
     return signal.aborted || companies.state === "not-read" ? undefined : companiesLine(companies);

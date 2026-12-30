@@ -9,6 +9,7 @@ type Options = Readonly<{
   messageSources?: readonly Pick<ReportPrompts, "onReportAttempts">[] | undefined;
   /** Whether a message this lane sent still waits to be delivered. */
   messageWaiting?: ((nodeId: string, lane: ListedLane) => boolean) | undefined;
+  readApiErrorTurn?: ((nodeId: string, occurrenceId: string) => "pending" | "stopped" | "fine") | undefined;
   now?: (() => Date) | undefined;
   timer?: FenceReadinessTimer | undefined;
 }>;
@@ -23,13 +24,14 @@ const PROMPT_WAIT_MS = 3_000;
 const PROMPT_RETRY_MS = 30_000;
 /** Lists showing busy or unread before a shell hold gives up waiting for a clear answer. */
 const UNDECIDED_LISTS = 3;
+const API_ERROR_WAIT_LISTS = 2;
 
 const easternDay = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", year: "numeric", month: "numeric", day: "numeric" });
 const easternTime = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" });
 const easternDate = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "short", day: "numeric" });
 
 /** "10:32 PM ET", with the date when it is not today in Eastern time. */
-function easternStamp(at: Date, now: Date): string {
+export function easternStamp(at: Date, now: Date): string {
   const time = `${easternTime.format(at)} ET`;
   return easternDay.format(at) === easternDay.format(now) ? time : `${easternDate.format(at)}, ${time}`;
 }
@@ -55,6 +57,7 @@ type Finish = {
   readonly recovered: boolean;
   shell: "running" | "ended" | "expired";
   undecided: number;
+  apiLists: number | undefined;
   /** Held back because a message of the lane waits; each list asks again. */
   held?: boolean;
   /** Nothing more is sent for this finish. */
@@ -163,7 +166,10 @@ export class LaneFinishedNotices {
       // Another terminal on the session says nothing about this one's background shell.
       if (finish?.shell === "running" && finish.terminalId === turn.terminalId && !finish.done && !turn.completed) this.observeShell(state, finish, turn);
       if (turn.completed && turn.lane.role === "lane") this.completed(state, turn, at);
-      else if (moved || finish?.held === true) this.decide(state);
+      else if (finish?.apiLists !== undefined && !finish.done && finish.terminalId === turn.terminalId) {
+        finish.apiLists += 1;
+        this.decide(state);
+      } else if (moved || finish?.held === true) this.decide(state);
       this.observeBlock(state, turn, at.getTime());
     }
     // A partial successor list omits agents that are still running; only a list that proves absence prunes.
@@ -197,7 +203,8 @@ export class LaneFinishedNotices {
   private completed(state: LaneState, listed: ListedTurn, at: Date): void {
     if (state.finish !== undefined) this.end(state.finish);
     state.finish = { at, number: ++this.events, terminalId: listed.terminalId, name: nameOf(listed.lane), reports: state.open, marks: state.marks, recovered: listed.recovered,
-      shell: listed.sessionStatus === "shell" ? "running" : "ended", undecided: 0, done: false, cancelParentWait: undefined, cancelShellWait: undefined };
+      shell: listed.sessionStatus === "shell" ? "running" : "ended", undecided: 0, apiLists: 0, done: false,
+      cancelParentWait: undefined, cancelShellWait: undefined };
     state.open = [];
     state.marks = new Map();
     this.decide(state);
@@ -208,6 +215,12 @@ export class LaneFinishedNotices {
     const finish = state.finish;
     if (this.closed || this.lanes.get(state.key) !== state || finish === undefined || finish.done) return;
     if (state.messaged > finish.number) return;
+    if (finish.apiLists !== undefined && state.lane !== undefined) {
+      const reading = this.options.readApiErrorTurn?.(state.nodeId, state.lane.occurrenceId);
+      if (reading === "pending" && finish.apiLists < API_ERROR_WAIT_LISTS) return;
+      finish.apiLists = undefined;
+      if (reading === "stopped") { this.end(finish); return; }
+    }
     const parent = LaneFinishedNotices.parentOf(this.options.feed, state.lane);
     if (parent.kind === "wait") {
       finish.cancelParentWait ??= this.timer(() => this.end(finish), PARENT_WAIT_MS);

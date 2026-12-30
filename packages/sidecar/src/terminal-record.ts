@@ -197,6 +197,7 @@ export type TerminalProtectionOptions = Readonly<{
 /** Every field by which a client message can name a pane, whatever its type. */
 type PaneNames = Readonly<{
   nodeId?: string; paneId?: string; sessionId?: string; occurrenceId?: string; agentId?: string;
+  callerPaneId?: string;
   parentAgentId?: string | null; parentNodeId?: string | null;
   senderRef?: Readonly<{ kind: "pane" | "cairn" | "session"; value: string }>;
   operation?: Readonly<{ pane?: string; occurrenceId?: string; ref?: Readonly<{ node: string }> }>;
@@ -294,6 +295,7 @@ export class TerminalProtection {
       : { nodeId: node, paneId: feed.locateOccurrence(node, id)?.paneId };
     const found = [
       { nodeId, paneId: message.paneId },
+      { nodeId: context.laneNodeId ?? context.nodeIdDefault, paneId: message.callerPaneId },
       { nodeId, paneId: sessionId === undefined ? undefined : feed.locateSession(nodeId, sessionId)?.paneId },
       occurrence(nodeId, message.occurrenceId),
       // A lease is also claimed by the key an agent without a session is held on.
@@ -511,7 +513,7 @@ const unrefTimer: FenceReadinessTimer = (callback, delayMs) => {
 const reasonCode = (reason: unknown): string => typeof reason === "string" ? reason : (reason as { code: string }).code;
 
 /** Whether a message names a pane at all, whether or not the name resolves. */
-function namesAPane({ paneId, sessionId, occurrenceId, agentId, parentAgentId, senderRef, operation }: PaneNames): boolean {
-  return [paneId, sessionId, occurrenceId, agentId, parentAgentId, senderRef, operation?.pane, operation?.occurrenceId]
+function namesAPane({ paneId, callerPaneId, sessionId, occurrenceId, agentId, parentAgentId, senderRef, operation }: PaneNames): boolean {
+  return [paneId, callerPaneId, sessionId, occurrenceId, agentId, parentAgentId, senderRef, operation?.pane, operation?.occurrenceId]
     .some((name) => name != null);
 }

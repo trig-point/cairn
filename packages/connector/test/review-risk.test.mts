@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
-import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryOperation } from "@cairn/contract/fleet";
+import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { checkReviewHistory, createReviewHistory, openReviewHistory, ReviewHistoryError, openReviewRoundWriter } from "@cairn/review-store";
 import { RISK_RULES, SCORE_VERSION, type StoredRiskAnswer } from "@cairn/review-store/risk";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
@@ -17,7 +17,7 @@ const note = "recording only, this is no permission to skip a panel";
 const off = { picksPanel: false, note };
 
 // GitHub for one changed file; `away` fails every request, `held` never answers.
-function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.ts") {
+function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.ts", existingDatabase?: string) {
   const directory = mkdtempSync(join(tmpdir(), "review-risk-"));
   const handles: { close: () => void }[] = [];
   // Windows can't remove an open database.
@@ -25,8 +25,8 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     for (const handle of handles) handle.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  const databasePath = join(directory, "history.sqlite");
-  createReviewHistory(databasePath);
+  const databasePath = existingDatabase ?? join(directory, "history.sqlite");
+  if (existingDatabase === undefined) createReviewHistory(databasePath);
   const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, cappedComparison: false,
     loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
@@ -86,14 +86,14 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     },
   });
   context.after(() => route.close!());
-  const send = async (operation: ReviewHistoryOperation) => {
+  const send = async (operation: ReviewHistoryServeOperation) => {
     const leg = (node: string) => ({ nodeId: node, role: "control" as const, current: true, protocolVersion: REVIEW_HISTORY_PROTOCOL_VERSION });
     const relayed = prepareReviewHistoryRelay({ ...hostReviewRequest("request", nodeId, { name: "review_report", arguments: { date: "" } }), operation },
       "forwarded", nodeId, leg("caller"), leg(nodeId));
     assert.equal(relayed.outcome, "forward");
     return route.serve!((relayed).frame, () => true);
   };
-  const serve = async (operation: ReviewHistoryOperation) => {
+  const serve = async (operation: ReviewHistoryServeOperation) => {
     const reply = await send(operation);
     assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true, JSON.stringify(reply));
     return JSON.parse((reply.result.content[0] as unknown as { text: string }).text) as Record<string, unknown>;
@@ -386,7 +386,7 @@ void test("a refused record loads nothing, and a service that failed to start is
     repo: "Owner/Repo", correlationId: "refused", targetRef: commit("b"), changedFiles: [], findings: [], supersedesRoundKey: "no-such-round",
     census: [{ seatId: "codex", inspected: [], outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } }] } });
   assert.equal(host.github.loads, 0);
-  const question: ReviewHistoryOperation = { name: "review_risk_read", arguments: { repo: "Owner/Repo", commit: commit("a") } };
+  const question: ReviewHistoryServeOperation = { name: "review_risk_read", arguments: { repo: "Owner/Repo", commit: commit("a") } };
   assert.match(JSON.stringify(await host.send(question)), /STORE_ERROR/u);
   assert.equal((await host.ask({ commit: commit("a") })).state, "calculating");
   assert.equal(host.github.loads, 2);
@@ -528,14 +528,30 @@ void test("no panel is stored only with the switch on, and only for the text cha
   await text.ask({ commit: commit("b"), pr: 1 });
   await text.until(() => text.rows().length === 3);
   assert.match(await store(text, { commit: commit("b") }), /^PANEL_NEEDED: the answer was read at another commit/u);
-  const readings = async () => Promise.all([
+  const readings = async () => Promise.all(([
     { name: "host_reviews", arguments: { pullRequests: [{ repository: "owner/repo", number: 1, head: commit("a") }], tickets: [] } },
     { name: "review_run_read", arguments: { repository: "owner/repo", commit: commit("a") } }, { name: "review_query", arguments: { pr: 1 } },
-  ].map((operation) => text.send(operation as unknown as ReviewHistoryOperation)));
+  ] satisfies ReviewHistoryServeOperation[]).map(text.send));
   const before = await readings();
   assert.match(JSON.stringify(before), /not-recorded/u);
   assert.deepEqual([await store(text, {}, "same"), await store(text, {}, "same")], ["recorded", "recorded"]);
   assert.deepEqual(await readings(), before, "no reader of reviews takes the row for one");
+  const head = commit("a"), targetBranch = "main";
+  const pulls = [
+    { repository: "owner/repo", number: 1, noPanel: { head, targetBranch } },
+    { repository: "owner/repo", number: 1, noPanel: { head: commit("b"), targetBranch } },
+    { repository: "owner/repo", number: 1, noPanel: { head, targetBranch: "release" } },
+    { repository: "owner/repo", number: 2, noPanel: { head, targetBranch } },
+    { repository: "other/repo", number: 1, noPanel: { head, targetBranch } },
+    { repository: "owner/repo", number: 1 },
+  ];
+  const answer = await text.send({ name: "host_reviews", arguments: { pullRequests: pulls, tickets: [] } });
+  assert.ok(answer.outcome === "tool-result", JSON.stringify(answer));
+  const body = JSON.parse((answer.result.content[0] as unknown as { text: string }).text) as { pullRequests?: unknown };
+  assert.deepEqual(body.pullRequests, pulls.map(({ repository, number }, index) => ({
+    repository, number, round: null, ...(index === 0 && { noPanel: { head, targetBranch } }),
+  })));
+
   // Its printed result is no run and no round either.
   const printed = { version: 11, panelStatus: "not-needed", headSha: commit("a"), ...change(), level: "none", reasons: said.reasons } as unknown as Record<string, string>;
   for (const name of ["review_run_record", "review_record"] as const) {
@@ -545,4 +561,34 @@ void test("no panel is stored only with the switch on, and only for the text cha
   const rows = reading.prepare("SELECT * FROM review_no_panel").all().map((row) => ({ ...row, recorded_at: "" }));
   assert.deepEqual(rows, [{ node_id: "caller", run_id: "no-panel-1", repo: "owner/repo", pr: 1, commit_sha: commit("a"), target_branch: "main", merge_base: mergeBase,
     level: "none", reasons_json: JSON.stringify(said.reasons), score_version: 1, rules_version: RISK_RULES.version, recorded_at: "" }]);
+});
+
+void test("host reviews find decisions under linked repository names and hide them after the switch is off", async (context) => {
+  const host = setup(context, true, "README.md");
+  const head = commit("a"), targetBranch = "main";
+  await host.ask({ commit: head, pr: 1 });
+  await host.until(() => host.rows().length === 1);
+  const stored = await host.send({ name: "review_no_panel_record", operationId: "rename", arguments: {
+    runId: "rename", repository: "owner/repo", commit: head, targetBranch, mergeBase, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version,
+  } });
+  assert.ok(stored.outcome === "tool-result" && stored.result.isError !== true);
+  const writer = openReviewRoundWriter({ databasePath: host.databasePath, environment: {} });
+  try {
+    writer.changeRepositoryLink({ action: "link", githubId: 77, from: "owner/old", to: "owner/repo" });
+    writer.changeRepositoryLink({ action: "link", githubId: 77, from: "owner/repo", to: "new/renamed" });
+  } finally {
+    writer.close();
+  }
+  const repositories = ["owner/old", "new/renamed", "other/renamed"];
+  const decisions = async (reader: ReturnType<typeof setup>) => {
+    const result = await reader.send({ name: "host_reviews", arguments: { tickets: [], pullRequests: repositories.map((repository) => ({
+      repository, number: 1, noPanel: { head, targetBranch },
+    })) } });
+    assert.ok(result.outcome === "tool-result" && result.result.isError !== true);
+    const answer = JSON.parse((result.result.content[0] as unknown as { text: string }).text) as { pullRequests: { noPanel?: unknown }[] };
+    return answer.pullRequests.map(({ noPanel }) => noPanel ?? null);
+  };
+  assert.deepEqual(await decisions(host), [{ head, targetBranch }, { head, targetBranch }, null]);
+  const disabled = setup(context, false, "README.md", host.databasePath);
+  assert.deepEqual(await decisions(disabled), [null, null, null]);
 });

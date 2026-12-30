@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { UplinkActionName, UplinkRefusalCode } from "@cairn/contract/fleet";
+import type { PromptActionResult, UplinkActionName, UplinkRefusalCode } from "@cairn/contract/fleet";
 import { CANCEL_CALL_DEADLINE_MILLISECONDS } from "@cairn/contract";
 import {
   createNodeRoutedPaneObserver,
@@ -268,7 +268,7 @@ void test("remote prompt forwards a late ok correction after reporting delivery 
     action: "agent.prompt";
     outcome: "ok";
     cause: "reply";
-    result: { accepted: boolean };
+    result: PromptActionResult;
   }) => void) | undefined;
   const authority: RemoteInputPortOptions["authority"] = {
     dispatch: (_nodeId, _caller, action, _payload, options) => {
@@ -290,11 +290,13 @@ void test("remote prompt forwards a late ok correction after reporting delivery 
       };
     },
   };
+  const writes: unknown[] = [];
   const remote = createRemoteInputPort({
     authority,
     capabilitiesFor: () => ["agent.prompt"],
     callDeadlineMs: 2_000,
     clock: () => 0,
+    onWrite: (...write) => { writes.push(write); },
   });
   let corrected = 0;
   await assert.rejects(
@@ -316,9 +318,18 @@ void test("remote prompt forwards a late ok correction after reporting delivery 
     action: "agent.prompt",
     outcome: "ok",
     cause: "reply",
+    result: { accepted: true, sessionCommand: "not-in-menu" },
+  });
+  assert.deepEqual([corrected, writes.length], [0, 0]);
+  lateOk({
+    requestId: "late-remote-prompt",
+    action: "agent.prompt",
+    outcome: "ok",
+    cause: "reply",
     result: { accepted: true },
   });
   assert.equal(corrected, 1);
+  assert.equal(writes.length, 1);
 });
 
 
@@ -343,6 +354,26 @@ void test("a retry's prompt carries only its failed turn, and the write is heard
     undefined, undefined, { composerGuard: true, requireFailedTurn: failed }),
     (error: unknown) => (error as { refusal?: string }).refusal === "failed-turn-changed");
   assert.deepEqual(seen, ["heard", { paneId: PANE_ID, text: "go on", requireFailedTurn: failed }]);
+});
+
+void test("a guarded Stop is recorded once before the connector receives it", async () => {
+  const seen: string[] = [];
+  const remote = createRemoteInputPort({
+    authority: { dispatch: () => {
+      seen.push("dispatched");
+      return { kind: "dispatched", settled: Promise.resolve({
+        settlement: { requestId: "stop", action: "pane.keys", outcome: "ok", cause: "reply", result: { accepted: true } },
+        provenance: "unknown",
+      }) } as never;
+    } },
+    capabilitiesFor: () => ["pane.keys"],
+    guardedStopFor: () => true,
+    callDeadlineMs: 2_000,
+    clock: () => 0,
+    onWrite: () => { seen.push("recorded"); },
+  });
+  await remote.sendKeys(HARNESS_NODE_ID, PANE_ID, ["escape"], { ...inputAdmission(OWNER_ID, 1), guardedStop: true });
+  assert.deepEqual(seen, ["recorded", "dispatched"]);
 });
 
 void test("remote refusal codes preserve the input handler's existing error vocabulary", async () => {

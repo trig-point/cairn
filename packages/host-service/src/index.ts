@@ -31,7 +31,8 @@ export {
   DEFAULT_ROLE_MOVE_STEPS, ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_START_COMMAND, roleMoveId, runRoleMove,
   type RoleMoveRequest, type RoleMoveRunOptions, type RoleMoveRunOutcome, type RoleMoveStepFactory, type RoleMoveStepRegistry,
 } from "./role-move-runner.ts";
-export { askReceiverKey, remoteRecordCopy } from "./move-record-remote.ts";
+export { askReceiverKey, exchangeMoveRecord, remoteRecordCopy } from "./move-record-remote.ts";
+export { readRunningInstall } from "./running-install.ts";
 export { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesClock, type YesPort } from "./move-yes.ts";
 export { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 export { serviceName, servicePathLead } from "./service.ts";
@@ -80,12 +81,12 @@ export { BACKUP_ROLES, backupJobServiceSpec, isBackupRole, PINNED_NODE_VERSION, 
 export type { SystemdUserServiceOptions } from "./systemd-user.ts";
 export { createSystemdUserServiceManager, readSystemdUserLinger, SYSTEMD_RESTART_PAUSE_SECONDS, SYSTEMD_SYSTEM_PATH } from "./systemd-user.ts";
 export type { ScriptInvocation, SharedPowerShellReport, StepFailure } from "./windows-powershell.ts";
-export { quote, readWindowsBootIdentity, readWindowsCliVersion, runScript, userEnvironmentValue, userPathEntriesInside, type ScriptOutcome, type UserEnvironmentAnswer, type UserEnvironmentChange } from "./windows-powershell.ts";
+export { quote, readWindowsBootIdentity, readWindowsCliVersion, readWindowsPresence, runScript, userEnvironmentValue, userPathEntriesInside, type ScriptOutcome, type UserEnvironmentAnswer, type UserEnvironmentChange } from "./windows-powershell.ts";
 export type { LauncherPauses, RunJobAnswer, RunJobScript, RunLauncher } from "./windows-run-job.ts";
 export { readRunJobAnswer, runJobName, runJobScriptInvocation, runLauncherInvocation } from "./windows-run-job.ts";
 export type { AccessEntry, KeyDescriptor, KeyDescriptorReading } from "./windows-key-acl.ts";
 export { WINDOWS_SECURITY_DESCRIPTOR_TYPE, ACCESS_ALLOWED_ACE_TYPE, WINDOWS_FILE_DESCRIPTOR_OPERATION, WINDOWS_FILE_DESCRIPTOR_LIMIT_MS, readWindowsFileDescriptor } from "./windows-key-acl.ts";
-export type { PlaneService, PlaneServiceOptions } from "./plane-services.ts";
+export type { LocalPlaneServiceOptions, PlaneService, PlaneServiceOptions } from "./plane-services.ts";
 export { PLANE_SERVICES, planeServiceSpecs, tunnelProgramArguments } from "./plane-services.ts";
 export { launcherArgumentsLine, launcherLineValue, recordedLaunchCommand, recordedProgramArguments, runsThroughServiceLog, systemdCommandWords } from "./recorded-arguments.ts";
 export { serviceLogCommand, serviceProgramArguments } from "./service-log.ts";

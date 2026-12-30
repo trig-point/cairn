@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  CONNECTOR_PROTOCOL_VERSION,
   parseConnectorFrame,
   parseSidecarFrame,
   serializeFrame,
@@ -53,5 +54,16 @@ void test("a required failed turn names its session and turn through the parse",
   assert.deepEqual(parsedPayload(prompt), prompt);
   for (const value of [true, { sessionId: "session" }, { turnId: "turn" }]) {
     assert.throws(() => parsedPayload({ ...prompt, requireFailedTurn: value }), JSON.stringify(value));
+  }
+});
+
+void test("the strict input-line guard survives the wire and requires true", () => {
+  const prompt = { paneId: "w1:p1", text: "notice", requireEmptyInputLine: true };
+  assert.deepEqual(parsedPayload(prompt), prompt);
+  assert.throws(() => parsedPayload({ ...prompt, requireEmptyInputLine: false }));
+  const hello = { type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, daemonProtocolVersion: 20, forkCommit: "8504e5cf" };
+  for (const flags of [{}, { strictInputLine: true }]) {
+    const frame = parseConnectorFrame(JSON.stringify({ ...hello, ...flags }));
+    assert.equal(frame.type === "connector.hello" && frame.strictInputLine, flags.strictInputLine);
   }
 });

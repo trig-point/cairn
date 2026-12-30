@@ -1,22 +1,32 @@
 import { execFile } from "node:child_process";
 import { readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, win32 } from "node:path";
 import { promisify } from "node:util";
 import { isResumeSessionId } from "@cairn/contract";
 import { DEFAULT_GEMINI_HOME_RELATIVE_PATH } from "@cairn/contract/config";
+import { readWindowsPresence } from "@cairn/host-service";
+import { windowsStartTime } from "./process-table-rows.ts";
 
 const run = promisify(execFile);
 
 /** The conversation a running agy holds the lock of. `unknown` covers a failed reading and two locks. */
-export type HeldConversation = Readonly<{ conversation: string }> | "none" | "unknown";
+export type HeldConversation = Readonly<{ conversation: string; startedAtMs?: number; holderPids?: readonly number[] }>
+  | "none" | "unknown" | "skipped";
+
+export function sameGeminiConversation(left: string | null | undefined, right: string | null | undefined): boolean {
+  return left === right || (typeof left === "string" && typeof right === "string" && left.toLowerCase() === right.toLowerCase());
+}
 
 export interface GeminiLockOptions {
   readonly geminiHome?: string;
   readonly platform?: NodeJS.Platform;
   readonly lsofPath?: string;
   readonly procRoot?: string;
+  readonly includeDescendants?: boolean;
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly windowsReader?: typeof readWindowsPresence;
   readonly onDiagnostic?: (message: string, error: unknown) => void;
   /** Another agent that holds one file per conversation: its folder and the file's ending. Unset is agy. */
   readonly conversations?: Readonly<{ folder: string; ending: string; program: RegExp }>;
@@ -40,19 +50,179 @@ export async function readHeldConversations(
 ): Promise<ReadonlyMap<number, HeldConversation>> {
   const platform = options.platform ?? process.platform;
   if (pids.length === 0) return new Map();
+  if (platform === "win32" && options.conversations === undefined) return await readWindowsLocks(pids, options);
   if (platform !== "darwin" && platform !== "linux") return new Map(pids.map((pid) => [pid, "unknown"]));
   const { folder, ending } = conversationsOf(options);
   // The system names an open file by its real path.
-  const real = await realpath(folder).catch((error: NodeJS.ErrnoException) => {
-    // No agy has made the folder yet.
-    if (error.code === "ENOENT") return folder;
-    throw error;
-  });
+  let real: string;
+  try {
+    real = await realpath(folder);
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") real = folder;
+    else if (options.includeDescendants) {
+      options.onDiagnostic?.("Muse conversation folder not read.", error);
+      return new Map(pids.map((pid) => [pid, "unknown"]));
+    } else throw error;
+  }
+  if (options.includeDescendants) return readHeldSubtrees(pids, platform, real, ending, options);
   const open = platform === "linux" ? await openFilesFromProc(pids, options) : await openFilesFromLsof(pids, options);
   return new Map(pids.map((pid) => {
     const files = open.get(pid);
     return [pid, files === undefined ? "unknown" : heldIn(files, real, ending, options.conversations !== undefined)];
   }));
+}
+
+async function readWindowsLocks(pids: readonly number[], options: GeminiLockOptions): Promise<ReadonlyMap<number, HeldConversation>> {
+  const folder = geminiPresenceFolder(options.geminiHome);
+  const resolved = await realpath(folder).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return folder;
+    throw error;
+  });
+  const result = await (options.windowsReader ?? readWindowsPresence)(
+    [...new Set(pids)].filter(pid => Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff),
+    resolved, ".lock", options.timeoutMs ?? 2_000, options.signal);
+  const held = new Map<number, HeldConversation>(pids.map(pid => [pid, result === "skipped" ? "skipped" : "unknown"]));
+  if (result === "skipped") return held;
+  const rows = "answer" in result ? result.answer?.rows : undefined;
+  if ("failure" in result || typeof rows !== "object" || rows === null) {
+    options.onDiagnostic?.("Gemini presence files not read.", "failure" in result ? result.failure : new Error("Incomplete Windows presence answer"));
+    return held;
+  }
+  const seen = new Set<number>();
+  const entries: readonly unknown[] = Array.isArray(rows) ? rows : [rows];
+  for (const row of entries) {
+    if (typeof row !== "object" || row === null) continue;
+    const { Pid: pid, Started: started, Paths: rawPaths } = row as Record<string, unknown>;
+    if (typeof pid !== "number" || !held.has(pid)) continue;
+    const startedAtMs = windowsStartTime(started);
+    const paths = typeof rawPaths === "string" ? [rawPaths] : rawPaths;
+    if (seen.has(pid) || startedAtMs === undefined || !Array.isArray(paths)
+      || !paths.every((path: unknown) => typeof path === "string" && win32.isAbsolute(path))) held.set(pid, "unknown");
+    else {
+      const lock = heldIn(paths as string[], resolved, ".lock", false, true);
+      held.set(pid, typeof lock === "object" ? { ...lock, startedAtMs } : lock);
+    }
+    seen.add(pid);
+  }
+  return held;
+}
+
+async function readHeldSubtrees(
+  pids: readonly number[], platform: "darwin" | "linux", folder: string, ending: string, options: GeminiLockOptions,
+): Promise<ReadonlyMap<number, HeldConversation>> {
+  let parents: ReadonlyMap<number, number>;
+  try {
+    parents = await readProcessParents(options);
+  } catch (error: unknown) {
+    options.onDiagnostic?.("Muse process tree not read.", error);
+    return new Map(pids.map((pid) => [pid, "unknown"]));
+  }
+  const subtrees = new Map(pids.map((pid) => [pid, processSubtree(pid, parents)]));
+  const all = [...new Set([...subtrees.values()].flat())];
+  const open = all.length === 0 ? new Map<number, string[]>()
+    : platform === "linux" ? await openFilesFromProc(all, options) : await openFilesFromLsof(all, options);
+  const absent = new Set(all.filter((pid) => !open.has(pid)));
+  if ([...subtrees].some(([root, members]) => members.some((member) => member !== root && absent.has(member)))) {
+    const observed = new Set<number>();
+    try {
+      await readProcessParents(options, observed);
+      for (const [root, members] of subtrees) {
+        subtrees.set(root, members.filter((member) => member === root || !absent.has(member) || observed.has(member)));
+      }
+    } catch (error: unknown) {
+      options.onDiagnostic?.("Muse process tree not read again.", error);
+    }
+  }
+  return new Map(pids.map((pid) => {
+    const subtree = subtrees.get(pid) ?? [];
+    if (subtree.length === 0 || subtree.some((member) => !open.has(member))) {
+      options.onDiagnostic?.("Muse process files not read.", new Error(`Incomplete process or open file list for PID ${pid}`));
+      return [pid, "unknown"];
+    }
+    return [pid, heldInSubtree(subtree, open, folder, ending)];
+  }));
+}
+
+function heldInSubtree(
+  subtree: readonly number[], open: ReadonlyMap<number, string[]>, folder: string, ending: string,
+): HeldConversation {
+  let conversation: string | undefined;
+  const holderPids: number[] = [];
+  for (const pid of subtree) {
+    const files = open.get(pid);
+    if (files === undefined) return "unknown";
+    const held = heldIn(files, folder, ending, true);
+    if (held === "none") continue;
+    if (held === "unknown" || (conversation !== undefined && conversation !== held.conversation)) return "unknown";
+    conversation = held.conversation;
+    holderPids.push(pid);
+  }
+  return conversation === undefined ? "none" : { conversation, holderPids };
+}
+
+function processNumber(value: string | undefined, signed = false): number {
+  const parsed = Number(value);
+  if (value === undefined || !(signed ? /^-?\d+$/u : /^\d+$/u).test(value) || !Number.isSafeInteger(parsed)) {
+    throw new Error("Invalid process table number");
+  }
+  return parsed;
+}
+
+export async function readProcessParents(
+  options: GeminiLockOptions = {}, observed?: Set<number>,
+): Promise<ReadonlyMap<number, number>> {
+  const uid = process.geteuid?.();
+  const parents = new Map<number, number>();
+  const add = (pid: number, parent: number, owner: number) => {
+    observed?.add(pid);
+    if (pid > 0 && owner === uid) parents.set(pid, parent);
+  };
+  switch (options.platform ?? process.platform) {
+    case "darwin": {
+      const { stdout } = await run("/bin/ps", ["-axo", "pid=,ppid=,uid="], {
+        timeout: options.timeoutMs ?? 2_000, killSignal: "SIGKILL",
+        env: { PATH: "/usr/bin:/bin", LC_ALL: "C" }, windowsHide: true,
+      });
+      for (const line of stdout.trim().split("\n")) {
+        const match = /^\s*(\d+)[ \t]+(\d+)[ \t]+(-?\d+)\s*$/u.exec(line);
+        add(processNumber(match?.[1]), processNumber(match?.[2]), processNumber(match?.[3], true));
+      }
+      break;
+    }
+    case "linux": {
+      const root = options.procRoot ?? "/proc";
+      for (const name of await readdir(root)) {
+        if (!/^\d+$/u.test(name)) continue;
+        const status = await readFile(join(root, name, "status"), "utf8").catch((error: unknown) => {
+          if (gone(error)) return undefined;
+          throw error;
+        });
+        if (status === undefined) continue;
+        const parent = /^PPid:[ \t]+(\d+)[ \t]*$/mu.exec(status);
+        const users = /^Uid:[ \t]+\d+[ \t]+(\d+)[ \t]+\d+[ \t]+\d+[ \t]*$/mu.exec(status);
+        add(processNumber(name), processNumber(parent?.[1]), processNumber(users?.[1]));
+      }
+      break;
+    }
+    default:
+      throw new Error("Process tree is unavailable on this platform");
+  }
+  return parents;
+}
+
+export function processSubtree(root: number, parents: ReadonlyMap<number, number>): readonly number[] {
+  if (!parents.has(root)) return [];
+  const children = new Map<number, number[]>();
+  for (const [pid, parent] of parents) {
+    const siblings = children.get(parent);
+    if (siblings === undefined) children.set(parent, [pid]);
+    else siblings.push(pid);
+  }
+  const subtree = new Set([root]);
+  for (const pid of subtree) {
+    for (const child of children.get(pid) ?? []) subtree.add(child);
+  }
+  return [...subtree];
 }
 
 /**
@@ -132,15 +302,21 @@ async function processHolds(folder: string, file: string): Promise<boolean> {
 }
 
 /** Muse keeps one folder for all of them, so another file it holds there is no conversation. */
-function heldIn(files: readonly string[], folder: string, ending: string, idsOnly: boolean): HeldConversation {
-  const held = new Set<string>();
-  for (const file of files) {
-    const name = basename(file, ending);
-    if (dirname(file) === folder && file.endsWith(ending) && (!idsOnly || isResumeSessionId(name))) held.add(name);
+function heldIn(files: readonly string[], folder: string, ending: string, idsOnly: boolean, windows = false): Exclude<HeldConversation, "skipped"> {
+  const normalize = (path: string) => win32.normalize(path).toLowerCase();
+  const path = windows ? win32 : { basename, dirname };
+  const parent = windows ? normalize(folder) : folder;
+  const held = new Map<string, string>();
+  for (const entry of files) {
+    const file = windows ? normalize(entry) : entry;
+    if (path.dirname(file) !== parent || !file.endsWith(ending) || held.has(file)) continue;
+    const leaf = path.basename(entry);
+    const name = leaf.slice(0, leaf.length - ending.length);
+    if (!idsOnly || isResumeSessionId(name)) held.set(file, name);
   }
-  const [conversation, second] = held;
+  const [conversation, second] = held.values();
   if (conversation === undefined) return "none";
-  return second === undefined && isResumeSessionId(conversation) ? { conversation } : "unknown";
+  return second === undefined && isResumeSessionId(windows ? conversation.toLowerCase() : conversation) ? { conversation } : "unknown";
 }
 
 /** A pid left out of the answer was not read. */

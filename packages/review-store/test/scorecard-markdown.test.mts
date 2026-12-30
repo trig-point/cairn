@@ -150,3 +150,28 @@ void test("a reconciled Terra total keeps its own row beside Sol's and the old C
     ["Codex exec review (gpt-6.2-sol)", "added"],
   ].sort());
 });
+
+void test("Muse Ember keeps its own scorecard row and Muse pool apart from Wonder", () => {
+  const roster = scorecardRosterSeatIds(true);
+  for (const id of ["musewonder-1.0", "muse-ember-1.1"]) {
+    assert.ok(roster.includes(id), id);
+    assert.equal(scorecardSeatPool(id, true), "muse-cap", id);
+  }
+  const previous = "| **Muse Wonder 1.0** | 2 | 2 | 0 | 0 | 0 | 0 | |";
+  const result = reconcileRunningTotalsRows({
+    targetPath: rowOracle.targetPath, previousDocument: `## Running totals\n${previous}`, retired: [],
+    scorecard: { rounds: [], seats: ["musewonder-1.0", "muse-ember-1.1"].map((seat, index) => ({
+      ...rowOracle.baseSeat, seat, reviewedRounds: index + 3, hits: index + 3,
+    })) },
+  });
+  assert.deepEqual(result.problems.map(({ code, row }) => [code, row]), [["NEW_ROW", "Muse Ember 1.1"]]);
+  assert.deepEqual(result.diff.map(({ row, change }) => [row, change]), [
+    ["Muse Wonder 1.0", "updated"],
+    ["Muse Ember 1.1", "added"],
+  ]);
+  const costSection = renderCostPerFinding({ seats: [{
+    seat: "muse-ember-1.1", reviewMode: null, pool: null, costPerFindingUsd: null,
+    unmeteredCostRounds: 1, totalRounds: 1, unavailableRounds: 0, knownCostUsd: 0,
+  }] });
+  assert.match(costSection, /\*\*Agentic repo-reading \u2014 muse-cap\*\*/u);
+});

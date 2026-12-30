@@ -5,18 +5,14 @@ import { availableParallelism, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { readNightlyEntries, repositoryRoot, selectTestFiles } from "./ci-nightly-selection.mts";
 import { emptyShardLine, formatTestShard, readTestShard, selectShardFiles } from "./ci-test-shard.mts";
+import { excludeSourceListTests, readTestTimeout } from "./source-list-tests.mts";
 import { NOT_MEASURED_SUFFIX, recordEmptyShard, TEST_FILE_PLAN_VARIABLE, TEST_VERDICT_FILE_VARIABLE, writeTestFilePlan } from "./test-file-progress.mts";
 import { emitHelperRun } from "../packages/cli/src/command-telemetry.ts";
 import { isMainModule } from "./main-module.mts";
 import { withTestReport } from "./test-file-junit.mts";
 import { GUARD_FAILURE_VARIABLE, guardFailureSign, removeRunDirectory } from "../test-support/test-run-temp.mts";
 
-export function readTestTimeout(source = readFileSync(new URL("../ci/targets.json", import.meta.url), "utf8"), key: "testTimeoutMs" | "hangCeilingMs" = "testTimeoutMs"): number {
-  const timeout: unknown = (JSON.parse(source) as Record<string, unknown>)[key];
-  if (typeof timeout !== "number" || !Number.isSafeInteger(timeout) || timeout <= 0) throw new Error(`ci/targets.json needs a positive ${key}`);
-  if (key === "hangCeilingMs" && timeout >= readTestTimeout(source)) throw new Error("hangCeilingMs must be below testTimeoutMs");
-  return timeout;
-}
+export { readTestTimeout };
 
 /** At most `cap`, and never above Node's and Vitest's own default of one less than the CPU count, so a cap cannot raise concurrency on a small machine. */
 export function defaultTestConcurrency(cap = 4, parallelism = availableParallelism()): number {
@@ -67,15 +63,24 @@ export function vitestCoverage(suite: string, roots = ["src"], directory = proce
 }
 
 /**
- * A Vitest suite's `include` for this CI shard, split the same way as node:test files; unsharded runs keep the patterns.
+ * A Vitest suite's `include` for this CI shard, split the same way as node:test files; unsharded runs keep the patterns
+ * unless PR CI leaves out source-list tests that already ran in route.
  * Patterns that match no file are passed through, so Vitest still fails a suite that is empty.
  */
 export function vitestShard(include: string[], environment: NodeJS.ProcessEnv = process.env, directory = process.cwd()): { include: string[]; passWithNoTests?: boolean } {
   const shard = readTestShard(environment);
-  if (shard === undefined) return { include };
+  const prSelection = environment.CAIRN_TEST_SELECTION === "pr";
+  if (shard === undefined && !prSelection) return { include };
   const files = globSync(include, { cwd: directory }).map((file) => file.replaceAll("\\", "/"));
   if (files.length === 0) return { include };
-  const selected = selectShardFiles(files, shard);
+  const repoFiles = files.map((file) => relative(repositoryRoot, resolve(directory, file)).replaceAll("\\", "/"));
+  const kept = new Set(excludeSourceListTests(repoFiles, environment.CAIRN_TEST_SELECTION));
+  const filtered = files.filter((_file, index) => kept.has(repoFiles[index]!));
+  if (shard === undefined) {
+    if (filtered.length === files.length) return { include };
+    return filtered.length > 0 ? { include: filtered } : { include: [], passWithNoTests: true };
+  }
+  const selected = selectShardFiles(filtered, shard);
   if (selected.length > 0) return { include: selected };
   process.stdout.write(`${emptyShardLine(shard)}\n`);
   return { include: [], passWithNoTests: true };
@@ -155,9 +160,14 @@ export function main(arguments_: readonly string[] = process.argv.slice(2), envi
   const files = globSync(arguments_.slice(firstFile)).sort();
   if (files.length === 0) throw new Error("Package test patterns matched no files");
   const paths = files.map((file) => relative(repositoryRoot, resolve(file)).replaceAll("\\", "/"));
-  const selected = selectTestFiles(paths, readNightlyEntries(), environment.CAIRN_TEST_SELECTION, process.platform, []);
-  if (selected.length === 0) {
+  const nightlySelected = selectTestFiles(paths, readNightlyEntries(), environment.CAIRN_TEST_SELECTION, process.platform, []);
+  if (nightlySelected.length === 0) {
     process.stdout.write("All package test files are reserved for nightly.\n");
+    return 0;
+  }
+  const selected = excludeSourceListTests(nightlySelected, environment.CAIRN_TEST_SELECTION);
+  if (selected.length === 0) {
+    process.stdout.write("All package test files already ran in route.\n");
     return 0;
   }
   const shard = readTestShard(environment);

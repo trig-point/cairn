@@ -490,3 +490,9 @@ void test("every result of a round decides the step, and a count without an answ
     assert.deepEqual(named.kind === "stop" && named.facts.missing, ["two companies"]);
   }
 });
+
+void test("a draft with passing checks and no review needed stays a draft", () => {
+  const review = read("not-needed" as const, 4);
+  assert.equal(nameOf(answer(pull(review, { draft: true }))), "draft");
+  assert.equal(nameOf(answer(pull(review))), "clear-to-merge");
+});

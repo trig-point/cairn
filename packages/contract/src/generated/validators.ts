@@ -1681,6 +1681,7 @@ export const usageGetSchema = zod.object({
   "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
   "version": zod.number().int().min(1).max(2147483647),
   "limits": zod.literal(true).optional(),
+  "resetNews": zod.literal(true).optional(),
 }).strip();
 export const usageSnapshotSchema = zod.object({
   "type": zod.literal("usage.snapshot"),
@@ -1817,6 +1818,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       }).strict(), zod.object({
         "answer": zod.literal("nothing-required"),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("failed"),
         "checks": zod.array(zod.object({
@@ -1969,6 +1971,76 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "kind": zod.literal("not-read"),
       "reason": zod.string().min(1),
     }).strict()]),
+    "mayMerge": zod.object({
+      "answer": zod.enum(["may-merge", "waits"]),
+      "ruleVersion": zod.number().int().min(1),
+      "factsAt": zod.string().min(1),
+      "watchingOnly": zod.literal(true),
+      "note": zod.string().min(1),
+      "reasons": zod.array(zod.object({
+        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check"]),
+        "missing": zod.string().min(1),
+        "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
+        "check": zod.object({
+          "name": zod.string().min(1),
+          "app": zod.number().int().min(1).nullable(),
+          "answer": zod.enum(["failed", "not-read", "running", "missing", "from-queue", "skipped", "neutral", "passed"]),
+          "reason": zod.string().min(1).optional(),
+          "checkRun": zod.number().int().min(1).optional(),
+          "workflowRun": zod.number().int().min(1).optional(),
+        }).strip().optional(),
+        "reviewed": zod.string().min(1).optional(),
+        "findings": zod.array(zod.object({
+          "commit": zod.string().min(1),
+          "round": zod.string().min(1),
+          "id": zod.string().min(1),
+          "summary": zod.string().min(1),
+          "critical": zod.boolean().optional(),
+          "touches": zod.array(zod.enum(["security", "keys", "money", "concurrency", "data-migration"])).optional(),
+          "ticket": zod.string().min(1).optional(),
+          "ground": zod.string().min(1).optional(),
+        }).strip()).optional(),
+        "openHolds": zod.array(zod.object({
+          "machine": zod.string().min(1),
+          "runId": zod.string().min(1),
+          "commit": zod.string().min(1),
+          "reviewer": zod.string().min(1),
+        }).strip()).optional(),
+        "unrecordedRuns": zod.array(zod.object({
+          "machine": zod.string().min(1),
+          "runId": zod.string().min(1),
+          "commit": zod.string().min(1),
+        }).strip()).optional(),
+        "repair": zod.object({
+          "result": zod.enum(["pass", "fail", "not-checked", "not-read", "not-needed"]),
+          "cause": zod.string().min(1).optional(),
+          "pr": zod.number().int().min(1),
+          "head": zod.string().min(1),
+          "targetBranch": zod.string().min(1),
+          "reviewDigest": zod.string().min(1).optional(),
+        }).strip().optional(),
+      }).strip()),
+      "declaredWrong": zod.array(zod.object({
+        "commit": zod.string().min(1),
+        "round": zod.string().min(1),
+        "id": zod.string().min(1),
+        "summary": zod.string().min(1),
+        "critical": zod.boolean().optional(),
+        "touches": zod.array(zod.enum(["security", "keys", "money", "concurrency", "data-migration"])).optional(),
+        "ticket": zod.string().min(1).optional(),
+        "ground": zod.string().min(1).optional(),
+        "by": zod.string().min(1).nullable(),
+        "reason": zod.string().min(1),
+      }).strip()),
+      "declinedHolds": zod.array(zod.object({
+        "machine": zod.string().min(1),
+        "runId": zod.string().min(1),
+        "commit": zod.string().min(1),
+        "reviewer": zod.string().min(1),
+        "reason": zod.string().min(1),
+        "recordedBy": zod.string().min(1).optional(),
+      }).strip()),
+    }).strip(),
   }).strict(), zod.object({
     "kind": zod.literal("changed"),
     "firstCommit": zod.string().min(1),
@@ -2187,6 +2259,8 @@ export const trackedWorkDirectorRequestSchema = zod.object({
   }).strict(), zod.object({
     "action": zod.literal("machines"),
   }).strict(), zod.object({
+    "action": zod.literal("move-status"),
+  }).strict(), zod.object({
     "action": zod.literal("board-setting"),
   }).strict(), zod.object({
     "action": zod.literal("set-board-setting"),
@@ -2262,6 +2336,38 @@ export const trackedWorkDirectorResultSchema = zod.object({
         }).strict()]).nullable(),
       }).strip().nullable(),
     }).strip(),
+  }).strict(), zod.object({
+    "kind": zod.literal("move-status"),
+    "reading": zod.discriminatedUnion("kind", [zod.object({
+      "kind": zod.literal("journal"),
+      "id": zod.string().min(1),
+      "direction": zod.enum(["forward", "back"]),
+      "end": zod.enum(["completed", "went-back"]).nullable(),
+      "step": zod.string().min(1).nullable(),
+      "since": zod.string().min(1),
+      "next": zod.string().min(1).nullable(),
+      "reason": zod.string().min(1).nullable(),
+      "recordProblem": zod.object({
+        "path": zod.string().min(1),
+        "reason": zod.string().min(1),
+      }).strip().optional(),
+    }).strict(), zod.object({
+      "kind": zod.literal("damaged"),
+      "path": zod.string().min(1),
+      "reason": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("record"),
+      "role": zod.enum(["host", "gateways"]),
+      "number": zod.number().int().min(1),
+      "machine": zod.string().min(1),
+      "previousMachine": zod.string().min(1).nullable(),
+      "outcome": zod.enum(["open", "started"]),
+      "since": zod.string().min(1),
+      "detail": zod.string().min(1),
+    }).strict(), zod.object({
+      "kind": zod.literal("none"),
+      "detail": zod.string().min(1),
+    }).strict()]),
   }).strict(), zod.object({
     "kind": zod.literal("machines"),
     "machines": zod.array(zod.object({
@@ -2934,6 +3040,8 @@ export const agentKillSchema = zod.object({
   "paneId": zod.string().min(1),
   "epoch": zod.number().int().min(1),
   "takeover": zod.boolean().optional(),
+  "callerPaneId": zod.string().min(1).optional(),
+  "withLanesLeft": zod.boolean().optional(),
 }).strip();
 export const agentParentSetSchema = zod.object({
   "type": zod.literal("agent.parent.set"),

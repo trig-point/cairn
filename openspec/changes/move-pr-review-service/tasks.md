@@ -71,8 +71,7 @@ A Codex reviewer on another machine was built here (4.1 to 4.11) and then remove
 - [x] 5.17 The daily bot-round sweep reads many pull requests per GitHub request, so a two-day window of 435 pull requests finishes within its limits (CAI-6678, #416 merged, a32df529f)
 - [x] 5.18 A review query whose answer is too large says so, instead of reporting a lost connection (CAI-6780, #594 merged, 786db8747)
 - [x] 5.19 `cairn review-request` waits for its turn when another review request runs on the machine, instead of failing at once with "busy" (CAI-6850, #667 merged, 213ca47bc)
-- [ ] 5.20 A stored review run keeps the effort each reviewer was asked for (CAI-7842)
-  - After 1.0.0. First check whether the readiness ledger's page already shows the same facts.
+- [x] 5.20 A stored review run keeps the effort each reviewer was asked for (CAI-7842)
 
 Tasks 5.3 to 5.5 wait on the switch (2.2). Task 5.1 also blocks the switch in Linear (CAI-4181), but the row for 2.2 does not list it.
 
@@ -102,7 +101,7 @@ Tasks 5.3 to 5.5 wait on the switch (2.2). Task 5.1 also blocks the switch in Li
 - [x] 6.24 Create each review round's PR checkout and run its archive read-back in Cairn's review launcher, instead of the panel runner's private template
 - [x] 6.25 Have the panel runner get each round's checkout and archive read-back from Cairn's review launcher, instead of its own template (CAI-5824, agent-config #594 merged, 9d08f9faa)
 - [x] 6.26 agent-config: the review launcher passes `--leave-out` on to Cairn, instead of ignoring it (CAI-7774, trig-point/agent-config#923 merged, 1a86d8d5)
-- [ ] 6.27 agent-config: the review launcher says when it couldn't read a checkout's remotes, instead of calling the checkout wrong (CAI-7844)
+- [x] 6.27 agent-config: the review launcher says when it couldn't read a checkout's remotes, instead of calling the checkout wrong (CAI-7844)
 
 Tasks 6.2 and 6.4 follow the first runner task (6.1), and 6.4 also needs the subscription judge qualified (6.3). Blockers outside this keel: CAI-5441 and CAI-5395 block 6.3, and CAI-5531 (the launcher's admission fix) is named in the text of 6.4.
 
@@ -128,10 +127,10 @@ Task 7.10 raises the ceiling only after 7.1's idle check ends stalled seats. Tas
 - [x] 11.2 A list of dangerous places and fixed rules turn the score into none, quick or full (CAI-2874)
 - [x] 11.3 The host answers how much review a commit needs and records the answer with each review round (CAI-5069, #1275 merged, b8fe4aa4e)
 - [x] 11.4 The daily review report shows how the risk levels would have done against the panels that really ran (CAI-5070, #1357 merged, 12e72ec8e)
-- [ ] 11.5 The risk level picks the panel, behind a switch that is off (CAI-5288)
+- [x] 11.5 The risk level picks the panel, behind a switch that is off (CAI-5288)
 - [x] 11.6 The risk rules count a picture in the documentation as text (CAI-7714, #1354 merged, 8345dc0c4)
-- [ ] 11.7 The board reads "no review needed" for a text-only change and goes on to the checks (CAI-7797)
-- [ ] 11.8 agent-config: the review launcher passes `--panel auto` on to Cairn, and shows "no panel" as its own result (CAI-7795)
+- [x] 11.7 The board reads "no review needed" for a text-only change and goes on to the checks (CAI-7797)
+- [x] 11.8 agent-config: the review launcher passes `--panel auto` on to Cairn, and shows "no panel" as its own result (CAI-7795)
 - [ ] 11.9 SPIKE (no PR): does a small neural net predict which pull requests need a full review better than today's risk score (CAI-7666)
 
 ## 12. One rule decides whether a review passed
@@ -174,8 +173,9 @@ Task 7.10 raises the ceiling only after 7.1's idle check ends stalled seats. Tas
   - The first real review with the seat follows the M5's switch to Cairn's own panel route in 3.2.
 - [x] 13.17 The Neon review seat reviews a checkout of every repository (CAI-7328)
 - [x] 13.18 agent-config: a full review runs without Muse Wonder, with nine reviewers (CAI-7629, agent-config #902 merged, b6787c555)
-- [ ] 13.19 The GLM reviewer runs on GLM 5.4 instead of 5.3 (CAI-7800)
-- [ ] 13.20 agent-config: the GLM roles and the lists of the cheap and fast panels name GLM 5.4 (CAI-7801)
+- [x] 13.19 The GLM reviewer runs on GLM 5.4 instead of 5.3 (CAI-7800)
+- [x] 13.20 agent-config: the GLM roles and the lists of the cheap and fast panels name GLM 5.4 (CAI-7801)
+- [x] 13.21 Muse reviews pull requests again, on Muse Ember 1.1 at max, as a voting reviewer in the full review (CAI-7918, #1546 merged, b4d573de0)
 
 ## 14. Reviewers use the gateways and the shared accounts
 
@@ -259,6 +259,7 @@ Task 17.1 (CAI-6211) is a container with no PR of its own; its children 17.2 to 
 - [x] 18.21 On native Windows a full review round starts all nine reviewers, instead of losing the Codex and Claude ones to a 5-second version check (CAI-6988, #831 merged, b6915b3b)
 - [x] 18.22 On native Windows, one reviewer's helper that ends without proof costs that reviewer, not the whole review, and a clean end is no longer read as a failed start (CAI-7043, #941 merged, 7b3a264a)
   - Judgment, with an approach round first. The proof on member-b: a helper killed on purpose in the middle of a full review, and the other reviewers finish.
+- [x] 18.23 The test for the Cairn folder of a new Windows installation checks a folder of its own, so GitHub really proves it (CAI-7906, #1558 merged, 635453358)
 
 The operator's rule (Dec 23, 2026): the review service runs on every fleet machine.
 
@@ -308,13 +309,19 @@ Tasks 19.2 to 19.8 move the review judge from Gemini to the Claude and Codex sub
 - [x] 21.3 The seat launcher's tests stay well under their time limit on the macOS job (CAI-6872, #685 merged, bf8e10251)
 - [x] 21.4 The Windows test that hands a gateway seat its key passes on a slow runner, where the boot check can run out of time (CAI-6960)
 - [x] 21.5 The test for a review stopped by its time budget fails in seconds with the reviewer's reason, instead of hanging until the 150-second file limit (CAI-7048, #939 merged, a1d200e9)
-- [ ] 21.6 The review command's tests end well under their time limit on the macOS job (CAI-7726)
+- [x] 21.6 The review command's tests end well under their time limit on the macOS job (CAI-7726)
 
 ## 22. The plan matches its tickets
 
 - [x] 22.1 The move-pr-review-service keel has a row and a ticket key for every open ticket in PR review service on every fleet machine (CAI-6171, cairn #3136 merged, a742ac524)
 - [x] 22.2 The move-pr-review-service keel has a row for every open ticket in PR review service on every fleet machine (Dec 19 additions) (CAI-6239, cairn #3173 merged, a18aedf8b)
 - [x] 22.3 The move-pr-review-service keel ticks the finished CAI-6211 chain and has a row for CAI-6245 (CAI-6246, trig-point/cairn-private-archive#3178 merged, bb45ee7c9)
+
+## 23. Models for reviews, approach checks and crucibles are chosen in Settings
+
+- [ ] 23.1 Models for reviews, approach checks and crucibles, 1 of 3: the host stores which models take part, at which effort (CAI-7919)
+- [ ] 23.2 Models for reviews, approach checks and crucibles, 2 of 3: they are chosen on the Models page in Settings, beside the lines for new lanes (CAI-7920)
+- [ ] 23.3 Models for reviews, approach checks and crucibles, 3 of 3: the review service and both checks use what is set in Settings (CAI-7921)
 
 Canceled and removed: CAI-5438 (stale), CAI-5176 (filed again as CAI-5713, task 7.9), CAI-5752 (the Cairn judge has no nit route, so its count would always be 0), CAI-5771 (Cairn already stores a seat's timeout as a field) and CAI-7512 (now part of CAI-7472 in the readiness ledger's plan).
 
@@ -437,6 +444,7 @@ Each section is named by what is there when it is finished, and each row stands 
     {"task": "13.18", "ticket": "CAI-7629", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "13.19", "ticket": "CAI-7800", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "13.20", "ticket": "CAI-7801", "noPr": null, "dependsOn": ["13.19"], "complexity": "mechanical", "gate": "none"},
+    {"task": "13.21", "ticket": "CAI-7918", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "14.1", "ticket": "CAI-3074", "noPr": "OPS", "dependsOn": ["13.7", "18.15", "18.12"], "complexity": "standard", "gate": "none"},
     {"task": "14.2", "ticket": "CAI-4987", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "14.3", "ticket": "CAI-2718", "noPr": null, "dependsOn": ["13.7", "14.1"], "complexity": "judgment", "gate": "none"},
@@ -490,6 +498,7 @@ Each section is named by what is there when it is finished, and each row stands 
     {"task": "18.20", "ticket": "CAI-6974", "noPr": null, "dependsOn": ["18.15"], "complexity": "standard", "gate": "none"},
     {"task": "18.21", "ticket": "CAI-6988", "noPr": null, "dependsOn": ["18.15"], "complexity": "standard", "gate": "none"},
     {"task": "18.22", "ticket": "CAI-7043", "noPr": null, "dependsOn": ["18.19", "16.6"], "complexity": "judgment", "gate": "none"},
+    {"task": "18.23", "ticket": "CAI-7906", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "19.1", "ticket": "CAI-5932", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "19.2", "ticket": "CAI-4682", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
     {"task": "19.3", "ticket": "CAI-6578", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
@@ -520,7 +529,10 @@ Each section is named by what is there when it is finished, and each row stands 
     {"task": "21.6", "ticket": "CAI-7726", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.1", "ticket": "CAI-6171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.2", "ticket": "CAI-6239", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "22.3", "ticket": "CAI-6246", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"}
+    {"task": "22.3", "ticket": "CAI-6246", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
+    {"task": "23.1", "ticket": "CAI-7919", "noPr": null, "dependsOn": [], "waitsFor": "The director writes that the model-choice work starts after the design check.", "complexity": "judgment", "gate": "none"},
+    {"task": "23.2", "ticket": "CAI-7920", "noPr": null, "dependsOn": ["23.1"], "complexity": "standard", "gate": "none"},
+    {"task": "23.3", "ticket": "CAI-7921", "noPr": null, "dependsOn": ["23.1"], "complexity": "judgment", "gate": "none"}
   ]
 }
 ```

@@ -199,7 +199,7 @@ void test("an unreadable record refuses all but the operator, then recovers with
   const { file, record, protection, diagnostics } = world(context, true);
   const unreadable = { code: "unauthorized", message: "Terminal record unreadable" };
   for (const fields of [...Object.values(names), { sessionId: "gone" }, { occurrenceId: "gone" }, { agentId: "gone" },
-    { parentAgentId: "gone" }, { senderRef: { kind: "cairn", value: "gone" } }]) {
+    { callerPaneId: "gone" }, { parentAgentId: "gone" }, { senderRef: { kind: "cairn", value: "gone" } }]) {
     assert.deepEqual(protection.requestRefusal(request(fields), callers.lane), unreadable, JSON.stringify(fields));
   }
   assert.equal(protection.requestRefusal(request({}), callers.lane), undefined, "a message that names no pane");
@@ -386,6 +386,14 @@ void test("saved sessions are listed for the operator only", (context) => {
   assert.equal(protection.requestRefusal(list, connection({ operatorAccess: TEST_OPERATOR_ACCESS })), undefined);
 });
 
+void test("a caller pane is checked on its authenticated machine", (context) => {
+  const { protection, open } = world(context);
+  open();
+  const remote = request({ nodeId: "member-b", callerPaneId: pane.paneId });
+  assert.deepEqual(protection.requestRefusal(remote, callers.lane), signIn);
+  assert.equal(protection.requestRefusal(remote, { ...callers.lane, laneNodeId: "member-b" }), undefined);
+});
+
 void test("every identifier a client message can carry has a decision about panes", () => {
   const found = new Set<string>();
   const walk = (node: unknown): void => {
@@ -402,6 +410,7 @@ void test("every identifier a client message can carry has a decision about pane
   // Written out by hand: a new name fails here until someone says whether it can name a pane.
   const decisions: Readonly<Record<string, string>> = {
     paneId: "checked as the pane", pane: "checked as a pane ID or agent name", sessionId: "checked through the feed, or as an occurrence lease key",
+    callerPaneId: "checked as a pane on the authenticated caller's machine",
     occurrenceId: "checked through the feed", agentId: "checked through the feed", parentAgentId: "checked against the roster",
     parentNodeId: "narrows the parent's machine", senderRef: "checked against the roster", value: "the sender reference's value",
     nodeId: "the machine of the other names", node: "the machine inside a reference", ref: "an agent sent beside its occurrenceId",

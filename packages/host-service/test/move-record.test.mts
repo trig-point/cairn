@@ -128,6 +128,34 @@ void test("a resumed go-back before open checks the peers before restarting the 
   assert.equal(log.includes("start old again"), false);
 });
 
+void test("a post-open legacy journal binds before resuming and refuses a reused move number", async (context) => {
+  const home = await machines(context);
+  const made = await move(home, THREE);
+  const reading = await readProgramRun("role-move", made.environment);
+  assert.equal(reading.kind, "run");
+  const openIndex = reading.run.steps.findIndex(step => step.name === "open");
+  const journal = { ...reading.run, steps: reading.run.steps.map((step, index) => index <= openIndex
+    ? { ...step, state: "finished" as const, at: ENTRY.at } : step) };
+  for (const machine of Object.values(THREE)) await put(home(machine), [said("open")]);
+  await saveProgramRun(journal, made.environment);
+  made.state.during.stop = async () => {
+    const saved = await readProgramRun("role-move", made.environment);
+    assert.equal(saved.kind === "run" && saved.run.recordAt, ENTRY.at);
+  };
+  assert.equal(await made.start(), "completed");
+  const restored = { ...ENTRY, at: "2027-01-15T18:31:00.000Z" };
+  made.parts.entry = () => Promise.resolve(restored);
+  for (const machine of Object.values(THREE)) await put(home(machine), [said("open", restored)]);
+  await saveProgramRun(journal, made.environment);
+  assert.equal(await made.start(), "again");
+  assert.match((await made.waitsFor())?.reason ?? "", /another recorded yes/u);
+  made.parts.entry = () => Promise.resolve(ENTRY);
+  await put(home(THREE.host), [said("open", { machine: "third" })]);
+  await saveProgramRun(journal, made.environment);
+  assert.equal(await made.start(), "again");
+  assert.match((await made.waitsFor())?.reason ?? "", /another recorded yes/u);
+});
+
 void test("a move that fails writes went back on host, old and new, and only then may the old side start again", async (context) => {
   const failed = await move(await machines(context), { host: "host", old: "old", new: "new" }, { failing: "copy" });
   assert.equal(await failed.start(), "went-back");

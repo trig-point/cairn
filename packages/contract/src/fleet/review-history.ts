@@ -1,6 +1,6 @@
 import { z as zod } from "zod";
 import { judgePreflightInput, judgeTerminalReceipt, reviewJudgeRoundResult, subscriptionTerminalReceipt } from "../judge-history.ts";
-import { backfillMode, isJudgeCredentialReference, judgeRoundInput, type RepositoryLinkInput, type ReviewsInput } from "../review-tool-input.ts";
+import { backfillMode, isJudgeCredentialReference, judgeRoundInput, type MergeReviewsInput, type RepositoryLinkInput, type ReviewsInput } from "../review-tool-input.ts";
 import { isGatewayKeyNodeId } from "./gateway-keys.ts";
 
 export const REVIEW_HISTORY_PROTOCOL_VERSION = 40;
@@ -89,9 +89,10 @@ const operationSchema = zod.discriminatedUnion("name", [
 
 /** The host's own read. Only the frame the sidecar sends to the data host allows it, so no connector or command can ask for it. */
 const HOST_REVIEWS = "host_reviews";
+const HOST_MERGE_REVIEWS = "host_merge_reviews";
 /** The host's write of a rename it has checked with GitHub, held to the host the same way. */
 const HOST_REPOSITORY_LINK = "host_repository_link";
-const hostOnlyNames = zod.enum([HOST_REVIEWS, HOST_REPOSITORY_LINK]);
+const hostOnlyNames = zod.enum([HOST_REVIEWS, HOST_MERGE_REVIEWS, HOST_REPOSITORY_LINK]);
 const serveOperationSchema = zod.union([operationSchema, zod.strictObject({ name: hostOnlyNames, arguments: jsonObject })]);
 
 const reviewRequestSchema = zod.union([
@@ -128,6 +129,7 @@ const requestSchema = zod.strictObject({ type: zod.literal(REQUEST_TYPE), ...req
 export type HostReviewOperation =
   | Readonly<{ name: "review_report"; arguments: { date: string } }>
   | Readonly<{ name: typeof HOST_REVIEWS; arguments: ReviewsInput }>
+  | Readonly<{ name: typeof HOST_MERGE_REVIEWS; arguments: MergeReviewsInput }>
   | Readonly<{ name: typeof HOST_REPOSITORY_LINK; arguments: RepositoryLinkInput }>;
 
 /** The host's own request, in the shape a connector sends. */

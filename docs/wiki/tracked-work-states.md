@@ -139,6 +139,7 @@ A started ticket gets no time. Its task shows Stalled, with "No lane or PR", onl
 | `changed` | The head commit or target branch moved during the read; both report `Changed, ask again` with what moved. |
 | `not-read` | The host could not read the pull request (including repositories Cairn is not connected to, connection failures and GitHub limits), and `reason` says why. |
 
+- **Merge readiness.** A `reading` includes `mayMerge` with the answer, its reasons and the time of the oldest read. The answer is watching only. Cairn does not check whether a review is needed or how much review is needed here.
 - **Exit code.** 75 for `changed` and `not-read` (no reading, ask again). 0 only for `reading`.
 - **Hourly limit.** Fresh reads get their own share of GitHub's hourly points (5 percent, 250 of 5,000), separate from the board and single lookups. About ten readings an hour are always available, and more when the host's open pull request list uses less than its 200-point budget. Use it for one pull request at a decision, not for watching; when the share is used up, both say so without retrying automatically.
 

@@ -55,7 +55,7 @@
       "name": "Cloudflare",
       "technology": "cloudflared tunnel, Access",
       "description": "Carries browser, connector, relay and webhook traffic to the host, and proves the operator's identity.",
-      "details": "Cloudflare runs as a cloudflared tunnel service on the host, and the install writes its config. Each hostname maps to a local port: the browser name to the sidecar, the connector name to the uplink listener, plus optional names for the model relay and the Linear webhook listener. Access sits in front of the browser name, and the sidecar checks the signed assertion against keys it fetches from Cloudflare, then the audience and operator email. Uplink and relay names use machine credentials with no Access login.",
+      "details": "When the host uses a web address, Cloudflare runs as a cloudflared tunnel service on the host, and the install writes its config. Each hostname maps to a local port: the browser name to the sidecar, the connector name to the uplink listener, plus optional names for the model relay and the Linear webhook listener. Access sits in front of the browser name, and the sidecar checks the signed assertion against keys it fetches from Cloudflare, then the audience and operator email. Uplink and relay names use machine credentials with no Access login.",
       "parent": null,
       "pointers": [
         {
@@ -95,6 +95,21 @@
         {
           "path": "packages/contract/src/config.ts",
           "symbol": "export const LINEAR_GRAPHQL_ENDPOINT ="
+        }
+      ]
+    },
+    {
+      "id": "reset-trackers",
+      "kind": "outside-service",
+      "name": "AI limit reset trackers",
+      "technology": "HTTPS JSON APIs",
+      "description": "Community news about AI account limit resets.",
+      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. It matches notices by provider and post, and keeps poll times and source readings in host SQLite.",
+      "parent": null,
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "export class ResetNews {"
         }
       ]
     },
@@ -152,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "It starts only on the host the operator's record names. One port serves the web build, /healthz and the browser WebSocket, checking origin and Access or a token; another takes uplinks. It keeps machines and revocations, routes spawns, prompts and keys, hands out the typing lease, relays the corpus. It reads Linear and GitHub for Tracked Work, repository maps, the host's herdr for agents, and agent-config master to judge each machine's copy, but never changes a pane itself. On the operator's Run or Update, a connector runs the command in a new terminal and closes it, never mid-update.",
+      "details": "The host named in the operator's record serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -175,7 +190,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar. Through Herdr it opens workspaces, runs agents, sends input and reads transcripts. It rejects stale writes, verifies Gemini launch models, resumes agents after restart and closes unused restored workspaces. It checks for merged work before removing its lane copies and records recovery in SQLite. It handles role, mode and model changes, corpus access, lane starts, gateway traffic and review rounds. It picks judges by gateway usage and reports agent-config sync.",
+      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes, verifies Gemini models and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. It picks judges by usage and reports agent-config sync.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -382,7 +397,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. Each tick uses its SQLite run lock and journal in program-runs. The CLI saves go-back and end-wait requests in role-move-decision.json under role-move-decision-lock.db. The worker uses that lock to check requests and serialize the host's open and started writes. After a restart the next tick resumes the journal. When the journal ends, the worker confirms it on disk and removes its own job. Start, end and uninstall remove owned jobs.",
+      "details": "Runs every 60 seconds under launchd or Windows Task Scheduler and resumes its journal under a SQLite run lock. The CLI saves go-back and end-wait in role-move-decision.json. The worker checks requests and guards the host's open and started writes with role-move-decision-lock.db. After a host switch it sends WebSocket heartbeats to the new sidecar, using the fleet address if the connector points to the old local listener. It waits for the new host to confirm the outcome before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -435,12 +450,16 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, readiness open pull requests, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and credential vaults (in the Keychain on Mac). In JSON, SQLite and folders. host-state-list.ts lists them.",
+      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open readiness PRs, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. host-state-list.ts lists these files and folders.",
       "parent": "cairn",
       "pointers": [
         {
           "path": "packages/sidecar/src/design-decision-store.ts",
           "symbol": "CREATE TABLE IF NOT EXISTS design_decisions "
+        },
+        {
+          "path": "packages/sidecar/src/person-check-store.ts",
+          "symbol": "export function openPersonCheckStore("
         },
         {
           "path": "packages/sidecar/src/compose.ts",
@@ -552,7 +571,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. It returns 503 when the host is unready or Access has no operator email. HTTP serves the page, settings, repository and ticket reads, images, profiles, moves, lifted stops and workflow changes. Without Access, HTTP and WebSocket require direct loopback. Browser navigation from the numeric loopback addresses goes to localhost, where a local sign-in grants operator access. Leases and confirmations use the sign-in ID. Starts belong to the operator. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTTP serves the page, settings, repository and ticket reads, images, profiles, moves, lifted stops and workflow changes. Without Access both require direct loopback. Numeric loopback navigation redirects to localhost for operator sign-in. Leases and confirmations use the sign-in ID. The host can verify user verification by WebAuthn for one guarded write. The operator authorizes starts. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -597,12 +616,27 @@
       ]
     },
     {
+      "id": "sidecar-reset-news",
+      "kind": "part",
+      "name": "Reset news",
+      "technology": "TypeScript",
+      "description": "Reads trackers hourly and posts reset news.",
+      "details": "The sidecar combines public reset reports for installed accounts. It stores tracker status and deduplicates director inbox entries across restarts.",
+      "parent": "sidecar",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "export class ResetNews {"
+        }
+      ]
+    },
+    {
       "id": "sidecar-router",
       "kind": "part",
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "Every socket message arrives here after hello. It parses JSON against the schema and dispatches each message type, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only their allowed set. Browser sockets cannot send usage.get with limits; machine reads get Gemini limits on a separate host clock and oversized snapshots fail with reply-over-cap instead of dropping Gemini. It sends replies, updates and host update notices from the notice file, and stores transport-drop reports once by outage ID for OTLP export.",
+      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests read Gemini limits on a separate host clock. Oversized snapshots fail with reply-over-cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -612,6 +646,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/gemini-usage.ts",
           "symbol": "export function createGeminiUsage("
+        },
+        {
+          "path": "packages/sidecar/src/kill/agent-permission.ts",
+          "symbol": "export function agentStopPermission("
         }
       ]
     },
@@ -640,7 +678,7 @@
       "name": "Input and prompts",
       "technology": "TypeScript",
       "description": "Delivers keystrokes and prompts to a pane and watches that they landed.",
-      "details": "Typed text, keys and prompts pass through this handler, queued per session. It refuses stale lease epochs and empty or oversized input, claims a page prompt's ID before saving images, and holds prompts briefly after a reconnect. Queued delivery settles on prompt.delivered without a turn-start wait; otherwise it reads the pane for text, watches the agent start work and reports accepted, pending or unconfirmed, since some screens never echo text. It runs Cancel. The host asks for a handoff, checks the confirmation and sends Compact. When switched on, it prompts an agent stopped by an API error.",
+      "details": "Queues text, keys and prompts per session, checks the input lease, and tracks delivery. It supports Cancel, Compact, and image attachments. When API error retries are enabled, Cairn saves the retry count and whether it told the manager or opened an operator ask. The connector can check the notice receiver's input line again right before typing. Confirmed operator input and submitted question answers end the saved stop.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -712,7 +750,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Only an open move's two machines get its record question, and a pipe between them that stores nothing here but sees what passes. Connectors dial this server on its own port. A connector needs a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, time-limited; pane states, spawn requests and replies come back. Registry and revocations are saved. While gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets an ask.",
+      "details": "Connectors use the uplink for actions, feed and move questions. A heartbeat prompts the participant to confirm its record after saving under the move lock. Connectors check for questions while control is down. During a switch the old sidecar can restart with just the move record route. The program reports its presence and sends the result. The new host can acknowledge retries from its finished record. The move pipe passes bytes without storing them. During a gateway move the uplink pauses changes and new starts. A stopped host or a machine left behind gets an ask.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -777,7 +815,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, outside plan tickets, approach requirements, initiatives; follows renamed repos; stores PRs, review rounds, approach checks, review tokens, merges, checks, ready waits. Reads PRs fresh. Machines give build tokens. Loopback listener checks webhooks; tracked ones trigger reads. Settings manages connections. Director adds projects, initiatives, sets orchestrators and board settings; stores next steps, PR agents, end reasons, ready orders, commits. Naming an orchestrator saves its role if unset and notifies it. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, outside plan tickets, approach requirements and initiatives. Follows renamed repos. Stores PR bases, rounds, no-review decisions, approach checks, review tokens, merges, checks and ready waits. Fresh PR reads report merge readiness. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Director adds projects and initiatives and sets orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Saves unset orchestrator roles and notifies them. Marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1576,7 +1614,7 @@
       "from": "sidecar-input",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Counts retries after API errors",
+      "label": "Saves API error retries and notices",
       "pointers": [
         {
           "path": "packages/sidecar/src/api-error-retries.ts",
@@ -1880,6 +1918,23 @@
         {
           "path": "packages/sidecar/src/role-fault-alerts.ts",
           "symbol": "export class RoleFaultAlerts {"
+        }
+      ]
+    },
+    {
+      "id": "move-record-confirmations",
+      "from": "connector-uplink",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Connectors ask the sidecar and confirm saved records",
+      "pointers": [
+        {
+          "path": "packages/connector/src/move-record-reporter.ts",
+          "symbol": "export function followMoveRecords("
+        },
+        {
+          "path": "packages/sidecar/src/move-record-route.ts",
+          "symbol": "export function createMoveRecordRoute("
         }
       ]
     },
@@ -2246,6 +2301,36 @@
         {
           "path": "packages/connector/src/model-gateway/gemini-relay.ts",
           "symbol": "export function createGeminiRelayServer("
+        }
+      ]
+    },
+    {
+      "id": "reset-news-fleet-state",
+      "from": "sidecar-reset-news",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Stores reset readings and director inbox notices",
+      "pointers": [
+        {
+          "path": "packages/contract/src/host-state-list.ts",
+          "symbol": "export const RESET_NEWS_SUFFIX"
+        },
+        {
+          "path": "packages/sidecar/src/director-inbox.ts",
+          "symbol": "postResetNotice(key, node, text)"
+        }
+      ]
+    },
+    {
+      "id": "sidecar-reads-reset-news",
+      "from": "sidecar-reset-news",
+      "to": "reset-trackers",
+      "kind": "http",
+      "label": "Reads AI limit reset news",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/reset-news.ts",
+          "symbol": "export class ResetNews {"
         }
       ]
     },
@@ -2791,11 +2876,19 @@
       "from": "cli",
       "to": "agent-clis",
       "kind": "process",
-      "label": "Starts review panel seats",
+      "label": "Starts review seats (Muse on a read-only committed view)",
       "pointers": [
         {
           "path": "packages/critic-harness/src/seat-cli-process.ts",
           "symbol": "const child = spawn("
+        },
+        {
+          "path": "packages/critic-harness/src/seat-signed-in.ts",
+          "symbol": "export async function launchSignedInReviewSeat("
+        },
+        {
+          "path": "packages/critic-harness/src/seat-cli-profile.ts",
+          "symbol": "export function prepareCli("
         }
       ]
     },
@@ -2973,7 +3066,8 @@
             "github",
             "linear",
             "chat-webhooks",
-            "ntfy"
+            "ntfy",
+            "reset-trackers"
           ]
         }
       ]
@@ -2984,7 +3078,12 @@
         {
           "name": "Fleet control",
           "boxes": [
-            "sidecar",
+            "sidecar"
+          ]
+        },
+        {
+          "name": "Browser",
+          "boxes": [
             "web"
           ]
         },
@@ -3044,7 +3143,8 @@
         {
           "name": "Message routing",
           "boxes": [
-            "sidecar-router"
+            "sidecar-router",
+            "sidecar-reset-news"
           ]
         },
         {

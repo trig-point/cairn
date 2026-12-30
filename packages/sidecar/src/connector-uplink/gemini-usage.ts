@@ -56,7 +56,7 @@ type Options = Readonly<{
 /** Answers from the cache at once; count reads and limit reads each have their own one-minute clock. */
 export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => undefined,
   clock = () => ({ wallMs: Date.now(), monotonicMs: performance.now() }),
-}: Options): (asked?: Readonly<{ limits: boolean }>) => GeminiUsage {
+}: Options) {
   const accounts: Half<GeminiAccountReading> = {};
   const keys: Half<GeminiKeyUsage> = {};
   let notInstalled = false;
@@ -64,6 +64,7 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
   let limitsStartedAt: number | undefined;
   let limitsAskedAt: number | undefined;
   let reading = false;
+  let inFlight: Promise<void> | undefined;
   let readingLimits = false;
   let limitsQueued = false;
 
@@ -105,7 +106,8 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
     if (askLimits) limitsStartedAt = monotonic;
     reading = true;
     readingLimits = askLimits;
-    void read(askLimits).finally(() => {
+    inFlight = read(askLimits).finally(() => {
+      inFlight = undefined;
       reading = false;
       readingLimits = false;
       if (!limitsQueued) return;
@@ -138,7 +140,7 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
       : { status: "available", accounts: first, keys: second, ...pending };
   }
 
-  return ({ limits } = { limits: false }) => {
+  const readUsage = ({ limits } = { limits: false }): GeminiUsage => {
     const found = gateway();
     if (found === undefined) return { status: "not-installed" };
     // A machine that is away advertises nothing.
@@ -158,4 +160,12 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
     const limitsInFlight = limits && (readingLimits || limitsQueued);
     return answer(reading ? "reading" : undefined, limits, limitsInFlight);
   };
+  return Object.assign(readUsage, {
+    async readAccountPresence(): Promise<GeminiUsage> {
+      const current = readUsage();
+      if (inFlight === undefined) return current;
+      await inFlight;
+      return readUsage();
+    },
+  });
 }

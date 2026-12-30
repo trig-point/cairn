@@ -9,7 +9,7 @@ import { resolveFleetStateLockPaths, resolveFleetStatePath, resolveMachineReport
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { movePlanDigest, readHostMove, readMoveYes, saveMoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
-import type { ProgramStep } from "../src/program-run.ts";
+import type { MovePreparationStep } from "../src/move-record.ts";
 import { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesPort } from "../src/move-yes.ts";
 import { SERVER_LOCK_COMMAND } from "../src/reported-machines.ts";
 import { tryTakeRunLock } from "../src/run-lock.ts";
@@ -22,7 +22,7 @@ const iso = (time: number) => new Date(time).toISOString();
 const digest = ({ madeAt, copyCheckedAt, to }: Plan) => JSON.stringify([madeAt, copyCheckedAt, to]);
 
 type State = { now: number; to: string; busy: number; refusal: string | undefined; shown: ShownPlan<Plan> | undefined; yes: Yes | undefined; saved: ShownPlan<Plan>[]; lines: string[] };
-type Host = Readonly<{ state: State; sayYes: () => void; step: ProgramStep }>;
+type Host = Readonly<{ state: State; sayYes: () => void; step: MovePreparationStep }>;
 
 /** One host with its files; time passes only in the step's own waits. `each` runs at every look and may act as the operator. */
 function host(each: (made: Host, seconds: number) => void, before: Partial<{ shown: ShownPlan<Plan>; yes: Yes }> = {}) {

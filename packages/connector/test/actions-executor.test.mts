@@ -329,6 +329,7 @@ function actionWorld(
     omitAgentPresence?: boolean;
     isAdmittedLink?: ActionExecutorOptions["isAdmittedLink"];
     launchRoute?: ActionExecutorOptions["launchRoute"];
+    geminiModels?: ActionExecutorOptions["geminiModels"];
     newGeminiStart?: ActionExecutorOptions["newGeminiStart"];
     wallClock?: ActionExecutorOptions["wallClock"];
     launchClock?: Pick<ActionExecutorOptions, "readLaunchProcessClockMs" | "hasGeminiChildEnvironment">;
@@ -402,6 +403,7 @@ function actionWorld(
     probeClaudeNeverOpened: options.probeClaudeNeverOpened ?? (() => Promise.resolve(false)),
     isAdmittedLink: options.isAdmittedLink,
     ...(options.launchRoute === undefined ? {} : { launchRoute: options.launchRoute }),
+    geminiModels: options.geminiModels,
     ...newGeminiStartOption(options.newGeminiStart),
     ...(options.wallClock === undefined ? {} : { wallClock: options.wallClock }),
     workspaceEnvironment: options.workspaceEnvironment ?? (() => Promise.resolve({ kind: "ready" })),
@@ -4957,6 +4959,8 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
     { label: "route missing", result: own, payload: { expectedRoute: managedRoute }, cause: "Gateway route missing." },
     { label: "unserved model", result: current, payload: { attempt, model: "gemini-2.5-pro", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
     { label: "unserved Helium level", result: current, payload: { attempt, model: "gemini-helium-max", expectedRoute: managedRoute }, cause: "Gemini is not served by the gateway." },
+    { label: "model missing from installed agy", result: current, payload: { attempt, model: "gemini-3.1-flash-lite-preview", expectedRoute: managedRoute },
+      listedModels: ["gemini-4-neon-high"], cause: "Installed agy does not list gemini-3.1-flash-lite-preview." },
     { label: "unadmitted link", result: current, payload: { attempt }, admitted: false, cause: "Gemini gateway marked launch unavailable" },
     { label: "absent native path", result: current, payload: { attempt }, executable: join(root, "absent"), cause: "Gemini gateway agy executable unavailable" },
     { label: "script", result: current, payload: { attempt }, executable: script, cause: "Gemini gateway agy resolved to a script" },
@@ -4975,6 +4979,7 @@ void test("Gemini gateway refusals send no launch even when Herdr can start an O
       client.enqueue("pane.get", { result: { pane: { pane_id: "pane-a", terminal_id: attempt.terminalId, workspace_id: "work-a" } },
         afterAdmission: () => { admitted = row.admitted ?? true; } });
       const world = actionWorld(client, { launchRoute: () => row.result, startAttempts: store, platform: "darwin",
+        geminiModels: () => Promise.resolve(row.listedModels),
         fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
         githubLane: { supportsStartRefusalCause: () => true },
         isAdmittedLink: () => admitted,
@@ -5078,7 +5083,7 @@ void test("a local Gemini gateway resume verifies the marked child and checks th
   }
 });
 
-void test("a managed Gemini start passes its admitted route to ACP session creation", context => {
+function checkManagedGeminiStart(context: TestContext, catalog: "unused" | "listed" | "unread"): Promise<void> {
   const root = mkdtempSync(join(tmpdir(), "cairn-gateway-acp-"));
   const store = new StartAttempts(root, NODE_ID);
   context.after(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
@@ -5094,7 +5099,12 @@ void test("a managed Gemini start passes its admitted route to ACP session creat
   const unexpected = () => assert.fail("unexpected identity operation");
   const client = new FakeDaemonClient();
   client.enqueue("pane.get", { result: { pane } });
+  const model = "gemini-3.1-flash-lite-preview";
+  const diagnostics: string[] = [];
+  let modelReads = 0;
   const world = actionWorld(client, {
+    diagnostics,
+    geminiModels: () => { modelReads++; return Promise.resolve(catalog === "listed" ? [model] : undefined); },
     startAttempts: store,
     isAdmittedLink: () => true,
     fence: { admit: () => ({ kind: "ok" }), outstandingChanged: () => undefined },
@@ -5112,12 +5122,23 @@ void test("a managed Gemini start passes its admitted route to ACP session creat
     },
   });
   world.executor.receive(actionRequest("agent.start", { kind: "gemini", name: "lane", paneId: pane.pane_id,
-    args: [], attempt, workingDirectory: root, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-acp"), world.link);
+    ...(catalog === "unused" ? {} : { model, expectedRoute: route.managedRoute }), args: [], attempt, workingDirectory: root, cairnAgentId: "22222222-2222-4222-8222-222222222222" }, "create-acp"), world.link);
   return until(() => replies(world.link).length > 0).then(() => {
     assert.deepEqual(refusalReason(world.link), { code: "launch-precondition-failed", cause: "Gemini gateway ACP unavailable" });
     assert.deepEqual(client.calls.map(call => call.method), ["pane.get"]);
+    assert.equal(modelReads, catalog === "unused" ? 0 : 1);
+    assert.equal(diagnostics.some(line => line.includes("agy models unavailable")), catalog === "unread");
   });
-});
+}
+
+void test("a managed Gemini start passes its admitted route to ACP session creation",
+  context => checkManagedGeminiStart(context, "unused"));
+
+void test("a listed gateway Gemini model reaches ACP session creation",
+  context => checkManagedGeminiStart(context, "listed"));
+
+void test("an unread agy catalog is diagnosed and lets a gateway Gemini start reach ACP",
+  context => checkManagedGeminiStart(context, "unread"));
 
 // Test contract corrected because: a gateway start must never tell anyone to sign in to Google.
 void test("an agy authentication error asks for a Google sign-in only off the gateway", async context => {
@@ -7829,6 +7850,26 @@ for (const lineCase of lineCases) {
 }
 
 const AGY_RULE = "─".repeat(40);
+void test("a strict notice refuses a draft on the receiver before writing", async () => {
+  const muse = [`── Voice input (Alt+V to start) ${"─".repeat(40)}`, "❯", "─".repeat(40), "Muse · model · tokens · Normal"].join("\n");
+  for (const [kind, draft, empty] of [
+    ["claude", boxScreen(["half a draft"]), boxScreen([""])],
+    ["codex", ansiFixture("codex-0.179.0-twoline-ansi"), ansiFixture("codex-0.179.0-empty-ansi")],
+    ["agy", ansiFixture("agy-1.6.4-twoline-ansi"), ansiFixture("agy-1.6.4-empty-ansi")],
+    ["muse", muse.replace("❯", "❯ half a draft"), muse],
+  ] as const) {
+    for (const [outcome, screen] of [["refused", draft], ["ok", empty]] as const) {
+      const client = lineClient({ title: kind, screens: [screen] }, kind, new FakeClock());
+      const world = actionWorld(client);
+      world.executor.receive(actionRequest("agent.prompt",
+        { paneId: "pane-a", text: "notice", requireEmptyInputLine: true }, "guarded"), world.link);
+      await flushActionWork(400);
+      assert.equal(replies(world.link)[0]?.outcome, outcome, kind);
+      assert.equal(client.calls.filter(call => call.method === "agent.prompt" && call.written).length, outcome === "ok" ? 1 : 0, kind);
+    }
+  }
+});
+
 for (const [name, text, code] of [
   ["a question", "Requesting permission for:\n   ping\nRun this command?\n> 1. Yes, run command\n  4. No, cancel", "prompt-menu-open"],
   ["typed text", `  done\n${AGY_RULE}\n> half a draft\n${AGY_RULE}\n? for shortcuts`, "prompt-draft-present"],
@@ -8994,4 +9035,74 @@ void test("agent.prompt with delivery falls back to plain send when agent is at 
   while (replies(plainWorld.link).length === 0) await new Promise(setImmediate);
   assert.equal(replies(plainWorld.link)[0]?.outcome, "ok");
   assert.equal((successfulResult(plainWorld.link) as { submission?: string }).submission, "held");
+});
+
+void test("agy delivery sends Enter for +lines and CRLF/LF chars paste placeholders instead of aborting", async () => {
+  const RULE = "─".repeat(60);
+  const agyEmpty = ansiFixture("agy-1.6.4-empty-ansi");
+  const agyWorking = {
+    agent: "agy",
+    agent_status: "working",
+    agent_session: { agent: "agy", value: "session-a" },
+    terminal_id: "term-a",
+    pane_id: "pane-a",
+  };
+  const agyPlaceholderScreen = (placeholder: string) => [
+    RULE,
+    `\u001b[38;2;138;180;248m>\u001b[0m ${placeholder}`,
+    RULE,
+    "  Gemini 4 Neon · high",
+  ].join("\n");
+
+  const multiLine28 = Array.from({ length: 28 }, (_, index) => `line ${String(index + 1)}`).join("\n");
+  const crlfLong = `${"a".repeat(550)}\r\n${"b".repeat(553)}`;
+  const cases = [
+    { id: "agy-multiline-paste", text: multiLine28, placeholder: "[Pasted text #1 +27 lines]" },
+    { id: "agy-crlf-chars-paste", text: crlfLong, placeholder: "[Pasted text #1 1105 chars]" },
+  ] as const;
+
+  const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-paste-"));
+  try {
+    for (const testCase of cases) {
+      const client = new FakeDaemonClient();
+      const draftScreen = agyPlaceholderScreen(testCase.placeholder);
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.process_info", { result: { process_info: {
+        foreground_process_group_id: 101,
+        foreground_processes: [{ pid: 101, cwd: geminiHome, argv: ["agy"] }],
+      } } });
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.read", { result: { read: { text: agyEmpty } } });
+      client.enqueue("pane.send_text", { result: { type: "ok" } });
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+      client.enqueue("pane.send_keys", { result: { type: "ok" } });
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.read", { result: { read: { text: agyEmpty } } });
+      const clock = new FakeClock();
+      const world = actionWorld(client, {
+        clock,
+        platform: "darwin",
+        geminiHome,
+        timer: (callback, delayMs) => {
+          const cancel = clock.timer(callback, delayMs);
+          if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+          return cancel;
+        },
+      });
+      world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: testCase.text, delivery: "queue" }, testCase.id), world.link);
+      while (replies(world.link).length === 0) await new Promise(setImmediate);
+      assert.equal(replies(world.link)[0]?.outcome, "ok", testCase.id);
+      assert.equal((successfulResult(world.link) as { submission?: string }).submission, "confirmed", testCase.id);
+      assert.deepEqual(
+        client.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys),
+        [["enter"]],
+        testCase.id,
+      );
+    }
+  } finally {
+    rmSync(geminiHome, { recursive: true, force: true });
+  }
 });

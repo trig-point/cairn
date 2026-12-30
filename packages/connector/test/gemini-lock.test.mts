@@ -1,16 +1,55 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { rmSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, open, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, win32 } from "node:path";
 import test from "node:test";
 
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support/await-with-deadline.mts";
 import { geminiPresenceFolder, readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
+import { windowsStartTime } from "../src/process-table-rows.ts";
 
 const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
 const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
+
+void test("the Windows batch normalizes paths and distinguishes incomplete readings from empty ones", async () => {
+  const pids = [11, 12, 13, 14, 15, 16, 17];
+  const started = "2026-12-29T16:00:00.1234567Z";
+  const options = { platform: "win32" as const, geminiHome: "C:\\agy-test" };
+  const read = await readHeldConversations([...pids, 11], { ...options, windowsReader: (due, folder) => {
+    assert.deepEqual(due, pids);
+    const first = win32.join(folder, FIRST + ".lock");
+    const second = win32.join(folder, SECOND + ".lock");
+    return Promise.resolve({ answer: { rows: [
+      { Pid: 11, Started: started, Paths: [first, first.toUpperCase(), win32.join(folder, "nested", SECOND + ".lock")] },
+      { Pid: 12, Started: started, Paths: [first, second] },
+      { Pid: 13, Started: started, Paths: [] },
+      { Pid: 14, Started: null, Paths: [first] },
+      { Pid: 16, Started: started, Paths: [null] },
+      { Pid: 17, Started: started, Paths: [first] }, { Pid: 17, Started: started, Paths: [first] },
+    ] } });
+  } });
+  assert.deepEqual(pids.map(pid => read.get(pid)), [
+    { conversation: FIRST, startedAtMs: windowsStartTime(started) }, "unknown", "none", "unknown", "unknown", "unknown", "unknown",
+  ]);
+  const failed = await readHeldConversations([11], { ...options, windowsReader: () => Promise.resolve({ failure: { step: "presence", message: "expired" } }) });
+  const skipped = await readHeldConversations([11], { ...options, windowsReader: () => Promise.resolve("skipped") });
+  assert.deepEqual([failed.get(11), skipped.get(11)], ["unknown", "skipped"]);
+});
+
+void test("Windows presence accepts singleton PowerShell fields and preserves the conversation ID case", async () => {
+  const conversation = FIRST.toUpperCase();
+  const started = "2026-12-29T16:00:00.1234567Z";
+  const read = await readHeldConversations([11], {
+    platform: "win32", geminiHome: "C:\\agy-test",
+    windowsReader: (_pids, folder) => Promise.resolve({
+      answer: { rows: { Pid: 11, Started: started, Paths: win32.join(folder.toUpperCase(), conversation + ".LOCK") } },
+    }),
+  });
+  assert.deepEqual(read.get(11), { conversation, startedAtMs: windowsStartTime(started) });
+});
 
 void test("the held conversation is the lock an agy keeps open, never a lock file left on disk", {
   skip: process.platform === "win32",
@@ -115,15 +154,24 @@ void test("another process holding the lock counts, also while it is stopped", {
   await writeFile(file, "");
   // A grandchild, because the reading leaves out the caller's own children. The shell stops it when told and says
   // "stopped" once the system shows it so, since a signal is delivered after kill returns.
-  const holds = `exec 3<"$0"; echo $$; exec /bin/sleep 120`;
-  const script = `/bin/sh -c '${holds}' "$0" & pid=$!; read go; kill -STOP $pid; until /bin/ps -o state= -p $pid | /usr/bin/grep -q T; do :; done; echo stopped; wait`;
-  const shell = spawn("/bin/sh", ["-c", script, file], { stdio: ["pipe", "pipe", "ignore"] });
+  const conversations = { folder: geminiPresenceFolder(geminiHome), ending: ".json", program: /^muse-bin-/u };
+  const registry = join(conversations.folder, `${FIRST}.json`);
+  await writeFile(registry, "{}");
+  const holds = `exec 3<"$0" 4<"$1"; echo $$; exec /bin/sleep 120`;
+  const script = `/bin/sh -c '${holds}' "$0" "$1" & pid=$!; read go || exit; kill -STOP $pid || exit; until /bin/ps -o state= -p $pid | /usr/bin/grep -q T; do kill -0 $pid || exit; done; echo stopped; wait`;
+  const shell = spawn("/bin/sh", ["-c", script, file, registry], { stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  shell.stdin.on("error", (error) => shell.emit("error", error));
   const closed = once(shell, "close", { signal: AbortSignal.timeout(timeoutMs) });
   const said = async () => String((await once(shell.stdout, "data", { signal: AbortSignal.timeout(timeoutMs) }))[0]).trim();
   let holder: number | undefined;
   try {
     holder = Number(await said());
     assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true);
+    if (process.platform === "darwin") {
+      assert.ok(shell.pid);
+      const held = await readHeldConversations([shell.pid], { conversations, includeDescendants: true, timeoutMs });
+      assert.deepEqual(held.get(shell.pid), { conversation: FIRST, holderPids: [holder] });
+    }
     shell.stdin.write("stop\n");
     assert.equal(await said(), "stopped");
     assert.equal(await readLockHeld(FIRST, { geminiHome, timeoutMs }), true, "stopped");
@@ -133,4 +181,74 @@ void test("another process holding the lock counts, also while it is stopped", {
     await closed;
     await rm(geminiHome, { recursive: true, force: true });
   }
+});
+
+const foreground = 70;
+const child = 71;
+const unrelated = 72;
+const foreign = 73;
+
+async function museTree(context: test.TestContext, onDiagnostic?: () => void) {
+  const root = await mkdtemp(join(tmpdir(), "muse-proc-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const folder = await realpath(root);
+  const procRoot = join(folder, "proc");
+  const uid = process.geteuid?.() ?? 501;
+  for (const [pid, parent, owner] of [[foreground, 1, uid], [child, foreground, uid],
+    [unrelated, 1, uid], [foreign, foreground, uid + 1]]) {
+    const processFolder = join(procRoot, String(pid));
+    await mkdir(join(processFolder, "fd"), { recursive: true });
+    await writeFile(join(processFolder, "status"), `PPid:\t${parent}\nUid:\t${owner}\t${owner}\t${owner}\t${owner}\n`);
+  }
+  const diagnostics: string[] = [];
+  const options = { platform: "linux" as const, procRoot, includeDescendants: true,
+    conversations: { folder, ending: ".json", program: /^muse-bin-/u },
+    onDiagnostic: (message: string) => { diagnostics.push(message); onDiagnostic?.(); } };
+  const hold = (pid: number, id: string) => symlink(join(folder, `${id}.json`), join(procRoot, String(pid), "fd", "3"));
+  const read = async () => (await readHeldConversations([foreground], options)).get(foreground);
+  return { procRoot, diagnostics, hold, read };
+}
+
+void test("a foreground Muse inherits its same-user child's held registry file", { skip: process.platform === "win32", timeout: timeoutMs }, async context => {
+  const { hold, read } = await museTree(context);
+  await hold(child, FIRST);
+  assert.deepEqual(await read(), { conversation: FIRST, holderPids: [child] });
+});
+
+void test("distinct registry files in a Muse subtree make the conversation unknown", { skip: process.platform === "win32", timeout: timeoutMs }, async context => {
+  const { hold, read } = await museTree(context);
+  await hold(foreground, FIRST);
+  await hold(child, SECOND);
+  assert.equal(await read(), "unknown");
+});
+
+void test("unrelated and other-user registry holders are outside a Muse subtree", { skip: process.platform === "win32", timeout: timeoutMs }, async context => {
+  const { hold, read } = await museTree(context);
+  await hold(unrelated, FIRST);
+  await hold(foreign, SECOND);
+  assert.equal(await read(), "none");
+});
+
+void test("a malformed process tree makes the Muse conversation unknown and logs a diagnostic", { skip: process.platform === "win32", timeout: timeoutMs }, async context => {
+  const { procRoot, read, diagnostics } = await museTree(context);
+  await writeFile(join(procRoot, String(child), "status"), "PPid:\t70broken\n");
+  assert.equal(await read(), "unknown");
+  assert.deepEqual(diagnostics, ["Muse process tree not read."]);
+});
+
+void test("an unreadable Muse descendant makes a completed file scan unknown", { skip: process.platform === "win32", timeout: timeoutMs }, async context => {
+  const { procRoot, read, diagnostics } = await museTree(context);
+  await rm(join(procRoot, String(child), "fd"), { recursive: true });
+  assert.equal(await read(), "unknown");
+  assert.ok(diagnostics.includes("Muse process files not read."));
+});
+
+void test("a Muse child that exits during the file scan does not hide the held conversation", { skip: process.platform === "win32", timeout: timeoutMs }, async context => {
+  const fixture = await museTree(context, () => {
+    rmSync(join(fixture.procRoot, String(child)), { recursive: true, force: true });
+  });
+  const { procRoot, hold, read } = fixture;
+  await hold(foreground, FIRST);
+  await rm(join(procRoot, String(child), "fd"), { recursive: true });
+  assert.deepEqual(await read(), { conversation: FIRST, holderPids: [foreground] });
 });

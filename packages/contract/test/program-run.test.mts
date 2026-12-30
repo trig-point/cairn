@@ -7,8 +7,11 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { JOURNAL_REPLACE_DELAYS_MS, readRunJournal, saveRunJournal, setJournalDirection, writeRunJournalAtomically } from "../src/run-journal.ts";
 import { endedMoveOf } from "../src/fleet/role-number.ts";
+import { nodeConfigWriteOperations } from "../src/config-writer.ts";
+import { writeHostMove } from "../src/host-move.ts";
+import type { MovePlan } from "../src/host-move-view.ts";
 import { readEndedMoveSync, readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "../src/host-record.ts";
-import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readRoleMoveDecision, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, saveRoleMoveDecision, type ProgramRun } from "../src/program-run.ts";
+import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readRoleMoveDecision, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, saveReceivedMoveEnd, saveRoleMoveDecision, type ProgramRun } from "../src/program-run.ts";
 
 const START = "2027-01-15T18:30:00.000Z";
 const LATER = "2027-01-15T18:31:00.000Z";
@@ -22,6 +25,33 @@ void test("an end-wait decision applies only to the host entry that was confirme
   assert.equal(await readRoleMoveDecision(run, environment, LATER), undefined);
   assert.equal(await readRoleMoveDecision(run, environment), undefined);
   assert.equal(await readRoleMoveDecision(run, environment, START), "end-wait");
+});
+
+void test("the new host keeps its Update hold until the final journal reads back", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const entry = await recordOpenMove({ role: "host", machine: "new", previousMachine: "old", at: START, by: "operator", how: "button" }, environment);
+  await recordMoveOutcome(entry, "started", environment);
+  const done = { ...entry, outcome: "done" } as const;
+  const announced = { role: done.role, number: done.number, machine: done.machine, at: done.at, outcome: done.outcome };
+  assert.equal(await followEndedMove(announced, environment, undefined, "new"), false);
+  const journal: ProgramRun = { version: 1, run: "role-move", id: "host-1", startedAt: START, recordAt: START, direction: "forward", end: "completed",
+    steps: [{ name: "done", state: "finished", at: LATER, reason: null }], reason: null };
+  const lostWrite = { ...nodeConfigWriteOperations, commitReplacing: (temporary: string) => rm(temporary) };
+  await assert.rejects(saveReceivedMoveEnd(done, journal, environment, lostWrite), /did not read back/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
+  assert.equal(readUpdatesHeldSync(environment), "moving");
+  const plan: MovePlan = { role: "host", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["Host"],
+    away: { minutes: 1, measuredAt: START }, copyCheckedAt: START, modelCalls: "stop", agents: [], leftovers: [], notReported: [],
+    wayBack: "Return to Old.", waitsForWindowsSignIn: false, madeAt: START };
+  const operations = { ...nodeConfigWriteOperations, flushFolder: () => Promise.reject(new Error("lost plan folder flush")) };
+  await assert.rejects(saveReceivedMoveEnd(done, journal, environment, undefined, () =>
+    writeHostMove({ plan, seenAt: START }, environment, { flushFolder: true, operations })), { outcome: "unconfirmed" });
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
+  await saveReceivedMoveEnd(done, journal, environment);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "done");
+  assert.equal(readUpdatesHeldSync(environment), undefined);
 });
 
 void test("a new run is refused while one of its kind is open or unreadable, and replaces an ended one", async (context) => {
@@ -51,6 +81,7 @@ void test("an install is refused while a move is open or started on this machine
   for (const [name, record, journal, refusal, held] of [
     ["nothing", undefined, undefined, undefined, undefined],
     ["open", entry("gateways", "open"), undefined, "Gateways are moving to studio. BY HAND", "moving"],
+    ["host open", entry("host", "open"), undefined, "Host is moving to studio. BY HAND", "moving"],
     ["started", entry("host", "started"), undefined, "Host is moving to studio. BY HAND", "moving"],
     ["another move's journal", entry("host", "open"), "completed", "Host is moving to studio. BY HAND", "moving"],
     ["another open journal", entry("host", "open"), "unrelated", `Host is moving to studio. ${see}`, "moving"],
@@ -80,7 +111,7 @@ void test("an install is refused while a move is open or started on this machine
     else assertUnreadableMove(said, unreadable, journalPath, name);
     const logged: string[] = [];
     assert.equal(readUpdatesHeldSync(environment, (error) => logged.push(error.message)), held, name);
-    await assertMoveCanStall(journal, environment, journalPath, name);
+    await assertMoveCanStall(journal, environment, journalPath, recordPath, name);
     assert.equal(logged[0]?.startsWith(`Can't read ${unreadable ?? ""}: `), unreadable === undefined ? undefined : true, name);
   }
 });
@@ -94,10 +125,15 @@ function assertUnreadableMove(said: string | undefined, path: string, journal: s
   if (path === journal) assert.ok(said?.endsWith("See: cairn role-move status"), name);
 }
 
-async function assertMoveCanStall(state: string | null | undefined, environment: { HOME: string }, journal: string, name: string): Promise<void> {
-  if (state !== null && state !== "goes back" && state !== "unrelated") return;
+async function assertMoveCanStall(state: string | null | undefined, environment: { HOME: string }, journal: string, record: string, name: string): Promise<void> {
+  if (name === "host open") {
+    const seenAt = (await stat(record)).mtimeMs;
+    assert.equal(readUpdatesHeldSync(environment, undefined, seenAt + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), "moving", name);
+    return;
+  }
+  if (state !== null && state !== "goes back" && state !== "unrelated" && name !== "another move's journal") return;
   const seenAt = (await stat(journal)).mtimeMs;
-  const expected = state === "unrelated" ? "moving" : name === "plan" ? undefined : "move-stuck";
+  const expected = name === "plan" ? undefined : name.startsWith("another") ? "moving" : "move-stuck";
   assert.equal(readUpdatesHeldSync(environment, undefined, seenAt + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), expected, name);
 }
 

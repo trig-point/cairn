@@ -15,7 +15,7 @@ import type { PanelSend } from "../src/review-request.ts";
 import { gitIn, poolClaude, posix, repoAnswer, storedRunFixture } from "./support/review-panel-fixtures.mts";
 
 const fullPanelIds = [
-  "codex-gpt-6.2-sol", "glm-gw", "sonnet", "musewonder-1.0", "deepseek-v4.1-flash-1214-gw",
+  "codex-gpt-6.2-sol", "glm-gw", "sonnet", "deepseek-v4.1-flash-1214-gw",
   "kimi-k3.1-pro-gw", "minimax-m3.1-flash-gw", "qwen3.8-gw", "conventions", "neon-agy",
 ];
 const quickPanelIds = ["codex-gpt-6.2-sol", "sonnet", "conventions"];
@@ -360,5 +360,11 @@ void test("--panel auto with named seats is refused before anything is asked", p
     const refused = await auto("named-seats", {}, flag, "sonnet");
     assert.deepEqual([refused.exitCode, refused.output, asked], [2, [], []]);
     assert.match(refused.said, /cannot be combined with --include or --exclude/u);
+  }
+});
+
+void test("quickPanelSeats rejects opt-in reviewers", () => {
+  for (const id of ["muse-ember-1.1", "musewonder-1.0", "ember1-gw"] as const) {
+    assert.equal(quickPanelSeats(["sonnet", id]), `quick reviewer ${id} is opt-in`, id);
   }
 });

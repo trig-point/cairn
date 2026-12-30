@@ -13,3 +13,9 @@
 - 2026-12-28 | 4.2 | dependency | operator | Its trigger is a field now, not a word in the title.
 - 2026-12-28 | 1.3c, 1.4, 1.5, 1.6, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 3.8, 4.1, 4.2 | removed | operator | Waits for an event, for the operator to ask again or for version 1.0.0: only in Known issues now, order kept as blocked-by relations.
 - 2026-12-28 | 7.5, 7.6 | added | operator | The operator could not restart an agent for its new role; the note itself is the button, for Codex in its own pull request.
+- 2026-12-30 | 3.8 | added | bug | Director name change broke watchdog and inbox lookup by name, so alerts now resolve the director by role.
+- 2026-12-30 | 3.9 | added | bug | Follow-up from agent-config#950 to verify installed Codex hooks import cleanly outside the repository checkout.
+- 2026-12-30 | 7.7 | added | operator | Let the director stop an idle crew leader via cairn lane stop instead of waiting on the operator.
+- 2026-12-30 | 7.8 | added | operator | Expose stopping a crew leader as a director MCP tool matching cairn lane stop.
+- 2026-12-30 | 8.1 | added | operator | Run a scheduled biweekly sweep of shift logbooks in agent-config.
+- 2026-12-30 | 8.2 | added | bug | Avoid sending Ctrl+C into a macOS shell already starting a command when clearing a switch pane input line.

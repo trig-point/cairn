@@ -11,7 +11,7 @@ export type ProgramStep = Readonly<{
    * stays stopped for a question that failed. At that point and after it a throw means "can't tell", never "no".
    */
   isDone(): Promise<boolean>;
-  run(): Promise<void>;
+  run(bindRecord?: (at: string) => Promise<void>): Promise<void>;
   /** Takes the effect back, also after a break in the middle of `run`, or when `run` was never called. */
   undo(): Promise<void>;
   /**
@@ -32,6 +32,7 @@ export type ProgramRunOptions = Readonly<{
   clock?: RetryClock;
   report?: (line: string) => void;
   beforeTurnBack?: (journal: ProgramRun) => Promise<void>;
+  reportAlive?: (signal: AbortSignal) => Promise<void>;
 }>;
 
 type Direction = "on" | "back" | "again";
@@ -47,19 +48,25 @@ async function readStartedRun(run: string, steps: readonly ProgramStep[], enviro
 }
 
 /** Until the work ends, whatever step it is at. One missed sign is harmless, so a failure doesn't stop the work. */
-async function keepShowingAlive(run: string, environment: ConfigEnvironment, clock: RetryClock, signal: AbortSignal, report: (line: string) => void): Promise<void> {
+async function keepShowingAlive(run: string, environment: ConfigEnvironment, clock: RetryClock, signal: AbortSignal, report: (line: string) => void,
+  reportAlive: ProgramRunOptions["reportAlive"]): Promise<void> {
+  let sending: Promise<void> | undefined;
   while (!signal.aborted) {
     try { await showProgramRunAlive(run, environment); } catch (error) { report(`can't show that ${run} is running: ${text(error)}`); }
+    if (reportAlive !== undefined && sending === undefined && !signal.aborted) {
+      sending = reportAlive(signal).catch((error: unknown) => { if (!signal.aborted) report(`can't tell the host that ${run} is running: ${text(error)}`); })
+        .finally(() => { sending = undefined; });
+    }
     await clock.wait(PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, signal);
   }
 }
 
 /** Renews the journal's sign of life for as long as the work takes, starting before its first action. */
-export async function whileShowingAlive<Value>({ run, environment = process.env, clock = systemRetryClock, report = (line) => { process.emitWarning(line); } }: Omit<ProgramRunOptions, "steps">,
+export async function whileShowingAlive<Value>({ run, environment = process.env, clock = systemRetryClock, report = (line) => { process.emitWarning(line); }, reportAlive }: Omit<ProgramRunOptions, "steps">,
   work: () => Promise<Value>): Promise<Value> {
   await showProgramRunAlive(run, environment);
   const working = new AbortController();
-  const alive = keepShowingAlive(run, environment, clock, working.signal, report);
+  const alive = keepShowingAlive(run, environment, clock, working.signal, report, reportAlive);
   try { return await work(); } finally {
     working.abort();
     await alive;
@@ -84,6 +91,11 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     await saveProgramRun(next, environment, operations);
     journal = next;
   }
+  const bindRecord = (at: string) => {
+    if (journal.recordAt === at) return Promise.resolve();
+    if (journal.recordAt !== undefined) throw new Error("The journal belongs to another recorded yes.");
+    return save({ recordAt: at });
+  };
   // The machine ahead stays named until the step works: a later failure may only mean that nobody answered.
   const mark = (index: number, state: ProgramRun["steps"][number]["state"], reason: string | null = null, error?: unknown): Pick<ProgramRun, "steps"> => ({
     steps: journal.steps.map((step, position) => position === index ? { ...step, state, reason, ahead: state === "finished" || state === "undone" ? undefined : aheadIn(error) ?? step.ahead, at: step.state === state ? step.at : new Date().toISOString() } : step),
@@ -97,7 +109,7 @@ async function workThrough(started: ProgramRun, { steps, environment = process.e
     let failure: unknown;
     try {
       if (!await step.isDone()) {
-        await step.run();
+        await step.run(bindRecord);
         if (!await step.isDone()) failure = new Error(`${step.name} had no effect.`);
       }
     } catch (error) { failure = error ?? new Error(); }

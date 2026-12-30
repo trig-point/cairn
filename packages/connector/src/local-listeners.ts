@@ -93,7 +93,7 @@ export async function prepareConnectorLocalListeners(options: Readonly<{
       agentRestarts: async () => await connector.agentRestarts?.() ?? { state: "off" },
       startOnlyReady: () => connector.startOnlyReady?.() ?? "start-only-unsupported",
       ...(options.checkSpawnReadiness === undefined ? {} : { checkSpawnReadiness: options.checkSpawnReadiness }),
-      readGitHubToken: (owner, signal) => connector.requestGitHubToken(owner, signal),
+      readGitHubToken: (owner, signal, reportLinkDown) => connector.requestGitHubToken(owner, signal, reportLinkDown),
       readLaneAttempts: (after, signal) => connector.readLaneAttempts(after, signal),
       ...(windows ? { privateWindowsPipe: { onFailure: () => {
         pipeStopped.abort();

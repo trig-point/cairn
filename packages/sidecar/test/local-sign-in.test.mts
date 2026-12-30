@@ -641,7 +641,10 @@ void test("the host's own page saves with a live sign-in, and only from its exac
   const token = await world.signIn();
   const anotherSignIn = await world.signIn();
   const port = String(world.handle.address.port);
-  const routes = [SETTINGS, LANE_TEMPLATES_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, LINEAR_TICKET_PATH, MOVE_YES_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH];
+  const routes = [
+    SETTINGS, LANE_TEMPLATES_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, LINEAR_TICKET_PATH, MOVE_YES_API_PATH,
+    WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH,
+  ];
   const elsewhere = [UNTRUSTED_ORIGIN, `https://localhost:${port}`, `http://127.0.0.1:${port}`, `http://localhost:${String(world.handle.address.port + 1)}`, "http://localhost", "null"];
   const passphrase = { authorization: `Bearer ${VALID_TOKEN}` };
   for (const path of routes) {
@@ -653,9 +656,7 @@ void test("the host's own page saves with a live sign-in, and only from its exac
     assert.equal(await world.save(path, { origin: world.local, ...passphrase, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} with both`);
   }
   for (const path of [WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH]) {
-    for (const signIn of [token, anotherSignIn]) {
-      assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: signIn }), 403, `${path} needs GitHub's way back`);
-    }
+    assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: anotherSignIn }), 400, `${path} with another live sign-in`);
   }
   assert.equal(await world.save(LANE_TEMPLATES_PATH, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }, { id: "mine", kind: "claude", folder: "/work" }), 200);
   assert.deepEqual(JSON.parse(await readFile(join(world.directory, "lane-templates.json"), "utf8")), { mine: { kind: "claude", folder: "/work" } });
