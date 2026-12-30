@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { toast } from "sonner";
 import { WORKFLOW_CHANGES_PAGE_PATH } from "@cairn/contract/workflow-change-view";
 
-import { ChangeDetails, SendingUnavailable, UnprovenAccess } from "../../features/workflow-changes/change.tsx";
+import { ChangeDetails, UnprovenAccess } from "../../features/workflow-changes/change.tsx";
 import { ExactText } from "../../features/workflow-changes/exact-text.tsx";
 import { WorkflowChangeRows } from "../../features/workflow-changes/list.tsx";
 import {
@@ -25,9 +25,6 @@ function Operator({ title, children }: Readonly<{ title: string; children: React
   const auth = useOptionalAuth();
   return <AskPage title={title}>{isPersonContext(auth) ? children : <p role="status">{personNeeded(auth)}</p>}</AskPage>;
 }
-
-/** GitHub's way back carries no local sign-in, so the host refuses to start an approval from such a page. */
-const useSendingWorks = (): boolean => useOptionalAuth()?.localSignIn === undefined;
 
 function useChangeList() {
   return useQuery({
@@ -62,13 +59,11 @@ function AccessProblem({ access }: Readonly<{ access: ReturnType<typeof useAcces
 
 function ChangeList(): React.JSX.Element {
   const list = useChangeList();
-  const sendingWorks = useSendingWorks();
   const access = useAccessClearing(() => void list.refetch());
   return <>
     {list.data?.unproven !== undefined && <section aria-label="Access at GitHub">
       <p className="m-0">Handing back access isn&apos;t proven.</p>
-      <UnprovenAccess unproven={list.data.unproven} busy={access.busy} onHandBack={sendingWorks ? access.handBack : undefined} onRemoved={access.remove} />
-      {!sendingWorks && <SendingUnavailable />}
+      <UnprovenAccess unproven={list.data.unproven} busy={access.busy} onHandBack={access.handBack} onRemoved={access.remove} />
     </section>}
     <AccessProblem access={access} />
     {list.isError && <p role="alert">{problemLine(list.error)}</p>}
@@ -89,7 +84,6 @@ function Change({ id, version, gone, unchecked }: Readonly<{
 }>): React.JSX.Element {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const sendingWorks = useSendingWorks();
   const [discarding, setDiscarding] = useState(false);
   // A load only reads: a press starts only from its button.
   const read = useQuery({
@@ -125,7 +119,7 @@ function Change({ id, version, gone, unchecked }: Readonly<{
     {read.isError && <p role="alert">{problemLine(read.error)}</p>}
     {read.data === undefined ? !read.isError && <p role="status">Reading from GitHub</p>
       : read.data.outcome === "view" && <ChangeDetails view={read.data.view} sending={read.data.sending} lastPress={read.data.lastPress}
-        stale={gone || unchecked || read.isError || !read.isFetchedAfterMount} busy={busy} onSend={sendingWorks ? press.mutate : undefined} onRemoved={access.remove} onHandBack={sendingWorks ? access.handBack : undefined}>{discardButton}</ChangeDetails>}
+        stale={gone || unchecked || read.isError || !read.isFetchedAfterMount} busy={busy} onSend={press.mutate} onRemoved={access.remove} onHandBack={access.handBack}>{discardButton}</ChangeDetails>}
     {read.data?.outcome === "refused" && <p role="alert"><ExactText text={read.data.reason} /></p>}
     {read.data?.outcome !== "view" && <div>{discardButton}</div>}
     {press.data?.outcome === "refused" && <p role="alert"><ExactText text={press.data.reason} /></p>}

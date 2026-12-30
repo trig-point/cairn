@@ -1103,6 +1103,10 @@ function createGitHubAppRoutes(config: CairnConfig, stateDirectory: string, diag
   return new GitHubAppRoutes(config.sidecar, stores, { diagnostics });
 }
 
+function workflowPublicOrigin(sidecar: CairnConfig["sidecar"], publicOrigin: string | undefined): string | undefined {
+  return sidecar.access === undefined ? undefined : publicOrigin;
+}
+
 export async function composeSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions = {},
@@ -2560,7 +2564,7 @@ async function composeStartedSidecar(
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons, onDiagnostic: diagnostics,
       }),
       workflowChanges: composeWorkflowChanges({
-        origin: publicPageOrigin,
+        origin: workflowPublicOrigin(config.sidecar, publicPageOrigin),
         changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics,
         asks, machine: config.daemon.nodeId, stateDirectory: cairnStateDirectory, githubAccess,
       }),

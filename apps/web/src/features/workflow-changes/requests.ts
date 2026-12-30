@@ -1,6 +1,8 @@
+import { LOCAL_SIGN_IN_HEADER } from "@cairn/contract";
 import {
   WORKFLOW_CHANGE_DISCARD_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_REMOVED_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH,
-  WORKFLOW_CHANGES_API_PATH, workflowChangeDiscardResponseSchema, workflowChangeRemovedResponseSchema, type WorkflowChangeRemovedResponse, workflowChangeListSchema, workflowChangePressResponseSchema,
+  WORKFLOW_CHANGE_RETURN_API_PATH, WORKFLOW_CHANGES_API_PATH, workflowChangeDiscardResponseSchema, workflowChangeRemovedResponseSchema, type WorkflowChangeRemovedResponse, workflowChangeListSchema, workflowChangePressResponseSchema,
+  workflowChangeReturnResponseSchema,
   workflowChangeViewResponseSchema, type WorkflowChangeList, type WorkflowChangePressResponse, type WorkflowChangeViewResponse,
 } from "@cairn/contract/workflow-change-view";
 
@@ -39,6 +41,24 @@ export const pressSend = async (id: string, version: number, digest: string): Pr
 
 export const pressHandBack = async (pressId: string): Promise<WorkflowChangePressResponse> =>
   workflowChangePressResponseSchema.parse(await send(WORKFLOW_CHANGE_HAND_BACK_API_PATH, { pressId }));
+
+export async function returnWorkflowApproval(approval: { state: string; code: string | null }, signIn: string): Promise<{ changeId: string } | { error: string }> {
+  try {
+    const response = await fetch(WORKFLOW_CHANGE_RETURN_API_PATH, {
+      method: "POST", cache: "no-store", mode: "same-origin", redirect: "error",
+      headers: { "content-type": "application/json", [LOCAL_SIGN_IN_HEADER]: signIn },
+      body: JSON.stringify(approval), signal: AbortSignal.timeout(REQUEST_TIMEOUT_MILLISECONDS),
+    });
+    const body: unknown = await response.json();
+    if (response.ok) return workflowChangeReturnResponseSchema.parse(body);
+    if (typeof body === "object" && body !== null && "error" in body && typeof body.error === "string" && response.status < 500) {
+      return { error: body.error };
+    }
+  } catch (error) {
+    console.warn("Could not return the workflow approval", error instanceof Error ? error.name : "unknown");
+  }
+  return { error: "Cairn couldn't finish the approval. Go back to Workflow changes." };
+}
 
 export async function discardWorkflowChange(id: string, version: number): Promise<void> {
   workflowChangeDiscardResponseSchema.parse(await send(WORKFLOW_CHANGE_DISCARD_API_PATH, { id, version }));

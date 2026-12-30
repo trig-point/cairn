@@ -511,11 +511,21 @@ The checkout has to contain the pushed head, with no open merge conflict in a wo
 A change can hold 20 files and 256 KiB of text. Symlinks, submodules, changed file modes and text
 that isn't UTF-8 are refused.
 
-**Workflow changes** in the web app's menu lists the waiting changes. It works at the public address
-with your sign-in, and on a host without Cloudflare after `cairn open`, where it can't send yet. A change's page shows the commit message, each file against the branch and the
+**Workflow changes** in the web app's menu lists the waiting changes. Open it at your public address
+or run `cairn open` to sign in on this computer. A change's page shows the commit message, each file against the branch and the
 default branch, and the other differences under the workflow and action folders. Hidden characters
 are drawn by name. **Discard** withdraws the shown version. **Send to GitHub** stays off until this
 host can send.
+
+To set up sending, add a GitHub token for the repository owner in **Settings**, under **GitHub access**.
+In **GitHub apps**, create the app labeled **Sends changes to workflow files** and install it on the
+repositories where you want to send changes. Open the change, select **Send to GitHub** and approve
+at GitHub in the same browser. Cairn returns you to the change and shows whether it was sent.
+
+On a computer without a public address, Cairn registers
+`http://localhost:<port>/settings/github-apps/workflow-push/callback` when you create the app.
+If the port changes, update the callback URL in the app's GitHub settings, or remove and re-add the
+app in Cairn and install it on the repositories again.
 
 ## A lane's own copy
 
