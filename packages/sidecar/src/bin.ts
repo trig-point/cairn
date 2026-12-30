@@ -112,8 +112,7 @@ async function main(): Promise<void> {
       signal: shutdown.signal, report };
     let hostStart = await requireHostStart(startup).catch(error => { if (!(error instanceof NotHostError)) throw error; return error; });
     if (hostStart instanceof NotHostError) {
-      const recovery = await startHostMoveRecovery(config, process.env, report);
-      if (recovery === undefined) throw hostStart;
+      const recovery = await hostStart.recover(() => startHostMoveRecovery(config, process.env, report));
       closeSidecar = () => recovery.close();
       report("Answering the host move while the host is switching.");
       try {

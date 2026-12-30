@@ -1,13 +1,13 @@
 import { randomInt } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
+import { isLoopbackBind, MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import { ConfigResolutionError, loadConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeSocketText } from "@cairn/contract/fleet";
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes,
   saveMoveQuestion, type MoveAnswer, type MoveQuestion } from "@cairn/contract/host-move";
 import { followRecord, hostRecordEntrySchema, MOVE_END_REASON_MAX_LENGTH, readRecordEntries, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
-import { MOVE_PROGRAM_REPORT_PARAMETER, ROLE_MOVE_RUN, type MoveProgramReport, type ProgramRun } from "@cairn/contract/program-run";
+import { journalMatchesMove, MOVE_PROGRAM_REPORT_PARAMETER, saveProgramRun, type MoveProgramReport, type ProgramRun } from "@cairn/contract/program-run";
 import { MachineNotReached, type RecordCopy } from "./move-record.ts";
 import { transportDebugEnabled } from "./transport-debug.ts";
 
@@ -26,7 +26,7 @@ export async function exchangeMoveRecord(url: string, protocols: readonly string
     let sent = false;
     const stop = () => socket.terminate();
     lifetime.addEventListener("abort", stop, { once: true });
-    socket.on("error", () => reject(new MachineNotReached("The move record connection failed.")));
+    socket.on("error", error => reject(new MachineNotReached("The move record connection failed.", { cause: error })));
     socket.once("unexpected-response", (_request, response) => {
       if (response.statusCode === 403) resolve(false);
       else reject(new MachineNotReached(`The move record answered with HTTP ${String(response.statusCode)}.`));
@@ -60,8 +60,16 @@ export async function sendMoveProgramReport(report: MoveProgramReport, environme
   const { loadLanePlaneEndpoint } = await import("./plane-client.ts");
   const endpoint = await loadLanePlaneEndpoint(environment, signal, MAX_CLIENT_FRAME_BYTES, MOVE_RECORD_PATH);
   if (endpoint.nodeId !== report.entry.previousMachine) throw new Error("This machine's credential does not own the move.");
-  const { tunnel } = await loadConfig({ environment });
-  const url = new URL(MOVE_RECORD_PATH, tunnel.uplinkHostname === undefined ? endpoint.origin : `wss://${tunnel.uplinkHostname}`);
+  const { tunnel, sidecar } = await loadConfig({ environment });
+  const url = new URL(endpoint.url);
+  const listening = sidecar.fleet?.uplink;
+  // A host's own connector can dial its local sidecar. The fleet address follows the host when that listener stays behind.
+  if (tunnel.uplinkHostname !== undefined && listening !== undefined && Number(url.port) === listening.port
+    && isLoopbackBind(url.hostname.replace(/^\[|\]$/gu, ""))) {
+    url.protocol = "wss:";
+    url.host = tunnel.uplinkHostname;
+    url.port = "";
+  }
   url.searchParams.set(MOVE_PROGRAM_REPORT_PARAMETER, "1");
   if (!await exchangeMoveRecord(url.href, endpoint.protocols, MAX_CLIENT_FRAME_BYTES, signal, () => Promise.resolve(report), onReply)) {
     throw new MachineNotReached("The host did not confirm the move report.");
@@ -101,10 +109,12 @@ export async function deliverHostMoveEnd(journal: ProgramRun, environment: Confi
   const entries = await readRecordEntries(environment);
   const entry = entries.findLast(({ role }) => role === "host");
   if (entry === undefined || journal.id !== `host-${String(entry.number)}` || entry.previousMachine === null) return;
-  if (journal.run !== ROLE_MOVE_RUN || journal.recordAt !== entry.at) throw new Error("The journal belongs to another recorded yes.");
+  if (!journalMatchesMove(journal, entry)) throw new Error("The journal belongs to another recorded yes.");
+  const bound = { ...journal, recordAt: entry.at };
+  if (journal.recordAt === undefined) await saveProgramRun(bound, environment);
   if (journal.end === "completed" && entry.outcome === "done") {
     const plan = (await readHostMove(environment))?.plan;
-    await sendMoveProgramReport({ kind: "end", entry, journal, plan }, environment);
+    await sendMoveProgramReport({ kind: "end", entry, journal: bound, plan }, environment);
     await removeMoveYes(environment);
     await removeHostMove(environment);
   } else if (journal.end === "went-back" && entry.outcome === "went-back") {

@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { HostRecordEntry } from "@cairn/contract/host-record";
-import { readRecordEntries } from "@cairn/contract/host-record";
+import { readRecordEntries, saveRecordCopy } from "@cairn/contract/host-record";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
-import { tryTakeRunLock } from "@cairn/host-service";
+import { resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { createMoveRecordReporter } from "../src/move-record-reporter.ts";
 
 async function machine(context: TestContext) {
@@ -28,6 +28,15 @@ void test("a member confirms each question from its own saved copy", async (cont
   assert.match((await member.answer({ question: 3, save, entries: [open] })).failed ?? "", /record/u);
   assert.deepEqual(await readRecordEntries(environment), [started]);
   assert.match((await member.answer({ question: 4, save })).failed ?? "", /didn't send/u);
+  const finishing = await tryTakeRunLock(resolveRoleMoveLockPath(environment));
+  assert.equal(finishing.kind, "held");
+  const done = { ...started, outcome: "done" } as const;
+  try {
+    assert.match((await member.answer({ question: 5, save, entries: [started] })).failed ?? "", /lock/u);
+    await saveRecordCopy([done], save, environment);
+  } finally { finishing.lock.release(); }
+  assert.match((await member.answer({ question: 6, save, entries: [started] })).failed ?? "", /record/u);
+  assert.deepEqual(await readRecordEntries(environment), [done]);
 });
 
 void test("a receiver makes a new memory-only key on a new request or restart", async (context) => {

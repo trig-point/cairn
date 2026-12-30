@@ -32,7 +32,7 @@ void test("a recovering sidecar refuses a standby credential changed since the r
   await record([{ ...ENTRY, role: "host", outcome: "started" }]);
   await removeProgramRun("role-move", environment);
   const run = await openProgramRun({ run: "role-move", id: "host-7", steps: ["open", "started"] }, environment);
-  await saveProgramRun({ ...run, recordAt: ENTRY.at }, environment);
+  await saveProgramRun({ ...run, steps: run.steps.map(step => ({ ...step, state: "finished", at: ENTRY.at })) }, environment);
   const statePath = join(environment.HOME, "registry", "fleet.json");
   const credentialPath = join(environment.HOME, "standby.json");
   const standby = credential("new");
@@ -139,9 +139,13 @@ void test("a member reconnects for fresh confirmations across each cut and the o
         await follower.resume();
         assert.equal(await readMoveAnswer(environment), undefined);
         controlConnected = false;
+        const { recordPath } = resolveHostRecordPaths(member);
+        await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+        await writeFile(recordPath, "{", { mode: 0o600 });
         const following = follower.resume();
         const first = await Promise.race([disconnected.promise, following.then(() => undefined)]);
-        assert.ok(first, "a disconnected machine without a record retries discovery");
+        assert.ok(first, "a transient unreadable record does not stop discovery");
+        await rm(recordPath);
         assert.deepEqual(await readRecordEntries(member), []);
         await ask();
         disconnected = Promise.withResolvers();
@@ -175,7 +179,8 @@ void test("the new host takes the end only from the old host for its own move an
   assert.ok(old);
   const journal = { run: "role-move", version: 1, id: "host-7", startedAt: ENTRY.at, recordAt: entry.at, steps: [{ name: "done", state: "finished", at: ENTRY.at, reason: null }],
     direction: "forward", end: "completed", reason: null };
-  const ended = { kind: "end", entry: { ...entry, outcome: "done" }, journal };
+  const plan = { ...PLAN, role: "host", accepted: true } as const;
+  const ended = { kind: "end", entry: { ...entry, outcome: "done" as const }, journal, plan };
   await assert.rejects(old.take(JSON.stringify({ ...ended, entry: { ...ended.entry, number: 8 } })), /does not own/u);
   await assert.rejects(old.take(JSON.stringify({ ...ended, entry: { ...ended.entry, at: "2027-01-15T18:31:00Z" } })), /does not own/u);
   const starting = await tryTakeRunLock(resolveRoleMoveLockPath(environment));
@@ -183,11 +188,13 @@ void test("the new host takes the end only from the old host for its own move an
   try { await assert.rejects(old.take(JSON.stringify(ended)), /lock/u); }
   finally { starting.lock.release(); }
   assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
+  await assert.rejects(old.take(JSON.stringify({ ...ended, journal: { ...journal, direction: "back" } })), /completed|journal/u);
+  await assert.rejects(old.take(JSON.stringify({ ...ended, journal: { ...journal, steps: [{ ...journal.steps[0], state: "waiting" }] } })), /completed|journal/u);
   const { recordPath } = resolveHostRecordPaths(environment);
   const oldEnough = new Date(Date.now() - 2 * PROGRAM_RUN_SILENT_AFTER_MILLISECONDS);
   await utimes(recordPath, oldEnough, oldEnough);
   const recordedAt = (await stat(recordPath)).mtimeMs;
-  assert.equal(readUpdatesHeldSync(environment, undefined, recordedAt + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), "move-stuck");
+  assert.equal(readUpdatesHeldSync(environment, undefined, recordedAt + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), "moving");
   await old.take(JSON.stringify({ kind: "alive", entry }));
   assert.equal(readUpdatesHeldSync(environment), "moving");
   assert.equal(readUpdatesHeldSync(environment, undefined, Date.now() + PROGRAM_RUN_SILENT_AFTER_MILLISECONDS), "move-stuck");
@@ -200,11 +207,21 @@ void test("the new host takes the end only from the old host for its own move an
     assert.equal(await send("old"), true);
   });
   assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "done");
+  assert.deepEqual((await readHostMove(environment))?.plan, plan);
+  await assert.rejects(old.take(JSON.stringify({ kind: "read", entry })), /over/u);
   assert.deepEqual(await readProgramRun("role-move", environment), { kind: "run", run: { ...journal, recordAt: entry.at } });
   assert.equal(readUpdatesHeldSync(environment), undefined);
   const later = await openProgramRun({ run: "role-move", id: "gateways-8", steps: ["open"] }, environment);
-  await saveProgramRun({ ...later, recordAt: "2027-01-15T19:00:00Z", end: "completed" }, environment);
-  await assert.rejects(old.take(JSON.stringify(ended)), /newer or different/u);
+  const laterJournal = { ...later, recordAt: "2027-01-15T19:00:00Z" };
+  await saveProgramRun(laterJournal, environment);
+  await old.take(JSON.stringify(ended));
+  assert.deepEqual(await readProgramRun("role-move", environment), { kind: "run", run: laterJournal });
+  const next = { ...entry, number: entry.number + 1, previousMachine: entry.machine, machine: "third", outcome: "open", at: "2027-01-15T19:00:00Z" } as const;
+  await record([ended.entry, next]);
+  const retry = await route("old", true);
+  assert.ok(retry);
+  await retry.take(JSON.stringify(ended));
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
 });
 
 /** A host's state folder with a plan and an open journal, and no entry yet. */

@@ -1,7 +1,7 @@
 import { loadConfig, resolveFleetStatePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import { isSameMove, readHostStanding, readRecordEntries, readRunningMove } from "@cairn/contract/host-record";
-import { heardRemoteMoveProgram, moveProgramReportSchema, readProgramRun, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
+import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, readProgramRun, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
 import { isMoveReplaced, moveAnswerMessageSchema, readHostMove, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, writeHostMove } from "@cairn/contract/host-move";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { machineSecretHash, RevocableMachineRegistry } from "./connector-uplink/registry.ts";
@@ -33,8 +33,7 @@ export async function hostMoveRecovery(nodeId: string, environment: ConfigEnviro
   const entry = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
   return entry?.previousMachine === nodeId && (entry.outcome === "open" || entry.outcome === "started")
-    && journal.kind === "run" && journal.run.end === null && journal.run.id === `host-${String(entry.number)}`
-    && journal.run.recordAt === entry.at ? entry : undefined;
+    && journal.kind === "run" && journal.run.end === null && journalMatchesMove(journal.run, entry) ? entry : undefined;
 }
 
 async function committedStandby(config: RecoveryConfig, machine: string, environment: ConfigEnvironment) {
@@ -82,7 +81,8 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
     const entries = await readRecordEntries(environment);
     const host = entries.findLast(({ role }) => role === "host");
     const gateways = entries.findLast(({ role }) => role === "gateways");
-    return (host?.machine === localNodeId && host?.previousMachine === nodeId)
+    return entries.some(entry => entry.role === "host" && entry.machine === localNodeId && entry.previousMachine === nodeId
+      && (entry === host || entry.outcome === "done"))
       || (gateways?.previousMachine === nodeId && (gateways.outcome === "open" || gateways.outcome === "started"));
   };
   return async (nodeId, program) => {
@@ -92,25 +92,30 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
         const report = moveProgramReportSchema.parse(JSON.parse(answer));
         const entries = await readRecordEntries(environment);
         const latest = entries.findLast(({ role }) => role === report.entry.role);
-        if (latest?.previousMachine !== nodeId || !isSameMove(latest, report.entry)) throw new Error("The machine does not own this move.");
+        const own = entries.find(entry => entry.previousMachine === nodeId && isSameMove(entry, report.entry));
+        if (own === undefined) throw new Error("The machine does not own this move.");
         if (report.kind === "alive") {
           const move = await readRunningMove(environment);
-          if (move === undefined || !isSameMove(latest, move)) throw new Error("The move is no longer running.");
+          if (move === undefined || !isSameMove(own, move)) throw new Error("The move is no longer running.");
           heardRemoteMoveProgram(move, environment);
           return undefined;
         }
-        if (latest.role !== "host" || latest.machine !== localNodeId) throw new Error("This is not the host receiving that move.");
-        if (report.kind === "read") return entries;
+        if (own.role !== "host" || own.machine !== localNodeId) throw new Error("This is not the host receiving that move.");
+        if (report.kind === "read") {
+          if (own !== latest || (own.outcome !== "open" && own.outcome !== "started")) throw new Error("The move is over.");
+          return entries;
+        }
         const { plan } = report;
-        if (plan !== undefined && (plan.role !== "host" || plan.from.nodeId !== nodeId || plan.to.nodeId !== localNodeId || Date.parse(plan.madeAt) > Date.parse(latest.at))) {
+        if (plan !== undefined && (plan.role !== "host" || plan.from.nodeId !== nodeId || plan.to.nodeId !== localNodeId || Date.parse(plan.madeAt) > Date.parse(own.at))) {
           throw new Error("The plan does not fit the move outcome.");
         }
         await underMoveRunLock(environment, async () => {
-          await saveReceivedMoveEnd(report.entry, report.journal, environment);
-          if (plan !== undefined) {
+          await saveReceivedMoveEnd(report.entry, report.journal, environment, undefined, plan === undefined ? undefined : async () => {
             const current = await readHostMove(environment);
-            if (current === undefined || Date.parse(current.plan.madeAt) < Date.parse(plan.madeAt)) await writeHostMove({ plan, seenAt: latest.at }, environment);
-          }
+            if (current === undefined || Date.parse(current.plan.madeAt) <= Date.parse(plan.madeAt)) {
+              await writeHostMove({ plan, seenAt: own.at }, environment, { flushFolder: true });
+            }
+          });
         });
         return undefined;
       },

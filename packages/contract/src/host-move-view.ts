@@ -33,6 +33,7 @@ export const movePlanSchema = z.strictObject({
   wayBack: lineSchema,
   /** After a power cut, the new machine goes on only once somebody signs in to Windows. */
   waitsForWindowsSignIn: z.boolean(),
+  accepted: z.literal(true).optional(),
   madeAt: z.iso.datetime(),
 }).refine(({ from, to }) => from.nodeId !== to.nodeId, "a move needs two machines");
 export type MovePlan = z.infer<typeof movePlanSchema>;

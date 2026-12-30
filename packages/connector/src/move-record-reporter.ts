@@ -6,7 +6,7 @@ import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry
 import { machineSubprotocols, type MachineCredential } from "@cairn/contract/fleet";
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from "@cairn/contract/host-record";
-import { exchangeMoveRecord, readRunningInstall } from "@cairn/host-service";
+import { describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 
 type Question = Extract<MoveQuestionMessage, { question: number }>;
 type Answer = Omit<MoveAnswer, "machine">;
@@ -31,12 +31,18 @@ export function createMoveRecordReporter(environment: ConfigEnvironment) {
       try {
         if (save !== null) {
           if (wanted === undefined) throw new Error("The host didn't send the record to save.");
-          const expected = followRecord(await readRecordEntries(environment), wanted, save);
-          await saveRecordCopy(wanted, save, environment);
-          const entries = await readRecordEntries(environment);
-          if (!isDeepStrictEqual(entries, expected)) throw new Error("The record read back differs from the host's.");
-          if (entries.some(entry => entry.role === save.role && entry.number === save.number && entry.outcome !== "open")) receiver = undefined;
-          return { question, entries: [...entries] };
+          const path = resolveRoleMoveLockPath(environment);
+          const attempt = await tryTakeRunLock(path);
+          if (attempt.kind !== "held") throw new Error(`Cannot take the move run lock: ${describeLockRefusal(attempt)}`);
+          try {
+            await protectInstallLock(path);
+            const expected = followRecord(await readRecordEntries(environment), wanted, save);
+            await saveRecordCopy(wanted, save, environment);
+            const entries = await readRecordEntries(environment);
+            if (!isDeepStrictEqual(entries, expected)) throw new Error("The record read back differs from the host's.");
+            if (entries.some(entry => entry.role === save.role && entry.number === save.number && entry.outcome !== "open")) receiver = undefined;
+            return { question, entries: [...entries] };
+          } finally { attempt.lock.release(); }
         }
         const entries = await readRecordEntries(environment);
         const installing = await readRunningInstall(environment).then(
@@ -70,23 +76,25 @@ export function followMoveRecords(options: {
   const follow = async () => {
     let problem: string | undefined;
     while (!signal.aborted) {
-      const participating = await isParticipant();
-      if (!participating && controlConnected() && clock.now() >= until) return;
-      await exchangeMoveRecord(url, protocols, MAX_CLIENT_FRAME_BYTES, signal, async (message) => {
-        const question = moveQuestionMessageSchema.parse(message);
-        if (question.question === null) return undefined;
-        until = clock.now() + MOVE_ANSWER_WITHIN_MILLISECONDS;
-        const save = question.save;
-        if (save?.role === "host" && question.entries?.some(entry =>
-          entry.role === save.role && entry.number === save.number && entry.machine === credential.nodeId && entry.outcome === "done")) {
-          return { question: question.question, failed: "The new host needs the final move journal." };
-        }
-        return reporter.answer(question);
-      }).then(() => { problem = undefined; }, (error: unknown) => {
+      try {
+        if (!await isParticipant() && controlConnected() && clock.now() >= until) return;
+        await exchangeMoveRecord(url, protocols, MAX_CLIENT_FRAME_BYTES, signal, async (message) => {
+          const question = moveQuestionMessageSchema.parse(message);
+          if (question.question === null) return undefined;
+          until = clock.now() + MOVE_ANSWER_WITHIN_MILLISECONDS;
+          const save = question.save;
+          if (save?.role === "host" && question.entries?.some(entry =>
+            entry.role === save.role && entry.number === save.number && entry.machine === credential.nodeId && entry.outcome === "done")) {
+            return { question: question.question, failed: "The new host needs the final move journal." };
+          }
+          return reporter.answer(question);
+        });
+        problem = undefined;
+      } catch (error) {
         const line = reason(error);
         if (line !== problem && !signal.aborted) log(line);
         problem = line;
-      });
+      }
       await clock.wait(1_000, signal);
     }
   };

@@ -70,27 +70,52 @@ export const moveProgramReportSchema = z.discriminatedUnion("kind", [
 ]);
 export type MoveProgramReport = z.infer<typeof moveProgramReportSchema>;
 
+/** Older journals identify the yes by their move number and a recorded open step taken after that yes. */
+export function journalMatchesMove(journal: ProgramRun, entry: HostRecordEntry): boolean {
+  if (journal.run !== ROLE_MOVE_RUN || journal.id !== `${entry.role}-${String(entry.number)}`) return false;
+  if (journal.recordAt !== undefined) return journal.recordAt === entry.at;
+  const open = journal.steps.find(step => step.name === "open" && step.state !== "waiting");
+  return open?.at != null && Date.parse(open.at) >= Date.parse(entry.at);
+}
+
+function validateMoveEnd(entry: HostRecordEntry, journal: ProgramRun): void {
+  const completed = journal.end === "completed" && journal.direction === "forward" && journal.reason === null
+    && journal.steps.some(step => step.name === "done")
+    && journal.steps.every(step => step.state === "finished" && step.at !== null && step.reason === null && step.ahead === undefined);
+  const wentBack = journal.end === "went-back" && journal.direction === "back"
+    && journal.steps.every(step => step.state === "undone" || step.state === "waiting");
+  if (entry.role !== "host" || journal.recordAt !== entry.at || !journalMatchesMove(journal, entry)
+    || !(entry.outcome === "done" && completed || entry.outcome === "went-back" && wentBack)) {
+    throw new Error("The final journal does not fit the move outcome.");
+  }
+}
+
 /** Bound to the durable entry, including the time of the yes since a restore can reuse a number. */
 export async function saveReceivedMoveEnd(entry: HostRecordEntry, journal: ProgramRun, environment: ConfigEnvironment,
-  journalOperations?: ConfigWriteOperations): Promise<void> {
+  journalOperations?: ConfigWriteOperations, savePlan?: () => Promise<void>): Promise<void> {
+  validateMoveEnd(entry, journal);
   const entries = await readRecordEntries(environment);
+  const recorded = entries.find(candidate => isSameMove(candidate, entry));
   const current = entries.findLast(({ role }) => role === entry.role);
   const local = await readProgramRun(ROLE_MOVE_RUN, environment);
-  const end = entry.outcome === "done" ? "completed" : "went-back";
+  const newerJournal = local.kind === "run" && (local.run.id !== journal.id || local.run.recordAt !== entry.at)
+    && Date.parse(local.run.recordAt ?? local.run.startedAt) >= Date.parse(entry.at);
+  // A recorded completion acknowledges a retry after another move has taken over the journal.
+  if (entry.outcome === "done" && recorded?.outcome === "done" && (recorded !== current || newerJournal)) return;
   const before = entry.outcome === "done" ? "started" : "open";
-  if (entry.role !== "host" || (entry.outcome !== "done" && entry.outcome !== "went-back") || current === undefined || !isSameMove(current, entry)
+  if (current === undefined || !isSameMove(current, entry)
     || (current.outcome !== before && current.outcome !== entry.outcome)
-    || local.kind === "unreadable" || (local.kind === "run" && local.run.end === null)
-    || journal.run !== ROLE_MOVE_RUN || journal.id !== `host-${String(entry.number)}` || journal.end !== end || journal.recordAt !== entry.at) {
+    || local.kind === "unreadable" || (local.kind === "run" && local.run.end === null)) {
     throw new Error("The move outcome does not fit this machine's record.");
   }
   if (local.kind === "run" && !isDeepStrictEqual(local.run, journal)
-    && Date.parse(local.run.recordAt ?? local.run.startedAt) >= Date.parse(entry.at)) {
+    && (local.run.recordAt === entry.at || newerJournal)) {
     throw new Error("A newer or different move journal is already here.");
   }
   await saveProgramRun(journal, environment, journalOperations);
   const saved = await readProgramRun(ROLE_MOVE_RUN, environment);
   if (saved.kind !== "run" || !isDeepStrictEqual(saved.run, journal)) throw new Error("The end of the move did not read back.");
+  await savePlan?.();
   await saveRecordCopy(entries.map(candidate => candidate === current ? withOutcome(current, entry.outcome) : candidate), entry, environment);
   const confirmed = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
   if (confirmed === undefined || !isSameMove(confirmed, entry) || confirmed.outcome !== entry.outcome) throw new Error("The move outcome did not read back.");
@@ -106,8 +131,8 @@ function remoteUpdateHold(entry: HostRecordEntry | undefined, environment: Confi
   if (entry === undefined) return undefined;
   const { recordPath } = resolveHostRecordPaths(environment);
   const heard = remoteSeen.get(recordPath);
-  const seenAt = heard !== undefined && isSameMove(heard.entry, entry) ? heard.seenAt : statSync(recordPath).mtimeMs;
-  return Math.abs(now - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS ? "move-stuck" : "moving";
+  return heard !== undefined && isSameMove(heard.entry, entry) && now - heard.seenAt >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS
+    ? "move-stuck" : "moving";
 }
 
 async function readMoveJournal(path: string): Promise<ProgramRunReading> {
@@ -151,10 +176,7 @@ export async function followEndedMove(ended: EndedMove, environment: ConfigEnvir
 export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined, now = Date.now()): UpdateHold | undefined {
   const recorded = readRunningMoveSync(environment, onUnreadable);
   if (recorded === "unread") return "move-unknown";
-  const remote = (): UpdateHold | undefined => {
-    try { return remoteUpdateHold(recorded, environment, now); }
-    catch (error) { onUnreadable(new UnreadableHostFile(resolveHostRecordPaths(environment).recordPath, error)); return "move-unknown"; }
-  };
+  const remote = () => remoteUpdateHold(recorded, environment, now);
   const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
   try {
     const value: unknown = JSON.parse(readFileSync(path, "utf8"));
