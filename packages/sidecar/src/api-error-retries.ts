@@ -79,7 +79,10 @@ export function observeQuestionAnswers(port: DaemonAnswerPort, onAnswer: ApiErro
   };
   return {
     readPane: (...args) => port.readPane(...args),
-    sendText: (...args) => port.sendText(...args),
+    sendText: async (request, text) => {
+      const at = now();
+      return record(request, await port.sendText(request, text), at);
+    },
     sendKeys: async (request, keys) => {
       const at = now();
       const result = await port.sendKeys(request, keys);
@@ -197,7 +200,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (stop === undefined) stops!.delete(key);
     else stops!.set(key, stop);
     for (const [other, { firstAt, triedAt, ended, answeredAt, told: notice, noticeDue }] of stops!) {
-      if (other !== key && ended !== "stopped" && typeof notice !== "object" && !(noticeDue && notice === undefined)
+      if (other !== key && ended !== "stopped" && typeof notice !== "object" && !(ended === undefined && noticeDue && notice === undefined)
         && now() - Math.max(firstAt, triedAt ?? 0, answeredAt ?? 0) > KEEP_MS) {
         stops!.delete(other);
         noticeWaitUntil.delete(other);
@@ -351,7 +354,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     const stop = after(before, turn, workStarted.get(key), now());
     if (before !== undefined && before.turnId !== turn.id) workStarted.delete(key);
     if (before !== undefined && (stop === undefined || stop.firstAt !== before.firstAt)) {
-      withdraw(before);
+      retireAsk(key);
+      if (typeof stops!.get(key)?.told === "object") return undefined;
       noticeWaitUntil.delete(key);
     }
     if (!save(key, stop)) return undefined;

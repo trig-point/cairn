@@ -142,6 +142,17 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
       await list();
     },
     now: () => clock,
+    async answerText(written: boolean) {
+      const answerPort = observeQuestionAnswers({
+        readPane: () => Promise.resolve(""),
+        sendKeys: () => assert.fail("the answer write is text"),
+        submitPrompt: () => assert.fail("the answer write is text"),
+        sendText: () => Promise.resolve(written ? { kind: "written" } : { kind: "delivery-unconfirmed", message: "unconfirmed" }),
+      }, (...args) => retries.onAnswer(...args), () => clock);
+      await answerPort.sendText({ nodeId: node, paneId: "pane-a",
+        caller: { sessionKey: { nodeId: node, sessionId: session }, ownerId: "web", epoch: 1 },
+        admission: { admit: () => ({ kind: "ok" }) } }, "Staging");
+    },
     async answer() {
       const screen = await readFile(new URL("./fixtures/answer/claude-question-visible.txt", import.meta.url), "utf8");
       const lease = leases.claim({ nodeId: node, sessionId: session }, "web", "claim");
@@ -551,6 +562,21 @@ void test("a refused operator ask is logged and posted on a later retry", { time
   agent.refuseAsk(false);
   await agent.pass(1);
   assert.equal(agent.openAsks().length, 1);
+});
+
+void test("confirmed free-text question input ends a saved Stop", { timeout }, async context => {
+  const agent = await fixture(context);
+  agent.stop();
+  await agent.answerText(false);
+  await agent.ends("still-stopped");
+  await agent.pass(1);
+  assert.equal(agent.typed.length, 0);
+  await agent.answerText(true);
+  agent.restart();
+  agent.wait(1);
+  await agent.ends("later");
+  await agent.pass(1);
+  assert.deepEqual(agent.typed.map(each => each.turnId), ["later"]);
 });
 
 void test("a model switch after Stop answers a failed turn that has yet to be listed", { timeout }, async context => {

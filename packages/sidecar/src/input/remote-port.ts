@@ -356,12 +356,15 @@ export class RemoteInputPort implements DaemonInputPort {
       admission.onWriteSent?.();
     } };
     const keys = "keys" in payload ? payload.keys : undefined;
+    const beforeWrite = admission.guardedStop === true || ("requireFailedTurn" in payload && payload.requireFailedTurn !== undefined);
+    const recordWrite = (before: boolean) => { if (beforeWrite === before) this.#onWrite(admission, keys, at); };
     const confirmedLate = () => {
-      this.#onWrite(admission, keys, at);
+      recordWrite(false);
       onLateAccepted?.();
     };
     let outcome: AuthorityOutcome<TAction>;
     try {
+      recordWrite(true);
       outcome = await this.#waitAndDispatchReadyInput(
         nodeId,
         paneId,
@@ -400,9 +403,7 @@ export class RemoteInputPort implements DaemonInputPort {
         true,
       );
     }
-    if (confirmsReceipt(settlement.settlement, attachmentCall) && confirmsCommand(settlement.settlement.result)) {
-      this.#onWrite(admission, keys, at);
-    }
+    if (confirmsReceipt(settlement.settlement, attachmentCall)) recordWrite(false);
     return settlement.settlement.result;
   }
 
@@ -644,14 +645,14 @@ const CLEAR_LINE_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
 ]);
 
 /** True when the machine accepted the prompt and returned one absolute path per attached image. */
-type InputReceipt = Readonly<{ outcome: string; result?: { accepted?: boolean } }>;
+type InputReceipt = Readonly<{ outcome: string; result?: { accepted?: boolean; sessionCommand?: PromptActionResult["sessionCommand"] } }>;
 
-function confirmsCommand({ sessionCommand }: PromptActionResult): boolean {
+function confirmsCommand({ sessionCommand }: NonNullable<InputReceipt["result"]>): boolean {
   return sessionCommand === undefined || sessionCommand === "delivered" || sessionCommand === "default-changed" || sessionCommand === "default-unchecked";
 }
 
 function confirmsReceipt(receipt: InputReceipt, attachmentCall: AttachmentCall | undefined): boolean {
-  return receipt.outcome === "ok" && receipt.result?.accepted === true
+  return receipt.outcome === "ok" && receipt.result?.accepted === true && confirmsCommand(receipt.result)
     && unsubmittedText(receipt.result) === undefined && (attachmentCall?.confirmed(receipt.result) ?? true);
 }
 
