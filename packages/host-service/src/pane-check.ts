@@ -101,7 +101,7 @@ export function windowsParents(rows: readonly WindowsProcess[], self: number): P
  * Proves that `self` shares its Windows console with `shellPid` or a live descendant of `shellPid`.
  * Requires `self` itself to be in `consolePids` so a detached or unattached process never matches.
  */
-export function windowsSharedConsole(consolePids: ReadonlySet<number>, self: number, shellPid: number, rows?: readonly WindowsProcess[]): boolean {
+function windowsSharedConsole(consolePids: ReadonlySet<number>, self: number, shellPid: number, rows?: readonly WindowsProcess[]): boolean {
   if (!consolePids.has(self)) return false;
   if (consolePids.has(shellPid)) return true;
   if (rows === undefined) return false;
