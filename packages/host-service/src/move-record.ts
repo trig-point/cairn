@@ -59,7 +59,7 @@ export type MovePreparationStep = Omit<ProgramStep, "run"> & Readonly<{
 
 type RoleMoveControl = Readonly<{
   environment: ConfigEnvironment;
-  decision(): Promise<RoleMoveDecision | undefined>;
+  decision(recordAt?: string): Promise<RoleMoveDecision | undefined>;
   writeUnlessGoingBack(write: () => Promise<void>): Promise<void>;
 }>;
 
@@ -195,6 +195,7 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
     openEverywhere,
     nothingInstalls("check-installs", [host, copies.old, copies.new]),
     ...move.map((step) => ({ ...step, run: async () => {
+      // The decision lock is released before invoking the step. A request arriving after that check may let one step finish.
       await checkGoingBack();
       await step.run();
     } })),
@@ -225,7 +226,7 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
         const remoteOld = !isOldHost && copy.machine === copies.old.machine;
         if (remoteOld && await isOldGivenUp()) continue;
         try { await follow(copy, done); } catch (error) {
-          if (!remoteOld || !(error instanceof MachineNotReached) || control === undefined || await control.decision() !== "end-wait") throw error;
+          if (!remoteOld || !(error instanceof MachineNotReached) || control === undefined || await control.decision(findMove(done, reference)?.at) !== "end-wait") throw error;
           const reading = await readProgramRun(ROLE_MOVE_RUN, control.environment);
           if (reading.kind !== "run" || reading.run.steps.some(({ ahead }) => ahead?.machine === copy.machine)) throw error;
           parts.report(`Going on without ${copy.machine}. ${error.message}`);
@@ -278,7 +279,11 @@ export async function continueRoleMove(parts: RoleMoveParts, options: Pick<Progr
       await saveIfStillThere({ ...run, steps });
     }
   }
-  return continueProgramRun({ ...options, run: ROLE_MOVE_RUN, steps: roleMoveSteps(parts, control), report: parts.report });
+  return continueProgramRun({ ...options, run: ROLE_MOVE_RUN, steps: roleMoveSteps(parts, control), report: parts.report,
+    beforeTurnBack: async (run) => {
+      if (await control?.decision() === "go-back") await checkJournal({ ...run, direction: "back" }, parts, true);
+    },
+  });
 }
 
 const journalStepState = (run: ProgramRun, step: string) => run.steps.find(({ name }) => name === step)?.state;
@@ -306,9 +311,9 @@ async function checkJournal(run: ProgramRun, parts: RoleMoveParts, operatorBack:
   if (newest !== undefined && newest.number > reference.number) throw new Error(`The host's record has a newer ${reference.role} entry (number ${String(newest.number)}).`);
   const own = findMove(entries, reference);
   const isPastStarted = checkHostProgress(run, host, reference, own, operatorBack);
-  // Until "open" begins, no other machine may be admitted yet. "open" itself asks them all before it writes.
-  if (journalStepState(run, "open") === "waiting" || !canStillStartASide(run)) return false;
   const strictBack = run.direction === "back" && operatorBack;
+  // A strict rollback checks the peers whenever it could restart the old side, even before open.
+  if (!canStillStartASide(run) || (!strictBack && journalStepState(run, "open") === "waiting")) return false;
   const staysOff = run.direction === "back" && !strictBack ? copies.new : isPastStarted ? copies.old : undefined;
   // One that is known to be ahead may run by now, so its silence is no yes.
   const isKnownAhead = run.steps.some(({ ahead }) => ahead !== undefined && ahead.machine === staysOff?.machine);

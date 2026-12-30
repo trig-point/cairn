@@ -201,8 +201,8 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
     let result: Awaited<ReturnType<typeof continueRoleMove>>;
     try {
       const parts = await factory(request, { environment, report });
-      const readDecision = () => readRoleMoveDecision(reading.run, environment);
-      const decision = () => underDecisionLock(environment, clock, readDecision);
+      const readDecision = (recordAt?: string) => readRoleMoveDecision(reading.run, environment, recordAt);
+      const decision = (recordAt?: string) => underDecisionLock(environment, clock, () => readDecision(recordAt));
       const writeUnlessGoingBack = (write: () => Promise<void>) => underDecisionLock(environment, clock, async () => {
         if (await readDecision() === "go-back") throw new Error(OPERATOR_GO_BACK_REASON);
         await write();

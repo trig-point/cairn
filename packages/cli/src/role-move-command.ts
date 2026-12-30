@@ -11,7 +11,7 @@ import { canStillStartASide, endMoveByHand, PROGRAM_RUN_SILENT_AFTER_MILLISECOND
 import {
   createLaunchdServiceManager, createWindowsTaskServiceManager, DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal,
   protectInstallLock, readRunLockHolder, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME, roleMoveServiceTarget,
-  runRoleMove, tryTakeRunLock, type RoleMoveStepRegistry, type ServiceManager, type ServiceTarget,
+  runRoleMove, tryTakeRunLock, type LockRefusal, type RoleMoveStepRegistry, type ServiceManager, type ServiceTarget,
 } from "@cairn/host-service";
 import type { AdmissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -24,7 +24,7 @@ import type { Output } from "./tracked-work-rollback.ts";
 const ROLE_MOVE_END_COMMAND = "cairn role-move end";
 const ROLE_MOVE_STATUS_COMMAND = "cairn role-move status";
 const ROLE_MOVE_END_WAIT_COMMAND = "cairn role-move end-wait";
-const endWaitReference = ({ id, startedAt }: ProgramRun): string => `${id}@${startedAt}`;
+const endWaitReference = ({ id, startedAt }: ProgramRun, recordAt: string): string => `${id}@${startedAt}@${recordAt}`;
 
 export const ROLE_MOVE_USAGE = "  cairn role-move <status|go-back|end-wait <move>|end [--give-up <move>]|start --role <host|gateways> --to <machine>> (a move of the host or the gateways on this machine)";
 
@@ -89,7 +89,7 @@ function parseRoleMoveAction(args: readonly string[], warn: Context["warn"]) {
       warn("Use cairn role-move go-back without arguments.");
       return undefined;
     case "end-wait":
-      if (args.length === 2 && /^(host|gateways)-[1-9]\d*@\S+$/u.test(flag ?? "")) return action;
+      if (args.length === 2 && /^(host|gateways)-[1-9]\d*@[^@\s]+@[^@\s]+$/u.test(flag ?? "")) return action;
       warn(`Use ${ROLE_MOVE_END_WAIT_COMMAND} <move>. Copy the full move reference from ${ROLE_MOVE_STATUS_COMMAND}.`);
       return undefined;
     case "status":
@@ -303,7 +303,7 @@ async function unreadableJournalHint(context: Context, now: number): Promise<str
 
 async function showOpenMove(openRun: ProgramRun, lock: Exclude<LockActivity, Readonly<{ kind: "unreadable" }>>, context: Context, now: number): Promise<number> {
   const { environment, print, warn } = context;
-  const pending = await readRoleMoveDecision(openRun, environment);
+  const pending = await readPendingForStatus(openRun, context);
   if (pending !== undefined) print(`Pending request: ${pending}.`);
   let showWayOut = false;
   if (hasServiceManager(context)) {
@@ -330,6 +330,17 @@ async function showOpenMove(openRun: ProgramRun, lock: Exclude<LockActivity, Rea
   for (const line of describe(openRun)) print(line);
   if (showWayOut) for (const line of await wayOut(openRun, environment, true, pending)) print(line);
   return 0;
+}
+
+async function readPendingForStatus(run: ProgramRun, { environment, warn }: Context): Promise<RoleMoveDecision | undefined> {
+  const entry = ownEntry(run, await readRecordEntries(environment));
+  try {
+    return await readRoleMoveDecision(run, environment, entry?.at);
+  } catch (error) {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    warn(error.message);
+    return undefined;
+  }
 }
 
 async function showMove(context: Context): Promise<number> {
@@ -379,13 +390,12 @@ async function decideMove(context: Context, action: RoleMoveDecision, expected?:
     if (reading.kind === "unreadable") return refuse(`Can't read ${reading.path}: ${reading.cause}.`);
     if (reading.kind === "none") return refuse("There is no move program here. Run this on the machine running the move.");
     const { run } = reading;
-    if (expected !== undefined && expected !== endWaitReference(run)) {
-      const named = expected.split("@", 1)[0];
-      return refuse(named === run.id ? `${run.id} started at a different time. Copy the current move reference.` : `You named ${named}, but the move here is ${run.id}.`);
-    }
     const entries = await readRecordEntries(environment);
     if (isReplaced(run, entries)) return refuse(`${run.id} has been replaced by a newer move.`);
-    const outcome = ownEntry(run, entries)?.outcome;
+    const entry = ownEntry(run, entries);
+    const wrongReference = expected === undefined ? undefined : endWaitRefusal(expected, run, entry?.at);
+    if (wrongReference !== undefined) return refuse(wrongReference);
+    const outcome = entry?.outcome;
     const switched = outcome === "started" || outcome === "done";
     const started = switched ? `the host record says ${outcome} for ${run.id}. Let the move continue on the new machine.`
       : roleMoveStarted(run) ? `the journal says ${run.id} already started. Check the host record before continuing.` : undefined;
@@ -400,12 +410,20 @@ async function decideMove(context: Context, action: RoleMoveDecision, expected?:
     if (action === "go-back" && run.direction === "back" && previous === undefined) {
       return refuse(`${run.id} is already going back. Let it finish.`);
     }
-    await saveRoleMoveDecision(run, action, environment, context.writeOperations);
+    await saveRoleMoveDecision(run, action, environment, context.writeOperations, action === "end-wait" ? entry?.at : undefined);
     print(`Request saved for ${run.id}. Check progress with ${ROLE_MOVE_STATUS_COMMAND}.`);
     return 0;
   } finally {
     held.lock.release();
   }
+}
+
+function endWaitRefusal(expected: string, run: ProgramRun, recordAt?: string): string | undefined {
+  const [named, startedAt, expectedRecordAt] = expected.split("@");
+  if (named !== run.id) return `You named ${named}, but the move here is ${run.id}.`;
+  if (startedAt !== run.startedAt) return `${run.id} started at a different time. Copy the current move reference.`;
+  if (recordAt !== undefined && expectedRecordAt !== recordAt) return `The host record for ${run.id} changed. Copy the current move reference.`;
+  return undefined;
 }
 
 const isWritingFinalRecords = (run: ProgramRun): boolean => run.direction === "forward" && run.steps.some(({ name, state }) => name === "done" && state === "begun");
@@ -427,11 +445,11 @@ async function wayOut(run: ProgramRun, environment: ConfigEnvironment, showEndWa
   const entries = await readRecordEntries(environment);
   const ahead = whoIsAhead(run, entries);
   if (ahead !== undefined) return ahead;
-  const old = ownEntry(run, entries)?.previousMachine;
+  const entry = ownEntry(run, entries);
   const hints: string[] = [];
-  if (showEndWait && old != null && !isReplaced(run, entries) && isWritingFinalRecords(run)
-      && programRunProgress(run).reason?.startsWith(`Waiting for ${old}:`) === true) {
-    hints.push(`If ${old} is gone, run ${ROLE_MOVE_END_WAIT_COMMAND} ${endWaitReference(run)}.`);
+  if (showEndWait && entry?.previousMachine != null && !isReplaced(run, entries) && isWritingFinalRecords(run)
+      && programRunProgress(run).reason?.startsWith(`Waiting for ${entry.previousMachine}:`) === true) {
+    hints.push(`If ${entry.previousMachine} is gone, run ${ROLE_MOVE_END_WAIT_COMMAND} ${endWaitReference(run, entry.at)}.`);
   }
   if (pending !== undefined || findHalfway(run, entries) !== undefined) hints.push(`To give it up: cairn role-move end --give-up ${run.id}`);
   if (hints.length === 0 && await readRunningMove(environment) === undefined) hints.push("To end it: cairn role-move end");
@@ -503,6 +521,10 @@ async function acquireEndLock(environment: ConfigEnvironment, warn: (line: strin
   return { lock: attempt.lock, lockPath };
 }
 
+const decisionLockRefusal = (attempt: LockRefusal): string => attempt.kind === "busy"
+  ? `${attempt.holder?.command ?? "Another move command"} is running`
+  : attempt.message;
+
 async function removeMoveServiceForEnd(
   context: Context,
   manager: ServiceManager,
@@ -538,7 +560,7 @@ async function endMove(context: Context, giveUp?: string): Promise<number> {
     const decisionPath = resolveRoleMoveLockPath(environment, "decision");
     const decision = await tryTakeRunLock(decisionPath, ROLE_MOVE_END_COMMAND);
     if (decision.kind !== "held") {
-      warn(`Can't end it: ${describeLockRefusal(decision)}. Try again.`);
+      warn(`Can't end it: ${decisionLockRefusal(decision)}. Try again.`);
       return 1;
     }
     releaseDecision = decision.lock.release;
@@ -588,7 +610,7 @@ function endWithoutService(warn: Context["warn"], refusal: string | undefined) {
 }
 
 async function pendingEndRefusal(run: ProgramRun | undefined, entries: Entries, giveUp: string | undefined, environment: ConfigEnvironment): Promise<string | undefined> {
-  if (run !== undefined && run.end === null && giveUp !== run.id && !isReplaced(run, entries) && await readRoleMoveDecision(run, environment) !== undefined) {
+  if (run !== undefined && run.end === null && giveUp !== run.id && !isReplaced(run, entries) && await readRoleMoveDecision(run, environment, ownEntry(run, entries)?.at) !== undefined) {
     return `${run.id} has a pending request. To give it up, run ${ROLE_MOVE_END_COMMAND} --give-up ${run.id}.`;
   }
   return undefined;

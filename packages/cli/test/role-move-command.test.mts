@@ -119,7 +119,7 @@ void test("end-wait refuses a command for a previous journal with the same move 
   const { command, environment, run, lines, warnings } = await machine(context);
   const previous = { ...run, startedAt: at(60), steps: [step("started", "finished"), step("done", "begun", { reason: "Waiting for old: no answer" })] };
   const current = { ...previous, startedAt: at(30) };
-  await recordOpenMove(MOVE, environment);
+  await recordOpenMove({ ...MOVE, at: at(50) }, environment);
   await recordMoveOutcome(MOVE, "started", environment);
   await saveProgramRun(previous, environment);
   assert.equal(await command("status"), 0);
@@ -129,8 +129,23 @@ void test("end-wait refuses a command for a previous journal with the same move 
   assert.equal(await command("end-wait", stale), 1);
   assert.match(warnings.at(-1)!, /started at a different time.*cairn role-move status/u);
   assert.equal(await readRoleMoveDecision(current, environment), undefined);
-  assert.equal(await command("end-wait", `${current.id}@${current.startedAt}`), 0);
-  assert.equal(await readRoleMoveDecision(current, environment), "end-wait");
+  assert.equal(await command("end-wait", `${current.id}@${current.startedAt}@${at(50)}`), 0);
+  assert.equal(await readRoleMoveDecision(current, environment, at(50)), "end-wait");
+});
+
+void test("end-wait refuses a status command after the same-number host entry is replaced", async (context) => {
+  const { command, environment, run, lines, warnings } = await machine(context);
+  const journal = { ...run, steps: [step("started", "finished"), step("done", "begun", { reason: "Waiting for old: no answer" })] };
+  await saveProgramRun(journal, environment);
+  await recordOpenMove({ ...MOVE, at: at(50) }, environment);
+  await recordMoveOutcome(MOVE, "started", environment);
+  assert.equal(await command("status"), 0);
+  const stale = lines.join("\n").match(/role-move end-wait (\S+)\./u)?.[1];
+  assert.ok(stale);
+  const { recordPath } = resolveHostRecordPaths(environment);
+  await writeFile(recordPath, JSON.stringify({ version: 1, entries: [{ ...MOVE, at: at(20), outcome: "started" }] }));
+  assert.equal(await command("end-wait", stale), 1);
+  assert.match(warnings.at(-1)!, /host record.*changed.*cairn role-move status/u);
 });
 
 void test("end-wait requires the current move number and the final record step", async (context) => {
@@ -139,15 +154,15 @@ void test("end-wait requires the current move number and the final record step",
   assert.match(warnings.at(-1)!, /cairn role-move end-wait <move>.*cairn role-move status/u);
   assert.equal(await command("end-wait", "gateways-0"), 64);
   assert.equal(await command("end-wait", "gateways-7"), 64);
-  assert.equal(await command("end-wait", `gateways-6@${run.startedAt}`), 1);
+  assert.equal(await command("end-wait", `gateways-6@${run.startedAt}@${at(50)}`), 1);
   assert.match(warnings.at(-1)!, /gateways-6.*gateways-7.*cairn role-move status/u);
-  assert.equal(await command("end-wait", `gateways-7@${run.startedAt}`), 1);
+  assert.equal(await command("end-wait", `gateways-7@${run.startedAt}@${at(50)}`), 1);
   assert.match(warnings.at(-1)!, /final records.*cairn role-move status/u);
   assert.deepEqual(await readProgramRun(ROLE_MOVE_RUN, environment), { kind: "run", run });
 });
 
 async function operatorMove(context: TestContext, role: MoveReference["role"], beforeNewRead?: (environment: { HOME: string }) => Promise<void>) {
-  const { environment, command, warnings, lines, run } = await machine(context);
+  const { environment, command, warnings, lines, run, programSeen } = await machine(context);
   const oldHome = role === "host" ? environment : { HOME: join(environment.HOME, "old") };
   const newHome = { HOME: join(environment.HOME, "new") };
   const entry: MoveEntry = { ...MOVE, role, at: at(50) };
@@ -191,15 +206,18 @@ async function operatorMove(context: TestContext, role: MoveReference["role"], b
   await saveProgramRun({ ...run, id, steps: roleMoveSteps(parts).map(({ name }) => step(name, ["check-host-installs", "start-old-again", "open", "check-installs"].includes(name) ? "finished" : "waiting")) }, environment);
   const tick = () => runRoleMove({ request: { role, number: entry.number, targetMachine: entry.machine }, target: roleMoveServiceTarget("darwin"),
     manager: { removeSelf: () => Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) }, steps: { [role]: () => parts }, environment });
-  return { command, warnings, lines, tick, state, writes, running, environment, oldHome, newHome };
+  return { command, warnings, lines, tick, state, writes, running, environment, oldHome, newHome, programSeen };
 }
 
 void test("go-back confirms new, host and old in order before restarting old, even after an interrupted write", async (context) => {
-  const { command, warnings, tick, state, writes, running, oldHome, newHome } = await operatorMove(context, "gateways");
+  const { command, warnings, tick, state, writes, running, environment, oldHome, newHome } = await operatorMove(context, "gateways");
   assert.equal(await command("go-back"), 0, warnings.join("\n"));
   state.offline = "new";
   assert.equal((await tick()).outcome, "again");
   assert.deepEqual(writes, []);
+  const waiting = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(waiting.kind, "run");
+  assert.equal(waiting.run.direction, "forward");
   state.offline = "";
   state.failHostBack = true;
   assert.equal((await tick()).outcome, "again");
@@ -213,7 +231,7 @@ void test("go-back confirms new, host and old in order before restarting old, ev
 });
 
 void test("end with the current move number clears a pending go-back waiting for the new machine", async (context) => {
-  const { command, warnings, lines, tick, state, running, environment, newHome } = await operatorMove(context, "gateways");
+  const { command, warnings, lines, tick, state, running, environment, newHome, programSeen } = await operatorMove(context, "gateways");
   assert.equal(await command("go-back"), 0, warnings.join("\n"));
   state.failHostBack = true;
   assert.equal((await tick()).outcome, "again");
@@ -223,6 +241,7 @@ void test("end with the current move number clears a pending go-back waiting for
   assert.equal(reading.kind, "run");
   assert.equal(reading.run.direction, "back");
   assert.equal(await command("status"), 0);
+  await programSeen(31);
   assert.equal(await command("end", "--give-up", "gateways-6"), 1);
   assert.equal(await readRoleMoveDecision(reading.run, environment), "go-back");
   assert.equal(await command("end", "--give-up", "gateways-7"), 0, warnings.join("\n"));
@@ -236,7 +255,7 @@ void test("end with the current move number clears a pending go-back waiting for
 void test("a go-back accepted during the switch checks prevents the host from writing started", async (context) => {
   const { promise: checking, resolve: checked } = Promise.withResolvers<void>();
   const { promise: proceed, resolve: resume } = Promise.withResolvers<void>();
-  const { command, warnings, tick, writes } = await operatorMove(context, "gateways", async (environment) => {
+  const { command, warnings, tick, writes, state, environment } = await operatorMove(context, "gateways", async (environment) => {
     const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
     if (reading.kind === "run" && reading.run.direction === "forward" && reading.run.steps.some(({ name, state }) => name === "started" && state === "begun")) {
       checked();
@@ -247,11 +266,18 @@ void test("a go-back accepted during the switch checks prevents the host from wr
   try {
     await Promise.race([checking, worker.then((result) => assert.fail(`Worker exited before checking the switch: ${result.outcome}`))]);
     assert.equal(await command("go-back"), 0, warnings.join("\n"));
+    state.offline = "new";
   } finally {
     resume();
     await worker;
   }
-  assert.equal((await worker).outcome, "went-back");
+  assert.equal((await worker).outcome, "again");
+  const waiting = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(waiting.kind, "run");
+  assert.equal(waiting.run.direction, "forward");
+  assert.deepEqual(writes, []);
+  state.offline = "";
+  assert.equal((await tick()).outcome, "went-back");
   assert.deepEqual(writes, ["new went-back", "host went-back", "old went-back", "start old"]);
 });
 
@@ -264,11 +290,11 @@ void test("end-wait completes the move and keeps an unreachable gateway machine 
   state.offline = "old";
   assert.equal((await tick()).outcome, "again");
   assert.equal(await command("status"), 0);
-  assert.ok(lines.includes(`If old is gone, run cairn role-move end-wait gateways-7@${worker.run.startedAt}.`), lines.join("\n"));
-  assert.equal(await command("end-wait", `gateways-6@${worker.run.startedAt}`), 1);
+  assert.ok(lines.includes(`If old is gone, run cairn role-move end-wait gateways-7@${worker.run.startedAt}@${at(50)}.`), lines.join("\n"));
+  assert.equal(await command("end-wait", `gateways-6@${worker.run.startedAt}@${at(50)}`), 1);
   assert.match(warnings.at(-1)!, /gateways-6.*gateways-7.*cairn role-move status/u);
   assert.equal((await tick()).outcome, "again");
-  assert.equal(await command("end-wait", `gateways-7@${worker.run.startedAt}`), 0, warnings.join("\n"));
+  assert.equal(await command("end-wait", `gateways-7@${worker.run.startedAt}@${at(50)}`), 0, warnings.join("\n"));
   assert.equal((await tick()).outcome, "completed");
   assert.deepEqual([...running], ["new"]);
   assert.equal((await readRecordEntries(oldHome)).at(-1)?.outcome, "open");
@@ -285,7 +311,7 @@ void test("end-wait closes the old host's own record and still finishes the new 
   await recordMoveOutcome({ ...MOVE, role: "host" }, "started", newHome);
   running.add("new");
   await saveProgramRun({ ...reading.run, steps: reading.run.steps.map((item) => ({ ...item, state: item.name === "forget-plan" ? "waiting" : item.name === "done" ? "begun" : "finished" })) }, environment);
-  assert.equal(await command("end-wait", `host-7@${reading.run.startedAt}`), 0, warnings.join("\n"));
+  assert.equal(await command("end-wait", `host-7@${reading.run.startedAt}@${at(50)}`), 0, warnings.join("\n"));
   state.offline = "new";
   assert.equal((await tick()).outcome, "again");
   assert.equal((await readRecordEntries(oldHome)).at(-1)?.outcome, "started");
@@ -625,6 +651,48 @@ void test("end clears a pending go-back when no move service is registered", asy
   assert.match(refused, /end --give-up gateways-1/u);
   assert.equal(await readRoleMoveDecision(run, environment), undefined);
   assert.deepEqual(await readProgramRun(ROLE_MOVE_RUN, environment), { kind: "none" });
+});
+
+void test("end clears a pending go-back when the registered move service is unloaded", async (context) => {
+  const { environment, manager, setOnInspect, setServicePresent, warnings } = await serviceSetup(context);
+  setServicePresent(true);
+  const owned = await manager.inspect(roleMoveServiceTarget("darwin"));
+  assert.equal(owned.status, "present");
+  setOnInspect(() => Promise.resolve({ ...owned, loaded: false }));
+  const unloaded = { ...manager, remove: async (target: ServiceTarget, expected?: readonly ServiceDefinition[]) => {
+    const result = await manager.remove(target, expected);
+    setOnInspect(() => Promise.resolve({ status: "absent", name: ROLE_MOVE_SERVICE_NAME }));
+    return result;
+  } };
+  const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["wait-for-yes"] }, environment);
+  const command = (...args: string[]) => runRoleMoveCommand(args, { environment, manager: unloaded, platform: "darwin",
+    print: () => undefined, warn: (line) => { warnings.push(line); } });
+  assert.equal(await command("go-back"), 0);
+  assert.equal(await command("end"), 0, warnings.join("\n"));
+  assert.equal(await readRoleMoveDecision(run, environment), undefined);
+  assert.equal((await readProgramRun(ROLE_MOVE_RUN, environment)).kind, "none");
+});
+
+void test("status shows the move when its decision file is damaged", async (context) => {
+  const { command, lines, warnings, journal } = await machine(context);
+  await writeFile(join(dirname(journal), "role-move-decision.json"), "{", { mode: 0o600 });
+  assert.equal(await command("status"), 0);
+  assert.match(warnings.join("\n"), /Can't read .*role-move-decision\.json/u);
+  assert.match(lines.join("\n"), /gateways-7 goes on: prepare/u);
+});
+
+void test("end names the command holding the move decision lock", async (context) => {
+  const { environment, command, warnings, left } = await machine(context);
+  const holder = "cairn role-move go-back";
+  const attempt = await tryTakeRunLock(resolveRoleMoveLockPath(environment, "decision"), holder);
+  assert.equal(attempt.kind, "held");
+  try {
+    assert.equal(await command("end"), 1);
+    assert.match(warnings.at(-1)!, /cairn role-move go-back is running.*Try again/u);
+    assert.deepEqual(left(), [true, true, true]);
+  } finally {
+    attempt.lock.release();
+  }
 });
 
 function isSqliteLockBusy(lockPath: string): boolean {

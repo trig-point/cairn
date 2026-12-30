@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
-import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath } from "@cairn/contract/program-run";
+import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
 import type { ProgramStep } from "../src/program-run.ts";
 
@@ -111,6 +111,21 @@ void test("a go-back during record checks prevents the next open or stop operati
     assert.equal(log.includes("stop"), false, when);
     assert.equal(state.isOldRunning, true, when);
   }
+});
+
+void test("a resumed go-back before open checks the peers before restarting the old side", async (context) => {
+  const { environment, log, parts, state, home } = await move(await machines(context), THREE);
+  const reading = await readProgramRun("role-move", environment);
+  assert.equal(reading.kind, "run");
+  const finished = new Set(["check-host-installs", "prepare", "start-old-again"]);
+  await saveProgramRun({ ...reading.run, steps: reading.run.steps.map((item) => finished.has(item.name)
+    ? { ...item, state: "finished", at: reading.run.startedAt } : item) }, environment);
+  await put(home("new"), [said("started")]);
+  state.isOldRunning = false;
+  const control = { environment, decision: () => Promise.resolve("go-back" as const), writeUnlessGoingBack: (write: () => Promise<void>) => write() };
+  assert.equal(await continueRoleMove(parts, { environment, clock: quietClock }, control), "again");
+  assert.equal(state.isOldRunning, false);
+  assert.equal(log.includes("start old again"), false);
 });
 
 void test("a move that fails writes went back on host, old and new, and only then may the old side start again", async (context) => {
