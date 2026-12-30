@@ -13,7 +13,7 @@ Moving agents between machines, and agents that report their own state, wait for
 
 ## 6. The page stays connected, and every lost connection says why
 
-- [ ] 6.1 CAI-5138 Cairn Web and the host record every transport drop with its cause, the hop that failed and its duration. Waits: One real report has been read on the host; the code is merged.
+- [x] 6.1 CAI-5138 Cairn Web and the host record every transport drop with its cause, the hop that failed and its duration.
 - [ ] 6.2 CAI-5140 A transport drop shorter than the measured threshold that reconnects cleanly never shows in Cairn Web (depends on: 6.1). Waits: One day of reports from 6.1 sets the threshold.
 - [x] 6.3 CAI-7642 The host writes one line when a page's connection ends: code, reason, who closed it, age and browser
 
@@ -28,7 +28,7 @@ Moving agents between machines, and agents that report their own state, wait for
 - [ ] 7.10 CAI-7678 OPS (no PR): an agent that stopped on an API error goes on by itself, shown on the host and one other machine (depends on: 7.8, 7.9, 7.13)
 - [ ] 7.11 CAI-7679 Cairn looks at every agent for the usual reasons to stand still, fixes what has a fixed cure, and names the rest (depends on: 7.13)
 - [x] 7.12 CAI-7733 The host lets an agent that stopped on an API error go on, with saved tries, when the setting is on (depends on: 7.7)
-- [ ] 7.13 CAI-7734 One notice says that an agent stands still after an API error, to its orchestrator, its director or the operator (depends on: 7.12)
+- [x] 7.13 CAI-7734 One notice says that an agent stands still after an API error, to its orchestrator, its director or the operator (depends on: 7.12)
 
 ## 9. A Gemini agent comes back in its own pane and conversation
 
@@ -41,7 +41,7 @@ Moving agents between machines, and agents that report their own state, wait for
 
 ## 11. Every agent that has ended can be started again from the page
 
-- [ ] 11.1 CAI-7809 An agent started by command without a ticket, an orchestrator for example, shows in "Recently closed" and can be started again from there
+- [x] 11.1 CAI-7809 An agent started by command without a ticket, an orchestrator for example, shows in "Recently closed" and can be started again from there
 
 ## Keel
 
@@ -51,7 +51,7 @@ Moving agents between machines, and agents that report their own state, wait for
   "tasks": [
     { "task": "1.1", "ticket": "CAI-4162", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "4.13", "ticket": "CAI-4628", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "6.1", "ticket": "CAI-5138", "noPr": null, "dependsOn": [], "waitsFor": "One real report has been read on the host; the code is merged.", "complexity": "standard", "gate": "none" },
+    { "task": "6.1", "ticket": "CAI-5138", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-5140", "noPr": null, "dependsOn": ["6.1"], "waitsFor": "One day of reports from 6.1 sets the threshold.", "complexity": "standard", "gate": "none" },
     { "task": "6.3", "ticket": "CAI-7642", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.4", "ticket": "CAI-7680", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },

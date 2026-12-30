@@ -454,12 +454,17 @@ void test("history keeps the established review identities and leaves research o
 });
 
 void test("the host's own review read is refused from a connector and from a command, and reaches the data host only from the sidecar", () => {
-  const operation = { name: "host_reviews", arguments: { pullRequests: [{ repository: "owner/repo", number: 7 }] } };
-  const text = JSON.stringify(operation);
-  assert.deepEqual([parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation })), parseReviewRequest(text), parseLocalReviewHistoryOperation(text)],
-    [undefined, undefined, undefined]);
-  const serve = { ...reviewRequest, type: "connector.review-history.serve", callerNodeId: "host", operation };
-  assert.deepEqual(parseReviewHistorySidecarFrame(JSON.stringify(serve)), serve);
+  const pull = { repository: "owner/repo", number: 7 };
+  for (const operation of [
+    { name: "host_reviews", arguments: { pullRequests: [pull] } },
+    { name: "host_merge_reviews", arguments: { pullRequests: [{ ...pull, head: "a".repeat(40), targetBranch: "main" }] } },
+  ]) {
+    const text = JSON.stringify(operation);
+    assert.deepEqual([parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation })), parseReviewRequest(text), parseLocalReviewHistoryOperation(text)],
+      [undefined, undefined, undefined]);
+    const serve = { ...reviewRequest, type: "connector.review-history.serve", callerNodeId: "host", operation };
+    assert.deepEqual(parseReviewHistorySidecarFrame(JSON.stringify(serve)), serve);
+  }
 });
 
 void test("the host's rename link is refused from a connector and from a command, and reaches the data host only from the sidecar", () => {

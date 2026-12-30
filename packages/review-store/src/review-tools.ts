@@ -11,7 +11,7 @@ import { AmbiguousRepoError } from "./repo-key.ts";
 import { roundKey } from "./round/payload.ts";
 import type { RepositoryLinkChange, RepositoryLinkResult } from "./repository-links.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
-import { approachRecordInput, riskWrongInput, repositoryLinkInput, backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, findingsRecordInput, MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, noPanelInput, panelRunInput, panelRunReadInput, panelSetUpInput, queryInput, repairRecordInput, repairStartInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
+import { approachRecordInput, riskWrongInput, repositoryLinkInput, backfillInput, backfillMode, dispositionInput, dispositionQueryInput, familyLabelsInput, findingsRecordInput, MAX_REVIEWS_PULL_REQUESTS, MAX_REVIEWS_TICKETS, mergeReviewsInput, noPanelInput, panelRunInput, panelRunReadInput, panelSetUpInput, queryInput, repairRecordInput, repairStartInput, reviewDateError, recurrenceInput, reportInput, reviewsInput, roundInput, scorecardInput, scorecardVerifyInput } from "@cairn/contract/review-history-tools";
 import { LEGACY_SCORECARD_PATHS, parseLegacyScorecards, type LegacyScorecardSource } from "./legacy-scorecards/parser.ts";
 import { analyzeLegacySupersession, type LegacyPreviewBaseline } from "./legacy-supersession.ts";
 import { planRunningTotals, SCORECARD_LIVE_PATH } from "./scorecard-markdown.ts";
@@ -160,6 +160,8 @@ export function dispatchReviewHistoryTool(
           : asked.tickets.length > MAX_REVIEWS_TICKETS
             ? toolError("TOO_MANY_TICKETS", `${asked.tickets.length} tickets asked for, at most ${MAX_REVIEWS_TICKETS} allowed`)
             : toolResult(store.queryLastReviews(asked)));
+      case "host_merge_reviews":
+        return withInput(mergeReviewsInput, input, (asked) => toolResult(store.queryMergeReviews(asked)));
       case "host_repository_link":
         return withInput(repositoryLinkInput, input, (change) => {
           if (store.changeRepositoryLink === undefined) return { outcome: "denied", reason: "operation-denied" };

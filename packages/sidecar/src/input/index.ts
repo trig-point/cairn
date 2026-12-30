@@ -53,7 +53,7 @@ import {
 } from "@cairn/contract";
 import { codexPasteMarker, codexRuledBox, codexRuledDraftRows } from "../codex-composer.ts";
 import type { DaemonAdmissionVerdict } from "../daemon/admission.ts";
-import { readAgentInputLine, readComposer } from "@cairn/connector";
+import { readAgentInputLine, readComposer, readStrictInputLine } from "@cairn/connector";
 import { claudeFooterIndex } from "../claude-footer.ts";
 import type { DeliveryClaim, DeliveryRecord, SentImageRow, SentImageStore } from "../sent-images.ts";
 import { PANE_UNREAD_TEXT, PromptAttachmentRefusal, SLASH_ATTACHMENT_TEXT } from "./prompt-attachment-refusal.ts";
@@ -201,7 +201,7 @@ export interface DaemonInputPort {
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean;
       delivery?: SessionPromptMessage["delivery"]; requireIdleEmpty?: IdleEmptyPrompt;
-      requireFailedTurn?: FailedTurn }>,
+      requireFailedTurn?: FailedTurn; respectDraft?: boolean }>,
   ): Promise<void>;
 }
 
@@ -366,6 +366,7 @@ type SessionPromptContext = Readonly<{
   idleEmpty?: IdleEmptyPrompt | undefined;
   /** A sidecar-written notice is typed whatever the input line holds. */
   notice?: boolean | undefined;
+  respectDraft?: boolean | undefined;
   onLineOccupied?: (() => void) | undefined;
   /** A retry's check: the machine types only if this failed turn is still the last one. */
   failedTurn?: FailedTurn | undefined;
@@ -1132,7 +1133,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     onPromptNotTyped?: (composerBusy: boolean, refusal?: string) => void,
-    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "onLineOccupied" | "senderLine" | "submissionProof" | "failedTurn"> & { observeWireSend?: boolean } = {},
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "respectDraft" | "onLineOccupied" | "senderLine" | "submissionProof" | "failedTurn"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;
     const refusal = sessionDeliveryRefusal(message, deliveryText);
@@ -1183,16 +1184,19 @@ export class SessionInputHandler {
    */
   public async occupiedLine(
     { nodeId, sessionId, occurrenceId }: OccurrenceTarget & Readonly<{ sessionId: string }>,
-    { whileWorking = false, atRest = false }: Readonly<{ whileWorking?: boolean; atRest?: boolean }> = {},
+    { whileWorking = false, atRest = false, strict = false }: Readonly<{ whileWorking?: boolean; atRest?: boolean; strict?: boolean }> = {},
   ): Promise<string | undefined> {
     const session = this.#locateSessionPane(nodeId, sessionId, occurrenceId);
-    if (this.#readScreen === undefined || this.#occupiedLineReason === undefined) return undefined;
+    if (this.#readScreen === undefined || this.#occupiedLineReason === undefined) return strict ? PANE_UNREAD_TEXT : undefined;
     if (session === undefined) return PANE_UNREAD_TEXT;
     const agent = this.#occupantOf(nodeId, session.occurrenceId);
     const working = agent?.agentStatus === "working";
-    if (working && !whileWorking) return undefined;
+    if (working && !whileWorking && !strict) return undefined;
     try {
-      return this.#occupiedLineReason(await this.#readScreen(nodeId, session.paneId), supportedAgentKindFor(agent?.agentKind), working, atRest);
+      const screen = await this.#readScreen(nodeId, session.paneId);
+      const kind = supportedAgentKindFor(agent?.agentKind);
+      if (strict) return readStrictInputLine(kind, screen).state === "empty" ? undefined : "Input line is occupied or unreadable";
+      return this.#occupiedLineReason(screen, kind, working, atRest);
     } catch (failure: unknown) {
       return `${PANE_UNREAD_TEXT}: ${describeFailure(failure)}`;
     }
@@ -1218,11 +1222,11 @@ export class SessionInputHandler {
   /** The last step before a write that is not the operator's: the refusal, with nothing typed, or undefined to type. */
   async #refuseOccupiedLine(
     message: SessionInputMessage | SessionKeysMessage | SessionPromptMessage, paneId: string, operationName: string,
-    checked: boolean, prompt?: Pick<SessionPromptContext, "notice" | "idleEmpty" | "onLineOccupied">,
+    checked: boolean, prompt?: Pick<SessionPromptContext, "notice" | "idleEmpty" | "onLineOccupied" | "respectDraft">,
   ): Promise<ErrorMessage | undefined> {
     // The connector's strict read is the only screen check a command takes.
     if (!checked || prompt?.notice === true || prompt?.idleEmpty !== undefined) return undefined;
-    const reason = await this.occupiedLine(message);
+    const reason = await this.occupiedLine(message, { strict: prompt?.respectDraft === true });
     if (reason === undefined) return undefined;
     prompt?.onLineOccupied?.();
     return createError(message.requestId, "operator-session-required",
@@ -2269,7 +2273,7 @@ export class SessionInputHandler {
     admission: InputAdmission,
     admissionValidator: InputAdmissionValidator,
     baselineCount: number | undefined,
-    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, onLineOccupied, senderLine, submissionProof, failedTurn }: SessionPromptContext,
+    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, respectDraft, onLineOccupied, senderLine, submissionProof, failedTurn }: SessionPromptContext,
     occurrenceId: string | undefined,
     baselineNote?: string,
   ): Promise<ServerMessage> {
@@ -2300,7 +2304,8 @@ export class SessionInputHandler {
         return createError(message.requestId, "internal", "Prompt not typed: the sender could not be recorded");
       }
       if (claim !== undefined) imagesSaved = await this.#saveSentImages(message, admission.origin, claim);
-      const occupied = await this.#refuseOccupiedLine(message, admission.paneId, "prompt", admission.origin !== "operator", { notice, idleEmpty, onLineOccupied });
+      const occupied = await this.#refuseOccupiedLine(message, admission.paneId, "prompt", admission.origin !== "operator",
+        { notice, idleEmpty, onLineOccupied, respectDraft });
       if (occupied !== undefined) return occupied;
       const writeIssuedAt = this.#now();
       watch.markWriteIssued();
@@ -2311,6 +2316,7 @@ export class SessionInputHandler {
         ...(message.delivery === undefined ? {} : { delivery: message.delivery }),
         ...(askImages ? { requireImageSubmission: true } : {}),
         ...(failedTurn === undefined ? {} : { requireFailedTurn: failedTurn }),
+        ...(respectDraft ? { respectDraft } : {}),
       };
       try {
         onPromptWriteIssued?.();

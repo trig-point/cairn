@@ -9,7 +9,7 @@ import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
 import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
-import { commitRunPullRequestsByKey, countHead, pullRequestRunKeys } from "./panel-runs.ts";
+import { commitRunPullRequestsByKey, countHead, countStoredRuns, pullRequestRunKeys } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
@@ -73,6 +73,9 @@ function seatTimes(database: DatabaseSync): Times {
 }
 
 type Row = { round_key: string; correlation_id: string; repo: string; target_ref: string; recorded_at: string; pr: unknown; result: unknown; supersedes_round_key: string | null };
+type RoundPayloads = Map<string, { payload_json: string; reviewed: number }>;
+const roundPayloadFields = `json_remove(payload_json, '$.census') AS payload_json, EXISTS (SELECT 1 FROM review_seat AS seat WHERE seat.round_key = round.round_key
+  AND seat.outcome_status = 'reviewed' AND instr(seat.seat_id, '${callerSeat}') <> 1) AS reviewed`;
 
 /** Starts the label of a round that the review-bot sweep wrote. */
 const sweepLabel = "backfill:";
@@ -80,13 +83,38 @@ const sweepLabel = "backfill:";
 const panelRoundsOf = `AND round.repo IN (SELECT value FROM json_each(?)) AND instr(round.correlation_id, '${sweepLabel}') <> 1`;
 
 /** Every round that counts, or only the panel rounds of the given repository spellings, read without its payload's review texts. */
-function readRounds(database: DatabaseSync, times: Times, spellings?: readonly string[]): ReportRound[] {
+type RoundScope = { commits: readonly string[] } | { numbers: readonly number[]; runKeys: ReadonlySet<string>; linked: Set<string> };
+const roundHasRun = `EXISTS (SELECT 1 FROM json_each(payload_json, '$.runs') AS run
+  WHERE json_array(json_extract(run.value, '$.machine'), json_extract(run.value, '$.runId')) IN (SELECT value FROM json_each(?)))`;
+
+function roundScope(scope: RoundScope | undefined): { where: string; args: string[] } {
+  if (scope === undefined) return { where: "", args: [] };
+  if ("commits" in scope) {
+    const commits = JSON.stringify(scope.commits);
+    return { where: "AND (target_ref IN (SELECT value FROM json_each(?)) OR substr(target_ref, -40) IN (SELECT value FROM json_each(?)))", args: [commits, commits] };
+  }
+  const numbers = JSON.stringify(scope.numbers);
+  return { where: `AND (json_extract(payload_json, '$.pr') IN (SELECT value FROM json_each(?))
+    OR (json_extract(payload_json, '$.pr') IS NULL AND (supersedes_round_key IS NOT NULL
+      OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(correlation_id, CAST(value AS TEXT)) > 0)
+      OR ${roundHasRun})))`,
+    args: [numbers, numbers, JSON.stringify([...scope.runKeys])] };
+}
+
+function readRounds(database: DatabaseSync, times: Times, spellings?: readonly string[], payloads?: RoundPayloads, scope?: RoundScope): ReportRound[] {
   const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
+  const { where, args } = roundScope(scope);
+  const prScope = scope !== undefined && "linked" in scope ? scope : undefined;
   const rows = database.prepare(`SELECT round_key, correlation_id, repo, target_ref, recorded_at, supersedes_round_key,
       json_extract(payload_json, '$.pr') AS pr, json_extract(payload_json, '$.roundVerdict') AS result
-    FROM review_round round WHERE ${activeReviewRoundClause("round")} ${spellings === undefined ? "" : panelRoundsOf}`)
-    .all(...spellings === undefined ? [] : [JSON.stringify(spellings)]) as Row[];
+      ${payloads === undefined ? "" : `, ${roundPayloadFields}`}
+      ${prScope === undefined ? "" : `, ${roundHasRun} AS linked`}
+    FROM review_round round WHERE ${activeReviewRoundClause("round")} ${spellings === undefined ? "" : panelRoundsOf}
+    ${where}`).all(...prScope === undefined ? [] : [JSON.stringify([...prScope.runKeys])],
+    ...spellings === undefined ? [] : [JSON.stringify(spellings)], ...args) as (Row & { payload_json: string; reviewed: number; linked?: number })[];
   return rows.map((row) => {
+    payloads?.set(row.round_key, row);
+    if (row.linked === 1) prScope?.linked.add(row.round_key);
     const first = times.get(row.round_key)?.first;
     if (row.result !== null && !roundVerdicts.has(row.result)) throw new Error("Review round contains an invalid round verdict");
     return {
@@ -269,14 +297,17 @@ function readAskedRounds(database: DatabaseSync, pullRequests: ReviewsInput["pul
   const spellings = new Map([...new Set(pullRequests.map(({ repository }) => repository))].map((repository) => [repository, selectRepo(database, repository)]));
   const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
   const keyOf = (repo: string | undefined, pr: number | null) => JSON.stringify([repo, pr]);
-  const times = seatTimes(database);
-  const rounds = readRounds(database, times, [...new Set([...spellings.values()].flat())])
-    .map(completeCorrection(database, times, display)).sort(inOrder);
+  const rounds = roundsForRepositories(database, [...new Set([...spellings.values()].flat())], display);
   const byPullRequest = Map.groupBy(rounds, (round) => keyOf(round.repo, round.pr));
   return { rounds, asked: pullRequests.map(({ repository, number }) => {
     const [stored] = spellings.get(repository) ?? [];
     return { repository, number, own: stored === undefined ? null : byPullRequest.get(keyOf(display.get(stored), number)) ?? [] };
   }) };
+}
+
+function roundsForRepositories(database: DatabaseSync, spellings: readonly string[], display: ReadonlyMap<string, string>, payloads?: RoundPayloads, scope?: RoundScope) {
+  const times = seatTimes(database);
+  return readRounds(database, times, spellings, payloads, scope).map(completeCorrection(database, times, display)).sort(inOrder);
 }
 
 export type PullRequestRound = Readonly<{
@@ -286,40 +317,45 @@ export type PullRequestRound = Readonly<{
   at: number;
   recordedAt: string;
   payload: Record<string, unknown>;
+  result: RoundVerdict | null;
+  reviewed: boolean;
 }>;
 
 function loadRoundPayloads(database: DatabaseSync, rounds: readonly ReportRound[]): PullRequestRound[] {
   if (rounds.length === 0) return [];
-  const rows = database.prepare("SELECT round_key, payload_json FROM review_round WHERE round_key IN (SELECT value FROM json_each(?))")
-    .all(JSON.stringify(rounds.map(({ key }) => key))) as { round_key: string; payload_json: string }[];
-  const payloads = new Map(rows.map(({ round_key, payload_json }) => [round_key, JSON.parse(payload_json) as Record<string, unknown>]));
+  const rows = database.prepare(`SELECT round_key, ${roundPayloadFields}
+      FROM review_round AS round WHERE round_key IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(rounds.map(({ key }) => key))) as { round_key: string; payload_json: string; reviewed: number }[];
+  return withRoundPayloads(rounds, new Map(rows.map((row) => [row.round_key, row])));
+}
+
+function withRoundPayloads(rounds: readonly ReportRound[], payloads: RoundPayloads): PullRequestRound[] {
   return rounds.map((round) => ({
-    key: round.key, commit: commitOf(round.commit), pr: round.pr, at: round.at, recordedAt: round.recordedAt,
-    payload: payloads.get(round.key)!,
+    key: round.key, commit: commitOf(round.commit), pr: round.pr, at: round.at, recordedAt: round.recordedAt, result: round.result,
+    payload: JSON.parse(payloads.get(round.key)!.payload_json) as Record<string, unknown>, reviewed: payloads.get(round.key)!.reviewed === 1,
   }));
 }
 
-function payloadRunKeys(payload: Record<string, unknown>): string[] {
+export function payloadRunKeys(payload: Record<string, unknown>): string[] {
   const rawRuns = payload.runs;
   if (!Array.isArray(rawRuns)) return [];
   return (rawRuns as readonly { machine: string; runId: string }[]).map(({ machine, runId }) => JSON.stringify([machine, runId]));
 }
 
-/** Active panel rounds of one pull request (including unnamed rounds whose stored runs name it, and every active round on `extraCommit`), oldest first. */
-export function readPullRequestRounds(database: DatabaseSync, repository: string, pr: number, extraCommit?: string): PullRequestRound[] {
-  const { rounds, asked } = readAskedRounds(database, [{ repository, number: pr }]);
-  const own = asked[0]?.own ?? [];
-  const seen = new Set(own.map(({ key }) => key));
-  const runKeys = pullRequestRunKeys(database, repository, pr);
-  const headRounds = extraCommit === undefined ? []
-    : rounds.filter((round) => commitOf(round.commit) === extraCommit && !seen.has(round.key));
-  for (const round of headRounds) seen.add(round.key);
-  const unnamed = runKeys.size === 0 ? [] : rounds.filter((round) => round.pr === null && !seen.has(round.key));
-  const loaded = loadRoundPayloads(database, [...own, ...headRounds, ...unnamed]);
-  const unnamedKeys = new Set(unnamed.map(({ key }) => key));
-  const kept = loaded.filter((round) => !unnamedKeys.has(round.key) || payloadRunKeys(round.payload).some((key) => runKeys.has(key)));
-  const order = new Map(rounds.map(({ key }, index) => [key, index]));
-  return kept.sort((left, right) => (order.get(left.key) ?? 0) - (order.get(right.key) ?? 0));
+export function readRepositoryRounds(database: DatabaseSync, spellings: readonly string[], commits: readonly string[]): PullRequestRound[] {
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
+  const payloads: RoundPayloads = new Map();
+  return withRoundPayloads(roundsForRepositories(database, spellings, display, payloads, { commits }), payloads);
+}
+
+/** Commit refs of active rounds, including unnamed rounds whose stored runs name a requested pull request. */
+export function readPullRequestRounds(database: DatabaseSync, repository: string, numbers: readonly number[]): string[] {
+  const runKeys = pullRequestRunKeys(database, repository, numbers);
+  const names = selectRepo(database, repository);
+  const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
+  const linked = new Set<string>();
+  return roundsForRepositories(database, names, display, undefined, { numbers, runKeys, linked })
+    .filter(({ key, pr }) => pr === null ? linked.has(key) : numbers.includes(pr)).map(({ commit }) => commitOf(commit));
 }
 
 /** Active panel rounds on one commit, oldest first, with their resolved pull request numbers. */
@@ -403,16 +439,32 @@ function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead
     counted = countHead(database, { repository: asked.repository, head: commit, targetBranch: asked.targetBranch }, required);
     if (!counted.stored) return last;
   }
-  const { count, at, unjudged } = counted;
-  if (count.result === "not-read") throw new Error(count.missing.join("; "));
+  const { at } = counted;
   const readAt = at ?? (commit === asked.head ? exact?.at : undefined);
   if (readAt === undefined) return last;
-  const findings = openFindings(counted.rounds.flatMap((round) => round.findings ?? []),
-    counted.rounds.length > 0 && counted.rounds.every((round) => round.findings !== null));
+  return countedReviewRound(counted, commit, readAt, rounds, commit === asked.head ? exact?.number ?? rounds : last?.number ?? rounds,
+    asked.targetBranch !== undefined);
+}
+
+function countedReviewRound({ count, unjudged, rounds: counted }: ReturnType<typeof countStoredRuns>, commit: string, at: string, rounds: number, number: number,
+  showBranch = true): ReviewRound {
+  if (count.result === "not-read") throw new Error(count.missing.join("; "));
+  const findings = openFindings(counted.flatMap((round) => round.findings ?? []),
+    counted.length > 0 && counted.every((round) => round.findings !== null));
   const lacking = count.result === "no-result" || count.result === "findings-not-recorded"
     ? count.missing.slice(0, REVIEW_MISSING_LIMITS.entries).map((entry) => entry.slice(0, REVIEW_MISSING_LIMITS.characters)) : undefined;
   // A review no round names yet counts as the next one, so that the number is never 0.
-  return { number: Math.max(1, unjudged ? rounds + 1 : (commit === asked.head ? exact?.number ?? rounds : last?.number ?? rounds)), result: COUNTED_ROUND_RESULTS[count.result], commit,
-    at: readAt, ...findings, ...(lacking && { missing: lacking }),
-    ...(asked.targetBranch !== undefined && count.targetBranch !== undefined && { targetBranch: count.targetBranch }) };
+  return { number: Math.max(1, unjudged ? rounds + 1 : number), result: COUNTED_ROUND_RESULTS[count.result], commit,
+    at, ...findings, ...(lacking && { missing: lacking }), ...(showBranch && count.targetBranch !== undefined && { targetBranch: count.targetBranch }) };
+}
+
+export function mergeDisplayRound(rounds: readonly PullRequestRound[], head: string, counted: ReturnType<typeof countStoredRuns>): ReviewRound | null {
+  const index = rounds.findLastIndex(({ commit }) => commit === head);
+  if (counted.at !== undefined) return countedReviewRound(counted, head, counted.at, rounds.length, index < 0 ? rounds.length : index + 1);
+  const position = index < 0 ? rounds.length - 1 : index;
+  const round = rounds[position];
+  if (round === undefined) return null;
+  const { findings } = round.payload;
+  return { number: position + 1, result: round.result ?? "not-recorded", commit: round.commit, at: new Date(round.at).toISOString(),
+    ...openFindings(storedFindingMarks.parse(findings ?? []), findings !== undefined && round.reviewed && round.result !== null) };
 }

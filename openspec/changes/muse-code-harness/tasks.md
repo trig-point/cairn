@@ -17,23 +17,24 @@ Rows are in the order of the work. Every ticket names the merged Gemini, Codex o
 - [x] 2.4 CAI-7421 When a Mac is the host, its own Muse agents also show their conversation (depends on: 2.1)
 - [ ] 2.5 CAI-7839 After a connector restart, a Muse row shows the right conversation from the first moment (depends on: 2.4)
   - Waits for its trigger: somebody was misled by a wrong or missing conversation right after a connector restart.
-- [ ] 2.6 CAI-7846 A Muse agent in any permission mode gets its first brief (depends on: 2.1)
+- [x] 2.6 CAI-7846 A Muse agent in any permission mode gets its first brief (depends on: 2.1)
+- [ ] 2.7 CAI-7931 cairn lane start --kind muse fails on a Mac with "retained session not found: session <id> has no saved log" (depends on: 2.1)
 
 ## 3. A Muse agent starts, returns and switches like the others
 
-- [ ] 3.1 CAI-7418 A Muse agent on a Mac can start in bypass and shows the Bypass mark (depends on: 2.1, 2.4)
+- [x] 3.1 CAI-7418 A Muse agent on a Mac can start in bypass and shows the Bypass mark (depends on: 2.1, 2.4)
 - [x] 3.2 CAI-7318 Cairn shows a Muse agent's model and effort, offers the machine's models and keeps both for a resume (depends on: 1.4, 2.1)
-- [ ] 3.3 CAI-7316 Cairn chooses the machine for a Muse lane (depends on: 2.1)
+- [x] 3.3 CAI-7316 Cairn chooses the machine for a Muse lane (depends on: 2.1)
 - [ ] 3.4 CAI-7317 Muse agents come back with their conversation after Herdr restarts (depends on: 2.1)
 - [ ] 3.5 CAI-7319 The permission mode of a running Muse agent can be switched (depends on: 2.1)
-- [ ] 3.6 CAI-7850 A Muse agent can be started as an orchestrator too
+- [x] 3.6 CAI-7850 A Muse agent can be started as an orchestrator too
 
 ## 4. A Muse agent's chat, questions and forms on the page
 
 - [x] 4.1 CAI-2676 The chat shows a Muse agent's conversation (depends on: 1.1)
 - [x] 4.2 CAI-2677 The spawn form, past conversations and command list offer Muse (depends on: 4.1, 1.2, 2.1)
 - [x] 4.3 CAI-2678 Muse chat shows full tool output on request (depends on: 4.1)
-- [ ] 4.5 CAI-7810 Past Muse conversations are listed on the page and can be resumed, as for Gemini (depends on: 4.1, 2.1)
+- [x] 4.5 CAI-7810 Past Muse conversations are listed on the page and can be resumed, as for Gemini (depends on: 4.1, 2.1)
 
 ## Keel
 
@@ -51,6 +52,7 @@ Rows are in the order of the work. Every ticket names the merged Gemini, Codex o
     { "task": "2.4", "ticket": "CAI-7421", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
     { "task": "2.5", "ticket": "CAI-7839", "noPr": null, "dependsOn": ["2.4"], "waitsFor": "Its trigger: somebody was misled by a wrong or missing conversation right after a connector restart.", "complexity": "standard", "gate": "none" },
     { "task": "2.6", "ticket": "CAI-7846", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
+    { "task": "2.7", "ticket": "CAI-7931", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-7418", "noPr": null, "dependsOn": ["2.1", "2.4"], "complexity": "judgment", "gate": "none" },
     { "task": "3.2", "ticket": "CAI-7318", "noPr": null, "dependsOn": ["1.4", "2.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.3", "ticket": "CAI-7316", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },

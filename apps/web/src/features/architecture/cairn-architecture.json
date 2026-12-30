@@ -644,7 +644,7 @@
       "name": "Input and prompts",
       "technology": "TypeScript",
       "description": "Delivers keystrokes and prompts to a pane and watches that they landed.",
-      "details": "Typed text, keys and prompts pass through this handler, queued per session. It refuses stale lease epochs and empty or oversized input, claims a page prompt's ID before saving images, and holds prompts briefly after a reconnect. Queued delivery settles on prompt.delivered without a turn-start wait; otherwise it reads the pane for text, watches the agent start work and reports accepted, pending or unconfirmed, since some screens never echo text. It runs Cancel. The host asks for a handoff, checks the confirmation and sends Compact. When switched on, it prompts an agent stopped by an API error.",
+      "details": "Queues text, keys and prompts per session, checks the input lease, and tracks delivery. It supports Cancel, Compact, and image attachments. When API error retries are enabled, Cairn saves the retry count and whether it told the manager or opened an operator ask. The connector can check the notice receiver's input line again right before typing. Confirmed operator input and submitted question answers end the saved stop.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -781,7 +781,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, outside plan tickets, approach requirements and initiatives. Follows renamed repos. Stores PR bases, rounds, no-review decisions, approach checks, review tokens, merges, checks and ready waits. Reads PRs fresh. Machines give build tokens. Loopback listener checks webhooks; tracked ones trigger reads. Settings manages connections. Director adds projects, initiatives, sets orchestrators and board settings; stores next steps, PR agents, end reasons, ready orders, commits. Naming an orchestrator saves its role if unset and notifies it. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, outside plan tickets, approach requirements and initiatives. Follows renamed repos. Stores PR bases, rounds, no-review decisions, approach checks, review tokens, merges, checks and ready waits. Fresh PR reads report merge readiness. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Director adds projects and initiatives and sets orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Saves unset orchestrator roles and notifies them. Marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1580,7 +1580,7 @@
       "from": "sidecar-input",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Counts retries after API errors",
+      "label": "Saves API error retries and notices",
       "pointers": [
         {
           "path": "packages/sidecar/src/api-error-retries.ts",

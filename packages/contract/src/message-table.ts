@@ -139,21 +139,19 @@ const pullFactField = (value: FieldDefinition): FieldDefinition => ({
   },
 });
 
-const pullJudgedCheckList: FieldTable = {
-  checks: {
-    kind: "array",
-    items: {
-      kind: "object",
-      fields: {
-        name: { kind: "string", minLength: 1 },
-        app: { kind: "integer", min: 1, nullable: true },
-        answer: { kind: "enum", values: REQUIRED_CHECK_ANSWERS },
-        reason: { kind: "string", minLength: 1, optional: true },
-        checkRun: { kind: "integer", min: 1, optional: true },
-        workflowRun: { kind: "integer", min: 1, optional: true },
-      },
-    },
+const pullJudgedCheck = {
+  kind: "object",
+  fields: {
+    name: { kind: "string", minLength: 1 },
+    app: { kind: "integer", min: 1, nullable: true },
+    answer: { kind: "enum", values: REQUIRED_CHECK_ANSWERS },
+    reason: { kind: "string", minLength: 1, optional: true },
+    checkRun: { kind: "integer", min: 1, optional: true },
+    workflowRun: { kind: "integer", min: 1, optional: true },
   },
+} as const satisfies FieldDefinition;
+const pullJudgedCheckList: FieldTable = {
+  checks: { kind: "array", items: pullJudgedCheck },
   inQueue: { kind: "literal", value: true, optional: true },
 };
 
@@ -174,7 +172,7 @@ const pullChecksField: FieldDefinition = {
   discriminator: "answer",
   variants: {
     conflict: {},
-    "nothing-required": { inQueue: { kind: "literal", value: true, optional: true } },
+    "nothing-required": { inQueue: { kind: "literal", value: true, optional: true }, conflictUnknown: { kind: "literal", value: true, optional: true } },
     failed: pullJudgedCheckList,
     "not-read": pullJudgedCheckList,
     running: pullJudgedCheckList,
@@ -282,6 +280,45 @@ export function usageRequestId(value: unknown): string | undefined {
 
 const nodeIdField = { kind: "string", minLength: 1 } as const;
 const nonEmptyStringField = { kind: "string", minLength: 1 } as const;
+const optionalTextField = { ...nonEmptyStringField, optional: true } as const;
+const mergeRunFields = { machine: nonEmptyStringField, runId: nonEmptyStringField, commit: nonEmptyStringField } as const;
+const mergeFindingFields = {
+  commit: nonEmptyStringField, round: nonEmptyStringField, id: nonEmptyStringField, summary: nonEmptyStringField,
+  critical: { kind: "boolean", optional: true },
+  touches: { kind: "array", items: { kind: "enum", values: REVIEW_TOUCHES }, optional: true },
+  ticket: optionalTextField, ground: optionalTextField,
+} as const;
+const pullMayMergeField = {
+  kind: "object",
+  fields: {
+    answer: { kind: "enum", values: ["may-merge", "waits"] },
+    ruleVersion: { kind: "integer", min: 1 },
+    factsAt: nonEmptyStringField,
+    watchingOnly: { kind: "literal", value: true },
+    note: nonEmptyStringField,
+    reasons: { kind: "array", items: { kind: "object", fields: {
+      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check"] },
+      missing: nonEmptyStringField,
+      owner: { kind: "enum", values: ["pull-request-agent", "orchestrator", "github-ci"] },
+      check: { ...pullJudgedCheck, optional: true },
+      reviewed: optionalTextField,
+      findings: { kind: "array", items: { kind: "object", fields: mergeFindingFields }, optional: true },
+      openHolds: { kind: "array", items: { kind: "object", fields: { ...mergeRunFields, reviewer: nonEmptyStringField } }, optional: true },
+      unrecordedRuns: { kind: "array", items: { kind: "object", fields: mergeRunFields }, optional: true },
+      repair: { kind: "object", optional: true, fields: {
+        result: { kind: "enum", values: ["pass", "fail", "not-checked", "not-read", "not-needed"] },
+        cause: optionalTextField, pr: { kind: "integer", min: 1 }, head: nonEmptyStringField,
+        targetBranch: nonEmptyStringField, reviewDigest: optionalTextField,
+      } },
+    } } },
+    declaredWrong: { kind: "array", items: { kind: "object", fields: {
+      ...mergeFindingFields, by: { ...nonEmptyStringField, nullable: true }, reason: nonEmptyStringField,
+    } } },
+    declinedHolds: { kind: "array", items: { kind: "object", fields: {
+      ...mergeRunFields, reviewer: nonEmptyStringField, reason: nonEmptyStringField, recordedBy: optionalTextField,
+    } } },
+  },
+} as const satisfies FieldDefinition;
 // One shape both ways, so the move program sends the busy entries back untouched.
 const gatewayMoveAgentFields = {
   machine: nonEmptyStringField,
@@ -2273,6 +2310,7 @@ export const wireMessageTable = {
             checks: pullFactField(pullChecksField),
             review: pullFactField(pullReviewField),
             ticket: pullFactField(pullTicketField),
+            mayMerge: pullMayMergeField,
           },
           changed: {
             firstCommit: nonEmptyStringField,
@@ -2535,6 +2573,7 @@ export const wireMessageTable = {
           "directed-crews": {},
           "paid-agents": {},
           machines: {},
+          "move-status": {},
           "board-setting": {},
           "set-board-setting": boardSettingChangeFields,
         },
@@ -2567,6 +2606,18 @@ export const wireMessageTable = {
             paidRecord: { kind: "enum", values: ["unreadable", "unmatched"], optional: true },
           } } } },
           "board-setting": { setting: boardSettingField },
+          "move-status": { reading: { kind: "union", discriminator: "kind", variants: {
+            journal: { id: nonEmptyStringField, direction: { kind: "enum", values: ["forward", "back"] },
+              end: { kind: "enum", values: ["completed", "went-back"], nullable: true },
+              step: { ...nonEmptyStringField, nullable: true }, since: nonEmptyStringField,
+              next: { ...nonEmptyStringField, nullable: true }, reason: { ...nonEmptyStringField, nullable: true },
+              recordProblem: { kind: "object", optional: true, fields: { path: nonEmptyStringField, reason: nonEmptyStringField } } },
+            damaged: { path: nonEmptyStringField, reason: nonEmptyStringField },
+            record: { role: { kind: "enum", values: ["host", "gateways"] }, number: { kind: "integer", min: 1 },
+              machine: nonEmptyStringField, previousMachine: { ...nonEmptyStringField, nullable: true },
+              outcome: { kind: "enum", values: ["open", "started"] }, since: nonEmptyStringField, detail: nonEmptyStringField },
+            none: { detail: nonEmptyStringField },
+          } } },
           machines: { machines: { kind: "array", items: { kind: "object", fields: {
             name: nonEmptyStringField, nodeId: { ...nonEmptyStringField, optional: true }, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
             update: { ...nonEmptyStringField, optional: true }, disk: nonEmptyStringField,
