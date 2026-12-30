@@ -24,6 +24,11 @@ Each task is one Linear ticket in the project "Agent setup cleanup" and lands in
 - [ ] 5.1 CAI-7754: the director and the orchestrators see the usage of every account when they start, and check it before they say that a provider runs out (depends on: 1.3)
   - It changes the same rules file as 1.3, and that file has a word limit. CAI-7753 brings the list of accounts it shows and comes first too. A "blocked by" link in Linear holds this ticket until then.
 
+## 6. Conversation clock and computed merge list
+
+- [ ] 6.1 CAI-7865: agent-config: Claude, Codex and Gemini agents see the current time in their conversation, and the typed-time rule goes
+- [ ] 6.2 CAI-7866: agent-config: a command lists a crew's merged pull requests, the logbook uses it, and the hand-kept merged_log goes
+
 ## Keel
 
 ```json keel
@@ -36,7 +41,9 @@ Each task is one Linear ticket in the project "Agent setup cleanup" and lands in
     { "task": "2.1", "ticket": "CAI-7608", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-7234", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.1", "ticket": "CAI-7644", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "5.1", "ticket": "CAI-7754", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" }
+    { "task": "5.1", "ticket": "CAI-7754", "noPr": null, "dependsOn": ["1.3"], "complexity": "standard", "gate": "none" },
+    { "task": "6.1", "ticket": "CAI-7865", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "6.2", "ticket": "CAI-7866", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" }
   ]
 }
 ```
