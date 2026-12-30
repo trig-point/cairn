@@ -37,6 +37,7 @@ const EXPECTED: readonly [string, readonly string[]][] = [
 	["create_handoff", ["relative_path", "content", "scope", "summary"]],
 	["design_decision", ["action"]],
 	["directed_crews_read", []],
+	["director_agent_stop", ["agent"]],
 	["director_crew_set", ["crew", "action"]],
 	["director_pane_size", ["agent", "action"]],
 	["director_role_set", ["agent", "action"]],
@@ -84,6 +85,7 @@ const HIDDEN_FROM_LANES = [
 	"agents_not_back_dismiss",
 	"agents_not_back_read",
 	"directed_crews_read",
+	"director_agent_stop",
 	"director_crew_set",
 	"director_pane_size",
 	"director_role_set",
@@ -150,8 +152,12 @@ try {
 	const orchestrator = await connectBundle({...environment, CAIRN_AGENT_KIND: "orchestrator"});
 	try {
 		const names = (await orchestrator.listTools()).tools.map(tool => tool.name).sort();
-		assert.deepEqual(names, EXPECTED.map(([name]) => name));
+		assert.deepEqual(names, EXPECTED.map(([name]) => name).filter(name => name !== "director_agent_stop"));
 	} finally { await orchestrator.close(); }
+	const director = await connectBundle({...environment, CAIRN_AGENT_KIND: "director"});
+	try {
+		assert.deepEqual((await director.listTools()).tools.map(tool => tool.name).sort(), EXPECTED.map(([name]) => name));
+	} finally { await director.close(); }
 	const {tools} = await client.listTools();
 	const names = tools.map((tool) => tool.name).sort();
 	report("TOOLS", names);

@@ -3031,6 +3031,7 @@ export type AgentKillMessage = {
   takeover?: boolean | undefined;
   callerPaneId?: string | undefined;
   withLanesLeft?: boolean | undefined;
+  callerScope?: "crew" | undefined;
 };
 
 export type AgentParentSetMessage = {

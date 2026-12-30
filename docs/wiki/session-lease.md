@@ -36,11 +36,19 @@ chat before sending it again.
 A page you have left keeps the agent for at most a minute, or longer while that agent is restarting.
 If `cairn lane stop` reads `Open or restarting in Cairn Web. Retry a minute after that ends.`, do that.
 
-From its own pane, the named director can run `cairn lane stop <agent> [--machine <node>]` to close an
-orchestrator it directs. Add `--with-lanes-left` to proceed if lanes are running or Cairn cannot
-verify that all lanes have stopped. The flag leaves the lanes running. The closed orchestrator
-appears in **Recently closed**.
-If the agent leads a crew by name alone, run `cairn director role set <agent>` before stopping it.
+From its own pane, the named director can close a crew lane or orchestrator with
+`director_agent_stop`. Give the agent's exact name and add `machine` if the name is on several
+machines. Set `withLanesLeft` to skip the fleet-wide running-lanes check when stopping an
+orchestrator you direct. Cairn still needs to read every fleet machine's agent list and the
+orchestrator's own parent chain. If the agent leads a crew by name alone, run
+`cairn director role set <agent>` before stopping it. Closed agents appear in
+**Recently closed**.
+
+When the tool points you to the CLI, run `cairn lane stop <agent> [--machine <node>]` from the
+director's pane. Add `--with-lanes-left` to skip the fleet-wide running-lanes check when stopping an
+orchestrator you direct. Cairn still needs to read every fleet machine's agent list and the
+orchestrator's own parent chain. If Cairn says a close is unconfirmed, check whether the agent is
+still listed before trying again.
 
 A lease also ends when its session leaves the feed: the pane closes, the agent is killed, or a new
 session replaces it in the same pane, for example after `/clear`. The sidecar releases it and

@@ -3356,6 +3356,7 @@ export const wireMessageTable = {
       takeover: { kind: "boolean", optional: true },
       callerPaneId: { ...requiredIdentifier, optional: true },
       withLanesLeft: { kind: "boolean", optional: true },
+      callerScope: { kind: "literal", value: "crew", optional: true },
     },
   },
   "agent.parent.set": {

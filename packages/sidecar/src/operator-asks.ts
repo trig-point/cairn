@@ -18,7 +18,7 @@ import { applyPivotAnswer, DESIGN_DECISION_PIVOTS_SCHEMA, listDesignDecisionSumm
 import { DESIGN_DECISIONS_SCHEMA } from "./design-decision-store.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
 import { UPDATE_RUNS_SCHEMA } from "./machine-update-store.ts";
-import { addCrewByDirector, countingCrews, DIRECTED_CREWS_SCHEMA, directorAddedCrews, readCrewRepositories, removeCrewByDirector,
+import { addCrewByDirector, countingCrews, crewTakenOff, DIRECTED_CREWS_SCHEMA, directorAddedCrews, readCrewRepositories, removeCrewByDirector,
   setCrewByOperator, writeCrewRepositories, type CrewHolders, type DirectorCrewStore } from "./directed-crews.ts";
 import { repositoryNames, type RepositoryNames } from "./repository-names.ts";
 import { askTransaction } from "./ask-transaction.ts";
@@ -350,6 +350,7 @@ type AskDisposition = AskHandler & {
   readDirectorDesignation: () => DirectorDesignation | null;
   onDirectorChange: (listener: (change: DirectorChange) => void) => () => void;
   readDirectedCrews: () => string[];
+  crewTakenOff: (agents: Parameters<typeof crewTakenOff>[1]) => boolean;
   /** Undefined once closed. */
   directorCrews: () => DirectorCrewStore | undefined;
   postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
@@ -825,6 +826,10 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     }
   },
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
+    crewTakenOff: agents => {
+      if (closed) throw new Error("the operator asks store is closed");
+      return crewTakenOff(store(), agents);
+    },
     disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"

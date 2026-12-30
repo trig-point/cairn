@@ -3147,6 +3147,7 @@ export const agentKillSchema = zod.object({
   "takeover": zod.boolean().optional(),
   "callerPaneId": zod.string().min(1).optional(),
   "withLanesLeft": zod.boolean().optional(),
+  "callerScope": zod.literal("crew").optional(),
 }).strip();
 export const agentParentSetSchema = zod.object({
   "type": zod.literal("agent.parent.set"),
