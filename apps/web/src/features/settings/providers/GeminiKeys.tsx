@@ -29,10 +29,12 @@ const views = {
 /** What a send came to. A lost reply reads as not confirmed: the page never infers "Added" or "Removed". */
 export function providerKeyNotice(request: ProviderKeysRequest, result: (ProviderKeysResult & { message?: string }) | undefined,
   reasons: Record<ProviderKeysUnavailable, string>, enrolled?: boolean): string {
-  if (result?.message !== undefined) return result.message;
-  if (enrolled && result?.status === "unavailable" && result.reason === PERSON_CHECK_REFUSED) {
-    return "Device key saved. Provider key save cancelled.";
+  if (enrolled && result?.status === "unavailable") {
+    const refusal = result.message ?? ([PERSON_CHECK_REFUSED, "write-refused"].some(reason => reason === result.reason)
+      ? "Provider key save cancelled." : reasons[result.reason]);
+    return `Device key saved. ${refusal}`;
   }
+  if (result?.message !== undefined) return result.message;
   if (result?.status === "added") return "Added";
   if (result?.status === "removed") return "Removed. Delete the key at OpenAI too";
   if (result?.status !== "unavailable") return "Not confirmed";
@@ -152,7 +154,7 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
       }
       const summary = providerKeyNotice(request, result, view.reasons, check?.enrolled);
       const refused = result?.status === "unavailable" && result.reason === PERSON_CHECK_REFUSED;
-      const extra = refused || result?.message !== undefined ? undefined : check?.notice;
+      const extra = refused || result?.message !== undefined || (check?.enrolled && result?.status === "unavailable") ? undefined : check?.notice;
       setTold(extra === undefined ? summary : `${summary.replace(/\.$/u, "")}. ${extra}`);
       if (refused) return;
       onSent?.();

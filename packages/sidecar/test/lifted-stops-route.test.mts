@@ -11,6 +11,7 @@ import {
   liftedStopsSchema, mergeReasonsLeft, pullRequestStopsSchema, startStopsSwitchSchema, stopSubjectKey, ticketStopsSchema,
   type MergeReason, type StartReason,
 } from "@cairn/contract/lifted-stops";
+import { personDigest } from "../src/person-check-store.ts";
 import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_UNCHANGED } from "@cairn/contract";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
@@ -111,9 +112,13 @@ async function host(context: TestContext, world: World) {
   });
   const disposition = liftedStopsDisposition({ store, starts: startsStub, waitingPullRequests: () => waitingPulls.list(), mayRead: () => true, onError: (error) => diagnostics.push(String(error)) });
   const personCheckPath = join(root, PERSON_CHECK_FILE_NAME);
-  if (world.personKey) await writeFile(personCheckPath, JSON.stringify({ version: 1, everActive: true, keys: [{
-    id: "id", rpId: new URL(ALLOWED_ORIGIN).hostname, publicKey: "key", counter: 0,
-  }], events: [] }));
+  if (world.personKey) {
+    const rpId = new URL(ALLOWED_ORIGIN).hostname;
+    const empty = { version: 1, everActive: false, keys: [], events: [] };
+    await writeFile(personCheckPath, JSON.stringify({ ...empty, web: { [personDigest(rpId)]: {
+      ...empty, everActive: true, keys: [{ id: "id", rpId, publicKey: "key", counter: 0 }],
+    } } }));
+  }
   const sidecar = await startHandshakeTestSidecar(
     { ...config, access: { ...config.access!, operatorEmail: OPERATOR } },
     { accessKeySet: keySet, ...(world.personKey ? { personWebOrigin: ALLOWED_ORIGIN,

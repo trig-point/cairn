@@ -6,6 +6,7 @@ import test from "node:test";
 import { linkDirectory } from "../../../test-support/symlink.mts";
 import { applyState, planState } from "../src/uninstall-state.ts";
 import { ownedLaunchers, stateLayout } from "../src/uninstall-layout.ts";
+import { PERSON_CHECK_WEB_LATCH_PREFIX } from "@cairn/contract";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { resolveProgramRunPath } from "@cairn/contract/program-run";
 
@@ -232,4 +233,19 @@ void test("a linked agy home keeps only Cairn's folder in it, and the rest is st
   const unopened = await plan();
   assert.ok(unopened.remove.includes(connector));
   assert.equal(unopened.kept.filter(kept => kept.path === folder).length, process.platform === "win32" ? 0 : 1);
+});
+
+
+void test("uninstall removes each hostname's person-check latch", async () => {
+  const { root } = await scratch();
+  const environment = { HOME: join(root, "home") };
+  const paths = resolveHostInstallPaths(environment, "local-node");
+  await mkdir(paths.cairnState, { recursive: true });
+  const latches = ["a", "b"].map(value => join(paths.cairnState, PERSON_CHECK_WEB_LATCH_PREFIX + value.repeat(43)));
+  for (const latch of latches) await writeFile(latch, "");
+  const layout = await stateLayout(paths, environment, process.platform, [], process.execPath, [], false, []);
+  const plan = await planState(layout);
+  for (const latch of latches) assert.ok(plan.remove.includes(latch));
+  await applyState(plan.remove, layout.protectedRoots, () => undefined);
+  for (const latch of latches) await assert.rejects(lstat(latch), { code: "ENOENT" });
 });

@@ -3,7 +3,7 @@ import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
 import { HOST_MOVE_VIEW_FILE_NAME } from "./host-move.ts";
-import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME } from "./person-check.ts";
+import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WEB_LATCH_PREFIX, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME } from "./person-check.ts";
 import { LANE_MODEL_SETTINGS_CACHE_PREFIX, LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
@@ -104,6 +104,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
   { name: "local-sign-ins", root: "state", path: LOCAL_SIGN_IN_FILE_NAME, kind: "file", after: "stays" },
+  { name: "web-person-check-latches", root: "state", path: `${PERSON_CHECK_WEB_LATCH_PREFIX}*`, kind: "file", after: "stays", restoreMissingOnly: true, keys: true },
   { name: "local-person-check", root: "state", path: PERSON_CHECK_FILE_NAME, kind: "file", after: "stays", restoreMissingOnly: true, keys: true },
   { name: "github-access", root: "state", path: GITHUB_ACCESS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-apps", root: "state", path: GITHUB_APPS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },

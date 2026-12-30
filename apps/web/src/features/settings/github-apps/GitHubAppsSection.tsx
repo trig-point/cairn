@@ -105,8 +105,9 @@ function GitHubAppsEditor(): React.JSX.Element {
   const request = { cache: "no-store", mode: "same-origin", redirect: "error" } as const;
   const get = async (path: string, signal: AbortSignal) => read(await fetch(path, { ...request, signal }));
   const post = async (change: GitHubAppChange) => {
-    const fields = githubAppChangeSchema.parse(change);
-    const proof = fields.operation === "finish" ? {} : await confirmPersonHeaders(
+    const parsed = githubAppChangeSchema.safeParse(change);
+    const fields = parsed.data;
+    const proof = fields === undefined || fields.operation === "finish" ? {} : await confirmPersonHeaders(
       fields.operation === "begin" ? `Confirm connecting the GitHub app for ${fields.owner}.` : "Confirm removing this GitHub app.",
       CHANGE_GITHUB_APP, fields);
     return read(await fetch(GITHUB_APPS_PATH, {

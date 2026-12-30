@@ -389,7 +389,7 @@ function useAskWrite() {
     let sent = operation;
     if (confirmDecision && operation.action === "answer" && operation.option !== DESIGN_DECISION_KEEP) {
       const text = operation.option === DESIGN_DECISION_END ? "Confirm ending this design decision." : "Confirm changing this design decision.";
-      const check = await confirmPerson(text, END_DESIGN_DECISION, operation);
+      const check = await confirmPerson(text, END_DESIGN_DECISION, operation, true);
       if (check.kind === "cancelled") throw new Error(check.notice);
       if (check.proof !== undefined) sent = { ...operation, personProof: check.proof };
     }

@@ -90,7 +90,9 @@ switch need a web address.
 On a host with a web address, choose **Set up device key** when Cairn says
 there is no active device key. The key works only at that host name and
 activates 24 hours after registration. Until then, choose **Continue** to
-use your sign-in alone.
+use your sign-in alone. Cairn shows when a pending key starts working.
+Canceling a pending web key and recovering a lost web key are tracked
+separately.
 
 ### Local host setup
 

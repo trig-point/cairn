@@ -2,7 +2,7 @@ import { agyAcpFolder } from "@cairn/host-service";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
-import { LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME, SETUP_PROBE_DIRECTORY, VAULT_DIRECTORIES } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WEB_LATCH_PREFIX, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME, SETUP_PROBE_DIRECTORY, VAULT_DIRECTORIES } from "@cairn/contract";
 import { alertStatePath } from "@cairn/connector/yo-adapter";
 import { LEFT_BY_A_RESTORE, UPDATE_NOTICE_FILE_NAME } from "@cairn/contract/host-state-list";
 import { INSTALL_RECEIPT_FILE_NAME } from "@cairn/contract/install-receipt";
@@ -243,7 +243,7 @@ export async function stateLayout(paths: Paths, environment: UninstallEnvironmen
   const entries: StateEntry[] = [
     ...[...STATE_TREES, ...scratch, ...stateNames.filter((name) => name.startsWith("fleet-revocation.json") && KEPT_PICTURES.test(name))].map((name) => ({ path: join(cairnState, name), kind: "tree" as const })),
     ...corpusScratch,
-    ...[...STATE_FILES, ...stateNames.filter((name) => REVOCATION_SIDE_FILE.test(name) || isCutOffWrite(name, [HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_QUESTION_FILE_NAME, MOVE_ANSWER_FILE_NAME, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME]))].map((name) => ({ path: join(cairnState, name), kind: "file" as const })),
+    ...[...STATE_FILES, ...stateNames.filter((name) => name.startsWith(PERSON_CHECK_WEB_LATCH_PREFIX) || REVOCATION_SIDE_FILE.test(name) || isCutOffWrite(name, [HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_QUESTION_FILE_NAME, MOVE_ANSWER_FILE_NAME, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME]))].map((name) => ({ path: join(cairnState, name), kind: "file" as const })),
     ...withJournals("corpus-write-lock.db").map((name) => ({ path: join(accountState, name), kind: "file" as const })),
     ...["review-admission", ...(await directoryNames(accountState)).filter((name) => /^\.review-admission-[A-Za-z0-9]{6}$/u.test(name))]
       .map((name) => ({ path: join(accountState, name), kind: "tree" as const })),

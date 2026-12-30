@@ -3,8 +3,8 @@ import {
   generateAuthenticationOptions, generateRegistrationOptions, verifyAuthenticationResponse, verifyRegistrationResponse,
   type AuthenticationResponseJSON, type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_DAMAGED, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_REPAIR, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
-import { cancelWithRecoveryPermitRevoked, DamagedPersonCheckFile, openPersonCheckStore, personCheckStatus, personDigest, PersonCheckLatchError, type PersonState } from "./person-check-store.ts";
+import { PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_DAMAGED, PERSON_CHECK_REPAIR, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
+import { cancelWithRecoveryPermitRevoked, DamagedPersonCheckFile, openPersonCheckStore, personCheckLatchName, personCheckStatus, personDigest, PersonCheckLatchError, type PersonState } from "./person-check-store.ts";
 
 const CHALLENGE_MS = PERSON_CHECK_CHALLENGE_MS;
 const MAX_CHALLENGES_PER_SIGN_IN = 16;
@@ -45,10 +45,10 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
   const challenges = new Map<string, Challenge>();
   let generation = 0;
   const report = (error: unknown): void => onDiagnostic?.(`Person check failed (${error instanceof Error ? error.name : "unknown error"})`);
-  function run<Result>(operation: (state: PersonState, save: () => Promise<void>) => Promise<Result>) {
+  function run<Result>(operation: (state: PersonState, save: () => Promise<void>, latchDeadline?: number) => Promise<Result>) {
     return withState(operation).catch((error: unknown) => {
       report(error);
-      if (error instanceof PersonCheckLatchError) return { outcome: "unavailable", message: `Restore access to ${PERSON_CHECK_LATCH_FILE_NAME}, then try again.` } as const;
+      if (error instanceof PersonCheckLatchError) return { outcome: "unavailable", message: `Restore access to ${personCheckLatchName(webOrigin === undefined ? undefined : rpId)}, then try again.` } as const;
       return error instanceof DamagedPersonCheckFile ? { ...DAMAGED, message: error.repair ?? DAMAGED.message } : UNAVAILABLE;
     });
   }
@@ -183,7 +183,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     status: (caller: LocalCaller) => run(state => Promise.resolve(caller.live() ? personCheckStatus(state, now()) : REFUSED)),
     question: (caller: LocalCaller, action: string, content: string) => run(async state => {
       if (!caller.live()) return REFUSED;
-      if (!state.everActive && webOrigin !== undefined) return { outcome: "no-web-key", pending: state.pending !== undefined } as const;
+      if (!state.everActive && webOrigin !== undefined) return { outcome: "no-web-key", pending: state.pending === undefined ? undefined : { activatesAt: state.pending.activatesAt } } as const;
       if (!state.everActive && withoutAuthenticator) return { outcome: "no-authenticator" } as const;
       return ask(state, caller, { kind: "write", action, content });
     }),
@@ -191,12 +191,12 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
       const answer = authentication(proof);
       let checkedGeneration = generation;
       let activationAt: number | undefined;
-      const allowed = await run(async (state, save) => {
+      const allowed = await run(async (state, save, latchDeadline) => {
         const intent: Intent = { kind: "write", action, content };
         if (!caller.live()) return REFUSED;
         if (!state.everActive) {
           checkedGeneration = generation;
-          activationAt = state.pending?.activatesAt;
+          activationAt = latchDeadline ?? state.pending?.activatesAt;
           return (withoutAuthenticator || webOrigin !== undefined) && proof === undefined ? WRITTEN_UNCHECKED : NO_KEY;
         }
         if (activeKeys(state, intent).length === 0) return CLOSED;

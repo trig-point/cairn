@@ -62,18 +62,18 @@ export const readPullRequestStops = async (repository: string, number: number, s
     signal,
   ));
 
-export async function liftStop({ ticket, subject, digest }: TicketStops, why: string): Promise<void> {
+export async function liftStop({ ticket, subject, digest }: TicketStops, why: string, signal?: AbortSignal): Promise<void> {
   const fields = { ticket, subject, digest, why: why.trim() };
-  const proof = await confirmPersonHeaders(`Confirm lifting the stop for ${ticket}.`, LIFT_STOP, fields);
-  const response = await send(LIFT_STOP_API_PATH, undefined, fields, proof);
+  const proof = await confirmPersonHeaders(`Confirm lifting the stop for ${ticket}.`, LIFT_STOP, fields, signal);
+  const response = await send(LIFT_STOP_API_PATH, signal, fields, proof);
   if (response.status === 409) throw new Error("The stops changed, check them again");
   if (!response.ok) throw new Error("Lift not confirmed");
 }
 
-export async function liftPullRequestStop({ subject, digest }: PullRequestStops, why: string, confirm = confirmPersonHeaders): Promise<void> {
+export async function liftPullRequestStop({ subject, digest }: PullRequestStops, why: string, confirm = confirmPersonHeaders, signal?: AbortSignal): Promise<void> {
   const fields = { subject, digest, why: why.trim() };
-  const proof = await confirm("Confirm lifting this merge stop.", LIFT_STOP, fields);
-  const response = await send(LIFT_STOP_API_PATH, undefined, fields, proof);
+  const proof = await confirm("Confirm lifting this merge stop.", LIFT_STOP, fields, signal);
+  const response = await send(LIFT_STOP_API_PATH, signal, fields, proof);
   if (response.status === 409) throw new Error("The stops changed, check them again");
   if (!response.ok) throw new Error("Lift not confirmed");
 }

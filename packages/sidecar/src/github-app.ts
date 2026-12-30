@@ -387,10 +387,11 @@ export class GitHubAppRoutes {
       this.#pending.delete(state);
       return ALREADY_SAVED;
     }
+    const markLive = () => this.#pending.get(state) === pending && pending.expiresAt > this.#dependencies.now();
     const next = [...rows, row].sort((first, second) => first.owner.localeCompare(second.owner));
     for (let attempt = 1; attempt <= SAVE_ATTEMPTS; attempt++) {
-      const outcome = await this.#save(row.kind, next, live);
-      if (outcome === "signed-out") return SIGN_IN;
+      const outcome = await this.#save(row.kind, next, () => live() && markLive());
+      if (outcome === "signed-out") return markLive() ? SIGN_IN : START_AGAIN;
       if (outcome === "saved") {
         this.#pending.delete(state);
         return { code: 200, body: { app: publicApp(row) } };

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, verify } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -7,11 +7,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { inspect } from "node:util";
-import { PERSON_CHECK_UNCHANGED, CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAppListSchema, githubWorkflowAppVaultSchema } from "@cairn/contract";
+import { CHANGE_GITHUB_APP, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_UNCHANGED, CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAppListSchema, githubWorkflowAppVaultSchema } from "@cairn/contract";
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
 import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes, installedCheckRepositories } from "../src/github-app.ts";
+import { softwareKey } from "./support/person-check-key.mts";
+import { personDigest } from "../src/person-check-store.ts";
+import { personCheckContentDigest } from "../src/person-check-http.ts";
 import { openPersonChecks } from "../src/person-check.ts";
 import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, TEST_OPERATOR_ACCESS, VALID_TOKEN } from "./helpers.mts";
 
@@ -103,10 +106,11 @@ async function harness(options: { verifier?: Parameters<GitHubAppRoutes["handleH
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const answers: string[] = [];
-  const send = async (body: object | undefined, extra: { path?: string; origin?: string; signal?: AbortSignal } = {}) => {
+  const send = async (body: object | undefined, extra: { path?: string; origin?: string; signal?: AbortSignal; proof?: string } = {}) => {
     const response = await fetch(base + (extra.path ?? GITHUB_APPS_PATH), {
       ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-      headers: { ...(options.verifier === undefined || options.ownOrigin !== undefined ? {} : { authorization: `Bearer ${VALID_TOKEN}` }), origin: extra.origin ?? options.ownOrigin ?? ALLOWED_ORIGIN, "content-type": "application/json" },
+      headers: { ...(options.verifier === undefined || options.ownOrigin !== undefined ? {} : { authorization: `Bearer ${VALID_TOKEN}` }), origin: extra.origin ?? options.ownOrigin ?? ALLOWED_ORIGIN, "content-type": "application/json",
+        ...(extra.proof === undefined ? {} : { [PERSON_CHECK_PROOF_HEADER]: extra.proof }) },
       ...(extra.signal === undefined ? {} : { signal: extra.signal }),
     });
     const text = await response.text();
@@ -671,11 +675,21 @@ void test("GitHub app begin and removal require the active key while finish uses
   const access = { ...TEST_OPERATOR_ACCESS, assertion: "operator-sign-in" };
   const verifier = { personWebOrigin: ALLOWED_ORIGIN, personChecks: openPersonChecks(path, Date.now, undefined, false, ALLOWED_ORIGIN),
     verify: () => Promise.resolve({ kind: "identity" as const, email: access.email, operatorAccess: access }) };
-  await using({ verifier, ownOrigin: ALLOWED_ORIGIN }, async ({ begin, send, finish, saved, exchanges }) => {
-    const mark = await begin();
-    await writeFile(path, JSON.stringify({ version: 1, everActive: true, keys: [{
-      id: "id", rpId: new URL(ALLOWED_ORIGIN).hostname, publicKey: "key", counter: 0,
-    }], events: [] }));
+  const authenticator = softwareKey(ALLOWED_ORIGIN);
+  const empty = { version: 1, everActive: false, keys: [], events: [] };
+  await writeFile(path, JSON.stringify({ ...empty, web: { [personDigest(authenticator.key.rpId)]: {
+    ...empty, everActive: true, keys: [authenticator.key],
+  } } }));
+  await using({ verifier, ownOrigin: ALLOWED_ORIGIN }, async ({ send, finish, saved, exchanges }) => {
+    const change = { operation: "begin", kind: "checks", owner: "trig-point" };
+    const question = await verifier.personChecks.question({
+      origin: ALLOWED_ORIGIN, signIn: createHash("sha256").update(access.assertion).digest("hex"), live: () => true,
+    }, CHANGE_GITHUB_APP, personCheckContentDigest(change));
+    assert.equal(question.outcome, "challenge");
+    const proof = JSON.stringify({ id: question.id, response: authenticator.assertion(question.options.challenge) });
+    const started = await send(change, { proof });
+    assert.equal(started.status, 200);
+    const mark = new URL(started.body.action!).searchParams.get("state")!;
     assert.equal((await finish("unknown")).status, 409);
     assert.equal(exchanges(), 0);
     assert.equal((await finish(mark)).status, 200);
@@ -705,3 +719,18 @@ void test("GitHub app removal rechecks the sign-in at the vault commit", async (
     assert.equal(stored.state.value, before);
   });
 });
+
+
+void test("GitHub finish does not persist a key when the begin mark expires inside the vault write", () => using({}, async ({ begin, finish, saved, clock, exchanges }) => {
+  const mark = await begin();
+  const write = saved.vault.write;
+  Object.assign(saved.vault, { write: async (value: string, check?: () => void) => {
+    await Promise.resolve();
+    clock.now += GITHUB_APP_MARK_LIFETIME_MS;
+    check?.();
+    await write(value);
+  } });
+  assert.equal((await finish(mark)).status, 409);
+  assert.equal(exchanges(), 1);
+  assert.deepEqual(saved.state.writes, []);
+}));

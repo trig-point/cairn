@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { before } from "node:test";
-import { BALANCER_PAGES, PERSON_CHECK_PATH, SAVE_PROVIDER_KEY, type BalancerMachines, type ProviderAccountsResult } from "@cairn/contract";
+import { BALANCER_PAGES, PERSON_CHECK_PATH, PERSON_CHECK_REFUSED, PROVIDER_KEYS_REASON_TEXT, SAVE_PROVIDER_KEY, type BalancerMachines, type ProviderAccountsResult } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
@@ -10,6 +10,7 @@ import { chromium, type Page } from "playwright";
 import { closeDashboardPage, openDashboardPage } from "./support/fleet-dashboard-page.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
+import type { providerKeyNotice } from "../src/features/settings/providers/GeminiKeys.tsx";
 import type { ProviderSettingsSection } from "../src/features/settings/providers/ProviderSettingsSection.tsx";
 import type { UsageReading } from "../src/features/transport/index.ts";
 import type { AccountRow } from "../src/features/usage/index.tsx";
@@ -1161,4 +1162,15 @@ void test("the Usage page links each installed balancer on its machine, and says
   } finally {
     await browser.close();
   }
+});
+
+void test("provider key refusal reports when the device key was saved first", async () => {
+  const [module] = await loadWebSsrModules(["/src/features/settings/providers/GeminiKeys.tsx"]);
+  const notice = (module as { providerKeyNotice: typeof providerKeyNotice }).providerKeyNotice;
+  const request = { op: "add", balancer: "gemini", key: "test-value" } as const;
+  const reply = { status: "unavailable", reason: PERSON_CHECK_REFUSED } as const;
+  assert.equal(notice(request, reply, PROVIDER_KEYS_REASON_TEXT, true), "Device key saved. Provider key save cancelled.");
+  assert.equal(notice(request, reply, PROVIDER_KEYS_REASON_TEXT), PROVIDER_KEYS_REASON_TEXT[PERSON_CHECK_REFUSED]);
+  assert.equal(notice(request, { ...reply, message: "Host refusal" }, PROVIDER_KEYS_REASON_TEXT, true), "Device key saved. Host refusal");
+  assert.equal(notice(request, { ...reply, reason: "write-refused" }, PROVIDER_KEYS_REASON_TEXT, true), "Device key saved. Provider key save cancelled.");
 });

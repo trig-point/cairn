@@ -8,6 +8,7 @@ import { PERSON_CHECK_PATH, PERSON_CHECK_UNCHANGED, PERSON_CHECK_WEB_KEY_MISSING
   GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH,
   LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH } from "@cairn/contract";
 import { LIFTED_STOPS_API_PATH, LIFT_PULL_REQUEST_API_PATH, LIFT_STOP_API_PATH, LIFT_TICKET_API_PATH, START_STOPS_SWITCH_API_PATH } from "@cairn/contract/lifted-stops";
+import { formatEastern } from "../src/shared/easternTime.ts";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
 import { chromium, type Route, type WebSocketRoute } from "playwright";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
@@ -555,12 +556,15 @@ void test("stop confirmation works inside both lift dialogs and the start switch
     subject: { kind: "merge", repository: "owner/repo", number: 7, targetBranch: "main", commit: "a".repeat(40) } });
   let lifts = 0;
   await tab.route(url => url.pathname === LIFT_STOP_API_PATH, route => { lifts++; return route.fulfill({ json: {} }); });
-  await routeJson(START_STOPS_SWITCH_API_PATH, { startStops: { ...startStops, state: "on" } });
+  await tab.route(url => url.pathname === START_STOPS_SWITCH_API_PATH, route => {
+    reading.startStops = { ...startStops, state: "on" };
+    return route.fulfill({ json: { startStops: reading.startStops } });
+  });
   await tab.goto(`${ORIGIN}/settings`);
   const toggle = tab.getByRole("switch", { name: "Refuse starts that have to wait" });
   await toggle.click();
   const startPrompt = tab.getByRole("dialog", { name: "Confirm turning start stops on." });
-  await startPrompt.getByRole("button", { name: "Cancel" }).waitFor({ timeout: 5_000 });
+  await startPrompt.getByRole("button", { name: "Cancel" }).waitFor();
   held = true;
   await startPrompt.getByRole("button", { name: "Cancel" }).click();
   await tab.getByText(PERSON_CHECK_UNCHANGED).waitFor();
@@ -569,7 +573,7 @@ void test("stop confirmation works inside both lift dialogs and the start switch
   await tab.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Refuse starts that have to wait");
   await toggle.click();
   await startPrompt.getByRole("button", { name: "Continue" }).click();
-  await tab.waitForFunction(() => document.querySelector<HTMLInputElement>('input[role="switch"]:checked') !== null);
+  await tab.waitForFunction(() => document.activeElement?.matches('input[role="switch"]:checked') === true);
 
   await tab.goto(`${ORIGIN}/operator-asks`);
   for (const [name, value, index] of [["Ticket key", "CAI-1", 0], ["Pull request", "owner/repo#7", 1]] as const) {
@@ -580,11 +584,79 @@ void test("stop confirmation works inside both lift dialogs and the start switch
     await outer.getByRole("button", { name: "Lift" }).click();
     const prompt = tab.getByRole("dialog", { name: /^Confirm lifting/u });
     await prompt.getByRole("button", { name: "Continue" }).waitFor();
+    await tab.mouse.click(5, 5);
+    assert.equal(await prompt.isVisible(), true);
     await tab.keyboard.press("Escape");
-    await outer.getByText(PERSON_CHECK_UNCHANGED).waitFor({ timeout: 5_000 });
+    assert.equal(await outer.getByLabel("Reason").inputValue(), "Confirmed");
+    await outer.getByText(PERSON_CHECK_UNCHANGED).waitFor();
     await outer.getByRole("button", { name: "Lift" }).click();
     await prompt.getByRole("button", { name: "Continue" }).click();
     await outer.waitFor({ state: "hidden" });
   }
   assert.equal(lifts, 2);
+});
+
+void test("closing either lift form while confirmation loads leaves no prompt or write", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab } = await open(context, { apps: [] });
+  const holds = { holds: [{ text: "Needs review", liftable: true }], unread: [], lifted: [], digest: "digest" };
+  const routeJson = (path: string, body: object) => tab.route(url => url.pathname === path, route => route.fulfill({ json: body }));
+  await routeJson(LIFTED_STOPS_API_PATH, { startStops: { state: "off", at: null, by: null }, starts: "read", liftsState: "read",
+    waiting: [], waitingPullRequests: [], lifts: [] });
+  await routeJson(LIFT_TICKET_API_PATH, { ...holds, ticket: "CAI-1", subject: { kind: "start", connectionId: "work", issueId: "issue" } });
+  await routeJson(LIFT_PULL_REQUEST_API_PATH, { ...holds, repository: "owner/repo", number: 7,
+    subject: { kind: "merge", repository: "owner/repo", number: 7, targetBranch: "main", commit: "a".repeat(40) } });
+  let writes = 0;
+  await tab.route(url => url.pathname === LIFT_STOP_API_PATH, route => { writes++; return route.fulfill({ json: {} }); });
+  await tab.goto(`${ORIGIN}/operator-asks`);
+  for (const [name, value, index] of [["Ticket key", "CAI-1", 0], ["Pull request", "owner/repo#7", 1]] as const) {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    await tab.route(url => url.pathname === PERSON_CHECK_PATH, async route => {
+      started.resolve();
+      await release.promise;
+      await route.fulfill({ json: { outcome: "no-web-key" } });
+    }, { times: 1 });
+    const isQuestion = (request: import("playwright").Request) => new URL(request.url()).pathname === PERSON_CHECK_PATH;
+    const settled = Promise.race([
+      tab.waitForEvent("requestfailed", isQuestion).then(() => "aborted"),
+      tab.waitForEvent("requestfinished", isQuestion).then(() => "finished"),
+    ]);
+    await tab.getByLabel(name, { exact: true }).fill(value);
+    await tab.getByRole("button", { name: "Check", exact: true }).nth(index).click();
+    const outer = tab.getByRole("dialog", { name: `Lift stops on ${value}` });
+    await outer.getByLabel("Reason").fill("Confirmed");
+    await outer.getByRole("button", { name: "Lift" }).click();
+    await started.promise;
+    await tab.keyboard.press("Escape");
+    release.resolve();
+    assert.equal(await settled, "aborted");
+    assert.equal(await tab.getByRole("dialog").count(), 0);
+  }
+  assert.equal(writes, 0);
+});
+
+void test("GitHub app confirmation shows the pending activation time and asks to sign in after a redirect", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab, section, row, posts } = await open(context, { apps: [app] });
+  const activatesAt = Date.parse("2026-12-31T18:00:00Z");
+  await tab.route(ORIGIN + PERSON_CHECK_PATH, route => route.fulfill({ json: { outcome: "no-web-key", pending: { activatesAt } } }), { times: 1 });
+  await tab.goto(`${ORIGIN}/settings`);
+  await row(app).getByRole("button", { name: "Remove" }).click();
+  const confirm = row(app).getByRole("button", { name: "Confirm removal" });
+  await confirm.click();
+  const dialog = tab.getByRole("dialog", { name: "Confirm removing this GitHub app." });
+  assert.equal(await dialog.getByRole("status").textContent(), `A device key is waiting to take effect at ${formatEastern(new Date(activatesAt).toISOString())}.`);
+  assert.equal(await dialog.getByRole("button", { name: "Set up device key" }).count(), 0);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await tab.route(ORIGIN + PERSON_CHECK_PATH, route => route.fulfill({ status: 302, headers: { location: ORIGIN + "/login" } }), { times: 1 });
+  await confirm.click();
+  assert.equal(await section.getByText("Sign in again", { exact: true }).textContent(), "Sign in again");
+  assert.deepEqual(posts, []);
+});
+
+void test("a malformed GitHub return reaches the host and clears its unusable code", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab, section, posts } = await open(context, { apps: [], finishes: [{ status: 400, body: { error: "Invalid GitHub app request" } }] });
+  await tab.goto(`${ORIGIN}/settings?code=made-up`);
+  assert.equal(await section.getByText("Invalid GitHub app request", { exact: true }).textContent(), "Invalid GitHub app request");
+  assert.equal(await section.getByRole("button", { name: "Try again" }).count(), 0);
+  assert.deepEqual(posts.map(({ body }) => body), [{ operation: "finish", state: "", code: "made-up" }]);
 });

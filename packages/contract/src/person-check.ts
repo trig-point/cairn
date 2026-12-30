@@ -1,5 +1,6 @@
 export const PERSON_CHECK_FILE_NAME = "local-person-check.json";
 export const PERSON_CHECK_LATCH_FILE_NAME = "local-person-check.active";
+export const PERSON_CHECK_WEB_LATCH_PREFIX = `${PERSON_CHECK_LATCH_FILE_NAME}.`;
 export const PERSON_CHECK_RECOVERY_FILE_NAME = "local-person-check.recovery";
 export const PERSON_CHECK_RECOVERY_LOCK_FILE_NAME = `${PERSON_CHECK_RECOVERY_FILE_NAME}.sqlite`;
 export const PERSON_CHECK_RECOVERY_FLAG = "--recover-key";
@@ -17,18 +18,19 @@ export const PERSON_CHECK_NO_AUTHENTICATOR = "This computer has no device key, s
 export const PERSON_CHECK_FIRST_KEY_SAVED = "Device key saved. Run cairn open to sign in.";
 export const PERSON_CHECK_REFUSED = "person-check-refused";
 export const PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED = "Device key saved. Change cancelled.";
-export const PERSON_CHECK_WEB_KEY_SAVED = "Device key saved. It starts working in 24 hours.";
 export const PERSON_CHECK_UNCHANGED = "Confirmation stopped. Nothing changed.";
 
 export type PersonCheckAnswer = Readonly<{ id: string; response: object }>;
 type PersonCheckRequest = { action: string; content: string } | { action: "register-web-key"; proof?: PersonCheckAnswer } | { permit: string; proof?: PersonCheckAnswer };
-export type PersonCheckReply = { outcome: string; pending?: boolean; id?: unknown; options?: unknown; message?: string };
+export type PersonCheckReply = { outcome: string; pending?: { activatesAt: number }; id?: unknown; options?: unknown; message?: string };
 
-export async function requestPersonCheck(request: PersonCheckRequest): Promise<PersonCheckReply> {
+export async function requestPersonCheck(request: PersonCheckRequest, signal?: AbortSignal): Promise<PersonCheckReply> {
+  const timeout = AbortSignal.timeout(7_000);
   const response = await fetch(PERSON_CHECK_PATH, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
-    mode: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(7_000),
+    mode: "same-origin", cache: "no-store", redirect: "manual", signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
   });
+  if (response.type === "opaqueredirect" || response.status === 401) return { outcome: "refused", message: "Sign in again" };
   if (!response.ok && response.status !== 403 && response.status !== 503) throw new Error(`Person check request failed (${response.status})`);
   return await response.json() as PersonCheckReply;
 }

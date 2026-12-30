@@ -342,10 +342,17 @@ function stripPendingPersonKey(target: string): void {
     if (error instanceof SyntaxError) return;
     throw error;
   }
-  if (state !== null && typeof state === "object" && !Array.isArray(state) && Object.hasOwn(state, "pending")) {
-    delete (state as { pending?: unknown }).pending;
-    writeFileSync(target, JSON.stringify(state), { flush: true });
+  const record = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === "object" && !Array.isArray(value);
+  if (!record(state)) return;
+  const scopes = record(state.web) ? Object.values(state.web) : [];
+  let changed = false;
+  for (const entry of [state, ...scopes]) {
+    if (!record(entry) || !Object.hasOwn(entry, "pending")) continue;
+    delete entry.pending;
+    changed = true;
   }
+  if (changed) writeFileSync(target, JSON.stringify(state), { flush: true });
 }
 
 async function stage({ entry, live, saved }: StateFile, folder: string): Promise<void> {
