@@ -34,7 +34,7 @@ const usageWindow = zod.discriminatedUnion("status", [
   zod.strictObject({ status: zod.literal("available"), ...measured, stale: zod.boolean() }),
   hostNoWindow,
 ]);
-const accountReading = account.extend({ limits: zod.strictObject({ fiveHour: readingWindow, weekly: readingWindow }).optional() });
+const accountReading = account.extend({ resetAccountId: zod.string().regex(/^[a-f0-9]{64}$/u).optional(), limits: zod.strictObject({ fiveHour: readingWindow, weekly: readingWindow }).optional() });
 const accountUsageRow = account.extend({ fiveHour: usageWindow.optional(), weekly: usageWindow.optional() });
 const storedShare = zod.strictObject({ percentUsed: measured.percentUsed, resetAt: measured.resetAt }).nullable();
 const containerMark = zod.strictObject({ containerId: zod.string(), startedAt: zod.string(), account: zod.string() });

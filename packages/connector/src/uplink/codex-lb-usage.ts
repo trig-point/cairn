@@ -1,3 +1,4 @@
+import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import type { IncomingHttpHeaders } from "node:http";
 import type { LocalProviderUsage } from "@cairn/contract/config";
 import {
@@ -268,7 +269,16 @@ export function createCodexLbInventoryReader(parse: (text: string) => CodexLbLog
 }
 
 function usageUpdate({ accounts, observedAt, secrets }: CodexLbInventory): ProviderUsageUpdate {
-  const rows = accounts.map((account) => codexLbAccountRow(account, observedAt, secrets));
+  const rows = accounts.map(account => {
+    const row = codexLbAccountRow(account, observedAt, secrets);
+    return {
+      ...row,
+      ...(typeof account.accountId === "string" && account.accountId !== ""
+        ? { resetAccountId: machineSecretHash(account.accountId) } : {}),
+      fiveHour: row.fiveHour.status === "available" ? { ...row.fiveHour, measuredAt: observedAt } : row.fiveHour,
+      weekly: row.weekly.status === "available" ? { ...row.weekly, measuredAt: observedAt } : row.weekly,
+    };
+  });
   sortByDisplayLabel(rows);
   return { ...header, status: "available", observedAt, accounts: rows };
 }

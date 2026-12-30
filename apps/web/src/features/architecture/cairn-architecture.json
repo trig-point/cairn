@@ -621,7 +621,7 @@
       "name": "Reset news",
       "technology": "TypeScript",
       "description": "Reads trackers hourly and posts reset news.",
-      "details": "The sidecar combines public reset reports for installed accounts. It stores tracker status and deduplicates director inbox entries across restarts.",
+      "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and uses the Muse catalog to detect Muse accounts. It stores tracker status and samples, and deduplicates director inbox entries across restarts.",
       "parent": "sidecar",
       "pointers": [
         {

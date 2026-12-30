@@ -628,6 +628,12 @@ void test("neither the answer, the file nor the log holds what names an account"
     const { world, port, path } = await limitsRig(context, [entry]);
     world.google = reply;
     const result = await port.usage(signal(), true);
+    const cached = await port.usage(signal(), false);
+    assert.ok(result.status === "usage" && result.accounts.status === "read");
+    assert.ok(cached.status === "usage" && cached.accounts.status === "read");
+    const id = result.accounts.rows[0]?.resetAccountId;
+    assert.match(id ?? "", /^[a-f0-9]{64}$/u);
+    assert.equal(cached.accounts.rows[0]?.resetAccountId, id);
     const saved = await readFile(path, "utf8").catch(() => "");
     assert.doesNotMatch(JSON.stringify([result, world.logged, saved]), markers, label);
   }

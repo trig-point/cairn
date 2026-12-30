@@ -84,7 +84,7 @@ void test("two polls share one guest login and publish only windows and safe ali
     `GET /api/accounts ${cookie}`, `GET /api/accounts ${cookie}`,
   ]);
   assert.ok(first?.status === "available");
-  const window = (percentUsed: number, resetAt: string | null) => ({ status: "available", percentUsed, resetAt, measuredAt: null });
+  const window = (percentUsed: number, resetAt: string | null) => ({ status: "available", percentUsed, resetAt, measuredAt: first.observedAt });
   const fiveHour = window(25, "2026-12-23T07:00:00.000Z");
   const weekly = window(100, "2026-12-30T00:00:00.123Z");
   assert.deepEqual(first.accounts.map((row) => [row.displayLabel, row.fiveHour, row.weekly]), [
@@ -92,6 +92,7 @@ void test("two polls share one guest login and publish only windows and safe ali
     [null, fiveHour, weekly], [null, unavailableWindow, weekly], [null, unavailableWindow, unavailableWindow],
     [null, unavailableWindow, unavailableWindow], [null, unavailableWindow, unavailableWindow],
   ]);
+  assert.match(first.accounts[1]?.resetAccountId ?? "", /^[a-f0-9]{64}$/u);
   assert.doesNotMatch(JSON.stringify(first), /sentinel/u);
 });
 

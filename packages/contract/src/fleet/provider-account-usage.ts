@@ -65,6 +65,7 @@ const planeWindowSchema = zod.discriminatedUnion("status", [
 const accountStateSchema = zod.enum(["active", "sign-in-required", "refused", "off", "unknown"]);
 
 const accountSchema = zod.strictObject({
+  resetAccountId: zod.string().regex(/^[a-f0-9]{64}$/u).optional(),
   provider: providerSchema,
   displayLabel: displayLabelSchema,
   observedAt: timestampSchema,
@@ -128,9 +129,9 @@ export const RESET_NEWS_SOURCES = {
   when: { name: "WhenAIReset", url: "https://whenaireset.com/" },
 };
 export const RESET_PROVIDER_NAMES: Record<ResetProvider, string> = {
-  claude: "Claude", codex: "Codex", gemini: "Gemini",
+  claude: "Claude", codex: "Codex", gemini: "Gemini", musecode: "Muse Code",
 };
-const resetProviderSchema = zod.enum(["claude", "codex", "gemini"]);
+const resetProviderSchema = zod.enum(["claude", "codex", "gemini", "musecode"]);
 export type ResetProvider = zod.infer<typeof resetProviderSchema>;
 const resetNewsSchema = zod.strictObject({
   si: zod.enum(["read", "unread"]),

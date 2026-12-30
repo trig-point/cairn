@@ -49,7 +49,7 @@ import { LiftedStopStore } from "./lifted-stops.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
-import { ResetNews } from "./reset-news.ts";
+import { ResetNews, type ResetAccountSample } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -310,6 +310,9 @@ export type ComposeSidecarOptions = Readonly<{
   fenceReadinessTimer?: FenceReadinessTimer | undefined;
   fenceReadinessClock?: MonotonicClock | undefined;
   joinClock?: JoinClock;
+  resetNewsIO?: Pick<ConstructorParameters<typeof ResetNews>[0], "now" | "fetch"> & {
+    schedule?: (run: () => Promise<void>, delay: number) => ReturnType<typeof setTimeout> | undefined;
+  };
   seenAgentsClock?: () => number;
   /** A local Access key set, so a smoke can sign an operator session; production fetches Cloudflare's. */
   accessKeySet?: StartSidecarOptions["accessKeySet"];
@@ -2249,7 +2252,9 @@ async function composeStartedSidecar(
     if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
     return settlement.result;
   };
+  const resetNewsClock = options.resetNewsIO?.now;
   const readGeminiUsage = createGeminiUsage({
+    ...(resetNewsClock === undefined ? {} : { clock: () => ({ wallMs: Date.now(), monotonicMs: resetNewsClock() }) }),
     onDiagnostic: diagnostics,
     gateway: () => {
       const relay = config.modelRelay;
@@ -2258,7 +2263,11 @@ async function composeStartedSidecar(
     },
     dispatch: dispatchGeminiUsage,
   });
+  const resetSample = (id: string | undefined, used: number, measured: string | null, refresh: string | null): ResetAccountSample[] =>
+    id === undefined || measured === null || refresh === null ? []
+      : [{ id, used, measuredAt: Date.parse(measured), refreshAt: Date.parse(refresh) }];
   const resetNews = new ResetNews({
+    ...options.resetNewsIO,
     path: `${statePath}${RESET_NEWS_SUFFIX}`,
     enabled: () => configuredUplink !== undefined && config.sidecar.resetNews !== false,
     accounts: async () => {
@@ -2273,6 +2282,17 @@ async function composeStartedSidecar(
           ...(claude.status === "unconfigured" ? { claude: false } : {}),
           ...(codex.status === "unconfigured" ? { codex: false } : {}),
           ...(gemini.status === "not-installed" ? { gemini: false } : {}),
+          musecode: [...(uplink?.controlNodeIds() ?? [])].some(node => (uplink?.launchModelsFor(node)?.muse?.length ?? 0) > 0),
+        },
+        samples: {
+          codex: codex.status === "fresh" ? codex.accounts.flatMap(({ resetAccountId, accountState, weekly }) =>
+            accountState === "active" && weekly.status === "available" && !weekly.stale
+              ? resetSample(resetAccountId, weekly.percentUsed, weekly.measuredAt, weekly.resetAt) : []) : [],
+          gemini: readGeminiUsage.cachedResetAccounts().flatMap(({ resetAccountId, state, limits }) => {
+            const weekly = limits?.weekly;
+            return (state === "active" || state === "paused") && weekly?.status === "read" && weekly.after === null
+              ? resetSample(resetAccountId, weekly.percentUsed, weekly.measuredAt, weekly.resetAt) : [];
+          }),
         },
         codexWeeks: codex.status === "fresh" ? codex.accounts.map(({ displayLabel, weekly }, index) => {
           const label = displayLabel ?? `Codex ${index + 1}`;
@@ -2286,6 +2306,9 @@ async function composeStartedSidecar(
   });
   const readUsageSnapshot = (): UsageSnapshot => {
     const snapshot = providerUsage.read();
+    if (snapshot.providers.codex.status === "fresh") {
+      snapshot.providers.codex.accounts = snapshot.providers.codex.accounts.map(({ resetAccountId: _resetAccountId, ...account }) => account);
+    }
     const news = resetNews.read();
     return news === undefined ? snapshot : { ...snapshot, resetNews: news };
   };
@@ -2732,7 +2755,10 @@ async function composeStartedSidecar(
   let resetNewsTimer: ReturnType<typeof setTimeout> | undefined;
   const pollResetNews = async (): Promise<void> => {
     await resetNews.poll();
-    if (!shuttingDown) resetNewsTimer = setTimeout(() => { void pollResetNews(); }, resetNews.nextPollDelay()).unref();
+    if (shuttingDown) return;
+    const schedule = options.resetNewsIO?.schedule
+      ?? ((run: () => Promise<void>, delay: number) => setTimeout(() => { void run(); }, delay).unref());
+    resetNewsTimer = schedule(pollResetNews, resetNews.nextPollDelay());
   };
   void pollResetNews();
   removedBeforeRetries.forEach(retries.current.removeMachine);

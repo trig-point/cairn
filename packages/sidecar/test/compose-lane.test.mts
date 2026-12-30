@@ -172,6 +172,9 @@ function seedTrackedItem(config: CairnConfig, statePath: string, enabled?: true)
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true; allowedOrigins?: string[] },
   report?: {
+    resetNewsIO?: NonNullable<Parameters<typeof composeSidecar>[1]>["resetNewsIO"];
+    resetProvider?: "codex" | "gemini" | "musecode";
+    geminiResetReading?: () => import("@cairn/contract").ProviderAccountsResult;
     reviewCheckpoint?: true;
     launchRoutes?: object;
     hostAgents?: readonly Record<string, unknown>[];
@@ -219,6 +222,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
   if (profile?.gatewayOnLane) await putGatewayOnLane(config, root);
+  if (report?.resetProvider === "gemini") config.modelRelay!.balancers = ["gemini"];
   // A finished move the config has not caught up with: the host record already names the lane machine.
   if (profile?.movedFromGateway !== undefined) config.modelRelay = { ...config.modelRelay!, gatewayNodeId: profile.movedFromGateway };
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
@@ -235,6 +239,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
   if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
+  if (report?.resetProvider === "codex") config.sidecar.providerUsage = { codex: { mode: "explicit", nodeId: LANE_NODE_ID } };
   if (report?.release !== undefined) {
     // The host is the machine with the live connector.
     config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
@@ -259,6 +264,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   const stateHome = join(root, "state-home");
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome },
+    ...(report?.resetNewsIO === undefined ? {} : { resetNewsIO: report.resetNewsIO }),
     ...(report?.laneModelSettings ? { laneTemplatesPath: join(root, "lane-templates.json") } : {}),
     ...(profile?.movedFromGateway === undefined ? {} : { announcedGateways: { role: "gateways" as const, number: 2, machine: LANE_NODE_ID } }),
     ...(keys === undefined ? {} : {
@@ -316,7 +322,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         paneText = `${paneText}\n${request.payload.text}`;
       }
       if (report?.holdReply?.(request) === true) return;
-      const result = steppedReviewReply(request) ?? (request.action === "pane.read"
+      const result = (request.action === "balancer.accounts" ? report?.geminiResetReading?.() : undefined) ?? steppedReviewReply(request) ?? (request.action === "pane.read"
         ? { text: report?.screenOf?.(request.payload.paneId) ?? paneText + "\n" + composer, truncated: false } : { accepted: true });
       // A refusal, so a read that reaches the connector is told apart from one the sidecar turns away.
       if (request.action === "transcript.read") {
@@ -331,6 +337,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     control.send(serializeFrame({
       type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
       build: LANE_BUILD, daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
+        ...(report?.geminiResetReading === undefined ? [] : ["balancer.accounts"]),
         ...(report?.closesLanes === true ? ["pane.close"] : []),
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],
@@ -3089,4 +3096,131 @@ void test("composed host delivers role guide notices through ReportPrompts for o
     assert.equal(match.nodeId, LANE_NODE_ID);
     assert.equal(promptBody(match), roleGuideLine("orchestrator", { name: agentName, nodeId: LANE_NODE_ID })!);
   }
+});
+
+async function resetNewsWorld(context: TestContext, provider: "codex" | "gemini" | "musecode") {
+  const base = Date.now();
+  const hour = 60 * 60 * 1000;
+  let now = base - hour;
+  let measured = base;
+  let used = 70;
+  let reportReset = false;
+  let whenAvailable = true;
+  let round: (() => Promise<void>) | undefined;
+  const id = "ce".repeat(32);
+  const nextReset = new Date(base + 3 * hour).toISOString();
+  const world = await startWorld(context, { usage: true, gatewayOnLane: true }, {
+    resetProvider: provider,
+    ...(provider === "musecode" ? { launchRoutes: { muse: { route: "configured", label: "model gateway" } } } : {}),
+    resetNewsIO: {
+      now: () => now,
+      schedule: run => { round = run; return undefined; },
+      fetch: url => {
+        if (url.pathname.endsWith("latest.json")) {
+          if (!whenAvailable) return Promise.resolve(new Response(null, { status: 503 }));
+          return Promise.resolve(Response.json({ providers: {
+            openai: { latest_event: null }, google: { latest_event: null },
+          } }));
+        }
+        return Promise.resolve(Response.json({ data: [{
+          id: provider, scheduled_reset: null, active_watch: null,
+          latest_reset: reportReset ? { id: "reset-proof", kind: "reset", reset_type: "full", announced: false,
+            announced_at: new Date(base + 500).toISOString() } : null,
+        }] }));
+      },
+    },
+    ...(provider !== "gemini" ? {} : { geminiResetReading: () => ({
+      status: "usage",
+      keys: { status: "read", rows: [] },
+      accounts: { status: "read", rows: [{ resetAccountId: id, state: "active", pausedUntil: null, counts: null,
+        limits: { fiveHour: { status: "unavailable", reason: "not-asked" },
+          weekly: { status: "read", percentUsed: used, resetAt: nextReset, measuredAt: new Date(measured).toISOString(), after: null } } }] },
+    }) }),
+  });
+  const statePath = world.config.sidecar.fleet!.statePath;
+  const asks = new DatabaseSync(`${statePath}.operator-asks`);
+  try {
+    const designation = { ref: { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) },
+      label: null, updatedAt: new Date(base).toISOString() };
+    asks.prepare("INSERT INTO director_designation VALUES (1, ?)").run(JSON.stringify(designation));
+  } finally { asks.close(); }
+  const notices = () => {
+    const path = `${statePath}.director-inbox.sqlite`;
+    const database = new DatabaseSync(path);
+    try {
+      const table = database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'entries'").get();
+      return table === undefined ? [] : database.prepare("SELECT json_extract(record, '$.body.text') AS text FROM entries ORDER BY sequence").all()
+        .map(row => String(row.text));
+    } finally { database.close(); }
+  };
+  const poll = async () => {
+    await waitFor(() => round !== undefined, "reset news round");
+    const run = round!;
+    now += hour;
+    await run();
+  };
+  const drop = () => { used = 3; measured = base + 1000; };
+  const publishCodex = async () => {
+    const nonce = String(measured);
+    const frames: Array<Record<string, unknown>> = [];
+    const receive = (data: RawData) => { frames.push(frameOf(data)); };
+    world.control.on("message", receive);
+    world.control.send(serializeFrame({ type: "connector.heartbeat", nonce, sentAtMilliseconds: 1,
+      providerUsageProbe: { version: PROVIDER_USAGE_VERSION, ports: { codex: 2345 } } }));
+    const echo = () => frames.find(frame => frame.type === "connector.heartbeat.ack" && frame.nonce === nonce);
+    await waitFor(() => echo() !== undefined, "Codex usage grant");
+    world.control.off("message", receive);
+    const { generation } = (echo()!.providerUsage as { grants: { codex: { generation: number } } }).grants.codex;
+    const observed = new Date(measured).toISOString();
+    const weekly = { status: "available", percentUsed: used, resetAt: nextReset, measuredAt: observed };
+    world.control.send(JSON.stringify({ type: PROVIDER_USAGE_FRAME, provider: "codex", generation,
+      revision: used === 70 ? 1 : 2, pollNonce: nonce, body: JSON.stringify({
+        version: PROVIDER_USAGE_VERSION, provider: "codex", status: "available", observedAt: observed,
+        accounts: [id, "ab".repeat(32)].map(resetAccountId => ({ provider: "codex", resetAccountId, displayLabel: null,
+          observedAt: observed, accountState: "active", fiveHour: { status: "unavailable" }, weekly })),
+      }) }));
+    await waitFor(() => {
+      const state = world.sidecar.readUsageSnapshot().providers.codex;
+      return state.status === "fresh" && state.observedAt === observed;
+    }, "Codex usage snapshot");
+  };
+  return { world, poll, notices, drop, publishCodex, reportReset: () => { reportReset = true; },
+    whenUnavailable: () => { whenAvailable = false; }, whenRecovered: () => { whenAvailable = true; } };
+}
+
+void test("Codex account messages confirm a reported reset in one director entry", async context => {
+  const fixture = await resetNewsWorld(context, "codex");
+  await fixture.publishCodex();
+  await fixture.poll();
+  fixture.drop();
+  fixture.reportReset();
+  await fixture.publishCodex();
+  await fixture.poll();
+  assert.deepEqual(fixture.notices().filter(text => text.startsWith("Codex reset landed")),
+    ["Codex reset landed.\nAccount 1: 70% to 3% · Account 2: 70% to 3%"]);
+});
+
+void test("Gemini account replies report an early drop only after both sites are read", async context => {
+  const fixture = await resetNewsWorld(context, "gemini");
+  await fixture.poll();
+  fixture.drop();
+  fixture.whenUnavailable();
+  await fixture.poll();
+  assert.deepEqual(fixture.notices(), []);
+  fixture.whenRecovered();
+  await fixture.poll();
+  assert.deepEqual(fixture.notices(), ["Gemini looks like a reset, no site reports it.\nAccount 1: 70% to 3%"]);
+  assert.ok(fixture.world.actionRequests.every(request => request.action !== "balancer.accounts" || request.payload.op !== "usage" || request.payload.limits !== true));
+});
+
+void test("Only a Muse catalog reported by the machine enables Muse notices", async context => {
+  const fixture = await resetNewsWorld(context, "musecode");
+  fixture.reportReset();
+  await fixture.poll();
+  assert.deepEqual(fixture.notices(), []);
+  fixture.world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "muse-catalog", sentAtMilliseconds: 1,
+    launchModels: { muse: ["muse-wonder"] } }));
+  await waitFor(() => fixture.world.sidecar.connectorUplink?.launchModelsFor(LANE_NODE_ID)?.muse?.length === 1, "Muse catalog");
+  await fixture.poll();
+  assert.match(fixture.notices()[0] ?? "", /^Muse Code reset reported\./u);
 });

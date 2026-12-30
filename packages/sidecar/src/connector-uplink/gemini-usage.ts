@@ -35,7 +35,7 @@ function accountWindow(
   return shown;
 }
 
-function accountRow({ limits, ...row }: GeminiAccountReading, withLimits: boolean, readingLimits: boolean, now: number): GeminiAccountUsage {
+function accountRow({ limits, resetAccountId: _resetAccountId, ...row }: GeminiAccountReading, withLimits: boolean, readingLimits: boolean, now: number): GeminiAccountUsage {
   if (!withLimits) return row;
   const canAsk = askable(row);
   const fiveHour = accountWindow(limits?.fiveHour, readingLimits, canAsk, now);
@@ -161,6 +161,10 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
     return answer(reading ? "reading" : undefined, limits, limitsInFlight);
   };
   return Object.assign(readUsage, {
+    cachedResetAccounts(): readonly GeminiAccountReading[] {
+      const cached = view(accounts, undefined, false);
+      return cached.status === "read" && !cached.stale ? cached.rows : [];
+    },
     async readAccountPresence(): Promise<GeminiUsage> {
       const current = readUsage();
       if (inFlight === undefined) return current;

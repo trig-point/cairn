@@ -177,7 +177,9 @@ export function createGoogleLimits({ path, windows, write = writeFileDurably, st
     const view = { stored, refused, stop, asked, unusable: outcome.unusable };
     return rows.map((row, index) => {
       const limits = windowsOf(row, accounts[index]?.[0], view);
-      return limits === undefined ? row : { ...row, limits };
+      const identity = accounts[index]?.[1];
+      return { ...row, ...(identity === undefined ? {} : { resetAccountId: machineSecretHash(identity.authIndex) }),
+        ...(limits === undefined ? {} : { limits }) };
     });
   };
 }
