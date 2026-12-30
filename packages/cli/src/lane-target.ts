@@ -18,13 +18,22 @@ export type LaneCommandRuntime = ProgressContext & Readonly<{
   connect(signal: AbortSignal, report: (line: string) => void): Promise<Readonly<{ plane: PlaneConnection; nodeId: string }>>;
 }>;
 /** The command as its refusals name it, and what it does to a lane elsewhere. */
-export type LaneCommand = Readonly<{ name: string; action: string; budgetMilliseconds: number }>;
+export type LaneCommand = Readonly<{ name: string; action: string; budgetMilliseconds: number; includeOrchestrators?: boolean }>;
 export type LaneRequest = Readonly<{ lane: string; machine: string | undefined }>;
-export type LaneTarget = Readonly<{ plane: PlaneConnection; lane: FleetAgent; caller: FleetAgent | undefined }>;
+export type LaneTarget = Readonly<{ plane: PlaneConnection; lane: FleetAgent; caller: FleetAgent | undefined; role: AgentRole }>;
 
-// An agent with no stored role is listed as "lane", so a director's name is asked first. A restored name has no role.
 function liveRole(agent: FleetAgent): AgentRole {
   return /(?:^|[-_])director$/u.test(agent.name.toLowerCase()) ? "director" : agent.role ?? roleForAgentName(agent.name);
+}
+
+function stopRole(agent: FleetAgent, agents: readonly FleetAgent[], command: LaneCommand): AgentRole {
+  const role = agent.role ?? "lane";
+  if (role !== "lane") return role;
+  if (liveRole(agent) === "director") throw new LaneRefusal(`${command.name} refused: cannot stop a director`);
+  if (liveRole(agent) === "orchestrator" || agents.some(row => row !== agent && row.parentLinksUnavailable !== true && parentOf(agents, row) === agent)) {
+    throw new LaneRefusal(`${command.name} refused: run cairn director role set ${agent.name} first`);
+  }
+  return role;
 }
 
 /** True when there is no pane to look up in the fleet and the environment marks a lane. */
@@ -62,8 +71,18 @@ export async function runOnLane(command: LaneCommand, request: LaneRequest, runt
     // A machine whose feed recovered before the fence is up; only its latest status counts, as in the roster.
     const reported = plane.history().flatMap(message => message.type === "agent.feed.status" && message.nodeId !== undefined ? [message.nodeId] : []);
     const lane = findLane(command, roster, request, [...new Set(reported)].sort());
-    const caller = checkCaller(command, roster, lane, nodeId, runtime.environment.HERDR_PANE_ID);
-    return await act({ plane, lane, caller }, signal);
+    const role = command.includeOrchestrators ? stopRole(lane, roster.agents, command) : liveRole(lane);
+    if (role !== "lane" && command.includeOrchestrators && lane.nodeId === nodeId && lane.paneId === runtime.environment.HERDR_PANE_ID) {
+      throw new LaneRefusal(`${command.name} refused: cannot stop yourself`);
+    }
+    if (role !== "lane" && !(role === "orchestrator" && command.includeOrchestrators)) {
+      if (command.includeOrchestrators) throw new LaneRefusal(`${command.name} refused: cannot stop a director`);
+      throw new LaneRefusal(`${command.name} refused: ${lane.name} is ${role === "orchestrator" ? "an" : "a"} ${role}, not a lane`);
+    }
+    const pane = runtime.environment.HERDR_PANE_ID;
+    const caller = role === "lane" ? checkCaller(command, roster, lane, nodeId, pane)
+      : roster.agents.find(agent => agent.nodeId === nodeId && agent.paneId === pane);
+    return await act({ plane, lane, caller, role }, signal);
   } catch (error) {
     runtime.warn(error instanceof LaneRefusal ? `cairn: ${error.message}` : `cairn: ${command.name} failed: ${messageOf(error)}`);
     return error instanceof LaneRefusal ? error.exitCode : LANE_EXIT.refused;
@@ -89,16 +108,11 @@ function findLane(command: LaneCommand, roster: FleetRoster, request: LaneReques
     throw new LaneRefusal(new Set(named.map(agent => agent.nodeId)).size > 1
       ? `${request.lane} is on several machines; add --machine` : `${request.lane} is ambiguous on ${lane.nodeId}`);
   }
-  const role = liveRole(lane);
-  if (role !== "lane") {
-    throw new LaneRefusal(`${command.name} refused: ${lane.name} is ${role === "orchestrator" ? "an" : "a"} ${role}, not a lane`);
-  }
   return lane;
 }
 
 /**
- * A guard against acting on another crew's lane by mistake, not access control: the plane accepts the
- * message from any machine credential. The caller is the agent in this pane, or the operator if none is there.
+ * A guard against acting on another crew's lane by mistake. The host checks orchestrator stops separately.
  */
 function checkCaller(command: LaneCommand, roster: FleetRoster, lane: FleetAgent, localNode: string, pane: string | undefined): FleetAgent | undefined {
   if (pane === undefined || pane === "") return undefined;
