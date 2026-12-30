@@ -147,8 +147,6 @@ export async function sendMoveItems(options: MoveTransferOptions, items: readonl
   }
 }
 
-export type MoveReceiver = Awaited<ReturnType<typeof createMoveReceiver>>;
-
 /** Makes one receiver attempt. Report its fingerprint before either machine dials the move pipe. */
 export async function createMoveReceiver() {
   const receiver = await makeMoveReceiver();
