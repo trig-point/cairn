@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { herdrSessionSourceFor } from "@cairn/contract";
 import { FeedConsumer, QUESTION_DISCOVERY_SCHEDULE_MS, type RawAgentSnapshot } from "../src/feed/index.ts";
 import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
 import { TURN_CHECKPOINT_MAX_AGE_MS } from "../src/feed/turn-completions.ts";
@@ -110,12 +111,13 @@ const step = (row: Extract<Row, { status: unknown }>): Step => ({ at: row.at, ag
 const turn = (completion: number, at?: string): Step => ({ agent_status: "done", completion_seq: completion, state_change_seq: completion, ...(at === undefined ? {} : { at }) });
 const busy: Step = { agent_status: "working", state_change_seq: 1 };
 
-const gemini = { agent: "agy", agent_session: { ...lane.agent_session!, agent: "agy", source: "herdr:agy" } };
+const gemini = { agent: "agy", agent_session: { ...lane.agent_session!, agent: "agy", source: "herdr:antigravity_cli" } };
 const geminiTimer = readPromptFixture("agy-task-strip-plain.txt");
 const geminiCommand = geminiTimer.replace("8m timer running", "watch build running");
 const geminiEmpty = readPromptFixture("agy-1.5.27-empty-plain.txt");
 
 void test("Gemini waits for a background command and sends once when its prompt returns", async () => {
+  assert.equal(gemini.agent_session.source, herdrSessionSourceFor("gemini"));
   await withFakeClock(async clock => {
     const reader = new ScriptedPaneReader(); reader.manual = true;
     const live = world({ reader });
@@ -250,7 +252,55 @@ void test("a Gemini read that never settles reaches the hold limit", () => {
     assert.equal(live.texts().length, 0);
     live.clock.advance(SHELL_HOLD_MS);
     assert.equal(live.texts().length, 1);
+    assert.match(live.texts()[0]!, /Its screen could not be read before the hold expired\.$/u);
   } finally { live.close(); }
+});
+
+void test("a Gemini running turn has its own expiry wording", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      reader.settleOldest(readPromptFixture("agy-queued-turn-plain.txt")); await clock.flush();
+      live.clock.advance(SHELL_HOLD_MS);
+      assert.equal(live.texts().length, 1);
+      assert.match(live.texts()[0]!, /Its turn may still be running\.$/u);
+    } finally { live.close(); }
+  });
+});
+
+void test("a Gemini background hold releases after a feed reconnect", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      live.laneSource.close("connection lost"); live.laneSource.open(2);
+      live.list(turn(2), gemini);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 1);
+    } finally { live.close(); }
+  });
+});
+
+void test("a Gemini done-to-done finish waits for a read issued after completion", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list({ agent_status: "done", completion_seq: 1, state_change_seq: 1 }, gemini);
+      live.list({ agent_status: "done", completion_seq: 2, state_change_seq: 1 }, gemini);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 0);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      assert.equal(live.texts().length, 0);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 1);
+    } finally { live.close(); }
+  });
 });
 
 void test("a Gemini screen showing a turn keeps the held notice until the prompt returns", async () => {

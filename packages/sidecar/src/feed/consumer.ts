@@ -2254,7 +2254,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   }
 
   private publishGeminiRead(machine: MachineState, state: PaneQuestionState, tag: QuestionReadTag, outcome: ScreenReadOutcome): void {
-    if (state.agentKind !== "gemini" || state.finishReadGeneration === undefined || tag.issueGeneration < state.finishReadGeneration) return;
+    if (state.agentKind !== "gemini" || tag.issueGeneration < (state.finishReadGeneration ?? 0)) return;
     const record = machine.agents.get(state.agentId);
     if (record === undefined || record.occurrenceId !== state.occurrenceId) return;
     state.finishReadOutcome = outcome.kind;

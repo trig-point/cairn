@@ -4,7 +4,7 @@ import { agentKey, type AuthoritativeList, type FeedConsumer, type ListedLane, t
 import type { NoticeTarget, QueuedReport, ReportOutcome, ReportPrompts } from "./report-prompts.ts";
 
 type Options = Readonly<{
-  feed: Pick<FeedConsumer, "onAuthoritativeList" | "onGeminiRead" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence">;
+  feed: Pick<FeedConsumer, "onAuthoritativeList" | "onGeminiRead" | "onRosterComplete" | "getRoster" | "absenceProvenFor" | "subscribe" | "locateOccurrence" | "occurrenceAfterReconnect">;
   reports: Pick<ReportPrompts, "onReportAttempts" | "submitNotice">;
   messageSources?: readonly Pick<ReportPrompts, "onReportAttempts">[] | undefined;
   /** Whether a message this lane sent still waits to be delivered. */
@@ -50,7 +50,7 @@ type Finish = {
   readonly at: Date;
   readonly number: number;
   readonly terminalId: string;
-  readonly occurrenceId: string;
+  occurrenceId: string;
   /** The finished row's own lane: every row of the session overwrites the state's lane. */
   readonly name: string;
   readonly reports: readonly Report[];
@@ -58,6 +58,7 @@ type Finish = {
   readonly recovered: boolean;
   shell: "running" | "ended" | "expired";
   gemini: boolean;
+  geminiReason: "unread" | "turn-running" | "background-running";
   undecided: number;
   apiLists: number | undefined;
   /** Held back because a message of the lane waits; each list asks again. */
@@ -142,7 +143,9 @@ export class LaneFinishedNotices {
       options.feed.onGeminiRead((nodeId, terminalId, occurrenceId, outcome) => {
         for (const state of this.lanes.values()) {
           const finish = state.finish;
-          if (state.nodeId === nodeId && finish?.terminalId === terminalId && finish.occurrenceId === occurrenceId && finish.gemini && finish.shell === "running" && !finish.done) {
+          if (state.nodeId === nodeId && finish?.terminalId === terminalId && finish.gemini && finish.shell === "running" && !finish.done
+            && (finish.occurrenceId === occurrenceId || options.feed.occurrenceAfterReconnect(nodeId, finish.occurrenceId) === occurrenceId)) {
+            finish.occurrenceId = occurrenceId;
             this.observeGemini(state, finish, outcome, false);
           }
         }
@@ -216,7 +219,7 @@ export class LaneFinishedNotices {
     if (state.finish !== undefined) this.end(state.finish);
     state.finish = { at, number: ++this.events, terminalId: listed.terminalId, occurrenceId: listed.lane.occurrenceId, name: nameOf(listed.lane), reports: state.open, marks: state.marks, recovered: listed.recovered,
       shell: listed.sessionStatus === "shell" || listed.geminiScreen !== undefined ? "running" : "ended",
-      gemini: listed.geminiScreen !== undefined, undecided: 0, apiLists: 0, done: false,
+      gemini: listed.geminiScreen !== undefined, geminiReason: "unread", undecided: 0, apiLists: 0, done: false,
       cancelParentWait: undefined, cancelShellWait: undefined };
     state.open = [];
     state.marks = new Map();
@@ -291,6 +294,7 @@ export class LaneFinishedNotices {
   }
 
   private observeGemini(state: LaneState, finish: Finish, outcome: NonNullable<ListedTurn["geminiScreen"]>, listed: boolean): void {
+    if (outcome !== "empty-prompt") finish.geminiReason = outcome === "turn-running" || outcome === "background-running" ? outcome : "unread";
     if (outcome === "turn-running" || outcome === "background-running") { finish.undecided = 0; return; }
     if (outcome !== "empty-prompt" && (!listed || (outcome !== "read-failed" && outcome !== "unrecognized") || ++finish.undecided < UNDECIDED_LISTS)) return;
     finish.cancelShellWait?.();
@@ -358,7 +362,10 @@ export class LaneFinishedNotices {
     return [head,
       unattributed === undefined ? undefined : `An unattributed report from ${state.nodeId} arrived at ${easternStamp(unattributed, now)}.`,
       sendId !== undefined ? `Its report's delivery is unconfirmed (send ${sendId}).` : unconfirmed.length > 0 ? "Its report's delivery is unconfirmed." : undefined,
-      finish.shell === "expired" ? `A background ${finish.gemini ? "task" : "shell"} may still be running.` : undefined,
+      finish.shell !== "expired" ? undefined : !finish.gemini ? "A background shell may still be running."
+        : finish.geminiReason === "background-running" ? "A background task may still be running."
+        : finish.geminiReason === "turn-running" ? "Its turn may still be running."
+        : "Its screen could not be read before the hold expired.",
     ].filter(part => part !== undefined).join(" ");
   }
 
