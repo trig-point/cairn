@@ -68,6 +68,7 @@ export type NoticeReceipts = Readonly<{
   written: () => void;
   settled: (outcome: ReportOutcome) => void;
   respectDraft?: boolean;
+  beforeDispatch?: () => void;
   /** Checked right before the text is typed; false ends the notice as not-written. */
   wanted?: () => boolean;
 }>;
@@ -84,6 +85,7 @@ type ReportRecord = {
 
 type ReportAttempt = {
   readonly message: SessionPromptMessage;
+  draftCheck?: "pending" | "empty";
   readonly context: RouterHandlerContext;
   readonly sender: ReportSender | undefined;
   readonly notice: NoticeReceipts | undefined;
@@ -395,6 +397,7 @@ export class ReportPrompts {
       return;
     }
     if (attempt.epoch === undefined) {
+      if (!this.noticeReadyToClaim(key, attempt)) return;
       // One operator, one lease: a web view must not hold back the operator's own agents.
       const lease = this.options.leases.claim({ nodeId, sessionId }, attempt.record.id, attempt.record.id, { takeover: operatorView });
       if (lease.type !== "lease.granted") return;
@@ -404,6 +407,28 @@ export class ReportPrompts {
       return;
     }
     this.deliver(key, attempt, attempt.epoch, occurrenceId);
+  }
+
+  private noticeReadyToClaim(key: string, attempt: ReportAttempt): boolean {
+    const { requestId } = attempt.message;
+    if (attempt.notice?.wanted?.() === false) {
+      attempt.withdrawn = true;
+      this.complete(key, attempt, refusal(requestId, "not-found", "Notice no longer wanted"));
+      return false;
+    }
+    if (attempt.notice?.respectDraft !== true || attempt.draftCheck === "empty") return true;
+    if (attempt.draftCheck === "pending") return false;
+    attempt.draftCheck = "pending";
+    const checked = (occupied: boolean) => {
+      if (attempt.finished) return;
+      if (occupied) this.complete(key, attempt, refusal(requestId, "operator-session-required", "Input line is occupied"));
+      else { attempt.draftCheck = "empty"; this.wake(); }
+    };
+    void this.options.input.occupiedLine(attempt.message, { strict: true }).then(reason => checked(reason !== undefined), (error: unknown) => {
+      this.options.diagnostics(error instanceof Error ? error.name : "Notice screen read failed");
+      checked(true);
+    });
+    return false;
   }
 
   private occurrenceFor({ nodeId, sessionId, occurrenceId }: SessionPromptMessage): string | undefined {
@@ -470,7 +495,10 @@ export class ReportPrompts {
       attempt.signal.signal, "automation", undefined,
       () => { attempt.record.status = "possibly-written"; },
       () => { attempt.record.status = "not-sent"; },
-      { current, observeWireSend: true, receiptOnly: true, notice: attempt.context.laneNodeId === NOTICE_SENDER && attempt.notice?.respectDraft !== true,
+      { current, observeWireSend: true, receiptOnly: true,
+        notice: attempt.context.laneNodeId === NOTICE_SENDER && attempt.notice?.respectDraft !== true,
+        respectDraft: attempt.notice?.respectDraft,
+        ...(attempt.notice?.beforeDispatch === undefined ? {} : { beforeDispatch: attempt.notice.beforeDispatch }),
         onLineOccupied: () => { lineOccupied = canHold; }, ...(sender === undefined ? {} : { sender }) },
     ).then((response) => {
       if (lineOccupied && this.holdForLine(attempt, response)) return;

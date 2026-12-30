@@ -12,7 +12,7 @@ import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { operatorAskDisposition } from "../src/operator-asks.ts";
 import { LaneFinishedNotices } from "../src/router/lane-finished-notices.ts";
-import type { ReportOutcome } from "../src/router/report-prompts.ts";
+import type { NoticeReceipts, ReportOutcome } from "../src/router/report-prompts.ts";
 import { agentList, rawAgent, ScriptedFeedSource } from "./feed-question-harness.mts";
 import { TEST_HANG_CEILING_MILLISECONDS as timeout } from "./helpers.mts";
 
@@ -42,7 +42,9 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   const lines: string[] = [];
   const notices: string[] = [];
   const completions: string[] = [];
-  let receipt: ReportOutcome = "written";
+  let receipt: ReportOutcome | undefined = "written";
+  let queued: NoticeReceipts | undefined;
+  let refuseAsk = false;
   const lane = rawAgent("a", { agent_status: "idle", role: "lane", ...(parent ? { parent_node: parentNode, parent_name: "agent-orch" } : {}) });
   const leases = new LeaseRegistry({ ttlMs: timeout });
   const input = new SessionInputHandler({
@@ -71,12 +73,14 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     authority: { holderOf: () => undefined }, holdsOperatorView: () => false, isConnected: () => true,
     log: line => { lines.push(line); }, now: () => clock,
     notices: {
-      asks, parentOf: row => LaneFinishedNotices.parentOf(feed, row),
+      asks: { ...asks, postPressAsk: details => refuseAsk ? "Operator asks unavailable" : asks.postPressAsk(details) },
+      parentOf: row => LaneFinishedNotices.parentOf(feed, row),
       reports: { submitNotice: (target, text, callbacks) => {
         assert.equal(target.sessionId, "session-orch");
         assert.equal(callbacks?.respectDraft, true);
         notices.push(text);
-        callbacks?.settled(receipt);
+        queued = callbacks;
+        if (receipt !== undefined) callbacks?.settled(receipt);
       } },
     },
   });
@@ -101,9 +105,13 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   };
   return {
     typed, port, lines, directory, notices, completions, openAsks: () => asks.openAskIds(),
-    receipt: (outcome: ReportOutcome) => { receipt = outcome; },
+    receipt: (outcome: ReportOutcome | undefined) => { receipt = outcome; },
+    refuseAsk: (refused: boolean) => { refuseAsk = refused; },
+    wanted: () => queued?.wanted?.(),
+    removeMachine: () => retries.removeMachine?.(node),
     list,
-    managerList: (last_turn: RawAgentSnapshot["last_turn"]) => manager.emit(agentList([{ ...orchestrator, last_turn }])),
+    managerList: (last_turn: RawAgentSnapshot["last_turn"], agent_status = orchestrator.agent_status) =>
+      manager.emit(agentList([{ ...orchestrator, last_turn, agent_status }])),
     managerDisconnect: () => manager.close("test link interrupted"),
     managerReconnect: () => manager.open(2),
     disconnect: () => source.close("test link interrupted"),
@@ -419,6 +427,10 @@ void test("a stopped receiver gets the held notice when its own turn ends cleanl
   assert.deepEqual(agent.notices, []);
   agent.managerList({ id: "manager-clean", at });
   assert.equal(agent.notices.length, 1);
+  await agent.ends("clean", { clean: true });
+  agent.managerList(undefined, "working");
+  await agent.ends("another-stop", { curable: false });
+  assert.equal(agent.notices.length, 2);
 });
 
 void test("a missing manager roster holds the notice until routing is known", { timeout }, async context => {
@@ -443,6 +455,7 @@ void test("a definite notice refusal waits a minute and an unknown delivery surv
   agent.restart();
   await agent.pass(2);
   assert.equal(agent.notices.length, 2);
+  assert.equal(agent.lines.filter(line => line.includes("notice refused")).length, 1);
 });
 
 void test("an unparented stop has one operator ask and going on withdraws it", { timeout }, async context => {
@@ -467,6 +480,77 @@ void test("operator ask survives a disconnect and withdraws after the next roste
   assert.equal(agent.openAsks().length, 1);
   agent.gone();
   assert.deepEqual(agent.openAsks(), []);
+});
+
+void test("an unchanged failed turn is reported after three tries and the fourth try keeps its ask open", { timeout }, async context => {
+  const agent = await fixture(context, { parent: false });
+  await agent.ends("failed");
+  for (const wait of [1, 2, 5]) await agent.pass(wait);
+  assert.deepEqual(agent.openAsks(), []);
+  await agent.list();
+  const open = agent.openAsks();
+  assert.equal(open.length, 1);
+  await agent.pass(30);
+  assert.equal(agent.typed.length, 4);
+  await agent.works();
+  assert.deepEqual(agent.openAsks(), open);
+  await agent.ends("fourth-failed");
+  assert.deepEqual(agent.openAsks(), open);
+  agent.removeMachine();
+  assert.deepEqual(agent.openAsks(), []);
+});
+
+void test("reopening the same failed turn after a completed stretch creates a fresh operator ask", { timeout }, async context => {
+  const agent = await fixture(context, { parent: false });
+  await agent.ends("failed", { curable: false });
+  const first = agent.openAsks()[0];
+  assert.ok(first);
+  await agent.ends("clean", { clean: true });
+  await agent.ends("failed", { curable: false });
+  assert.equal(agent.openAsks().length, 1);
+  assert.notEqual(agent.openAsks()[0], first);
+});
+
+void test("a notice queued before dispatch survives restart and stops being wanted after recovery", { timeout }, async context => {
+  const agent = await fixture(context);
+  agent.receipt(undefined);
+  await agent.ends("failed", { curable: false });
+  assert.equal(agent.wanted(), true);
+  agent.restart();
+  await agent.list();
+  assert.equal(agent.notices.length, 2);
+  assert.equal(agent.wanted(), true);
+  await agent.ends("clean", { clean: true });
+  assert.equal(agent.wanted(), false);
+});
+
+void test("an unread stopped manager holds a notice past the error age until it resumes working", { timeout }, async context => {
+  const agent = await fixture(context);
+  const at = new Date(agent.now()).toISOString();
+  agent.managerList({ id: "manager-error", at, error: { curable: false, code: "overloaded", message: "" } });
+  agent.managerList(undefined);
+  await agent.ends("failed", { curable: false });
+  assert.deepEqual(agent.notices, []);
+  await agent.pass(12 * 60 + 1);
+  agent.managerList({ id: "manager-clean", at });
+  assert.equal(agent.notices.length, 1);
+});
+
+void test("a confirmed write to a healthy agent does not create a stop file", { timeout }, async context => {
+  const agent = await fixture(context);
+  agent.write();
+  await assert.rejects(agent.savedText(), { code: "ENOENT" });
+});
+
+void test("a refused operator ask is logged and posted on a later retry", { timeout }, async context => {
+  const agent = await fixture(context, { parent: false });
+  agent.refuseAsk(true);
+  await agent.ends("failed", { curable: false });
+  assert.deepEqual(agent.openAsks(), []);
+  assert.equal(agent.lines.filter(line => line.includes("ask refused")).length, 1);
+  agent.refuseAsk(false);
+  await agent.pass(1);
+  assert.equal(agent.openAsks().length, 1);
 });
 
 void test("a model switch after Stop answers a failed turn that has yet to be listed", { timeout }, async context => {

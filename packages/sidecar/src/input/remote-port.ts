@@ -75,13 +75,13 @@ export type RemoteInputPortOptions = Readonly<{
   promptAttachmentsFor?: (nodeId: string) => boolean;
   guardedStopFor?: (nodeId: string) => boolean;
   clearLineFor?: (nodeId: string) => boolean;
+  strictInputLineFor?: (nodeId: string) => boolean;
   sessionCommandsFor?: (nodeId: string) => boolean;
   isConnectedFor?: InputConnectionFor;
   /** The connector leg's current transit allowance, which the dispatcher takes out of every budget. */
   transitAllowanceFor?: (nodeId: string) => number | undefined;
   callDeadlineMs: number;
-  /** Hears every write before it can leave, with the keys of a key write. */
-  onWrite?: (admission: InputAdmissionValidator, keys?: readonly string[]) => void;
+  onWrite?: (admission: InputAdmissionValidator, keys: readonly string[] | undefined, at: number) => void;
   clock?: MonotonicClock;
   timer?: InputTimer;
 }>;
@@ -133,6 +133,7 @@ export function inputCallDeadlineMs(callDeadlineMs: number, transitAllowanceMs: 
 export class RemoteInputPort implements DaemonInputPort {
   readonly #guardedStopFor: (nodeId: string) => boolean;
   readonly #clearLineFor: (nodeId: string) => boolean;
+  readonly #strictInputLineFor: (nodeId: string) => boolean;
   readonly #authority: InputAuthority;
   readonly #capabilitiesFor: InputCapabilitiesFor;
   readonly #sessionCommandsFor: (nodeId: string) => boolean;
@@ -142,7 +143,7 @@ export class RemoteInputPort implements DaemonInputPort {
   readonly #callDeadlineMs: number;
   readonly #clock: MonotonicClock;
   readonly #timer: InputTimer;
-  readonly #onWrite: (admission: InputAdmissionValidator, keys?: readonly string[]) => void;
+  readonly #onWrite: NonNullable<RemoteInputPortOptions["onWrite"]>;
 
   public constructor(options: RemoteInputPortOptions) {
     if (!Number.isInteger(options.callDeadlineMs) || options.callDeadlineMs <= 0) {
@@ -155,6 +156,7 @@ export class RemoteInputPort implements DaemonInputPort {
     this.#promptAttachmentsFor = options.promptAttachmentsFor ?? (() => false);
     this.#guardedStopFor = options.guardedStopFor ?? (() => false);
     this.#clearLineFor = options.clearLineFor ?? (() => false);
+    this.#strictInputLineFor = options.strictInputLineFor ?? (() => false);
     this.#isConnectedFor = options.isConnectedFor;
     this.#transitAllowanceFor = options.transitAllowanceFor ?? (() => undefined);
     this.#callDeadlineMs = options.callDeadlineMs;
@@ -208,6 +210,7 @@ export class RemoteInputPort implements DaemonInputPort {
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{
       composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean; delivery?: PromptDeliveryWay;
+      respectDraft?: boolean;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: StrictSend;
       requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
@@ -251,7 +254,8 @@ export class RemoteInputPort implements DaemonInputPort {
           ...(idleEmpty === undefined ? {} : { requireIdleEmpty: { claudeSessionId: idleEmpty.claudeSessionId } }),
           ...(verify ? { verifySubmission: true as const } : {}),
           ...(options?.delivery === undefined ? {} : { delivery: options.delivery }),
-          ...this.#inputLineCheck(nodeId, admission, options?.delivery !== undefined),
+          ...(options?.respectDraft === true ? { requireEmptyInputLine: true as const }
+            : this.#inputLineCheck(nodeId, admission, options?.delivery !== undefined)),
         },
         admission,
         onLateAccepted,
@@ -346,17 +350,26 @@ export class RemoteInputPort implements DaemonInputPort {
     const deadlineMs = inputCallDeadlineMs(callDeadlineMs ?? attachmentCall?.deadlineMs ?? ownDeadlineMs(admission, this.#callDeadlineMs), this.#transitAllowanceFor(nodeId));
     const deadline = Deadline.after(deadlineMs, this.#clock);
     const startedAt = this.#clock();
+    let at = Date.now();
+    const admitted: InputAdmissionValidator = { ...admission, onWriteSent: () => {
+      at = Date.now();
+      admission.onWriteSent?.();
+    } };
+    const keys = "keys" in payload ? payload.keys : undefined;
+    const confirmedLate = () => {
+      this.#onWrite(admission, keys, at);
+      onLateAccepted?.();
+    };
     let outcome: AuthorityOutcome<TAction>;
     try {
-      this.#onWrite(admission, "keys" in payload ? payload.keys : undefined);
       outcome = await this.#waitAndDispatchReadyInput(
         nodeId,
         paneId,
         action,
         payload,
-        admission,
+        admitted,
         deadline,
-        onLateAccepted,
+        onLateAccepted === undefined ? undefined : confirmedLate,
         attachmentCall,
         correlationId,
       );
@@ -375,7 +388,7 @@ export class RemoteInputPort implements DaemonInputPort {
     if (outcome.kind === "refused") {
       throw this.#refusalError(nodeId, action, outcome.reason, admission, outcome.diagnostic);
     }
-    const settlement = await waitForInputReceipt(outcome.settled, admission, onLateAccepted, attachmentCall);
+    const settlement = await waitForInputReceipt(outcome.settled, admission, confirmedLate, attachmentCall);
     if (settlement.settlement.outcome !== "ok") {
       throw this.#settlementError(nodeId, action, settlement.settlement, admission, payload, attachmentCall?.imageAnswer);
     }
@@ -386,6 +399,9 @@ export class RemoteInputPort implements DaemonInputPort {
         undefined,
         true,
       );
+    }
+    if (confirmsReceipt(settlement.settlement, attachmentCall) && confirmsCommand(settlement.settlement.result)) {
+      this.#onWrite(admission, keys, at);
     }
     return settlement.settlement.result;
   }
@@ -481,11 +497,13 @@ export class RemoteInputPort implements DaemonInputPort {
       throw new PromptAttachmentRefusal("Not supported", "validation-failed");
     }
     admission.beforeDispatch?.();
+    const outbound = "requireEmptyInputLine" in payload && payload.requireEmptyInputLine === true && !this.#strictInputLineFor(nodeId)
+      ? this.#legacyInputCheck(payload) : payload;
     const outcome = this.#authority.dispatch(
       nodeId,
       caller,
       action,
-      payload as never,
+      outbound as never,
       {
         deadline,
         mutation: true,
@@ -505,6 +523,12 @@ export class RemoteInputPort implements DaemonInputPort {
       return outcome;
     }
     return outcome;
+  }
+
+  #legacyInputCheck(prompt: InputActionPayload<"agent.prompt">): InputActionPayload<"agent.prompt"> {
+    const payload = { ...prompt, inputLineCheck: true as const };
+    delete payload.requireEmptyInputLine;
+    return payload;
   }
 
   #fenceDeadlineError(
@@ -621,6 +645,10 @@ const CLEAR_LINE_REFUSAL_NOTICES: ReadonlyMap<string, string> = new Map([
 
 /** True when the machine accepted the prompt and returned one absolute path per attached image. */
 type InputReceipt = Readonly<{ outcome: string; result?: { accepted?: boolean } }>;
+
+function confirmsCommand({ sessionCommand }: PromptActionResult): boolean {
+  return sessionCommand === undefined || sessionCommand === "delivered" || sessionCommand === "default-changed" || sessionCommand === "default-unchecked";
+}
 
 function confirmsReceipt(receipt: InputReceipt, attachmentCall: AttachmentCall | undefined): boolean {
   return receipt.outcome === "ok" && receipt.result?.accepted === true

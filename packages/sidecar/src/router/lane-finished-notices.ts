@@ -166,7 +166,7 @@ export class LaneFinishedNotices {
       // Another terminal on the session says nothing about this one's background shell.
       if (finish?.shell === "running" && finish.terminalId === turn.terminalId && !finish.done && !turn.completed) this.observeShell(state, finish, turn);
       if (turn.completed && turn.lane.role === "lane") this.completed(state, turn, at);
-      else if (finish?.apiLists !== undefined && !finish.done) {
+      else if (finish?.apiLists !== undefined && !finish.done && finish.terminalId === turn.terminalId) {
         finish.apiLists += 1;
         this.decide(state);
       } else if (moved || finish?.held === true) this.decide(state);

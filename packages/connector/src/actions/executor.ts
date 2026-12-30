@@ -234,6 +234,7 @@ import {
   readClaudeStopScreen,
   modelSwitchRefusal, type ModelSwitchRefusal, readGeminiSwitchScreen, readIdleEmptyComposer,
   readAgentInputLine,
+  readStrictInputLine,
   readInputLine,
   type InputLineReading,
   type PromptLineState,
@@ -3755,7 +3756,8 @@ export class ActionExecutor {
     const checkImages = this.panesWithImageDrafts.has(paneId) && this.imagePromptPanes.get(paneId) !== entry;
     const hasDelivery = entry.request.action === "agent.prompt" && entry.request.payload.delivery !== undefined;
     const checkLine = !skipEmptyBoxCheck
-      && (hasDelivery || (entry.request.action === "agent.prompt" && entry.request.payload.inputLineCheck === true));
+      && (hasDelivery || (entry.request.action === "agent.prompt"
+        && (entry.request.payload.inputLineCheck === true || entry.request.payload.requireEmptyInputLine === true)));
     return checkGemini || checkImages || checkLine ? { beforeWrite: async () => {
       // Ahead of the held image draft, so text that stands there is shown with its rows.
       if (checkLine) await this.checkInputLine(entry, paneId);
@@ -3995,6 +3997,9 @@ export class ActionExecutor {
   private async readInputLineBeforeTyping(entry: PendingAction, paneId: string): Promise<string | undefined> {
     const startedAt = this.clock();
     const deadline = Deadline.at(Math.min(startedAt + INPUT_LINE_CHECK_MS, entry.deadline.atMs - PROMPT_SUBMIT_REPLY_RESERVE_MS), this.clock);
+    if (entry.request.action === "agent.prompt" && entry.request.payload.requireEmptyInputLine === true) {
+      return await this.readStrictInputLineBeforeTyping(entry, paneId, deadline);
+    }
     if (entry.request.action === "agent.prompt" && entry.request.payload.delivery !== undefined) {
       return await this.readDeliveryScreenBeforeTyping(entry, paneId, startedAt, deadline);
     }
@@ -4027,6 +4032,18 @@ export class ActionExecutor {
     if (line.state !== "text") return screen;
     entry.composerReading = "draft";
     throw new InputLineRefusalError(line.rows, true);
+  }
+
+  private async readStrictInputLineBeforeTyping(entry: PendingAction, paneId: string, deadline: Deadline): Promise<string> {
+    const agent = asOptionalRecord(await this.paneAgent(entry, paneId, { readOnly: true }, deadline));
+    const kind = supportedAgentKindFor(typeof agent?.agent === "string" ? agent.agent : undefined);
+    const screen = await this.visibleScreen(entry, paneId, { readOnly: true }, deadline, "ansi");
+    const line = readStrictInputLine(kind, screen);
+    if (line.state === "text") throw new InputLineRefusalError(line.rows, false);
+    if (line.state !== "empty" || agent?.agent_status === "blocked" || deadline.expired()) {
+      throw new ActionRefusalError("prompt-composer-unconfirmed", "no empty input line was recognised");
+    }
+    return screen;
   }
 
   private async readDeliveryScreenBeforeTyping(entry: PendingAction, paneId: string, startedAt: number, deadline: Deadline): Promise<string> {

@@ -2446,6 +2446,7 @@ export class FleetConnector {
       ...launchModels,
       ...launchStatus,
       ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const, clearLine: true as const } : {}),
+      ...(capabilities.some(action => action === "agent.prompt") ? { strictInputLine: true as const } : {}),
       ...attachments,
       ...gatewayKey,
       ...gatewayCa,

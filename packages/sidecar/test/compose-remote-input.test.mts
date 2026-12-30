@@ -22,7 +22,7 @@ import {
 import { configSchema, type CairnConfig } from "@cairn/contract/config";
 import type { Deadline } from "@cairn/herdr-client";
 import WebSocket, { type RawData } from "ws";
-import { composeSidecar, subscribePromptReconnect } from "../src/compose.ts";
+import { apiErrorNoticeParent, composeSidecar, subscribePromptReconnect } from "../src/compose.ts";
 import { FeedConsumer } from "../src/feed/consumer.ts";
 import { ScriptedFeedSource, agentList, rawAgent } from "./feed-question-harness.mts";
 import {
@@ -50,6 +50,50 @@ import { openUplinkSocket, waitFor } from "./connector-uplink-harness.mts";
 import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 
 beforeEach(context => useTemporaryStateHome(context));
+
+void test("the composed stop-notice route holds unread managers and resolves the designated director", () => {
+  const source = new ScriptedFeedSource("127.0.0.1");
+  const manager = new ScriptedFeedSource("::1");
+  const feed = new FeedConsumer([source, manager], { heartbeatSilenceMs: TEST_HANG_CEILING_MILLISECONDS });
+  try {
+    source.open(1);
+    manager.open(1);
+    source.emit(agentList([rawAgent("orch", { role: "orchestrator" }), rawAgent("lane", { role: "lane", dispatch_roster_unavailable: true })]));
+    const designation = { ref: { kind: "session" as const, node: manager.nodeId, value: JSON.stringify(["claude", "session-director"]) },
+      label: "director", updatedAt: new Date(0).toISOString() };
+    const route = (sessionId: string) => {
+      const row = feed.getRoster({ completedOnly: true }).find(frame => frame.message.sessionId === sessionId);
+      assert.ok(row);
+      return apiErrorNoticeParent(feed, { ...row.message, nodeId: row.nodeId }, () => designation);
+    };
+    assert.deepEqual(route("session-lane"), { kind: "wait" });
+    assert.deepEqual(route("session-orch"), { kind: "wait" });
+    manager.emit(agentList([rawAgent("director", { role: "director", agent_status: "idle" })]));
+    assert.partialDeepStrictEqual(route("session-orch"), { kind: "found", target: { nodeId: manager.nodeId, sessionId: "session-director" } });
+  } finally {
+    feed.close();
+  }
+});
+
+void test("the retry observer hears an operator write only when the connector confirms it", async () => {
+  let accepted = false;
+  const writes: string[] = [];
+  const authority = { dispatch: () => ({ kind: "dispatched", settled: Promise.resolve({
+    settlement: accepted ? { outcome: "ok", result: { accepted: true } } : { outcome: "refused", reason: { code: "daemon-refused" } },
+  }) }) } as unknown as ConstructorParameters<typeof RemoteInputPort>[0]["authority"];
+  const remote = new RemoteInputPort({ authority, capabilitiesFor: () => ["pane.keys"], callDeadlineMs: 200,
+    onWrite: (_admission, keys) => writes.push(...keys ?? []) });
+  const admission: InputAdmissionValidator = {
+    inputAdmission: { nodeId: REMOTE_NODE_ID, sessionId: "session-a", paneId: REMOTE_PANE_ID, ownerId: "owner", epoch: 1, origin: "operator" },
+    admit: () => ({ kind: "ok" }),
+  };
+  const write = () => remote.sendKeys(REMOTE_NODE_ID, REMOTE_PANE_ID, ["enter"], admission);
+  await assert.rejects(write());
+  assert.equal(writes.length, 0);
+  accepted = true;
+  await write();
+  assert.deepEqual(writes, ["enter"]);
+});
 
 void test("guarded Escape requires the current connector to offer the check", async () => {
   const sent: unknown[] = [];
@@ -389,7 +433,7 @@ void test("composition relays each connector hello's launch models to the browse
     });
     browser.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "compose-launch-models-feed" }));
 
-    const connect = async (launchModels: Readonly<Record<string, readonly string[]>>, agentCliPresence?: AgentCliPresence, geminiKind?: true, codexModelEfforts?: readonly object[]): Promise<WebSocket> => {
+    const connect = async (launchModels: Readonly<Record<string, readonly string[]>>, agentCliPresence?: AgentCliPresence, geminiKind?: true, codexModelEfforts?: readonly object[], strictInputLine?: true): Promise<WebSocket> => {
       const control = await openUplinkSocket(() => undefined, uplink.address().port, machineSubprotocols(REMOTE_SECRET));
       controls.push(control);
       control.send(serializeFrame({
@@ -398,6 +442,7 @@ void test("composition relays each connector hello's launch models to the browse
         forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
         daemonProtocolVersion: 20,
         launchModels,
+        ...(strictInputLine === true ? { strictInputLine, capabilities: ["agent.prompt"] as const } : {}),
         ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }),
         ...(agentCliPresence === undefined ? {} : { agentCliPresence }), ...(geminiKind === undefined ? {} : { geminiKind }),
       }));
@@ -413,15 +458,17 @@ void test("composition relays each connector hello's launch models to the browse
     const latestPresence = (): unknown => browserMessages.findLast((message) => message.type === "agent.feed.status"
       && message.nodeId === REMOTE_NODE_ID && message.status === "feed-available")?.agentCliPresence;
     const efforts = [{ model: "gpt-6-luna", efforts: ["low", "max"] }];
-    const first = await connect({ codex: ["gpt-6.2-sol", "gpt-6-luna"] }, { claude: "missing", codex: "present" }, undefined, efforts);
+    const first = await connect({ codex: ["gpt-6.2-sol", "gpt-6-luna"] }, { claude: "missing", codex: "present" }, undefined, efforts, true);
     await waitFor(() => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ codex: ["gpt-6.2-sol", "gpt-6-luna"] }), "the first hello's launch models in the browser feed");
     assert.deepEqual(browserMessages.findLast((message) => message.type === "agent.feed.status"
       && message.nodeId === REMOTE_NODE_ID && message.status === "feed-available")?.codexModelEfforts, efforts);
     assert.deepEqual(latestPresence(), { claude: "missing", codex: "present" });
+    assert.equal(uplink.strictInputLineFor(REMOTE_NODE_ID), true);
     await closeWebSocket(first);
     const second = await connect({ claude: ["opus"], codex: ["gpt-7"] }, { claude: "present", codex: "missing" });
     await waitFor(() => JSON.stringify(latestRemoteLaunchModels()) === JSON.stringify({ claude: ["opus"], codex: ["gpt-7"] }), "the second hello's launch models in the browser feed");
     assert.deepEqual(latestPresence(), { claude: "present", codex: "missing" });
+    assert.equal(uplink.strictInputLineFor(REMOTE_NODE_ID), false);
     await closeWebSocket(second);
     const legacy = await connect({ zed: ["example-model"], gemini: ["gemini-4-neon"], claude: [], codex: ["gpt-7.1"] });
     await waitFor(

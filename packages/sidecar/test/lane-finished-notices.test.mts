@@ -141,6 +141,21 @@ void test("an unread turn falls back to the normal finish notice after two lists
   }
 });
 
+void test("a second terminal does not spend a second list of the API error grace period", () => {
+  const live = world({ readApiErrorTurn: () => "pending" });
+  const duplicate = { ...sibling, agent_session: lane.agent_session!, agent_status: "idle" as const, completion_seq: 1 };
+  try {
+    live.list(busy, {}, undefined, [duplicate]);
+    live.list(turn(2), {}, undefined, [duplicate]);
+    live.list(turn(2), {}, undefined, [duplicate]);
+    assert.deepEqual(live.texts(), []);
+    live.list(turn(2), {}, undefined, [duplicate]);
+    assert.equal(live.texts().length, 1);
+  } finally {
+    live.close();
+  }
+});
+
 /** Replays a recorded trace; the harness reopens after each notice, so every finish is its own. */
 function replay(rows: readonly Row[], extra: Partial<RawAgentSnapshot> = {}): string[] {
   const live = world();

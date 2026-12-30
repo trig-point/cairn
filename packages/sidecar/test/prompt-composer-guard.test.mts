@@ -33,7 +33,7 @@ type Settlement =
   | Readonly<{ outcome: "unknown" }>;
 
 /** A remote port over a fake authority that records each payload and settles as told. */
-function remotePort(settlement: Settlement, capabilities: readonly UplinkActionName[] = REMOTE_CAPABILITIES): Readonly<{ remote: RemoteInputPort; payloads: unknown[] }> {
+function remotePort(settlement: Settlement, capabilities: readonly UplinkActionName[] = REMOTE_CAPABILITIES, strict = false): Readonly<{ remote: RemoteInputPort; payloads: unknown[] }> {
   const payloads: unknown[] = [];
   const remote = new RemoteInputPort({
     authority: {
@@ -51,6 +51,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
       },
     },
     capabilitiesFor: () => capabilities,
+    strictInputLineFor: () => strict,
     sessionCommandsFor: () => true,
     callDeadlineMs: 2_000,
     clock: () => 1_000,
@@ -619,7 +620,9 @@ void test("a notice is typed while an earlier report waits for the same input li
 
 void test("a notice that respects drafts is refused at delivery if a draft appeared while queued", hang, async () => {
   const pane = restingPane("claude", CLAUDE_EMPTY);
-  const { reports, payloads, connect } = noticeReportPath("", false, false, () => [], pane);
+  const { reports, payloads, connect, leases } = noticeReportPath("", false, false, () => [], pane);
+  const leaseEvents: unknown[] = [];
+  leases.onLeaseEvent(event => { leaseEvents.push(event); });
   const outcomes: string[] = [];
   reports.submitNotice(noticeTarget, noticeText, {
     respectDraft: true, written: () => assert.fail("notice was typed over a draft"), settled: outcome => outcomes.push(outcome),
@@ -628,6 +631,7 @@ void test("a notice that respects drafts is refused at delivery if a draft appea
   connect();
   await drainMicrotasks();
   assert.deepEqual([payloads, outcomes], [[], ["not-written"]]);
+  assert.equal(leaseEvents.length, 0);
 });
 
 void test("a retry refused by the screen guard carries the connector code to the retry caller", hang, async () => {
@@ -638,6 +642,18 @@ void test("a retry refused by the screen guard carries the connector code to the
     { receiptOnly: true, failedTurn: { sessionId: SESSION_ID, turnId: "failed" } });
   assert.equal(reply.type, "error");
   assert.deepEqual(codes, ["prompt-composer-unconfirmed"]);
+});
+
+void test("a draft-safe notice carries the strongest input check the receiver announced", hang, async () => {
+  for (const strict of [false, true]) {
+    const { remote, payloads } = remotePort({ outcome: "ok" }, REMOTE_CAPABILITIES, strict);
+    const reply = await handlerOver(remote, undefined, "", undefined, undefined, undefined, restingPane("claude", CLAUDE_EMPTY))
+      .handleClientMessage(promptMessage("occurrence-a"), OWNER_ID,
+      undefined, undefined, undefined, "automation", undefined, undefined, undefined, { receiptOnly: true, respectDraft: true });
+    assert.notEqual(reply.type, "error");
+    assert.deepEqual(payloads, [{ paneId: PANE_ID, text: "REPORT lane DONE",
+      ...(strict ? { requireEmptyInputLine: true } : { inputLineCheck: true }) }]);
+  }
 });
 
 void test("a report is typed once on an idle Claude screen with a row under its footer, and to a working Gemini agent", hang, async () => {

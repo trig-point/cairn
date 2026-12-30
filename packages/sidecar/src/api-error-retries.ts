@@ -34,9 +34,11 @@ type Stop = Readonly<{
   tries: number;
   /** When the last try, or the person's Stop, happened: real work counts from here. */
   triedAt?: number | undefined;
+  observedAt?: number | undefined;
   /** A Stop holds until a person writes. A reply covers turns that ended by the time of the reply. */
   ended?: "stopped" | "replied" | undefined;
   answeredAt?: number | undefined;
+  noticeDue?: boolean | undefined;
   told?: Told | undefined;
 }>;
 
@@ -63,8 +65,9 @@ export type ApiErrorRetriesOptions = Readonly<{
 
 export type ApiErrorRetries = Readonly<{
   /** Call before any write leaves the host: a person's input and Stop are heard here. */
-  onWrite: (write: Pick<InputAdmissionValidator, "guardedStop" | "inputAdmission">, keys?: readonly string[]) => void;
+  onWrite: (write: Pick<InputAdmissionValidator, "guardedStop" | "inputAdmission">, keys?: readonly string[], at?: number) => void;
   onAnswer: (nodeId: string, sessionId: string, at: number) => void;
+  removeMachine: (nodeId: string) => void;
   finishedTurn: (nodeId: string, occurrenceId: string) => "pending" | "stopped" | "fine";
   close: () => void;
 }>;
@@ -99,6 +102,8 @@ function isStop(value: unknown): value is Stop {
   return typeof stop.turnId === "string" && typeof stop.code === "string" && Number.isFinite(stop.firstAt) && Number.isInteger(stop.tries)
     && (stop.ended === undefined || stop.ended === "stopped" || stop.ended === "replied")
     && (stop.answeredAt === undefined || Number.isFinite(stop.answeredAt))
+    && (stop.observedAt === undefined || Number.isFinite(stop.observedAt))
+    && (stop.noticeDue === undefined || typeof stop.noticeDue === "boolean")
     && (stop.told === undefined || stop.told === "sent" || (typeof stop.told === "object" && stop.told !== null
       && typeof stop.told.askId === "string" && typeof stop.told.label === "string" && typeof stop.told.posted === "boolean"));
 }
@@ -127,17 +132,17 @@ function answered(stop: Stop | undefined, turn: LastTurn): boolean {
 }
 
 /** What the newest turn says about the stop: a clean end clears it, real work starts the count again. */
-function after(stop: Stop | undefined, turn: LastTurn, workStarted: number | undefined): Stop | undefined {
+function after(stop: Stop | undefined, turn: LastTurn, workStarted: number | undefined, now: number): Stop | undefined {
   // Cairn's Stop leaves a turn that reads as a clean end. The newest turn is kept, so a later write answers it.
   if (stop !== undefined && answered(stop, turn)) {
     return stop.turnId === turn.id ? stop : { ...stop, turnId: turn.id, code: turn.error?.code ?? stop.code };
   }
   if (turn.error === undefined) return undefined;
-  const fresh: Stop = { turnId: turn.id, code: turn.error.code, firstAt: Date.parse(turn.at), tries: 0 };
+  const fresh: Stop = { turnId: turn.id, code: turn.error.code, firstAt: Date.parse(turn.at), observedAt: now, tries: 0 };
   if (stop === undefined || stop.ended === "replied") return fresh;
   const worked = turn.workedAt === undefined || workStarted === undefined ? 0 : Date.parse(turn.workedAt) - workStarted;
   if (worked > REAL_WORK_MS) return fresh;
-  return stop.turnId === turn.id ? stop : { ...stop, turnId: turn.id, code: turn.error.code };
+  return stop.turnId === turn.id ? stop : { ...stop, turnId: turn.id, code: turn.error.code, observedAt: now };
 }
 
 /** Why no try will follow, or undefined while one still may. */
@@ -149,7 +154,8 @@ function leftBecause(stop: Stop, turn: Failed, now: number): string | undefined 
 }
 
 const nextTryAt = (stop: Stop, turn: Failed): number =>
-  Math.max(Date.parse(turn.at), stop.triedAt ?? 0) + (TRY_DELAYS_MS[stop.tries] ?? Infinity);
+  Math.max(stop.observedAt ?? stop.triedAt ?? Date.parse(turn.at), stop.triedAt ?? 0)
+    + (TRY_DELAYS_MS[stop.tries] ?? Infinity);
 
 const keyOf = (nodeId: string, sessionId: string): string => JSON.stringify([nodeId, sessionId]);
 const named = (nodeId: string, sessionId: string): string => `machine ${nodeId}, session ${sessionId}`;
@@ -157,9 +163,10 @@ const named = (nodeId: string, sessionId: string): string => `machine ${nodeId},
 /** Lets an agent that stopped on an API error go on by itself. The only owner of the state of such a stop. */
 export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetries {
   const stops = options.enabled ? loadStops(options.path, options.log) : undefined;
-  if (stops === undefined) return { onWrite: () => undefined, onAnswer: () => undefined, finishedTurn: () => "fine", close: () => undefined };
+  if (stops === undefined) return { onWrite: () => undefined, onAnswer: () => undefined, removeMachine: () => undefined, finishedTurn: () => "fine", close: () => undefined };
   const now = options.now ?? Date.now;
   const sending = new Set<string>();
+  const queuedNotices = new Set<string>();
   // Memory only: a restart can repeat one refused send early, or one log line.
   const waitUntil = new Map<string, number>();
   const noticeWaitUntil = new Map<string, number>();
@@ -189,8 +196,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (stop === before) return !behind;
     if (stop === undefined) stops!.delete(key);
     else stops!.set(key, stop);
-    for (const [other, { firstAt, triedAt, ended, answeredAt, told: notice }] of stops!) {
-      if (other !== key && ended !== "stopped" && typeof notice !== "object"
+    for (const [other, { firstAt, triedAt, ended, answeredAt, told: notice, noticeDue }] of stops!) {
+      if (other !== key && ended !== "stopped" && typeof notice !== "object" && !(noticeDue && notice === undefined)
         && now() - Math.max(firstAt, triedAt ?? 0, answeredAt ?? 0) > KEEP_MS) {
         stops!.delete(other);
         noticeWaitUntil.delete(other);
@@ -234,9 +241,12 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
 
   function receiverReady(target: NoticeTarget): boolean {
     const row = rowOf(target.nodeId, target.sessionId);
-    if (row?.occurrenceId !== target.occurrenceId || !reachable(row)) return false;
+    if (row?.occurrenceId !== target.occurrenceId || !presentForInput(row)) return false;
+    const status = options.feed.locateOccurrence(row.nodeId, row.occurrenceId)?.agentStatus;
+    if (status !== "working" && status !== "idle" && status !== "done") return false;
     const stop = stops!.get(keyOf(target.nodeId, target.sessionId));
-    return row.lastTurn === undefined ? stop?.code === undefined || stop.code === "" || stop.ended !== undefined
+    if (stop?.ended === "stopped") return false;
+    return row.lastTurn === undefined ? stop === undefined || stop.ended === "replied"
       : row.lastTurn.error === undefined || answered(stop, row.lastTurn);
   }
 
@@ -252,57 +262,78 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
 
   function notify(key: string, row: Row, turn: Failed, stop: Stop): void {
     const ports = options.notices;
-    if (ports === undefined || stop.ended !== undefined || stop.told === "sent" || now() < (noticeWaitUntil.get(key) ?? 0)) return;
-    if (turn.error.curable && (stop.tries < TRIES_BEFORE_NOTICE || Date.parse(turn.at) < (stop.triedAt ?? Infinity))) return;
+    if (ports === undefined || stop.ended !== undefined || stop.told === "sent" || queuedNotices.has(key)
+      || now() < (noticeWaitUntil.get(key) ?? 0)) return;
+    if (stop.noticeDue !== true) {
+      if (!turnError(turn) || (turn.error.curable && (stop.tries < TRIES_BEFORE_NOTICE || sending.has(key)))) return;
+      stop = { ...stop, noticeDue: true };
+      if (!save(key, stop)) return;
+    }
     const parent = typeof stop.told === "object" ? { kind: "none" as const } : ports.parentOf(row);
     if (parent.kind === "wait" || (parent.kind === "found" && !receiverReady(parent.target))) return;
     const text = noticeText(row, stop, turn);
     if (parent.kind === "none") {
       if (typeof stop.told === "object" && stop.told.posted) return;
-      const askId = stop.told?.askId ?? roleFaultAskId(["api-error", key, stop.firstAt, stop.turnId]);
+      const askId = typeof stop.told === "object" ? stop.told.askId : roleFaultAskId(["api-error", key, randomUUID()]);
       const label = labelOf(row);
       const pending: Stop = { ...stop, told: { askId, label, posted: false } };
       if (!save(key, pending)) { stops!.set(key, stop); return; }
-      if (ports.asks.postPressAsk({ id: askId, machine: row.nodeId, title: "Agent stopped on an API error", body: text }) !== undefined) {
+      const refused = ports.asks.postPressAsk({ id: askId, machine: row.nodeId, title: "Agent stopped on an API error", body: text });
+      if (refused !== undefined) {
         noticeWaitUntil.set(key, now() + REFUSED_WAIT_MS);
+        options.log(`API error ${stop.code}: ask refused for ${label}: ${refused}`);
         return;
       }
       save(key, { ...pending, told: { askId, label, posted: true } });
       options.log(`API error ${stop.code}: ask posted for ${label}`);
       return;
     }
-    const marked: Stop = { ...stop, told: "sent" };
-    if (!save(key, marked)) { stops!.set(key, stop); return; }
+    queuedNotices.add(key);
+    const markSent = () => {
+      const current = stops!.get(key);
+      if (current?.firstAt !== stop.firstAt || current.ended !== undefined) return false;
+      if (current.told === "sent") return !behind;
+      if (save(key, { ...current, told: "sent" })) return true;
+      stops!.set(key, current);
+      return false;
+    };
     ports.reports.submitNotice(parent.target, text, {
       respectDraft: true,
       wanted: () => {
         const latest = rowOf(row.nodeId, row.sessionId!);
         const current = stops!.get(key);
         if (closing.signal.aborted || current?.firstAt !== stop.firstAt || current.ended !== undefined
-          || latest?.occurrenceId !== row.occurrenceId || !reachable(latest) || !turnError(latest.lastTurn)) return false;
+          || latest?.occurrenceId !== row.occurrenceId || !reachable(latest) || latest.lastTurn?.error === undefined) return false;
         const destination = ports.parentOf(latest);
         return destination.kind === "found" && destination.target.nodeId === parent.target.nodeId
           && destination.target.occurrenceId === parent.target.occurrenceId && receiverReady(parent.target);
       },
+      beforeDispatch: () => { if (!markSent()) throw new Error("API error notice could not be saved"); },
       written: () => undefined,
       settled: outcome => {
+        queuedNotices.delete(key);
         if (outcome !== "not-written") {
+          markSent();
           options.log(`API error ${stop.code}: notice sent for ${labelOf(row)}${outcome === "possibly-written" ? " (unconfirmed)" : ""}`);
           return;
         }
+        options.log(`API error ${stop.code}: notice refused for ${labelOf(row)}`);
+        noticeWaitUntil.set(key, now() + REFUSED_WAIT_MS);
         const current = stops!.get(key);
         if (current?.firstAt !== stop.firstAt || current.told !== "sent") return;
-        noticeWaitUntil.set(key, now() + REFUSED_WAIT_MS);
         save(key, { ...current, told: undefined });
       },
     });
   }
 
+  const presentForInput = (row: Row): boolean =>
+    options.isConnected(row.nodeId) && row.state !== "question" && row.away !== true && row.agentSwitch === undefined
+      && !options.feed.closePending(row.nodeId, row.occurrenceId);
+
   /** Idle, here to stay, and reachable: nothing is typed at an agent that is away, switching or closing. */
   function reachable(row: Row): boolean {
     const status = options.feed.locateOccurrence(row.nodeId, row.occurrenceId)?.agentStatus;
-    return options.isConnected(row.nodeId) && (status === "idle" || status === "done") && row.state !== "question"
-      && row.away !== true && row.agentSwitch === undefined && !options.feed.closePending(row.nodeId, row.occurrenceId);
+    return (status === "idle" || status === "done") && presentForInput(row);
   }
 
   /** Lists are all that says when a turn's work began; a restart forgets it, and the count then goes on. */
@@ -317,7 +348,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     // Too old to ever be tried, so there is nothing to keep about it.
     if (before === undefined && !turnError(turn)) return undefined;
     if (!Number.isFinite(Date.parse(turn.at))) return undefined;
-    const stop = after(before, turn, workStarted.get(key));
+    const stop = after(before, turn, workStarted.get(key), now());
     if (before !== undefined && before.turnId !== turn.id) workStarted.delete(key);
     if (before !== undefined && (stop === undefined || stop.firstAt !== before.firstAt)) {
       withdraw(before);
@@ -335,19 +366,18 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (sessionId === null) return;
     const key = keyOf(nodeId, sessionId);
     noteWork(key, row);
-    const before = stops!.get(key);
-    if (before !== undefined && typeof before.told === "object"
-      && (before.ended !== undefined || options.feed.locateOccurrence(nodeId, row.occurrenceId)?.agentStatus === "working")) {
-      save(key, withdraw(before));
-    }
     // Absent while it is read again, which says nothing.
     if (lastTurn === undefined || row.away === true) return;
     const stop = settle(key, row, lastTurn);
     if (stop === undefined || lastTurn.error === undefined) return;
     const turn = lastTurn as Failed;
+    if (reachable(row) && stop.tries >= TRIES_BEFORE_NOTICE && !sending.has(key) && stop.noticeDue !== true && stop.told === undefined
+      && stop.ended === undefined && turnError(turn)) {
+      save(key, { ...stop, noticeDue: true });
+    }
     const reason = leftBecause(stop, turn, now());
     if (reason !== undefined) return leftStopped(nodeId, sessionId, stop, reason);
-    if (sending.has(key) || otherTurn.get(key) === turn.id || now() < (waitUntil.get(key) ?? 0) || now() < nextTryAt(stop, turn) || !reachable(row)) return;
+    if (sending.has(key) || otherTurn.get(key) === turn.id || now() < (waitUntil.get(key) ?? 0) || now() < nextTryAt(stop, turn) || !reachable(row) || behind) return;
     sending.add(key);
     void send(key, row, turn)
       .catch((error: unknown) => {
@@ -437,18 +467,17 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   function reply(nodeId: string, sessionId: string, at: number): void {
     const key = keyOf(nodeId, sessionId);
     const stop = stops!.get(key);
+    if (stop === undefined || stop.ended === "replied") return;
     const row = rowOf(nodeId, sessionId);
-    if ((stop?.answeredAt ?? -Infinity) >= at || (stop?.firstAt ?? -Infinity) > at) return;
+    if ((stop.answeredAt ?? -Infinity) >= at || stop.firstAt > at) return;
     const last = row?.lastTurn;
     if (last !== undefined && Date.parse(last.at) > at && stop?.ended !== "stopped") return;
-    save(key, { turnId: last?.id ?? stop?.turnId ?? "", code: stop?.code ?? "", firstAt: stop?.firstAt ?? at,
-      tries: 0, ended: "replied", answeredAt: at, told: stop?.told });
+    save(key, { ...stop, turnId: last !== undefined && Date.parse(last.at) <= at ? last.id : stop.turnId,
+      tries: 0, ended: "replied", answeredAt: at });
     const label = row === undefined ? named(nodeId, sessionId) : labelOf(row);
     retireAsk(key);
-    if (stop !== undefined && stop.ended !== "replied") {
-      const outcome = stop.ended === "stopped" ? "the stop is over" : "the count starts again";
-      options.log(`API error: a person wrote to ${label}, ${outcome}`);
-    }
+    const outcome = stop.ended === "stopped" ? "the stop is over" : "the count starts again";
+    options.log(`API error: a person wrote to ${label}, ${outcome}`);
   }
 
   const unsubscribeRoster = options.feed.onRosterComplete(nodeId => {
@@ -469,12 +498,13 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       }
     }
     for (const row of roster) {
-      if (row.sessionId === null || !turnError(row.lastTurn) || !reachable(row) || behind) continue;
+      if (row.sessionId === null || row.lastTurn?.error === undefined || !reachable(row) || behind) continue;
       const key = keyOf(row.nodeId, row.sessionId);
       const stop = stops.get(key);
       if (stop?.turnId !== row.lastTurn.id) continue;
-      try { notify(key, row, row.lastTurn, stop); }
+      try { notify(key, row, row.lastTurn as Failed, stop); }
       catch (error: unknown) {
+        queuedNotices.delete(key);
         noticeWaitUntil.set(key, now() + REFUSED_WAIT_MS);
         options.log(`API error ${stop.code}: notice failed for ${labelOf(row)} (${codeOf(error)})`);
       }
@@ -487,7 +517,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   });
 
   return {
-    onWrite: ({ guardedStop: stopped, inputAdmission: { nodeId, sessionId, origin, sender } }, keys) => {
+    onWrite: ({ guardedStop: stopped, inputAdmission: { nodeId, sessionId, origin, sender } }, keys, at = now()) => {
       if (!stopped && origin !== "operator" && sender?.kind !== "operator") return;
       // A Stop is itself an escape, and is never passed over.
       if (!stopped && keys?.every(each => WORDLESS_KEYS.has(each)) === true) return;
@@ -498,9 +528,15 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
         save(key, ended);
         retireAsk(key);
         options.log(`API error: ${named(nodeId, sessionId)} was stopped by a person`);
-      } else reply(nodeId, sessionId, now());
+      } else reply(nodeId, sessionId, at);
     },
     onAnswer: reply,
+    removeMachine: nodeId => {
+      const prefix = JSON.stringify([nodeId]).slice(0, -1) + ",";
+      for (const key of stops.keys()) {
+        if (key.startsWith(prefix)) retireAsk(key);
+      }
+    },
     finishedTurn: (nodeId, occurrenceId) => {
       const row = options.feed.getRoster({ completedOnly: true })
         .find(frame => frame.nodeId === nodeId && frame.message.occurrenceId === occurrenceId)?.message;
