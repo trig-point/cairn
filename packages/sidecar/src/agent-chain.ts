@@ -60,10 +60,11 @@ export const parentChain = (agents: readonly ListedAgent[], at: number): number[
 export const roleOf = (agent: Pick<ListedAgent, "role" | "herdrName">): AgentRole => agent.role ?? roleForAgentName(agent.herdrName ?? "");
 
 /** A crew name only gives authority when it belongs to one listed orchestrator. */
-export function isDirectedCrew(agents: readonly ListedAgent[], chain: readonly number[], names: readonly string[]): boolean {
+export function isDirectedCrew(agents: readonly ListedAgent[], chain: readonly number[], names: readonly string[],
+  hasRole: (agent: ListedAgent) => boolean = agent => roleOf(agent) === "orchestrator"): boolean {
   return names.some(name => {
     const matches = agents.filter(agent => agent.herdrName === name);
     const [crew] = matches;
-    return matches.length === 1 && crew !== undefined && roleOf(crew) === "orchestrator" && chain.includes(agents.indexOf(crew));
+    return matches.length === 1 && crew !== undefined && chain.includes(agents.indexOf(crew)) && hasRole(crew);
   });
 }

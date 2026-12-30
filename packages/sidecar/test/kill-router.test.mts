@@ -239,13 +239,20 @@ function closeForTest(close: Parameters<CloseBehaviour>[0],
   }
 }
 
-function saveTargetRole(identities: SenderIdentityStore, target: ReturnType<typeof rawAgent>, clearRole: boolean) {
+function saveTargetRole(identities: SenderIdentityStore, target: ReturnType<typeof rawAgent>, clearRole: boolean,
+  registration?: "orchestrator" | "director") {
   const ref = target.cairn_agent_id
     ? { kind: "cairn" as const, node: NODE_ID, value: target.cairn_agent_id }
     : { ...directorRef, value: JSON.stringify(["claude", "session-a"]) };
   identities.clearRole(ref);
   if (target.role !== undefined && !clearRole) identities.setRole(ref, target.role);
-  return ref;
+  const cairnRef = { kind: "cairn" as const, node: NODE_ID, value: "unproven-cairn-id" };
+  if (registration === "orchestrator") identities.setRole(cairnRef, "orchestrator");
+  return registration === "director" ? cairnRef : ref;
+}
+
+function assertRefusalAudit(diagnostics: readonly unknown[], reason: string, withLanesLeft: boolean): void {
+  assertAudit(diagnostics, { code: "unauthorized", cause: reason, withLanesLeft });
 }
 
 void test("the host limits orchestrator stops to the named director and its crews", async context => {
@@ -253,6 +260,7 @@ void test("the host limits orchestrator stops to the named director and its crew
   const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
   context.after(() => { identities.close(); rmSync(directory, { recursive: true, force: true }); });
   const fromDirector = { ...targetRow, cairn_agent_id: "cairn-start", cairn_agent_id_status: "bound" as const };
+  const unproven = { ...rawAgent("a"), cairn_agent_id_status: "unproven" as const };
   identities.recordDirectorStart(NODE_ID, fromDirector.cairn_agent_id, { ref: directorRef, name: namedDirector.label });
 
   const cases = [
@@ -260,6 +268,7 @@ void test("the host limits orchestrator stops to the named director and its crew
     { target: { ...targetRow, parent_agent_id: crewRow.terminal_id } },
     { target: fromDirector },
     { target: targetRow, reason: "you do not direct this orchestrator" },
+    { target: targetRow, reason: "you do not direct this orchestrator", auditRefusal: true },
     { target: { ...targetRow, role: "director" as const }, reason: "cannot stop a director" },
     { target: targetRow, pane: targetRow.pane_id, reason: "cannot stop yourself" },
     { target: targetRow, pane: crewRow.pane_id, reason: "only the director named on the Operator asks page can do this" },
@@ -276,6 +285,11 @@ void test("the host limits orchestrator stops to the named director and its crew
     { target: fromDirector, pending: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
     { target: fromDirector, missingStatus: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
     { target: fromDirector, missingStatus: true, withLanesLeft: true },
+    { target: { ...targetRow, parent_agent_id: crewRow.terminal_id }, missingStatus: true, withLanesLeft: true,
+      reason: `agent list unavailable: ${OTHER_NODE_ID}` },
+    { target: { ...targetRow, parent_agent_id: crewRow.terminal_id }, crewDowngraded: true,
+      reason: "you do not direct this orchestrator" },
+    { target: fromDirector, rosterThrows: true, reason: "the fleet roster could not be checked" },
     { target: fromDirector, unknown: true },
     { target: fromDirector, daemonError: "refused", withLanesLeft: true },
     { target: fromDirector, daemonError: "failed" },
@@ -284,6 +298,8 @@ void test("the host limits orchestrator stops to the named director and its crew
     { target: targetRow, operator: true },
     { target: rawAgent("a"), lane: true, offline: true },
     { target: rawAgent("a"), lane: true, isDesignatedDirector: true, reason: "cannot stop a director" },
+    { target: unproven, lane: true, cairnRegistration: "orchestrator", reason: "the role record could not be read" },
+    { target: unproven, lane: true, cairnRegistration: "director", reason: "the role record could not be read" },
     { target: fromDirector, clearRole: true, reason: "the target is no longer an orchestrator" },
     { target: rawAgent("a", { name: "old-orch" }), lane: true, reason: "run cairn director role set old-orch first" },
     { target: rawAgent("a"), lane: true, child: true, reason: "run cairn director role set agent-a first" },
@@ -294,8 +310,9 @@ void test("the host limits orchestrator stops to the named director and its crew
       badCrews: false, losesCrews: false, child: false, withLanesLeft: false, unreadableParent: false, offline: false,
       pending: false, unknown: false, badRole: false, callerBecomesTerminal: false, reason: undefined,
       dispatchUnread: false, missingStatus: false, isDesignatedDirector: false, clearRole: false,
-      daemonError: undefined, ...entry };
-    const targetRef = saveTargetRole(identities, options.target, options.clearRole);
+      daemonError: undefined, crewDowngraded: false, rosterThrows: false, auditRefusal: false, cairnRegistration: undefined, ...entry };
+    const targetRef = saveTargetRole(identities, options.target, options.clearRole, options.cairnRegistration);
+    identities.setRole({ ...directorRef, value: JSON.stringify(["claude", "session-crew"]) }, options.crewDowngraded ? "lane" : "orchestrator");
     let unavailable = options.badCrews;
     let protectedCaller = false;
     const diagnostics: unknown[] = [];
@@ -308,7 +325,10 @@ void test("the host limits orchestrator stops to the named director and its crew
       ...(options.child || options.unreadableParent || options.dispatchUnread ? [{ ...childRow,
         parent_agent_id: options.dispatchUnread ? null : childRow.parent_agent_id,
         dispatch_roster_unavailable: options.dispatchUnread, parent_links_unavailable: options.unreadableParent }] : [])], {
-      machines: () => options.missingStatus ? [NODE_ID, OTHER_NODE_ID] : [NODE_ID],
+      machines: () => {
+        if (options.rosterThrows) throw new Error("fleet read failed");
+        return options.missingStatus ? [NODE_ID, OTHER_NODE_ID] : [NODE_ID];
+      },
       identities: {
         resolvePaneIdentity: identities.resolvePaneIdentity.bind(identities),
         startedByDirector: identities.startedByDirector.bind(identities),
@@ -320,7 +340,7 @@ void test("the host limits orchestrator stops to the named director and its crew
       asks: {
         readDirectorDesignation: () => {
           if (options.badDirector) throw new Error("director record unreadable");
-          return options.isDesignatedDirector ? { ...namedDirector, ref: targetRef } : namedDirector;
+          return options.isDesignatedDirector || options.cairnRegistration === "director" ? { ...namedDirector, ref: targetRef } : namedDirector;
         },
         readDirectedCrews: () => {
           if (unavailable) throw new Error("crew list unreadable");
@@ -344,6 +364,7 @@ void test("the host limits orchestrator stops to the named director and its crew
       await fixture.killAgent(connection, "orchestrator-stop", claim(fixture), options.operator || options.lane ? undefined
         : { callerPaneId: options.pane, withLanesLeft: options.withLanesLeft, takeover: true });
       assertStopOutcome(fixture, messages.at(-1), diagnostics, options);
+      if (options.auditRefusal && options.reason !== undefined) assertRefusalAudit(diagnostics, options.reason, options.withLanesLeft);
     } finally {
       fixture.close();
     }

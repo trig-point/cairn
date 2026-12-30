@@ -2019,21 +2019,26 @@ export class FeedLeaseRouterController {
       return;
     }
     const killHandler = this.killHandler;
-    let actor: string | undefined;
+    const fromAgent = !isLiveOperator(context) && context.setupHostCurrent === undefined;
+    let actor: string | null | undefined = fromAgent && message.callerPaneId !== undefined
+      ? this.killCallerName(context.laneNodeId, message.callerPaneId) : undefined;
     let unconfirmedCause: string | undefined;
     const audit = (outcome: object) => {
       if (actor === undefined) return;
       this.diagnostics(JSON.stringify({ action: "orchestrator-stop", requestId: message.requestId, actor, callerNodeId: context.laneNodeId,
         nodeId: message.nodeId, occurrenceId: message.occurrenceId, withLanesLeft: message.withLanesLeft === true, ...outcome }));
     };
-    const refusal = isLiveOperator(context) || context.setupHostCurrent !== undefined ? undefined : () => {
+    const refusal = fromAgent ? () => {
       const protectedPane = this.#terminals?.requestRefusal(message, context);
       if (protectedPane !== undefined) return protectedPane.message;
       const result = agentStopPermission(message, context, this.feedConsumer, this.orchestratorStop, this.diagnostics);
-      if ("refused" in result) return result.refused;
-      actor = result.actor;
+      if ("refused" in result) {
+        actor ??= null;
+        return result.refused;
+      }
+      actor = result.actor ?? actor;
       return undefined;
-    };
+    } : undefined;
     const response = await killHandler.handleClientMessage(
       message,
       context.ownerId,
@@ -2073,6 +2078,13 @@ export class FeedLeaseRouterController {
       throw error;
     }
     killHandler.ackSent(context, context.ownerId, response);
+  }
+
+  private killCallerName(nodeId: string | undefined, paneId: string): string | null {
+    const matches = this.feedConsumer.getRoster().filter(entry => entry.nodeId === nodeId && entry.message.paneId === paneId);
+    if (matches.length !== 1) return null;
+    const { agentName, restoredName, name } = matches[0]!.message;
+    return agentName ?? restoredName ?? name;
   }
 
   private sendStuckStarts({ requestId, nodeId }: AgentSpawnStuckListMessage, context: RouterHandlerContext): void {
