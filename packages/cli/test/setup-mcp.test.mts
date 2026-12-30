@@ -563,11 +563,11 @@ async function geminiFixture(content?: string) {
   if (content !== undefined) await writeFile(file, content);
   const context = { ...sample.context, environment: { ...sample.context.environment, USERPROFILE: sample.home }, answers: { ...sample.context.answers, agents: ["gemini" as const] } };
   const configHome = context.environment.XDG_CONFIG_HOME!, launch = { command: process.execPath, args: [sample.serverPath], env: { XDG_CONFIG_HOME: configHome }, disabled: false };
-  const calls: (readonly string[])[] = [], lines: string[] = [];
+  const calls: (readonly string[])[] = [], codexCalls: (readonly string[])[] = [], lines: string[] = [];
   const run: Parameters<typeof setupMcpSteps>[0] = (_context, agent, args) => {
     // An upgrade also asks Codex.
     if (agent === "codex") {
-      assert.deepEqual(args, ["mcp", "list", "--json"], "Codex config should only be read");
+      codexCalls.push(args);
       return Promise.resolve(response("[]"));
     }
     assert.equal(agent, "gemini");
@@ -581,7 +581,7 @@ async function geminiFixture(content?: string) {
   };
   const setup = () => runSetupSteps(setupMcpSteps(run), context, { print: line => lines.push(line) });
   const add = ["mcp", "add", "--env", `XDG_CONFIG_HOME=${configHome}`, "cairn-corpus", "--", process.execPath, sample.serverPath];
-  return { sample, context, file, launch, calls, lines, run, setup, add };
+  return { sample, context, file, launch, calls, codexCalls, lines, run, setup, add };
 }
 const OTHER_SERVER = { command: "/usr/bin/true", env: { MADE_UP_KEY: "made-up-value" }, unknownField: 1 };
 
@@ -626,7 +626,9 @@ void test("update warns about installed Gemini without the corpus registration a
   for (const content of ["", JSON.stringify({ mcpServers: { "aws-mcp": OTHER_SERVER } })]) {
     await writeFile(world.file, content);
     world.lines.length = 0;
+    world.codexCalls.length = 0;
     assert.deepEqual(await repointRegistrations(selected, signal, world.run, line => world.lines.push(line)), []);
+    assert.deepEqual(world.codexCalls, [["mcp", "list", "--json"]]);
     assert.ok(world.lines.some(line => line.includes("Gemini") && line.includes("cairn-corpus") && line.includes("cairn setup")), world.lines.join("\n"));
     assert.deepEqual(await Promise.all([world.file, claude, codex].map(file => readFile(file, "utf8"))), [content, "{}", "[mcp_servers]\n"]);
     assert.deepEqual(world.calls, []);

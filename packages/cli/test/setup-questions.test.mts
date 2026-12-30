@@ -48,6 +48,9 @@ const member: SetupAnswers = { version: 1, role: "member", nodeId: "member", age
 const databaseExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")!.value as DatabaseSync["exec"];
 const testOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
 const noPrint = (): void => undefined;
+const onlyClaudeInstalled: NonNullable<Parameters<typeof runSetupCommand>[1]["resolveAgentCli"]> = command =>
+  command === "claude" ? fixtureAgentResolution(command) : Promise.resolve({ found: false, command, absent: true, detail: "fixture CLI absent" });
+const allAgentsInstalled: typeof onlyClaudeInstalled = fixtureAgentResolution;
 async function fixture(context: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "setup-questions-")));
   context.after(() => rm(root, { recursive: true, force: true }));
@@ -63,7 +66,8 @@ async function fixture(context: TestContext) {
     return Promise.resolve(Response.json({ success: true, errors: [], result }));
   };
   const options = { readSecret: () => Promise.resolve(Buffer.from("test".repeat(10))), environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, print: (line: string) => lines.push(line), isTTY: true, steps: [], docker: ABSENT_DOCKER,
-    resolveAgentCli: fixtureAgentResolution, readSavedKeys: () => Promise.resolve({ github: "saved", linear: "saved" } as const) };
+    resolveAgentCli: allAgentsInstalled,
+    readSavedKeys: () => Promise.resolve({ github: "saved", linear: "saved" } as const) };
   // Windows reads the answers document only from a directory with a protected ACL.
   const documents = process.platform === "win32" ? join(root, "documents") : root;
   if (process.platform === "win32") await secureWindowsDirectories([documents]);
@@ -298,7 +302,7 @@ await test("add-gateway asks only the gateway and relay questions, keeps every o
   const saved: SetupAnswers = { ...host, gatewayKinds: [], destination: { ...host.destination, modelGatewayMachine: null }, cloudflare: names };
   await writeFile(input.path, JSON.stringify(saved), { mode: 0o600 });
   const hint = "No model gateway. To add one: cairn setup --add-gateway";
-  const answering = (values: string[]) => ({ ...input.options, prompt: scripted(values).prompt });
+  const answering = (values: string[]) => ({ ...input.options, resolveAgentCli: onlyClaudeInstalled, prompt: scripted(values).prompt });
   assert.equal(await runSetupCommand([], answering(["yes"])), 0, input.lines.join("\n")); assert.equal(input.lines.at(-1), hint);
   assert.equal(await runSetupCommand(["--add-gateway"], answering(["none"])), 0); assert.ok(input.lines.includes("No changes made."));
   const savedText = await readFile(input.path, "utf8");
@@ -483,6 +487,7 @@ await test("summary needs confirmation before any step or answers publication", 
 });
 await test("answers save privately, reruns ask only confirmation and print-join round trips", testOptions, async (context) => {
   const input = await fixture(context);
+  input.options.resolveAgentCli = onlyClaudeInstalled;
   await input.document(host);
   assert.equal(await runSetupCommand(["--answers", input.input], input.options), 0);
   assert.deepEqual(input.lines.slice(-2), [`On each member, run the install script with --join ${["uplink", "example", "test"].join(".")}`, "Gateways ready. Add accounts in Settings: https://browser.example.test/settings"]);
@@ -512,6 +517,7 @@ await test("answers save privately, reruns ask only confirmation and print-join 
 });
 await test("old host repository answers are ignored with a notice from explicit and saved files", testOptions, async context => {
   const input = await fixture(context);
+  input.options.resolveAgentCli = onlyClaudeInstalled;
   const old = { ...host, destination: { ...host.destination, corpusRepository: "git@github.com:tester/corpus.git" } };
   await input.document(old);
   assert.equal(await runSetupCommand(["--answers", input.input], input.options), 0, input.lines.join("\n"));

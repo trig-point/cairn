@@ -9,7 +9,6 @@ import { missingPrerequisite, readSetupParts, recordCheckConfirmation, type Part
 import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { missingMcpRegistrationWarning, missingMcpRegistrationWarnings } from "./setup-mcp.ts";
-import { withOutsideCommands } from "./outside-command.ts";
 import { SETUP_AGENTS } from "./setup-agent-types.ts";
 
 export type SetupCheckOptions = Readonly<{
@@ -96,18 +95,18 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
     const warnings = await wait("checking for missing MCP registrations", () => missingMcpRegistrationWarnings(options, signal, undefined, options.resolveAgentCli));
     for (const warning of warnings) print(warning);
   }
-  const report = await withOutsideCommands(options, () => runSetupPlaneProbe({
+  const report = await runSetupPlaneProbe({
     answers: machines, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot,
   }, { ...options.finalCheck, ...(unattended ? { heartbeat: true } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }),
     ...(options.expect === undefined ? {} : { expect: options.expect }), print,
-    onReport: reading => printPlaneFindings(reading, machines.nodeId, print) }, signal), { recordReceipt: false });
+    onReport: reading => printPlaneFindings(reading, machines.nodeId, print) }, signal);
   signal.throwIfAborted();
   if (report === undefined) return 1;
   printNamedPass(report, options.machine, print);
   if (unattended) return 0;
   const origin = `https://${answers!.cloudflare!.browserHostname}`;
-  await withOutsideCommands(options, () => wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,
-    line => { endLine(); print(line); }, signal)), { recordReceipt: false });
+  await wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,
+    line => { endLine(); print(line); }, signal));
   print("Sign in through Access.");
   print(`Check ${origin}/healthz: HTTP 200, status ok, accessVerification on.`);
   print(`Check live machines: ${report.machines.map(machine => machine.nodeId).join(", ")}.`);

@@ -142,11 +142,12 @@ async function expectGeminiWarning(context: TestContext, args: string[], saved =
   const resolved = (command: string) => command === "agy" ? fixtureAgentResolution(command)
     : Promise.resolve({ found: false as const, absent: true as const, command, detail: "not found" });
   const file = configFile("gemini", {}, setup.environment.HOME);
+  await mkdir(dirname(file), { recursive: true });
   for (const [content, missing] of [
     ["", true], ['{"mcpServers":{"aws-mcp":{"command":"aws"}}}', true],
     ['{"mcpServers":{"cairn-corpus":{"command":"node"}}}', false],
   ] as const) {
-    await setup.writePrivate(file, content);
+    await writeFile(file, content, { mode: 0o600 });
     setup.lines.length = 0;
     assert.equal(await setup.run(args, undefined, undefined, { resolveAgentCli: resolved, finalCheck: probe(true).finalCheck, isTTY: true }), 0, setup.lines.join("\n"));
     assert.equal(setup.lines.some(line => line.includes("Gemini") && line.includes("cairn-corpus") && line.includes("cairn setup")), missing, setup.lines.join("\n"));

@@ -461,10 +461,10 @@ function checkWithLock(values: SetupValues, previous: SetupAnswers | undefined, 
   requireSetup([values.join, values.answers, values["machine-name"], values["cloudflare-token-file"]].every(value => value === undefined), "check takes only --machine and --machine-only.");
   const expect = readExpectation(values["expect-kinds"], values.build);
   requireSetup(values["take-over-herdr"] !== true, "To preview a take-over, use cairn install --role member --take-over-herdr --check.");
-  return runSetupCheck({ ...options, machineOnly: values["machine-only"] === true,
+  return withOutsideCommands(options, () => runSetupCheck({ ...options, machineOnly: values["machine-only"] === true,
     ...(values.machine === undefined ? {} : { machine: values.machine, expect }), interactive: setupTTY(options), answers: previous, signal, heldLock: heldLock.lock,
     confirm: question => askYesNo(prompt, question, false, signal), stamp: partStamp(options), ...(options.browser === undefined ? {} : { browser: options.browser }),
-    ...(options.finalCheck === undefined ? {} : { finalCheck: options.finalCheck }) });
+    ...(options.finalCheck === undefined ? {} : { finalCheck: options.finalCheck }) }), { recordReceipt: false });
 }
 
 function refuseUnnamedExpectation(values: SetupValues): void {
