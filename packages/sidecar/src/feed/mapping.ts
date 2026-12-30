@@ -342,10 +342,7 @@ function liveStateMessage(
   if (inference.state === "unknown") {
     return { ...identity, questionId: null, unknownReason: inference.unknownReason, state: "unknown" };
   }
-  if (inference.state === "running" && inference.background === true) {
-    return { ...identity, questionId: null, background: true, state: "running" };
-  }
-  return { ...identity, questionId: null, ...(inference.state === "waiting" ? activeRunField(snapshot) : {}), state: inference.state };
+  return { ...identity, questionId: null, ...(inference.state === "waiting" ? activeRunField(snapshot) : {}), ...inference };
 }
 
 export function waitingFromHerdr(
