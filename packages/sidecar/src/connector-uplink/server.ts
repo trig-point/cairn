@@ -442,6 +442,7 @@ type AdmittedLeg = {
   clearLine: boolean;
   strictInputLine: boolean;
   museRead: boolean;
+  museSwitch: boolean;
   sessionCommands: boolean;
   /** True when this connector's hello said it stamps Claude agents with their session status. */
   claudeSessionStatus: boolean;
@@ -1224,6 +1225,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   /** False while no connector is attached or its hello did not say it reads Muse conversations. */
+  public museSwitchFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.museSwitch === true;
+  }
+
   public museReadFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.museRead === true;
   }
@@ -1657,6 +1662,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       clearLine: false,
       strictInputLine: false,
       museRead: false,
+      museSwitch: false,
       sessionCommands: false,
       claudeSessionStatus: false,
       capturesProcessesOnClose: false,
@@ -1751,6 +1757,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.clearLine = frame.clearLine === true;
     leg.strictInputLine = frame.strictInputLine === true;
     leg.museRead = frame.museRead === true;
+    leg.museSwitch = frame.museSwitch === true;
     leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.some((action) => action === "agent.prompt");
     leg.claudeSessionStatus = frame.claudeSessionStatus === "read";
     leg.capturesProcessesOnClose = frame.capturesProcessesOnClose === true;
@@ -2780,6 +2787,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         || replaced.leg.guardedStop !== leg.guardedStop
         || replaced.leg.clearLine !== leg.clearLine
         || replaced.leg.museRead !== leg.museRead
+        || replaced.leg.museSwitch !== leg.museSwitch
         || replaced.leg.sessionCommands !== leg.sessionCommands
         || replaced.leg.bypass !== leg.bypass
         || replaced.leg.slashCommands?.revision !== leg.slashCommands?.revision

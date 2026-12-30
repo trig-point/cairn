@@ -90,6 +90,7 @@ export type FeedConsumerOptions = Readonly<{
   promptAttachmentsFor?: (nodeId: string) => boolean;
   guardedStopFor?: (nodeId: string) => boolean;
   clearLineFor?: (nodeId: string) => boolean;
+  museSwitchFor?: (nodeId: string) => boolean;
   sessionCommandsFor?: (nodeId: string) => boolean;
   /** Whether the node's connector stamps Claude agents with their session file's status. */
   readsClaudeSessionStatusFor?: (nodeId: string) => boolean;
@@ -2470,12 +2471,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
-  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch" | "terminals" | "guardedStop" | "clearLine"> {
+  private offerFields(nodeId: string): Pick<ContractAgentFeedStatusMessage, "actionCapabilities" | "corpusApprovalEpoch" | "terminals" | "guardedStop" | "clearLine" | "museSwitch"> {
     const actionCapabilities = this.options.actionCapabilitiesFor?.(nodeId);
     const corpusApprovalEpoch = this.options.corpusApprovalEpochFor?.(nodeId);
     return {
       ...(this.options.guardedStopFor?.(nodeId) === true ? { guardedStop: true } : {}),
       ...(this.options.clearLineFor?.(nodeId) === true ? { clearLine: true } : {}),
+      ...(this.options.museSwitchFor?.(nodeId) === true ? { museSwitch: true } : {}),
       ...(corpusApprovalEpoch === undefined ? {} : { corpusApprovalEpoch }),
       // The list is read-only, so a fence change never withdraws it as it does terminal.open.
       ...(actionCapabilities?.includes("terminal.list") === true ? { terminals: true } : {}),

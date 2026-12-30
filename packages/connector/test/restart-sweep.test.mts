@@ -125,6 +125,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
     mode: undefined as ((startedAt: number) => Promise<string | undefined>) | undefined,
     settings: "none" as "named" | "warns" | "none" | "unread",
     codexMode: "default" as string | undefined,
+    museMode: undefined as ((sinceMs: number) => Promise<string | undefined>) | undefined,
   };
   const cache = new AgentIdentityCache(path, () => undefined);
   const run = new HerdrRun(() => new Date(state.wallClock));
@@ -177,6 +178,7 @@ async function rig(context: TestContext, records: readonly AgentIdentityRecord[]
       // As a new Claude: nothing recorded before its first prompt, and no settings file asks for bypass.
       readMode: (_sessionId, startedAt) => state.mode?.(startedAt) ?? Promise.resolve(undefined),
       readCodexMode: () => Promise.resolve(state.codexMode),
+      readMuseMode: (_sessionId, sinceMs) => state.museMode?.(sinceMs) ?? Promise.resolve(undefined),
       settingsBypass: () => Promise.resolve(state.settings),
     },
     ...changes,
@@ -2747,4 +2749,44 @@ void test("an unread Muse lock at switch admission leaves it waiting with the lo
   }, [muse]);
   await made.list([shellPane()]);
   assert.deepEqual(await made.standing(), ["waiting", undefined, "lock unreadable"]);
+});
+
+void test("a Muse switch waits for the ended process's registry lock and for a gateway move", async (context) => {
+  let held = true;
+  let moving = true;
+  const muse = record(1, { agentKind: "muse", lastBoundTerminalId: "new-1",
+    tuple: { agent: "muse", source: "herdr:muse", kind: "id", value: sessionOf(1) } });
+  const made = await switchRig(context, goneSwitch(), {
+    muse: { held: () => Promise.resolve(held), back: () => Promise.resolve(false) },
+    gatewaysMoving: () => moving,
+  }, [muse]);
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.standing())[0]], [0, "waiting"]);
+  held = false;
+  await made.list([shellPane()]);
+  assert.deepEqual([made.state.started.length, (await made.standing())[0]], [0, "waiting"]);
+  moving = false;
+  await made.list([shellPane()]);
+  assert.equal(made.state.started[0]?.kind, "muse");
+});
+
+void test("a Muse replacement needs a commit newer than the old process's end even in the same second", async context => {
+  const tuple = { agent: "muse", source: "herdr:muse", kind: "id", value: sessionOf(1) };
+  const muse = record(1, { agentKind: "muse", lastBoundTerminalId: "new-1", tuple });
+  const goneAtMs = 650;
+  const made = await switchRig(context, goneSwitch({ state: "starting", goneAtMs }), {
+    muse: { held: () => Promise.resolve(true), back: () => Promise.resolve(tuple.value) },
+  }, [muse]);
+  made.state.processes.set("w1:p1", { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [
+    { pid: 21, argv: ["muse-bin-1.5.5-R11585.1"] },
+  ] });
+  let committedAtMs = goneAtMs - 1;
+  made.state.museMode = (sinceMs) => Promise.resolve(committedAtMs < sinceMs ? undefined : "bypass");
+  const row = { ...agent(1), agent: "muse", agent_session: tuple };
+  await made.list([shellPane()], [row]);
+  assert.equal((await made.standing())[0], "starting");
+  committedAtMs = goneAtMs + 100;
+  await made.list([shellPane()], [row]);
+  assert.equal((await made.stored()).switch, undefined);
+  assert.deepEqual((await made.stored()).launchProcess, { pid: 21, startedAtMs: 500 });
 });

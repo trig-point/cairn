@@ -36,7 +36,7 @@ import { type RestartAdmission, type RestartProcess } from "./holds.ts";
 
 export type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer };
 
-export type RestartableKind = "claude" | "codex" | "gemini";
+export type RestartableKind = "claude" | "codex" | "gemini" | "muse";
 type ObservedRestartProcess = RestartProcess & Readonly<{
   permissionMode?: AgentPermissionMode;
   conversation?: GeminiConversationRoute;
@@ -92,6 +92,7 @@ export type RestartHandlerOptions = Readonly<{
   leases: Pick<LeaseRegistry, "authorizeSessionMutation">;
   isConnectedFor: (nodeId: string) => boolean;
   resumeFor: (nodeId: string) => boolean;
+  museSwitchFor?: (nodeId: string) => boolean;
   bypassFor: (nodeId: string) => "allowed" | "not-allowed" | undefined;
   accountRefusalFor: (nodeId: string, kind: string) => string | undefined;
   /** Asked before the stop, so an agent is never stopped for a start that would be refused. */
@@ -153,6 +154,7 @@ function errorMessage(requestId: string, code: ErrorMessage["code"], message: st
 /** Codex only restarts for its role, and only Gemini switches models by restarting. */
 function takes(message: RestartMessage, kind: RestartableKind): boolean {
   if (message.type !== "agent.restart") return kind === "gemini";
+  if (kind === "muse") return message.forRole !== true;
   return kind !== "codex" || message.forRole === true;
 }
 
@@ -167,7 +169,7 @@ function currentMode(snapshot: RawAgentSnapshot): AgentPermissionMode {
 
 function restartableKind(snapshot: RawAgentSnapshot): RestartableKind | undefined {
   const kind = agentKindForSnapshot(snapshot);
-  return kind === "claude" || kind === "gemini" || kind === "codex" ? kind : undefined;
+  return kind === "claude" || kind === "gemini" || kind === "codex" || kind === "muse" ? kind : undefined;
 }
 
 function claudeLaunchRefusal({ observed_launch: launch }: RawAgentSnapshot): AgentRestartOutcome | undefined {
@@ -300,7 +302,8 @@ export class AgentRestartHandler {
     const kind = restartableKind(snapshot);
     const workingDirectory = snapshot.cwd ?? undefined;
     const name = snapshot.name ?? undefined;
-    if (kind === undefined || !takes(message, kind) || workingDirectory === undefined || !this.#options.resumeFor(message.nodeId)) {
+    if (kind === undefined || !takes(message, kind) || workingDirectory === undefined || !this.#options.resumeFor(message.nodeId)
+      || (kind === "muse" && this.#options.museSwitchFor?.(message.nodeId) !== true)) {
       return reply(this.#result(message, "unsupported"));
     }
     if (name === undefined || name.trim().length === 0) {
@@ -312,7 +315,7 @@ export class AgentRestartHandler {
     const role = this.#role(message, snapshot, kind, sessionId);
     if ("refused" in role) return reply(role.refused);
     const wantedMode = changedMode(message);
-    if (kind === "claude" && currentMode(snapshot) === wantedMode) {
+    if ((kind === "claude" || (kind === "muse" && snapshot.live_permission_mode !== undefined)) && currentMode(snapshot) === wantedMode) {
       return reply(this.#result(message, "same-mode"));
     }
     const unready = kind === "claude" ? claudeLaunchRefusal(snapshot) : undefined;
@@ -355,7 +358,8 @@ export class AgentRestartHandler {
   /** The last check of the conversation, then the saved switch carries it from here. */
   async #switch(target: Switch, admission: RestartAdmission | undefined): Promise<ServerMessage> {
     const { message, caller } = target;
-    const refused = await this.#conversationRefusal(target);
+    // Muse preflight looks up the exact session while the original process still holds it.
+    const refused = target.kind === "muse" ? undefined : await this.#conversationRefusal(target);
     if (refused !== undefined) return refused;
     const changed = changedMode(message);
     if (target.kind === "gemini" && changed !== undefined) {

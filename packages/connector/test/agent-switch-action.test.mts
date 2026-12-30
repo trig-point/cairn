@@ -1008,3 +1008,19 @@ void test("a model switch keeps role and bypass, and a restart for the role keep
     assert.deepEqual(completed.records[0]?.launchSettings, { ...pair, permissionMode: "bypass" }, name);
   }
 });
+
+void test("Muse saves the foreground Muse process and refuses a redundant permission switch", async (t) => {
+  const current = { ...agent, agent_session: { agent: "muse", source: "herdr:muse", kind: "id", value: save.sessionId } } as RawAgentSnapshot;
+  const { deps, path } = await scratch(t, {
+    listAgents: () => Promise.resolve([current]),
+    processInfo: () => Promise.resolve({ shell_pid: 10, foreground_process_group_id: 11,
+      foreground_processes: [{ pid: 11, argv: ["wrapper"] }, { pid: 12, argv: ["muse-bin-1.5.5-R11585.1"] }] }),
+  });
+  const muse = { mode: () => Promise.resolve("default" as const) };
+  await assert.rejects(runAgentSwitch({ ...save, permissionMode: "default" }, { ...deps, muse }), /Already runs that permission mode/u);
+  assert.deepEqual(await readAgentIdentities(path), { kind: "ok", records: [] });
+  await runAgentSwitch(save, { ...deps, muse });
+  const read = await readAgentIdentities(path);
+  assert.ok(read.kind === "ok");
+  assert.deepEqual(read.records[0]?.switch?.process, { pid: 12, startedAtMs: 100 });
+});

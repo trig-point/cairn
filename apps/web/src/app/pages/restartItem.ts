@@ -9,7 +9,7 @@ function rowCanRestart(row: AgentRow): boolean {
     && row.isParentStub !== true
     && row.feed === "live"
     && row.sessionId !== null
-    && (row.agentKind === "claude" || row.agentKind === "gemini" || row.agentKind === "codex");
+    && (row.agentKind === "claude" || row.agentKind === "gemini" || row.agentKind === "codex" || row.agentKind === "muse");
 }
 
 export function restartItem(
@@ -24,9 +24,11 @@ export function restartItem(
     ? "Not available for this agent"
     : restart.busy || isOpenSwitch(row.agentSwitch)
       ? "Restarting"
-      : toBypass && machineFeed?.bypass !== "allowed"
-        ? "Bypass not allowed on this machine"
-        : undefined;
+      : row.agentKind === "muse" && (machineFeed?.museSwitch !== true || row.livePermissionMode === undefined)
+        ? "Muse permissions unavailable"
+        : toBypass && machineFeed?.bypass !== "allowed"
+          ? "Bypass not allowed on this machine"
+          : undefined;
   return {
     label: toBypass ? RESTART_MENU_LABELS.bypass : RESTART_MENU_LABELS.default,
     onSelect: () => choose(toBypass),
@@ -37,5 +39,5 @@ export function restartItem(
 
 /** Whether a click on the row can restart the agent for its role now. */
 export function canRestartForRole(row: AgentRow, restart: AgentRestartControl): boolean {
-  return rowCanRestart(row) && row.away !== true && !restart.busy && !isOpenSwitch(row.agentSwitch);
+  return rowCanRestart(row) && row.agentKind !== "muse" && row.away !== true && !restart.busy && !isOpenSwitch(row.agentSwitch);
 }

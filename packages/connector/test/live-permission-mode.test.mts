@@ -495,3 +495,18 @@ void test("Codex reads a mode record more than two MiB from the end", async cont
   await writeFile(path, records.trimEnd() + "\n" + tail);
   assert.equal(await reader.codex(sessionId), "bypass");
 });
+
+void test("a Muse switch mode read excludes cached, older and untimed records", async (context) => {
+  const { home, file } = await museFolder(context);
+  const read = museSessionLaunchReader({ museHome: join(home, "muse"), limit: () => new AbortController().signal, seeks: "mode" });
+  const target = { sessionId: MUSE_SESSION };
+  const sinceMs = 1_500;
+  const old = JSON.parse(museMode("unrestricted", "allow_all")) as Record<string, unknown>;
+  const fresh = JSON.parse(museMode("managed", "on_request")) as Record<string, unknown>;
+  await writeFile(file, JSON.stringify({ ...old, recorded_at: 1_400_000 }) + "\n");
+  assert.equal((await read(target)).mode, "bypass");
+  await appendFile(file, JSON.stringify({ ...old, recorded_at: undefined }) + "\n");
+  assert.equal((await read({ ...target, sinceMs })).mode, undefined);
+  await appendFile(file, JSON.stringify({ ...fresh, recorded_at: 1_600_000 }) + "\n");
+  assert.equal((await read({ ...target, sinceMs })).mode, "default");
+});

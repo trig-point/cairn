@@ -3,9 +3,10 @@ import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, ModelPair, Ra
 
 import type { AuthoritativeList, FeedConsumer } from "../feed/index.ts";
 import {
-  geminiTaskStripShowing, recognizeEmptyPrompt, recognizeGeminiWorkingEmptyPrompt,
+  geminiTaskStripShowing, recognizeEmptyPrompt, recognizeGeminiWorkingEmptyPrompt, recognizeMuseWorkingEmptyPrompt,
 } from "../answer/index.ts";
 import { PAID_RECORD_REFUSALS } from "./paid-record.ts";
+import type { RestartableKind } from "./index.ts";
 import type { RestartCaller, RestartScreenRead, RestartStep, RestartTimer } from "./port.ts";
 
 export type SwitchStep =
@@ -24,16 +25,15 @@ export interface SavedSwitchPort {
   connection(nodeId: string): object | undefined;
   switchStep(nodeId: string, caller: RestartCaller, payload: AgentSwitchActionPayload, link: object): Promise<SwitchStep>;
   /** Both writes name what they expect to find, so the machine itself refuses anything else. */
-  promptWrapUp(nodeId: string, caller: RestartCaller, at: SwitchTarget, text: string, link: object): Promise<SwitchPromptStep>;
+  promptWrapUp(nodeId: string, caller: RestartCaller, at: SwitchTarget, text: string, link: object, kind: RestartableKind): Promise<SwitchPromptStep>;
   escapeQuestion(nodeId: string, caller: RestartCaller, at: SwitchTarget, link: object): Promise<RestartStep>;
 }
 
 export type SwitchTarget = Readonly<{ paneId: string; terminalId: string; sessionId: string }>;
 
-type SwitchKind = "claude" | "codex" | "gemini";
 
 export type SavedSwitchRequest = Readonly<{
-  kind: SwitchKind;
+  kind: RestartableKind;
   /** The browser request's own ID, so a saved switch can be traced to the click that made it. */
   switchId: string;
   nodeId: string;
@@ -264,7 +264,8 @@ async function emptyBox({ deps, request, target, progress }: Run): Promise<boole
   if (screen.kind !== "read") return stopped("screen-unread", screen.reason);
   // A working agy shows its empty box over another footer.
   return recognizeEmptyPrompt(screen.text, request.kind)
-    || (request.kind === "gemini" && !progress.sent && recognizeGeminiWorkingEmptyPrompt(screen.text));
+    || (!progress.sent && ((request.kind === "gemini" && recognizeGeminiWorkingEmptyPrompt(screen.text))
+      || (request.kind === "muse" && recognizeMuseWorkingEmptyPrompt(screen.text))));
 }
 
 async function sendWrapUp(run: Run): Promise<Stopped | undefined> {
@@ -275,7 +276,7 @@ async function sendWrapUp(run: Run): Promise<Stopped | undefined> {
   let working = false;
   const sent = await write(run, (status) => status === "working" || restingStatus(status), async (status) => {
     working = status === "working";
-    return await deps.port.promptWrapUp(request.nodeId, request.caller, target, wrapUpPrompt(request.switchId, request.forRole === true), run.link);
+    return await deps.port.promptWrapUp(request.nodeId, request.caller, target, wrapUpPrompt(request.switchId, request.forRole === true), run.link, request.kind);
   });
   if (sent === "changed") return undefined;
   if (sent.kind === "stopped") return sent;
@@ -361,7 +362,7 @@ async function screenRest(run: Run): Promise<Stopped | "ready" | undefined> {
   const { deps, request, target } = run;
   const screen = await deps.port.readScreen(request.nodeId, target.paneId);
   if (screen.kind !== "read") return stopped("screen-unread", screen.reason);
-  const quiet = recognizeEmptyPrompt(screen.text, run.request.kind) && !geminiTaskStripShowing(screen.text);
+  const quiet = recognizeEmptyPrompt(screen.text, run.request.kind) && (run.request.kind !== "gemini" || !geminiTaskStripShowing(screen.text));
   if (!quiet) return await sendWrapUp(run);
   return run.events.settled() ? "ready" : undefined;
 }

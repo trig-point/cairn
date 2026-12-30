@@ -3231,6 +3231,7 @@ export type AgentFeedStatusMessage = {
   corpusApprovalEpoch?: string | undefined;
   promptAttachments?: boolean | undefined;
   guardedStop?: boolean | undefined;
+  museSwitch?: boolean | undefined;
   clearLine?: boolean | undefined;
   sessionCommands?: boolean | undefined;
   bypass?: "allowed" | "not-allowed" | undefined;

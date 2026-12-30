@@ -121,6 +121,8 @@ import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
+import { museSessionLaunchReader, resolveMuseHome } from "./muse-session-launch.ts";
+import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
 import { createMuseSessionSync, museBack, museConversations, type MuseSessions } from "./muse-sessions.ts";
 import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
@@ -1197,6 +1199,8 @@ export class FleetConnector {
     const nodeId = this.options.credential.nodeId;
     const { updateSwitch, completeSwitch } = identities.port;
     const processReader = identities.processes?.reader;
+    const readMuseMode = museSessionLaunchReader({ museHome: resolveMuseHome(), seeks: "mode",
+      limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS) });
     const switches = updateSwitch === undefined || completeSwitch === undefined || processReader === undefined ? undefined : {
       update: async (switchId: string, change: Parameters<typeof updateSwitch>[1]) => await updateSwitch(switchId, change),
       complete: async (switchId: string, launched: Parameters<typeof completeSwitch>[1]) => await completeSwitch(switchId, launched),
@@ -1217,7 +1221,10 @@ export class FleetConnector {
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
       readCodexMode: async (sessionId: string) => await this.options.livePermissionMode?.codex(sessionId),
-      readMuseMode: async (sessionId: string) => await this.options.livePermissionMode?.muse(sessionId),
+      readMuseMode: async (sessionId: string, sinceMs: number) => {
+        const reading = await readMuseMode({ sessionId, sinceMs });
+        return reading.cutOff || reading.missing ? undefined : reading.mode;
+      },
       settingsBypass: async (argv: readonly string[], cwd: string) =>
         await this.options.livePermissionMode?.claudeSettingsBypass(argv, cwd) ?? "unread",
     };
@@ -2118,7 +2125,7 @@ export class FleetConnector {
     const running = { onDiagnostic: this.onDiagnostic };
     return { museProof: {
       held: async (conversation) => await readLockHeld(conversation, held),
-      back: (info, endpoint, timeoutMs, signal) => museBack(info, { endpoint, timeoutMs, signal, onDiagnostic: this.onDiagnostic }),
+      back: (info, endpoint, timeoutMs, signal) => museBack(info, { ...(endpoint === undefined ? {} : { endpoint }), timeoutMs, signal, onDiagnostic: this.onDiagnostic }),
       paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, async () => this.options.processTable === undefined
         ? { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 }
         : await this.readPosixPaneTable(this.options.processTable), running),
@@ -2506,6 +2513,7 @@ export class FleetConnector {
       ...this.commandProofHello(),
       ...bypass,
       ...resume,
+      ...(this.actionExecutor?.servesMuseSwitch() === true ? { museSwitch: true as const } : {}),
       ...launchModels,
       ...launchStatus,
       ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const, clearLine: true as const } : {}),

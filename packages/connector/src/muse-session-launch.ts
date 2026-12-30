@@ -9,7 +9,7 @@ import { JsonlFileReaderError, openRegularJsonlFile, readJsonlBackwards, type Js
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DATE_FOLDER_PATTERN = /^\d{2,4}$/u;
 
-export type MuseSessionLaunchTarget = Readonly<{ sessionId: string }>;
+export type MuseSessionLaunchTarget = Readonly<{ sessionId: string; sinceMs?: number }>;
 
 /** `effortUnnamed`: the newest change names a tier no launch can carry, so no older effort stands in. */
 export type MuseRecordedLaunch = SettingsLaunch & Readonly<{ effortUnnamed?: true }>;
@@ -111,6 +111,11 @@ export function museSessionLaunchReader(options: Readonly<{ museHome: string; li
   return async (target) => {
     const filePath = await sessionFilePath(target, options.museHome);
     if (filePath === undefined) return options.seeks === "mode" ? { missing: true } : {};
+    if (target.sinceMs !== undefined && options.seeks === "mode") {
+      const scan: Scan = { fold: museLaunchFold(target.sinceMs, "mode"), floor: 0, end: 0 };
+      return await readOlder(scan, filePath, options.museHome, target.sessionId, options.limit())
+        ? scan.fold.launch() : { cutOff: true };
+    }
     const { size } = await stat(filePath);
     let progress = sessions.get(filePath);
     if (progress === undefined || size < progress.end) {
@@ -191,7 +196,8 @@ export function museLaunchFold(sinceMs?: number, seeks: MuseSought = "launch"): 
       }
       for (const record of recordsIn(line)) {
         // `recorded_at` is in microseconds.
-        if (sinceMs !== undefined && typeof record.recorded_at === "number" && record.recorded_at / 1000 < sinceMs) continue;
+        if (sinceMs !== undefined && (typeof record.recorded_at !== "number" || !Number.isFinite(record.recorded_at)
+          || record.recorded_at / 1000 < sinceMs)) continue;
         const facts = recordOf(recordOf(record.payload)?.record);
         if (!modelSettled && record.payload_type === "runtime.session.metadata") {
           model = plausibleModel(facts?.model_id);

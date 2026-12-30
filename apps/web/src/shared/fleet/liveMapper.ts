@@ -655,6 +655,7 @@ function reduceFeedStatus(
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
     ...guardedStopField(message),
+    ...(feed === "live" && message.museSwitch === true ? { museSwitch: true } : {}),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
     ...terminalFields(message),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),
