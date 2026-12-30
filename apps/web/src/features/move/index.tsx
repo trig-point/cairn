@@ -265,10 +265,10 @@ function LostMachineHint({ view, error }: { view: MoveView | undefined; error: E
   const waitingForNew = error !== null && describeOutage(view, error) === "Waiting for the new machine";
   const interrupted = view?.kind === "handoff" ? view.pending && waitingForNew
     : (view?.kind === "given" || view?.kind === "journal") && view.progress?.started === true
-      && view.progress.end === null && (view.programSilent === true || waitingForNew);
+      && view.progress.end === null && (view.programSilent === true || waitingForNew || error instanceof MoveJournalError);
   return interrupted ? <p className="m-0 text-ink-2">
     Only if the new machine is lost for good, check <code>cairn role-move status</code> on the machine that holds the record.
-    The newer record blocks it when it starts or restarts and hears from the fleet.
+    After recovery, the newer record blocks it when it starts or restarts and hears from the fleet.
     It can still start offline. If it is already running, stop it or block its access before reconnecting.
   </p> : null;
 }

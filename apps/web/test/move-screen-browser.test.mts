@@ -93,6 +93,18 @@ void test("the open Move page keeps the lost-machine hint through a handoff outa
   assert.equal(await page.getByText(/only if the new machine is lost for good/iu).count(), 1);
 });
 
+void test("the Move page keeps recovery guidance when a started journal becomes unreadable", async (context) => {
+  const { page, next } = await open(context, { ...given, progress: { started: true, switchBegun: true, end: null,
+    steps: [{ label: "Switch", state: "now" }] } });
+  const hint = page.getByText(/only if the new machine is lost for good/iu);
+  await page.getByText("Switch").waitFor();
+  assert.equal(await hint.count(), 0);
+  await next("unreadable-journal");
+  await page.getByText("The move journal can't be read").waitFor();
+  assert.equal(await hint.count(), 1);
+  assert.match(await hint.innerText(), /After recovery, the newer record/u);
+});
+
 void test("a silent journal offers lost-machine recovery only after the move started", async (context) => {
   const progress = { end: null, switchBegun: false, steps: [] };
   const journal: MoveView = { kind: "journal", role: "gateways", progress, programSilent: true };

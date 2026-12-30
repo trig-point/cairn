@@ -389,7 +389,7 @@ async function withoutProgram(environment: ConfigEnvironment, isAlone: boolean):
   const move = await readRunningMove(environment);
   if (move === undefined) return isAlone ? ["No move is running.", "To clear leftover move files: cairn role-move end"] : [];
   return [`Moving ${move.role} to ${move.machine} (number ${String(move.number)}) is ${move.outcome}. No move program journal here.`,
-    move.outcome === "started" ? lostMoveHint(move) : endMoveByHand(environment)];
+    ...move.outcome === "started" ? [lostMoveHint(move)] : [], endMoveByHand(environment)];
 }
 
 type Entries = readonly HostRecordEntry[];
@@ -630,7 +630,8 @@ async function prepareRecovery(context: Context, entries: Entries, manager: Serv
 }
 
 async function requireRecoveryRecordCurrent(move: HostRecordEntry, environment: ConfigEnvironment): Promise<void> {
-  const refusal = await readMoveRefusal(move.role, undefined, environment);
+  const refusal = await readMoveRefusal(move.role, undefined, environment)
+    ?? (move.role === "gateways" ? await readMoveRefusal("host", undefined, environment) : undefined);
   if (refusal !== undefined) throw new Error(`Can't recover this move: ${refusal}`);
 }
 

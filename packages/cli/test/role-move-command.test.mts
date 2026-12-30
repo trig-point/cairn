@@ -487,6 +487,39 @@ async function reportNewerHost(environment: { HOME: string }) {
     roles: [{ role: "host", number: 8, machine: "third" }] }] }), { mode: 0o600 });
 }
 
+void test("gateway recovery refuses when peers know a newer host", async (context) => {
+  for (const lost of [false, true]) {
+    const { environment, journal, programSeen, warnings } = await machine(context);
+    const config = resolveConfigFilePath(environment);
+    await mkdir(dirname(config), { recursive: true });
+    await writeFile(config, JSON.stringify({ daemon: { nodeId: "host" } }), { mode: 0o600 });
+    await recordFirstHost("host", environment);
+    const entry = await recordOpenMove(MOVE, environment);
+    if (lost) await recordMoveOutcome(entry, "started", environment);
+    const before = await readRecordEntries(environment);
+    await writeFile(journal, "{");
+    await programSeen(60);
+    await reportNewerHost(environment);
+    assert.equal(await runRoleMoveCommand(lost ? ["end", "--new-lost"] : ["end"], {
+      environment, now: () => NOW, print: () => undefined, warn: line => { warnings.push(line); },
+      ask: () => Promise.resolve(true),
+    }), 1);
+    assert.match(warnings.join("\n"), /peer knows third for host \(number 8\)/u);
+    assert.deepEqual(await readRecordEntries(environment), before);
+    assert.equal(await readFile(journal, "utf8"), "{");
+  }
+});
+
+void test("status shows both recovery routes for a started record without a journal", async (context) => {
+  const { environment, journal, lines, command } = await machine(context);
+  const entry = await recordOpenMove(MOVE, environment);
+  await recordMoveOutcome(entry, "started", environment);
+  await rm(journal);
+  assert.equal(await command("status"), 0);
+  assert.ok(lines.some(line => line.includes(`--new-lost gateways-7@${entry.at}`)));
+  assert.ok(lines.includes(endMoveByHand(environment)));
+});
+
 void test("end checks saved fleet reports before confirming damaged open recovery", async (context) => {
   const { environment, warnings, journal } = await damagedMove(context);
   await reportNewerHost(environment);
