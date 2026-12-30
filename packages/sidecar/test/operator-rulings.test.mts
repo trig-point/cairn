@@ -517,7 +517,7 @@ void test("retire, scope and clear refuse unfound receipts and name the missing 
   const bothWays = /--message <id>.*--ask <id>/u;
   const scoped = ruling("standing", { scope: ["crew"] });
 
-  for (const [operation, label] of [
+  const cases: Array<readonly [Parameters<typeof store.mutate>[0], RegExp]> = [
     [{ action: "retire", id: "standing", retired: retired("keep it") }, /^The words that end it:/u],
     [{ action: "retire", id: "standing", retired: retired("invented"), source }, /^The words that end it:/u],
     [{ action: "scope", id: "standing", scope: ["crew"], confirmed: scoped.confirmed }, /^The yes to the card:/u],
@@ -525,7 +525,8 @@ void test("retire, scope and clear refuse unfound receipts and name the missing 
     [{ action: "clear", id: "temporary", setAt: now, clearedAt: later }, /^The words that end it:/u],
     [{ action: "clear", id: "temporary", setAt: now, clearedAt: later, source }, /^The words that end it:/u],
     [{ action: "clear", id: "temporary", setAt: now, clearedAt: later, words: "invented", source }, /^The words that end it:/u],
-  ] as const) {
+  ];
+  for (const [operation, label] of cases) {
     const refused = resultKind(store.mutate(operation, closer), "error");
     assert.equal(refused.code, "invalid");
     assert.match(refused.detail ?? "", label);

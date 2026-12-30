@@ -94,7 +94,7 @@ function fixture(context: TestContext, options: FixtureOptions = {}) {
       return message;
     };
   };
-  return { connect, advance: () => { monotonicAt = later; context.mock.timers.setTime(Date.parse(later)); }, path: `${statePath}.operator-rulings`, directory };
+  return { connect, advance: () => { monotonicAt = later; context.mock.timers.setTime(Date.parse(later)); }, path: `${statePath}.operator-rulings` };
 }
 
 function ruling(id: string, kind: "standing" | "temporary" | "work-bound" = "standing", work?: string[]): OverrideEntry {
@@ -255,15 +255,15 @@ function seedTrackedProject(
 ): void {
   const projectRef = { connectionId: "linear-main", externalId: slugId };
   const registered = store.register({ projectRef, words: slugId, tier: "tier-1", doneCheck: { kind: "merged-prs" } });
-  assert.equal(registered.kind, "registered");
+  if (registered.kind !== "registered") assert.fail(`unexpected register result: ${registered.kind}`);
   const projectTicket = store.beginRefresh(projectRef, { role: "project" }, at, registered.itemId);
-  assert.equal(projectTicket.kind, "begun");
+  if (projectTicket.kind !== "begun") assert.fail(`unexpected project refresh: ${projectTicket.kind}`);
   store.commitRefresh(projectTicket.ticket, {
     outcome: "read", readAt: at, sourceChangedAt: at,
     snapshot: { name: slugId, url: `https://localhost/project/${slugId}` },
   });
   const membershipTicket = store.beginRefresh(projectRef, { role: "membership" }, at, registered.itemId);
-  assert.equal(membershipTicket.kind, "begun");
+  if (membershipTicket.kind !== "begun") assert.fail(`unexpected membership refresh: ${membershipTicket.kind}`);
   store.commitRefresh(membershipTicket.ticket, {
     outcome: "read", readAt: at, sourceChangedAt: at,
     snapshot: {
@@ -290,7 +290,7 @@ function seedTrackedProject(
 void test("handler work-closed check clears a work-bound ruling only when Linear or tracked work read every item as closed", { timeout: ceiling }, async context => {
   const trackedDirectory = mkdtempSync(join(tmpdir(), "cairn-ruling-tracked-"));
   const opened = TrackedWorkStore.open(join(trackedDirectory, "tracked-work"));
-  assert.equal(opened.kind, "opened");
+  if (opened.kind !== "opened") assert.fail(`unexpected tracked store open: ${opened.kind}`);
   const tracked = opened.store;
   context.after(() => {
     tracked.close();

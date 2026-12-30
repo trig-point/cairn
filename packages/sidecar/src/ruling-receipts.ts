@@ -30,16 +30,16 @@ function refusalText(label: string, reason: string): string {
   return full.length <= 300 ? full : `${label}: receipt not found. ${RECEIPT_WAYS}`;
 }
 
-function unfoundReason(answer: Exclude<ReturnType<CheckWords>, { refused: string } | { result: "found" }>): string {
+function unfoundReason(answer: Exclude<ReturnType<CheckWords>, { refused: string }>): string {
   switch (answer.result) {
     case "not-in-words": return "words not in that message or answer";
     case "not-from-operator": return "the operator did not send that message";
-    case "not-checked": return "the host could not read the source";
     case "unreadable":
       if (answer.reason === "no-message-id") return "no message or question ID";
       if (answer.reason === "key") return "source withheld, it holds a key";
       if (answer.reason === "before-version") return "message predates stored text";
       return answer.reason === "sender-not-confirmed" ? "sender could not be confirmed" : "source could not be read";
+    default: return "the host could not read the source";
   }
 }
 
