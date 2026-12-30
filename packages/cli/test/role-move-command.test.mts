@@ -62,9 +62,9 @@ void test("go-back accepts a request while the move program owns the run lock", 
   const copy = localRecordCopy("host", environment);
   const parts: RoleMoveParts = {
     copies: { host: copy, old: copy, new: copy }, reference: MOVE,
-    entry: async () => { assert.fail("approval never arrived"); },
+    entry: () => Promise.reject(new assert.AssertionError({ message: "approval never arrived" })),
     prepare: [waitForYesStep({
-      draft: async () => PLAN, keep: () => PLAN, digest: movePlanDigest, readShown: () => readHostMove(environment),
+      draft: () => Promise.resolve(PLAN), keep: () => PLAN, digest: movePlanDigest, readShown: () => readHostMove(environment),
       saveShown: (shown) => writeHostMove(shown, environment), readYes: () => readMoveYes(environment),
       removeYes: () => removeMoveYes(environment), removeShown: () => removeHostMove(environment),
     }, () => undefined, { now: () => NOW, wait: () => {
@@ -73,12 +73,12 @@ void test("go-back accepts a request while the move program owns the run lock", 
       checked();
       return goOn;
     } })],
-    isOldRunning: async () => true, startOldAgain: async () => { assert.fail("old is already running"); }, move: [], start: [],
-    isOldGivenUp: async () => false, forgetPlan: async () => undefined, report: (line) => { lines.push(line); },
+    isOldRunning: () => Promise.resolve(true), startOldAgain: () => Promise.reject(new assert.AssertionError({ message: "old is already running" })), move: [], start: [],
+    isOldGivenUp: () => Promise.resolve(false), forgetPlan: () => Promise.resolve(), report: (line) => { lines.push(line); },
   };
   await saveProgramRun({ ...run, steps: roleMoveSteps(parts).map(({ name }) => step(name, "waiting")) }, environment);
   const worker = runRoleMove({ request: { role: MOVE.role, number: MOVE.number, targetMachine: MOVE.machine }, target: roleMoveServiceTarget("darwin"),
-    manager: { removeSelf: async () => ({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) }, steps: { gateways: () => parts }, environment });
+    manager: { removeSelf: () => Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) }, steps: { gateways: () => parts }, environment });
   try {
     await Promise.race([waiting, worker.then((result) => assert.fail(`Worker exited before waiting: ${result.outcome}`))]);
     const exit = await command("go-back");
@@ -155,13 +155,13 @@ async function operatorMove(context: TestContext, role: MoveReference["role"], b
   for (const home of new Set([environment, oldHome, newHome])) await recordOpenMove(entry, home);
   const parts: RoleMoveParts = {
     copies: { host, old, new: next }, reference: entry, entry: () => Promise.resolve(entry), prepare: [], move: [],
-    isOldRunning: () => Promise.resolve(running.has("old")), startOldAgain: async () => { start("old"); },
-    start: [{ name: "start-new", isDone: () => Promise.resolve(running.has("new")), run: async () => { start("new"); }, undo: async () => { assert.fail("new start must not be undone"); } }],
+    isOldRunning: () => Promise.resolve(running.has("old")), startOldAgain: () => Promise.resolve().then(() => { start("old"); }),
+    start: [{ name: "start-new", isDone: () => Promise.resolve(running.has("new")), run: () => Promise.resolve().then(() => { start("new"); }), undo: () => Promise.reject(new assert.AssertionError({ message: "new start must not be undone" })) }],
     isOldGivenUp: () => Promise.resolve(false), forgetPlan: () => Promise.resolve(), report: (line) => { lines.push(line); },
   };
   await saveProgramRun({ ...run, id, steps: roleMoveSteps(parts).map(({ name }) => step(name, ["check-host-installs", "start-old-again", "open", "check-installs"].includes(name) ? "finished" : "waiting")) }, environment);
   const tick = () => runRoleMove({ request: { role, number: entry.number, targetMachine: entry.machine }, target: roleMoveServiceTarget("darwin"),
-    manager: { removeSelf: async () => ({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) }, steps: { [role]: () => parts }, environment });
+    manager: { removeSelf: () => Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) }, steps: { [role]: () => parts }, environment });
   return { command, warnings, lines, tick, state, writes, running, environment, oldHome, newHome };
 }
 

@@ -66,7 +66,7 @@ void test("a decision saved for an earlier journal cannot turn back a later run 
   await saveRoleMoveDecision({ ...opened, startedAt: "2026-12-28T12:00:00.000Z" }, "go-back", environment);
   const result = await runRoleMove({
     request, target, environment, report, clock: fastClock, steps: { gateways: () => parts },
-    manager: { removeSelf: async () => ({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) },
+    manager: { removeSelf: () => Promise.resolve({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) },
   });
   assert.deepEqual(result, { outcome: "completed", removed: true });
 });
