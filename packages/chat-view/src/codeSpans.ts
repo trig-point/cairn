@@ -1,5 +1,4 @@
-import { CAIRN_PROGRAMS, cairnCommandWords, GLOSSARY_TERM_MAX_CHARS } from "@cairn/contract";
-import { CAIRN_GUIDE_TERMS } from "@cairn/contract/command-help";
+import { CAIRN_GUIDE_TERMS, CAIRN_PROGRAMS, cairnCommandWords, GLOSSARY_TERM_MAX_CHARS } from "@cairn/contract";
 
 // Letters, then at most four digits (sha256, TS2322), joined by - or _; a flag may lead with one or two hyphens.
 const TERM_WORD = String.raw`-{0,2}\p{L}+\d{0,4}(?:[-_]\p{L}+\d{0,4})*`;

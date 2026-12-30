@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { CAIRN_GUIDE_TERMS } from "@cairn/contract";
 import { cairnCommandTerm, isGlossaryTerm } from "../src/codeSpans.ts";
 
 void test("glossary candidates include technical terms but leave ordinary words and identifiers plain", () => {
@@ -9,6 +10,7 @@ void test("glossary candidates include technical terms but leave ordinary words 
   for (const term of ["Stalled", "worked", "In Review", "No lane or PR", "reviewer", "result", "randomVariable", "", "foo-bar"]) {
     assert.equal(isGlossaryTerm(term), false, term);
   }
+  for (const term of CAIRN_GUIDE_TERMS.keys()) assert.equal(isGlossaryTerm(term), true, term);
 });
 
 void test("only a Cairn command's words are looked up, cut at a word, and nothing else counts as one", () => {
