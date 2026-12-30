@@ -32,7 +32,7 @@ export type CredentialVaultOperations = Readonly<{
   userData(operation: "protect" | "unprotect", value: string): Promise<string>;
   inspectFile(file: string): Promise<NativeFileReading>;
   createPrivateDirectory(directory: string): Promise<void>;
-  replaceFile(file: string, value: string): Promise<void>;
+  replaceFile(file: string, value: string, options?: OwnerOnlyWriteOptions): Promise<void>;
 }>;
 
 /** Every vault there is. Uninstall erases what this list names, so a vault is only ever opened from it. */
@@ -99,6 +99,8 @@ function keychainEntryExists(host: string, account: string): Promise<boolean> {
   });
 }
 
+type OwnerOnlyWriteOptions = Readonly<{ replaceExisting?: boolean }>;
+
 const nativeOperations: CredentialVaultOperations = {
   platform: process.platform,
   keychain: keychainCall,
@@ -106,11 +108,12 @@ const nativeOperations: CredentialVaultOperations = {
   userData: windowsUserData,
   inspectFile: (file) => inspectNativeFile(file, "file"),
   createPrivateDirectory: (directory) => createWindowsConfigWriteOperations().createPrivateDirectory(directory),
-  replaceFile: (file, value) => replaceVaultFile(file, value, createWindowsConfigWriteOperations()),
+  replaceFile: (file, value, options) => replaceVaultFile(file, value, createWindowsConfigWriteOperations(), options),
 };
 
 /** Stages the DPAPI file through the Windows private writer and moves it with the Node mover (CAI-5820). */
-export function replaceVaultFile(file: string, value: string, writer: ConfigWriteOperations): Promise<void> {
+export function replaceVaultFile(file: string, value: string, writer: ConfigWriteOperations, options?: OwnerOnlyWriteOptions): Promise<void> {
+  if (options?.replaceExisting === false) return writer.writeNewFile(file, value);
   return writeConfigFileAtomically(file, value, { replaceExisting: true }, {
     ...writer,
     commitReplacing: (source, target) => nodeConfigWriteOperations.commitReplacing(source, target),
@@ -118,9 +121,10 @@ export function replaceVaultFile(file: string, value: string, writer: ConfigWrit
 }
 
 /** Writes a file only its owner can read, on every system. */
-export function writeOwnerOnlyFile(file: string, value: string): Promise<void> {
-  return process.platform === "win32" ? nativeOperations.replaceFile(file, value)
-    : writeConfigFileAtomically(file, value, { replaceExisting: true }, nodeConfigWriteOperations);
+export function writeOwnerOnlyFile(file: string, value: string, options?: OwnerOnlyWriteOptions): Promise<void> {
+  if (process.platform === "win32") return nativeOperations.replaceFile(file, value, options);
+  if (options?.replaceExisting === false) return nodeConfigWriteOperations.writeNewFile(file, value);
+  return writeConfigFileAtomically(file, value, { replaceExisting: true }, nodeConfigWriteOperations);
 }
 
 export async function takeVaultWriteLock(directory: string, label: string, platform: NodeJS.Platform = process.platform): Promise<RunLock | undefined> {

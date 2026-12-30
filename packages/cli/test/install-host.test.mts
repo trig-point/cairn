@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { WebSocketServer } from "ws";
-import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
+import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_SETUP_MS, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SPAWN_ACTION_CAPABILITIES } from "@cairn/contract";
 import { deriveLaneStartKey, loadSpawnRelayKey, startSpawnRelayListener } from "@cairn/connector";
 import { configSchema, BACKUP_GITHUB_SSH_HOST, resolveSpawnRelaySocketPath, resolveTaskLedgerPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
@@ -833,13 +833,29 @@ void test("host configuration recovers a pending Herdr config", () => sandbox(as
 
 void test("host services recover a pending Herdr config without a restore handler", () => sandbox(async fixture => {
   let pending: Awaited<ReturnType<typeof writePendingHerdrBackup>> | undefined;
-  const context: InstallContext = { ...fixture.context, host: { ...fixture.context.host, readiness: async ({ config }) => {
+  const permitPath = join(fixture.paths.cairnState, PERSON_CHECK_FILE_NAME);
+  let readinessFinishedAt: number | undefined;
+  let callbackAt: number | undefined;
+  let permitDuringReadiness: boolean | undefined;
+  const context: InstallContext = { ...fixture.context, host: { ...fixture.context.host, guidedSetup: true, onFirstPersonSetup: () => { callbackAt = Date.now(); }, readiness: async ({ config }) => {
     assert.equal(config.connector?.modelGateway, undefined);
+    permitDuringReadiness = await stat(permitPath).then(() => true, error => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    });
     pending = await writePendingHerdrBackup(fixture);
+    readinessFinishedAt = Date.now();
     return { ready: true };
   } } };
 
-  await installed({ ...fixture, context });
+  const configured = await runHostInstall(request, fixture.context, "configuration");
+  assert.equal(configured.status, "written");
+  await rm(fixture.paths.recordPath);
+  await installed({ ...fixture, context }, rerun);
+  assert.equal(permitDuringReadiness, false, "the permit clock starts after readiness");
+  assert.ok(callbackAt !== undefined && readinessFinishedAt !== undefined && callbackAt >= readinessFinishedAt);
+  const stored = JSON.parse(await readFile(permitPath, "utf8")) as { setup: { expiresAt: number } };
+  assert.ok(stored.setup.expiresAt >= readinessFinishedAt + PERSON_CHECK_SETUP_MS);
 
   assert.ok(pending);
   const { configPath, backupPath, original } = pending;
