@@ -136,6 +136,61 @@ void test("a busy create and cleanup leave room for the next management start", 
   next.finish();
 });
 
+void test("a busy member create retries the launch and reservation together", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const held = claim(pool).reserve();
+  const launch = { target: { nodeId, generation: 7, management: false }, record: { agentName: request.name, harness: request.kind } };
+  const exec = Object.getOwnPropertyDescriptors(DatabaseSync.prototype).exec.value;
+  assert.ok(exec);
+  let contention: unknown;
+  let busyAttemptsBeforeUnlock = 1;
+  locker.exec("BEGIN IMMEDIATE");
+  context.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    try { return exec.call(this, sql); }
+    catch (error) {
+      if (sql === "BEGIN IMMEDIATE" && locker.isTransaction) {
+        contention = error;
+        busyAttemptsBeforeUnlock -= 1;
+        if (busyAttemptsBeforeUnlock === 0) locker.exec("ROLLBACK");
+      }
+      throw error;
+    }
+  });
+  held.beforeCreate(undefined, undefined, undefined, launch);
+  assertDatabaseLocked(contention);
+  assert.equal(held.dispatched(), true);
+  assert.equal(pool.launches.read(held.id)?.phase, "pending");
+  held.closed();
+  held.finish();
+
+  const next = claim(pool, "busy-member").reserve();
+  busyAttemptsBeforeUnlock = 2;
+  locker.exec("BEGIN IMMEDIATE");
+  assert.throws(() => next.beforeCreate(undefined, undefined, undefined, launch), isBusyRefusal);
+  assert.equal(locker.isTransaction, false);
+  assert.equal(next.dispatched(), false);
+  assert.equal(pool.launches.read(next.id), undefined);
+  next.finish();
+});
+
+void test("the next management start finishes a launch whose cleanup was busy", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const launch = { target: { nodeId, generation: 7, management: true }, record: { agentName: request.name, harness: request.kind } };
+  const held = claim(pool).reserve();
+  held.beforeCreate(undefined, undefined, undefined, launch);
+  held.closed();
+  locker.exec("BEGIN IMMEDIATE");
+  held.finish();
+  assert.equal(pool.launches.read(held.id)?.held, 1);
+  locker.exec("ROLLBACK");
+  const next = claim(pool, "next-management-start").reserve();
+  next.beforeCreate(undefined, undefined, undefined, launch);
+  assert.deepEqual(pool.launches.held(nodeId).map(row => row.id), [next.id]);
+  assert.equal(pool.launches.read(held.id)?.phase, "ended");
+  next.closed();
+  next.finish();
+});
+
 void test("a changed launch leaves management starts and member release available", () => {
   const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
   try {
