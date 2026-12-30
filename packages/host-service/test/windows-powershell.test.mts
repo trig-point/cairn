@@ -94,6 +94,109 @@ void test("a boot probe that runs out of time is run once more and the answer is
   assert.deepEqual([read(probe), read(probe), probes], ["answer", "answer", 2]);
 });
 
+void test("a boot probe retries on the next call after both attempts time out", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-timeout-retry", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  let probes = 0;
+  let time = 0;
+  const now = () => time;
+  const timeout = Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+  const probe = () => {
+    probes += 1;
+    if (probes <= 2) throw timeout;
+    return "1/2026-01-01T00:00:00.0000000Z";
+  };
+  const bothTimeouts = (error: unknown) => error instanceof Error && error.cause instanceof AggregateError &&
+    error.cause.errors[0] === timeout && error.cause.errors[1] === timeout;
+  assert.throws(() => read(probe, now), bothTimeouts);
+  time += powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000 - 1;
+  assert.throws(() => read(probe, now), bothTimeouts);
+  assert.equal(probes, 2);
+  time += 1;
+  assert.equal(read(probe, now), "1/2026-01-01T00:00:00.0000000Z");
+  assert.equal(read(probe, now), "1/2026-01-01T00:00:00.0000000Z");
+  assert.equal(probes, 3);
+});
+
+void test("a boot probe keeps a non-timeout failure", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-other-error", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  let probes = 0;
+  let time = 0;
+  const now = () => time;
+  const failure = new Error("invalid boot identity");
+  const probe = () => { probes += 1; throw failure; };
+  const bothFailures = (error: unknown) => error instanceof Error && error.cause instanceof AggregateError &&
+    error.cause.errors[0] === failure && error.cause.errors[1] === failure;
+  assert.throws(() => read(probe, now), bothFailures);
+  time += powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  assert.throws(() => read(probe, now), bothFailures);
+  assert.equal(probes, 2);
+});
+
+void test("a timeout followed by another failure keeps both errors and retries after cooldown", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-mixed-errors", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  const failure = new Error("invalid boot identity");
+  let time = 0;
+  let attempts = 0;
+  const probe = () => {
+    attempts += 1;
+    if (attempts === 1) throw timeout;
+    if (attempts === 2) throw failure;
+    return "1/2026-01-01T00:00:00.0000000Z";
+  };
+  const bothFailures = (error: unknown) => error instanceof Error && error.cause instanceof AggregateError &&
+    error.cause.errors[0] === timeout && error.cause.errors[1] === failure;
+  assert.throws(() => read(probe, () => time), bothFailures);
+  time += powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000 - 1;
+  assert.throws(() => read(probe, () => time), bothFailures);
+  assert.equal(attempts, 2);
+  time += 1;
+  assert.equal(read(probe, () => time), "1/2026-01-01T00:00:00.0000000Z");
+  assert.equal(attempts, 3);
+});
+
+void test("a boot probe does not start PowerShell after staging exhausts its budget", async context => {
+  const copy = new URL("../src/windows-powershell.ts?boot-staging-budget", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { value: "win32" });
+  context.after(() => Object.defineProperty(process, "platform", platform));
+  let reads = 0;
+  const now = () => ++reads < 3 ? 0 : powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  assert.throws(() => read(undefined, now), error => error instanceof Error &&
+    error.cause instanceof Error && "code" in error.cause && error.cause.code === "ETIMEDOUT");
+});
+
+void test("boot probe attempts share the PowerShell time budget", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-budget", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  const budget = powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  const limits: number[] = [];
+  let time = 0;
+  const probe = (limit: number) => {
+    limits.push(limit);
+    if (limits.length === 1) {
+      time += budget * 0.75;
+      throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+    }
+    return "1/2026-01-01T00:00:00.0000000Z";
+  };
+  assert.equal(read(probe, () => time), "1/2026-01-01T00:00:00.0000000Z");
+  assert.deepEqual(limits, [budget / 2, budget / 4]);
+  assert.ok(limits.reduce((total, limit) => total + limit, 0) <= budget);
+
+  const exhaustedCopy = new URL("../src/windows-powershell.ts?boot-budget-exhausted", import.meta.url).href;
+  const { readWindowsBootIdentity: readExhausted } = await import(exhaustedCopy) as typeof powershell;
+  let attempts = 0;
+  const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  const slowProbe = () => { attempts += 1; time += budget; throw timeout; };
+  assert.throws(() => readExhausted(slowProbe, () => time), error => error instanceof Error && error.cause === timeout);
+  assert.equal(attempts, 1);
+});
+
 const windowsOnly = { skip: process.platform !== "win32", timeout: ceiling };
 type Who = Readonly<{ pid: number; file: string; folder: string; probe: string | null }>;
 const WHO = "Emit @{ pid = $PID; file = [Environment]::GetCommandLineArgs()[-1]; folder = [Environment]::CurrentDirectory; probe = $env:CAIRN_DEFAULT_PROBE }";
