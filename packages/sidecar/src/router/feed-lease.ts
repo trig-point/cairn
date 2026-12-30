@@ -122,6 +122,7 @@ import type {
   CorpusPublicationMessage,
 } from "@cairn/contract";
 import type { SessionKillHandler } from "../kill/index.ts";
+import { agentStopPermission, type OrchestratorStop } from "../kill/agent-permission.ts";
 import type { GlossaryDefiner } from "../glossary/index.ts";
 import type { SpawnHandler, SpawnRequester, StartSource } from "../spawn/index.ts";
 import { type ReadSpawnProfile } from "../connector-uplink/agent-profile.ts";
@@ -137,6 +138,8 @@ export type PaneAttachRuntimeOptions = Readonly<{
   maxFrameRingBytes: number;
   rebaselineTimeoutMs: number;
 }>;
+
+type RouterTerminalProtection = Pick<TerminalProtection, "feedView" | "hidesLease" | "requestRefusal">;
 
 export type FeedLeaseRouterControllerOptions = Readonly<{
   leaseResumeWindowMs?: number;
@@ -162,6 +165,7 @@ export type FeedLeaseRouterControllerOptions = Readonly<{
   /** Saves the role the operator chose for one start. */
   startRole?: () => ReturnType<typeof operatorStartRole>;
   killHandler?: SessionKillHandler;
+  orchestratorStop?: OrchestratorStop;
   startRelease?: (Pick<LaneReservations, "previewStartRelease" | "releaseStart"> & Partial<Pick<LaneReservations, "launchForRelease" | "startEnded">>) | undefined;
   listStuckStarts?: LaneReservations["listStuckStarts"] | undefined;
   checkStartPane?: (nodeId: string, paneId: string, fence?: boolean, generation?: number) => Promise<"live" | "missing" | "unknown">;
@@ -271,6 +275,7 @@ export class FeedLeaseRouterController {
   private readonly lacksTeam: ((teamKey: string) => Promise<boolean>) | undefined;
   private readonly startRole: (() => ReturnType<typeof operatorStartRole>) | undefined;
   private readonly killHandler: SessionKillHandler | undefined;
+  private readonly orchestratorStop: OrchestratorStop | undefined;
   private readonly startRelease: FeedLeaseRouterControllerOptions["startRelease"];
   private readonly listStuckStarts: FeedLeaseRouterControllerOptions["listStuckStarts"];
   private readonly checkStartPane: FeedLeaseRouterControllerOptions["checkStartPane"];
@@ -330,6 +335,7 @@ export class FeedLeaseRouterController {
     this.lacksTeam = options.lacksTeam;
     this.startRole = options.startRole;
     this.killHandler = options.killHandler;
+    this.orchestratorStop = options.orchestratorStop;
     this.startRelease = options.startRelease;
     this.listStuckStarts = options.listStuckStarts;
     this.checkStartPane = options.checkStartPane;
@@ -1230,9 +1236,9 @@ export class FeedLeaseRouterController {
     return isAutomationConnection(context) ? undefined : (key) => this.claimForTakeover(requestId, key, context);
   }
 
-  #terminals: TerminalProtection | undefined;
+  #terminals: RouterTerminalProtection | undefined;
 
-  public useTerminalProtection(terminals: TerminalProtection): void {
+  public useTerminalProtection(terminals: RouterTerminalProtection): void {
     this.#terminals = terminals;
   }
 
@@ -2013,6 +2019,26 @@ export class FeedLeaseRouterController {
       return;
     }
     const killHandler = this.killHandler;
+    const fromAgent = !isLiveOperator(context) && context.setupHostCurrent === undefined;
+    let actor: string | null | undefined = fromAgent && message.callerPaneId !== undefined
+      ? this.killCallerName(context.laneNodeId, message.callerPaneId) : undefined;
+    let unconfirmedCause: string | undefined;
+    const audit = (outcome: object) => {
+      if (actor === undefined) return;
+      this.diagnostics(JSON.stringify({ action: "orchestrator-stop", requestId: message.requestId, actor, callerNodeId: context.laneNodeId,
+        nodeId: message.nodeId, occurrenceId: message.occurrenceId, withLanesLeft: message.withLanesLeft === true, ...outcome }));
+    };
+    const refusal = fromAgent ? () => {
+      const protectedPane = this.#terminals?.requestRefusal(message, context);
+      if (protectedPane !== undefined) return protectedPane.message;
+      const result = agentStopPermission(message, context, this.feedConsumer, this.orchestratorStop, this.diagnostics);
+      if ("refused" in result) {
+        actor ??= null;
+        return result.refused;
+      }
+      actor = result.actor ?? actor;
+      return undefined;
+    } : undefined;
     const response = await killHandler.handleClientMessage(
       message,
       context.ownerId,
@@ -2024,6 +2050,7 @@ export class FeedLeaseRouterController {
         send: (report) => {
           this.sendKillReport(context, report);
         },
+        onUnconfirmed: (cause) => { unconfirmedCause = cause; },
       },
       message.takeover === true
         ? {
@@ -2032,7 +2059,14 @@ export class FeedLeaseRouterController {
           }
         : undefined,
       current,
-    );
+      refusal,
+    ).catch((error: unknown) => {
+      audit({ code: "internal", cause: error instanceof Error ? error.message : String(error) });
+      throw error;
+    });
+    audit(response.type === "error" ? { code: response.code, cause: response.message }
+      : { daemonResult: response.daemonResult, cause: response.daemonResult === "unknown"
+        ? unconfirmedCause ?? "daemon close outcome unconfirmed" : undefined });
     if (!this.isLiveConnection(context)) {
       killHandler.ackNotSent(context, context.ownerId, response);
       return;
@@ -2044,6 +2078,13 @@ export class FeedLeaseRouterController {
       throw error;
     }
     killHandler.ackSent(context, context.ownerId, response);
+  }
+
+  private killCallerName(nodeId: string | undefined, paneId: string): string | null {
+    const matches = this.feedConsumer.getRoster().filter(entry => entry.nodeId === nodeId && entry.message.paneId === paneId);
+    if (matches.length !== 1) return null;
+    const { agentName, restoredName, name } = matches[0]!.message;
+    return agentName ?? restoredName ?? name;
   }
 
   private sendStuckStarts({ requestId, nodeId }: AgentSpawnStuckListMessage, context: RouterHandlerContext): void {

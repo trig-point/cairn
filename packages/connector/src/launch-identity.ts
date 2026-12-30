@@ -12,6 +12,7 @@ import type {
   RelaunchIdentityRequest,
   SavedLaunchSettings,
 } from "./agent-identities.ts";
+import { sameProviderTuple } from "./agent-identities.ts";
 import { listedTuple } from "./agent-identity-binder.ts";
 import { CodexThreadError, type OpenCodexThread } from "./codex-thread.ts";
 import type { OpenMuseSession } from "./muse-session.ts";
@@ -422,7 +423,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     if (expectedDigest !== undefined && digest !== expectedDigest) throw request.refuse("profile-unverified", "Codex resume identity changed.");
   };
   const launches = await request.listLaunches();
-  if (launches.some((launch) => launch.tuple !== undefined && sameTuple(launch.tuple, tuple))) {
+  if (launches.some((launch) => launch.tuple !== undefined && sameProviderTuple(launch.tuple, tuple))) {
     throw live();
   }
   await assertMuseFree(request, live);
@@ -449,7 +450,7 @@ export async function prepareResumeIdentity(request: ResumeIdentityRequest): Pro
     request.onDiagnostic(`Resume identity store unreadable for ${request.kind} session ${request.sessionId}.`);
     return plain({ identity: "store-unreadable" });
   }
-  const held = existing.records.find((record) => sameTuple(record.tuple, tuple));
+  const held = existing.records.find((record) => sameProviderTuple(record.tuple, tuple));
   assertPriorLaunch(priorLaunch, held, live);
   verifyPin(held?.codexProfileDigest);
   // Herdr lists a resumed session late (Claude about 5 s after ready, Codex only from its first
@@ -541,8 +542,4 @@ async function storeWrite<TOutcome>(request: ResumeIdentityRequest, write: () =>
     request.onDiagnostic(`resume ${request.name} bypass record failed: ${errorText(error)}`);
     throw request.refuse("bypass-unrecorded", `agent.start ${request.name} refused: bypass needs a recorded launch`);
   }
-}
-
-function sameTuple(left: ProviderTuple, right: ProviderTuple): boolean {
-  return left.agent === right.agent && left.source === right.source && left.kind === right.kind && left.value === right.value;
 }

@@ -8,3 +8,4 @@
 - 2026-12-28 | 1.5 | added | missed | The publishing test ran only by hand.
 - 2026-12-28 | 2.5 | added | operator | The README is checked claim by claim before the project goes public.
 - 2026-12-28 | 2.6 | added | operator | Release notes are for users, not for our own tests and builds.
+- 2026-12-29 | 2.7 | added | operator | One reference page lists every Cairn command and MCP tool and who may use it.

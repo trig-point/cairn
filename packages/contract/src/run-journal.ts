@@ -21,6 +21,7 @@ export type RunJournal = {
   run: string;
   id: string;
   startedAt: string;
+  recordAt?: string;
   direction: JournalDirection;
   directionAt?: string;
   reason: string | null;

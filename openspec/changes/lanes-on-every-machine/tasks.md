@@ -52,8 +52,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 1.23 CAI-6529 `cairn lane start` without a ticket says "started, not grouped" when the parent link was not stored (depends on: 6.3)
 - [x] 1.24 CAI-5035 A registered orchestrator without "orch" in its name can be a lane's parent
   - Closed without a change of its own: since CAI-5912 a parent is chosen by its stored role.
-- [ ] 1.25 CAI-7719 A repeated lane start picks up the start that a host restart broke off, instead of asking for another lane name
-  - Waits for its trigger: a lane start that a host restart really broke off.
 
 ## 2. A new agent opens without a question and takes its brief
 
@@ -236,8 +234,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [ ] 4.17 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 4.16)
 - [x] 4.18 CAI-7811 A Gemini model that the installed agy doesn't know is refused, instead of another model running under its name
 - [x] 4.19 CAI-7857 A Gemini start fails and says so when agy falls back to another model than the one asked for
-- [ ] 4.20 CAI-7858 A role or permission restart of a Gemini agent keeps the model the person picked in agy
-  - Waits for its trigger: somebody loses a picked model this way, or a change touches the restart of Gemini agents anyway.
 
 ## 5. A permission switch always brings the agent back
 
@@ -543,6 +539,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 13.12 CAI-7853 agent-config: the start check and the pin commands read the model setting from Cairn, and the file is only the fallback (depends on: 13.10)
 - [x] 13.13 CAI-7902 Cairn has a guide for an orchestrator, and an agent started as one is told to read it (depends on: 8.13, 9.3)
 - [ ] 13.14 CAI-7905 OPS (no PR): A signed-in orchestrator reads its guide by itself, also after a shortened conversation, and takes two tickets to merged changes (depends on: 13.9)
+  - Waits for: an installed build with #1526 and #1530.
 
 ## 14. The lane code holds only what is needed
 
@@ -596,7 +593,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "1.22", "ticket": "CAI-6310", "noPr": null, "dependsOn": ["1.21"], "complexity": "standard", "gate": "none" },
     { "task": "1.23", "ticket": "CAI-6529", "noPr": null, "dependsOn": ["6.3"], "complexity": "standard", "gate": "none" },
     { "task": "1.24", "ticket": "CAI-5035", "noPr": null, "dependsOn": [], "waitsFor": "An orchestrator cannot take an \"-orch\" name.", "complexity": "judgment", "gate": "none" },
-    { "task": "1.25", "ticket": "CAI-7719", "noPr": null, "dependsOn": [], "waitsFor": "Its trigger: a lane start that a host restart really broke off.", "complexity": "standard", "gate": "none" },
     { "task": "2.1", "ticket": "CAI-5717", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-5663", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "2.3", "ticket": "CAI-5789", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -686,7 +682,6 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "4.17", "ticket": "CAI-7058", "noPr": null, "dependsOn": ["4.16"], "complexity": "judgment", "gate": "none" },
     { "task": "4.18", "ticket": "CAI-7811", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "4.19", "ticket": "CAI-7857", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "4.20", "ticket": "CAI-7858", "noPr": null, "dependsOn": [], "waitsFor": "Its trigger: somebody loses a picked model this way, or a change touches the restart of Gemini agents anyway.", "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-6004", "noPr": null, "dependsOn": [], "complexity": null, "gate": "none" },
     { "task": "5.2", "ticket": "CAI-6214", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.3", "ticket": "CAI-6215", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
@@ -843,7 +838,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "13.11", "ticket": "CAI-2273", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
     { "task": "13.12", "ticket": "CAI-7853", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
     { "task": "13.13", "ticket": "CAI-7902", "noPr": null, "dependsOn": ["8.13", "9.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "13.14", "ticket": "CAI-7905", "noPr": "OPS", "dependsOn": ["13.9"], "complexity": null, "gate": "none" },
+    { "task": "13.14", "ticket": "CAI-7905", "noPr": "OPS", "dependsOn": ["13.9"], "waitsFor": "An installed build with #1526 and #1530.", "complexity": null, "gate": "none" },
     { "task": "14.1", "ticket": "CAI-5799", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.2", "ticket": "CAI-5827", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.3", "ticket": "CAI-6196", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },

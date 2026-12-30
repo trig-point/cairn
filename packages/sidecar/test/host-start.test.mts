@@ -80,6 +80,20 @@ void test("a fault outlives a restart without internet, which asks nobody", asyn
   assert.equal(asked(), 1);
 });
 
+void test("standby recovery failure keeps the host startup refusal and its cause", async (context) => {
+  const { start } = await host(context, [page("other", 1)]);
+  const refusal = await start().catch((error: unknown) => {
+    assert.ok(error instanceof NotHostError);
+    return error;
+  });
+  assert.ok(refusal instanceof NotHostError);
+  const cause = new Error("The standby credential differs from the registry.");
+  await assert.rejects(refusal.recover(() => Promise.reject(cause)), {
+    name: "NotHostError", message: new RegExp(cause.message, "u"), cause,
+  });
+  await assert.rejects(refusal.recover(() => Promise.resolve(undefined)), error => error === refusal);
+});
+
 void test("a start goes on when nobody answers, whatever the reason", async (context) => {
   for (const [name, answer] of [
     ["no DNS", offline], ["502", status(502)], ["530", status(530)], ["not JSON", status(200, "<html>")], ["sign-in redirect", status(302)],

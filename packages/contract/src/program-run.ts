@@ -1,11 +1,14 @@
 import { readFileSync, statSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { dirname, join } from "node:path";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import type { UpdateHold } from "./machine-update.ts";
 import type { EndedMove } from "./fleet/role-number.ts";
-import { endRunningMove, movingLine, readHostFile, readRunningMove, readRunningMoveSync, removeHostFile, resolveHostRecordPaths, UnreadableHostFile, type HostRecordEntry } from "./host-record.ts";
+import { movePlanSchema } from "./host-move-view.ts";
+import { endRunningMove, hostRecordEntrySchema, isSameMove, movingLine, readHostFile, readRecordEntries, readRunningMove, readRunningMoveSync, removeHostFile,
+  resolveHostRecordPaths, saveRecordCopy, UnreadableHostFile, withOutcome, type HostRecordEntry } from "./host-record.ts";
 import { isJournalName, isRunJournal, journalSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, saveRunJournal, setJournalDirection, showJournalAlive,
   type JournalAhead, type JournalReading, type JournalWriter, type RunJournal } from "./run-journal.ts";
 
@@ -54,7 +57,91 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
   return readMoveJournal(path);
 }
 
-const moveJournalSchema = z.custom<ProgramRun>(value => isRunJournal(value) && isMoveJournal(value), "Not a journal of a move");
+function isProgramRun(value: unknown): value is ProgramRun {
+  return isRunJournal(value) && isMoveJournal(value);
+}
+
+const moveJournalSchema = z.custom<ProgramRun>(isProgramRun, "Not a journal of a move");
+
+export const MOVE_PROGRAM_REPORT_PARAMETER = "program";
+const reportEntry = { entry: hostRecordEntrySchema };
+export const moveProgramReportSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("alive"), ...reportEntry }),
+  z.strictObject({ kind: z.literal("read"), ...reportEntry }),
+  z.strictObject({ kind: z.literal("end"), ...reportEntry, journal: moveJournalSchema, plan: movePlanSchema.optional() }),
+]);
+export type MoveProgramReport = z.infer<typeof moveProgramReportSchema>;
+
+/** Older journals identify the yes by their move number and a recorded open step taken after that yes. */
+export function journalMatchesMove(journal: ProgramRun, entry: HostRecordEntry): boolean {
+  if (journal.run !== ROLE_MOVE_RUN || journal.id !== `${entry.role}-${String(entry.number)}`) return false;
+  if (journal.recordAt !== undefined) return journal.recordAt === entry.at;
+  const open = journal.steps.find(step => step.name === "open" && step.state !== "waiting");
+  return open?.at != null && Date.parse(open.at) >= Date.parse(entry.at);
+}
+
+function validateMoveEnd(entry: HostRecordEntry, journal: ProgramRun): void {
+  const completed = journal.end === "completed" && journal.direction === "forward" && journal.reason === null
+    && journal.steps.some(step => step.name === "done")
+    && journal.steps.every(step => step.state === "finished" && step.at !== null && step.reason === null && step.ahead === undefined);
+  const wentBack = journal.end === "went-back" && journal.direction === "back"
+    && journal.steps.every(step => step.state === "undone" || step.state === "waiting");
+  if (entry.role !== "host" || journal.recordAt !== entry.at || !journalMatchesMove(journal, entry)
+    || !(entry.outcome === "done" && completed || entry.outcome === "went-back" && wentBack)) {
+    throw new Error("The final journal does not fit the move outcome.");
+  }
+}
+
+/** Bound to the durable entry, including the time of the yes since a restore can reuse a number. */
+export async function saveReceivedMoveEnd(entry: HostRecordEntry, journal: ProgramRun, environment: ConfigEnvironment,
+  journalOperations?: ConfigWriteOperations, savePlan?: () => Promise<void>, checkAdmission?: () => void): Promise<void> {
+  validateMoveEnd(entry, journal);
+  const entries = await readRecordEntries(environment);
+  const recorded = entries.find(candidate => isSameMove(candidate, entry));
+  const current = entries.findLast(({ role }) => role === entry.role);
+  const local = await readProgramRun(ROLE_MOVE_RUN, environment);
+  const newerJournal = local.kind === "run" && (local.run.id !== journal.id || local.run.recordAt !== entry.at)
+    && Date.parse(local.run.recordAt ?? local.run.startedAt) >= Date.parse(entry.at);
+  checkAdmission?.();
+  // A recorded completion acknowledges a retry after another move has taken over the journal.
+  if (entry.outcome === "done" && recorded?.outcome === "done" && (recorded !== current || newerJournal)) return;
+  const before = entry.outcome === "done" ? "started" : "open";
+  if (current === undefined || !isSameMove(current, entry)
+    || (current.outcome !== before && current.outcome !== entry.outcome)
+    || local.kind === "unreadable" || (local.kind === "run" && local.run.end === null)) {
+    throw new Error("The move outcome does not fit this machine's record.");
+  }
+  if (local.kind === "run" && !isDeepStrictEqual(local.run, journal)
+    && (local.run.recordAt === entry.at || newerJournal)) {
+    throw new Error("A newer or different move journal is already here.");
+  }
+  if (current.outcome === entry.outcome && local.kind === "run" && isDeepStrictEqual(local.run, journal)) {
+    await saveRecordCopy(entries, entry, environment);
+    return;
+  }
+  await saveProgramRun(journal, environment, journalOperations);
+  const saved = await readProgramRun(ROLE_MOVE_RUN, environment);
+  if (saved.kind !== "run" || !isDeepStrictEqual(saved.run, journal)) throw new Error("The end of the move did not read back.");
+  if (current.outcome !== entry.outcome) await savePlan?.();
+  checkAdmission?.();
+  await saveRecordCopy(entries.map(candidate => candidate === current ? withOutcome(current, entry.outcome) : candidate), entry, environment);
+  const confirmed = (await readRecordEntries(environment)).findLast(({ role }) => role === "host");
+  if (confirmed === undefined || !isSameMove(confirmed, entry) || confirmed.outcome !== entry.outcome) throw new Error("The move outcome did not read back.");
+}
+
+const remoteSeen = new Map<string, Readonly<{ entry: HostRecordEntry; seenAt: number }>>();
+
+export function heardRemoteMoveProgram(entry: HostRecordEntry, environment: ConfigEnvironment, now = Date.now()): void {
+  remoteSeen.set(resolveHostRecordPaths(environment).recordPath, { entry, seenAt: now });
+}
+
+function remoteUpdateHold(entry: HostRecordEntry | undefined, environment: ConfigEnvironment, now: number): UpdateHold | undefined {
+  if (entry === undefined) return undefined;
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const heard = remoteSeen.get(recordPath);
+  return heard !== undefined && isSameMove(heard.entry, entry) && now - heard.seenAt >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS
+    ? "move-stuck" : "moving";
+}
 
 async function readMoveJournal(path: string): Promise<ProgramRunReading> {
   try {
@@ -85,7 +172,9 @@ export async function readInstallMoveRefusal(environment: ConfigEnvironment = pr
 }
 
 /** Follows the host's word on how a move ended, for a machine that the move's last steps left out. With a journal here, the program ends it. */
-export async function followEndedMove(ended: EndedMove, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<boolean> {
+export async function followEndedMove(ended: EndedMove, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations,
+  localNodeId?: string): Promise<boolean> {
+  if (ended.role === "host" && ended.outcome === "done" && ended.machine === localNodeId) return false;
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
   if (journal.kind === "unreadable" || (journal.kind === "run" && journal.run.end === null)) return false;
   return endRunningMove(ended, environment, operations);
@@ -95,20 +184,20 @@ export async function followEndedMove(ended: EndedMove, environment: ConfigEnvir
 export function readUpdatesHeldSync(environment: ConfigEnvironment = process.env, onUnreadable: (error: Error) => void = () => undefined, now = Date.now()): UpdateHold | undefined {
   const recorded = readRunningMoveSync(environment, onUnreadable);
   if (recorded === "unread") return "move-unknown";
+  const remote = () => remoteUpdateHold(recorded, environment, now);
   const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
   try {
     const value: unknown = JSON.parse(readFileSync(path, "utf8"));
-    if (!isRunJournal(value) || !isMoveJournal(value)) throw new Error("Invalid move journal");
+    if (!isProgramRun(value)) throw new Error("Invalid move journal");
     const { id, end, steps } = value;
-    const recordHold = recorded === undefined ? undefined : "moving";
-    if (end !== null) return recordHold;
+    if (end !== null) return remote();
     const matches = recorded === undefined
       ? steps.some(({ name, state }) => name === "open" && state !== "waiting")
-      : id === `${recorded.role}-${String(recorded.number)}`;
-    if (!matches) return recordHold;
+      : id === `${recorded.role}-${String(recorded.number)}` && (value.recordAt === undefined || value.recordAt === recorded.at);
+    if (!matches) return remote();
     return Math.abs(now - statSync(path).mtimeMs) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS ? "move-stuck" : "moving";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return recorded === undefined ? undefined : "moving";
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return remote();
     onUnreadable(new UnreadableHostFile(path, error));
     return "move-unknown";
   }
@@ -119,7 +208,7 @@ function writer(operations?: ConfigWriteOperations): JournalWriter {
 }
 
 export async function saveProgramRun(run: ProgramRun, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {
-  if (!isMoveJournal(run)) throw new Error("Invalid move journal direction or end");
+  if (!isProgramRun(run)) throw new Error("Invalid move journal direction or end");
   await saveRunJournal(resolveProgramRunPath(run.run, environment), run, writer(operations));
 }
 

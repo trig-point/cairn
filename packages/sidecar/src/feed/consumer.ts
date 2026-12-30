@@ -664,9 +664,10 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   }
 
   /** Whether the machine could not read its dispatch roster for this agent, which may then name no parent it has. */
-  public parentRosterUnread(nodeId: string, agentId: string): boolean {
+  public parentRosterUnread(nodeId: string, agentId: string, { includeAway = false } = {}): boolean {
     const machine = this.machines.get(nodeId);
-    return machine !== undefined && present(machine, agentId)?.snapshot.dispatch_roster_unavailable === true;
+    const record = includeAway ? machine?.agents.get(agentId) : machine === undefined ? undefined : present(machine, agentId);
+    return record?.snapshot.dispatch_roster_unavailable === true;
   }
 
   /** True when an agent missing from the machine's roster is known to be gone, not hidden by a partial successor list or a lost feed. */

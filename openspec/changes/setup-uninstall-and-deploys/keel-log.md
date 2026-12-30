@@ -227,3 +227,4 @@
 - 2026-12-29 | 15.6 | dependency | operator | Wait for CAI-7584.
 - 2026-12-29 | 15.13 | added | split | Add CAI-7911 split from CAI-7552.
 - 2026-12-29 | 15.14 | added | operator | Add CAI-7933 OPS check for GitHub checks app localhost return URL.
+- 2026-12-29 | 11.28 | removed | operator | Trigger-only ticket belongs in Known issues (CAI-7690), not active project plans.

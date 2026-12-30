@@ -2359,6 +2359,7 @@ type ConnectorHeartbeatAckFrame = Readonly<{
   gatewaysMoving?: true | "move-unknown";
   /** The answer to `openMove`, once that move ended. */
   endedMove?: EndedMove;
+  moveQuestion?: true;
   nonce: string;
   fleetDefaults?: FleetDefaults;
   laneCalibrationSupported?: true;
@@ -6641,6 +6642,7 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   return {
     type: "connector.heartbeat.ack",
     ...(endedMove === undefined ? {} : { endedMove }),
+    ...(record.moveQuestion === true ? { moveQuestion: true } : {}),
     nonce,
     ...(record.gatewaysMoving === "move-unknown" ? { gatewaysMoving: "move-unknown" as const } : gatewaysMoveField(record, "gatewaysMoving")),
     ...(fleetDefaults === undefined ? {} : { fleetDefaults }),
