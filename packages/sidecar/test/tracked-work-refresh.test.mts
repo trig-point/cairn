@@ -88,7 +88,7 @@ function steppedSchedule(now = () => 0) {
   } };
 }
 
-function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota) {
+function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source), schedule = steppedSchedule().schedule, now = () => NOW, quota?: LinearQuota, catchUp = false) {
   const current = typeof source === "function" ? source : () => source;
   const calls: Call[] = [];
   const diagnostics: unknown[] = [];
@@ -102,7 +102,7 @@ function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source
     attachmentPageSize: 2,
     quota: quota ?? new LinearQuota(now),
   });
-  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota },
+  const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, catchUp, ...quota === undefined ? {} : { quota },
     diagnostics: (message) => diagnostics.push(message) });
   return { refresher, calls, diagnostics };
 }
@@ -4229,4 +4229,18 @@ void test("CAI-7434: a hold aborts the connection's required checks read", async
   assert.equal((signal.reason as Error).name, "AbortError");
   await passing;
   await run.refresher.stop();
+});
+
+void test("update catch-up rereads links before the hourly sweep", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  const source = completedSource([done("a", X)]);
+  const initial = linearRefresher(store, source);
+  await initial.refresher.refreshItem(itemId);
+  await initial.refresher.stop();
+  assert.deepEqual(askedIds(initial.calls, "IssueLinks"), ["a"]);
+  const afterOpen = linearRefresher(store, source, undefined, undefined, undefined, true);
+  await afterOpen.refresher.start();
+  await afterOpen.refresher.stop();
+  assert.deepEqual(askedIds(afterOpen.calls, "IssueLinks"), ["a"]);
 });

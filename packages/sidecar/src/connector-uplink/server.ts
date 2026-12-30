@@ -206,6 +206,7 @@ type LegRole = "unassigned" | "control" | "session";
 export type UplinkDiagnostic = (message: string, error?: unknown) => void;
 
 export type ConnectorUplinkServerOptions = Readonly<{
+  updateHeld?: (() => boolean) | undefined;
   bindHost: string;
   port: number;
   verifier: MachineCredentialVerifier;
@@ -505,6 +506,7 @@ type RevokeReceiptLookup =
   | Readonly<{ check: "secret" | "request-id" | "expired" | "unavailable" }>;
 
 type UplinkTransportOptions = Readonly<{
+  updateHeld?: (() => boolean) | undefined;
   bindHost: string;
   port: number;
   verifier: MachineCredentialVerifier;
@@ -916,6 +918,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   private readonly gatewaysMoving: ConnectorUplinkServerOptions["gatewaysMoving"];
   private readonly endedMove: ConnectorUplinkServerOptions["endedMove"];
   private readonly moveQuestionPending: ConnectorUplinkServerOptions["moveQuestionPending"];
+  private readonly updateHeld: (() => boolean) | undefined;
   private readonly reviewHistory: ReviewHistoryRouter;
   private readonly canonicalCorpusNodeId: string | undefined;
   private readonly feedSources = new Map<string, MachineFeedSource>();
@@ -1000,10 +1003,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.endedMove = options.endedMove;
     this.moveQuestionPending = options.moveQuestionPending;
     this.canonicalCorpusNodeId = options.canonicalCorpusNodeId;
+    this.updateHeld = options.updateHeld;
     this.reviewHistory = new ReviewHistoryRouter(options.reviewDataHostNodeId, (nodeId) => {
       const leg = this.connections.get(nodeId)?.leg;
       return leg === undefined ? undefined : this.reviewLeg(leg);
-    });
+    }, options.updateHeld);
     this.isCurrentProfileCredential = options.agentProfile?.isCurrentCredential;
     this.profileAuthorizationStore = options.agentProfile?.launchAuthorization;
     this.agentProfiles = options.agentProfile === undefined ? undefined : new FleetAgentProfiles(options.agentProfile.reader);
@@ -1431,6 +1435,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const starting: { server: ConnectorUplinkServer | undefined } = { server: undefined };
     const startTransport = options.transportFactory ?? startHttpUplinkTransport;
     const transport = await startTransport({
+      updateHeld: options.updateHeld,
       bindHost: options.bindHost,
       port: options.port,
       verifier: options.verifier,
@@ -1584,6 +1589,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
    * That is both a removed machine's legs and the legs a rotated machine opened with its old secret,
    * and it leaves a leg admitted between the store commit and this sweep alone.
    */
+  public reconnectAfterUpdate(nodeId: string): void {
+    for (const leg of this.legs) if (leg.nodeId === nodeId) this.closeLeg(leg, CLOSE_NORMAL, "host update opened");
+  }
+
   public closeRevokedLegs(admittedGenerations: ReadonlyMap<string, number>): void {
     const revokedLegs = [...this.legs].filter(
       (leg) => admittedGenerations.get(leg.nodeId) !== leg.credentialGeneration,
@@ -1707,7 +1716,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       if (leg.helloAccepted && (isReviewHistoryPart(text) || isReviewHistoryControl(text))) {
         this.reviewHistory.receive(this.reviewLeg(leg), text);
       } else if (leg.helloAccepted && isProviderUsageFrame(text)) {
-        this.takeProviderUsage(leg, parseProviderUsageEnvelope(text));
+        if (!this.updateHeld?.()) this.takeProviderUsage(leg, parseProviderUsageEnvelope(text));
       } else {
         this.handleLegMessage(leg, text, () => { clearTimeout(helloTimer); });
       }
@@ -1790,6 +1799,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (frame.memberLaunchId !== undefined) leg.memberLaunch = { id: frame.memberLaunchId };
     leg.slashCommands = agentKindReportForPeer(frame.slashCommands, leg.geminiKind === true);
     acceptHello();
+    if (this.updateHeld?.()) { this.sendHelloAck(leg); return true; }
     this.onGatewayKeyState?.(leg.nodeId, frame.gatewayKey);
     leg.roles = frame.roles;
     const gatewayChanged = this.storeGatewayCa(leg.nodeId, frame.gatewayCa);
@@ -1835,11 +1845,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   }
 
   private sendHelloAck(leg: AdmittedLeg): void {
-    const modelGateway = this.modelGatewayFor?.();
+    const modelGateway = this.updateHeld?.() ? undefined : this.modelGatewayFor?.();
     leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
     leg.geminiGatewayAcknowledged = modelGateway?.mode === "gateway" && modelGateway.balancers?.includes("gemini") === true;
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
-    const moving = this.tellMove(leg);
+    const moving = this.updateHeld?.() ? {} : this.tellMove(leg);
     const sent = this.sendOn(leg, {
       type: "connector.hello.ack",
       ...moving,
@@ -2042,6 +2052,17 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (!leg.helloAccepted) {
       this.acceptLegHello(leg, frame, acceptHello);
       return;
+    }
+    if (this.updateHeld?.()) {
+      if (frame.type === "connector.heartbeat") {
+        this.sendOn(leg, { type: "connector.heartbeat.ack", nonce: frame.nonce });
+        return;
+      }
+      if (frame.type !== "connector.agent.spawn" && frame.type !== "connector.action.reply" && frame.type !== "connector.fence.ack"
+        && frame.type !== "connector.feed" && frame.type !== "connector.feed.status") {
+        this.closeLeg(leg, 1013, "uplink server is still starting");
+        return;
+      }
     }
     if (this.handleControlAdvisoryFrame(leg, frame)) return;
     if (frame.type === "connector.hello") {
@@ -2414,7 +2435,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
           : `${described}, so its hello is refused; its feed status is left to the feed it already has`,
       );
     }
-    if (!this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build, connectorProtocol: connector.protocolVersion, ...passwordNeed(connector) });
+    if (!this.updateHeld?.() && !this.connections.has(nodeId)) this.saveMachineReport?.(nodeId, leg.credentialGeneration, { os: connector.os, build: connector.build, connectorProtocol: connector.protocolVersion, ...passwordNeed(connector) });
     if (recorded) {
       try {
         this.feedConsumer?.recordVersionMismatch(nodeId, { connector: { ...connector }, plane });
@@ -2828,7 +2849,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
         }
       },
     });
-    if (leg.report !== undefined) this.saveMachineReport?.(nodeId, leg.credentialGeneration, leg.report);
+    if (!this.updateHeld?.() && leg.report !== undefined) this.saveMachineReport?.(nodeId, leg.credentialGeneration, leg.report);
     if (leg.roles !== undefined) this.onRoleReports?.(nodeId, leg.roles);
     this.providerUsage?.controlOpened(leg);
     this.onDiagnostic(JSON.stringify({ action: "control-admit", nodeId, legId: leg.id.slice(0, 8) }));
@@ -3330,6 +3351,7 @@ async function startHttpUplinkTransport(
 ): Promise<UplinkTransport> {
   const joinDetails = options.joinDestination === undefined ? undefined : joinDetailsBody(options.joinDestination, options.hostNumber);
   const httpServer = createServer((request, response) => {
+    if (options.updateHeld?.()) { response.writeHead(503).end("uplink server is still starting"); return; }
     if (joinDetails !== undefined && request.method === "GET" && request.url !== undefined && pathOf(request.url) === JOIN_DETAILS_PATH) {
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(joinDetails);
       return;
@@ -3383,6 +3405,10 @@ async function startHttpUplinkTransport(
   httpServer.on("upgrade", (request, socket, head) => {
     const target = request.url;
     const path = target === undefined ? undefined : pathOf(target);
+    if (options.updateHeld?.() && path !== CONNECTOR_UPLINK_PATH && path !== LANE_UPLINK_PATH) {
+      refuseUpgrade(socket, UNAVAILABLE_UPGRADE_RESPONSE);
+      return;
+    }
     if (upgradeSelfAdmitting(path, request, socket, head)) return;
     const qualifyMember = path === MEMBER_QUALIFICATION_PATH ? options.qualifyMember : undefined;
     const onRoleFault = path === ROLE_FAULT_PATH ? options.onRoleFault : undefined;

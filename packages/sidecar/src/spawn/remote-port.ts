@@ -1249,6 +1249,7 @@ function spawnCaller(nodeId: string, requester: SpawnRequester): AuthorityCaller
   return {
     sessionKey: { nodeId, sessionId: `spawn:${requester.ownerId}:${requestId}` },
     ownerId: requester.ownerId,
+    ...(requester.startOnly === undefined ? {} : { startOnly: true }),
     epoch: 0,
   };
 }

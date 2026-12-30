@@ -1,4 +1,8 @@
 import { readdirSync } from "node:fs";
+import { readFile, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, readRunJournal } from "./run-journal.ts";
 import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER_PREFIX } from "./cairn-folders.ts";
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
@@ -149,6 +153,80 @@ export const HOST_STATE: readonly HostStateEntry[] = [
 
 /** The update program writes it, under its own copy of this name, and the sidecar reads it. */
 export const UPDATE_NOTICE_FILE_NAME = "update-notice.json";
+export const HOST_UPDATE_HOLD_FILE_NAME = "host-update-hold.json";
+
+export type HostUpdateHold = Readonly<{ kind: "hold"; pointerPath: string }> & (
+  | Readonly<{ digest: string; journalPath: string; decisionPath: string }>
+  | Readonly<{ unreadableReason: string }>
+);
+type HoldReading = HostUpdateHold | Readonly<{ kind: "none" }>;
+const errorCode = (error: unknown) => (error as NodeJS.ErrnoException).code;
+const nonblank = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+const fields = (value: unknown, keys: readonly string[]): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
+const noHold = { kind: "none" } as const;
+export const hostUpdateDecisionPath = (journalPath: string): string => join(dirname(journalPath), "decision.json");
+
+function hex(value: unknown, length: number): value is string {
+  return typeof value === "string" && value.length === length && /^[a-f0-9]+$/iu.test(value);
+}
+
+async function updateDecisionIsOpen(path: string, onError: (error: unknown) => void): Promise<boolean> {
+  try {
+    const { word } = JSON.parse(await readFile(path, "utf8")) as { word?: unknown };
+    if (word !== "open" && word !== "go back") throw new Error("Invalid host update decision");
+    return word === "open";
+  } catch (error) {
+    if (errorCode(error) !== "ENOENT") onError(error);
+    return false;
+  }
+}
+
+async function clearUpdateHold(pointerPath: string, onError: (error: unknown) => void): Promise<void> {
+  await unlink(pointerPath).catch((error: unknown) => { if (errorCode(error) !== "ENOENT") onError(error); });
+}
+
+export async function readHostUpdateHold(stateDir: string, releaseBuild: string | undefined, nodeId: string,
+  onError: (error: unknown) => void = console.error): Promise<HoldReading> {
+  const pointerPath = join(stateDir, HOST_UPDATE_HOLD_FILE_NAME);
+  const base = { kind: "hold", pointerPath } as const;
+  const unreadable = (unreadableReason: string): HostUpdateHold => ({ ...base, unreadableReason });
+  let pointer: unknown;
+  try { pointer = JSON.parse(await readFile(pointerPath, "utf8")); }
+  catch (error) { return errorCode(error) === "ENOENT" ? noHold : unreadable(`Cannot read the host update pointer: ${String(error)}`); }
+  if (!fields(pointer, ["digest", "journalPath", "targetSha", "nodeId"]) || !hex(pointer.digest, 64)
+    || !hex(pointer.targetSha, 40) || !nonblank(pointer.journalPath)
+    || !nonblank(pointer.nodeId)) return unreadable("Invalid host update pointer");
+  if (pointer.nodeId !== nodeId || (hex(releaseBuild, 40) && pointer.targetSha.toLowerCase() !== releaseBuild.toLowerCase())) return noHold;
+  const { digest, journalPath } = pointer;
+  const journal = await readRunJournal(journalPath);
+  if (journal.kind !== "run") return unreadable(journal.kind === "unreadable" ? journal.cause : "Host update journal is missing");
+  if (journal.run.end !== null) return noHold;
+  if (journal.run.run !== "host-update" || journal.run.id !== digest) return unreadable("Host update journal does not match the pointer");
+  const decisionPath = hostUpdateDecisionPath(journalPath);
+  if (!await updateDecisionIsOpen(decisionPath, onError)) return { ...base, digest, journalPath, decisionPath };
+  await clearUpdateHold(pointerPath, onError);
+  return noHold;
+}
+
+export async function pollUpdateHoldOpen(hold: HostUpdateHold, signal: AbortSignal, intervalMs = 250,
+  onError: (error: unknown) => void = console.error): Promise<void> {
+  let nextLog = 0;
+  const report = (error: unknown) => {
+    if (performance.now() < nextLog) return;
+    nextLog = performance.now() + PROGRAM_RUN_SEEN_EVERY_MILLISECONDS;
+    onError(error);
+  };
+  while (!signal.aborted) {
+    if ("decisionPath" in hold && await updateDecisionIsOpen(hold.decisionPath, report)) {
+      if (signal.aborted) break;
+      await clearUpdateHold(hold.pointerPath, onError);
+      return;
+    }
+    await delay(intervalMs, undefined, { signal });
+  }
+  signal.throwIfAborted();
+}
 
 const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, readonly string[]>>>) =>
   Object.entries(places).flatMap(([root, paths]) => paths.map((path) => ({ root: root as PlaceRoot, path, why })));
@@ -161,7 +239,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"], account: ["review-round-overrides"] }),
   ...leftAlone("The move plan and retained view.", { state: ["host-move.json", HOST_MOVE_VIEW_FILE_NAME] }),
   ...leftAlone("One question of a move and its answer, gone once it is read.", { state: ["move-question.json", "move-answer.json"] }),
-  ...leftAlone("It tells open pages that an update begins, and is gone when the update ends.", { state: [UPDATE_NOTICE_FILE_NAME] }),
+  ...leftAlone("It tells open pages that an update begins, and is gone when the update ends.", { state: [UPDATE_NOTICE_FILE_NAME, HOST_UPDATE_HOLD_FILE_NAME] }),
   ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),
   ...leftAlone("It keeps this machine's gateways closed.", { state: ["gateway-fault.json"] }),
   ...leftAlone("The corpus is the person's own content, with its keys and its backup.", {

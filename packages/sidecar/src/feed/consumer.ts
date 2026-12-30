@@ -384,7 +384,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly rosterCompleteListeners = new Map<number, RosterCompleteListener>();
   private readonly listListeners = new Map<number, AuthoritativeListListener>();
   private readonly geminiReadListeners = new Map<number, (nodeId: string, terminalId: string, occurrenceId: string, outcome: ScreenReadOutcome["kind"]) => void>();
-  private readonly turns: TurnCompletions;
+  private turns: TurnCompletions;
   private readonly clientSubscriptions = new Map<string, FeedSubscription>();
   private nextListenerId = 1;
   private started = false;
@@ -610,6 +610,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   }
 
   /** Stops turn checkpoint comparisons and writes; called before the lane-finished notices close, so no finish is consumed without a notice. */
+  public useTurnCheckpoint(store: TurnCheckpointStore): void { this.turns = new TurnCompletions(store); }
+
   public freezeTurnCheckpoint(): void {
     this.turns.freeze();
   }

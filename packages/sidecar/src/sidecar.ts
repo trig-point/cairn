@@ -1,3 +1,4 @@
+import { SOURCE_REVISION_FILE_NAME } from "@cairn/contract/config";
 import type { GitHubAccessRoutes } from "./github-access.ts";
 import type { GitHubAppRoutes } from "./github-app.ts";
 import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
@@ -172,6 +173,7 @@ export type StartSidecarOptions = Readonly<{
   build?: string | undefined;
   /** Whether lanes are served; /healthz answers 503 while this is false. Absent means always. */
   readReady?: () => boolean;
+  readUpdateHold?: () => { unreadableReason?: string } | undefined;
 }>;
 
 export async function startSidecar(
@@ -308,11 +310,31 @@ export async function startSidecar(
     if (!servePersonCheck(request, response, accessVerifier, localHost, reportSignIn)) handleRequest(request, response);
   });
   const serve = (request: IncomingMessage, response: ServerResponse): void => {
+    const hold = options.readUpdateHold?.();
+    if (hold !== undefined) {
+      const path = requestPath(request.url);
+      const build = options.build ?? RELEASE_BUILD_UNKNOWN;
+      response.setHeader("cache-control", "no-store");
+      if (request.method === "GET" && directLoopbackRequest(request)) {
+        if (path === SIDECAR_HEALTHZ_PATH) {
+          sendJson(response, 200, { status: "ok", build, ready: true, accessVerification: verification, updateHold: true,
+            ...(hold.unreadableReason === undefined ? {} : { updateHoldReason: hold.unreadableReason }) });
+          return;
+        }
+        if (path === `/${SOURCE_REVISION_FILE_NAME}`) {
+          response.writeHead(200, { "content-type": "text/plain" }).end(`${build}\n`);
+          return;
+        }
+      }
+      sendJson(response, 503, { error: "The host is still starting" });
+      return;
+    }
     if (!accessConfigured && serveLocalRequest(request, response, local.host?.origin())) return;
     serveSignIn(request, response);
   };
   let closing = false;
   const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
+    if (options.readUpdateHold?.() !== undefined) { rejectUpgrade(socket, 503, "The host is still starting"); return; }
     void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, cloudflareVerifier, localSignIns, local.host?.origin(), options.authenticateSetupHost, () => closing);
   };
   const server = createServer(serve);

@@ -42,7 +42,7 @@ export type AuthorityHolder = Readonly<{
   epoch: number;
 }>;
 
-export type AuthorityCaller = LeaseCaller;
+export type AuthorityCaller = LeaseCaller & Readonly<{ startOnly?: true }>;
 
 export type AuthorityRaiseReason =
   | "lease-granted"
@@ -225,6 +225,7 @@ export type MachineAuthorityRegistryOptions = Readonly<{
    * acknowledgements; it refuses every dispatch by name rather than appearing to send one.
    */
   dispatcher?: AuthorityDispatcherPort;
+  updateHeldOn?: () => string | undefined;
   managedStartRefusal?: (nodeId: string, start: ManagedStart) => UplinkRefusalCode | undefined;
   /**
    * Sends one frame on the machine's current control leg, reporting whether the transport took it.
@@ -387,7 +388,10 @@ export class MachineAuthorityRegistry {
   private readonly fenceAcknowledgedListeners = new Set<(nodeId: string) => void>();
   private readonly controlAdmittedListeners = new Set<(nodeId: string) => void>();
 
+  private readonly updateHeldOn: MachineAuthorityRegistryOptions["updateHeldOn"];
+
   public constructor(options: MachineAuthorityRegistryOptions) {
+    this.updateHeldOn = options.updateHeldOn;
     this.dispatcher = options.dispatcher;
     this.managedStartRefusal = options.managedStartRefusal;
     this.sendOnControlLeg = options.sendOnControlLeg;
@@ -659,6 +663,11 @@ export class MachineAuthorityRegistry {
       correlationId?: string;
     }>,
   ): AuthorityOutcome<TAction> {
+    const heldNode = this.updateHeldOn?.();
+    if (heldNode !== undefined && (nodeId !== heldNode || caller.startOnly !== true
+      || !["workspace.create", "pane.readiness", "agent.start", "pane.close"].includes(action))) {
+      return { kind: "refused", reason: "busy", diagnostic: "sidecar is still starting" };
+    }
     const dispatcher = this.dispatcher;
     if (dispatcher === undefined) {
       if (action === "agent.prompt") this.promptNotDispatched("not-connected", 0, options.correlationId);

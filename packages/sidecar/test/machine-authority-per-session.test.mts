@@ -25,7 +25,7 @@ type AuthorityWorld = Readonly<{
   input(caller: AuthorityCaller): AuthorityOutcome<"pane.input">;
 }>;
 
-function authorityWorld(): AuthorityWorld {
+function authorityWorld(updateHeldOn?: () => string | undefined): AuthorityWorld {
   const dispatchedActions: UplinkActionName[] = [];
   let unresolved: ReturnType<AuthorityDispatcherPort["unresolvedMutations"]> = [];
   const dispatcher: AuthorityDispatcherPort = {
@@ -44,7 +44,7 @@ function authorityWorld(): AuthorityWorld {
     resolveMutations: (_nodeId, fence) => { unresolved = unresolved.filter(entry => entry.fence >= fence); },
     unresolvedMutations: () => unresolved,
   };
-  const authority = new MachineAuthorityRegistry({ dispatcher, sendOnControlLeg: () => true });
+  const authority = new MachineAuthorityRegistry({ dispatcher, ...(updateHeldOn === undefined ? {} : { updateHeldOn }), sendOnControlLeg: () => true });
   const leases = new LeaseRegistry({
     ttlMs: 60_000,
     schedule: () => () => undefined,
@@ -174,4 +174,15 @@ void test("spawn actions ignore two session holders", () => {
   assert.equal(create.kind, "dispatched");
   assert.equal(start.kind, "dispatched");
   assert.deepEqual(world.dispatchedActions.slice(-2), ["workspace.create", "agent.start"]);
+});
+
+void test("held authority sends only host canary actions", () => {
+  const { authority, dispatchedActions, input } = authorityWorld(() => NODE_ID);
+  const caller = { sessionKey: SESSION_A, ownerId: "canary", epoch: 0 };
+  const send = (startOnly: boolean) => authority.dispatch(NODE_ID, startOnly ? { ...caller, startOnly: true } : caller,
+    "workspace.create", { workingDirectory: "/canary", label: "canary" }, { deadline: Deadline.after(1_000, monotonicNowMs), mutation: true });
+  assert.deepEqual(input(caller), { kind: "refused", reason: "busy", diagnostic: "sidecar is still starting" });
+  assert.equal(send(false).kind, "refused");
+  assert.equal(send(true).kind, "dispatched");
+  assert.deepEqual(dispatchedActions, ["workspace.create"]);
 });

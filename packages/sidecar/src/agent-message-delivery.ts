@@ -70,7 +70,7 @@ const agentOf = (record: Readonly<Record<string, unknown>>): MessageAgent => rec
 export const agentMessageTargetKey = ({ cairnAgentId, node, sessionId }: MessageAgent): string => cairnAgentId ?? `${node}:${sessionId}`;
 
 /** A file this program can't read leaves messages off; the host still starts. */
-export function openAgentMessages(path: string, options: Omit<Options, "store">):
+export function openAgentMessages(path: string, options: Omit<Options, "store"> & { afterOpen?: (start: () => void) => void }):
   Readonly<{ store: AgentMessageStore; delivery: AgentMessageDelivery; close(): void }> | undefined {
   let store: AgentMessageStore | undefined;
   let delivery: AgentMessageDelivery | undefined;
@@ -78,7 +78,9 @@ export function openAgentMessages(path: string, options: Omit<Options, "store">)
   try {
     store = new AgentMessageStore(path);
     delivery = new AgentMessageDelivery({ ...options, store });
-    delivery.start();
+    const opened = delivery;
+    if (options.afterOpen === undefined) opened.start();
+    else options.afterOpen(() => opened.start());
     return { store, delivery, close };
   } catch (error: unknown) {
     options.diagnostics(error);
@@ -111,6 +113,7 @@ export class AgentMessageDelivery {
   #woken = false;
   readonly #unsubscribe: readonly (() => void)[];
   readonly #closing = new AbortController();
+  #started = false;
   #cancelTick: () => void = () => undefined;
   #cancelPurge: () => void = () => undefined;
 
@@ -123,6 +126,7 @@ export class AgentMessageDelivery {
 
   /** Once at the host's start: what was cut off is never typed again. */
   public start(): void {
+    this.#started = true;
     this.#options.store.answersLost();
     this.#endUntold();
     this.#purge();
@@ -161,7 +165,7 @@ export class AgentMessageDelivery {
   }
 
   public wake(): void {
-    if (this.#closing.signal.aborted || this.#woken) return;
+    if (!this.#started || this.#closing.signal.aborted || this.#woken) return;
     this.#woken = true;
     // Lease listeners cannot change the registry while it emits.
     queueMicrotask(() => {

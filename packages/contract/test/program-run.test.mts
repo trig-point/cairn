@@ -354,3 +354,35 @@ void test("writeRunJournalAtomically retries replacement while the target is hel
   assert.deepEqual(fullWaits, [20, 40, 80, 140, 220]);
   assert.equal(JOURNAL_REPLACE_DELAYS_MS.length, 5);
 });
+
+void test("a host update waits for its open decision and ignores stale pointers", async (context) => {
+  const { HOST_UPDATE_HOLD_FILE_NAME, readHostUpdateHold, pollUpdateHoldOpen, hostUpdateDecisionPath } = await import("../src/host-state-list.ts");
+  const root = await mkdtemp(join(tmpdir(), "host-update-hold-"));
+  const stopping = new AbortController();
+  context.after(() => { stopping.abort(); return rm(root, { recursive: true, force: true }); });
+  const digest = "a".repeat(64), targetSha = "b".repeat(40), nodeId = "host";
+  const journalPath = join(root, "journal.json"), pointerPath = join(root, HOST_UPDATE_HOLD_FILE_NAME);
+  const read = () => readHostUpdateHold(root, targetSha, nodeId);
+  assert.deepEqual(await read(), { kind: "none" });
+  await writeFile(pointerPath, "{");
+  assert.ok("unreadableReason" in await read());
+  await writeFile(pointerPath, JSON.stringify({ digest, journalPath, targetSha, nodeId }));
+  assert.deepEqual(await readHostUpdateHold(root, "c".repeat(40), nodeId), { kind: "none" });
+  assert.ok("unreadableReason" in await read());
+  const journal = { version: 1, run: "host-update", id: digest, startedAt: START, reason: null, direction: "forward",
+    steps: [{ name: "start", state: "waiting", at: null, reason: null }] };
+  await writeFile(journalPath, JSON.stringify({ ...journal, end: "completed" }));
+  assert.deepEqual(await read(), { kind: "none" });
+  await writeFile(journalPath, JSON.stringify({ ...journal, end: null }));
+  const hold = await read();
+  assert.equal(hold.kind, "hold");
+  if (hold.kind !== "hold") return;
+  const decisionPath = hostUpdateDecisionPath(journalPath);
+  await writeFile(decisionPath, JSON.stringify({ word: "go back" }));
+  assert.equal((await read()).kind, "hold");
+  await writeFile(decisionPath, "{");
+  await assert.rejects(pollUpdateHoldOpen(hold, stopping.signal, 1, () => stopping.abort()), { name: "AbortError" });
+  await writeFile(decisionPath, JSON.stringify({ word: "open" }));
+  await pollUpdateHoldOpen(hold, new AbortController().signal);
+  await assert.rejects(readFile(pointerPath), { code: "ENOENT" });
+});

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { pollUpdateHoldOpen, readHostUpdateHold } from "@cairn/contract/host-state-list";
 import { corpusToolsReader } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
@@ -51,6 +52,7 @@ import {
   loadConfig,
   readMachineName,
   readReleaseBuild,
+  resolveFleetStatePath,
   resolveConfigFilePath,
   resolveCorpusSyncPaths,
   resolveDispatchRosterPath,
@@ -1380,10 +1382,19 @@ async function runConnector(
           signal: localStarting.signal, log: writeDiagnostic });
       }
       if (config.reviewHistory?.dataHostNodeId !== undefined) {
+        const releaseBuild = readReleaseBuild(dirname(fileURLToPath(import.meta.url)), writeDiagnostic);
+        const reportHold = (error: unknown) => writeDiagnostic("Host update hold", error);
+        const hold = await readHostUpdateHold(dirname(resolveFleetStatePath(undefined)), releaseBuild, credential.nodeId, reportHold);
+        let updateHeld = hold.kind === "hold";
+        if (hold.kind === "hold") {
+          void pollUpdateHoldOpen(hold, localStarting.signal, undefined, reportHold).then(() => { updateHeld = false; }, error => {
+            if (!localStarting.signal.aborted) reportHold(error);
+          });
+        }
         await connector.startLocalReviewHistory((expected, signal) => startLocalReviewHistoryListener({
           stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
         }, expected, operation => connector.callReviewHistory(operation), {
-          signal, historyBusy: () => connector.reviewHistoryBusy,
+          signal, historyBusy: () => connector.reviewHistoryBusy, updateHeld: () => updateHeld,
           judge: (request, waiter) => connector.callLocalReviewJudge(request, waiter),
         }), localStarting.signal);
       }

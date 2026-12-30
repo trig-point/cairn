@@ -299,9 +299,11 @@ export async function riggedResources<TValue>(
 /** The raw HTTP answer to a refused upgrade, which is where the refusal header lives. */
 export async function upgradeRefusal(
   port: number,
-  subprotocols: readonly string[],
+  subprotocols: readonly string[], path?: string,
 ): Promise<Readonly<{ statusCode: number; headers: Readonly<Record<string, string>> }>> {
-  const socket = new WebSocket(uplinkUrlFor(port), [...subprotocols]);
+  const url = new URL(uplinkUrlFor(port));
+  if (path !== undefined) url.pathname = path;
+  const socket = new WebSocket(url, [...subprotocols]);
   // Reading the refusal leaves the handshake for this side to abort, and ws reports that abort as
   // an error; unabsorbed it outlives the test as an uncaught exception.
   socket.on("error", () => undefined);

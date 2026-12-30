@@ -17,10 +17,10 @@ import {
   type ServerMessage,
 } from "@cairn/contract";
 import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH } from "@cairn/contract/workflow-change-view";
-import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
+import { CONNECTOR_PROTOCOL_VERSION, FLEET_REFUSAL_HEADER, FLEET_REFUSAL_UNAVAILABLE, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
 import { tryTakeRunLock } from "@cairn/host-service";
 import { trackedWorkHoldPath, trackedWorkStorePath } from "../src/tracked-work-store.ts";
-import { openUplinkSocket } from "./connector-uplink-harness.mts";
+import { openUplinkSocket, upgradeRefusal } from "./connector-uplink-harness.mts";
 import { configSchema, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import {
   PaneFrameRing,
@@ -34,6 +34,8 @@ import type {
   PaneSourceTarget,
 } from "../src/attach/pane-sources.ts";
 import WebSocket, { type RawData } from "ws";
+import { machineSecretHash, MemoryRevocationStore } from "../src/connector-uplink/registry.ts";
+import { GitHubActionsActivity } from "../src/github-actions.ts";
 import { composeSidecar, startPaneStatus } from "../src/compose.ts";
 import { DurableRevocationStore, RevocationStateIndeterminateError } from "../src/connector-uplink/revocation-store.ts";
 import { CompositionFeedServer } from "./composition-daemon-server.mts";
@@ -600,4 +602,57 @@ void test("a configured Linear connection opens the tracked-work store on a side
   const released = await tryTakeRunLock(hold);
   assert.equal(released.kind, "held");
   if (released.kind === "held") released.lock.release();
+});
+
+void test("the held sidecar serves only direct update probes until open", { timeout: COMPOSE_TEST_HANG_CEILING_MILLISECONDS }, async context => {
+  const root = await mkdtemp(join(tmpdir(), "sidecar-update-"));
+  const address = socketFixtureAddress(process.platform, undefined, root);
+  const daemon = new CompositionFeedServer(address.socketPath, { respondToAgentList: false });
+  await useTemporaryStateHome(context);
+  await daemon.ready();
+  const decisionPath = join(root, "decision.json");
+  const base = compositionConfig(address);
+  const host = base.daemon.nodeId, secret = "host-compose-secret-value";
+  const revocationStore = new MemoryRevocationStore();
+  await revocationStore.commit({ generation: 1, revokedHashes: [], admitted: [
+    { nodeId: host, secretHash: machineSecretHash(secret), credentialGeneration: 1 },
+    { nodeId: "member", secretHash: machineSecretHash("member-compose-secret-value"), credentialGeneration: 1 },
+  ] });
+  const commits = context.mock.method(revocationStore, "commit");
+  const actions = context.mock.method(GitHubActionsActivity.prototype, "refresh", () => Promise.resolve());
+  const sidecar = await composeSidecar({ ...base, sidecar: { ...base.sidecar,
+    fleet: { statePath: join(root, "fleet"), machines: [], uplink: { bindHost: "127.0.0.1", port: 0 } },
+    githubActions: { repository: "example/project", token: new SecretValue("fixture"), runnerToNode: {} },
+  } }, {
+    revocationStore,
+    releaseBuild: "b".repeat(40),
+    updateHold: { kind: "hold", digest: "a".repeat(64), journalPath: join(root, "journal.json"), pointerPath: join(root, "pointer.json"), decisionPath },
+  });
+  try {
+    const url = `http://127.0.0.1:${sidecar.address.port}`;
+    const health = await fetch(`${url}/healthz`);
+    assert.equal(health.status, 200);
+    assert.deepEqual(await health.json(), { status: "ok", build: "b".repeat(40), ready: true, accessVerification: "local", updateHold: true });
+    assert.equal((await fetch(`${url}/healthz`, { headers: { "cf-connecting-ip": "127.0.0.1" } })).status, 503);
+    assert.equal((await fetch(url)).status, 503);
+    const uplinkPort = sidecar.connectorUplink!.address().port;
+    const member = await upgradeRefusal(uplinkPort, machineSubprotocols("member-compose-secret-value"));
+    assert.equal(member.headers[FLEET_REFUSAL_HEADER], FLEET_REFUSAL_UNAVAILABLE);
+    const local = await openUplinkSocket(cleanup => context.after(cleanup), uplinkPort, machineSubprotocols(secret));
+    await closeWebSocket(local);
+    assert.equal(commits.mock.callCount(), 0);
+    assert.equal(actions.mock.callCount(), 0);
+    assert.equal((await upgradeRefusal(sidecar.address.port, [], "/ws")).statusCode, 503);
+    await writeFile(decisionPath, JSON.stringify({ word: "open" }));
+    await sidecar.opened;
+    assert.equal(commits.mock.callCount(), 1);
+    assert.equal(actions.mock.callCount(), 1);
+    const opened = await fetch(`${url}/healthz`);
+    assert.equal(opened.status, 200);
+    assert.ok(!("updateHold" in await opened.json()));
+  } finally {
+    await sidecar.close();
+    await daemon.close();
+    await rm(root, { recursive: true, force: true });
+  }
 });
