@@ -1373,6 +1373,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     machine.replacement = undefined;
     // A dead feed cannot retain a browser-visible roster because its count would be stale.
     machine.agents.clear();
+    this.broadcastApiErrorRetries.delete(machine.source.nodeId);
     this.options.launchRecords?.forgetMachine(machine.source.nodeId);
     // Pending kills survive the clear: they are the only record that a launch the feed no longer
     // knows about was being killed, and the table below needs their original identities.

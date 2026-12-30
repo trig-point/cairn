@@ -5,6 +5,7 @@ import type {
   DepartedAgent,
   DepartureReason,
   FeedState,
+  FleetTransportState,
   QuietSecondsUnavailableReason,
 } from "../../shared/fleet/model.js";
 import { promptAttachmentProblemText, WRITES_LANDED_PHRASE, type EncodedPromptAttachment, type InputLineRows, type PromptDeliveryWay } from "@cairn/contract";
@@ -16,10 +17,11 @@ import { NOT_SENT_NOTICE } from "../keyboard/index.ts";
 export type { AgentRow, MachineFeed } from "../../shared/fleet/model.js";
 
 export function apiErrorRetryNotice(
-  agent: Pick<AgentRow, "apiErrorRetry" | "feed">, machineWaiting: boolean | undefined, now = new Date(),
+  agent: Pick<AgentRow, "apiErrorRetry" | "feed" | "rosterPending">, machineWaiting: boolean | undefined,
+  now = new Date(), hostTransportState: FleetTransportState = "live",
 ): string | undefined {
   const retry = agent.apiErrorRetry;
-  if (agent.feed !== "live" || machineWaiting === true || retry === undefined) return undefined;
+  if (hostTransportState !== "live" || agent.feed !== "live" || machineWaiting === true || agent.rosterPending === true || retry === undefined) return undefined;
   const stopped = "Stopped on an API error";
   const eastern = (at: string | undefined) => at !== undefined && Number.isFinite(Date.parse(at)) && Number.isFinite(now.getTime())
     ? formatEasternUntil(at, now) : undefined;

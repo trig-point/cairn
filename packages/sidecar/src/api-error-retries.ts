@@ -141,18 +141,27 @@ type LastTurn = NonNullable<AgentStateMessage["lastTurn"]>;
 type Failed = LastTurn & Readonly<{ error: NonNullable<LastTurn["error"]> }>;
 type StopReason = "person-ended" | "not-curable" | "too-old" | "tries-used";
 
+function isWireTime(milliseconds: unknown): milliseconds is number {
+  return typeof milliseconds === "number" && milliseconds >= 0 && milliseconds <= 253_402_300_799_999;
+}
+
 function isStop(value: unknown): value is Stop {
   if (typeof value !== "object" || value === null) return false;
   const stop = value as Partial<Stop>;
-  return typeof stop.turnId === "string" && typeof stop.code === "string" && Number.isFinite(stop.firstAt) && Number.isInteger(stop.tries)
+  return typeof stop.turnId === "string" && typeof stop.code === "string" && isWireTime(stop.firstAt) && Number.isInteger(stop.tries)
     && (stop.ended === undefined || stop.ended === "stopped" || stop.ended === "replied")
-    && (stop.answeredAt === undefined || Number.isFinite(stop.answeredAt))
-    && (stop.triedAt === undefined || Number.isFinite(stop.triedAt))
-    && (stop.continuedAt === undefined || Number.isFinite(stop.continuedAt))
-    && (stop.observedAt === undefined || Number.isFinite(stop.observedAt))
+    && (stop.answeredAt === undefined || isWireTime(stop.answeredAt))
+    && (stop.triedAt === undefined || isWireTime(stop.triedAt))
+    && (stop.continuedAt === undefined || isWireTime(stop.continuedAt))
+    && (stop.observedAt === undefined || isWireTime(stop.observedAt))
     && (stop.noticeDue === undefined || typeof stop.noticeDue === "boolean")
     && (stop.told === undefined || stop.told === "sent" || (typeof stop.told === "object" && stop.told !== null
       && typeof stop.told.askId === "string" && typeof stop.told.label === "string" && typeof stop.told.posted === "boolean"));
+}
+
+function sameAttempt(current: Stop | undefined, tried: Stop): current is Stop {
+  return current?.turnId === tried.turnId && current.triedAt === tried.triedAt && current.tries === tried.tries
+    && current.ended === undefined && current.continuedAt === undefined;
 }
 
 const codeOf = (error: unknown): string => (error as NodeJS.ErrnoException).code ?? (error as Error).name;
@@ -254,8 +263,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     else stops!.set(key, stop);
     let pruned = false;
     for (const [other, { firstAt, triedAt, continuedAt, ended, answeredAt, told: notice, noticeDue }] of stops!) {
-      if (other !== key && continuedAt === undefined && ended !== "stopped" && typeof notice !== "object" && !(ended === undefined && noticeDue && notice === undefined)
-        && now() - Math.max(firstAt, triedAt ?? 0, answeredAt ?? 0) > KEEP_MS) {
+      if (other !== key && ended !== "stopped" && typeof notice !== "object" && !(ended === undefined && noticeDue && notice === undefined)
+        && now() - Math.max(firstAt, triedAt ?? 0, answeredAt ?? 0, continuedAt ?? 0) > KEEP_MS) {
         stops!.delete(other);
         noticeWaitUntil.delete(other);
         pruned = true;
@@ -403,15 +412,14 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     const key = keyOf(nodeId, sessionId);
     const stop = stops!.get(key);
     if (lastTurn !== undefined && (lastTurn.error === undefined || !Number.isFinite(Date.parse(lastTurn.at)))) return undefined;
-    if (stop?.continuedAt !== undefined && stop.ended !== "stopped"
+    if (isWireTime(stop?.continuedAt) && stop.ended !== "stopped"
       && (lastTurn === undefined || lastTurn.id === stop.turnId)) {
-      const continuedAt = new Date(stop.continuedAt);
-      if (Number.isFinite(continuedAt.getTime())) return { kind: "continued", continuedAt: continuedAt.toISOString() };
+      return { kind: "continued", continuedAt: new Date(stop.continuedAt).toISOString() };
     }
     if (lastTurn?.error === undefined || answered(stop, lastTurn)) return undefined;
     const turn = lastTurn as Failed;
     const dispatch = sending.get(key);
-    if (dispatch && stop === dispatch.tried && stop.turnId === turn.id) return dispatch.before;
+    if (dispatch && sameAttempt(stop, dispatch.tried) && stop.turnId === turn.id) return dispatch.before;
     const current = stop?.turnId === turn.id ? stop : undefined;
     const at = now();
     const reason = leftBecause(current, turn, at);
@@ -420,9 +428,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (otherTurn.get(key) === turn.id) return undefined;
     if (reason !== undefined) return { kind: "exhausted", reason };
     const next = current === undefined ? NaN : Math.max(nextTryAt(current, turn), waitUntil.get(key) ?? 0);
-    const date = new Date(next);
-    return next > at && Number.isFinite(date.getTime()) && !behind && reachable({ ...message, nodeId })
-      ? { kind: "waiting", nextTryAt: date.toISOString() }
+    return isWireTime(next) && next > at && next - Date.parse(turn.at) <= MAX_ERROR_AGE_MS && !behind && reachable({ ...message, nodeId })
+      ? { kind: "waiting", nextTryAt: new Date(next).toISOString() }
       : { kind: "waiting" };
   }
 
@@ -468,7 +475,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     }
     const reason = leftBecause(stop, turn, now());
     if (reason !== undefined) return leftStopped(nodeId, sessionId, stop, LEFT_TEXT[reason]);
-    if (sending.has(key) || otherTurn.get(key) === turn.id || now() < (waitUntil.get(key) ?? 0) || now() < nextTryAt(stop, turn) || !reachable(row) || behind) return;
+    if (stop.continuedAt !== undefined || sending.has(key) || otherTurn.get(key) === turn.id
+      || now() < (waitUntil.get(key) ?? 0) || now() < nextTryAt(stop, turn) || !reachable(row) || behind) return;
     sending.set(key, null);
     void send(key, row, turn)
       .catch((error: unknown) => {
@@ -522,16 +530,16 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     const { nodeId, occurrenceId } = row;
     const sessionId = row.sessionId!;
     const before = view(nodeId, row);
-    const tried: Stop = { ...stop, tries: stop.tries + 1, triedAt: now(), continuedAt: undefined };
+    const tried: Stop = { ...stop, tries: stop.tries + 1, triedAt: now() };
     // Saved first, so a host that dies mid-send has counted it.
     if (!save(key, tried)) {
-      stops!.set(key, { ...stop, continuedAt: undefined });
+      stops!.set(key, stop);
       waitUntil.set(key, now() + REFUSED_WAIT_MS);
       return;
     }
     sending.set(key, { tried, before });
     workStarted.delete(key);
-    const stillWanted = () => stops!.get(key) === tried && standing(nodeId, sessionId, turn.id) !== undefined;
+    const stillWanted = () => sameAttempt(stops!.get(key), tried) && standing(nodeId, sessionId, turn.id) !== undefined;
     let sent = false;
     let notTyped = false;
     let refusal: string | undefined;
@@ -539,8 +547,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     const onDelivered = () => {
       delivered = true;
       const current = stops!.get(key);
-      if (closing.signal.aborted || current?.turnId !== tried.turnId || current.triedAt !== tried.triedAt
-        || current.tries !== tried.tries || current.ended !== undefined || current.continuedAt !== undefined) return;
+      if (closing.signal.aborted || !sameAttempt(current, tried)) return;
       save(key, { ...current, continuedAt: now() });
       options.feed.restateApiErrorRetry();
     };
@@ -556,7 +563,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (delivered) return options.log(`API error: ${attempt} was typed`);
     if (answer.type !== "error" || (sent && !notTyped)) return options.log(`API error: ${attempt} may have been typed`);
     // A person's input or Stop during the send replaced the record, which then stays.
-    if (stops!.get(key) === tried) save(key, { ...stop, continuedAt: undefined });
+    const current = stops!.get(key);
+    if (sameAttempt(current, tried)) save(key, { ...stop, told: current.told, noticeDue: current.noticeDue });
     if (refusal === "failed-turn-changed") otherTurn.set(key, turn.id);
     refused(key, row, `the machine answered ${refusal ?? answer.code}`);
   }

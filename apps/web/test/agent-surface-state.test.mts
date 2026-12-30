@@ -46,6 +46,12 @@ void test("the agent API retry notice stays hidden until both feeds are ready", 
   assert.equal(apiErrorRetryNotice({ feed: "dropped", apiErrorRetry }, false), undefined);
   assert.equal(apiErrorRetryNotice({ feed: "unreachable", apiErrorRetry }, false), undefined);
   assert.equal(apiErrorRetryNotice({ feed: "live", apiErrorRetry }, true), undefined);
+  const replaying: Pick<AgentRow, "feed" | "apiErrorRetry" | "rosterPending"> = { feed: "live", apiErrorRetry, rosterPending: true };
+  assert.deepEqual([
+    apiErrorRetryNotice(replaying, false),
+    apiErrorRetryNotice({ feed: "live", apiErrorRetry }, false, undefined, "down"),
+    apiErrorRetryNotice({ feed: "live", apiErrorRetry }, false, undefined, "connecting"),
+  ], [undefined, undefined, undefined]);
   assert.equal(apiErrorRetryNotice({ feed: "live", apiErrorRetry }, false), "Stopped on an API error");
 });
 const connectionLostLease: LeaseState = {

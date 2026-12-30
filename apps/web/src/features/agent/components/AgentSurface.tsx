@@ -43,6 +43,7 @@ import { Button, Popover, PopoverContent, PopoverTrigger } from "../../../shared
 import type {
   AgentRow,
   FeedState,
+  FleetTransportState,
   MachineFeed,
 } from "../../../shared/fleet/model.js";
 import {
@@ -515,6 +516,7 @@ interface AgentSurfaceBaseProps {
   onKillConfirm?: () => void;
   onKillRequest?: () => void;
   machineWaiting?: boolean;
+  hostTransportState?: FleetTransportState;
   controlsUnavailableReason?: string | undefined;
   killAvailable?: boolean | undefined;
   /** A kill in flight from elsewhere or a refusal, in plain words; busy keeps Kill disabled. */
@@ -1552,7 +1554,7 @@ function SurfaceNotices(props: AgentSurfaceProps & {
   const killNotice = canUseKill && killButtonDrawn({ leaseState: displayedLeaseState, takeoverAvailable, killAvailable, killState })
     ? killControlState(agent.occurrenceId).notice
     : null;
-  const retryNotice = apiErrorRetryNotice(agent, props.machineWaiting);
+  const retryNotice = apiErrorRetryNotice(agent, props.machineWaiting, undefined, props.hostTransportState);
   return (
     <div className={`${props.phone ? `${PHONE_NOTICES} ${EMPTY_GIVES_WAY}` : WIDE_NOTICES} invisible flex min-w-0 items-center gap-x-3 whitespace-nowrap text-step--1 has-[>:not(:empty)]:visible [&>*]:m-0 [&>:empty]:hidden`}
       aria-label="Agent notices" role="region" data-agent-notices="" ref={props.targetRef} tabIndex={props.phone ? 0 : undefined}>

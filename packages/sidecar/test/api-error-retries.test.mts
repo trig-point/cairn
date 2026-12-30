@@ -126,6 +126,10 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     connected: (value: boolean) => { connected = value; },
     delivery: (send: typeof delivery) => { delivery = send; },
     receipt: (outcome: ReportOutcome | undefined) => { receipt = outcome; },
+    sendQueuedNotice: () => {
+      assert.ok(queued?.beforeDispatch);
+      queued.beforeDispatch();
+    },
     refuseAsk: (refused: boolean) => { refuseAsk = refused; },
     wanted: () => queued?.wanted?.(),
     removeMachine: () => retries.removeMachine?.(node),
@@ -299,6 +303,7 @@ void test("an unconfirmed send survives restart as waiting and a late receipt co
 
 void test("holds the fifth in-flight try at waiting and publishes continued on receipt", { timeout }, async context => {
   const agent = await fixture(context);
+  agent.receipt(undefined);
   await agent.ends("first");
   for (const [index, delay] of [1, 2, 5, 30].entries()) {
     await agent.pass(delay);
@@ -310,6 +315,8 @@ void test("holds the fifth in-flight try at waiting and publishes continued on r
     await agent.pass(120);
     assert.equal(agent.typed.length, 5);
     assert.deepEqual(agent.view(), { kind: "waiting" });
+    agent.sendQueuedNotice();
+    assert.deepEqual(agent.view(), { kind: "waiting" });
   } finally {
     delivery.resolve();
   }
@@ -319,6 +326,28 @@ void test("holds the fifth in-flight try at waiting and publishes continued on r
   assert.deepEqual(agent.view(), { kind: "exhausted", reason: "tries-used" });
   await agent.pass(12 * 60 + 1);
   assert.deepEqual(agent.view(), { kind: "exhausted", reason: "too-old" });
+});
+
+void test("a refused retry rolls back the attempt but keeps the delivered manager notice", { timeout }, async context => {
+  const agent = await fixture(context);
+  agent.receipt(undefined);
+  await agent.ends("first");
+  for (const [index, wait] of [1, 2, 5].entries()) {
+    await agent.pass(wait);
+    await agent.ends(`failure-${index}`);
+  }
+  const delivery = Promise.withResolvers<void>();
+  agent.delivery(() => delivery.promise);
+  try {
+    await agent.pass(30);
+    assert.equal(agent.typed.length, 4);
+    agent.sendQueuedNotice();
+  } finally {
+    delivery.reject(Object.assign(new Error("refused before typing"), { nothingTyped: true }));
+  }
+  await settle();
+  const record = JSON.parse(await agent.savedText())[JSON.stringify([node, session])];
+  assert.partialDeepStrictEqual(record, { tries: 3, told: "sent" });
 });
 
 void test("a reply, Stop or a new failed turn overrides a pending retry receipt", { timeout }, async context => {
@@ -371,11 +400,38 @@ void test("an older retry streak uses the newest turn's age after restart", { ti
 
 void test("a disabled or invalid retry record contributes no retry status", { timeout }, async context => {
   for (const options of [{ enabled: false }, { saved: '{"invalid":{"turnId":"one","code":"other","firstAt":0,"tries":0,"triedAt":"now"}}' },
-    { saved: '{"invalid":{"turnId":"one","code":"other","firstAt":0,"tries":0,"continuedAt":null}}' }]) {
+    { saved: '{"invalid":{"turnId":"one","code":"other","firstAt":0,"tries":0,"continuedAt":null}}' },
+    { saved: '{"invalid":{"turnId":"one","code":"other","firstAt":0,"tries":0,"continuedAt":253402300800000}}' },
+    { saved: '{"invalid":{"turnId":"one","code":"other","firstAt":0,"tries":0,"triedAt":-1}}' }]) {
     const agent = await fixture(context, options);
     await agent.ends("failed", { curable: false, code: "model_not_found" });
     assert.equal(agent.replay(), undefined);
   }
+});
+
+void test("a retry near year 10000 can be replayed without an out-of-range time", { timeout }, async context => {
+  const agent = await fixture(context);
+  const at = Date.parse("9999-12-31T23:59:30.000Z");
+  agent.wait((at - start) / minutes(1));
+  await agent.ends("near-limit");
+  assert.deepEqual(agent.replay(), { kind: "waiting" });
+});
+
+void test("an error close to its age limit does not advertise an ineligible retry", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("old", { at: start - minutes(12 * 60 - 0.5) });
+  assert.deepEqual(agent.replay(), { kind: "waiting" });
+});
+
+void test("a later save prunes departed continuations after the retention period", { timeout }, async context => {
+  const departed = JSON.stringify([node, "departed"]);
+  const saved = JSON.stringify({ [departed]: {
+    turnId: "old", code: "overloaded", firstAt: start, triedAt: start, continuedAt: start, tries: 1,
+  } });
+  const agent = await fixture(context, { saved });
+  agent.wait(7 * 24 * 60 + 1);
+  await agent.ends("new");
+  assert.equal(Object.hasOwn(JSON.parse(await agent.savedText()), departed), false);
 });
 
 void test("API error labels cover each final provider code with fixed text", () => {
@@ -605,6 +661,24 @@ void test("a host restart keeps the tries already made and their times", { timeo
   assert.deepEqual(agent.typed.map(each => each.after), [1, 3]);
 });
 
+void test("a confirmed retry is never resent for the same failed turn after restart", { timeout }, async context => {
+  const agent = await fixture(context);
+  await agent.ends("first");
+  await agent.pass(1);
+  const continued = { kind: "continued", continuedAt: new Date(agent.now()).toISOString() };
+  agent.restart();
+  agent.port.refuse = true;
+  await agent.pass(2);
+  assert.deepEqual(agent.replay(), continued);
+  agent.port.refuse = false;
+  await agent.pass(1);
+  assert.equal(agent.typed.length, 1);
+  assert.deepEqual(agent.replay(), continued);
+  await agent.ends("replacement");
+  await agent.pass(2);
+  assert.deepEqual(agent.typed.map(attempt => attempt.turnId), ["first", "replacement"]);
+});
+
 void test("with the setting off nothing is sent", { timeout }, async context => {
   const agent = await fixture(context, { enabled: false });
   await agent.ends("turn-1");
@@ -715,6 +789,8 @@ void test("operator ask survives a disconnect and withdraws after the next roste
 
 void test("an unchanged failed turn is reported after three tries and the fourth try keeps its ask open", { timeout }, async context => {
   const agent = await fixture(context, { parent: false });
+  // Test contract corrected because: only an unconfirmed delivery permits retrying the same failure.
+  agent.delivery(() => Promise.reject(new Error("connection lost before receipt")));
   await agent.ends("failed");
   for (const wait of [1, 2, 5]) await agent.pass(wait);
   assert.deepEqual(agent.openAsks(), []);
