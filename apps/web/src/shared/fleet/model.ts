@@ -287,6 +287,7 @@ export interface MachineFeed {
   guardedStop?: boolean;
   /** True when the machine's connector clears a Claude input line. */
   clearLine?: boolean;
+  museSwitch?: boolean;
   /** True when this machine's connector takes plain terminals. */
   terminals?: boolean;
   /** The host's command that brings this machine to the host's build; absent when it offers none. */

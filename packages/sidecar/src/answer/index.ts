@@ -1612,6 +1612,10 @@ export function recognizeTurnInProgress(paneText: string, agentKind: SupportedAg
   return frame !== undefined && (frame.composer === ">" || frame.composer.startsWith("> ")) && geminiTurnEvidence(frame);
 }
 
+export function recognizeMuseWorkingEmptyPrompt(paneText: string): boolean {
+  return readMusePrompt(promptRows(paneText).map(row => row.text)) === "working";
+}
+
 export function hasEmptyPromptRecognizer(agentKind: SupportedAgentKind | undefined): boolean {
   return agentKind === "claude" || agentKind === "codex" || agentKind === "muse" || agentKind === "gemini";
 }

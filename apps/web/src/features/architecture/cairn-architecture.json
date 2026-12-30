@@ -922,7 +922,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks which model a Gemini start really runs and refuses another. Checks delivery by occupant, setting and screen. Runs plain terminals and approved commands; rejects writes if a named terminal changes. Checks resume and records the end before switching Claude or Gemini in place; on Windows types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys (not during a move), lane worktrees, waiting sends, cancels, and Muse bypass preflight.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks pane identity, input and Gemini model before accepting writes. Verifies resume before switching Claude, Gemini or Muse in place. Offers Muse switching on macOS with foreground process and conversation checks. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys, lane worktrees, waiting sends and cancels.",
       "parent": "connector",
       "pointers": [
         {

@@ -268,6 +268,7 @@ function world(options: Readonly<{
   snapshot?: RawAgentSnapshot;
   bypass?: "allowed" | "not-allowed" | undefined;
   resume?: boolean;
+  museSwitch?: boolean;
   accountRefusalFor?: RestartHandlerOptions["accountRefusalFor"];
   gatewayStartRefusal?: RestartHandlerOptions["gatewayStartRefusal"];
   paidKeyRefusalFor?: RestartHandlerOptions["paidKeyRefusalFor"];
@@ -304,6 +305,7 @@ function world(options: Readonly<{
     leases,
     isConnectedFor: () => true,
     resumeFor: () => options.resume ?? true,
+    museSwitchFor: () => options.museSwitch === true,
     bypassFor: () => ("bypass" in options ? options.bypass : "allowed"),
     accountRefusalFor: options.accountRefusalFor ?? (() => undefined),
     ...(options.gatewayStartRefusal === undefined ? {} : { gatewayStartRefusal: options.gatewayStartRefusal }),
@@ -902,4 +904,19 @@ void test("a paid Codex restart asks for its session model without consulting Cl
   assert.equal(savedPayloads(target.port).length, 1, JSON.stringify(reply));
   assert.ok(asked.length >= 2);
   assert.deepEqual(asked, asked.map(() => [NODE_ID, { name: "work", sessionId: SESSION_ID }]));
+});
+
+void test("Muse admission requires the switch offer and refuses a known same mode or a role restart", async () => {
+  const snapshot = agent({ agent: "muse", agent_session: { source: "herdr:muse", agent: "muse", kind: "id", value: SESSION_ID },
+    live_permission_mode: "bypass" });
+  for (const { offer, forRole, outcome } of [
+    { offer: false, forRole: false, outcome: "unsupported" },
+    { offer: true, forRole: true, outcome: "unsupported" },
+    { offer: true, forRole: false, outcome: "same-mode" },
+  ]) {
+    const { handler, port } = world({ snapshot, museSwitch: offer });
+    assert.partialDeepStrictEqual(await handler.handle(restartMessage(forRole ? { forRole: true } : {}), OPERATOR, "operator", () => true),
+      { type: "agent.restart.result", outcome });
+    assert.deepEqual(switchSteps(port), []);
+  }
 });

@@ -24,7 +24,7 @@ type Refusal = Readonly<{ kind: "refused"; code: string }>;
 function world(initial: Partial<RawAgentSnapshot>, options: Readonly<{
   submission?: "confirmed" | "held" | "unconfirmed"; keyRefusal?: string;
   saves?: readonly (Answer | AgentSwitch["state"])[]; end?: Answer; cancel?: "refused";
-  startRefusal?: () => string | undefined; kind?: "codex" | "gemini";
+  startRefusal?: () => string | undefined; kind?: "codex" | "gemini" | "muse";
 }> = {}) {
   let agent = {
     terminal_id: "terminal", pane_id: "pane", workspace_id: "workspace", agent: "claude", name: "lane", agent_status: "idle", ...initial,
@@ -535,4 +535,18 @@ void test("a resting Codex agent is ended with no message, and a question or typ
     const settled = await rig.outcome;
     assert.deepEqual([outcome === "end-requested" ? settled.kind : settled, rig.seen.writes], [outcome, writes], box);
   }
+});
+
+void test("Muse sends a wrap-up with an empty working box and ends only after an idle empty box", async () => {
+  const screen = (activity: string) => [activity, "── Voice input (⌥ + v to start) " + RULE, "❯", RULE,
+    "muse-spark-1.1 · high · /work · Ask me"].join("\n");
+  const rig = await started(world({ agent: "muse", agent_status: "working" }, { kind: "muse" }));
+  rig.seen.box = screen("◆ Thinking (esc to interrupt)");
+  await next(rig);
+  assert.deepEqual(rig.seen.writes, ["prompt"]);
+  await rest(rig);
+  assert.deepEqual(rig.seen.writes, ["prompt"]);
+  rig.seen.box = screen("◆ Done");
+  await rest(rig);
+  assert.equal((await rig.outcome).kind, "end-requested");
 });
