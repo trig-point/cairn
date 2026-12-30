@@ -378,17 +378,28 @@ async function commandAgent(options: SessionToolOptions, input: AgentCommandInpu
 	return {...answer, content: [{type: "text" as const, text: `${said} (send ID ${requestId})`}]};
 }
 
+const stopRefusal = (text: string) => ({...line(text), isError: true as const});
+
+function stopResult(outcome: Awaited<ReturnType<typeof closeLaneAndReport>>) {
+	const text = "error" in outcome ? `refused (${outcome.error.code}): ${outcome.error.message}` : outcome.text;
+	const lines = [...outcome.evidence, text];
+	if (outcome.kind === "unconfirmed" || outcome.kind === "uncertain-report") {
+		lines.push("Close not confirmed. Check whether the agent is still listed before trying again.");
+	}
+	const result = lines.join("\n");
+	return outcome.kind === "closed" ? line(result) : stopRefusal(result);
+}
+
 async function stopCrewAgent(options: DirectorToolOptions, {agent, machine, withLanesLeft}: DirectorAgentStopToolInput,
 	callerSignal: AbortSignal, checkPane?: PaneCheck) {
-	const refused = (text: string) => ({...line(text), isError: true as const});
 	if (isSharedToolServer(options.environment)) {
-		return refused(`[pane-proof-needed] Run \`cairn lane stop ${agent}${machine === undefined ? "" : ` --machine ${machine}`}${withLanesLeft === true ? " --with-lanes-left" : ""}\` instead.`);
+		return stopRefusal(`[pane-proof-needed] Run \`cairn lane stop ${agent}${machine === undefined ? "" : ` --machine ${machine}`}${withLanesLeft === true ? " --with-lanes-left" : ""}\` instead.`);
 	}
 	const caller = callerPane(options.environment);
 	if ("refusal" in caller) return failure(caller.refusal);
 	const budget = (options.timeoutSignal ?? AbortSignal.timeout)(LANE_STOP_MILLISECONDS);
 	const signal = AbortSignal.any([budget, callerSignal]);
-	if (signal.aborted) return refused("Stop canceled before sending.");
+	if (signal.aborted) return stopRefusal("Stop canceled before sending.");
 	const link = await connectHostWithin(options, MAX_RESTARTS_REPLY_BYTES, signal);
 	if (typeof link === "string") return failure(link);
 	try {
@@ -408,17 +419,12 @@ async function stopCrewAgent(options: DirectorToolOptions, {agent, machine, with
 			if ("cause" in pane) console.error("[cairn-mcp] pane not checked:", pane.cause);
 			return failure(pane.refusal);
 		}
-		const outcome = await closeLaneAndReport(link.connection, kill, target.name, signal);
-		const text = "error" in outcome ? `refused (${outcome.error.code}): ${outcome.error.message}` : outcome.text;
-		const uncertain = outcome.kind === "unconfirmed" || outcome.kind === "uncertain-report";
-		const result = [...outcome.evidence, text, ...(uncertain
-			? ["Close not confirmed. Check whether the agent is still listed before trying again."] : [])].join("\n");
-		return outcome.kind === "closed" ? line(result) : refused(result);
+		return stopResult(await closeLaneAndReport(link.connection, kill, target.name, signal));
 	} catch (error) {
-		if (error instanceof LaneLookupError) return refused(error.message);
-		if (signal.aborted) return refused("Stop canceled before sending.");
+		if (error instanceof LaneLookupError) return stopRefusal(error.message);
+		if (signal.aborted) return stopRefusal("Stop canceled before sending.");
 		console.error("[cairn-mcp] stop failed before sending:", error instanceof Error ? error.name : typeof error);
-		return refused("Stop failed before sending.");
+		return stopRefusal("Stop failed before sending.");
 	} finally { link.connection.close("terminate"); }
 }
 

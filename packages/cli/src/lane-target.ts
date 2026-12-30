@@ -81,13 +81,21 @@ export async function runOnLane(command: LaneCommand, request: LaneRequest, runt
       : roster.agents.find(agent => agent.nodeId === nodeId && agent.paneId === pane);
     return await act({ plane, lane, caller, role }, signal);
   } catch (error) {
-    if (error instanceof LaneLookupError) {
-      runtime.warn(`cairn: ${error.message}`);
-      return error.offline ? LANE_EXIT.offline : LANE_EXIT.refused;
-    }
-    runtime.warn(error instanceof LaneRefusal ? `cairn: ${error.message}` : `cairn: ${command.name} failed: ${messageOf(error)}`);
-    return error instanceof LaneRefusal ? error.exitCode : LANE_EXIT.refused;
+    return warnLaneFailure(command.name, runtime, error);
   } finally { plane.close(); }
+}
+
+function warnLaneFailure(command: string, runtime: LaneCommandRuntime, error: unknown): number {
+  if (error instanceof LaneLookupError) {
+    runtime.warn(`cairn: ${error.message}`);
+    return error.offline ? LANE_EXIT.offline : LANE_EXIT.refused;
+  }
+  if (error instanceof LaneRefusal) {
+    runtime.warn(`cairn: ${error.message}`);
+    return error.exitCode;
+  }
+  runtime.warn(`cairn: ${command} failed: ${messageOf(error)}`);
+  return LANE_EXIT.refused;
 }
 
 /**

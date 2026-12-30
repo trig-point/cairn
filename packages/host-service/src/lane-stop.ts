@@ -1,4 +1,4 @@
-import { occurrenceLeaseKey, type AgentKillMessage, type AgentKillReportMessage, type ServerMessage } from "@cairn/contract";
+import { occurrenceLeaseKey, type AgentKillAckMessage, type AgentKillMessage, type AgentKillReportMessage, type AgentKillStalledMessage, type ServerMessage } from "@cairn/contract";
 import { readFleetRoster, type FleetRoster } from "@cairn/contract/fleet";
 import { awaitFeedSnapshot, type PlaneConnection } from "./plane-client.ts";
 
@@ -56,7 +56,7 @@ type Outcome =
   | { kind: "closed" | "joined" | "survivors" | "uncertain-report" | "unconfirmed"; text: string }
   | { kind: "refused" | "offline"; error: HostError };
 type KillAnswer = Outcome & { evidence: string[] };
-type KillReply = Extract<ServerMessage, { type: "agent.kill.ack" | "agent.kill.stalled" | "agent.kill.report" }>;
+type KillReply = AgentKillAckMessage | AgentKillStalledMessage | AgentKillReportMessage;
 
 function matches(reply: KillReply, kill: AgentKillMessage): boolean {
   return reply.requestId === kill.requestId && reply.nodeId === kill.nodeId && reply.agentId === kill.agentId

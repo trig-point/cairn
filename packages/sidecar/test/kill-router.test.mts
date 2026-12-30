@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { AgentKillMessage, ServerMessage } from "@cairn/contract";
+import type { AgentKillMessage, AgentRole, ServerMessage } from "@cairn/contract";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { SessionKillHandler } from "../src/kill/index.ts";
@@ -230,6 +230,18 @@ function assertAudit(diagnostics: readonly unknown[], fields: object): void {
   for (const [key, expected] of Object.entries({ actor: namedDirector.label, ...fields })) assert.equal(record[key], expected, key);
 }
 
+function assertCrewStopAudit(diagnostics: readonly unknown[], role: AgentRole | undefined): void {
+  const action = role === "orchestrator" ? "orchestrator-stop" : "lane-stop";
+  assert.ok(diagnostics.some(value => typeof value === "string" && value.includes(`"action":"${action}"`)));
+}
+
+function saveCrewRole(identities: SenderIdentityStore, startedId: string | undefined, downgraded: boolean): typeof crewRow {
+  const ref = startedId === undefined ? { ...directorRef, value: JSON.stringify(["claude", "session-crew"]) }
+    : { kind: "cairn" as const, node: NODE_ID, value: startedId };
+  identities.setRole(ref, downgraded ? "lane" : "orchestrator");
+  return startedId === undefined ? crewRow : { ...crewRow, cairn_agent_id: startedId, cairn_agent_id_status: "bound" };
+}
+
 function closeForTest(close: Parameters<CloseBehaviour>[0],
   outcome: "refused" | "failed" | "unknown" | undefined): ReturnType<CloseBehaviour> {
   switch (outcome) {
@@ -346,10 +358,7 @@ void test("the host limits orchestrator stops to the named director and its crew
       dispatchUnread: false, missingStatus: false, isDesignatedDirector: false, clearRole: false,
       daemonError: undefined, crewDowngraded: false, rosterThrows: false, auditRefusal: false, cairnRegistration: undefined, ...entry };
     const targetRef = saveTargetRole(identities, options.target, options.clearRole, options.cairnRegistration);
-    const crew = options.startedCrew ? { ...crewRow, cairn_agent_id: fromDirector.cairn_agent_id, cairn_agent_id_status: "bound" as const } : crewRow;
-    const crewRef = options.startedCrew ? { kind: "cairn" as const, node: NODE_ID, value: fromDirector.cairn_agent_id }
-      : { ...directorRef, value: JSON.stringify(["claude", "session-crew"]) };
-    identities.setRole(crewRef, options.crewDowngraded ? "lane" : "orchestrator");
+    const crew = saveCrewRole(identities, options.startedCrew ? fromDirector.cairn_agent_id : undefined, options.crewDowngraded);
     let unavailable = options.badCrews;
     let directed = !options.unrelatedCrew;
     let protectedCaller = false;
@@ -396,13 +405,10 @@ void test("the host limits orchestrator stops to the named director and its crew
         laneAskOwner: OWNER, revoked: new AbortController().signal, laneCredentialCurrent: () => true };
       fixture.controller.openConnection(connection);
       await fixture.killAgent(connection, "orchestrator-stop", claim(fixture), options.operator || options.lane ? undefined
-        : { ...(options.pane === undefined ? {} : { callerPaneId: options.pane }),
-          ...(options.crewStop ? { callerScope: "crew" } : {}), withLanesLeft: options.withLanesLeft, takeover: true });
+        : { callerPaneId: options.pane, callerScope: options.crewStop ? "crew" : undefined,
+          withLanesLeft: options.withLanesLeft, takeover: true });
       assertStopOutcome(fixture, messages.at(-1), diagnostics, { ...options, lane: options.lane || options.crewStop });
-      if (options.crewStop) {
-        const action = options.target.role === "orchestrator" ? "orchestrator-stop" : "lane-stop";
-        assert.ok(diagnostics.some(value => typeof value === "string" && value.includes(`"action":"${action}"`)), JSON.stringify(entry));
-      }
+      if (options.crewStop) assertCrewStopAudit(diagnostics, options.target.role);
     } finally {
       fixture.close();
     }
