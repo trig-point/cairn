@@ -43,17 +43,13 @@ export class AgentProcessReader {
       ))
       : []);
     const listed = new Set<string>();
-    let windowsTable: Promise<readonly ProcessTableRow[]> | undefined;
+    const read = this.#observePass();
     for (const agent of event.agents) {
       if (!terminals.has(agent.terminal_id)) {
         continue;
       }
       listed.add(agent.terminal_id);
-      if (!this.#feed.pending.has(agent.terminal_id)) {
-        const readTable = supportedAgentKindFor(agent.agent) === "muse" ? this.#options.readWindowsMuseTable : undefined;
-        if (readTable !== undefined && !this.#museDue(agent)) continue;
-        this.#read(agent, readTable === undefined ? undefined : () => windowsTable ??= readTable());
-      }
+      if (!this.#feed.pending.has(agent.terminal_id)) read(agent);
     }
     for (const terminalId of this.#feed.readings.keys()) {
       if (!listed.has(terminalId)) {
@@ -61,6 +57,15 @@ export class AgentProcessReader {
       }
     }
     for (const terminalId of this.#feed.museChecks.keys()) if (!listed.has(terminalId)) this.#feed.museChecks.delete(terminalId);
+  }
+
+  #observePass(): (agent: RawAgentSnapshot) => void {
+    let windowsTable: Promise<readonly ProcessTableRow[]> | undefined;
+    return agent => {
+      const readTable = supportedAgentKindFor(agent.agent) === "muse" ? this.#options.readWindowsMuseTable : undefined;
+      if (readTable === undefined) this.#read(agent);
+      else if (this.#museDue(agent)) this.#read(agent, () => windowsTable ??= readTable());
+    };
   }
 
   public resetFeed(): void {
