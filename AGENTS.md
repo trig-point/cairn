@@ -12,6 +12,10 @@ Read `openspec/changes/cross-machine-control-plane/proposal.md` for V1 scope and
 
 PRs need one `Release note:` line (`.github/pull_request_template.md`; `none` if unnoticed). It and user docs say what readers do and see. No test history, dates, ticket keys, unverified claims.
 
+## PR metadata
+
+Use `type(scope): summary (CAI-NNNN)` for the title, with an optional lowercase scope and optional `!` before the colon. Allowed types are `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore`, `ci`, `build`, `style`, and `revert`. Link the matching ticket in the body as `https://linear.app/<workspace>/issue/CAI-NNNN`. The PR metadata guardrail checks both.
+
 ## Corpus
 
 Where the corpus lives is set by `openspec/changes/host-local-corpus-and-split-setup/` (operator decision, Nov 11 2026): only in a folder on the host, with no GitHub repository, SSH keys or deploy keys. Other machines read and write over the Cairn connection and show a named status when the host is unreachable. Backup is the user's job. Where the two changes disagree about the corpus, `host-local-corpus-and-split-setup` wins over `cross-machine-control-plane`; the code moves task by task.

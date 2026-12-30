@@ -1,4 +1,7 @@
-Describe what changes and why. Link the ticket.
+Ticket: https://linear.app/<workspace>/issue/CAI-NNNN
+
+<!-- Title: <type>(<optional-scope>): <summary> (CAI-NNNN). Replace the ticket URL above. -->
+Describe what changes and why.
 
 <!--
 Replace the line below. It goes into the release notes as written: what a user notices, in plain words, no ticket key.
