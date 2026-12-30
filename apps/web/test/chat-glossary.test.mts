@@ -40,13 +40,15 @@ declare global {
 }
 
 const SEARCH = (term: string): string => `https://www.google.com/search?q=${encodeURIComponent(term)}`;
-const LONG_TERM = "x".repeat(90);
+const LONG_TERM = "X".repeat(90);
 const FILLER = "word ".repeat(80);
 const MESSAGE = [
   "The rename failed with `EBUSY` because   the file",
   "was still open.",
   "",
   "- Retry after `npm ci` finishes.",
+  "",
+  "The `Stalled` item has `worked` and `randomVariable` values.",
   "",
   `${FILLER}then \`${LONG_TERM}\` ends ${FILLER}`,
   "",
@@ -57,8 +59,8 @@ const MESSAGE = [
   "```",
 ].join("\n");
 
-const ASTRAL_TERM = `${"y".repeat(79)}\u{1D400}z`;
-const REPEATED = `First \`dup\` here. ${FILLER}${FILLER}Second \`dup\` near the END.`;
+const ASTRAL_TERM = `${"Y".repeat(79)}\u{1D400}Z`;
+const REPEATED = `First \`EBUSY\` here. ${FILLER}${FILLER}Second \`EBUSY\` near the END.`;
 
 const DOCS = "https://localhost/docs";
 const LOCAL = "http://localhost:4000/status";
@@ -251,6 +253,7 @@ const OUTCOMES: readonly Row[] = [
   address("https://localhost/docs"), address("http://localhost:4000/status"),
   ...["\\\\.\\pipe\\example-ipc-0", "$TMPDIR/example-ipc-0", "src/index.ts", "index.ts", "owner/repo", "ABC-1234", "9dc8a0ee3",
     "v22.23.4", "42", "38 agents across 5 machines", "14 active · 24 waiting", "View on GitHub", "git worktree prune", "name@localhost", "afa4298",
+    "Stalled", "worked", "randomVariable", "In Review", "No lane or PR",
     "javascript:alert(1)", "data:text/html,x", "ftp://localhost/x", "https://someone:secret@localhost/", "https://l\u043ecalhost/docs",
     " https://localhost/docs", "https://localhost/docs "].map((value) => plain(value)),
   ["code", "design.md", "path design.md"],
@@ -539,12 +542,12 @@ void test("a tap opens the popover at once, and the term is cut to 80 characters
   await until(page, false);
   await term(page, 3).tap();
   await until(page, true);
-  assert.equal((await harness.sent(page)).at(-1)?.term, "y".repeat(79), "the cut never splits a character");
+  assert.equal((await harness.sent(page)).at(-1)?.term, "Y".repeat(79), "the cut never splits a character");
   await page.keyboard.press("Escape");
   await until(page, false);
   await term(page, 5).tap();
   await until(page, true);
-  assert.ok((await harness.sent(page)).at(-1)?.context.endsWith("Second dup near the END."), "the context is centred on the marked span");
+  assert.ok((await harness.sent(page)).at(-1)?.context.endsWith("Second EBUSY near the END."), "the context is centred on the marked span");
 }, `\n\nAstral \`${ASTRAL_TERM}\` cut.\n\n${REPEATED}`));
 
 type Step = (page: Page) => Promise<unknown>;
@@ -767,6 +770,14 @@ void test("inline code inside a fenced block or a link, or in a message with no 
     plain: document.querySelector("[data-test-surface=plain] [data-chat-markdown]")?.innerHTML,
   }));
   assert.deepEqual(marks.terms, ["EBUSY", "npm ci", LONG_TERM.slice(0, 80)], "addresses, paths, repository names and phrases are not terms");
+  for (const ordinary of ["Stalled", "worked", "randomVariable"]) {
+    const code = page.locator("[data-test-surface=chat] code").filter({ hasText: new RegExp(`^${ordinary}$`, "u") });
+    assert.equal(await code.count(), 1);
+    assert.equal(await code.getAttribute("data-glossary-term"), null);
+    await code.hover();
+    await harness.advance(page, 250);
+    assert.equal((await harness.sent(page)).length, 0, ordinary);
+  }
   assert.equal(marks.blockCode, "<code class=\"language-sh\">echo\n</code>");
   assert.equal(marks.plain, "<p>Run <code>pnpm test</code> now.</p>");
   const opened = page.context().waitForEvent("page");
