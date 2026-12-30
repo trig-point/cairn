@@ -397,7 +397,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite journal lock. The CLI records go-back and end-wait. A separate lock guards request checks and open and started writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages items in private state with per-item AES-GCM keys held only in memory. It verifies the final receipt.",
+      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite journal lock. The CLI and web server request rollback. The CLI ends waits. A decision lock serializes requests and record writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages items in private state with per-item AES-GCM keys held only in memory. It verifies the final receipt.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -1669,7 +1669,7 @@
       "from": "sidecar-web-server",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Reads move files and host records; saves the yes",
+      "label": "Reads move progress and saves approvals and stop requests",
       "pointers": [
         {
           "path": "packages/sidecar/src/host-move.ts",
