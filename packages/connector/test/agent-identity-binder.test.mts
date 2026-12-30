@@ -1139,6 +1139,28 @@ void test("a Muse bypass launch keeps its mark until something shows that launch
   }, { otherProcess: undefined, otherKind: undefined, laterLaunch: undefined, notReadHere: undefined });
 });
 
+void test("Windows Muse withholds bypass until its launch birth is recorded and still matches", () => {
+  const tuple = { agent: "muse", source: herdrSessionSourceFor("muse"), kind: "id" as const, value: MUSE_SESSION };
+  const launch: AgentIdentityRecord = { cairnAgentId: CLAUDE_ID, herdrSession: "default", agentKind: "muse",
+    tuple, ...BYPASS_LAUNCH };
+  const row: RawAgentSnapshot = { terminal_id: "term-1", pane_id: "w1:p1", workspace_id: "w1", agent_status: "idle", agent: "muse" };
+  const mark = (record: AgentIdentityRecord, process?: Reading["process"]) => {
+    const { event } = stampFeedEvent({ event: "agent.list", agents: [row] }, { kind: "ok", records: [record] }, "default",
+      () => process === undefined ? undefined : { process, listedSession: undefined }, undefined, undefined, true, true);
+    return event.event === "agent.list" ? event.agents[0]?.permission_mode : undefined;
+  };
+  const recorded = { ...launch, launchProcess: LAUNCH_PROCESS };
+  assert.equal(mark(launch, LAUNCH_PROCESS), undefined);
+  assert.equal(mark(recorded), undefined);
+  assert.equal(mark(recorded, LAUNCH_PROCESS), "bypass");
+  assert.equal(mark(recorded, { ...LAUNCH_PROCESS, startedAtMs: LAUNCH_PROCESS.startedAtMs + 1 }), undefined);
+  const updates = (bypassLaunch: boolean) => stampFeedEvent({ event: "agent.list", agents: [{ ...row, agent_session: tuple }] },
+    { kind: "ok", records: [launch] }, "default",
+    () => ({ process: LAUNCH_PROCESS, listedSession: tuple.value, bypassLaunch }), undefined, undefined, true, true).launchProcesses;
+  assert.deepEqual(updates(false), [], "a replacement without the bypass arguments cannot claim the launch");
+  assert.deepEqual(updates(true).map(update => update.launchProcess), [LAUNCH_PROCESS]);
+});
+
 void test("Muse attachment follows the held conversation and retires after a confirmed exit", () => {
   const tuple = { agent: "muse", source: herdrSessionSourceFor("muse"), kind: "id" as const, value: MUSE_SESSION };
   const saved: AgentIdentityRecord = { cairnAgentId: CLAUDE_ID, herdrSession: "default", agentKind: "muse", tuple,

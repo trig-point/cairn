@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -206,8 +206,10 @@ try {
   while ($null -ne ($line = [Console]::ReadLine())) {
     $request = ConvertFrom-Json $line
     $requestId = $request.id
+    if ($null -ne $handle) { $handle.Dispose(); $handle = $null }
     $sharing = if ($request.denySharing) { 'None' } else { 'ReadWrite, Delete' }
-    $handle = [IO.File]::Open(${powershell.quote(lock)}, 'Open', 'ReadWrite', $sharing)
+    $path = if ($request.path) { $request.path } else { ${powershell.quote(lock)} }
+    $handle = [IO.File]::Open($path, 'Open', 'ReadWrite', $sharing)
     if ($request.exclusive) { $handle.Lock(0, 1) }
     Emit @{ pid = $PID; started = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); nativeBits = [IntPtr]::Size * 8 }
   }
@@ -262,6 +264,86 @@ void test("Windows presence keeps readable locks when another file refuses shari
     assert.throws(() => readFileSync(blocked), { code: "EBUSY" });
     assert.deepEqual(await powershell.readWindowsPresence([pid], folder, ".lock", ceiling, context.signal),
       { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
+    await context.test("Windows Muse presence reads dated session locks and rejects a partial scan", async nested => {
+      const sessionId = "01a2c579-db48-77a1-9025-7e939916e17e";
+      const sessionFolder = join(folder, "2026", "12", "30", sessionId);
+      const blockedFolder = join(folder, "2026", "12", "29", sessionId);
+      const datedLock = join(sessionFolder, ".session.lock");
+      const datedBlocked = join(blockedFolder, ".session.lock");
+      mkdirSync(sessionFolder, { recursive: true });
+      mkdirSync(blockedFolder, { recursive: true });
+      writeFileSync(datedLock, "");
+      writeFileSync(datedBlocked, "");
+      const dated = await holder.request({ exclusive: true, path: datedLock }, nested.signal);
+      assert.ok("answer" in dated && !("failure" in dated), JSON.stringify(dated));
+      const read = () => powershell.readWindowsPresence([pid], folder, ".session.lock", ceiling, nested.signal, "muse");
+      assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [datedLock] }] } });
+      const junction = join(folder, "2026", "12", "29", "01a2c579-f048-72e1-8435-0ddee99d0553");
+      symlinkSync(sessionFolder, junction, "junction");
+      try {
+        const linked = await read();
+        assert.ok(linked !== "skipped" && "failure" in linked, JSON.stringify(linked));
+      } finally {
+        unlinkSync(junction);
+      }
+
+      const linkedRoot = join(folder, "linked-sessions");
+      symlinkSync(sessionFolder, linkedRoot, "junction");
+      try {
+        const result = await powershell.readWindowsPresence([pid], linkedRoot, ".session.lock", ceiling, nested.signal, "muse");
+        assert.ok(result !== "skipped" && "failure" in result, JSON.stringify(result));
+      } finally {
+        unlinkSync(linkedRoot);
+      }
+
+      const linkedLock = join(blockedFolder, ".session.lock");
+      rmSync(datedBlocked);
+      symlinkSync(sessionFolder, linkedLock, "junction");
+      try {
+        const lockResult = await read();
+        assert.ok(lockResult !== "skipped" && "failure" in lockResult, JSON.stringify(lockResult));
+      } finally {
+        unlinkSync(linkedLock);
+      }
+      writeFileSync(datedBlocked, "");
+      await nested.test("Windows Muse verifies the opened lock path and tolerates a vanished file", async probe => {
+        const scanRoot = join(folder, "scan-root");
+        mkdirSync(scanRoot);
+        const link = join(scanRoot, "redirected");
+        const redirected = join(link, ".session.lock");
+        const expected = powershell.quote("\\\\?\\" + redirected);
+        const missing = powershell.quote(join(sessionFolder, "vanished.lock"));
+        symlinkSync(sessionFolder, link, "junction");
+        try {
+          const outcome = await runScript(undefined, "presence-open-test", `
+$type = 'CairnPresenceFiles' -as [type]
+$open = $type.GetMethod('ReadFileOwners', [Reflection.BindingFlags]'NonPublic,Static')
+$rows = [System.Collections.Generic.Dictionary[int,CairnPresenceFiles+Reading]]::new()
+$buffer = [byte[]]::new(65536)
+$pathBuffer = [Text.StringBuilder]::new(32768)
+$vanished = $false
+$redirected = $false
+try {
+  $open.Invoke($null, [object[]]@(${missing}, [int]$PID, $rows, $buffer, ${expected}, $pathBuffer))
+  $vanished = $true
+} catch { throw }
+try {
+  $open.Invoke($null, [object[]]@(${powershell.quote(redirected)}, [int]$PID, $rows, $buffer, ${expected}, $pathBuffer))
+} catch {
+  if ($_.Exception.GetBaseException().Message -ne 'Muse presence lock resolved to a different path') { throw }
+  $redirected = $true
+}
+Emit @{ vanished = $vanished; redirected = $redirected }`, undefined, [], probe.signal);
+          assert.deepEqual(outcome, { answer: { vanished: true, redirected: true } });
+        } finally {
+          unlinkSync(link);
+        }
+      });
+      const datedDenied = await blocker.request({ denySharing: true, path: datedBlocked }, nested.signal);
+      assert.ok("answer" in datedDenied && !("failure" in datedDenied), JSON.stringify(datedDenied));
+      const incomplete = await read();
+      assert.ok(incomplete !== "skipped" && "failure" in incomplete, JSON.stringify(incomplete));
+    });
   } finally {
     await Promise.all([holder.close(), blocker.close()]);
     rmSync(folder, { recursive: true, force: true });

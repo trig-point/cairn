@@ -2988,7 +2988,7 @@ void test("an Access operator's list request reaches codex-lb on the gateway mac
   });
 });
 
-void test("the host's own Muse row takes the conversation its connector lists, and binds its record on a Mac", async () => {
+void test("the host's Muse row binds its connector conversation on macOS and Windows", async () => {
   await withLocalWorld(async (world) => {
     const conversation = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
     const recordId = "0b8c0eff-e5eb-469c-b79e-c548e775ac3f";
@@ -3002,7 +3002,7 @@ void test("the host's own Muse row takes the conversation its connector lists, a
     const daemon = new CompositionFeedServer(world.daemonSocketPath, { agents: [muse] });
     await inPhase("daemon.ready", async () => (daemon.ready()));
     const base = world.configWith([world.localRow]);
-    // A real Mac host has a connector section; without it museRead stays false and no Muse record binds.
+    const readsMuse = process.platform === "darwin" || process.platform === "win32";
     const connectorSection = configSchema.parse({ ...base, sidecar: { ...base.sidecar, authToken: null }, connector: {
       paths: { stateRoot: world.root },
       uplink: {
@@ -3032,10 +3032,10 @@ void test("the host's own Muse row takes the conversation its connector lists, a
       await waitForCondition(() => {
         const latest = row();
         return latest?.type === "agent.state" && latest.sessionId === conversation
-          && (process.platform !== "darwin" || latest.cairnAgentId === recordId);
+          && (!readsMuse || latest.cairnAgentId === recordId);
       }, "the connector's conversation on the host's row");
       const served = row();
-      assert.equal(served?.type === "agent.state" ? served.cairnAgentId ?? undefined : "no row", process.platform === "darwin" ? recordId : undefined);
+      assert.equal(served?.type === "agent.state" ? served.cairnAgentId ?? undefined : "no row", readsMuse ? recordId : undefined);
     } finally {
       leg?.socket.close();
       await inPhase("browser.close", async () => (browser?.close()));

@@ -4,10 +4,10 @@
  * out and counted. A line is one record, or a frame holding several as JSON text.
  */
 import { createHash } from "node:crypto";
-import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { findSentIds, type SentId } from "@cairn/contract";
 import { CAIRN_CODEX_SESSION_LINE } from "../../codex-thread.ts";
+import { resolveMuseHome } from "../../muse-session-launch.ts";
 import {
   boundedLine, clipText, inputSummaryOf, isRecord, itemIdFor, kindName, recordedAtOf, sentIdProblems, stringField,
   type ClippedText,
@@ -136,7 +136,7 @@ export function museTranscriptReaderFromConfig(
   openMask: JsonlTranscriptReaderOptions["openMask"],
 ): MuseTranscriptReader {
   return new MuseTranscriptReader({
-    museHome: join(process.env.XDG_DATA_HOME || join(homedir(), ".local", "share"), "muse"),
+    museHome: resolveMuseHome(),
     inlineClipBytes: transcript.inlineClipBytes,
     ...(transcript.replyFrameBytes === undefined ? {} : { replyFrameBytes: transcript.replyFrameBytes }),
     onDiagnostic,

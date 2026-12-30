@@ -717,7 +717,7 @@ export class RestartSweep {
 
   private async sessionFolderReason(record: AgentIdentityRecord, pane: ListedPane, saved: SavedSwitch | undefined): Promise<RestartReason | undefined> {
     const { agentKind } = record;
-    if (agentKind === "muse" && this.options.muse === undefined) return "not supported yet";
+    if (agentKind === "muse" && (this.options.platform !== "darwin" || this.options.muse === undefined)) return "not supported yet";
     // A switch has its own folder to check instead of the attached mark.
     if (saved === undefined && (agentKind === "gemini" || agentKind === "muse")) return await this.folderReason(record, pane);
     return undefined;
@@ -940,7 +940,8 @@ function resumeCommand(record: AgentIdentityRecord, records: readonly AgentIdent
   const pane = run.pane(record.cairnAgentId, lists.panes);
   const kind = resumableKind(record.agentKind);
   const { lastName, attached, tuple, codexProfileDigest } = record;
-  if (!BY_HAND.has(reason) || kind === undefined || (kind === "muse" && !readsMuse) || attached === undefined || codexProfileDigest !== undefined
+  if (!BY_HAND.has(reason) || kind === undefined || (kind === "muse" && (platform !== "darwin" || !readsMuse))
+    || attached === undefined || codexProfileDigest !== undefined
     || lastName === undefined || !isValidAgentName(lastName) || !isResumeSessionId(tuple.value)
     || pane?.cwd !== attached.cwd || heldElsewhere(record, records, pane, lists, run) !== undefined) return undefined;
   return shellCommandLine(platform, ["cairn", "lane", "resume", lastName, "--kind", kind, "--pane", pane.paneId,

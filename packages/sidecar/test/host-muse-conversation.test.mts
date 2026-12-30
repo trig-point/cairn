@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { AgentProcessReader, resolveAgentIdentitiesPath } from "@cairn/connector";
+import { parseHerdrAgentListResponse } from "@cairn/herdr-client";
+import { AgentProcessReader, MuseSessions, resolveAgentIdentitiesPath } from "@cairn/connector";
 import type {
   DaemonFeedSource,
   FeedEventListener,
@@ -97,7 +98,7 @@ void test("a host Muse row gains the connector's conversation and the next one, 
   assert.equal(herdr.refreshes, 2);
 });
 
-void test("a bare row clears a conversation only on the connection that named one", async (context) => {
+void test("an omitted session keeps a carried conversation until its terminal leaves the connector list", async (context) => {
   const { herdr, connector, served } = await world(context);
   connector.list(row(FIRST));
   connector.dropLink();
@@ -107,7 +108,89 @@ void test("a bare row clears a conversation only on the connection that named on
   assert.equal(herdr.refreshes, 1);
   connector.list(row(FIRST));
   connector.list(row());
-  assert.equal(served()?.sessionId, null, "it named one here, so bare means gone");
+  assert.equal(served()?.sessionId, FIRST, "an omitted session is still unread");
+  connector.list();
+  assert.equal(served()?.sessionId, null, "the connector no longer lists the Muse terminal");
+});
+
+void test("explicit no-session and a Herdr reconnect discard the host Muse conversation", async (context) => {
+  const { herdr, connector, served } = await world(context);
+  connector.list(row(FIRST));
+  connector.dropLink();
+  const restarted = new MuseSessions(() => true, undefined, "win32");
+  const parsed = parseHerdrAgentListResponse({ result: { type: "agent_list", agents: [row()] } });
+  assert.equal(parsed[0]?.agent_session, null);
+  const send = () => {
+    const event = restarted.shown({ event: "agent.list", agents: parsed });
+    assert.equal(event.event, "agent.list");
+    connector.list(...event.agents);
+  };
+  send();
+  assert.equal(served()?.sessionId, FIRST, "the first parsed list from a restarted connector has no proof");
+  restarted.reportWindows({ terminalId: row().terminal_id, pid: process.pid, startedAtMs: 1_000 }, { kind: "none", startedAtMs: 1_000 }, performance.now());
+  send();
+  assert.equal(served()?.sessionId, null);
+  connector.list(row(SECOND));
+  herdr.dropLink();
+  herdr.list(row());
+  assert.equal(served()?.sessionId, null);
+});
+
+void test("a Windows Muse process exit clears the host conversation", async context => {
+  const { connector, served } = await world(context);
+  let alive = true;
+  const muse = new MuseSessions(() => alive, undefined, "win32");
+  const raw = row();
+  muse.reportWindows({ terminalId: raw.terminal_id, pid: process.pid, startedAtMs: 1_000 }, { kind: "bound", conversation: FIRST, startedAtMs: 1_000 }, performance.now());
+  const send = () => {
+    const event = muse.shown({ event: "agent.list", agents: [raw] });
+    assert.equal(event.event, "agent.list");
+    connector.list(...event.agents);
+  };
+  send();
+  assert.equal(served()?.sessionId, FIRST);
+  alive = false;
+  send();
+  assert.equal(served()?.sessionId, null);
+  alive = true;
+  send();
+  assert.equal(served()?.sessionId, null, "a reused PID cannot restore the old conversation");
+});
+
+void test("a restarted macOS connector preserves a parsed Muse row until it proves the process left", async context => {
+  const { connector, served } = await world(context);
+  const parsed = parseHerdrAgentListResponse({ result: { type: "agent_list", agents: [row()] } });
+  assert.equal(parsed[0]?.agent_session, null);
+  const publish = (muse: MuseSessions) => {
+    const event = muse.shown({ event: "agent.list", agents: parsed });
+    assert.equal(event.event, "agent.list");
+    connector.list(...event.agents);
+  };
+  let alive = true;
+  const dataHome = await mkdtemp(join(tmpdir(), "cairn-muse-registry-"));
+  context.after(async () => await rm(dataHome, { recursive: true, force: true }));
+  const restarted = new MuseSessions(() => alive, dataHome, "darwin");
+  connector.list(row(FIRST));
+  connector.dropLink();
+  publish(restarted);
+  assert.equal(served()?.sessionId, FIRST);
+  const { terminal_id: terminalId, pane_id: paneId } = row();
+  restarted.front(paneId, terminalId, process.pid, 1_000);
+  restarted.report(paneId, FIRST);
+  publish(restarted);
+  const agent = restarted.answer("agent.get", { agent: parsed[0] }).agent;
+  assert.equal(agent.agent_session, undefined, "an unavailable registry withdraws the action answer");
+  assert.equal(served()?.sessionId, FIRST);
+  restarted.front(paneId, terminalId, undefined, undefined);
+  publish(restarted);
+  assert.equal(served()?.sessionId, null);
+  restarted.front(paneId, terminalId, process.pid, 2_000);
+  restarted.report(paneId, SECOND);
+  publish(restarted);
+  assert.equal(served()?.sessionId, SECOND);
+  alive = false;
+  publish(restarted);
+  assert.equal(served()?.sessionId, null);
 });
 
 void test("a terminal the host's own list shows without a Muse loses the conversation", async (context) => {
