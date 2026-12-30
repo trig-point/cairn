@@ -115,7 +115,7 @@ until the next connector startup, when the connector takes over cleanup.
 Select the arrow beside an orchestrator to open or close its lanes. The card's first line is the
 orchestrator: its name and, on a wide rail, its own word and permission. A narrower rail shows a dot
 in the word's colour in place of the word, and no permission. The word is about the orchestrator
-alone: `working` while a turn or a shell of its own runs, `idle` when at rest, and otherwise the word a lane would show, such as `question` or `blocked`. When a long word would cut the name, the permission leaves
+alone: `working` while a turn or a background task of its own runs, `idle` when at rest, and otherwise the word a lane would show, such as `question` or `blocked`. When a long word would cut the name, the permission leaves
 first, then the word becomes its dot.
 
 The second line is about its lanes, open or closed, each counted once by the word its own row shows:

@@ -1,3 +1,4 @@
+import { inferInputState, type ScreenReadOutcome } from "../src/feed/input-inference.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { parseRawFeedEvent } from "@cairn/contract/fleet";
@@ -980,6 +981,16 @@ void test("a resting agent carries the run it waits on, a working one does not, 
   assert.deepEqual([working.state, working.activeRun], ["running", undefined]);
   assert.deepEqual([sameAgentState(waiting, ended), sameAgentState(waiting, rerun), sameAgentState(waiting, mapped({ active_run: run }))],
     [false, false, true]);
+});
+
+void test("a Gemini background screen maps to running without an active run and cannot clear a block", () => {
+  const outcome: ScreenReadOutcome = { kind: "background-running" };
+  const snapshot = rawAgent("background-task", { agent: "gemini", agent_status: "done",
+    active_run: { label: "build", started_at: "2026-12-30T12:00:00Z" } });
+  assert.deepEqual(inferInputState("done", "gemini", outcome), { state: "running", background: true });
+  assert.deepEqual(inferInputState("blocked", "gemini", outcome), { state: "unknown", unknownReason: "screen-unparsed" });
+  const mapped = mapRawAgentSnapshot(snapshot, MAPPED_OCCURRENCE_ID, outcome);
+  assert.deepEqual([mapped?.state, mapped?.background, mapped?.activeRun], ["running", true, undefined]);
 });
 
 void test("a launch's repository reaches the starting and live state, and an older connector's state has none", () => {
