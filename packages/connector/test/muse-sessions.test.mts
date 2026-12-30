@@ -364,7 +364,7 @@ void test("Muse pane proof requires a routed foreground tree and the registry's 
     argv: ["/opt/muse/muse-bin-1.5.5-R11585.1", ...argv] }] }, options);
   assert.equal(await proof(["--base-url", endpoint]), FIRST);
   assert.equal(await proof([]), false);
-  assert.equal(await proof(["--base-url", "https://example.invalid/v1"]), false);
+  assert.equal(await proof(["--base-url", "https://127.0.0.1:18317/v1"]), false);
   await writeFile(join(conversations.folder, `${FIRST}.json`), JSON.stringify({ process_generation_hint: `pid=${foreground}` }));
   assert.equal(await proof(["--base-url", endpoint]), undefined);
   await writeFile(join(conversations.folder, `${FIRST}.json`), "{");

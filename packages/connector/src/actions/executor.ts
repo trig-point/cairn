@@ -1674,16 +1674,11 @@ export class ActionExecutor {
     const response = Promise.withResolvers<ConnectorActionReplyFrame>();
     const local: LocalResumeAttempt = { target, reply: response.resolve };
     this.localResumes.set(requestId, local);
-    let reply: ConnectorActionReplyFrame;
-    let unwritten: boolean;
     try {
-      if (target.duringUpgrade === true && target.kind !== "muse") await this.readUpgradeLaunch(local);
-      else await this.readRecordedLaunch(local);
-      if (target.kind === "muse") await this.readMuseResumeMode(local);
-      if (target.kind === "muse" && cutoff.expired()) throw new LocalResumeRefusal("Session resume timed out before launch.", "budget-expired", true);
+      const budgetMs = await this.prepareLocalResume(local, cutoff);
       this.receive({
         type: "connector.action.request", requestId, nodeId: this.nodeId, fence, daemonGeneration: generation,
-        budgetMs: target.kind === "muse" ? cutoff.remainingMs() : Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS), action: "agent.start",
+        budgetMs, action: "agent.start",
         payload: { kind: target.kind, name: target.name, paneId: target.paneId, args: [],
           workingDirectory: target.startFolder ?? target.cwd, resumeSessionId: target.sessionId, cairnAgentId: randomUUID(),
           ...(target.launch === undefined
@@ -1695,13 +1690,33 @@ export class ActionExecutor {
       }, link);
       // A fence raise can settle the action while its runner is still undoing the launch.
       // Unset means receive() refused before admitting the action, so nothing was sent.
-      [reply, unwritten] = await Promise.all([response.promise, local.settledUnwritten ?? true]);
-      if (target.kind === "muse" && (reply.outcome !== "refused" || !unwritten)) {
-        if (await this.confirmMuseResume(local, generation, cutoff)) return resumeNotice(local);
-        throw new Error(withRecordWarning("Session resume is unconfirmed.", local));
-      }
+      const [reply, unwritten] = await Promise.all([response.promise, local.settledUnwritten ?? true]);
+      return await this.checkLocalResumeReply(local, reply, unwritten, generation, cutoff);
     } finally {
       this.localResumes.delete(requestId);
+    }
+  }
+
+  private async prepareLocalResume(local: LocalResumeAttempt, cutoff: Deadline): Promise<number> {
+    const { target } = local;
+    if (target.kind === "muse") {
+      await this.readRecordedLaunch(local);
+      await this.readMuseResumeMode(local);
+      const remaining = Math.floor(cutoff.remainingMs());
+      if (remaining < 1) throw new LocalResumeRefusal("Session resume timed out before launch.", "budget-expired", true);
+      return remaining;
+    }
+    if (target.duringUpgrade === true) await this.readUpgradeLaunch(local);
+    else await this.readRecordedLaunch(local);
+    return Math.min(this.maxBudgetMilliseconds, LOCAL_RESUME_BUDGET_MS);
+  }
+
+  private async checkLocalResumeReply(local: LocalResumeAttempt, reply: ConnectorActionReplyFrame, unwritten: boolean,
+    generation: number, cutoff: Deadline): Promise<void | LocalResumeNotice> {
+    const { target } = local;
+    if (target.kind === "muse" && (reply.outcome === "ok" || reply.outcome === "unknown" || !unwritten)) {
+      if (await this.confirmMuseResume(local, generation, cutoff)) return resumeNotice(local);
+      throw new Error(withRecordWarning("Session resume is unconfirmed.", local));
     }
     if (reply.outcome === "ok" && "sessionId" in reply.result && reply.result.sessionId === target.sessionId) return resumeNotice(local);
     if (reply.outcome === "unknown" || reply.outcome === "ok") throw new Error(withRecordWarning("Session resume is unconfirmed.", local));
@@ -9130,6 +9145,10 @@ export class ActionExecutor {
     return this.platform === "win32" && launcher.kind === "gemini";
   }
 
+  private startAttemptsFor(requestId: string): StartAttempts | undefined {
+    return this.localResumes.get(requestId)?.target.kind === "muse" ? undefined : this.startAttempts;
+  }
+
   private async writeManagedStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     method: "agent.start" | "pane.send_input", write: Readonly<{ params: Readonly<Record<string, unknown>>;
       terminalId?: string | undefined; receipt?: Parameters<StartAttempts["consumeStart"]>[4] | undefined;
@@ -9137,7 +9156,7 @@ export class ActionExecutor {
       retry?: Readonly<{ fallback: FallbackStartWrite; expired(): boolean }> | undefined; onWritten(): void }>) {
     const { name, paneId, attempt } = request.payload;
     const { requestId, daemonGeneration } = request;
-    const store = this.localResumes.get(requestId)?.target.kind === "muse" ? undefined : this.startAttempts;
+    const store = this.startAttemptsFor(requestId);
     const consume = attempt === undefined ? undefined
       : () => store!.consumeStart(attempt.id, daemonGeneration, paneId, attempt.terminalId, write.receipt!);
     // Read before this start is journaled, so it can never read itself as the earlier launch.

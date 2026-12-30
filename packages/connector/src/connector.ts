@@ -1,3 +1,4 @@
+import type { SessionRotation } from "./agent-identities.ts";
 import type { LaneCopy } from "./lane-copies/store.ts";
 import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
 import { corpusHostConnectorNeedsRestartMessage, notCorpusHostMessage } from "@cairn/contract";
@@ -2710,6 +2711,18 @@ export class FleetConnector {
     }
   }
 
+  private heldConversations() {
+    const counts = this.goneCounts;
+    const held = () => new Map([...this.geminiSessions?.heldNow() ?? [], ...this.museSync?.heldNow() ?? []]);
+    return { geminiHeld: held(), geminiHeldNow: () => this.goneCounts === counts ? held() : undefined };
+  }
+
+  private rotationReading({ tuple, launchTerminalId, launchProcess, fromTuple }: SessionRotation) {
+    if (tuple.agent === "muse") return () => this.museSync?.lastHeld(launchTerminalId);
+    if (process.platform === "win32") return this.geminiSessions?.holdForRotation(launchTerminalId, launchProcess, fromTuple.value);
+    return () => this.geminiSessions?.lastHeld(launchTerminalId);
+  }
+
   /** Only a fresh list passes its panes; a republished one changes no attached mark. */
   private stampIdentities(event: RawFeedEvent, panes?: readonly ListedPane[]): RawFeedEvent {
     const identities = this.options.agentIdentities;
@@ -2722,9 +2735,6 @@ export class FleetConnector {
     const generation = this.daemonGeneration;
     const run = this.restartSweep === undefined ? undefined : this.herdrRun;
     const counts = this.goneCounts;
-    const gemini = this.geminiSessions;
-    const muse = this.museSync;
-    const held = () => new Map([...gemini?.heldNow() ?? [], ...muse?.heldNow() ?? []]);
     if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
       run?.observe(generation, panes, store.kind !== "ok" ? undefined
         : store.records.filter((record) => record.herdrSession === identities.port.herdrSession), event.agents);
@@ -2735,9 +2745,7 @@ export class FleetConnector {
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
       panes === undefined ? undefined : { panes, run, counts, nowMs: (this.options.actionClock ?? monotonicNowMs)(),
-        ...(gemini === undefined && muse === undefined ? {} : {
-          geminiHeld: held(), geminiHeldNow: () => this.goneCounts === counts ? held() : undefined,
-        }) },
+        ...this.heldConversations() },
       (terminalId, session) => this.geminiSessions?.allowsListedSession(terminalId, session) ?? true,
       this.options.museSessions !== undefined,
     );
@@ -2757,9 +2765,7 @@ export class FleetConnector {
     }
     if (stamped.sessionRotations.length > 0) {
       processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
-        heldNow: rotation.tuple.agent === "muse" ? () => muse?.lastHeld(rotation.launchTerminalId)
-          : process.platform === "win32" ? this.geminiSessions?.holdForRotation(rotation.launchTerminalId, rotation.launchProcess, rotation.fromTuple.value) ?? (() => undefined)
-          : () => this.geminiSessions?.lastHeld(rotation.launchTerminalId),
+        heldNow: this.rotationReading(rotation) ?? (() => undefined),
       })));
     }
     // A process is called gone only on a fresh list whose own changes are in the store.

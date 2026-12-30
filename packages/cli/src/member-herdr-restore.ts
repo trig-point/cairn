@@ -360,6 +360,10 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     if (fate.kind === "not-started") return issue(agent, `${fate.reason}; run the same install again`, "rerun");
     return issue(agent, `${fate.reason}; Cairn is still bringing it back`, "restarting");
   };
+  const returnCheck = async (pending: readonly Expected[], agents: readonly RawAgentSnapshot[]) => {
+    const muse = pending.some(agent => agent.kind === "muse") ? await museIn(agents) : undefined;
+    return (agent: Expected) => agent.kind === "muse" ? muse?.has(agent.sessionId) === true : isListed(agent, agents);
+  };
   /** Waits until the connector has each agent back or says why it will not; a cause that cannot change ends it at once. */
   const waitForReturn = async (clock: AdmissionClock, signal: AbortSignal): Promise<HerdrResumeIssue[]> => {
     // Without the switch on disk Herdr restores by itself, and its list also names an agent that is not running.
@@ -385,14 +389,13 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
         ({ entries, cause, fixed } = read);
         silent = answer.state === "no-answer" && !signal.aborted;
         const { result } = read;
-        const muse = pending.some(agent => agent.kind === "muse") ? await museIn(agents) : undefined;
+        const returned = await returnCheck(pending, agents);
         const still: Expected[] = [];
         for (const agent of pending) {
           const entry = entryFor(agent);
           // Herdr's list can be left from before the restart, so the connector must also have dropped the agent.
           // A running agent with an open switch has a row too; an away one's says why it is not back.
-          const returned = agent.kind === "muse" ? muse?.has(agent.sessionId) === true : isListed(agent, agents);
-          if (result?.state === "listed" && (entry === undefined || entry.reason === SWITCH_OPEN_REASON) && returned) context.print?.(`${agent.label} is back.`);
+          if (result?.state === "listed" && (entry === undefined || entry.reason === SWITCH_OPEN_REASON) && returned(agent)) context.print?.(`${agent.label} is back.`);
           else if (entry !== undefined && !STILL_GOING.has(entry.reason) && entry.reason !== SWITCH_OPEN_REASON) issues.push(await notBack(agent, { kind: "entry", reason: entry.reason, command: entry.command }));
           else still.push(agent);
         }

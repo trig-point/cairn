@@ -635,25 +635,25 @@ export class RestartSweep {
     for (const paneId of panes) {
       try {
         const info = await this.options.processInfo(paneId);
-        if (record.agentKind === "gemini") {
-          const terminalId = lists.panes.find((pane) => pane.paneId === paneId)?.terminalId;
-          if (terminalId !== undefined && await this.options.geminiBack({ paneId, terminalId }, info, record.tuple.value)) return paneId;
-          continue;
-        }
-        if (record.agentKind === "muse") {
-          if (await this.options.muse?.back(info) === record.tuple.value) return paneId;
-          continue;
-        }
-        if (argvNamesSession(record.agentKind === "codex" ? "codex" : "claude", info, record.tuple.value)) return paneId;
-        // `--continue` and `/resume` put no session on the command line; Claude's own file does.
-        if (record.agentKind !== "claude") continue;
-        const named = await sessions();
-        if (foregroundPids(info).some((pid) => named.get(pid) === record.tuple.value)) return paneId;
+        if (await this.matchesConversation(record, paneId, info, lists, sessions)) return paneId;
       } catch (error) {
         this.logOnce(`restart sweep: pane ${paneId}: processes unread`, error);
       }
     }
     return undefined;
+  }
+
+  private async matchesConversation(record: AgentIdentityRecord, paneId: string, info: unknown, lists: RestartLists,
+    sessions: () => Promise<ReadonlyMap<number, string>>): Promise<boolean> {
+    if (record.agentKind === "gemini") {
+      const terminalId = lists.panes.find((pane) => pane.paneId === paneId)?.terminalId;
+      return terminalId !== undefined && await this.options.geminiBack({ paneId, terminalId }, info, record.tuple.value);
+    }
+    if (record.agentKind === "muse") return await this.options.muse?.back(info) === record.tuple.value;
+    if (argvNamesSession(record.agentKind === "codex" ? "codex" : "claude", info, record.tuple.value)) return true;
+    if (record.agentKind !== "claude") return false;
+    const named = await sessions();
+    return foregroundPids(info).some((pid) => named.get(pid) === record.tuple.value);
   }
 
   /** A list arrives every few seconds; one cause is printed once per connection. */
@@ -668,11 +668,8 @@ export class RestartSweep {
     const reason = (value: RestartReason): Assessment => ({ kind: "reason", reason: value, paneId: pane?.paneId });
     if (pane === undefined) return reason("no pane");
     const { agentKind } = record;
-    // A switch names its own folder, which the checks below compare; it has no attached mark to read.
-    if (agentKind === "muse" && this.options.muse === undefined) return reason("not supported yet");
-    const folderProblem = (agentKind === "gemini" || agentKind === "muse") && saved === undefined
-      ? await this.folderReason(record, pane) : undefined;
-    if (folderProblem !== undefined) return reason(folderProblem);
+    const precheck = await this.sessionFolderReason(record, pane, saved);
+    if (precheck !== undefined) return reason(precheck);
     // A switch has its own terminal and mark; older records of that terminal do not stand against it.
     const held = heldElsewhere(record, records, pane, lists, this.options.run, saved !== undefined);
     if (held !== undefined) return reason(held);
@@ -711,6 +708,14 @@ export class RestartSweep {
     const mode = (saved ?? launchSettings)?.permissionMode;
     if (mode === undefined) return "no name or settings recorded";
     return mode === "bypass" && !this.options.allowBypass ? "bypass not allowed" : undefined;
+  }
+
+  private async sessionFolderReason(record: AgentIdentityRecord, pane: ListedPane, saved: SavedSwitch | undefined): Promise<RestartReason | undefined> {
+    const { agentKind } = record;
+    if (agentKind === "muse" && this.options.muse === undefined) return "not supported yet";
+    // A switch has its own folder to check instead of the attached mark.
+    if (saved === undefined && (agentKind === "gemini" || agentKind === "muse")) return await this.folderReason(record, pane);
+    return undefined;
   }
 
   private async folderReason(record: AgentIdentityRecord, pane: ListedPane): Promise<RestartReason | undefined> {
