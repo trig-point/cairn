@@ -127,7 +127,7 @@ function windowsParentWalk(rows: readonly WindowsProcess[], self: number): Reado
     if (child.parent <= 0) return { pids, exitedParent: false };
     const parent = byPid.get(child.parent);
     if (parent === undefined) return { pids, exitedParent: true };
-    if (pids.has(parent.pid)) return { pids, exitedParent: false };
+    if (pids.has(parent.pid)) return { pids, exitedParent: true };
     if (child.started === "" || parent.started === "") return { pids, cut: new Error("a start time is missing"), exitedParent: false };
     if (parent.started > child.started) return { pids, exitedParent: true };
     pids.add(parent.pid);
@@ -151,9 +151,11 @@ function parseWindowsRow(item: unknown): WindowsProcess | undefined {
 
 function parseConsoleAttachment(answer: Readonly<Record<string, unknown>>): Readonly<{ consolePids?: ReadonlySet<number>; consoleCut?: Error }> {
   if (typeof answer.consoleError === "string" && answer.consoleError !== "") return { consoleCut: new Error(answer.consoleError) };
-  if (!Array.isArray(answer.consolePids)) return { consoleCut: new Error("console process list was not an array") };
+  // Windows PowerShell 5.1 ConvertTo-Json unwraps a single-element array to a bare scalar.
+  const raw = typeof answer.consolePids === "number" ? [answer.consolePids] : answer.consolePids;
+  if (!Array.isArray(raw)) return { consoleCut: new Error("console process list was not an array") };
   const consolePids = new Set<number>();
-  for (const pid of answer.consolePids) {
+  for (const pid of raw) {
     if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return { consoleCut: new Error("console process list contained an invalid PID") };
     consolePids.add(pid);
   }
@@ -281,7 +283,12 @@ export function createPaneCheck(environment: NodeJS.ProcessEnv, {
       const { pids, cut, exitedParent } = await parents;
       if (pids.has(pane.shell_pid)) return undefined;
       if (cut !== undefined) return { refusal: "pane-unchecked", cause: signal.aborted ? "parents-timed-out" : "parents-unread" };
-      return exitedParent === true ? evaluateConsoleFallback(await read(signal, true), selfPid, pane.shell_pid, signal) : { refusal: "not-in-pane" };
+      if (exitedParent === true) {
+        // Give the lazy console fallback its own fresh budget so cold Add-CairnType compilation does not starve.
+        const fallbackSignal = limit();
+        return evaluateConsoleFallback(await read(fallbackSignal, true), selfPid, pane.shell_pid, fallbackSignal);
+      }
+      return { refusal: "not-in-pane" };
     } catch (error) {
       return error instanceof HerdrDaemonResponseError && error.daemonError.code === "pane_not_found" ? { refusal: "not-in-pane" } : unchecked(error);
     }

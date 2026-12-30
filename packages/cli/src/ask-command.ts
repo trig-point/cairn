@@ -14,7 +14,7 @@ import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoin
 
 export const ASK_USAGE = [
   "  cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]",
-  "  Answers go to --pane, or to HERDR_PANE_ID once Cairn confirms it (unconfirmed HERDR_PANE_ID fails). With neither, the ask is alert-only.",
+  "  Answers go to --pane, or to HERDR_PANE_ID once Cairn confirms it (unconfirmed HERDR_PANE_ID fails). Outside a Claude background session, with neither --pane nor a nonblank HERDR_PANE_ID, the ask only alerts you.",
   "  cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]",
   "  --file is a JSON file with crew, title, options, body and id. It replaces --crew, --title, --option, --body-file and --id.",
   "  --ticket names the Linear ticket the ask is about, so Tracked work shows it.",

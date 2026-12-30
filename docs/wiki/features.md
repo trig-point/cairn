@@ -282,8 +282,8 @@ through Cairn. Codex must run without its shared server (`codex --no-daemon`).
 
 Replies go to `--pane`, or to the pane in `HERDR_PANE_ID` once Cairn confirms that the command runs
 in it; if `HERDR_PANE_ID` is set (or the shell is a Claude background session) and cannot be
-confirmed, the post fails instead of falling back to alert-only. With neither `--pane` nor
-`HERDR_PANE_ID`, the ask only alerts you.
+confirmed, the post fails instead of falling back to alert-only. Outside a Claude background
+session, with neither `--pane` nor a nonblank `HERDR_PANE_ID`, the ask only alerts you.
 `--ticket` puts the ask on that ticket's row in Tracked work, where it reads **Needs you**. See
 [Tracked work states](tracked-work-states.md).
 

@@ -231,6 +231,12 @@ void test("CAI-7961: a Windows broken parent chain accepts a shared console with
     { pid: 40, parent: 35, started: latest }, // younger process reused parent PID 40
   ];
   assert.equal(parseWindowsParents({ rows: reusedParentRows }, 50, false).exitedParent, true, "intermediate PID reuse sets exitedParent");
+  const cycleRows = [
+    { pid: 50, parent: 40, started: later },
+    { pid: 40, parent: 50, started: early },
+  ];
+  assert.equal(parseWindowsParents({ rows: cycleRows }, 50, false).exitedParent, true, "cycle in parent walk sets exitedParent");
+  assert.deepEqual(parseWindowsParents({ rows, consolePids: 50, consoleError: "" }, 50, true).consolePids, new Set([50]), "bare scalar consolePids from PS 5.1 is accepted");
   for (const [label, answer] of [
     ["attach-console error", { rows, consolePids: [], consoleError: "attach-console (6)" }],
     ["get-console-process-list 0", { rows, consolePids: [], consoleError: "get-console-process-list (5)" }],
