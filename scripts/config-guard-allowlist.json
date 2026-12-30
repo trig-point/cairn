@@ -1,4 +1,8 @@
 [
+  [".github/pull_request_template.md", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "The PR template shows the required Linear issue URL"}]],
+  ["AGENTS.md", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "The PR metadata instructions show the required Linear issue URL"}]],
+  ["docs/agent-rules.md", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "The PR metadata rule shows the required Linear issue URL"}]],
+  ["scripts/guardrails/pr-metadata.test.mts", [{"className": "hostname", "values": ["linear\u002eapp"], "reason": "The PR metadata fixtures check Linear issue URLs"}]],
   ["docs/wiki/features\u002emd", [{"className": "hostname", "values": ["si-resets\u002ecom", "whenaireset\u002ecom", "sidecar\u002eresetNews"], "reason": "Public source attribution and the host config key\u002e"}]],
   ["packages/contract/src/fleet/provider-account-usage\u002ets", [{"className": "hostname", "values": ["si-resets\u002ecom", "whenaireset\u002ecom"], "reason": "Public reset news sources named by the feature contract\u002e"}]],
   ["packages/sidecar/src/reset-news\u002ets", [{"className": "hostname", "values": ["x\u002ecom", "www\u002ex\u002ecom", "twitter\u002ecom", "www\u002etwitter\u002ecom"], "reason": "Canonical aliases for the same linked provider post\u002e"}]],

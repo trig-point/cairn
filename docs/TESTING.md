@@ -76,6 +76,7 @@ Run a bundle with quick PR checks still off before activating them. Set `MERGE_Q
 - `ci-layout.mts` checks the shape of the workflows: the job list in `ci.yml`, main and queue triggers, result job dependencies and cancellation groups, that the quick checks run once, in `route`, and every other job stays off when `route` is red, that test steps match `ci/targets.json`, that the Windows shards are exactly 1 to N, that label events never rerun heavy CI, and that each nightly Windows leg keeps its time limit (checked on a PR only when it changes `nightly.yml`, and on every push to main).
 - `mergify-config.mts` checks the queue command restriction, the single active bundle and the checks required on PRs and bundles.
 - `keel-log.mts` checks that a PR records changes to the work plan.
+- `pr-metadata.mts` checks the PR title format and a matching Linear issue link in the body.
 - `pr-tests-lines.mts` requires a `Tests:` list in the PR body. Each test case the PR adds needs one line with six fields separated by semicolons: the case title; the behaviour; the defect class; the closest existing test (or `none` with a reason); why that test falls short; and the change that turned it red.
 - `sibling-tests.mts` stops a module from growing more test files than it had (`name.test.mts` next to `name-controls.test.mts`). When a PR merges or removes sibling files, each case they held must appear in the kept file or be listed under `Validity outcomes:` in the PR body.
 

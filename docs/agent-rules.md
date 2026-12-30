@@ -2,6 +2,12 @@
 
 The full text of the rules that [AGENTS.md](../AGENTS.md) holds in short form, under the same headings. Both bind; change both together.
 
+## PR metadata
+
+Write PR titles as `type(scope): summary (CAI-NNNN)`. The scope is optional and uses lowercase letters, digits, dots, underscores, slashes or hyphens, starting with a letter or digit. Add `!` before the colon for a breaking change. The allowed types are `feat`, `fix`, `refactor`, `perf`, `test`, `docs`, `chore`, `ci`, `build`, `style`, and `revert`. Use one space after the colon, a nonempty summary, and one trailing ticket key with a positive number and no leading zero.
+
+Include a matching Linear issue link in the PR body, using `https://linear.app/<workspace>/issue/CAI-NNNN`. The workspace uses lowercase letters, digits and hyphens and starts with a letter or digit. A slug, query or fragment may follow the ticket key. Links in fenced code, inline code or comments do not count. `scripts/guardrails/pr-metadata.mts` checks the title and body for PR events and skips other events.
+
 ## Mutation testing cannot see inside an as-const table
 
 Stryker generates no mutants inside a const-asserted object literal, so a file's mutation score says nothing about the tables defined in it. In the CAI-1599 run, `apps/web/src/shared/fleet/liveMapper.ts` scored on 237 mutants, but `FLEET_WIRE_MAPPING` (lines 26 to 57) produced none of them; the file's first mutant sits at line 62. A wrong row in that table survives every run while the file still reports a score.
