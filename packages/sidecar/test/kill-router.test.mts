@@ -242,6 +242,20 @@ function saveCrewRole(identities: SenderIdentityStore, startedId: string | undef
   return startedId === undefined ? crewRow : { ...crewRow, cairn_agent_id: startedId, cairn_agent_id_status: "bound" };
 }
 
+async function routeStop(fixture: RouterFixture, options: {
+  operator: boolean; lane: boolean; crewStop: boolean; pane: string | undefined; withLanesLeft: boolean;
+}): Promise<ServerMessage | undefined> {
+  const messages: ServerMessage[] = [];
+  const operator = { ...makeContext(OWNER, messages), browserSocket: options.operator };
+  const connection = options.operator ? operator : { ...operator, inputOrigin: "automation" as const, laneNodeId: NODE_ID,
+    laneAskOwner: OWNER, revoked: new AbortController().signal, laneCredentialCurrent: () => true };
+  fixture.controller.openConnection(connection);
+  await fixture.killAgent(connection, "orchestrator-stop", claim(fixture), options.operator || options.lane ? undefined
+    : { callerPaneId: options.pane, callerScope: options.crewStop ? "crew" : undefined,
+      withLanesLeft: options.withLanesLeft, takeover: true });
+  return messages.at(-1);
+}
+
 function closeForTest(close: Parameters<CloseBehaviour>[0],
   outcome: "refused" | "failed" | "unknown" | undefined): ReturnType<CloseBehaviour> {
   switch (outcome) {
@@ -399,15 +413,8 @@ void test("the host limits orchestrator stops to the named director and its crew
     });
     if (options.pending) other?.open(1);
     try {
-      const messages: ServerMessage[] = [];
-      const operator = { ...makeContext(OWNER, messages), browserSocket: options.operator };
-      const connection = options.operator ? operator : { ...operator, inputOrigin: "automation" as const, laneNodeId: NODE_ID,
-        laneAskOwner: OWNER, revoked: new AbortController().signal, laneCredentialCurrent: () => true };
-      fixture.controller.openConnection(connection);
-      await fixture.killAgent(connection, "orchestrator-stop", claim(fixture), options.operator || options.lane ? undefined
-        : { callerPaneId: options.pane, callerScope: options.crewStop ? "crew" : undefined,
-          withLanesLeft: options.withLanesLeft, takeover: true });
-      assertStopOutcome(fixture, messages.at(-1), diagnostics, { ...options, lane: options.lane || options.crewStop });
+      const result = await routeStop(fixture, options);
+      assertStopOutcome(fixture, result, diagnostics, { ...options, lane: options.lane || options.crewStop });
       if (options.crewStop) assertCrewStopAudit(diagnostics, options.target.role);
     } finally {
       fixture.close();
