@@ -198,10 +198,13 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
       // The way back can begin before anything stopped, and a restart would stop a side that runs.
       undo: async () => {
         if (await ask(copies.old, isOldRunning)) return;
-        await ask(copies.old, async () => {
-          if (copies.old.withRestartLocks === undefined) throw new Error("Cannot take the restart locks.");
-          await copies.old.withRestartLocks(startOldAgain);
-        });
+        const { withRestartLocks } = copies.old;
+        if (withRestartLocks !== undefined) {
+          await ask(copies.old, () => withRestartLocks(startOldAgain));
+        } else {
+          await requireNoInstall([copies.old]);
+          await ask(copies.old, startOldAgain);
+        }
       } },
     openEverywhere,
     nothingInstalls("check-installs", [host, copies.old, copies.new]),

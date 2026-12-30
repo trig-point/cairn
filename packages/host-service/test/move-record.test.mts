@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -525,7 +525,11 @@ void test("unreadable restart locks or update state leave the old side pending a
       withRestartLocks: failure === "lock" ? old.withRestartLocks! : (start: () => Promise<void>) =>
         withMoveRestartLocks(environment, start, "win32", () => Promise.reject(new Error("Cannot read the update task."))),
     } } };
-    if (failure === "lock") await mkdir(path, { recursive: true });
+    if (failure === "lock") {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await mkdir(path, { mode: 0o700 });
+      if (process.platform !== "win32") assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
+    }
     assert.equal(await continueRoleMove(parts, { environment: made.environment, clock: quietClock }), "again");
     const reason = (await made.waitsFor())?.reason ?? "";
     assert.match(reason, failure === "lock" ? /^Waiting for old: .*run-lock-failed/u : /^Waiting for old: Cannot read the update task/u);

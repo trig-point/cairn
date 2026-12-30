@@ -21,6 +21,7 @@ import { runInstall, runInstallCommand, runMemberInstall, runUninstallCommand, m
 import { installCommandResult } from "../src/install-command-result.ts";
 import type { RegistrationRecord } from "../src/mcp-registration-record.ts";
 import { tryTakeRunLock } from "../src/backup/run-lock.ts";
+import { readRunLockHolder } from "@cairn/host-service";
 import { setupAdmissionWaiting } from "../src/member-handoff-guard.ts";
 import { withOwnCommandGroup } from "../src/member-herdr-take-over.ts";
 import { checkSetupMember } from "../src/setup-member-runtime.ts";
@@ -1505,13 +1506,31 @@ void test("CAI-4909: a plain install runs a take-over's commands in a process gr
   });
 });
 
+void test("member install refuses takeover recovery during a move and names its lock when retried", launchdOnly, async (context) => {
+  const { fixture, install, disabled } = await externalHerdrMember(context);
+  assert.equal((await runMemberInstall(rerun, install)).status, "written");
+  disabled.add(oldHerdrLabel);
+  fixture.launchctl.loaded.delete(oldHerdrLabel);
+  const move = await recordOpenMove({ role: "gateways", machine: "next", previousMachine: "old", by: "operator", how: "button" }, install.environment);
+  const locks: (string | undefined)[] = [];
+  fixture.launchctl.control.afterBootstrap = async name => {
+    if (name === oldHerdrLabel) locks.push((await readRunLockHolder(fixture.paths.lockPath))?.command);
+  };
+  const refused = await runMemberInstall(takeOver, install);
+  assert.match(refusalReason(refused), /Gateways are moving to next/u);
+  assert.equal(fixture.launchctl.loaded.has(oldHerdrLabel), false);
+  assert.deepEqual(locks, []);
+  await recordMoveOutcome(move, "went-back", install.environment);
+  assert.equal((await runMemberInstall(takeOver, install)).status, "written");
+  assert.deepEqual(locks, ["Herdr takeover recovery"]);
+});
+
 void test("CAI-4909: a cancel during the recovery finishes it and stops before the take-over", launchdOnly, async (context) => {
   const { fixture, install, disabled, record } = await externalHerdrMember(context);
   assert.equal((await runMemberInstall(rerun, install)).status, "written");
   const before = await record();
   disabled.add(oldHerdrLabel);
   fixture.launchctl.loaded.delete(oldHerdrLabel);
-  await recordOpenMove({ role: "gateways", machine: "new", previousMachine: "old", by: "operator", how: "button" }, install.environment);
   const controller = new AbortController();
   const registered: string[] = [];
   fixture.launchctl.control.afterBootstrap = name => { registered.push(name); controller.abort(); return Promise.resolve(); };

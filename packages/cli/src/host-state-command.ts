@@ -3,6 +3,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveFleetStatePath, resolveModelSettingsPaths, type CairnConfig } from "@cairn/contract/config";
 import { resolveHostInstallPaths, resolveInstallLockPath } from "@cairn/contract/install-config";
+import { HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "@cairn/contract/config-values";
 import { readInstallMoveRefusal } from "@cairn/contract/program-run";
 import { installedAdmissionDirectory } from "@cairn/critic-harness";
 import { describeLockRefusal, protectInstallLock, putTaskXml, readTaskJobProcesses, readTaskXml, tryTakeRunLock, type RunLock } from "@cairn/host-service";
@@ -34,21 +35,27 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
     const [action, folder, option] = args, replaceChanged = action === "restore" && option === "--replace-changed";
     const forUpdate = action === "save" && option === "--for-update";
     const checkRestore = action === "check-restore" && context.platform === "win32";
-    if (args.length !== (replaceChanged || forUpdate ? 3 : 2) || folder === undefined || (!checkRestore && action !== "save" && action !== "restore")) {
-      context.warn(HOST_STATE_USAGE);
+    if (args.length !== (replaceChanged || forUpdate ? 3 : 2) || folder === undefined || !hostStateAction(action, checkRestore)) {
+      context.warn(hostStateUsage(context.platform));
       return exitCode = 64;
     }
-    if ((action === "restore" || checkRestore) && context.platform === "win32") {
+    if (context.platform === "win32" && action !== "save") {
       const path = resolveInstallLockPath(context.environment);
       const attempt = await tryTakeRunLock(path, "Windows host-state restore");
-      if (attempt.kind !== "held") throw new Error(`Cannot lock the Windows host-state restore: ${describeLockRefusal(attempt)}`);
+      if (attempt.kind !== "held") {
+        context.warn(`Cannot lock the Windows host-state restore: ${describeLockRefusal(attempt)}`);
+        return exitCode = attempt.kind === "busy" ? HOST_STATE_RESTORE_WAIT_EXIT_CODE : 1;
+      }
       restoreLock = attempt.lock;
       await protectInstallLock(path);
-      const moving = await readInstallMoveRefusal(context.environment);
-      if (moving !== undefined) throw new Error(moving);
+      const moving = await readInstallMoveRefusal(context.environment, { throwIfUnreadable: true });
+      if (moving !== undefined) {
+        context.warn(moving);
+        return exitCode = HOST_STATE_RESTORE_WAIT_EXIT_CODE;
+      }
     }
     if (action === "check-restore") {
-      context.print("Host-state restore can begin");
+      context.print(HOST_STATE_RESTORE_READY);
       return exitCode = 0;
     }
     const host = { system: windowsSystem(context, action), output: context, program: `${context.platform === "win32" ? "& " : ""}"${process.execPath}" "${process.argv[1] ?? "cairn"}"` };
@@ -67,6 +74,14 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
     try { restoreLock?.release(); }
     finally { await emitCommandRun("host-state-command.ts", started, exitCode, context.environment); }
   }
+}
+
+function hostStateUsage(platform: NodeJS.Platform): string {
+  return platform === "win32" ? `${HOST_STATE_USAGE}\n  cairn host-state check-restore <saved folder>` : HOST_STATE_USAGE;
+}
+
+function hostStateAction(action: string | undefined, checkRestore: boolean): action is "save" | "restore" | "check-restore" {
+  return action === "save" || action === "restore" || checkRestore;
 }
 
 /** The failed update may have left a config that cannot be read. Its text can hold keys, so only the kind of error is said. */
