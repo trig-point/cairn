@@ -234,8 +234,8 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 4.16 CAI-7028 Cairn knows which conversation a Gemini agent is in, also after /clear or /resume inside agy (depends on: 4.7)
   - The first half of 6.27, split for its size. The approach gate of 6.27 covers it.
 - [ ] 4.17 CAI-7058 On Windows, Cairn also knows which conversation a Gemini agent is in after /clear or /resume inside agy (depends on: 4.16)
-- [ ] 4.18 CAI-7811 A Gemini model that the installed agy doesn't know is refused, instead of another model running under its name
-- [ ] 4.19 CAI-7857 A Gemini start fails and says so when agy falls back to another model than the one asked for
+- [x] 4.18 CAI-7811 A Gemini model that the installed agy doesn't know is refused, instead of another model running under its name
+- [x] 4.19 CAI-7857 A Gemini start fails and says so when agy falls back to another model than the one asked for
 - [ ] 4.20 CAI-7858 A role or permission restart of a Gemini agent keeps the model the person picked in agy
   - Waits for its trigger: somebody loses a picked model this way, or a change touches the restart of Gemini agents anyway.
 
@@ -393,8 +393,8 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 8.10 CAI-7655 The host delivers a waiting message to the right agent once, and never into a draft or a question (depends on: 8.9)
 - [x] 8.11 CAI-7656 A lane under the director reports into the director's inbox, and a one-shot lane closes on its proven report
 - [x] 8.12 CAI-7657 The host proves who sends, finds the target and decides who may write to whom (depends on: 8.10, 8.11)
-- [ ] 8.13 CAI-7658 `cairn agent send` with its five answers, in the wiki and proven on two machines (depends on: 8.12)
-- [ ] 8.14 CAI-7566 Agents send each other messages with an MCP tool too, by the same rules as the command (depends on: 8.13)
+- [x] 8.13 CAI-7658 `cairn agent send` with its five answers, in the wiki and proven on two machines (depends on: 8.12)
+- [x] 8.14 CAI-7566 Agents send each other messages with an MCP tool too, by the same rules as the command (depends on: 8.13)
 - [ ] 8.15 CAI-7838 Each orchestrator has two inboxes, one for its lanes and one for other orchestrators, and Cairn wakes it once for all that waits (depends on: 8.13)
 
 ## 9. An agent has its own copy of the code
@@ -402,9 +402,9 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 9.1 CAI-7602 A machine can make, check and take away an agent's own copy of the code; nothing uses it yet
 - [x] 9.2 CAI-7603 Cairn lists the agents' own copies of the code: folder, agent, ticket, branch and why each is still there (depends on: 9.1)
 - [x] 9.3 CAI-7541 An agent that starts on a ticket gets its own copy of the code (depends on: 9.1)
-- [ ] 9.4 CAI-7560 After the merge, Cairn removes the agent's own copy of the code, and never one that still holds work (depends on: 9.2, 9.3, 9.6)
+- [x] 9.4 CAI-7560 After the merge, Cairn removes the agent's own copy of the code, and never one that still holds work (depends on: 9.2, 9.3, 9.6)
 - [x] 9.5 CAI-7561 The web's start form takes a ticket, and the agent then starts in its own copy of the code (depends on: 9.3)
-- [ ] 9.6 CAI-7759 Cairn says what would be lost if a lane's copy of the code went away, and whether its pull request is merged (depends on: 9.2)
+- [x] 9.6 CAI-7759 Cairn says what would be lost if a lane's copy of the code went away, and whether its pull request is merged (depends on: 9.2)
 
 ## 10. A lane reaches GitHub, and a push starts no build
 
@@ -534,14 +534,15 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
 - [x] 13.4 CAI-6145 agent-config: the orchestrator skill's preflight lists test cases that reach host services, so a brief runs only the other cases on a live host
   - Done (agent-config #608 merged, 18305eedf).
 - [x] 13.5 CAI-7200 Every brief Cairn delivers names the agent's machine and the others, and says that fleet-wide work covers them all
-- [ ] 13.6 CAI-4747 Cairn gives an orchestrator its guide for the lifetime of its session (depends on: 8.13, 9.3, 13.13)
+- [x] 13.6 CAI-4747 Cairn gives an orchestrator its guide for the lifetime of its session (depends on: 8.13, 9.3, 13.13)
 - [x] 13.7 CAI-7540 A short guide shows an agent how to turn what a person wants into a plan and small tickets in their Linear
 - [x] 13.8 CAI-7223 A lane that builds or reviews code starts without the skills its machine's settings name
-- [ ] 13.9 CAI-7542 Cairn brings the guide for a director: one agent above the orchestrators, and the one a person talks to (depends on: 13.6)
-- [ ] 13.10 CAI-6535 The host stores each provider's line of models and efforts, and which kind of work starts where
-- [ ] 13.11 CAI-2273 A simple place in Settings sets each provider's line of models (depends on: 13.10)
-- [ ] 13.12 CAI-7853 agent-config: the start check and the pin commands read the model setting from Cairn, and the file is only the fallback (depends on: 13.10)
+- [x] 13.9 CAI-7542 Cairn brings the guide for a director: one agent above the orchestrators, and the one a person talks to (depends on: 13.6)
+- [x] 13.10 CAI-6535 The host stores each provider's line of models and efforts, and which kind of work starts where
+- [x] 13.11 CAI-2273 A simple place in Settings sets each provider's line of models (depends on: 13.10)
+- [x] 13.12 CAI-7853 agent-config: the start check and the pin commands read the model setting from Cairn, and the file is only the fallback (depends on: 13.10)
 - [x] 13.13 CAI-7902 Cairn has a guide for an orchestrator, and an agent started as one is told to read it (depends on: 8.13, 9.3)
+- [ ] 13.14 CAI-7905 OPS (no PR): A signed-in orchestrator reads its guide by itself, also after a shortened conversation, and takes two tickets to merged changes (depends on: 13.9)
 
 ## 14. The lane code holds only what is needed
 
@@ -842,6 +843,7 @@ Every open ticket of the Linear project P-CAI-121 has one row below. A section i
     { "task": "13.11", "ticket": "CAI-2273", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
     { "task": "13.12", "ticket": "CAI-7853", "noPr": null, "dependsOn": ["13.10"], "complexity": "standard", "gate": "none" },
     { "task": "13.13", "ticket": "CAI-7902", "noPr": null, "dependsOn": ["8.13", "9.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "13.14", "ticket": "CAI-7905", "noPr": "OPS", "dependsOn": ["13.9"], "complexity": null, "gate": "none" },
     { "task": "14.1", "ticket": "CAI-5799", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.2", "ticket": "CAI-5827", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "14.3", "ticket": "CAI-6196", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
