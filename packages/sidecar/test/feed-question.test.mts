@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import type { AgentStateMessage } from "@cairn/contract";
 import {
   QUESTION_DISCOVERY_SCHEDULE_MS,
   QUESTION_TRACKING_INTERVAL_MS,
@@ -101,7 +102,7 @@ function waitingAgent(status: DaemonAgentStatus, overrides = {}) {
 
 function latestAgentStateFrame(harness: ReturnType<typeof createQuestionHarness>, agentId = AGENT_ID) {
   return harness.messages.map(({ message }) => message)
-    .findLast((message) => message.type === "agent.state" && message.agentId === agentId);
+    .findLast((message): message is AgentStateMessage => message.type === "agent.state" && message.agentId === agentId);
 }
 
 const UNREADABLE_PANE = Symbol("unreadable pane");
