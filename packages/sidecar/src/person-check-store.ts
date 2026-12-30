@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, open, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
+import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
 import { confirmConfigFileSurvives, nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { writeOwnerOnlyFile } from "./credential-vault.ts";
 
@@ -55,9 +55,18 @@ function valid(value: unknown): value is PersonState {
       && timestamp(value.setup.expiresAt) && !value.everActive));
 }
 
-export class DamagedPersonCheckFile extends Error {}
+export class DamagedPersonCheckFile extends Error {
+  override name = "DamagedPersonCheckFile";
+  readonly repair: string | undefined;
+  constructor(message: string, options?: ErrorOptions & { repair?: string }) {
+    super(message, options);
+    this.repair = options?.repair;
+  }
+}
 
-export class PersonCheckLatchError extends Error {}
+export class PersonCheckLatchError extends Error {
+  override name = "PersonCheckLatchError";
+}
 
 async function readText(path: string): Promise<string | undefined | Error> {
   try {
@@ -98,7 +107,10 @@ function reconcileState(latch: true | undefined | Error, file: PersonState | und
   if (latch instanceof Error) throw new PersonCheckLatchError(latch.message, { cause: latch });
   if (file instanceof Error) throw file;
   if (latch !== undefined && file?.everActive !== true) {
-    throw new DamagedPersonCheckFile("An active person check file is required");
+    const reason = `${PERSON_CHECK_LATCH_FILE_NAME} records an active key.`;
+    throw new DamagedPersonCheckFile(reason, {
+      repair: `${reason} Move aside any existing ${PERSON_CHECK_FILE_NAME}, then run cairn host-state restore <saved folder> with a backup made after key activation.`,
+    });
   }
   return file ?? empty();
 }

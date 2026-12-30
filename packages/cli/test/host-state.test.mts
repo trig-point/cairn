@@ -746,6 +746,7 @@ cases.push(suite.test("restore puts back a missing person check file and keeps a
   const active = { version: 1, everActive: true, keys: [{ id: "old", publicKey: "test", rpId: "localhost", counter: 0 }], events: [{ kind: "recovery", at: 10 }], recoveryAt: 10 };
   const backup = { ...active, pending: { key: { ...active.keys[0], id: "new" }, activatesAt: 20 } };
   writeFileSync(path, JSON.stringify(backup));
+  if (process.platform !== "win32") chmodSync(path, 0o644);
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
   writeFileSync(latch, "");
   writeFileSync(path, "damaged");
@@ -759,19 +760,28 @@ cases.push(suite.test("restore puts back a missing person check file and keeps a
   writeFileSync(path, "new live state");
   lines.length = 0;
   assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n"));
-  assert.ok(!lines.some(line => line.includes(`${path}.changed-`)), lines.join("\n"));
+  const keptLines = lines.filter(line => line.includes("local-person-check"));
   assert.equal(readFileSync(path, "utf8"), "new live state");
   assert.ok(!existsSync(`${path}.changed-1`));
 
   rmSync(path);
-  const link = fs.linkSync;
+  const link = fs.linkSync, copy = fs.copyFileSync;
+  let copiedIntoLive = false;
+  fs.copyFileSync = (from, to, mode) => {
+    copiedIntoLive ||= to === path;
+    copy(from, to, mode);
+  };
   fs.linkSync = (from, to) => {
     if (to === path) throw Object.assign(new Error("hard links unavailable"), { code: "ENOTSUP" });
     link(from, to);
   };
   syncBuiltinESMExports();
   try { assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n")); }
-  finally { fs.linkSync = link; syncBuiltinESMExports(); }
+  finally { fs.linkSync = link; fs.copyFileSync = copy; syncBuiltinESMExports(); }
+  const mode = process.platform === "win32" ? undefined : statSync(path).mode & 0o777;
+  assert.deepEqual({ keptLines, copiedIntoLive, mode }, {
+    keptLines: [`Kept existing ${path}.`], copiedIntoLive: false, mode: process.platform === "win32" ? undefined : 0o600,
+  });
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), active);
   assert.equal(readFileSync(latch, "utf8"), "");
 
@@ -783,6 +793,19 @@ cases.push(suite.test("restore puts back a missing person check file and keeps a
   lines.length = 0;
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.equal(release.release, "cairn-old");
+
+  rmSync(path);
+  assert.equal(await restoreHostState(stopping(each, 1, false).host, folder), 1);
+  const planPath = join(folder, "restore-plan.json");
+  const plan = JSON.parse(readFileSync(planPath, "utf8")) as { back: { live: string }[]; extra: { live: string }[] };
+  const savedPersonCheck = plan.back.find(file => file.live === path);
+  assert.ok(savedPersonCheck);
+  plan.back = plan.back.filter(file => file.live !== path);
+  plan.extra.push(savedPersonCheck);
+  writeFileSync(planPath, JSON.stringify({ ...plan, step: "begun" }));
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.equal(existsSync(path), false);
 }));
 
 cases.push(suite.test("a restore over changes leaves the messages between agents as they are, and never calls them missing", async (context) => {

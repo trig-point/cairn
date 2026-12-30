@@ -42,7 +42,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     return withState(operation).catch((error: unknown) => {
       report(error);
       if (error instanceof PersonCheckLatchError) return { outcome: "unavailable", message: `Restore access to ${PERSON_CHECK_LATCH_FILE_NAME}, then try again.` } as const;
-      return error instanceof DamagedPersonCheckFile ? DAMAGED : UNAVAILABLE;
+      return error instanceof DamagedPersonCheckFile ? { ...DAMAGED, message: error.repair ?? DAMAGED.message } : UNAVAILABLE;
     });
   }
   function remember(caller: LocalCaller, binding: string, challenge: string): string | undefined {

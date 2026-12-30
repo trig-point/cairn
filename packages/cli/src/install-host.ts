@@ -91,7 +91,7 @@ export function hostServiceManager(context: HostInstallContext, paths: HostPaths
 type WriteStage = "configuration" | "services";
 type PlanStage = WriteStage | "check";
 type InstallRefusal = Extract<InstallOutcome, { status: "refused" }>;
-type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean };
+type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean; finishPersonSetup?: () => Promise<void> };
 type FinishInstall = (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>;
 
 export function runHostInstall(parsed: "finalize-launcher", supplied: InstallContext): Promise<void>;
@@ -286,7 +286,7 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
       await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
     }
     const finished = stage === "services" && finish ? await finish(outcome, lock.lock) : outcome;
-    reportKeptAddition(finished, attempt, context);
+    await finishHostInstall(finished, attempt, context);
     return withHerdrResume(finished, attempt.resumeIssues);
   } catch (error) {
     const handled = lockedInstallCatch(error, attempt, context);
@@ -311,8 +311,9 @@ function lockedInstallCatch(error: unknown, attempt: HostInstallAttempt, context
   return undefined;
 }
 
-function reportKeptAddition(outcome: InstallOutcome, attempt: HostInstallAttempt, context: HostInstallContext): void {
+async function finishHostInstall(outcome: InstallOutcome, attempt: HostInstallAttempt, context: HostInstallContext): Promise<void> {
   if (outcome.status === "written" && attempt.additionKeptBack === true) context.print?.(HERDR_ADDITION_KEPT);
+  if (outcome.status === "written") await attempt.finishPersonSetup?.();
 }
 
 async function readRecordOrUndefined(path: string): Promise<InstallRecord | undefined> {
@@ -667,9 +668,16 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
   attempt.install = linked;
   const firstPersonSetup = context.onFirstPersonSetup;
   // The install lock makes this read part of the run that creates the host's install record.
-  const newLocalSetup = firstPersonSetup !== undefined && context.guidedSetup === true &&
+  const newLocalSetup = stage === "services" && firstPersonSetup !== undefined && context.guidedSetup === true &&
     request.browserOrigin === undefined && config.sidecar.access === undefined &&
     await readOptionalText(paths.recordPath) === undefined;
+  if (newLocalSetup) attempt.finishPersonSetup = async () => {
+    const permitPath = join(paths.cairnState, PERSON_CHECK_FILE_NAME);
+    if (await readOptionalText(permitPath) === undefined) {
+      const { savePersonSetupPermit } = await import("@cairn/sidecar");
+      firstPersonSetup(await savePersonSetupPermit(permitPath, Date.now(), context.writeOperations));
+    }
+  };
   const publisherFolders = await folderBefore(dirname(paths.publisherConfigPath), configPlan.priorPublisherText !== configPlan.publisherText);
   const problems: string[] = [];
   const privateRefusal = await installWait(context, "securing private directories", context.clock ?? admissionClock, () => directoriesAtStage(paths, context, problems, "after-planning"), result => result === undefined && problems.length === 0);
@@ -708,13 +716,6 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     printSavedPassphrase(context, paths, minting ? passphrase : undefined);
     printHostChecklist(plannedConfig, paths, context.print ?? (() => undefined), context.platform, context.guidedSetup);
     await saveVerifiedHostRecord(paths, configPlan, currentTunnel, context, record, nextStep => { step = nextStep; });
-    if (newLocalSetup) {
-      const permitPath = join(paths.cairnState, PERSON_CHECK_FILE_NAME);
-      if (await readOptionalText(permitPath) === undefined) {
-        const { savePersonSetupPermit } = await import("@cairn/sidecar");
-        firstPersonSetup(await savePersonSetupPermit(permitPath, Date.now(), context.writeOperations));
-      }
-    }
     if (stage === "configuration") return { status: "written", configPath: paths.configPath, role: "host", nodeId: request.nodeId };
     step = "release link switch";
     await linked.flip();

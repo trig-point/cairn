@@ -286,14 +286,20 @@ void test("a saved key recreates the latch and missing person state is refused",
   await rm(host.path);
   const restarted = await open();
   context.after(() => restarted.close());
-  assert.equal((await requirePersonFor(host.request, restarted.verifier, ACTION, CONTENT, undefined, assert.fail)).outcome, "damaged");
+  const result = await requirePersonFor(host.request, restarted.verifier, ACTION, CONTENT, undefined, assert.fail);
+  assert.equal(result.outcome, "damaged");
+  assert.ok("message" in result && result.message.includes(PERSON_CHECK_LATCH_FILE_NAME));
+  assert.ok("message" in result && result.message.includes("backup made after key activation"));
 });
 
 void test("an activation latch refuses writes after restoring pre-activation state", async context => {
   const host = await fixture(context);
   await writeFile(host.latch, "");
   await host.seed({ everActive: false, keys: [], events: [] });
-  assert.equal((await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail)).outcome, "damaged");
+  const result = await requirePersonFor(host.request, host.verifier(), ACTION, CONTENT, undefined, assert.fail);
+  assert.equal(result.outcome, "damaged");
+  assert.ok("message" in result && result.message.includes(PERSON_CHECK_LATCH_FILE_NAME));
+  assert.ok("message" in result && result.message.includes("backup made after key activation"));
 });
 
 void test("an unreadable activation latch asks to restore access to the latch", async context => {
