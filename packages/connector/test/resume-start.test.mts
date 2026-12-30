@@ -299,6 +299,7 @@ async function world(t: test.TestContext, options: Readonly<{
   consumedBeforeStartMs?: number;
   windowsLane?: typeof windowsLaneOptions;
   recordRoster?: boolean;
+  museRoute?: "absent" | "unverified";
   museOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
   geminiOpen?: () => Promise<{ sessionId: string; reap: () => Promise<void> }>;
 }> = {}) {
@@ -425,7 +426,7 @@ async function world(t: test.TestContext, options: Readonly<{
         route: gateway,
         probe: () => Promise.resolve(options.gatewayFailureDetail === undefined ? { reachable: true }
           : { reachable: false, hop: "relay", detail: options.gatewayFailureDetail }),
-      }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway))),
+      }, kind, paneId, wait, settings, directory, cwd, undefined, undefined, managed, requireGateway)), options.museRoute),
     ...(options.githubLane === true ? { githubLaneCommands: laneBin, platform: "linux" as const, supportsStartRefusalCause: () => true } : {}),
     ...givenMachine(options),
     ...(options.museProof?.back === undefined ? {} : { museRead: true, environment: { XDG_DATA_HOME: directory } }),
@@ -512,10 +513,12 @@ function shellProcessTable(daemon: ResumeDaemon) {
 const MUSE_LAUNCH = museLaunch("http://127.0.0.1:18317");
 
 /** Muse's route is the gateway's own; its checks are the gateway route's tests. */
-function withMuseRoute(inner: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["launchRoute"]>): typeof inner {
+function withMuseRoute(inner: NonNullable<ConstructorParameters<typeof ActionExecutor>[0]["launchRoute"]>,
+  mode: "absent" | "unverified" | undefined): typeof inner {
   return (...args) => args[1] === "muse"
-    ? { accepted: true, flags: MUSE_LAUNCH.flags, muse: MUSE_LAUNCH, managedRoute: { label: "Muse gateway", revision: "fixture" },
-      verify: () => Promise.resolve(undefined) }
+    ? { accepted: true, flags: MUSE_LAUNCH.flags, managedRoute: { label: "Muse gateway", revision: "fixture" },
+      ...(mode === "absent" ? {} : { muse: MUSE_LAUNCH }),
+      ...(mode === "unverified" ? {} : { verify: () => Promise.resolve(undefined) }) }
     : inner(...args);
 }
 
@@ -4431,4 +4434,13 @@ void test("Muse local resume parses normally and refuses before touching the pan
   assert.ok(target);
   await assert.rejects(harness.resume(target, 0), { code: "reader-unavailable", unwritten: true });
   assert.deepEqual(harness.log, []);
+});
+
+void test("Muse pane resume refuses a missing or unverified gateway route before typing", async context => {
+  for (const museRoute of ["absent", "unverified"] as const) {
+    const { harness, target } = await museRestartWorld(context, { museRoute, ownLogins: true });
+    await assert.rejects(harness.resume(target, 0), { message: "Gateway route missing.", unwritten: true });
+    assert.deepEqual(harness.daemon.starts, []);
+    assert.deepEqual(harness.daemon.shellInputs, []);
+  }
 });
