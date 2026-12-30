@@ -5,7 +5,7 @@ import { isValidAgentName, RESTART_UNFINISHED_REASONS, supportedAgentKindFor, SW
 import { HERDR_DEFAULT_SESSION_LABEL, parseExistingConfig, resolveDispatchRosterPath, resolveSpawnRelaySocketPath, type CairnConfig } from "@cairn/contract/config";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import type { AgentNotBack, RawAgentSnapshot } from "@cairn/contract/fleet";
-import { askAgentRestarts, HERDR_CONFIG_BACKUP, herdrUpgradeLockPath, isKeptHerdrBackup, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, readAgentIdentities, resolveAgentIdentitiesPath, type AgentIdentityRecord } from "@cairn/connector";
+import { askAgentRestarts, HERDR_CONFIG_BACKUP, herdrUpgradeLockPath, hasMuseProofReader, isKeptHerdrBackup, loadSpawnRelayKey, LOCAL_RESUME_BUDGET_MS, museBack, readAgentIdentities, resolveAgentIdentitiesPath, rewriteIdentityHints, type AgentIdentityRecord } from "@cairn/connector";
 import { HerdrDaemonClient, parseHerdrAgentListResponse } from "@cairn/herdr-client";
 import { herdrWindowsSocketPath, type RunLock } from "@cairn/host-service";
 import { parse, type TomlTable } from "smol-toml";
@@ -187,9 +187,9 @@ function expectedFrom(record: AgentIdentityRecord, listed: readonly RawAgentSnap
 }
 
 function isRecorded(agent: RawAgentSnapshot, records: readonly AgentIdentityRecord[]): boolean {
-  // The restart leaves Muse out, so a recorded Muse still comes back as a shell.
-  return records.some(record => record.agentKind !== "muse" && (record.tuple.value === agent.agent_session?.value
-    || record.lastBoundPaneId === agent.pane_id && record.lastBoundTerminalId === agent.terminal_id));
+  return records.some(record => supportedAgentKindFor(agent.agent) === record.agentKind
+    && (record.tuple.value === agent.agent_session?.value
+      || record.lastBoundPaneId === agent.pane_id && record.lastBoundTerminalId === agent.terminal_id));
 }
 
 function isListed(expected: Expected, agents: readonly RawAgentSnapshot[]): boolean {
@@ -228,6 +228,31 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
   const connector = config.connector;
   if (connector === undefined) return;
   const read = context.herdrRead ?? daemonReader(config, connector);
+  const readsMuse = hasMuseProofReader(context.platform);
+  const identitiesPath = resolveAgentIdentitiesPath(resolveDispatchRosterPath(config.fleet.dispatchRosterPath, context.environment));
+  const herdrSession = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
+  const readMuse = async (agent: RawAgentSnapshot): Promise<string | false | undefined> => {
+    const first = await read("pane.get", agent.pane_id);
+    if ((first.pane as { terminal_id?: unknown } | undefined)?.terminal_id !== agent.terminal_id) return false;
+    const info = await read("pane.process_info", agent.pane_id);
+    const held = await museBack(info.process_info, { platform: context.platform,
+      dataHome: context.environment.XDG_DATA_HOME || join(plan.paths.home, ".local", "share") });
+    if (typeof held !== "string") return held;
+    const last = await read("pane.get", agent.pane_id);
+    return (last.pane as { terminal_id?: unknown } | undefined)?.terminal_id === agent.terminal_id ? held : false;
+  };
+  const museIn = async (agents: readonly RawAgentSnapshot[]) => {
+    const proven = new Map<string, RawAgentSnapshot>();
+    for (const agent of agents) {
+      if (supportedAgentKindFor(agent.agent) !== "muse") continue;
+      const held = await readMuse(agent).catch((error: unknown) => {
+        context.print?.(`Muse in ${agent.pane_id} could not be checked (${error instanceof Error ? error.message : "pane unreadable"}).`);
+        return undefined;
+      });
+      if (typeof held === "string") proven.set(held, agent);
+    }
+    return proven;
+  };
   let expected: readonly Expected[] = [];
   let lock: RunLock | undefined;
   let restoreProblem: string | undefined;
@@ -275,17 +300,41 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
     }
     return false;
   });
+  /** Old connectors never attached Muse records. Admit a live registry proof before stopping Herdr. */
+  const captureOldMuse = async (records: readonly AgentIdentityRecord[], listed: readonly RawAgentSnapshot[]) => {
+    const candidates = records.filter(record => record.agentKind === "muse" && record.attached === undefined);
+    if (candidates.length === 0) return records;
+    const proved = await museIn(listed);
+    const updates = candidates.flatMap(record => {
+      const agent = proved.get(record.tuple.value);
+      if (agent?.cwd == null || agent.cwd === "" || agent.name == null || !isValidAgentName(agent.name)) return [];
+      return [{ record, mark: { cairnAgentId: record.cairnAgentId, lastBoundPaneId: agent.pane_id,
+        lastBoundTerminalId: agent.terminal_id, lastName: agent.name },
+        attached: { cwd: agent.cwd, working: agent.agent_status === "working" || agent.agent_status === "blocked" } }];
+    });
+    if (updates.length === 0) return records;
+    await rewriteIdentityHints(identitiesPath, [(current) => updates.flatMap(({ record, mark, attached }) => {
+      const latest = current.find(item => item.cairnAgentId === record.cairnAgentId);
+      return latest?.attached === undefined && latest?.launchId === record.launchId
+        && latest?.tuple.value === record.tuple.value && latest?.herdrSession === herdrSession ? [mark, { cairnAgentId: mark.cairnAgentId, attached }] : [];
+    })]);
+    const after = await readAgentIdentities(identitiesPath);
+    if (after.kind !== "ok") throw new Error(after.reason);
+    return after.records.filter(record => record.herdrSession === herdrSession);
+  };
   /** Every agent the connector holds as attached, and a line for each listed one it does not know. */
   const capture = async (running: boolean, say: boolean) => {
-    const stored = await readAgentIdentities(resolveAgentIdentitiesPath(resolveDispatchRosterPath(config.fleet.dispatchRosterPath, context.environment)));
+    const stored = await readAgentIdentities(identitiesPath);
     if (stored.kind !== "ok") throw new Error(stored.reason);
     const listed = running ? await listAgents() : [];
+    const own = stored.records.filter(record => record.herdrSession === herdrSession && (readsMuse || record.agentKind !== "muse"));
+    const captured = readsMuse && running && say ? await captureOldMuse(own, listed) : own;
+    const attached = captured.filter(record => record.attached !== undefined);
+    const restores = captured.filter(record => record.agentKind !== "muse" || record.attached !== undefined);
     for (const agent of say ? listed : []) {
-      if (!isRecorded(agent, stored.records)) context.print?.(`${agent.name ?? agent.agent ?? "agent"} in ${agent.pane_id} comes back as a shell${agent.agent_session?.value === undefined ? "" : ` (session ${agent.agent_session.value})`}.`);
+      if (!isRecorded(agent, restores)) context.print?.(`${agent.name ?? agent.agent ?? "agent"} in ${agent.pane_id} comes back as a shell${agent.agent_session?.value === undefined ? "" : ` (session ${agent.agent_session.value})`}.`);
     }
-    // The connector restarts only its own session's agents.
-    const session = config.daemon.session ?? HERDR_DEFAULT_SESSION_LABEL;
-    return stored.records.filter(record => record.herdrSession === session && record.attached !== undefined).map(record => expectedFrom(record, listed));
+    return attached.map(record => expectedFrom(record, listed));
   };
   const preflight = async (running: boolean): Promise<string | undefined> => {
     if (!running) return;
@@ -336,12 +385,14 @@ export function memberHerdrRestore(plan: { priorText?: string | undefined; paths
         ({ entries, cause, fixed } = read);
         silent = answer.state === "no-answer" && !signal.aborted;
         const { result } = read;
+        const muse = pending.some(agent => agent.kind === "muse") ? await museIn(agents) : undefined;
         const still: Expected[] = [];
         for (const agent of pending) {
           const entry = entryFor(agent);
           // Herdr's list can be left from before the restart, so the connector must also have dropped the agent.
           // A running agent with an open switch has a row too; an away one's says why it is not back.
-          if (result?.state === "listed" && (entry === undefined || entry.reason === SWITCH_OPEN_REASON) && isListed(agent, agents)) context.print?.(`${agent.label} is back.`);
+          const returned = agent.kind === "muse" ? muse?.has(agent.sessionId) === true : isListed(agent, agents);
+          if (result?.state === "listed" && (entry === undefined || entry.reason === SWITCH_OPEN_REASON) && returned) context.print?.(`${agent.label} is back.`);
           else if (entry !== undefined && !STILL_GOING.has(entry.reason) && entry.reason !== SWITCH_OPEN_REASON) issues.push(await notBack(agent, { kind: "entry", reason: entry.reason, command: entry.command }));
           else still.push(agent);
         }
