@@ -119,7 +119,7 @@ void test("the PR status query separates rollup errors and unusable heads from m
   ];
   for (const [rollup, fieldError, head, state, draft, expected] of cases) {
     const { reader, calls, clock } = setup({ respond: (call) => Response.json(answer(call, (body) => {
-      Object.assign(pull(body), { state, isDraft: draft, headRefOid: oid, baseRefName: "main", commits: {
+      Object.assign(pull(body), { state, isDraft: draft, headRefOid: oid, ...draft === true ? {} : { baseRefName: "main" }, commits: {
         nodes: head === null ? [] : [{ commit: { oid: head, statusCheckRollup: rollup } }],
       } });
       if (fieldError !== null) body.errors = [{ type: "FORBIDDEN", message: "No access to checks", path: ["pr0", "pullRequest", "commits", "nodes", "0", "commit", fieldError] }];
@@ -133,7 +133,7 @@ void test("the PR status query separates rollup errors and unusable heads from m
     assert.doesNotMatch(calls[0]!.query, /mergeCommit/);
     const { result } = reads.get(refKey(target))!;
     assert.equal(result.outcome === "read" ? result.snapshot.checks : result.outcome === "failed" ? result.failure : result.outcome, expected);
-    if (result.outcome === "read") assert.deepEqual([result.snapshot.draft, result.snapshot.baseBranch], [draft, "main"]);
+    if (result.outcome === "read") assert.deepEqual([result.snapshot.draft, result.snapshot.baseBranch], [draft, draft ? undefined : "main"]);
     clock.now += 60_000;
     assert.equal((await reader.readPrStatuses([target], new AbortController().signal)).sends.length, 1, "a learned window permits a fresh probe at reset");
   }

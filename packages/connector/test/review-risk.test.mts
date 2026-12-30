@@ -17,7 +17,7 @@ const note = "recording only, this is no permission to skip a panel";
 const off = { picksPanel: false, note };
 
 // GitHub for one changed file; `away` fails every request, `held` never answers.
-function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.ts") {
+function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.ts", existingDatabase?: string) {
   const directory = mkdtempSync(join(tmpdir(), "review-risk-"));
   const handles: { close: () => void }[] = [];
   // Windows can't remove an open database.
@@ -25,8 +25,8 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     for (const handle of handles) handle.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  const databasePath = join(directory, "history.sqlite");
-  createReviewHistory(databasePath);
+  const databasePath = existingDatabase ?? join(directory, "history.sqlite");
+  if (existingDatabase === undefined) createReviewHistory(databasePath);
   const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, cappedComparison: false,
     loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
@@ -561,4 +561,34 @@ void test("no panel is stored only with the switch on, and only for the text cha
   const rows = reading.prepare("SELECT * FROM review_no_panel").all().map((row) => ({ ...row, recorded_at: "" }));
   assert.deepEqual(rows, [{ node_id: "caller", run_id: "no-panel-1", repo: "owner/repo", pr: 1, commit_sha: commit("a"), target_branch: "main", merge_base: mergeBase,
     level: "none", reasons_json: JSON.stringify(said.reasons), score_version: 1, rules_version: RISK_RULES.version, recorded_at: "" }]);
+});
+
+void test("host reviews find decisions under linked repository names and hide them after the switch is off", async (context) => {
+  const host = setup(context, true, "README.md");
+  const head = commit("a"), targetBranch = "main";
+  await host.ask({ commit: head, pr: 1 });
+  await host.until(() => host.rows().length === 1);
+  const stored = await host.send({ name: "review_no_panel_record", operationId: "rename", arguments: {
+    runId: "rename", repository: "owner/repo", commit: head, targetBranch, mergeBase, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version,
+  } });
+  assert.ok(stored.outcome === "tool-result" && stored.result.isError !== true);
+  const writer = openReviewRoundWriter({ databasePath: host.databasePath, environment: {} });
+  try {
+    writer.changeRepositoryLink({ action: "link", githubId: 77, from: "owner/old", to: "owner/repo" });
+    writer.changeRepositoryLink({ action: "link", githubId: 77, from: "owner/repo", to: "new/renamed" });
+  } finally {
+    writer.close();
+  }
+  const repositories = ["owner/old", "new/renamed", "other/renamed"];
+  const decisions = async (reader: ReturnType<typeof setup>) => {
+    const result = await reader.send({ name: "host_reviews", arguments: { tickets: [], pullRequests: repositories.map((repository) => ({
+      repository, number: 1, noPanel: { head, targetBranch },
+    })) } });
+    assert.ok(result.outcome === "tool-result" && result.result.isError !== true);
+    const answer = JSON.parse((result.result.content[0] as unknown as { text: string }).text) as { pullRequests: { noPanel?: unknown }[] };
+    return answer.pullRequests.map(({ noPanel }) => noPanel ?? null);
+  };
+  assert.deepEqual(await decisions(host), [{ head, targetBranch }, { head, targetBranch }, null]);
+  const disabled = setup(context, false, "README.md", host.databasePath);
+  assert.deepEqual(await decisions(disabled), [null, null, null]);
 });
