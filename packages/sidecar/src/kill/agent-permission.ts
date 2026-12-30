@@ -24,6 +24,7 @@ export type OrchestratorStop = Readonly<{
 export type StopPermission = (Readonly<{ refused: string }> | Readonly<{ actor?: string }>)
   & Readonly<{ action?: "lane-stop" | "orchestrator-stop" }>;
 type StopRefusal = Extract<StopPermission, { refused: string }>;
+const ROLE_RECORD_UNREADABLE = "the role record could not be read";
 
 export function agentStopPermission(message: AgentKillMessage, context: RouterHandlerContext, feed: Roster,
   ports: OrchestratorStop | undefined, diagnostics: (error: unknown) => void): StopPermission {
@@ -43,7 +44,7 @@ export function agentStopPermission(message: AgentKillMessage, context: RouterHa
     role = ports === undefined ? row.message.role : ports.identities.storedRoleForStop(refs);
   } catch (error: unknown) {
     diagnostics(error);
-    return { refused: "the role record could not be read" };
+    return { refused: ROLE_RECORD_UNREADABLE };
   }
   const result = permissionForRole(row, role);
   return crewStop ? { ...result, action: role === "orchestrator" ? "orchestrator-stop" : "lane-stop" } : result;
@@ -160,9 +161,10 @@ function directorCrewRefusal(ports: OrchestratorStop, { director, agents, caller
   const refused = lane === undefined ? "you do not direct this orchestrator" : "you do not direct this agent";
   // A departed terminal ID and its display label cannot identify the holder of a removal mark.
   if (departedParentRef?.kind === "id") return refused;
+  const crewAgents = chain.filter(index => index !== caller).map(index => agents[index]!);
+  if (crewAgents.some(agent => identityUnread(agent.cairnAgentIdStatus))) return ROLE_RECORD_UNREADABLE;
   try {
-    const identities: CrewIdentity[] = chain.filter(index => index !== caller).map(index => {
-      const agent = agents[index]!;
+    const identities: CrewIdentity[] = crewAgents.map(agent => {
       const refs = agentRefs(agent);
       const role = ports.identities.storedRoleForStop(refs);
       const leadsCrew = role === "orchestrator" || (role === undefined && roleForAgentName(agent.herdrName ?? "") === "orchestrator");

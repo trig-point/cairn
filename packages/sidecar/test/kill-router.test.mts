@@ -571,6 +571,26 @@ function directorLaneStopFixture(context: TestContext) {
   return { db, lane, ports, stop };
 }
 
+void test("an unreadable live ancestor identity blocks a director-started lane stop", async context => {
+  const { db, lane, ports, stop } = directorLaneStopFixture(context);
+  const removed = { kind: "cairn", node: NODE_ID, value: "removed-crew" } as const;
+  const oldSession = { kind: "session", node: NODE_ID, value: JSON.stringify(["claude", "session-old-crew"]) } as const;
+  ports.identities.setRole(removed, "orchestrator");
+  setCrewByOperator(db, [], "old-orch", false, () => [[removed, oldSession]]);
+
+  for (const status of ["unproven", "store-unreadable"] as const) {
+    await context.test(status, async subtest => {
+      const parent = rawAgent("new-crew", { name: "team-lead", cairn_agent_id_status: status });
+      const target = { ...lane, parent_name: parent.name, parent_node: NODE_ID };
+      const fixture = createRouterFixture([], [target, directorRow, parent], ports);
+      subtest.after(fixture.close);
+      const answer = await routeStop(fixture, stop);
+      assert.deepEqual([answer?.type, fixture.port.writeCount], ["error", 0]);
+      assert.partialDeepStrictEqual(answer, { code: "unauthorized", message: "the role record could not be read" });
+    });
+  }
+});
+
 void test("departed Cairn, session and name parents still carry the operator's removal veto", async context => {
   const { db, lane, ports, stop } = directorLaneStopFixture(context);
   const parent = rawAgent("departed", { name: "gone-orch", cairn_agent_id: "gone", cairn_agent_id_status: "bound" });
