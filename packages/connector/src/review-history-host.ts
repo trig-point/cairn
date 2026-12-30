@@ -272,6 +272,7 @@ export function createReviewHistoryHost(
         queryPanelRuns: (asked) => read((reader) => reader.queryPanelRuns(asked)),
         startRepair: (asked) => read((reader) => reader.startRepair(asked)),
         queryMergeReviews: (asked) => read((reader) => reader.queryMergeReviews(asked)),
+        reviewedRepositories: () => read((reader) => reader.reviewedRepositories()),
         queryLastReviews: (input) => read((reader) => reader.queryLastReviews(picksPanel ? input : {
           ...input, pullRequests: input.pullRequests.map((pull) => {
             const withoutDecision = { ...pull };

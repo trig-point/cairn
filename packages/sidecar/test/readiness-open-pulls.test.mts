@@ -6,11 +6,14 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { READINESS_CHECK_NAMES } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX } from "@cairn/contract/config";
+import type { MergeReview } from "@cairn/contract/review-history-tools";
 import type { LeaseScheduler } from "../src/lease/index.ts";
 import { compareOpenPull, ReadinessOpenPullsLoop, type ReadOpenPull } from "../src/readiness-open-pulls.ts";
 import { openReadinessDatabase, ReadinessOpenPullsStore, type OpenPullCheck, type StoredOpenPull } from "../src/readiness-open-pulls-store.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
-import { PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS } from "../src/tracked-work-limits.ts";
+import { mayMerge } from "../src/may-merge.ts";
+import { PR_STATUS_INTERVAL_MS, REQUEST_TIMEOUT_MS, REQUIRED_CHECKS_INTERVAL_MS } from "../src/tracked-work-limits.ts";
+import type { ReadPullNow } from "../src/tracked-work-read-pull.ts";
 
 const START = Date.parse("2026-12-29T12:00:00.000Z");
 const HEAD_ONE = "a".repeat(40);
@@ -95,11 +98,11 @@ function pullNode(
 function pageReply(
   repository: string,
   pulls: readonly unknown[],
-  page: Readonly<{ defaultBranch?: string; hasNextPage?: boolean; endCursor?: string | null; errors?: readonly Record<string, unknown>[] }> = {},
+  page: Readonly<{ defaultBranch?: string; hasNextPage?: boolean; endCursor?: string | null; errors?: readonly Record<string, unknown>[]; cost?: number }> = {},
 ) {
   return Response.json({
     data: {
-      rateLimit: { cost: 1, limit: 5000, remaining: 4990, resetAt: "2026-12-29T13:00:00Z" },
+      rateLimit: { cost: page.cost ?? 1, limit: 5000, remaining: 4990, resetAt: "2026-12-29T13:00:00Z" },
       repository: {
         nameWithOwner: repository,
         defaultBranchRef: { name: page.defaultBranch ?? "main" },
@@ -153,12 +156,14 @@ async function createWorld(context: TestContext, respond: (call: GraphqlCall, co
     store: ReadinessOpenPullsStore,
     repositories: () => readonly string[] = () => ["trig-point/cairn"],
     ownApp: number | null = null,
+    readiness?: NonNullable<ConstructorParameters<typeof ReadinessOpenPullsLoop>[0]["readiness"]>,
   ) => {
     const loop = new ReadinessOpenPullsLoop({
       github,
       store,
       repositories,
       ownApp,
+      ...readiness === undefined ? {} : { readiness },
       now: () => clock.now,
       schedule,
       onDiagnostic: (message) => diagnostics.push(message),
@@ -178,6 +183,181 @@ async function createWorld(context: TestContext, respond: (call: GraphqlCall, co
   };
   return { path, clock, calls, diagnostics, closers, openStore, startLoop, stepTick, hasPendingTick: () => pendingTick !== undefined };
 }
+
+const repository = "trig-point/cairn";
+const stamp = (now = START) => new Date(now).toISOString();
+const goodAnswer = mayMerge({
+  headReadAt: stamp(), required: { kind: "read", value: [], readAt: stamp() },
+  checks: { kind: "read", value: { answer: "nothing-required" }, readAt: stamp() },
+  review: { kind: "read", readAt: stamp(), value: passingReview({ repository, number: 1, head: HEAD_ONE, targetBranch: "main" }) },
+});
+
+function passingReview(pull: Pick<MergeReview, "repository" | "number" | "head" | "targetBranch">): MergeReview {
+  return { ...pull, round: null, basis: { reviewed: pull.head }, repair: { result: "not-needed" },
+    headCount: { result: "passed", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] },
+    newerRuns: [], findings: [], declinedHolds: [] };
+}
+
+void test("withdrawing an answer fences an older read and both source clocks expire a yes after restart", async (context) => {
+  const world = await createWorld(context, () => assert.fail("unexpected GitHub call"));
+  const store = world.openStore();
+  assert.equal(store.answers(repository, START), undefined);
+  const pull: ReadOpenPull = { number: 1, head: HEAD_ONE, base: "main", branch: "topic", conflict: "none",
+    checks: [], checksComplete: true, checkCounts: null, bundle: false };
+  const list = (now: number) => store.saveRepository(repository, stamp(now), (existing) =>
+    [compareOpenPull(existing.get(1), pull, repository, stamp(now), null).row]);
+  const review = (now: number, fingerprint = "first") => store.observeReviews(repository, [{ number: 1, fingerprint }], now);
+  const when = START + 10 * 60_000;
+  const answer = (store: ReadinessOpenPullsStore, now: number) => store.answers(repository, now)?.pulls[0]?.mayMerge;
+  list(START);
+  review(START);
+  const first = store.beginAnswer(repository, 1)!;
+  store.saveAnswer(repository, 1, first, goodAnswer, false, START);
+  assert.equal(answer(store, START)?.answer, "may-merge");
+  const started = store.beginAnswer(repository, 1)!;
+  assert.equal(answer(store, START)?.reasons[0]?.missing, "Being read again");
+  review(START, "objection");
+  store.saveAnswer(repository, 1, started, goodAnswer, false, START);
+  assert.equal(answer(store, START)?.answer, "waits");
+  const next = store.beginAnswer(repository, 1)!;
+  store.saveAnswer(repository, 1, next, goodAnswer, false, START);
+  list(when - 1);
+  store.close();
+  const reopened = world.openStore();
+  assert.equal(answer(reopened, when - 1)?.answer, "may-merge");
+  assert.equal(answer(reopened, when)?.reasons[0]?.missing, "Readiness facts expired");
+  reopened.observeReviews(repository, [{ number: 1, fingerprint: "objection" }], when);
+  assert.equal(answer(reopened, when)?.answer, "waits");
+  reopened.saveAnswer(repository, 1, reopened.beginAnswer(repository, 1)!, goodAnswer, false, when);
+  reopened.recordFailure(repository, "points-budget", stamp(when + 1));
+  reopened.observeReviews(repository, [{ number: 1, fingerprint: "objection" }], when + 1);
+  assert.equal(answer(reopened, when + 1)?.answer, "may-merge");
+  const githubExpires = when - 1 + 10 * 60_000;
+  assert.equal(answer(reopened, githubExpires)?.answer, "waits");
+  assert.equal(reopened.answers(repository, githubExpires)?.failure, "points-budget");
+});
+
+void test("covered pulls refresh on list and review changes, hourly rules, and unknown backoff", async (context) => {
+  const numbers = Array.from({ length: 24 }, (_, index) => index + 1);
+  let head = HEAD_ONE, base = "main", attempt = 1, check = "SUCCESS", mergeable = "MERGEABLE", rule = false, holds = false, rulesRead = 0;
+  const world = await createWorld(context, (call) => {
+    const name = `${String(call.variables.owner)}/${String(call.variables.name)}`;
+    if (name !== repository) return pageReply(name, []);
+    const pulls = numbers.map((number) => pullNode(number, number === 1 ? {
+      head, base, mergeable, contexts: [checkNode("build", { run: 10, attempt, conclusion: check })],
+    } : { base }));
+    return pageReply(name, [...pulls, pullNode(90, { base, branch: "mergify/merge-queue/main/pr-90" })], { defaultBranch: base });
+  });
+  const store = world.openStore();
+  const batches: number[][] = [];
+  const fresh: number[] = [];
+  const readPull: ReadPullNow = (_repo, number, _meter, input) => {
+    assert.ok(input);
+    fresh.push(number);
+    const { review, required } = input;
+    const readAt = stamp(world.clock.now);
+    const requiredFact = "failure" in required.value ? { kind: "not-read" as const, reason: required.value.failure }
+      : { kind: "read" as const, value: required.value.checks, readAt: required.readAt };
+    const checks = { kind: "read" as const, readAt,
+      value: number === 1 && mergeable === "CONFLICTING" ? { answer: "conflict" as const }
+        : { answer: "nothing-required" as const, ...(number === 1 && mergeable === "UNKNOWN" ? { conflictUnknown: true } : {}) } };
+    return Promise.resolve({ kind: "reading", commit: review.value.head, branch: review.value.targetBranch, headReadAt: readAt, verifiedAt: readAt,
+      required: requiredFact, checks, review: { kind: "read", value: { kind: "none-for-this-commit", olderCommit: null }, readAt },
+      ticket: { kind: "not-read", reason: "Linear lookup omitted" },
+      mayMerge: mayMerge({ headReadAt: readAt, required: requiredFact, checks, review: { kind: "read", ...review } }) });
+  };
+  const tool = (body: unknown) => ({ outcome: "tool-result" as const, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
+  const loop = world.startLoop(store, undefined, null, {
+    present: (name) => name === "trig-point/old" ? repository : name,
+    installed: () => Promise.resolve(new Map([["other/app", 700]])),
+    reviews: (operation) => {
+      if (operation.name === "host_reviewed_repositories") return Promise.resolve(tool(["trig-point/old"]));
+      assert.equal(operation.name, "host_merge_reviews");
+      batches.push(operation.arguments.pullRequests.map(({ number }) => number));
+      return Promise.resolve(tool(operation.arguments.pullRequests.map((pull) => {
+        const review = passingReview(pull);
+        if (pull.number === 1 && holds) review.headCount.result = "held";
+        return review;
+      })));
+    },
+    github: { freshSource: () => ({
+      query: () => {
+        rulesRead++;
+        return Promise.resolve({ data: { repository: { nameWithOwner: repository, pr0: { state: "OPEN", baseRefName: base, baseRef: {
+          rules: { totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS", repositoryRuleset: { enforcement: "ACTIVE" },
+            parameters: { requiredStatusChecks: rule ? [{ context: "new", integrationId: null }] : [] } }] },
+        } } } }, errors: [], readAt: new Date(world.clock.now) });
+      },
+      readBranch: () => Promise.resolve({ body: { protection: { enabled: false } } }),
+      rest: () => Promise.resolve({ failure: "unused" }),
+    }) },
+    readPull,
+  });
+  await loop.settled();
+  assert.deepEqual(loop.answers(repository)?.pulls.map(({ number }) => number), numbers);
+  assert.equal(loop.answers("trig-point/old"), undefined);
+  assert.equal(loop.answers("trig-point/uncovered"), undefined);
+  assert.deepEqual(loop.answers("other/app")?.pulls, []);
+  assert.equal(rulesRead, 1);
+  const step = async (asked: number[]) => {
+    fresh.length = 0;
+    const priorBatches = batches.length;
+    await world.stepTick(loop);
+    assert.deepEqual(fresh.filter((number) => number === 1), asked);
+    assert.equal(batches.length, priorBatches + 1);
+  };
+  const kept = () => loop.answers(repository)?.pulls[0]?.mayMerge;
+  assert.equal(kept()?.answer, "may-merge");
+  await step([]);
+  attempt++; await step([1]);
+  check = "FAILURE"; await step([1]);
+  head = HEAD_TWO; await step([1]);
+  holds = true; await step([1]);
+  assert.equal(kept()?.answer, "waits");
+  holds = false; await step([1]);
+  mergeable = "CONFLICTING"; await step([1]);
+  assert.equal(kept()?.reasons[0]?.kind, "conflict");
+  mergeable = "MERGEABLE"; await step([1]);
+  base = "next"; mergeable = "UNKNOWN"; await step([1]);
+  const ruleDue = world.clock.now + REQUIRED_CHECKS_INTERVAL_MS;
+  assert.equal(kept()?.reasons[0]?.kind, "mergeable-unknown");
+  await step([1]);
+  await step([]);
+  await step([1]);
+  await step([]);
+  await step([]);
+  mergeable = "MERGEABLE"; await step([]);
+  await step([1]);
+  assert.equal(kept()?.answer, "may-merge");
+  holds = true; await step([1]);
+  rule = true;
+  while (world.clock.now + PR_STATUS_INTERVAL_MS < ruleDue) await step([]);
+  await step([1]);
+  assert.equal(kept()?.reasons[0]?.check?.name, "new");
+  assert.ok(batches.every((batch) => batch.length === 24 && new Set(batch).size === 24));
+});
+
+void test("repositories take turns and an exhausted background share keeps their last list", async (context) => {
+  const names = Array.from({ length: 7 }, (_, index) => `trig-point/repo-${index}`);
+  const world = await createWorld(context, ({ variables }) => pageReply(`trig-point/${String(variables.name)}`, [], { cost: 10 }));
+  const store = world.openStore();
+  const loop = world.startLoop(store, undefined, null, {
+    present: (name) => name,
+    installed: () => Promise.resolve(new Map()),
+    reviews: () => Promise.resolve({ outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify(names) }] } }),
+    github: { freshSource: () => assert.fail("unexpected rule read") },
+    readPull: () => assert.fail("unexpected fresh read"),
+  });
+  await loop.settled();
+  assert.equal(world.calls.length, 6);
+  assert.equal(loop.answers(names[6]!), undefined);
+  await world.stepTick(loop);
+  assert.deepEqual(loop.answers(names[6]!)?.pulls, []);
+  for (let tick = 0; tick < 3; tick++) await world.stepTick(loop);
+  assert.equal(world.calls.length, 20);
+  assert.equal(loop.answers(names[6]!)?.failure, "points-budget");
+  assert.notEqual(loop.answers(names[6]!)?.lastGoodAt, null);
+});
 
 void test("compareOpenPull counts each change, keeps last conflict on unknown, counts reruns, and ignores own app checks", () => {
   const buildPass: OpenPullCheck = { name: "build", app: 15368, run: 10, attempt: 1, result: "passed" };

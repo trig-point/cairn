@@ -4,7 +4,8 @@ import { isDeepStrictEqual } from "node:util";
 import {
   GITHUB_APP_STATUS_PATH, GITHUB_APPS_MAX, GITHUB_APPS_PATH, GITHUB_WORKFLOW_PUSH_CALLBACK_PATH, githubAccountSchema, githubAppChangeSchema, githubAppConversionSchema, githubAppDetailSchema,
   githubWorkflowAppConversionSchema, githubWorkflowAppVaultSchema,
-  CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubInstallationsSchema, githubRepositoryInstallationSchema, githubRepositoryTokenSchema,
+  CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN, githubAppVaultSchema, githubInstallationsSchema, githubInstallationRepositoriesSchema,
+  githubRepositoryInstallationSchema, githubRepositoryTokenSchema, normalizeRepositoryKey,
   type GitHubApp, type GitHubAppChange, type GitHubAppStatus, type GitHubAppVaultRow, type GitHubWorkflowAppVaultRow,
 } from "@cairn/contract";
 import { GITHUB_API_ORIGIN, type CairnConfig } from "@cairn/contract/config";
@@ -128,6 +129,45 @@ async function savedRows<Saved>(vault: CredentialVault, schema: VaultRowsSchema<
   if (reading.kind !== "missing") throw new Error(reading.reason);
   if (await mayHoldEntry(vault)) throw new Error(`${vault.label} credential store unreadable`);
   return [];
+}
+
+export async function installedCheckRepositories(vault: CredentialVault, shutdown: AbortSignal, dependencies = nativeDependencies) {
+  const rows = await savedRows(vault, githubAppVaultSchema);
+  const installed = new Map<string, number>();
+  for (const row of rows) {
+    const signal = AbortSignal.any([shutdown, dependencies.deadline(GITHUB_APP_REQUEST_LIMIT_MS)]);
+    const headers = githubHeaders(await appSignature(row, dependencies.now()));
+    const installations = githubInstallationsSchema.element.extend(githubRepositoryInstallationSchema.shape).array();
+    const list = await installedPages(dependencies, "/app/installations", headers, signal, async (response) => installations.parse(await response.json()));
+    for (const { id, suspended_at } of list) {
+      if (suspended_at !== null) continue;
+      const reply = await dependencies.fetch(new URL(`/app/installations/${id}/access_tokens`, GITHUB_API_ORIGIN), {
+        method: "POST", headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ permissions: { metadata: "read" } }), signal, redirect: "error",
+      });
+      if (!reply.ok) throw new Error(`GitHub installation token request returned ${reply.status}`);
+      const { token } = githubRepositoryTokenSchema.pick({ token: true }).parse(await reply.json());
+      const repos = await installedPages(dependencies, "/installation/repositories", githubHeaders(token), signal,
+        async (response) => githubInstallationRepositoriesSchema.parse(await response.json()).repositories);
+      for (const { full_name } of repos) {
+        const name = normalizeRepositoryKey(full_name);
+        if (name !== undefined) installed.set(name, row.appId);
+      }
+    }
+  }
+  return installed;
+}
+
+async function installedPages<Item>(dependencies: GitHubAppDependencies, path: string, headers: Record<string, string>,
+  signal: AbortSignal, parse: (response: Response) => Promise<Item[]>): Promise<Item[]> {
+  const items: Item[] = [];
+  for (let page = 1; page <= INSTALLATION_PAGES; page++) {
+    const reply = await dependencies.fetch(new URL(`${path}?per_page=100&page=${page}`, GITHUB_API_ORIGIN), { headers, signal, redirect: "error" });
+    if (!reply.ok) throw new Error(`GitHub installation listing returned ${reply.status}`);
+    items.push(...await parse(reply));
+    if (!reply.headers.get("link")?.includes('rel="next"')) return items;
+  }
+  throw new Error("GitHub installation listing was incomplete");
 }
 
 export type RepositoryToken =

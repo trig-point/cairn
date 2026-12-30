@@ -297,7 +297,7 @@ const pullMayMergeField = {
     watchingOnly: { kind: "literal", value: true },
     note: nonEmptyStringField,
     reasons: { kind: "array", items: { kind: "object", fields: {
-      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check"] },
+      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "readiness"] },
       missing: nonEmptyStringField,
       owner: { kind: "enum", values: ["pull-request-agent", "orchestrator", "github-ci"] },
       check: { ...pullJudgedCheck, optional: true },
@@ -316,6 +316,16 @@ const pullMayMergeField = {
     } } },
     declinedHolds: { kind: "array", items: { kind: "object", fields: {
       ...mergeRunFields, reviewer: nonEmptyStringField, reason: nonEmptyStringField, recordedBy: optionalTextField,
+    } } },
+  },
+} as const satisfies FieldDefinition;
+const openPullRequestsField = {
+  kind: "object", optional: true, fields: {
+    lastGoodAt: { ...nonEmptyStringField, nullable: true },
+    failure: { ...nonEmptyStringField, nullable: true },
+    pulls: { kind: "array", items: { kind: "object", fields: {
+      number: { kind: "integer", min: 1 }, head: nonEmptyStringField, base: nonEmptyStringField,
+      changedAt: nonEmptyStringField, mayMerge: pullMayMergeField,
     } } },
   },
 } as const satisfies FieldDefinition;
@@ -2288,7 +2298,8 @@ export const wireMessageTable = {
       requestId: usageRequestIdField,
       version: { kind: "literal", value: "1" },
       repository: nonEmptyStringField,
-      number: { kind: "integer", min: 1, max: 2_147_483_647 },
+      number: { kind: "integer", min: 1, max: 2_147_483_647, optional: true },
+      includeOpenPullRequests: { kind: "boolean", optional: true },
     },
   },
   /** One pull request's fresh reading from GitHub, the review store and Linear. */
@@ -2297,6 +2308,7 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "tracked-work.pull-request.result" },
       requestId: usageRequestIdField,
+      openPullRequests: openPullRequestsField,
       answer: {
         kind: "union",
         discriminator: "kind",
@@ -2319,6 +2331,7 @@ export const wireMessageTable = {
             lastBranch: nonEmptyStringField,
           },
           "not-read": { reason: nonEmptyStringField },
+          "open-pull-requests": {},
         },
       },
     },

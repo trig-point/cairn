@@ -1306,7 +1306,7 @@ void test("tracked-work.pull-request.get meters lane reads, enforces repository 
   const older = "c".repeat(40);
   const stamp = "2026-12-28T00:01:00.000Z";
   type RawReading = Awaited<ReturnType<NonNullable<TrackedWorkAccess["readPullNow"]>>>;
-  const baseReading = (overrides: Partial<Extract<RawReading, { kind: "reading" }>> = {}): RawReading => ({
+  const baseReading = (overrides: Partial<Extract<RawReading, { kind: "reading" }>> = {}): Extract<RawReading, { kind: "reading" }> => ({
     kind: "reading",
     commit: head,
     branch: "main",
@@ -1345,11 +1345,12 @@ void test("tracked-work.pull-request.get meters lane reads, enforces repository 
       notReporting: new Map(),
     };
   };
-  const route = createTrackedWorkDispositions(access, { monotonicNow: () => at, fleet })["tracked-work.pull-request.get"];
-  const ask = async (connection: object = laneConnection(() => current), repository = "acme/app") => {
+  const openPullRequests = { lastGoodAt: stamp, failure: null, pulls: [{ number: 7, base: "main", head, changedAt: stamp, mayMerge: baseReading().mayMerge }] };
+  const route = createTrackedWorkDispositions(access, { monotonicNow: () => at, fleet, openPullRequests: () => openPullRequests })["tracked-work.pull-request.get"];
+  const ask = async (connection: object = laneConnection(() => current), repository = "acme/app", fresh = true) => {
     const sent: Reply[] = [];
     if (route.kind !== "handler") return assert.fail("no handler");
-    await route.handle({ type: "tracked-work.pull-request.get", requestId: "r1", version: "1", repository, number: 7 }, { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
+    await route.handle({ type: "tracked-work.pull-request.get", requestId: "r1", version: "1", repository, ...(fresh && { number: 7 }) }, { ...connection, send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext, 0);
     return sent[0];
   };
   // Denial before the read costs zero reads: unauthorized caller and unconnected repository.
@@ -1362,6 +1363,9 @@ void test("tracked-work.pull-request.get meters lane reads, enforces repository 
   const unconnected = await ask(operator, "other/repo");
   assert.equal(unconnected?.type, "tracked-work.pull-request.result");
   assert.deepEqual(unconnected.answer, { kind: "not-read", reason: PULL_REQUEST_REPOSITORY_NOT_CONNECTED });
+  assert.deepEqual(await ask(operator, "acme/app", false), {
+    type: "tracked-work.pull-request.result", requestId: "r1", answer: { kind: "open-pull-requests" }, openPullRequests,
+  });
   assert.equal(calls, 0);
 
   // Table of every wire answer shape (list-not-read, conflict, nothing-required with and without inQueue, from-queue,

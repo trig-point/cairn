@@ -17,6 +17,7 @@ export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
 /** Appended to the host's state path. */
 export const PULL_REQUEST_AGENTS_SUFFIX = ".pull-request-agents.sqlite";
+export const MERGE_READINESS_ANSWERS_TABLE = "merge_readiness_answers";
 export const REVIEW_ADMISSION_DIRECTORY = "review-admission";
 export const REVIEW_SEAT_CREDENTIALS_PREFIX = "seat-credentials-";
 export const REVIEW_SCRATCH_DIRECTORY = "review-scratch";

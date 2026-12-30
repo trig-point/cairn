@@ -9,7 +9,7 @@ import { createTransportReports } from "./transport-reports.ts";
 import { createRailGroupsDisposition } from "./rail-groups.ts";
 import { GitHubAccessRoutes, readOwnerAccess, readReadyOwners } from "./github-access.ts";
 import { LinearConnectionRoutes } from "./linear-connections-route.ts";
-import { GitHubAppRoutes } from "./github-app.ts";
+import { GitHubAppRoutes, installedCheckRepositories } from "./github-app.ts";
 import { createCommitLookUp } from "./github-commit-lookup.ts";
 import { createPullRequestLookUp } from "./github-pull-request-lookup.ts";
 import { allowsRepository } from "./tracked-work-read.ts";
@@ -82,7 +82,7 @@ import { SessionTicketStore } from "./session-ticket-store.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
 import { ReadinessOpenPullsStore } from "./readiness-open-pulls-store.ts";
 import { ReadinessOpenPullsLoop } from "./readiness-open-pulls.ts";
-import { REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
+import type { ReadPullNow } from "./tracked-work-read-pull.ts";
 import { createStartJudge } from "./tracked-work-judge-start.ts";
 import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
@@ -2272,7 +2272,8 @@ async function composeStartedSidecar(
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
   trackedStore.current = () => trackedWork.access?.store();
-  const openPullsLoop = composeReadinessOpenPulls(github, readinessOpenPulls, () => trackedWork.access?.store(), diagnostics);
+  const openPullsLoop = composeReadinessOpenPulls(github, readinessOpenPulls, () => trackedWork.access?.store(),
+    trackedWork.access?.readPullNow, readReviewHistory, githubAppsVault(vaultDirectory), diagnostics);
   judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, liftedStops, diagnostics);
   trackedTeams.lacks = trackedWork.lacksTeam;
   seedRepositories(repositories, trackedWork.access?.store());
@@ -2407,6 +2408,7 @@ async function composeStartedSidecar(
       ...terminalView.dispositions,
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
+        openPullRequests: (repository) => openPullsLoop?.answers(repository),
         starts,
         stateEnvironment: options.stateEnvironment ?? process.env,
         directedCrews: () => asks.readDirectedCrews(),
@@ -3374,20 +3376,21 @@ function composeReadinessOpenPulls(
   github: GitHubMergeReader | undefined,
   store: ReadinessOpenPullsStore,
   trackedStore: () => TrackedWorkStore | undefined,
+  readPull: ReadPullNow | undefined,
+  reviews: HostReviewRead | undefined,
+  appVault: CredentialVault,
   diagnostics: (message: string) => void,
 ): ReadinessOpenPullsLoop | undefined {
-  if (github === undefined) return undefined;
+  if (github === undefined || readPull === undefined) return undefined;
   return new ReadinessOpenPullsLoop({
     github,
     store,
-    repositories: () => {
-      const board = trackedStore();
-      if (board === undefined) return [];
-      const names = storedRepositoryNames(board);
-      const cutoff = new Date(Date.now() - 2 * REQUIRED_CHECKS_INTERVAL_MS).toISOString();
-      return [...new Set(board.recentRequiredCheckRepositories(cutoff).map((repository) => names.present(repository).toLowerCase()))];
+    readiness: {
+      github, readPull,
+      reviews: reviews ?? (() => Promise.resolve({ outcome: "unavailable", reason: "not-configured" })),
+      installed: (signal) => installedCheckRepositories(appVault, signal),
+      present: (repository) => storedRepositoryNames(trackedStore()).present(repository),
     },
-    ownApp: null,
     onDiagnostic: (message, error) => diagnostics(error === undefined ? message : `${message}: ${error instanceof Error ? error.message : "read error"}`),
   });
 }

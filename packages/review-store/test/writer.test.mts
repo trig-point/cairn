@@ -3312,6 +3312,15 @@ void test("linked repo renames resolve pullRequest.repository even when no run u
     runs: [{ machine: "one", runId: "old-checkout-legacy" }], findings: [],
   });
   assert.deepEqual(readPullRequestRounds(sql, "new/repo", [55]), [commitNew, commitLegacy]);
+  const reader = openReviewHistory(options);
+  try {
+    assert.deepEqual(reader.reviewedRepositories(), ["new/repo"]);
+    const pullRequests = Array.from({ length: 24 }, (_, index) => ({ repository: "new/repo", number: 55 + index, head: commitNew, targetBranch: "main" }));
+    const started = performance.now();
+    const answers = reader.queryMergeReviews({ pullRequests });
+    context.diagnostic(`Review store batch for ${answers.length} open pull requests took ${(performance.now() - started).toFixed(1)} ms`);
+    assert.deepEqual(answers.map(({ number }) => number), pullRequests.map(({ number }) => number));
+  } finally { reader.close(); }
 });
 
 void test("countHead filters rounds and runs by targetBranch while keeping earlier merge bases on the same branch", (context) => {

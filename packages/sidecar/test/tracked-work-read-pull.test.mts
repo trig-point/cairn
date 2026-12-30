@@ -175,9 +175,27 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       } } }),
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
-  return { read: () => reader(REPO, 1), deadlines, github, enteredBoard, releaseBoard, store, verified,
+  return { read: () => reader(REPO, 1), reader, deadlines, github, enteredBoard, releaseBoard, store, verified,
     advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess, mergeableWaitEntered, secondMergeableWaitEntered };
 }
+
+void test("two asked reads displace the background read without an interactive busy reply", async (context) => {
+  const world = fixture(context, { holdAccess: true });
+  const background = world.reader(REPO, 1, undefined, {
+    ownApp: null, signal: new AbortController().signal,
+    required: { value: { checks: [REQUIRED] }, readAt: STORED_AT },
+    review: { readAt: STORED_AT, value: {
+      repository: REPO, number: 1, head: HEAD, targetBranch: "main", round: null, basis: { reviewed: HEAD },
+      repair: { result: "not-needed" }, headCount: { result: "passed", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] },
+      newerRuns: [], findings: [], declinedHolds: [],
+    } },
+  });
+  await world.accessEntered.promise;
+  const first = world.read(), second = world.read();
+  assert.equal((await background).kind, "not-read");
+  world.releaseAccess.resolve();
+  assert.deepEqual((await Promise.all([first, second])).map(({ kind }) => kind), ["reading", "reading"]);
+});
 
 void test("Reads and dates the head, checks, review and live ticket beside a held board send", async (context) => {
   const world = fixture(context, { holdBoard: true });

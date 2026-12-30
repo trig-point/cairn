@@ -1,5 +1,6 @@
 import { MAY_START_LIMIT_MS, type LinearTicket, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
 import type { ExternalRef, ScopeFor, SourceSnapshot } from "@cairn/contract/tracked-work";
+import type { MergeReview } from "@cairn/contract/review-history-tools";
 import { readMergeReview, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
@@ -27,7 +28,13 @@ type FreshPullReading = NotRead
   | Readonly<{ kind: "reading"; commit: string; branch: string; headReadAt: string; verifiedAt: string;
       required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket>; mayMerge: MayMergeAnswer }>;
 
-export type ReadPullNow = (repository: string, number: number, meter?: Meter) => Promise<FreshPullReading>;
+type BackgroundRead = Readonly<{
+  review: { value: MergeReview; readAt: string };
+  required: { value: BranchChecks; readAt: string };
+  ownApp: number | null;
+  signal: AbortSignal;
+}>;
+export type ReadPullNow = (repository: string, number: number, meter?: Meter, background?: BackgroundRead) => Promise<FreshPullReading>;
 type Options = Readonly<{
   github: Pick<GitHubMergeReader, "freshSource" | "verifyPullHead"> | undefined;
   reviews: HostReviewRead | undefined;
@@ -148,8 +155,9 @@ export function createReadPullNow(options: Options): ReadPullNow {
   const now = options.now ?? (() => new Date());
   let running = 0;
   let asked = 0;
-  return async (repository, number, meter) => {
-    if (running >= MAX_IN_FLIGHT) return notRead("busy");
+  let backgroundRun: { stop: AbortController; done: PromiseWithResolvers<void> } | undefined;
+  return async (repository, number, meter, background) => {
+    if (running >= MAX_IN_FLIGHT || (background !== undefined && backgroundRun !== undefined)) return notRead("busy");
     const githubReader = options.github;
     if (githubReader === undefined) return notRead("GitHub reader is not configured");
     const runMetered = <Value>(work: () => Value): Value => (meter === undefined ? work() : meter(work));
@@ -159,11 +167,20 @@ export function createReadPullNow(options: Options): ReadPullNow {
     const owner = match[1]!;
     const name = match[2]!;
     const present = `${owner}/${name}`;
+    const ownRun = background === undefined ? undefined : { stop: new AbortController(), done: Promise.withResolvers<void>(), signal: background.signal };
+    if (ownRun === undefined) running++;
+    else backgroundRun = ownRun;
+    if (ownRun === undefined && running === MAX_IN_FLIGHT && backgroundRun !== undefined) {
+      const displaced = backgroundRun;
+      displaced.stop.abort();
+      await displaced.done.promise;
+    }
     const limit = new AbortController();
     const sources = new AbortController();
     const cancel = options.schedule(MAY_START_LIMIT_MS, () => limit.abort());
     const cancelSources = options.schedule(MAY_START_LIMIT_MS - VERIFY_RESERVE_MS, () => sources.abort());
-    const signal = AbortSignal.any([limit.signal, options.shutdown]);
+    const backgroundSignals = ownRun === undefined ? [] : [ownRun.stop.signal, ownRun.signal];
+    const signal = AbortSignal.any([limit.signal, options.shutdown, ...backgroundSignals]);
     const sourceSignal = AbortSignal.any([signal, sources.signal]);
     const stopReason = () => notRead(options.shutdown.aborted ? "Host stopped the read" : "Read timed out");
     const within = async <Value>(work: () => Promise<Fact<Value>>, phase = sourceSignal): Promise<Fact<Value>> => {
@@ -180,16 +197,17 @@ export function createReadPullNow(options: Options): ReadPullNow {
         phase.removeEventListener("abort", stop);
       }
     };
-    running++;
     const request = ++asked;
+    const share = background === undefined ? "readiness" : "readiness-background";
     try {
-      const github = githubReader.freshSource(owner, sourceSignal);
+      const github = githubReader.freshSource(owner, sourceSignal, share);
       const first = await within(() => head(github, owner, name, number));
       if (first.kind === "not-read") return first;
       const address = first.value;
-      const readingReview = within(() => review(options, present, address, now, sourceSignal));
+      const readingReview = background === undefined ? within(() => review(options, present, address, now, sourceSignal))
+        : Promise.resolve(read(background.review.value, background.review.readAt));
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
-        if (options.omitLinear === true) return notRead("Linear lookup omitted");
+        if (background !== undefined || options.omitLinear === true) return notRead("Linear lookup omitted");
         const store = options.store();
         if (store === undefined) return notRead("Tracked work is unavailable");
         const { links, reason, oldest } = runMetered(() => linkedTickets(store, `${present}#${number}`, options.linkScopesToRead));
@@ -214,33 +232,37 @@ export function createReadPullNow(options: Options): ReadPullNow {
         return notRead("Tracked ticket links could not be read");
       });
       const required = await within(async () => {
-        const answer = await readRequiredBranch(github, present, number, address.base);
-        return "failure" in answer ? notRead(answer.failure) : read(answer.checks, now().toISOString());
+        const answer = background?.required.value ?? await readRequiredBranch(github, present, number, address.base);
+        return "failure" in answer ? notRead(answer.failure) : read(answer.checks, background?.required.readAt ?? now().toISOString());
       });
       const checks = await within(async () => {
         const answer = await readReadinessChecks(
           { ...github, wait: (milliseconds) => waitWithin(options.schedule, milliseconds, sourceSignal) },
           address,
           required.kind === "read" ? { checks: required.value } : { failure: required.reason },
-          null,
+          background?.ownApp ?? null,
         );
         return answer.answer === "list-not-read" ? notRead(answer.reason) : read(answer, now().toISOString());
       });
       const [reviewFact, ticketFact] = await Promise.all([readingReview, readingTicket]);
       cancelSources();
-      const last = await within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal) }, owner, name, number), signal);
+      const last = await within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal, share) }, owner, name, number), signal);
       if (last.kind === "not-read") return last;
       if (address.head !== last.value.head || address.base !== last.value.base) {
         return { kind: "changed", firstCommit: address.head, lastCommit: last.value.head, firstBranch: address.base, lastBranch: last.value.base };
       }
       return { kind: "reading", commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
         required, checks, review: displayReview(reviewFact), ticket: ticketFact,
-        mayMerge: mayMerge({ headReadAt: first.readAt, required, checks, review: reviewFact }) };
+        mayMerge: mayMerge({ headReadAt: first.readAt, required, checks, review: reviewFact, ownCheckAppId: background?.ownApp ?? null }) };
     } finally {
       cancelSources();
       cancel();
       limit.abort();
-      running--;
+      if (ownRun === undefined) running--;
+      else {
+        backgroundRun = undefined;
+        ownRun.done.resolve();
+      }
     }
   };
 }

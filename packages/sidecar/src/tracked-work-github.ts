@@ -269,16 +269,16 @@ export class GitHubMergeReader {
   }
 
   /** Final verification uses the readiness share and skips the queues to preserve its deadline. */
-  verifyPullHead(owner: string, call: SingleCall, signal: AbortSignal): Promise<SingleReply> {
-    return this.sendCall(owner, call, signal, "readiness", undefined, "verify");
+  verifyPullHead(owner: string, call: SingleCall, signal: AbortSignal, share: ReadinessPointsShare = "readiness"): Promise<SingleReply> {
+    return this.sendCall(owner, call, signal, share, undefined, "verify");
   }
 
   /** Live source reads use the readiness share, share cooldown with the board, and use a separate slot. */
-  freshSource(owner: string, signal: AbortSignal) {
+  freshSource(owner: string, signal: AbortSignal, share: ReadinessPointsShare = "readiness") {
     return {
       readBranch: (repository: string, branch: string) =>
         this.#readRest(owner, "branches", `/repos/${repository}/branches/${encodeURIComponent(branch)}`, signal, true),
-      query: (call: SingleCall) => this.sendCall(owner, call, signal, "readiness", undefined, true),
+      query: (call: SingleCall) => this.sendCall(owner, call, signal, share, undefined, true),
       rest: (path: string) => this.#readRest(owner, "actions", path, signal, true),
     };
   }

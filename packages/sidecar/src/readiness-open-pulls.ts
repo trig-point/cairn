@@ -1,6 +1,11 @@
 /** Periodically reads each watched repository's open pull requests and tracks what changed on each one. */
-import { READINESS_CHECK_NAMES } from "@cairn/contract";
+import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { normalizeRepositoryKey, pullRequestReasonText, READINESS_CHECK_NAMES, type MayMergeAnswer } from "@cairn/contract";
+import type { MergeReview } from "@cairn/contract/review-history-tools";
+import { readMergeReviews, readReviewedRepositories, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseCancel, LeaseScheduler } from "./lease/index.ts";
+import { readinessWait } from "./may-merge.ts";
 import { addContexts, CONTEXTS } from "./readiness-checks-reader.ts";
 import type { CommitCheckRun, CommitStatus } from "./readiness-checks.ts";
 import type {
@@ -12,11 +17,15 @@ import type {
   StoredOpenPull,
 } from "./readiness-open-pulls-store.ts";
 import { record, type GitHubMergeReader } from "./tracked-work-github.ts";
-import { PR_STATUS_INTERVAL_MS } from "./tracked-work-limits.ts";
+import { PR_STATUS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
+import type { ReadPullNow } from "./tracked-work-read-pull.ts";
+import { readRequiredBranch } from "./tracked-work-required-checks.ts";
+import type { BranchChecks } from "./tracked-work-store.ts";
 
 const MERGE_QUEUE_BUNDLE_PREFIX = "mergify/merge-queue/";
 const MAX_INLINE_CHECKS = 100;
 const MAX_PULL_PAGES = 20;
+const REPOSITORIES_PER_OWNER = 6;
 
 const OPEN_PULLS_QUERY = `query ReadinessOpenPulls($owner: String!, $name: String!, $after: String) {
   rateLimit { cost limit remaining resetAt }
@@ -365,13 +374,31 @@ async function readRepositoryOpenPulls(
 type OpenPullsLoopOptions = Readonly<{
   github: Pick<GitHubMergeReader, "sendCall">;
   store: ReadinessOpenPullsStore;
-  repositories: () => readonly string[];
+  repositories?: () => readonly string[];
+  readiness?: Readonly<{
+    github: Pick<GitHubMergeReader, "freshSource">;
+    reviews: HostReviewRead;
+    installed: (signal: AbortSignal) => Promise<ReadonlyMap<string, number>>;
+    present: (name: string) => string;
+    readPull: ReadPullNow;
+  }>;
   ownApp?: number | null;
   intervalMs?: number;
   now?: () => number;
   schedule?: LeaseScheduler;
   onDiagnostic?: (message: string, error?: unknown) => void;
 }>;
+
+type BranchReading = { value: BranchChecks; readAt: string };
+type PullInput = { pull: StoredOpenPull; review: { value: MergeReview; readAt: string }; required: BranchReading; ownApp: number | null };
+
+function retryAnswer({ reasons }: MayMergeAnswer, review: MergeReview): boolean {
+  if (review.headCount.result === "not-read" || review.repair.result === "not-read") return true;
+  const unknown = ({ kind, check }: MayMergeAnswer["reasons"][number]) =>
+    kind === "mergeable-unknown" || check?.reason === "mergeable-unknown";
+  return reasons.some((reason) => reason.kind === "checks-not-read" || (reason.check?.answer === "not-read" && !unknown(reason)))
+    || (reasons.length > 0 && reasons.every(unknown));
+}
 
 /** Polls each watched repository's open pull requests every two minutes, one call at a time per repository. */
 export class ReadinessOpenPullsLoop {
@@ -381,6 +408,16 @@ export class ReadinessOpenPullsLoop {
   #cancelTimer: LeaseCancel | undefined;
   #started = false;
   #stopped = false;
+  #cycle: Promise<void> | undefined;
+  #refreshing: Promise<void> | undefined;
+  #covered = new Map<string, number | null>();
+  #reviewed: readonly string[] = [];
+  #installed: ReadonlyMap<string, number> = new Map();
+  #installationsAt = Number.NEGATIVE_INFINITY;
+  readonly #ownerOffset = new Map<string, number>();
+  readonly #mismatched = new Set<string>();
+  readonly #rules = new Map<string, BranchReading>();
+  #inputs: PullInput[] = [];
 
   public constructor(options: OpenPullsLoopOptions) {
     this.#options = options;
@@ -403,13 +440,34 @@ export class ReadinessOpenPullsLoop {
   /** Resolves once every repository read currently in flight has finished. */
   public async settled(): Promise<void> {
     await Promise.allSettled([...this.#inFlight.values()]);
+    await this.#cycle;
+    await this.#refreshing;
   }
+
+  public answers(repository: string) {
+    return this.#covered.has(repository) && !this.#mismatched.has(repository) ? this.#options.store.answers(repository, this.#now()) : undefined;
+  }
+
+  #now(): number { return this.#options.now?.() ?? Date.now(); }
 
   #tick(): void {
     if (this.#stopped) return;
+    if (this.#options.readiness !== undefined) {
+      this.#cycle ??= this.#pollReadiness(this.#options.readiness).catch((error: unknown) => {
+        if (!this.#stopped) this.#options.onDiagnostic?.("Merge readiness poll failed", error);
+      }).finally(() => { this.#cycle = undefined; });
+    } else this.#pollWatched();
+    const schedule = this.#options.schedule ?? defaultSchedule;
+    this.#cancelTimer = schedule(this.#options.intervalMs ?? PR_STATUS_INTERVAL_MS, () => {
+      this.#cancelTimer = undefined;
+      this.#tick();
+    });
+  }
+
+  #pollWatched(): void {
     let list: readonly string[] = [];
     try {
-      list = this.#options.repositories();
+      list = this.#options.repositories?.() ?? [];
     } catch (error: unknown) {
       this.#options.onDiagnostic?.("Open pull request repositories could not be read", error);
     }
@@ -420,30 +478,141 @@ export class ReadinessOpenPullsLoop {
       });
       this.#inFlight.set(repository, run);
     }
-    if (!this.#stopped) {
-      const schedule = this.#options.schedule ?? defaultSchedule;
-      this.#cancelTimer = schedule(this.#options.intervalMs ?? PR_STATUS_INTERVAL_MS, () => {
-        this.#cancelTimer = undefined;
-        this.#tick();
-      });
+  }
+
+  async #pollReadiness(readiness: NonNullable<OpenPullsLoopOptions["readiness"]>): Promise<void> {
+    this.#inputs = [];
+    const signal = this.#stopping.signal;
+    const readCoverage = readReviewedRepositories(readiness.reviews, signal).then((names) => { this.#reviewed = names; });
+    const updateApp = async (): Promise<void> => {
+      if (this.#now() - this.#installationsAt < REQUIRED_CHECKS_INTERVAL_MS) return;
+      this.#installed = await readiness.installed(signal);
+      this.#installationsAt = this.#now();
+    };
+    for (const result of await Promise.allSettled([readCoverage, updateApp()])) {
+      if (result.status === "rejected") this.#options.onDiagnostic?.("Merge readiness coverage could not be read", result.reason);
+    }
+    if (signal.aborted) return;
+    const covered = new Map<string, number | null>();
+    for (const [name, app] of [...this.#reviewed.map((name) => [name, null] as const), ...this.#installed]) {
+      const present = normalizeRepositoryKey(readiness.present(name));
+      if (present !== undefined) covered.set(present, app ?? covered.get(present) ?? null);
+    }
+    this.#covered = covered;
+    const reads = [];
+    for (const [owner, names] of Map.groupBy([...covered.keys()].sort(), (name) => name.split("/")[0]!)) {
+      const offset = (this.#ownerOffset.get(owner) ?? 0) % names.length;
+      const count = Math.min(REPOSITORIES_PER_OWNER, names.length);
+      for (let index = 0; index < count; index++) {
+        const repo = names[(offset + index) % names.length]!;
+        reads.push(this.#pollRepository(repo, covered.get(repo) ?? null));
+      }
+      this.#ownerOffset.set(owner, offset + count);
+    }
+    await Promise.all(reads);
+    if (signal.aborted) return;
+    const stored = this.#options.store.list();
+    if (stored === undefined || signal.aborted) return;
+    const pulls = stored.filter(({ repository, bundle }) => covered.has(repository) && !this.#mismatched.has(repository) && !bundle);
+    if (pulls.length === 0) return;
+    const answer = await readMergeReviews(readiness.reviews, pulls.map(({ repository, number, head, base }) =>
+      ({ repository, number, head, targetBranch: base })), signal);
+    if (signal.aborted) return;
+    if ("reason" in answer) {
+      this.#inputs = [];
+      this.#options.onDiagnostic?.(`Merge readiness reviews could not be read: ${answer.reason}`);
+      return;
+    }
+    const inputs = await this.#prepareInputs(readiness, pulls, answer.value);
+    this.#inputs = inputs;
+    if (this.#refreshing === undefined) this.#refreshing = this.#refresh(readiness.readPull)
+      .catch((error: unknown) => { this.#options.onDiagnostic?.("Merge readiness refresh failed", error); })
+      .finally(() => { this.#refreshing = undefined; });
+  }
+
+  async #prepareInputs(readiness: NonNullable<OpenPullsLoopOptions["readiness"]>, pulls: readonly StoredOpenPull[], reviews: readonly MergeReview[]) {
+    const reviewAt = this.#now();
+    const readAt = new Date(reviewAt).toISOString();
+    const store = this.#options.store;
+    const inputs = pulls.map((pull, index) => ({ pull, review: { value: reviews[index]!, readAt } }));
+    const groups = Map.groupBy(inputs, ({ pull }) => pull.repository);
+    const saved = new Set<string>();
+    for (const [repo, group] of groups) {
+      const fingerprints = group.map(({ pull, review }) =>
+        ({ number: pull.number, fingerprint: createHash("sha256").update(JSON.stringify(review.value)).digest("hex") }));
+      if (store.observeReviews(repo, fingerprints, reviewAt) === "saved") saved.add(repo);
+    }
+    const ready = await Promise.all([...groups].map(async ([repo, group]) => {
+      if (!saved.has(repo) || store.repositoryStatus(repo)?.failure !== null) return [];
+      const result: PullInput[] = [];
+      for (const [base, branch] of Map.groupBy(group, ({ pull }) => pull.base)) {
+        const required = await this.#branchRules(readiness.github, branch[0]!.pull);
+        if (required === undefined) continue;
+        result.push(...branch.map((input) => ({ ...input, required, ownApp: this.#covered.get(repo) ?? null })));
+      }
+      return result;
+    }));
+    return ready.flat();
+  }
+
+  async #branchRules(github: Pick<GitHubMergeReader, "freshSource">, pull: StoredOpenPull): Promise<BranchReading | undefined> {
+    const { repository, base, number } = pull;
+    const key = JSON.stringify([repository, base]);
+    const previous = this.#rules.get(key);
+    const interval = previous !== undefined && "failure" in previous.value ? PR_STATUS_INTERVAL_MS : REQUIRED_CHECKS_INTERVAL_MS;
+    if (previous !== undefined && this.#now() - Date.parse(previous.readAt) < interval) return previous;
+    const signal = this.#stopping.signal;
+    const value = await readRequiredBranch(github.freshSource(repository.split("/")[0]!, signal, "readiness-background"), repository, number, base);
+    if (signal.aborted) return undefined;
+    const store = this.#options.store;
+    if (!isDeepStrictEqual(previous?.value, value)) {
+      for (const row of store.list(repository) ?? []) {
+        if (row.base === base && !row.bundle && store.invalidate(repository, row.number) !== "saved") return undefined;
+      }
+    }
+    const reading = { value, readAt: new Date(this.#now()).toISOString() };
+    this.#rules.set(key, reading);
+    return reading;
+  }
+
+  async #refresh(readPull: ReadPullNow): Promise<void> {
+    const store = this.#options.store;
+    const signal = this.#stopping.signal;
+    const attempted = new Set<string>();
+    while (!signal.aborted) {
+      const input = this.#inputs.find(({ pull }) => !attempted.has(JSON.stringify([pull.repository, pull.number]))
+        && this.#covered.has(pull.repository) && store.due(pull.repository, pull.number, this.#now()));
+      if (input === undefined) return;
+      const { pull: { repository, number, head, base, changedAt }, ...facts } = input;
+      attempted.add(JSON.stringify([repository, number]));
+      const generation = store.beginAnswer(repository, number);
+      if (generation === undefined) continue;
+      const result = await readPull(repository, number, undefined, { ...facts, signal });
+      if (signal.aborted || !this.#covered.has(repository) || this.#mismatched.has(repository)) continue;
+      const matching = result.kind === "reading" && result.commit === head && result.branch === base;
+      const answer = matching ? result.mayMerge : readinessWait(result.kind === "not-read" ? pullRequestReasonText(result.reason) : "Pull request changed", changedAt);
+      const retry = !matching || result.required.kind === "not-read" || result.checks.kind === "not-read"
+        || retryAnswer(answer, facts.review.value);
+      store.saveAnswer(repository, number, generation, answer, retry, this.#now());
     }
   }
 
-  async #pollRepository(repository: string): Promise<void> {
+  async #pollRepository(repository: string, ownApp = this.#options.ownApp ?? null): Promise<void> {
     try {
       const read = await readRepositoryOpenPulls(this.#options.github, repository, this.#stopping.signal);
       if (this.#stopped || this.#stopping.signal.aborted) return;
-      const readAt = new Date((this.#options.now ?? (() => Date.now()))()).toISOString();
+      const readAt = new Date(this.#now()).toISOString();
       if ("failure" in read) {
+        if (read.failure === "repository-mismatch") this.#mismatched.add(repository);
         const saved = this.#options.store.recordFailure(repository, read.failure, readAt);
         if (saved.kind === "saved" && saved.changed) {
           this.#options.onDiagnostic?.(`Open pull requests for ${repository} could not be read: ${read.failure}`);
         }
         return;
       }
-      const ownApp = this.#options.ownApp ?? null;
-      this.#options.store.saveRepository(repository, readAt, (existing) =>
+      const saved = this.#options.store.saveRepository(repository, readAt, (existing) =>
         read.pulls.map((pull) => compareOpenPull(existing.get(pull.number), pull, repository, readAt, ownApp).row));
+      if (saved === "saved") this.#mismatched.delete(repository);
     } catch (error: unknown) {
       if (!this.#stopped) this.#options.onDiagnostic?.(`Open pull requests for ${repository} failed unexpectedly`, error);
     }

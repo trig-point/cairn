@@ -543,6 +543,16 @@ void test("the may-start read returns the host's answer as JSON, asks again once
 	}
 });
 
+void test("tracked_work_pull_request_read accepts a repository without a pull number and returns kept answers", async context => {
+	const openPullRequests = {lastGoodAt: "2026-12-28T00:01:00.000Z", failure: null, pulls: []};
+	const sidecar = await host(context, () => ({type: "tracked-work.pull-request.result", answer: {kind: "open-pull-requests"}, openPullRequests}));
+	const {call} = await machine(context, sidecar.port, {});
+	const result = await call({...PULL_READ, arguments: {repository: "Acme/App"}});
+	assert.deepEqual(JSON.parse(result.text), {repository: "acme/app", notice: PULL_REQUEST_READ_NOTICE, kind: "open-pull-requests", openPullRequests});
+	const frame = sidecar.connections.flatMap(({frames}) => frames).find(({type}) => type === "tracked-work.pull-request.get");
+	assert.equal(frame?.number, undefined);
+});
+
 void test("tracked_work_pull_request_read returns the same fresh reading as pr-read, names a missing review branch, handles quota limits, connection failures and caller abort", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const stamp = "2026-12-28T00:01:00.000Z";
@@ -916,7 +926,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		const listed = tools.map(tool => tool.name);
 		const director = kind === "lane" ? [] : DIRECTOR_TOOLS;
 		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
-		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /at a decision, not for watching\. The mayMerge answer is watching only/u);
+		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /Omit number to read the repository's kept openPullRequests/u);
 	}
 });
 

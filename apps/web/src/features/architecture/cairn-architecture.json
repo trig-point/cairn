@@ -435,7 +435,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open readiness PRs, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. host-state-list.ts lists these files and folders.",
+      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. host-state-list.ts lists these files and folders.",
       "parent": "cairn",
       "pointers": [
         {
@@ -781,7 +781,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, outside plan tickets, approach requirements and initiatives. Follows renamed repos. Stores PR bases, rounds, no-review decisions, approach checks, review tokens, merges, checks and ready waits. Fresh PR reads report merge readiness. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Director adds projects and initiatives and sets orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Saves unset orchestrator roles and notifies them. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, plan tickets, approach requirements and initiatives. Follows renamed repositories. Stores PR bases, reviews, review tokens, merges, checks and ready waits. Batches review reads and refreshes kept readiness answers for covered repositories. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Directors register projects and initiatives and set orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Notifies orchestrators and marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1636,7 +1636,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads open PRs every 2m, checks, required checks, workflows",
+      "label": "Polls open PRs, app installs and checks, and rereads readiness facts",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",
@@ -2394,7 +2394,7 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Tracked work, director, PR, decision, agent messages; reads",
+      "label": "Reads tracked work, PR readiness and decisions, and sends agent messages",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
