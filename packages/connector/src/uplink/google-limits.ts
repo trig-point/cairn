@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { GOOGLE_LIMITS_ASK_AGAIN_MS, googleLimitsFileSchema, type GeminiAccountReading, type GeminiReadingWindow, type GoogleLimitsFile } from "@cairn/contract/fleet";
+import { resetAccountIdReader } from "./reset-account-id.ts";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { parseGoogleQuota, type GoogleIdentity, type GoogleQuota, type GoogleQuotaWindows } from "@cairn/host-service/cliproxy-google-quota";
 import type { CliproxyInstance } from "@cairn/host-service/cliproxy-install";
@@ -52,6 +53,7 @@ function runEnded(mark: Mark, instance: CliproxyInstance): boolean {
 export function createGoogleLimits({ path, windows, write = writeFileDurably, stepBudgetMs, onDiagnostic, now }: GoogleLimitsOptions & Readonly<{
   stepBudgetMs: number; onDiagnostic: (message: string) => void; now: () => number;
 }>) {
+  const resetAccountIdFor = resetAccountIdReader(`${path}.account-key`, onDiagnostic);
   function load(): Stored | undefined {
     try {
       return googleLimitsFileSchema.parse(JSON.parse(readFileSync(path, "utf8")));
@@ -177,7 +179,10 @@ export function createGoogleLimits({ path, windows, write = writeFileDurably, st
     const view = { stored, refused, stop, asked, unusable: outcome.unusable };
     return rows.map((row, index) => {
       const limits = windowsOf(row, accounts[index]?.[0], view);
-      return limits === undefined ? row : { ...row, limits };
+      const identity = accounts[index]?.[1];
+      const resetAccountId = identity === undefined ? undefined : resetAccountIdFor(identity.name);
+      return { ...row, ...(resetAccountId === undefined ? {} : { resetAccountId }),
+        ...(limits === undefined ? {} : { limits }) };
     });
   };
 }

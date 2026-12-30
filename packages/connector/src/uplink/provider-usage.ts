@@ -35,6 +35,7 @@ type Pending = {
 };
 type Grant = {
   generation: number; lifetime: AbortController; revision: number;
+  resetAccountIds?: boolean;
   permit?: Permit | undefined; pending?: Pending | undefined; wakeup?: unknown; due: number;
 };
 type Provider = {
@@ -85,7 +86,7 @@ export class ProviderUsageHeartbeat {
     return { providerUsageProbe: this.probe };
   }
 
-  public acknowledge(nonce: string, echo: ProviderUsageEcho | undefined): void {
+  public acknowledge(nonce: string, echo: ProviderUsageEcho | undefined, resetAccountIds = false): void {
     const permit = this.offered;
     if (permit?.nonce !== nonce) return;
     this.offered = undefined;
@@ -104,6 +105,7 @@ export class ProviderUsageHeartbeat {
       const grant = provider.grant;
       if (grant === undefined) continue;
       if (grant.pending?.sent && grant.pending.revision === offered?.receivedRevision) grant.pending = undefined;
+      grant.resetAccountIds = resetAccountIds;
       grant.permit = permit;
       this.dispatch(provider);
     }
@@ -165,6 +167,9 @@ export class ProviderUsageHeartbeat {
     const header = { provider: provider.name, version: PROVIDER_USAGE_VERSION, status: "unavailable" } as const;
     const envelope = { type: PROVIDER_USAGE_FRAME, provider: provider.name, generation: grant.generation,
       revision: ++grant.revision, pollNonce: permit.nonce } as const;
+    if (!grant.resetAccountIds && result?.status === "available") {
+      for (const account of result.accounts) delete account.resetAccountId;
+    }
     const body = encodeReading(provider.name, result);
     const accepted = body === undefined ? undefined : encodeProviderUsageFrame({ ...envelope, body });
     const text = accepted ?? encodeProviderUsageFrame({

@@ -104,7 +104,7 @@
       "name": "AI limit reset trackers",
       "technology": "HTTPS JSON APIs",
       "description": "Community news about AI account limit resets.",
-      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. It matches notices by provider and post, and keeps poll times and source readings in host SQLite.",
+      "details": "The sidecar reads SI Resets and WhenAIReset hourly while reset news is enabled and accounts are present. The host matches reports to account drops by provider and time, and keeps poll times and source readings in SQLite.",
       "parent": null,
       "pointers": [
         {
@@ -644,7 +644,7 @@
       "name": "Reset news",
       "technology": "TypeScript",
       "description": "Reads trackers hourly and posts reset news.",
-      "details": "The sidecar combines public reset reports for installed accounts. It stores tracker status and deduplicates director inbox entries across restarts.",
+      "details": "The sidecar combines public reset reports for installed accounts. It compares weekly Codex and Gemini readings already sent by the connector and tracks Muse catalog presence by machine, including explicit withdrawal. The connector keys Codex and Gemini account IDs with gateway-local secrets. It stores tracker status, samples and reset incidents. One incident keeps the inbox entry, tracker reports and confirmed account changes together across restarts.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -2357,7 +2357,7 @@
       "from": "sidecar-reset-news",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Stores reset readings and director inbox notices",
+      "label": "Stores weekly readings, reset incidents and inbox notices",
       "pointers": [
         {
           "path": "packages/contract/src/host-state-list.ts",
@@ -2365,7 +2365,7 @@
         },
         {
           "path": "packages/sidecar/src/director-inbox.ts",
-          "symbol": "postResetNotice(key, node, text)"
+          "symbol": "postResetNotice(key, node, text, confirmation = false)"
         }
       ]
     },

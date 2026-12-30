@@ -406,6 +406,8 @@ type GatewayRouteEvidence = { reachable: boolean; observedAt: number };
 type GatewayChoice = Extract<ConnectorHelloAckFrame["modelGateway"], { mode: "gateway" }>;
 
 type AdmittedLeg = {
+  resetAccountIds?: true;
+  museCatalogWithdrawn?: true;
   knowledgeRecord: boolean;
   knowledgeRead: boolean;
   knowledgeTopicList: boolean;
@@ -1276,7 +1278,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return disconnectedReviewCapacity(lastCalibration);
   }
 
-  /** Undefined while no connector is attached or its hello named none. */
+  public museCatalogPresence(nodeId: string): boolean | undefined {
+    const leg = this.connections.get(nodeId)?.leg;
+    if (leg?.launchModels?.muse !== undefined) return true;
+    return leg?.museCatalogWithdrawn === true ? false : undefined;
+  }
+
+  /** Undefined while no connector is attached or has reported a model. */
   public launchModelsFor(nodeId: string): LaunchModels | undefined {
     return this.connections.get(nodeId)?.leg?.launchModels;
   }
@@ -1293,6 +1301,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const leg = this.connections.get(nodeId)?.leg;
     return leg?.managedRouteCheck === 1
       && leg.capabilities.includes("agent.start.attempt") ? leg.managedRoutes : undefined;
+  }
+
+  public supportsResetAccountIds(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg?.resetAccountIds === true;
   }
 
   public controlNodeIds(): Iterable<string> { return this.connections.keys(); }
@@ -2612,15 +2624,22 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ? versions : undefined;
   }
 
-  private takeLateLaunchModels(leg: AdmittedLeg, report: LaunchModels | undefined, currentControl: boolean): boolean {
-    if (!currentControl || report === undefined) return false;
-    const late: LaunchModels = {
-      ...(leg.geminiKind !== true || report.gemini === undefined ? {} : { gemini: report.gemini }),
-      ...(report.muse === undefined ? {} : { muse: report.muse }),
+  private takeLateLaunchModels(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.heartbeat" }>, currentControl: boolean): boolean {
+    if (!currentControl) return false;
+    const report = frame.launchModels;
+    const previous = leg.launchModels;
+    const merged = {
+      ...previous,
+      ...(leg.geminiKind !== true || report?.gemini === undefined ? {} : { gemini: report.gemini }),
+      ...(report?.muse === undefined ? {} : { muse: report.muse }),
     };
-    const merged = { ...leg.launchModels, ...late };
-    if (Object.keys(late).length === 0 || isDeepStrictEqual(leg.launchModels, merged)) return false;
-    leg.launchModels = merged;
+    if (frame.museCatalogWithdrawn === true && report?.muse === undefined) {
+      leg.museCatalogWithdrawn = true;
+      delete merged.muse;
+    }
+    const models = Object.keys(merged).length === 0 ? undefined : merged;
+    if (isDeepStrictEqual(previous, models)) return false;
+    leg.launchModels = models;
     return true;
   }
 
@@ -2636,7 +2655,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       launchEnvironment: leg.launchEnvironment,
     };
     const presenceBefore = leg.agentCliPresence;
-    const modelsChanged = this.takeLateLaunchModels(leg, frame.launchModels, currentControl);
+    const modelsChanged = this.takeLateLaunchModels(leg, frame, currentControl);
     const helperChanged = this.takeCorpusHelper(nodeId, leg, frame.corpusHelper);
     if (currentControl) {
       this.takeGatewayHealth(leg, frame.gatewayHealth);
@@ -2730,9 +2749,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const fleetDefaults = currentControl ? this.fleetDefaultsFor?.(leg.nodeId) : undefined;
     const endedMove = currentControl && frame.openMove !== undefined ? this.endedMove?.(frame.openMove) : undefined;
     // The application echo distinguishes a live sidecar from an edge holding a socket over a dead origin leg (CAI-1873).
+    if (currentControl && frame.resetAccountIds === true) leg.resetAccountIds = true;
     const sendHeartbeat = (providerUsage?: ProviderUsageEcho) => this.sendOn(leg, {
       type: "connector.heartbeat.ack",
       nonce: frame.nonce,
+      ...(currentControl ? { resetAccountIds: true as const } : {}),
       ...this.tellMove(leg),
       ...(endedMove === undefined ? {} : { endedMove }),
       ...(moveQuestion ? { moveQuestion: true } : {}),

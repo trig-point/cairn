@@ -69,6 +69,108 @@ void test("a Gemini heartbeat sends the catalog discovered after hello", {
   }
 });
 
+void test("a heartbeat withdraws a previously reported Muse catalog on the same leg", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async () => {
+  const peer = await edgeShapedPeer();
+  const timer = new ManualTimer();
+  const diagnostics: string[] = [];
+  let muse: readonly string[] | undefined = ["muse-wonder"];
+  const connector = connectorForRealUplink(peer.url, diagnostics, {
+    keepaliveTimer: timer,
+    launchModels: () => muse === undefined ? {} : { muse },
+    readLaunchModels: () => muse === undefined ? {} : { muse },
+  });
+  const frames = () => peer.received.map(frame => parseConnectorFrame(frame));
+  try {
+    connector.start();
+    const socket = await peer.awaitConnection();
+    const hello = () => frames().find(frame => frame.type === "connector.hello");
+    assert.ok(await waitUntil(() => hello() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS));
+    assert.deepEqual(hello()?.launchModels?.muse, ["muse-wonder"]);
+    socket.send(serializeFrame({
+      type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0,
+    }));
+    assert.ok(await waitUntil(() => diagnostics.includes(`connector admitted as node ${CREDENTIAL.nodeId}`), CONNECTOR_TEST_HANG_CEILING_MS));
+    muse = undefined;
+    timer.runDelay(20);
+    const heartbeat = () => frames().find(frame => frame.type === "connector.heartbeat");
+    assert.ok(await waitUntil(() => heartbeat() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS));
+    assert.equal(heartbeat()?.museCatalogWithdrawn, true);
+    assert.equal(heartbeat()?.launchModels?.muse, undefined);
+  } finally {
+    await connector.stop();
+    await closePeer(peer);
+  }
+});
+
+void test("a connector without a late catalog reader keeps its hello Muse catalog", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async () => {
+  const peer = await edgeShapedPeer();
+  const timer = new ManualTimer();
+  const diagnostics: string[] = [];
+  const muse = ["muse-wonder"];
+  const connector = connectorForRealUplink(peer.url, diagnostics, {
+    keepaliveTimer: timer,
+    launchModels: () => ({ muse }),
+  });
+  const frames = () => peer.received.map(frame => parseConnectorFrame(frame));
+  try {
+    connector.start();
+    const socket = await peer.awaitConnection();
+    const hello = () => frames().find(frame => frame.type === "connector.hello");
+    assert.ok(await waitUntil(() => hello() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS));
+    assert.deepEqual(hello()?.launchModels?.muse, ["muse-wonder"]);
+    socket.send(serializeFrame({
+      type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0,
+    }));
+    assert.ok(await waitUntil(() => diagnostics.includes(`connector admitted as node ${CREDENTIAL.nodeId}`), CONNECTOR_TEST_HANG_CEILING_MS));
+    timer.runDelay(20);
+    const heartbeat = () => frames().find(frame => frame.type === "connector.heartbeat");
+    assert.ok(await waitUntil(() => heartbeat() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS));
+    assert.equal(heartbeat()?.museCatalogWithdrawn, undefined);
+    assert.equal(heartbeat()?.launchModels?.muse, undefined);
+  } finally {
+    await connector.stop();
+    await closePeer(peer);
+  }
+});
+
+void test("a settled empty Muse probe sends withdrawal on a fresh connection", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async () => {
+  const peer = await edgeShapedPeer();
+  const timer = new ManualTimer();
+  const diagnostics: string[] = [];
+  const connector = connectorForRealUplink(peer.url, diagnostics, {
+    keepaliveTimer: timer,
+    launchModels: () => ({}),
+    readLaunchModels: () => ({}),
+    museCatalogRead: () => true,
+  });
+  const frames = () => peer.received.map(frame => parseConnectorFrame(frame));
+  try {
+    connector.start();
+    const socket = await peer.awaitConnection();
+    const hello = () => frames().find(frame => frame.type === "connector.hello");
+    assert.ok(await waitUntil(() => hello() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS));
+    assert.equal(hello()?.launchModels?.muse, undefined);
+    socket.send(serializeFrame({
+      type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, fence: 0,
+    }));
+    assert.ok(await waitUntil(() => diagnostics.includes(`connector admitted as node ${CREDENTIAL.nodeId}`), CONNECTOR_TEST_HANG_CEILING_MS));
+    timer.runDelay(20);
+    const heartbeat = () => frames().find(frame => frame.type === "connector.heartbeat");
+    assert.ok(await waitUntil(() => heartbeat() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS));
+    assert.equal(heartbeat()?.museCatalogWithdrawn, true);
+    assert.equal(heartbeat()?.launchModels?.muse, undefined);
+  } finally {
+    await connector.stop();
+    await closePeer(peer);
+  }
+});
+
 void test("the first heartbeat delivers Gemini slash commands to a listener holding the hello revision", {
   timeout: CONNECTOR_TEST_HANG_CEILING_MS,
 }, async (context) => {

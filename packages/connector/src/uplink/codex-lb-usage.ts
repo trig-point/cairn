@@ -1,3 +1,4 @@
+import { resetAccountIdReader } from "./reset-account-id.ts";
 import type { IncomingHttpHeaders } from "node:http";
 import type { LocalProviderUsage } from "@cairn/contract/config";
 import {
@@ -60,6 +61,7 @@ export type CodexLbChange = Readonly<{ method: "GET" | "POST" | "PUT" | "DELETE"
 
 type ReaderDependencies = Readonly<{
   now?: () => number; wallClock?: () => number; readKey?: typeof readPrivateClientKey;
+  resetAccountKeyPath?: string; onDiagnostic?: (message: string) => void;
 }>;
 
 function unavailable(reason: Failure["reason"]): Failure {
@@ -267,14 +269,24 @@ export function createCodexLbInventoryReader(parse: (text: string) => CodexLbLog
   };
 }
 
-function usageUpdate({ accounts, observedAt, secrets }: CodexLbInventory): ProviderUsageUpdate {
-  const rows = accounts.map((account) => codexLbAccountRow(account, observedAt, secrets));
+function usageUpdate({ accounts, observedAt, secrets }: CodexLbInventory, idFor: ReturnType<typeof resetAccountIdReader>): ProviderUsageUpdate {
+  const rows = accounts.map(account => {
+    const row = codexLbAccountRow(account, observedAt, secrets);
+    const resetAccountId = typeof account.accountId === "string" && account.accountId !== "" ? idFor(account.accountId) : undefined;
+    return {
+      ...row,
+      ...(resetAccountId === undefined ? {} : { resetAccountId }),
+      fiveHour: row.fiveHour.status === "available" ? { ...row.fiveHour, measuredAt: observedAt } : row.fiveHour,
+      weekly: row.weekly.status === "available" ? { ...row.weekly, measuredAt: observedAt } : row.weekly,
+    };
+  });
   sortByDisplayLabel(rows);
   return { ...header, status: "available", observedAt, accounts: rows };
 }
 
 export function createCodexLbUsageReader(dependencies: ReaderDependencies = {}) {
   const open = createCodexLbInventoryReader(guestLogin, dependencies);
+  const idFor = resetAccountIdReader(dependencies.resetAccountKeyPath, dependencies.onDiagnostic ?? (() => undefined));
   return async ({ port, guestPasswordPath }: NonNullable<LocalProviderUsage["codex"]>, signal: AbortSignal) => {
     const witness = await open(port, guestPasswordPath, signal);
     return witness && {
@@ -282,7 +294,7 @@ export function createCodexLbUsageReader(dependencies: ReaderDependencies = {}) 
       async read(requestSignal: AbortSignal): Promise<ProviderUsageUpdate> {
         const read = await witness.read(requestSignal);
         if ("status" in read && read.reason === "not-codex-lb") return unavailable("read-failed");
-        return "status" in read ? read : usageUpdate(read);
+        return "status" in read ? read : usageUpdate(read, idFor);
       },
     };
   };

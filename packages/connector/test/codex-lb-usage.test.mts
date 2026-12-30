@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -42,7 +46,10 @@ async function codexLb(context: TestContext) {
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address === "object");
+  const state = await mkdtemp(join(tmpdir(), "cairn-codex-reset-id-"));
+  context.after(() => rm(state, { recursive: true, force: true }));
   const open = createCodexLbUsageReader({
+    resetAccountKeyPath: join(state, "codex-limits.account-key"),
     now: () => gateway.elapsed, wallClock: () => Date.parse(observedAt),
     readKey: () => Promise.resolve(gateway.file.present
       ? { kind: "read", key: gateway.file.text, identity: gateway.file.identity }
@@ -84,7 +91,7 @@ void test("two polls share one guest login and publish only windows and safe ali
     `GET /api/accounts ${cookie}`, `GET /api/accounts ${cookie}`,
   ]);
   assert.ok(first?.status === "available");
-  const window = (percentUsed: number, resetAt: string | null) => ({ status: "available", percentUsed, resetAt, measuredAt: null });
+  const window = (percentUsed: number, resetAt: string | null) => ({ status: "available", percentUsed, resetAt, measuredAt: first.observedAt });
   const fiveHour = window(25, "2026-12-23T07:00:00.000Z");
   const weekly = window(100, "2026-12-30T00:00:00.123Z");
   assert.deepEqual(first.accounts.map((row) => [row.displayLabel, row.fiveHour, row.weekly]), [
@@ -92,6 +99,8 @@ void test("two polls share one guest login and publish only windows and safe ali
     [null, fiveHour, weekly], [null, unavailableWindow, weekly], [null, unavailableWindow, unavailableWindow],
     [null, unavailableWindow, unavailableWindow], [null, unavailableWindow, unavailableWindow],
   ]);
+  assert.match(first.accounts[1]?.resetAccountId ?? "", /^[a-f0-9]{64}$/u);
+  assert.notEqual(first.accounts[1]?.resetAccountId, machineSecretHash(account.accountId));
   assert.doesNotMatch(JSON.stringify(first), /sentinel/u);
 });
 
