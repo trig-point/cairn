@@ -1552,7 +1552,7 @@ function isCodexEmptyPrompt(rows: readonly PromptRow[]): boolean {
 const GEMINI_IDLE_FOOTER = /^\? for shortcuts\s+\S/u;
 const GEMINI_MODEL_EFFORT_FOOTER = /^Gemini \d+(?:\.\d+)*(?: [A-Za-z][A-Za-z0-9-]*)+ · (?:none|low|medium|high|xhigh|max)$/u;
 const GEMINI_TASK_COUNT_SUFFIX = / · (\d+) task(?:s|\(s\))?(?=$| · )/u;
-const GEMINI_CLIPPED_TEXT = /…|\.{3}(?=\s|$)/u;
+const GEMINI_CLIPPED_TEXT = /…|(?<![./])\.{3}(?=\s|$)/u;
 const GEMINI_DRAFT_START = /^>(?: |\n)/u;
 const GEMINI_PASSIVE_TASK = /^(?:(?:\d+[dhms])(?:\s*\d+[dhms])* timer|cron \([^)]+\)) running$/u;
 
@@ -1576,8 +1576,9 @@ function parseGeminiComposer(rows: readonly PromptRow[]) {
   let composerIndex = lowerRuleIndex - 1;
   for (; composerIndex > 0; composerIndex -= 1) {
     const row = rows[composerIndex];
-    if (row === undefined || row.text.startsWith(">") || PLAIN_RULE_PATTERN.test(row.text)
-      || (row.text !== "" && !stripAnsi(row.raw).startsWith("  "))) break;
+    if (row === undefined || PLAIN_RULE_PATTERN.test(row.text)) break;
+    const unstyled = stripAnsi(row.raw);
+    if (unstyled.startsWith(">") || (row.text !== "" && !unstyled.startsWith("  "))) break;
   }
   const upperRuleIndex = composerIndex - 1;
   const upperRule = rows[upperRuleIndex]?.text;
@@ -1618,16 +1619,16 @@ function geminiTaskReading(frame: NonNullable<ReturnType<typeof parseGeminiCompo
   if (GEMINI_CLIPPED_TEXT.test(frame.footer) || frame.taskRows.some(row => GEMINI_CLIPPED_TEXT.test(row))) return "unclear";
 
   const taskCount = GEMINI_TASK_COUNT_SUFFIX.exec(frame.footer);
-  if (!frame.hasTaskStrip && taskCount === null) return undefined;
-  const taskHint = taskCount === null ? "" : frame.footer.slice(taskCount.index + taskCount[0].length);
+  if (taskCount === null) return frame.hasTaskStrip ? "unclear" : undefined;
+  const taskHint = frame.footer.slice(taskCount.index + taskCount[0].length);
   if (taskHint !== "" && taskHint !== " · /tasks") return "unclear";
-  const footerWithoutTasks = taskCount === null ? frame.footer : frame.footer.slice(0, taskCount.index);
+  const footerWithoutTasks = frame.footer.slice(0, taskCount.index);
   if (!geminiRestingFooter(footerWithoutTasks)) return "unclear";
 
   const tasks = frame.taskRows.map(row => row.replace(GEMINI_TASK_ROW, ""));
   const nonPassive = tasks.filter(task => !GEMINI_PASSIVE_TASK.test(task));
   if (nonPassive.some(task => /\srunning$/u.test(task))) return "running";
-  if (nonPassive.length > 0 || (taskCount !== null && Number(taskCount[1]) > tasks.length)) return "unclear";
+  if (nonPassive.length > 0 || Number(taskCount[1]) > tasks.length) return "unclear";
   return "passive";
 }
 

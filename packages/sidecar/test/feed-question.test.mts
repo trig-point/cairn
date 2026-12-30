@@ -250,7 +250,10 @@ void test("Gemini Idle survives repeated two-line drafts and drafts over passive
   const empty = readPromptFixture("agy-1.5.27-empty-plain.txt");
   const passive = readPromptFixture("agy-task-strip-plain.txt")
     .replace("\n>\n", "\n> draft text\n").replace("? for shortcuts", "");
-  for (const [label, draft] of [["two-line draft", GEMINI_TWO_LINE_DRAFT], ["draft over passive timer", passive]] as const) {
+  const quoted = GEMINI_TWO_LINE_DRAFT.replace("second line draft", "> quoted text");
+  for (const [label, draft] of [
+    ["two-line draft", GEMINI_TWO_LINE_DRAFT], ["draft over passive timer", passive], ["quoted continuation", quoted],
+  ] as const) {
     await withFakeClock(async clock => {
       let now = Date.parse("2026-12-30T12:00:00Z");
       const harness = createQuestionHarness({ now: () => new Date(now).toISOString() });

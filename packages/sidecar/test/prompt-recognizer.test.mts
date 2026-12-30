@@ -224,6 +224,18 @@ void test("a clipped Gemini task label cannot prove that a task is active", () =
   }
 });
 
+void test("a Gemini strip with a hard-clipped task count is unclear", () => {
+  const passive = readPromptFixture("agy-task-strip-plain.txt");
+  const clipped = passive.replace("1 task(s) · /tasks", "2 ta");
+  assert.equal(answer.classifyGeminiTaskStrip(clipped), "unclear");
+  assert.equal(answer.classifyGeminiTaskStrip(clipped.replace("8m timer", "watch build")), "unclear");
+});
+
+void test("Gemini recognizes a running Go command with a package wildcard", () => {
+  const strip = readPromptFixture("agy-task-strip-plain.txt");
+  assert.equal(answer.classifyGeminiTaskStrip(strip.replace("8m timer", "go test ./...")), "running");
+});
+
 void test("Gemini task-strip recognition refuses screens without a proven empty composer", () => {
   const screen = readPromptFixture("agy-task-strip-plain.txt");
   const [upperRule, prompt, lowerRule, task, stripRule, footer] = screen.trimEnd().split(/\r?\n/u);
@@ -294,7 +306,7 @@ void test("Gemini idle draft recognition requires a known idle footer without ac
     assert.equal(answer.recognizeGeminiIdleDraft(active), false, activity);
   }
   const taskDraft = readPromptFixture("agy-task-strip-plain.txt")
-    .replace(/\r?\n>\r?\n/u, "\n> hold this\n").replace(/^\? for shortcuts.*$/mu, modelFooter);
+    .replace(/\r?\n>\r?\n/u, "\n> hold this\n").replace(/^\? for shortcuts\s+/mu, "");
   assert.equal(answer.recognizeGeminiIdleDraft(taskDraft), true);
 });
 

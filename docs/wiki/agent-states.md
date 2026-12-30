@@ -98,9 +98,10 @@ Which agents get read depends on the kind:
 - Gemini (`agy`): `idle` and `done` get the prompt check too. A Gemini prompt Cairn knows makes it
   `waiting`. A turn still in progress on screen makes it `running`. After the turn, a running
   command or subagent in the task strip makes it `running` with a background flag, even when
-  there is a draft. A passive timer or cron can still show as idle, even with a draft. A strip with hidden or clipped
-  tasks shows `input unknown` when no visible task proves work is running. A `blocked` Gemini agent
-  stays `blocked`.
+  there is a draft. A passive timer or cron can still show as idle, even with a draft. A clipped
+  task row or footer shows `input unknown`. When the visible rows and footer are intact, a
+  visibly running command or subagent still counts as background work even if other tasks are
+  hidden. A `blocked` Gemini agent stays `blocked`.
 
 For a resting Claude Code agent, the sidecar also checks its session file. If a background task is
 still running, the agent is `running` with a background flag. If the file can't be read, an agent
