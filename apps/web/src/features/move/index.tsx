@@ -130,7 +130,7 @@ function Progress({ role, from, to, progress, at }: Readonly<{ role: MovePlan["r
 
 const refusals = {
   changed: "New plan, look again", "already-given": "Yes already given",
-  "program-silent": "Waiting for the move program", "time-over": "Checking the plan again", "check-failed": "Yes not counted", "checking-yes": "Checking the yes",
+  "program-silent": "Waiting for the move program", "time-over": "Checking the plan again", "check-failed": "Yes not counted",
 };
 
 function describeOutage(view: MoveView | undefined, error: Error): string {
@@ -219,7 +219,7 @@ export function MoveScreen(): React.JSX.Element {
       }
       if (next.kind !== "none" || (seen?.kind !== "given" && seen?.kind !== "handoff" && seen?.kind !== "journal")) return next;
       // The new machine doesn't know the move at first, and later it may have forgotten it; the screen keeps what it saw.
-      if (seen.progress?.end != null) return seen;
+      if (seen.progress?.end != null) return { ...seen, recordUnreadable: next.recordUnreadable === true };
       throw new MoveProblem(refusals["program-silent"]);
     },
     // Asked again also while the connection is down: during the move the page finds the new machine this way.

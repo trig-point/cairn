@@ -261,8 +261,6 @@ void test("a changed plan is said and asked again, and only the plan on the scre
   await next({ kind: "waiting", plan, reason: "check-failed", because: "Machine two has not reported." });
   await page.getByText("Not ready: Machine two has not reported.", { exact: true }).waitFor();
   assert.equal(await lever.count(), 0);
-  await next({ kind: "waiting", plan, reason: "checking-yes" });
-  await page.getByText("Checking the yes").waitFor();
   await next({ ...ready, digest: "fourth", lastRefusal: "Machine two is not connected." });
   await page.getByText("Not moved: Machine two is not connected.").waitFor();
   assert.equal(await page.getByRole("status").innerText(), "New plan, look again\n\nNot moved: Machine two is not connected.", "the refusal of an earlier plan is gone");
@@ -326,6 +324,9 @@ void test("a finished move stays until a new plan arrives", { timeout: WEB_TEST_
   const firstRead = page.waitForEvent("requestfinished", request => request.url().endsWith(MOVE_VIEW_API_PATH));
   await next({ kind: "none" });
   await firstRead;
+  assert.equal(await page.getByText("Machine two is the host now").count(), 1);
+  await next({ kind: "none", recordUnreadable: true });
+  await page.getByText("The host record can't be read").waitFor();
   assert.equal(await page.getByText("Machine two is the host now").count(), 1);
   const nextPlan = { ...ready, digest: "next", plan: { ...plan, madeAt: "2027-01-16T03:00:00.000Z" } };
   const secondRead = page.waitForEvent("requestfinished", request => request.url().endsWith(MOVE_VIEW_API_PATH));
@@ -418,6 +419,8 @@ void test("the open page keeps the steps while the new host receives the journal
   const read = page.waitForEvent("requestfinished", request => request.url().endsWith(MOVE_VIEW_API_PATH));
   await next({ kind: "handoff", from: plan.from.nodeId, to: plan.to.nodeId, at: AT, pending: true });
   await read;
+  assert.equal(await page.getByRole("listitem").filter({ hasText: "Switch, now" }).count(), 1);
+  assert.equal(await page.getByRole("listitem").count(), 3);
   await next(moving(true, "moved"));
   await page.getByText("Machine two is the host now").waitFor();
   assert.doesNotMatch(await shown(), /Finishing the move|Waiting for the move program/u);

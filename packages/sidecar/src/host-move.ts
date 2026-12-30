@@ -29,10 +29,10 @@ function moveProgress(run: ProgramRun, role: "host" | "gateways"): MoveProgress 
   return {
     switchBegun: role === "host" && run.steps.some(({ name, state }) => name === HOST_MOVE_SWITCH_STEP && state !== "waiting"),
     end: run.end === "completed" ? "moved" : run.end === "went-back" ? "stayed" : null,
-    ...(run.reason === null ? {} : { reason: run.reason }),
+    ...(run.reason === null ? {} : { reason: run.reason.slice(0, MOVE_LINE_MAX_LENGTH) }),
     ...(run.agentsWithoutHandoff === undefined ? {} : { agentsWithoutHandoff: [...run.agentsWithoutHandoff] }),
     ...(run.summary === undefined ? {} : { summary: { ...run.summary,
-      ...(run.summary.stoppedAtStep === undefined ? {} : { stoppedAtStep: stepLabel(run.summary.stoppedAtStep) }) } }),
+      ...(run.summary.stoppedAtStep === undefined ? {} : { stoppedAtStep: stepLabel(run.summary.stoppedAtStep).slice(0, MOVE_LINE_MAX_LENGTH) }) } }),
     steps: run.steps.map(({ name, state, reason }) => ({
       label: stepLabel(name).slice(0, MOVE_LINE_MAX_LENGTH),
       state: reason !== null ? "failed" : state === "begun" || state === "undoing" ? "now" : state === "finished" ? "done" : state,
@@ -123,7 +123,7 @@ async function readMoveView(environment: ConfigEnvironment, clock: () => number,
   const move = await readHostMove(environment);
   const { entry, recordUnreadable } = await hostEntry(environment, onDiagnostic);
   const handoff = hostHandoff(entry, journal);
-  if (move === undefined) {
+  if (move === undefined || (journal.kind === "run" && Date.parse(journal.run.startedAt) > Date.parse(move.plan.madeAt))) {
     const view = await viewWithoutPlan(journal, handoff, entry, environment, clock, onDiagnostic);
     return recordUnreadable ? { ...view, recordUnreadable: true } : view;
   }
@@ -153,8 +153,8 @@ async function readMoveView(environment: ConfigEnvironment, clock: () => number,
 function yesRefusal(view: MoveView, digest: string): MoveYesRefusal["refused"] | undefined {
   switch (view.kind) {
     case "none": return "changed";
-    case "journal": return "already-given";
-    case "handoff": return "already-given";
+    case "journal": return view.yesAccepted === true ? "already-given" : "changed";
+    case "handoff": return "changed";
     case "given": return "already-given";
     case "waiting": return view.reason;
     case "ready": return view.digest === digest ? undefined : "changed";
