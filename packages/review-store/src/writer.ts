@@ -29,6 +29,7 @@ import { prNumber } from "./report-rounds.ts";
 import { insertReviewRound } from "./write-round.ts";
 import { judgeRefusal, prepareHostJudgeClock } from "./judge-owner.ts";
 import { writeJudgeWithin, type JudgeWriteResult } from "./write-judge.ts";
+import { ensureReviewSeatAskedEffortColumn } from "./schema.ts";
 import { verifyWriterSchema } from "./writer-schema.ts";
 
 export interface ReviewRoundWriter {
@@ -337,6 +338,7 @@ function openWritableHistory(options: WriterOptions, initialize?: (database: Dat
     opened.open();
     withWriteLock(opened, checkIdentity, () => {
       verifyWriterSchema(opened);
+      ensureReviewSeatAskedEffortColumn(opened);
       initialize?.(opened);
     });
     return { database: opened, checkIdentity, path };

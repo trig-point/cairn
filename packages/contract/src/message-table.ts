@@ -2028,7 +2028,8 @@ export const wireMessageTable = {
         withdraw: { id: askIdField },
         get: { id: askIdField },
         list: { offset: { kind: "integer", min: 0 } },
-        answer: { id: askIdField, answer: askTextField, updatedAt: nonEmptyStringField, option: { ...askLabelField, optional: true }, attachments: promptAttachmentsField },
+        answer: { id: askIdField, answer: askTextField, updatedAt: nonEmptyStringField, option: { ...askLabelField, optional: true }, attachments: promptAttachmentsField,
+          personProof: { kind: "string", pattern: `^[\\s\\S]{1,${PERSON_CHECK_PROOF_MAX}}$`, optional: true } },
         retry: { id: askIdField },
         "get-director": {},
         "set-directed": { crew: { kind: "string", pattern: AGENT_NAME_PATTERN }, directed: { kind: "boolean" } },
@@ -3355,6 +3356,7 @@ export const wireMessageTable = {
       takeover: { kind: "boolean", optional: true },
       callerPaneId: { ...requiredIdentifier, optional: true },
       withLanesLeft: { kind: "boolean", optional: true },
+      callerScope: { kind: "literal", value: "crew", optional: true },
     },
   },
   "agent.parent.set": {

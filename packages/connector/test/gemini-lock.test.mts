@@ -9,10 +9,97 @@ import test from "node:test";
 
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support/await-with-deadline.mts";
 import { geminiPresenceFolder, readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
-import { windowsStartTime } from "../src/process-table-rows.ts";
+import { windowsStartTime, type ProcessTableRow } from "../src/process-table-rows.ts";
 
 const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
 const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
+const SIDE = "00000000-0000-7cda-aa3f-e63167cfef5d";
+
+void test("Windows Muse confirms every pane and classifies main, side-only, and ambiguous locks", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const home = await mkdtemp(join(tmpdir(), "muse-windows-locks-"));
+  context.after(async () => await rm(home, { recursive: true, force: true }));
+  const sessions = join(home, "sessions", "2026", "12", "30");
+  for (const id of [FIRST, SECOND, SIDE]) {
+    const folder = join(sessions, id);
+    await mkdir(folder, { recursive: true });
+    const stream = { kind: "session", id: id.toUpperCase() };
+    const records = id === SIDE ? [
+      { stream, sequence: 1, record_type: "session.fork.created" },
+      { stream, sequence: 2, record_type: "session.side.started", payload: { side_lane: { kind: "side", closed: true } } },
+    ] : [{ stream, sequence: 6, record_type: "event", payload_type: "session.started" }];
+    await writeFile(join(folder, "session.jsonl"), ["{malformed", ...records.map(record => JSON.stringify(record)), ""].join("\n"));
+  }
+  const frontBirth = "2026-12-30T05:43:13.4369460Z";
+  const childBirth = "2026-12-30T05:43:14.4369460Z";
+  const rows: ProcessTableRow[] = [
+    { pid: 11, parentPid: 10, kind: "valid", basename: "muse-bin-1.5.5-R11585.1.exe", startedAtMs: windowsStartTime(frontBirth)!, state: undefined },
+    { pid: 12, parentPid: 11, kind: "valid", basename: "muse-bin-1.5.5-R11585.1.exe", startedAtMs: windowsStartTime(childBirth)!, state: undefined },
+  ];
+  rows.push({ pid: 21, parentPid: 20, kind: "valid", basename: "muse-bin-1.5.5.exe",
+    startedAtMs: windowsStartTime(frontBirth)!, state: undefined });
+  const read = async (before: readonly string[], after = before, childPresent = true) => {
+    let calls = 0;
+    const result = await readHeldConversations([11], { platform: "win32", windowsMuse: { home, rows, refreshRows: () => Promise.resolve(rows) },
+      windowsReader: () => Promise.resolve({ answer: { rows: [
+        { Pid: 11, Started: "2026-12-30T05:43:13.4369469Z", Paths: [] },
+        ...(childPresent ? [{ Pid: 12, Started: "2026-12-30T05:43:14.4369461Z",
+          Paths: (calls++ === 0 ? before : after).map(id => join(sessions, id, ".session.lock")) }] : []),
+      ] } }),
+    });
+    return { lock: result.get(11), calls };
+  };
+  let passes = 0;
+  const both = await readHeldConversations([11, 21], { platform: "win32", windowsMuse: { home, rows, refreshRows: () => Promise.resolve(rows) },
+    windowsReader: () => Promise.resolve({ answer: { rows: [
+      { Pid: 11, Started: frontBirth, Paths: [join(sessions, FIRST.toUpperCase(), ".SESSION.LOCK")] },
+      { Pid: 12, Started: childBirth, Paths: [] },
+      { Pid: 21, Started: frontBirth, Paths: passes++ === 0 ? [] : [join(sessions, SECOND, ".session.lock")] },
+    ] } }),
+  });
+  const born = { startedAtMs: windowsStartTime(frontBirth) };
+  assert.deepEqual(both.get(21), { ...born, kind: "unreadable", reason: "changed" }, "the second scan must also confirm initially empty panes");
+  assert.deepEqual(both.get(11), { ...born, kind: "bound", conversation: FIRST }, "the header can follow a malformed line and use uppercase IDs");
+  assert.deepEqual(await read([FIRST, SIDE]), { calls: 2, lock: { ...born, kind: "bound", conversation: FIRST } });
+  assert.deepEqual(await read([SIDE]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "ambiguous" } });
+  assert.deepEqual(await read([FIRST, SECOND]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "ambiguous" } });
+  assert.deepEqual(await read([]), { calls: 2, lock: { ...born, kind: "none" } });
+  assert.deepEqual(await read([], [FIRST]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "changed" } });
+  assert.deepEqual(await read([FIRST], [SECOND]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "changed" } });
+  assert.deepEqual(await read([FIRST], [FIRST], false), { calls: 0, lock: { ...born, kind: "unreadable", reason: "presence" } });
+  await writeFile(join(sessions, FIRST, "session.jsonl"), "{}\n");
+  assert.deepEqual(await read([FIRST]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "header" } });
+});
+
+void test("Windows Muse rechecks descendants before confirming an empty pane", async () => {
+  const home = "C:\\muse-test";
+  const started = "2026-12-30T05:43:13.4369460Z";
+  const childStarted = "2026-12-30T05:43:14.4369460Z";
+  const front = { pid: 11, parentPid: 10, kind: "valid" as const, basename: "muse-bin-1.5.5.exe",
+    startedAtMs: windowsStartTime(started)!, state: undefined };
+  const child = { ...front, pid: 12, parentPid: 11, startedAtMs: windowsStartTime(childStarted)! };
+  const scanned: number[][] = [];
+  const windowsMuse = { home, rows: [front], refreshRows: () => Promise.resolve([front, child]) };
+  const result = await readHeldConversations([11], { platform: "win32", windowsMuse,
+    windowsReader: (pids, folder) => {
+      scanned.push([...pids]);
+      const paths = win32.join(folder, "2026", "12", "30", FIRST, ".session.lock");
+      const rows = [{ Pid: 11, Started: started, Paths: [] as string[] }];
+      if (pids.includes(12)) rows.push({ Pid: 12, Started: childStarted, Paths: [paths] });
+      return Promise.resolve({ answer: { rows } });
+    },
+  });
+  assert.deepEqual(result.get(11), { kind: "unreadable", reason: "changed", startedAtMs: front.startedAtMs });
+  assert.deepEqual(scanned, [[11], [11, 12]]);
+  const backwards = { ...child, startedAtMs: front.startedAtMs - 1 };
+  const reversed = await readHeldConversations([11], { platform: "win32",
+    windowsMuse: { home, rows: [front, backwards], refreshRows: () => Promise.resolve([front, backwards]) },
+    windowsReader: () => Promise.resolve({ answer: { rows: [{ Pid: 11, Started: started, Paths: [] }] } }),
+  });
+  assert.deepEqual(reversed.get(11), { kind: "unreadable", reason: "clock" },
+    "a child with a backwards birth cannot prove an empty pane");
+});
 
 void test("the Windows batch normalizes paths and distinguishes incomplete readings from empty ones", async () => {
   const pids = [11, 12, 13, 14, 15, 16, 17];

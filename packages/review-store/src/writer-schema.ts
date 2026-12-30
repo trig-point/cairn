@@ -59,8 +59,12 @@ export function verifyWriterSchema(database: DatabaseSync, operation: "round" | 
   const keys = database.prepare(`SELECT id, seq, [table], [from], [to], on_update, on_delete, [match]
     FROM pragma_foreign_key_list(?, 'main') ORDER BY id, seq`);
   for (const [name, expected] of Object.entries(foreignKeys)) {
-    const declared: Readonly<Record<string, string>> = tables[name as HistoryTable].columns;
     const actualColumns = columns.all(name);
+    const declared: Readonly<Record<string, string>> = name === "review_seat"
+      ? (actualColumns.some(({ name: column }) => column === "asked_effort")
+        ? revision5Schema.review_seat.columns
+        : historySchema.review_seat.columns)
+      : tables[name as HistoryTable].columns;
     if (actualColumns.length !== Object.keys(declared).length ||
         actualColumns.some(({ name: column, required, hidden }) => hidden !== 0 ||
           typeof column !== "string" || !Object.hasOwn(declared, column) ||

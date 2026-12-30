@@ -53,12 +53,15 @@ export const POSIX_PROCESS_TABLE_COMMAND: ProcessTableCommand = {
   env: { LC_ALL: "C", TZ: "UTC" },
 };
 
-export const WINDOWS_PROCESS_TABLE_ROWS = "$rows = @(Get-CimInstance -ClassName Win32_Process | ForEach-Object { [ordered]@{ ProcessId = $_.ProcessId; ParentProcessId = $_.ParentProcessId; Name = $_.Name; CreationDate = $(if ($null -eq $_.CreationDate) { $null } else { $_.CreationDate.ToUniversalTime().ToString('o') }) } })";
+export function windowsProcessTableRows(museCommandLines = false): string {
+  const commandLine = museCommandLines ? "; CommandLine = $(if ($_.Name -like 'muse-bin-*.exe') { $_.CommandLine })" : "";
+  return `$rows = @(Get-CimInstance -ClassName Win32_Process | ForEach-Object { [ordered]@{ ProcessId = $_.ProcessId; ParentProcessId = $_.ParentProcessId; Name = $_.Name; CreationDate = $(if ($null -eq $_.CreationDate) { $null } else { $_.CreationDate.ToUniversalTime().ToString('o') })${commandLine} } })`;
+}
 
 const WINDOWS_PROCESS_TABLE_SCRIPT = [
   "$ErrorActionPreference = 'Stop'",
   "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
-  WINDOWS_PROCESS_TABLE_ROWS,
+  windowsProcessTableRows(),
   "[Console]::Out.Write((ConvertTo-Json -InputObject $rows -Compress -Depth 2))",
 ].join("; ");
 

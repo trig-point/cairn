@@ -1,4 +1,4 @@
-import { resolveFleetParentRef, roleForAgentName, type AgentRole } from "@cairn/contract";
+import { resolveFleetParentRef, roleForAgentName, type AgentRole, type FleetParentRef } from "@cairn/contract";
 
 import type { FeedConsumer } from "./feed/index.ts";
 import { toGroupable } from "./sender-identity.ts";
@@ -37,21 +37,27 @@ export function mayBeAgent(saved: SavedIdentity, agent: AgentIdentity): boolean 
 }
 
 /**
- * The agent at `at`, then each parent above it, as indexes, and how the walk ended. `unknown`: a link that leads to no
- * single settled row, or links that couldn't be read.
+ * Walks the agent and its parents. An unresolved reference ends the walk as unknown unless
+ * the caller can prove its parent is absent. Unreadable links always remain unknown.
  */
-export function parentWalk(agents: readonly ListedAgent[], at: number): Readonly<{ chain: number[]; end: "top" | "circle" | "unknown" }> {
+export function parentWalk(agents: readonly ListedAgent[], at: number, parentAbsent?: (ref: FleetParentRef) => boolean):
+  Readonly<{ chain: number[]; end: "top" | "circle" | "unknown"; departedParentRef?: FleetParentRef }> {
   const chain: number[] = [];
-  let end: "top" | "unknown" = "top";
   let index = at;
   while (index >= 0 && !chain.includes(index)) {
     chain.push(index);
     const { parentRef, linksUnreadable } = agents[index]!;
-    const parent = parentRef === undefined ? undefined : resolveFleetParentRef(agents, parentRef);
-    if (parent === undefined && (parentRef !== undefined || linksUnreadable === true)) end = "unknown";
-    index = parent === undefined ? -1 : agents.indexOf(parent);
+    if (linksUnreadable === true) return { chain, end: "unknown" };
+    if (parentRef === undefined) return { chain, end: "top" };
+    const parent = resolveFleetParentRef(agents, parentRef);
+    if (parent === undefined) {
+      return parentAbsent?.(parentRef) === true
+        ? { chain, end: "top", departedParentRef: parentRef }
+        : { chain, end: "unknown" };
+    }
+    index = agents.indexOf(parent);
   }
-  return { chain, end: index >= 0 ? "circle" : end };
+  return { chain, end: index >= 0 ? "circle" : "top" };
 }
 
 export const parentChain = (agents: readonly ListedAgent[], at: number): number[] => parentWalk(agents, at).chain;

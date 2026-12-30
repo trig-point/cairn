@@ -1,10 +1,11 @@
+import { parsePersonProof, personCheckCompleted, personCheckContentDigest } from "./person-check-http.ts";
 import { isLiveOperator } from "./access/index.ts";
 import { createHash } from "node:crypto";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname, posix } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import {
-  DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN,
+  DESIGN_DECISION_KEEP, END_DESIGN_DECISION, PERSON_CHECK_UNCHANGED, DIRECTOR_PANE_STATE_PROTOCOL_VERSION_MIN,
   APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, OPERATOR_ANSWERS_PATH, OPERATOR_ASKS_PATH,
   checkEncodedPromptAttachments, normalizeRepositoryKey, operatorAskResultSchema, promptAttachmentProblemText, type EncodedPromptAttachment,
   type AskOperation, type DirectorSnapshot, type OperatorAsk, type OperatorAskRequestMessage, type OperatorAskResultMessage, type ErrorMessage,
@@ -17,7 +18,7 @@ import { applyPivotAnswer, DESIGN_DECISION_PIVOTS_SCHEMA, listDesignDecisionSumm
 import { DESIGN_DECISIONS_SCHEMA } from "./design-decision-store.ts";
 import { ASK_RUNS_SCHEMA, latestRun, runView, type AskRun } from "./ask-run-store.ts";
 import { UPDATE_RUNS_SCHEMA } from "./machine-update-store.ts";
-import { addCrewByDirector, countingCrews, DIRECTED_CREWS_SCHEMA, directorAddedCrews, readCrewRepositories, removeCrewByDirector,
+import { addCrewByDirector, countingCrews, crewTakenOff, DIRECTED_CREWS_SCHEMA, directorAddedCrews, readCrewRepositories, removeCrewByDirector,
   setCrewByOperator, writeCrewRepositories, type CrewHolders, type DirectorCrewStore } from "./directed-crews.ts";
 import { repositoryNames, type RepositoryNames } from "./repository-names.ts";
 import { askTransaction } from "./ask-transaction.ts";
@@ -349,6 +350,7 @@ type AskDisposition = AskHandler & {
   readDirectorDesignation: () => DirectorDesignation | null;
   onDirectorChange: (listener: (change: DirectorChange) => void) => () => void;
   readDirectedCrews: () => string[];
+  crewTakenOff: (agents: Parameters<typeof crewTakenOff>[1]) => boolean;
   /** Undefined once closed. */
   directorCrews: () => DirectorCrewStore | undefined;
   postInboxAsk(machine: string, owner: string, paneId: string, operation: Extract<AskOperation, { action: "post" }>): string | undefined;
@@ -659,13 +661,35 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     const signedIn = operator && context.operatorAccess !== undefined;
     const access = { operator, signedIn, machine, owner, link, delivery, verified, host: context.nodeIdDefault, knowsMachine,
       repositoryNames: crews.repositoryNames, stillOperator: () => isLiveOperator(context) };
-    const pendingWrite = operation.action === "answer" && operation.attachments !== undefined
-      ? saveImageAnswer(database, operation, operation.attachments, access, () => current() && isLiveOperator(context))
-      : saveAskRequest(database, operation, access);
-    const outcome = pendingWrite instanceof Promise ? await pendingWrite : pendingWrite;
-    if (!(pendingWrite instanceof Promise)) finishAskWrite(outcome, operation.action === "retry");
+    const outcome = await saveWithPerson(database, operation, context, access, current);
     if ("code" in outcome) return fail(outcome.code, outcome.message);
     send({ kind: "detail", link, ask: askDetail(database, outcome.ask, operator && isLiveOperator(context)), ...folder });
+  }
+
+  async function saveWithPerson(database: DatabaseSync, operation: StoredAskOperation, context: RouterHandlerContext,
+    access: AskAccess, current: () => boolean): Promise<AskOutcome> {
+    const save = async (personLive?: () => boolean) => {
+      const checkedAccess = { ...access, stillOperator: () => isLiveOperator(context) && (personLive?.() ?? true),
+        personLive: context.personWriteCheck === undefined ? undefined : personLive ?? (() => false) };
+      if (operation.action === "answer" && operation.attachments !== undefined) {
+        return saveImageAnswer(database, operation, operation.attachments, checkedAccess, () => current() && checkedAccess.stillOperator());
+      }
+      const outcome = saveAskRequest(database, operation, checkedAccess);
+      finishAskWrite(outcome, operation.action === "retry");
+      return outcome;
+    };
+    let outcome: AskOutcome | undefined;
+    const row = operation.action === "answer" && operation.option !== DESIGN_DECISION_KEEP
+      ? database.prepare("SELECT record FROM asks WHERE id = ?").get(operation.id) : undefined;
+    if (operation.action === "answer" && row !== undefined && readAsk(row.record).decision !== undefined && context.personWriteCheck !== undefined) {
+      const { personProof, ...fields } = operation;
+      const proof = parsePersonProof(personProof);
+      if (personProof !== undefined && proof === undefined) return { code: "unauthorized", message: PERSON_CHECK_UNCHANGED };
+      const checked = await context.personWriteCheck(END_DESIGN_DECISION, personCheckContentDigest(fields), proof,
+        async live => { outcome = await save(live); });
+      if (!personCheckCompleted(checked) || outcome === undefined) return { code: "unauthorized", message: PERSON_CHECK_UNCHANGED };
+    } else outcome = await save();
+    return outcome;
   }
 
   function finishAskWrite(outcome: AskOutcome, retry: boolean): void {
@@ -802,6 +826,10 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     }
   },
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
+    crewTakenOff: agents => {
+      if (closed) throw new Error("the operator asks store is closed");
+      return crewTakenOff(store(), agents);
+    },
     disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
@@ -827,6 +855,9 @@ function finishAnswer(db: DatabaseSync, ask: StoredAsk, access: AskAccess): void
 function pivotRefusal(db: DatabaseSync, operation: StoredAskOperation, ask: StoredAsk, access: AskAccess): AskFailure | undefined {
   if (operation.action !== "answer" || ask.decision === undefined) return undefined;
   if (access.stillOperator?.() === false) return { code: "unauthorized", message: "Ask access denied" };
+  if (ask.answeredOption !== DESIGN_DECISION_KEEP && access.personLive?.() === false) {
+    return { code: "unauthorized", message: PERSON_CHECK_UNCHANGED };
+  }
   if (holdsKey(typedPart(ask.answer!, ask.answeredOption!))) {
     return { code: "validation-failed", message: "The answer holds a key, so it is not taken. Send it without the key." };
   }
@@ -842,7 +873,7 @@ function claimReviewApproval(db: DatabaseSync, ask: StoredAsk, names: Repository
   if (known.some(name => claimed.get(name.toLowerCase(), scope.pr, scope.round) !== undefined)) ask.reviewReceipt = "already-approved";
 }
 
-type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; decision?: string };
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; personLive?: (() => boolean) | undefined; decision?: string };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" | "list-decisions" } | AnswerOperation | DirectorOperation>;

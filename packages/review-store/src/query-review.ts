@@ -226,6 +226,7 @@ function projectRound(database: DatabaseSync, history: HistoryRead, round: Round
     seat: seat.seat_id,
     outcomeStatus: seat.outcome_status,
     ...modelEvidence(outcomes.get(seat.seat_id)),
+    ...(seat.asked_effort == null ? {} : { askedEffort: seat.asked_effort }),
     ...(seat.started_at === null ? {} : { startedAt: seat.started_at }),
     ...(seat.duration_ms === null ? {} : { durationMs: Number(seat.duration_ms) }),
     ...(seat.duration_source === null ? {} : { durationSource: seat.duration_source }),

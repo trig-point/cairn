@@ -4,6 +4,7 @@ import { isOpenAndSerious, type FindingsRecord } from "@cairn/contract/review-hi
 import { currentEnvelopeVersion, isMuseRefusal, type ReviewCompany, type SeatOutcome } from "@cairn/contract/review-panel";
 import { countOrNotRead, readRunRound, readStoredRun, runRepositories, unrecordedPullRequestRuns, type StoredRun } from "./panel-runs.ts";
 import { gaveAnswer, sameReviewer, type ReviewCount } from "./review-count.ts";
+import { normalizeAskedEffort } from "./round/format.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { callerSeat, ownName, sentName, serializeRoundPayload, unstampedPayload } from "./round/payload.ts";
 import { validateReviewRoundInput } from "./round/projection.ts";
@@ -41,10 +42,14 @@ function outcomeOf(seat: Seat, current: boolean): SeatOutcome {
 function censusOf(run: StoredRun, current: boolean): Census[] {
   const left = new Set(run.filesNotInPatch);
   const inPatch = run.changedFiles.filter((path) => !left.has(path));
-  return run.seats.map((seat) => ({
-    seatId: seat.seatId, outcome: outcomeOf(seat, current), inspected: gaveAnswer(seat) ? inPatch : [], voteWeight: seat.votes ? 1 : 0,
-    ...(isTimed(seat) && { startedAt: seat.startedAt, durationMs: seat.durationMs, durationSource: seat.durationSource, timedOut: seat.timedOut }),
-  }));
+  return run.seats.map((seat) => {
+    const askedEffort = normalizeAskedEffort(seat.askedEffort);
+    return {
+      seatId: seat.seatId, outcome: outcomeOf(seat, current), inspected: gaveAnswer(seat) ? inPatch : [], voteWeight: seat.votes ? 1 : 0,
+      ...(askedEffort === null ? {} : { askedEffort }),
+      ...(isTimed(seat) && { startedAt: seat.startedAt, durationMs: seat.durationMs, durationSource: seat.durationSource, timedOut: seat.timedOut }),
+    };
+  });
 }
 
 /** The recording agent as a finder: no vote, no file read, and no time of its own, so the same decisions give the same round. */
@@ -129,7 +134,7 @@ function nextLabel(database: DatabaseSync, { machine, runId }: StoredRun): strin
 function compared(payloadJson: string): string {
   const payload = JSON.parse(unstampedPayload(payloadJson)) as ReviewRoundInput;
   return JSON.stringify({ ...payload, correlationId: undefined, supersedesRoundKey: undefined, adjudicator: undefined, roundVerdict: undefined, neonVotes: undefined,
-    selectedSeatIds: payload.selectedSeatIds?.map(sentName), census: payload.census.map((entry) => ({ ...entry, seatId: sentName(entry.seatId) })),
+    selectedSeatIds: payload.selectedSeatIds?.map(sentName), census: payload.census.map((entry) => ({ ...entry, askedEffort: undefined, seatId: sentName(entry.seatId) })),
     findings: payload.findings.map((finding) => ({ ...finding, foundBy: sentName(finding.foundBy), corroboratedBy: finding.corroboratedBy.map(sentName) })) });
 }
 

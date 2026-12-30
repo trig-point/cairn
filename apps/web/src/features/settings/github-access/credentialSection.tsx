@@ -1,5 +1,6 @@
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useState } from "react";
+import { PersonConfirmationCancelled } from "../../person-check/index.ts";
 import { Button } from "../../../shared/ui/button.tsx";
 import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED, saveOutcome, type SaveOutcomeErrors } from "../saveOutcome.ts";
 
@@ -58,7 +59,7 @@ export function useCredentialChanges<View, Editing, Removing>({ queryKey, known,
       setNotice(removal ? "Removed" : "Saved");
     } catch (error) {
       const text = error instanceof Error ? error.message : "";
-      const message = (outcomes === undefined ? undefined : saveOutcome(text, outcomes)) ?? (known.has(text) ? text : fallback);
+      const message = (outcomes === undefined ? undefined : saveOutcome(text, outcomes)) ?? (error instanceof PersonConfirmationCancelled || known.has(text) ? text : fallback);
       setNotice(message);
       if (message === reload || message === SAVE_UNCONFIRMED) { setEditor(undefined); setRemoving(undefined); }
     } finally {

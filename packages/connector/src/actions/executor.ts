@@ -1511,7 +1511,7 @@ export class ActionExecutor {
     this.unroutedGemini = options.unroutedGemini;
     this.supportsStartRefusalCause = options.supportsStartRefusalCause;
     this.rosterMutation = options.rosterMutation;
-    this.museProof = options.museProof;
+    this.museProof = this.platform === "darwin" ? options.museProof : undefined;
     this.readMuseMode = museSessionLaunchReader({ museHome: resolveMuseHome(options.environment), seeks: "mode",
       limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS) });
     this.parentAssignment = options.parentAssignment;
@@ -5783,7 +5783,7 @@ export class ActionExecutor {
       throw switchRefusal("unsupported");
     }
     if (await this.committedMuseSwitchMode(sessionId) === permissionMode) throw switchRefusal("sameMode");
-    this.checkMuseBypass({ kind: "muse", name, paneId, workingDirectory, permissionMode, args: [] });
+    this.checkMuseStart({ kind: "muse", name, paneId, workingDirectory, permissionMode, args: [] });
     const payload: AgentStartActionPayload = { kind: "muse", name, paneId, workingDirectory, resumeSessionId: sessionId,
       permissionMode, args: [] };
     const resolved = await this.switchCheck("signIn", async () => await this.resolveStartRoute(null, entry, payload, true, false));
@@ -6876,10 +6876,14 @@ export class ActionExecutor {
     if (refusal !== undefined) throw new ActionRefusalError("source-held", refusal, refusal);
   }
 
-  private checkMuseBypass(payload: AgentStartActionPayload): void {
+  private checkMuseStart(payload: AgentStartActionPayload): void {
+    if (payload.kind !== "muse") return;
     // Ahead of the first Herdr call: a Muse whose conversation is not read here would run with no Bypass mark.
-    if (payload.kind === "muse" && payload.permissionMode === "bypass" && !this.museRead) {
+    if (payload.permissionMode === "bypass" && !this.museRead) {
       throw new ActionRefusalError("bypass-unrecorded", `agent.start ${payload.name} refused: Muse can't run in bypass on this machine yet`);
+    }
+    if (this.platform === "win32" && payload.resumeSessionId !== undefined) {
+      throw new ActionRefusalError("unsupported-action", "Muse conversation resume is unavailable on Windows", MUSE_UNCHECKED_REFUSALS.resume);
     }
   }
 
@@ -6889,7 +6893,7 @@ export class ActionExecutor {
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
     this.requireCopyAvailable(request.payload.workingDirectory);
-    this.checkMuseBypass(request.payload);
+    this.checkMuseStart(request.payload);
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);
@@ -9707,8 +9711,7 @@ export class ActionExecutor {
       ...(preserveSavedHiddenSkills === undefined ? {} : { preserveSavedHiddenSkills }),
       identities: this.identities,
       listLaunches: async () => await this.readListedLaunches(entry),
-      ...(this.museProof === undefined || (this.platform !== "darwin" && this.museProof.back === undefined)
-        ? {} : { museHeld: this.museProof.held }),
+      ...(this.museProof === undefined ? {} : { museHeld: this.museProof.held }),
       paneTerminalId: async () => await this.readPaneTerminalId(entry, paneId),
       assertRunnable: () => this.assertRunnable(entry),
       refuse: (code, message) => new ActionRefusalError(code, message,

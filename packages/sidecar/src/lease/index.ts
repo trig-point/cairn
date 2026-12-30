@@ -21,24 +21,11 @@ import {
   type LeaseTransferredMessage,
 } from "@cairn/contract";
 
-export interface LeaseKey {
-  readonly nodeId: string;
-  readonly sessionId: string;
-}
+import { occurrenceLeaseKey, occurrenceIdFromLeaseKey, type LeaseKey } from "@cairn/contract";
+
+export { occurrenceLeaseKey, occurrenceIdFromLeaseKey, OCCURRENCE_LEASE_KEY_PREFIX, type LeaseKey } from "@cairn/contract";
 
 export type LeaseCaller = Readonly<{ sessionKey: LeaseKey; ownerId: string; epoch: number }>;
-
-export const OCCURRENCE_LEASE_KEY_PREFIX = "occurrence/";
-
-export function occurrenceLeaseKey(nodeId: string, occurrenceId: string): LeaseKey {
-  return { nodeId, sessionId: `${OCCURRENCE_LEASE_KEY_PREFIX}${occurrenceId}` };
-}
-
-export function occurrenceIdFromLeaseKey(key: LeaseKey): string | undefined {
-  return key.sessionId.startsWith(OCCURRENCE_LEASE_KEY_PREFIX)
-    ? key.sessionId.slice(OCCURRENCE_LEASE_KEY_PREFIX.length)
-    : undefined;
-}
 
 export type LeaseClock = () => number;
 export type LeaseCancel = () => void;

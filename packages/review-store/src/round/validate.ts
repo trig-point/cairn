@@ -44,11 +44,16 @@ function timingProblems(entry: Record<string, unknown>, seatId: string, version:
     problems.push(`seat '${seatId}' has timedOut that is not a boolean`);
   return problems;
 }
+function askedEffortProblems(entry: Record<string, unknown>, seatId: string): string[] {
+  return entry.askedEffort !== undefined && entry.askedEffort !== null && typeof entry.askedEffort !== "string"
+    ? [`seat '${seatId}' has an askedEffort that is not null or a string`]
+    : [];
+}
 function outcomeProblems(entry: Record<string, unknown>, seatId: string, version: number | undefined): {
   problems: string[];
   isReviewingSource: boolean;
 } {
-  const problems: string[] = timingProblems(entry, seatId, version);
+  const problems: string[] = [...timingProblems(entry, seatId, version), ...askedEffortProblems(entry, seatId)];
   const status: unknown = isObject(entry.outcome) ? entry.outcome.status : undefined;
   if (entry.costUsd !== undefined &&
     entry.costUsd !== null &&

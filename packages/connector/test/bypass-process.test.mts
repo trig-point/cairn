@@ -22,6 +22,7 @@ import { PassThrough } from "node:stream";
 import { withSharedPowerShell } from "@cairn/host-service";
 import { readLinuxProcessClockMs, readPosixProcessStartedAtMs, type CommandRunner } from "../src/process-table.ts";
 import { readWindowsProcessStartedAtMs } from "../src/windows-process-end.ts";
+import { parseWindowsProcessTable, windowsStartTime } from "../src/process-table-rows.ts";
 import {
   agentList as list, agentSnapshot as snapshot, bypassRecord, bypassStore, defaultRecord, paneProcessInfo,
   BYPASS_AGENT_ID as FIRST_ID, BYPASS_SESSION as SESSION, BYPASS_LAUNCH_PROCESS as LAUNCH_PROCESS,
@@ -119,6 +120,105 @@ async function settled(): Promise<void> {
 }
 
 const STORE = bypassStore();
+
+void test("two Windows Muse launch terminals share one CIM read and verify their native birth", async () => {
+  const firstBirth = "2026-12-30T05:43:13.4369460Z";
+  const secondBirth = "2026-12-30T05:43:14.4369460Z";
+  const rows = parseWindowsProcessTable(JSON.stringify([
+    { ProcessId: 101, ParentProcessId: 1, Name: "pwsh.exe", CreationDate: "2026-12-30T05:43:01Z" },
+    { ProcessId: 102, ParentProcessId: 101, Name: "Muse-bin-1.5.5-R11585.1.EXE", CreationDate: firstBirth, CommandLine: '"C:\\Program Files\\Muse\\Muse-bin-1.5.5.exe" --yolo' },
+    { ProcessId: 201, ParentProcessId: 1, Name: "pwsh.exe", CreationDate: "2026-12-30T05:43:02Z" },
+    { ProcessId: 202, ParentProcessId: 201, Name: "muse-bin-1.5.5-R11585.1.exe", CreationDate: secondBirth },
+  ]));
+  assert.ok(rows);
+  let reads = 0;
+  const reader = new AgentProcessReader({
+    readProcessInfo: paneId => {
+      const shellPid = paneId === "w1:p1" ? 101 : 201;
+      return Promise.resolve({ shell_pid: shellPid, foreground_processes: [{ pid: shellPid, argv: ["pwsh.exe"] }] });
+    },
+    readStartedAtMs: pid => Promise.resolve(windowsStartTime(pid === 102
+      ? "2026-12-30T05:43:13.4369469Z" : "2026-12-30T05:43:14.4369470Z")),
+    readWindowsMuseTable: () => {
+      reads += 1;
+      return Promise.resolve(rows);
+    },
+  });
+  const makeRow = (terminal: string, pane: string) => ({ ...snapshot(terminal, pane, SESSION), agent: "muse" });
+  const first = makeRow("term-1", "w1:p1");
+  const second = makeRow("term-2", "w2:p1");
+  const record = { ...bypassRecord(), agentKind: "muse" as const };
+  reader.observe(list(first, second), { kind: "ok", records: [record, { ...record, launchTerminalId: "term-2" }] }, "default", true);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reads, 1);
+  assert.deepEqual(reader.readingFor("term-1")?.process, { pid: 102, startedAtMs: windowsStartTime(firstBirth) });
+  assert.equal(reader.readingFor("term-1")?.bypassLaunch, true);
+  assert.equal(reader.readingFor("term-2"), undefined);
+});
+
+void test("Windows Muse keeps cached Bypass proof until a reread settles", async context => {
+  let now = 0;
+  context.mock.method(performance, "now", () => now);
+  const startedAtMs = LAUNCH_PROCESS.startedAtMs;
+  const row = { ...snapshot("term-1", "w1:p1", SESSION), agent: "muse" };
+  let replacement = false;
+  const requests: ReturnType<typeof Promise.withResolvers<unknown>>[] = [];
+  const diagnostics: string[] = [];
+  let refreshes = 0;
+  const reader = new AgentProcessReader({
+    readProcessInfo: () => {
+      const request = Promise.withResolvers<unknown>();
+      requests.push(request);
+      return request.promise;
+    },
+    readStartedAtMs: () => Promise.resolve(startedAtMs),
+    readWindowsMuseTable: () => Promise.resolve([
+      { kind: "valid", pid: 1, parentPid: 0, startedAtMs: startedAtMs - 1, state: undefined, basename: "pwsh.exe" },
+      { kind: "valid", pid: LAUNCH_PROCESS.pid + Number(replacement), parentPid: 1, startedAtMs, state: undefined,
+        basename: "muse-bin-fixture.exe", commandLine: replacement ? "muse-bin-fixture.exe" : "muse-bin-fixture.exe --yolo" },
+    ]),
+    onDiagnostic: message => { diagnostics.push(message); },
+  });
+  const store = { kind: "ok" as const, records: [{ ...bypassRecord(), agentKind: "muse" as const }] };
+  const observe = () => reader.observe(list(row), store, "default", true, () => { refreshes += 1; });
+  observe();
+  requests[0]!.resolve({ shell_pid: 1 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reader.readingFor("term-1")?.bypassLaunch, true);
+  assert.equal(refreshes, 1);
+  observe();
+  assert.equal(requests.length, 1, "the publication list does not start another read");
+  now += 2_000;
+  observe();
+  assert.equal(reader.readingFor("term-1")?.bypassLaunch, true, "pending reads leave the last result available");
+  requests[1]!.resolve({ shell_pid: 1 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(refreshes, 1, "an identical reading needs no refresh");
+  now += 2_000;
+  observe();
+  replacement = true;
+  requests[2]!.resolve({ shell_pid: 1 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reader.readingFor("term-1")?.bypassLaunch, false);
+  assert.equal(refreshes, 2, "a replacement needs a refresh");
+  now += 2_000;
+  observe();
+  requests[3]!.reject(new Error("pane unavailable"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reader.readingFor("term-1"), undefined);
+  assert.equal(refreshes, 3, "losing a cached reading needs a refresh");
+  now += 2_000;
+  reader.observe(list({ ...row, pane_id: "w1:p2" }), store, "default", true);
+  requests[4]!.reject(new Error("terminal moved"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(diagnostics.length, 1, "diagnostics follow the terminal across panes");
+  assert.equal(refreshes, 3, "another failed read changes nothing");
+  reader.observe(list(), store, "default", true);
+  observe();
+  requests[5]!.reject(new Error("terminal returned"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(diagnostics.length, 2, "a terminal that leaves can log again when it returns");
+});
 
 void test("the reader reads only bypass launch terminals, once at a time, and keeps the session it read under", async () => {
   const world = readerWorld();

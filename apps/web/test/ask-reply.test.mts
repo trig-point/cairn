@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test, { before } from "node:test";
 import { Children, isValidElement, type FormEvent, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, GITHUB_PULL_REQUEST_PATH, GITHUB_WEB_ORIGIN, glossaryDefinitionSchema, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
+import { APPROVE_REVIEW_ROUND, DECLINE_REVIEW_ROUND, PERSON_CHECK_PATH, GITHUB_PULL_REQUEST_PATH, GITHUB_WEB_ORIGIN, glossaryDefinitionSchema, type DirectorSnapshot, type OperatorAnswer, type OperatorAsk } from "@cairn/contract";
 import type { Page } from "playwright";
 import type { AskReply, DirectorRow } from "../src/app/pages/OperatorAsksPage.tsx";
 import type { AgentRow, FleetSnapshot } from "../src/shared/fleet/model.ts";
@@ -749,3 +749,26 @@ void test("the director panel shows who added a crew and takes it off, and offer
   assert.match(markup, /trig-point\/cairn/);
   assert.match(markup, />Add all</);
 });
+
+void test("leaving a design decision while confirmation loads aborts its question", () =>
+  withPage({ route: "/operator-asks/ask_HOVER", askDetails: [{ ...storedAsk, decision: "decision-1", options: ["Keep it", "Change it"] }] }, async page => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const question = (request: import("playwright").Request) => new URL(request.url()).pathname === PERSON_CHECK_PATH;
+    await page.route(url => url.pathname === PERSON_CHECK_PATH, async route => {
+      started.resolve();
+      await release.promise;
+      await route.fulfill({ json: { outcome: "no-web-key" } });
+    });
+    const outcome = Promise.race([
+      page.waitForEvent("requestfailed", question).then(() => "aborted"),
+      page.waitForEvent("requestfinished", question).then(() => "finished"),
+    ]);
+    await page.getByRole("button", { name: "Change it" }).click();
+    await page.locator("form").filter({ has: page.getByRole("button", { name: "Change it" }) }).getByRole("button", { name: "Send reply" }).click();
+    await started.promise;
+    try { await page.evaluate(() => window.dashboardHistory!.push("/operator-asks")); }
+    finally { release.resolve(); }
+    assert.equal(await outcome, "aborted");
+    assert.equal(await page.getByRole("dialog", { name: "Confirm changing this design decision." }).count(), 0);
+  }));

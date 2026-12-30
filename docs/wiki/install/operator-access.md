@@ -77,11 +77,24 @@ requires the configured Access sign-in.
 If you roll back to a release that predates this setting, remove
 `operatorEmail` from the host config before starting that release.
 
-## Confirm Settings changes on a local host
+## Confirm guarded changes
 
-Saving a provider API key or changing whether agent documents need approval
-asks you to verify with your device. Read the action shown in Settings, then
-choose **Verify** and use Touch ID, Windows Hello, or your device PIN.
+Read what Cairn asks you to confirm, choose **Verify**, and use Touch ID,
+Windows Hello, or your device PIN. Cairn asks when you save a provider API
+key, change approval for agent documents, lift or take back a stop, switch
+start stops, connect or remove a GitHub app, or change or end a design
+decision. Returning from GitHub reuses your initial confirmation. **Keep it**
+saves your answer without a device prompt. Stop lifts and the start stops
+switch need a web address.
+
+On a host with a web address, choose **Set up device key** when Cairn says
+there is no active device key. The key works only at that host name and
+activates 24 hours after registration. Until then, choose **Continue** to
+use your sign-in alone. Cairn shows when a pending key starts working.
+Canceling a pending web key and recovering a lost web key are tracked
+separately.
+
+### Local host setup
 
 Run `cairn open --recover-key` on the host, choose **Set up device key**, and
 follow the prompt. Run `cairn open` again after the key is saved. If you already

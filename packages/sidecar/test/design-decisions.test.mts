@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import {
-  ASK_TEXT_MAX_CHARS, DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionRequestSchema, designDecisionResultLines, operatorAskRequestSchema, type AskOperation,
+  PERSON_CHECK_UNCHANGED, DESIGN_DECISION_CHANGE, DESIGN_DECISION_END, DESIGN_DECISION_KEEP, ASK_TEXT_MAX_CHARS, DESIGN_DECISION_TICKET_LIMIT_MS, designDecisionRequestSchema, designDecisionResultLines, operatorAskRequestSchema, type AskOperation,
   type DesignDecisionRequestMessage, type DesignDecisionResultMessage, type ErrorMessage, type LinearTicketResponse, type OperatorAsk,
   type OperatorAskResultMessage,
 } from "@cairn/contract";
@@ -15,6 +15,7 @@ import { designDecisionDisposition } from "../src/design-decisions.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
 import { askAnswerDelivery } from "../src/operator-ask-delivery.ts";
+import { personCheckContentDigest, type PersonWriteCheck } from "../src/person-check-http.ts";
 import { operatorAskDisposition, type AskDelivery } from "../src/operator-asks.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
@@ -1019,4 +1020,46 @@ void test("a delivered pivot answer puts Host: in front of the host outcome unde
   const [entry] = await listed();
   assert.equal(await nextPrompt,
     `Operator answer to "Change design decision ${id}?" (ask ${askId}):\n\nChange it: Call Muse directly\n\nHost: Design decision ${id} ended. Saved as ${entry!.id}: do not add this answer as another entry.`);
+});
+
+
+void test("change and end require person confirmation, and Keep it does not ask", { timeout }, async context => {
+  for (const option of [DESIGN_DECISION_CHANGE, DESIGN_DECISION_END]) {
+    const { browser, askId, question, listed } = await asked(context, option === DESIGN_DECISION_END
+      ? { end: true, covers: undefined, proof: undefined } : {});
+    const before = await question(askId);
+    assert.ok(before.options.includes(option));
+    const askPerson = context.mock.fn(() => Promise.resolve({ outcome: "required" }));
+    const answer = (choice: string) => browser({ action: "answer", id: askId, answer: choice, option: choice, updatedAt: before.updatedAt },
+      { personWriteCheck: askPerson });
+    const refused = await answer(option);
+    assert.equal(refused.type === "error" && refused.message, PERSON_CHECK_UNCHANGED);
+    assert.equal((await question(askId)).status, "open");
+    assert.equal((await answer(DESIGN_DECISION_KEEP)).type, "operator.ask.result");
+    assert.equal(askPerson.mock.callCount(), 1);
+    assert.equal((await listed()).length, 1);
+  }
+});
+
+
+void test("a confirmed design change saves only the bound answer while its confirmation is live", { timeout }, async context => {
+  const { browser, askId, question } = await asked(context);
+  const { updatedAt } = await question(askId);
+  const fields = { action: "answer", id: askId, answer: "Change it: Use direct access", option: DESIGN_DECISION_CHANGE, updatedAt } as const;
+  const personProof = JSON.stringify({ id: "answer", response: {} });
+  const send = (operation: Omit<typeof fields, "answer"> & { answer: string }, personWriteCheck: PersonWriteCheck) => browser({ ...operation, personProof }, { personWriteCheck });
+  let live = false;
+  const check: PersonWriteCheck = async (action, digest, proof, save) => {
+    if (action !== "end-design-decision" || digest !== personCheckContentDigest(fields) || proof?.id !== "answer") {
+      return { outcome: "refused" };
+    }
+    await save(() => live);
+    return { outcome: "verified" };
+  };
+  assert.equal((await send(fields, check)).type, "error");
+  live = true;
+  assert.equal((await send({ ...fields, answer: "Change it: Something else" }, check)).type, "error");
+  assert.equal((await question(askId)).status, "open");
+  assert.equal((await send(fields, check)).type, "operator.ask.result");
+  assert.equal((await question(askId)).status, "answered");
 });

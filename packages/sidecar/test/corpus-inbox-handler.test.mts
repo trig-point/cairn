@@ -1,3 +1,4 @@
+import { personCheckContentDigest, type PersonWriteCheck } from "../src/person-check-http.ts";
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
@@ -87,7 +88,9 @@ function world(options: Readonly<{
   const actionLeg = { nodeId: CANONICAL_NODE_ID, credentialGeneration: 1 };
   const dispatcher = new UplinkActionDispatcher({
     resolveControlLeg: () => actionLeg,
-    trySend: (_leg, frame) => {
+    trySend: (_leg, frame, beforeSend) => {
+      const refusal = beforeSend?.();
+      if (refusal !== undefined) return { sent: false, reason: refusal };
       sentFrames.push(frame);
       options.onFrame?.(frame);
       frameWaiters.splice(0).forEach((wake) => wake());
@@ -644,4 +647,42 @@ void test("a managed config change during a local save prevents publication", { 
   assert.equal((await route.handle(save(reading.rootId), caller)).result.outcome, "audit-failed");
   await assert.rejects(readFile(path), { code: "ENOENT" });
   assert.deepEqual((await route.handle(localRead, caller)).result, { outcome: "refused", reason: "Access is configured" });
+});
+
+void test("web document approval checks the exact save before relaying it", async () => {
+  const { authority, dispatcher, actionLeg, sentFrames, nextFrame } = world();
+  dispatcher.controlAdmitted(actionLeg, ["corpus.approval.save"]);
+  const route = new CorpusApprovalHandler({ authority, canonicalNodeId: CANONICAL_NODE_ID,
+    epochFor: () => "active", callDeadlineMs: 5_000, onRefusal: () => undefined });
+  const fields = { nodeId: CANONICAL_NODE_ID, controlEpoch: "active", saveId: "02b50986-2eb6-4bac-af29-d4b3906948c8",
+    rootId: "a".repeat(64), approvalRequired: false };
+  const { nodeId, controlEpoch, ...request } = fields;
+  const save = { type: "corpus.approval", requestId: "save", nodeId, controlEpoch, request: { op: "save", ...request } } as const;
+  let checksBeforeDispatch = 0;
+  let live = false;
+  const personWriteCheck: PersonWriteCheck = async (action, digest, proof, write) => {
+    if (action !== SWITCH_CORPUS_APPROVAL || digest !== personCheckContentDigest(fields) || proof?.id !== "answer") {
+      return { outcome: "required" };
+    }
+    await write(() => live && ++checksBeforeDispatch === 1);
+    return { outcome: "verified" };
+  };
+  const caller = { ...OPERATOR, personWriteCheck, signal: new AbortController().signal };
+  assert.deepEqual((await route.handle(save, caller)).result, { outcome: "refused", reason: PERSON_CHECK_REFUSED });
+  const checked = { ...save, request: { ...save.request, personProof: JSON.stringify({ id: "answer", response: {} }) } };
+  assert.deepEqual((await route.handle(checked, caller)).result, { outcome: "refused", reason: PERSON_CHECK_REFUSED });
+  assert.deepEqual(sentFrames, []);
+  live = true;
+  const denied = await route.handle(checked, caller);
+  assert.equal(denied.result.outcome, "refused");
+  assert.equal(sentFrames.length, 0);
+  const pending = route.handle(checked, { ...caller, personWriteCheck: async (_action, _digest, _proof, write) => {
+    await write(() => true);
+    return { outcome: "verified" };
+  } });
+  const frame = await nextFrame();
+  assert.ok(frame.action === "corpus.approval.save");
+  const result = { outcome: "state", rootId: request.rootId, approvalRequired: false } as const;
+  dispatcher.replyReceived(actionLeg, { type: "connector.action.reply", action: frame.action, requestId: frame.requestId, outcome: "ok", result });
+  assert.deepEqual((await pending).result, result);
 });

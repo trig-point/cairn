@@ -4,6 +4,8 @@
  * Refuses any symlinked directory or file.
  */
 import { join, relative, sep } from "node:path";
+import * as fs from "node:fs/promises";
+import { isRecord } from "../indexed-paging.ts";
 import {
   checkSessionFolders, isMissingFileError, JsonlFileReaderError, missingJsonlFileError, openRegularJsonlFile,
   type JsonlFileReaderErrorCode, type JsonlFileSystem, type OpenedJsonlSessionFile,
@@ -11,6 +13,34 @@ import {
 
 export const MUSE_VENDOR_LABEL = "Muse";
 const makeError = (code: JsonlFileReaderErrorCode, message: string): JsonlFileReaderError => new JsonlFileReaderError(code, message);
+
+export async function museSessionLane(museHome: string, sessionId: string, folder: string): Promise<"main" | "side_lane"> {
+  const opened = await openMuseSessionFile(museHome, sessionId, new Map([[sessionId, folder]]), fs, "not-found");
+  try {
+    const buffer = Buffer.alloc(Math.min(opened.size, 65_536));
+    const { bytesRead } = await opened.fileHandle.read(buffer, 0, buffer.length, 0);
+    const lines = buffer.toString("utf8", 0, bytesRead).split("\n");
+    let sawMain = false;
+    for (const line of lines.slice(0, -1)) {
+      let record: unknown;
+      try {
+        record = JSON.parse(line);
+      } catch (error: unknown) {
+        if (!(error instanceof SyntaxError)) throw error;
+        continue;
+      }
+      if (!isRecord(record) || !isRecord(record.stream) || typeof record.stream.id !== "string"
+        || record.stream.id.toLowerCase() !== sessionId.toLowerCase()) continue;
+      if (record.sequence === 2 && record.record_type === "session.side.started" && isRecord(record.payload)
+        && isRecord(record.payload.side_lane) && record.payload.side_lane.kind === "side") return "side_lane";
+      if (record.payload_type === "session.started") sawMain = true;
+    }
+    if (sawMain) return "main";
+    throw new JsonlFileReaderError("reader-unavailable", "Muse session header could not be read");
+  } finally {
+    await opened.fileHandle.close();
+  }
+}
 
 /** `found` keeps each session's folder: a session never moves. */
 export async function openMuseSessionFile(

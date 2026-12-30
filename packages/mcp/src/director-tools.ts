@@ -21,6 +21,7 @@ import {
 	type ClientMessage,
 	type DesignDecisionRequestMessage,
 	type DesignDecisionToolInput,
+	type DirectorAgentStopToolInput,
 	LANE_COPIES_REQUEST_MILLISECONDS,
 	MAX_USAGE_REPLY_BYTES,
 	MAY_START_DEADLINE_MS,
@@ -56,6 +57,7 @@ import {
 	receiptSourceLines,
 	type ReceiptCheckToolInput,
 	directorCrewToolInputSchema,
+	directorAgentStopToolInputSchema,
 	directorPaneSizeToolInputSchema,
 	directorRoleToolInputSchema,
 	githubPullRequestRequestSchema,
@@ -101,7 +103,7 @@ import {
 	reviewTokensListRequestSchema,
 } from "@cairn/contract/tracked-work-page";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
-import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, planeConnectFailure, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
+import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, closeLaneAndReport, findLane, laneKill, LaneLookupError, LANE_STOP_MILLISECONDS, readLaneSnapshot, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, planeConnectFailure, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
 import {warnOncePerProcess} from "./config-warning.ts";
 import type {ToolRegistrar} from "./tool-registrar.ts";
@@ -213,9 +215,14 @@ function answer(reply: ServerMessage, lost: LocalCode) {
 type Link = Readonly<{connection: PlaneConnection; signal: AbortSignal; nodeId: string}>;
 
 /** The caller closes the connection it gets. A string names why there is none. */
-async function connectHost({environment, clock, timeoutSignal}: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number, callerSignal?: AbortSignal): Promise<Link | PullRequestConnectFailure> {
+async function connectHost(options: DirectorToolOptions, maxReplyBytes: number, replyMilliseconds: number, callerSignal?: AbortSignal): Promise<Link | PullRequestConnectFailure> {
+	const {timeoutSignal} = options;
 	const timeout = (timeoutSignal ?? AbortSignal.timeout)(CONNECT_RETRY_BUDGET_MILLISECONDS + replyMilliseconds);
 	const signal = callerSignal === undefined ? timeout : AbortSignal.any([timeout, callerSignal]);
+	return await connectHostWithin(options, maxReplyBytes, signal);
+}
+
+async function connectHostWithin({environment, clock}: DirectorToolOptions, maxReplyBytes: number, signal: AbortSignal): Promise<Link | PullRequestConnectFailure> {
 	let endpoint: PlaneEndpoint;
 	try { endpoint = await loadLanePlaneEndpoint(environment, signal, maxReplyBytes); }
 	catch (error) {
@@ -276,7 +283,7 @@ function moveStatusAnswer(reply: ServerMessage) {
 	return result.kind === "error" && result.code === "unavailable" ? failure("move-unavailable") : answer(reply, "no-answer");
 }
 
-const OPERATORS = "Answering an ask and stopping an agent stay with the operator.";
+const OPERATORS = "Answering an ask stays with the operator. The named director can stop agents in its crews with director_agent_stop.";
 
 function startupAsksAnswer(reply: ServerMessage) {
 	if (reply.type === "error") {
@@ -369,6 +376,56 @@ async function commandAgent(options: SessionToolOptions, input: AgentCommandInpu
 	// With a send ID an earlier send may have typed, so only the host may say "refused".
 	const said = sendId === undefined ? text : text.replace(/^\[[^\]]*\] (?:Not confirmed; )?/u, "not-confirmed: ");
 	return {...answer, content: [{type: "text" as const, text: `${said} (send ID ${requestId})`}]};
+}
+
+const stopRefusal = (text: string) => ({...line(text), isError: true as const});
+
+function stopResult(outcome: Awaited<ReturnType<typeof closeLaneAndReport>>) {
+	const text = "error" in outcome ? `refused (${outcome.error.code}): ${outcome.error.message}` : outcome.text;
+	const lines = [...outcome.evidence, text];
+	if (outcome.kind === "unconfirmed" || outcome.kind === "uncertain-report") {
+		lines.push("Close not confirmed. Check whether the agent is still listed before trying again.");
+	}
+	const result = lines.join("\n");
+	return outcome.kind === "closed" || outcome.kind === "joined" ? line(result) : stopRefusal(result);
+}
+
+async function stopCrewAgent(options: DirectorToolOptions, {agent, machine, withLanesLeft}: DirectorAgentStopToolInput,
+	callerSignal: AbortSignal, checkPane?: PaneCheck) {
+	if (isSharedToolServer(options.environment)) {
+		return stopRefusal(`[pane-proof-needed] Run \`cairn lane stop ${agent}${machine === undefined ? "" : ` --machine ${machine}`}${withLanesLeft === true ? " --with-lanes-left" : ""}\` instead.`);
+	}
+	const caller = callerPane(options.environment);
+	if ("refusal" in caller) return failure(caller.refusal);
+	const budget = (options.timeoutSignal ?? AbortSignal.timeout)(LANE_STOP_MILLISECONDS);
+	const signal = AbortSignal.any([budget, callerSignal]);
+	if (signal.aborted) return stopRefusal("Stop canceled before sending.");
+	const link = await connectHostWithin(options, MAX_RESTARTS_REPLY_BYTES, signal);
+	if (typeof link === "string") return failure(link);
+	try {
+		const requestId = `director-agent-stop-${randomUUID()}`;
+		const snapshot = await readLaneSnapshot(link.connection, {feedId: `${requestId}-feed`, fenceId: `${requestId}-fence`, nodeId: link.nodeId, signal});
+		const target = findLane(snapshot, agent, machine, "machine", "stop an agent");
+		const kill = laneKill(target, requestId, {callerPaneId: caller.paneId,
+			...(target.role === "orchestrator" ? {} : {callerScope: "crew"}),
+			...(withLanesLeft === true ? {withLanesLeft} : {})});
+		const check = checkPane ?? createPaneCheck(options.environment, {
+			limit: () => AbortSignal.any([signal, AbortSignal.timeout(PANE_CHECK_MILLISECONDS)]),
+		});
+		signal.throwIfAborted();
+		const pane = await check(caller.paneId);
+		signal.throwIfAborted();
+		if (pane !== undefined) {
+			if ("cause" in pane) console.error("[cairn-mcp] pane not checked:", pane.cause);
+			return failure(pane.refusal);
+		}
+		return stopResult(await closeLaneAndReport(link.connection, kill, target.name, signal));
+	} catch (error) {
+		if (error instanceof LaneLookupError) return stopRefusal(error.message);
+		if (signal.aborted) return stopRefusal("Stop canceled before sending.");
+		console.error("[cairn-mcp] stop failed before sending:", error instanceof Error ? error.name : typeof error);
+		return stopRefusal("Stop failed before sending.");
+	} finally { link.connection.close("terminate"); }
 }
 
 type AgentSendToolInput = ReturnType<typeof agentSendToolInputSchema.parse>;
@@ -1365,6 +1422,15 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 			"A pending message is held by the host and must not be sent again; repeat only with the same text, options and id to check delivery.",
 		inputSchema: agentSendToolInputSchema,
 	}, input => sendAgentMessage(options, input));
+	registrar.registerTool("director_agent_stop", {
+		roles: ROLES,
+		hideFromOtherRoles: true,
+		title: "Stop an agent in a directed crew",
+		description: `Closes a crew agent's pane and reports what stopped. ${FOR_WHOM} Give the exact agent name and machine if needed. ` +
+			"For an orchestrator, withLanesLeft allows its lanes to keep running.",
+		inputSchema: directorAgentStopToolInputSchema,
+		annotations: {destructiveHint: true},
+	}, (input, extra) => stopCrewAgent(options, input, extra.signal, checkPane));
 	registrar.registerTool("director_role_set", {
 		roles: ROLES,
 		title: "Give an agent the role Orchestrator, or take it back",
