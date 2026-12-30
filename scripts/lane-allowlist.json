@@ -1,6 +1,13 @@
 {
   "projects": ["Source cut", "Test diet", "CI pipeline", "Guardrails", "Web V1: cross-machine control plane", "Tracked work board", "PR review loop: integrity, cost, and enforcement", "PR review service on every fleet machine", "Lanes of every kind on every machine", "Director tier", "Cairn 1.0: Reliable Fleet & Green Nightlies", "Public open-source cutover", "Plain operator terminals", "Provider settings", "Security: secrets and agent access", "Setup, uninstall and deploys", "Agent status, connections and moving lanes", "Web fleet pages, asks and alerts", "Agent profiles", "Architecture map", "Chat View: links, live hovers and its own package", "Agent setup cleanup", "Muse Code harness", "Readiness ledger", "Website, README and documentation", "Rename Cairn to Tidewaiter", "Rename Cairn to Harborwall"],
   "tickets": {
+    "CAI-7986": { "reason": "operator-request" },
+    "CAI-7987": { "reason": "operator-request" },
+    "CAI-7988": { "reason": "operator-request" },
+    "CAI-1679": { "reason": "operator-request" },
+    "CAI-1677": { "reason": "operator-request" },
+    "CAI-5633": { "reason": "operator-request" },
+    "CAI-447": { "reason": "operator-request" },
     "CAI-7964": { "reason": "operator-request" },
     "CAI-7965": { "reason": "operator-request" },
     "CAI-6482": { "reason": "operator-request" },
