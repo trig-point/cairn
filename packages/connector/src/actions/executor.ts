@@ -6878,12 +6878,12 @@ export class ActionExecutor {
 
   private checkMuseStart(payload: AgentStartActionPayload): void {
     if (payload.kind !== "muse") return;
-    if (this.platform === "win32" && payload.resumeSessionId !== undefined) {
-      throw new ActionRefusalError("unsupported-action", "Muse conversation resume is unavailable on Windows", MUSE_UNCHECKED_REFUSALS.resume);
-    }
     // Ahead of the first Herdr call: a Muse whose conversation is not read here would run with no Bypass mark.
     if (payload.permissionMode === "bypass" && !this.museRead) {
       throw new ActionRefusalError("bypass-unrecorded", `agent.start ${payload.name} refused: Muse can't run in bypass on this machine yet`);
+    }
+    if (this.platform === "win32" && payload.resumeSessionId !== undefined) {
+      throw new ActionRefusalError("unsupported-action", "Muse conversation resume is unavailable on Windows", MUSE_UNCHECKED_REFUSALS.resume);
     }
   }
 
