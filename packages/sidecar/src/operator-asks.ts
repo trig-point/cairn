@@ -83,6 +83,7 @@ export type DirectedPorts = Readonly<{
 }>;
 const designationSchema = operatorAskResultSchema.shape.result.options[4].shape.designation;
 export type DirectorDesignation = NonNullable<DirectorSnapshot["designation"]>;
+export type DirectorChange = Readonly<{ previous: DirectorDesignation | null; current: DirectorDesignation }>;
 export type AskTarget = NonNullable<StoredAsk["target"]>;
 export type DeliveryResult = Pick<OperatorAsk, "deliveryPane" | "deliveryAgent" | "deliveryReason" | "retryableDelivery" | "deliveryInputLine"> & {
   delivery: Exclude<NonNullable<OperatorAsk["delivery"]>, "sending">;
@@ -346,7 +347,7 @@ type AskDisposition = AskHandler & {
   openDatabase: () => DatabaseSync | undefined;
   openOutputs: () => DatabaseSync | undefined;
   readDirectorDesignation: () => DirectorDesignation | null;
-  onDirectorChange: (listener: () => void) => () => void;
+  onDirectorChange: (listener: (change: DirectorChange) => void) => () => void;
   readDirectedCrews: () => string[];
   /** Undefined once closed. */
   directorCrews: () => DirectorCrewStore | undefined;
@@ -399,7 +400,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
   const lifetime = new AbortController();
   const sending = new Set<string>();
   const subscribers = new Set<RouterHandlerContext>();
-  const directorListeners = new Set<() => void>();
+  const directorListeners = new Set<(change: DirectorChange) => void>();
   let db: DatabaseSync | undefined;
   let closed = !hosted;
   const store = () => db ??= openAsks(path);
@@ -536,6 +537,15 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     return { directed, crewAdds, crewRepositories: readCrewRepositories(database), knownRepositories };
   }
 
+  function notifyDirectorListeners(previous: DirectorDesignation | null, current: DirectorDesignation): void {
+    for (const listener of directorListeners) {
+      try { listener({ previous, current }); }
+      catch (error: unknown) {
+        delivery?.onError(new Error("Director change listener failed", { cause: error }));
+      }
+    }
+  }
+
   function handleDirector(requestId: string, operation: DirectorOperation, context: RouterHandlerContext): void {
     const fail = (code: ErrorMessage["code"], message: string) => context.send({ type: "error", requestId, code, message });
     if (closed || !isLiveOperator(context) || delivery === undefined) return fail("unauthorized", "Director designation unavailable");
@@ -550,8 +560,9 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       if (selected === undefined) return fail("not-found", "Director candidate unavailable");
       const saved = writeDesignation(database, selected, operation.expected);
       if (saved === undefined) return fail("validation-failed", "Director changed, reload");
+      const previous = designation;
       designation = saved;
-      for (const listener of directorListeners) listener();
+      notifyDirectorListeners(previous, saved);
     }
     const refused = applyCrewChange(database, operation);
     if (refused !== undefined) return fail("validation-failed", refused);
@@ -791,7 +802,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     }
   },
     onDirectorChange: listener => { directorListeners.add(listener); return () => { directorListeners.delete(listener); }; },
-    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
+    disconnect: context => { subscribers.delete(context); }, openDatabase: () => closed ? undefined : store(), openOutputs: () => closed ? undefined : outputStore(), readDirectorDesignation: () => closed ? null : readDesignation(store()), readDirectedCrews: () => closed ? [] : readDirectedCrews(), directorCrews, postInboxAsk, postDecisionAsk, openStartupAsks, readStartupAskWords, postStartupAsk, postCommandAsk, postRoleFaultAsk, openRoleFaultAsks, postPressAsk, replaceRoleFaultAsk, endRoleFaults, isRoleFaultOver, openAskIds, withdrawCommandAsk, withdrawStartupAsk, moveStartupAsk, rewordStartupAsk, close() { clearInterval(retryReceipts); closed = true; subscribers.clear(); directorListeners.clear(); lifetime.abort(); db?.close(); db = undefined; outputs?.close(); outputs = undefined; }, handle(request, context) {
     const { operation } = request;
     if (operation.action === "get-director" || operation.action === "set-director" || operation.action === "set-directed"
       || operation.action === "set-crew-repositories") return handleDirector(request.requestId, operation, context);

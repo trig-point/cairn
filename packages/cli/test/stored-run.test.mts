@@ -5,6 +5,7 @@ import test from "node:test";
 import { panelRunInput } from "@cairn/contract/review-history-tools";
 import type { PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
 import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
+import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { runReviewPanelCommand } from "../src/review-panel/command.ts";
 import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
 import { type HistoryAsk } from "../src/review-request.ts";
@@ -310,4 +311,26 @@ void test("a verdict from an observer alone still exits 0", posix, async context
   assert.equal(envelope.verdictSeatCount, 0);
   assert.equal(result.exitCode, 0);
   assert.doesNotMatch(fixture.errors.join(""), /^No reviewer gave a verdict\.$/mu);
+});
+
+void test("cairn review-panel stores pullRequest only when --pr is passed and validates --pr and --pr-repo", posix, async context => {
+  const baseArgs = ["--prompt-file", "focus.md", "--request-id", "pr-options-check", "--include", "codex-gpt-6.2-sol"];
+  assert.throws(() => parseReviewPanelOptions([...baseArgs, "--pr", "0"]), /--pr must be the pull request's number/u);
+  assert.throws(() => parseReviewPanelOptions([...baseArgs, "--pr", "abc"]), /--pr must be the pull request's number/u);
+  assert.throws(() => parseReviewPanelOptions([...baseArgs, "--pr-repo", "owner/repo"]), /--pr-repo requires --pr/u);
+  assert.throws(() => parseReviewPanelOptions([...baseArgs, "--pr", "12", "--pr-repo", "not-a-repo"]), /--pr-repo must be owner\/name/u);
+
+  const fixture = await storedRunFixture(context);
+  assert.equal((await fixture.run("no-pr-run")).exitCode, 0);
+  assert.equal(fixture.sent[0]!.arguments.pullRequest, undefined);
+
+  assert.equal((await fixture.run("with-pr-run", "--pr", "42")).exitCode, 0);
+  assert.deepEqual(fixture.sent[1]!.arguments.pullRequest, { repository: "owner/repo", number: 42 });
+
+  assert.equal((await fixture.run("with-pr-repo-run", "--pr", "42", "--pr-repo", "Owner/Other")).exitCode, 0);
+  assert.deepEqual(fixture.sent[2]!.arguments.pullRequest, { repository: "owner/other", number: 42 });
+
+  fixture.errors.length = 0;
+  assert.equal((await fixture.run("with-pr-run", "--pr", "43")).exitCode, 2);
+  assert.match(fixture.errors.join(""), /Request ID was used for a different review/u);
 });

@@ -64,7 +64,7 @@ Work on the gateway machine. If the installer made `codex-lb-operator.json`, sta
 4. In the Cairn config on the host, set `codex` in the `providerUsage` block of `sidecar` to `{"mode":"managed"}`.
 5. Restart the Cairn connector on the gateway machine and the sidecar on the host. Restarting the connector cuts running turns.
 
-Then open Settings, Providers, signed in through Cloudflare Access.
+Then open Settings, Providers, signed in to Cairn at its localhost or public address.
 
 ## What you see
 

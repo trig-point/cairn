@@ -211,17 +211,21 @@ export const gaveAnswer = (seat: Readonly<{ status: string }>) => seat.status ==
 /** Whether a run gave a review that a recorded round has to judge. */
 export const gaveReview = (run: Pick<CountRun, "seats">) => run.seats.some(gaveAnswer);
 
+/** Runs that gave a review and are named by no active recorded round. */
+export function unrecordedRunsOf<Run extends CountKey & Pick<CountRun, "seats">>(
+  runs: readonly Run[], rounds: readonly Pick<CountRound, "runs">[],
+): Run[] {
+  const judged = new Set(rounds.flatMap((round) => round.runs.map(keyOf)));
+  return runs.filter((run) => gaveReview(run) && !judged.has(keyOf(run)));
+}
+
 /** What the recorded rounds say about the runs: a critical finding, or what was never judged. */
 function findingsOf(runs: readonly CountRun[], rounds: readonly CountRound[]) {
-  const counted = new Set(runs.map(keyOf));
-  const named = rounds.filter((round) => round.runs.some((run) => counted.has(keyOf(run))));
-  const judged = new Set(named.flatMap((round) => round.runs.map(keyOf)));
   // Which runs are judged comes from the names; what any round of the commit says about findings counts.
   const open = rounds.flatMap((round) => round.findings ?? [])
     .filter(({ assessment }) => assessment !== "false_positive" && assessment !== "hallucination");
   // A review whose verdict is dropped can still hold a critical finding.
-  const unrecordedRuns = runs.filter((run) => gaveReview(run) && !judged.has(keyOf(run)))
-    .map(({ machine, runId }) => ({ machine, runId }));
+  const unrecordedRuns = unrecordedRunsOf(runs, rounds).map(({ machine, runId }) => ({ machine, runId }));
   return {
     unrecordedRuns,
     critical: open.some(({ critical }) => critical === true),

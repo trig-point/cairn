@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp } from "@cairn/contract";
+import { GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITHUB_WEB_ORIGIN, type GitHubApp,
+  GITHUB_ACCESS_PATH, GITHUB_ACCESS_REVISION_HEADER, GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID, LINEAR_CONNECTIONS_PATH,
+  LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH } from "@cairn/contract";
 import { WEB_CONTENT_SECURITY_POLICY, WEB_REFERRER_POLICY } from "@cairn/contract/web-content-policy";
 import { chromium, type Route, type WebSocketRoute } from "playwright";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
+import { LOCAL_SIGN_IN_STORAGE_KEY } from "../src/features/transport/localSignIn.ts";
+import { webConfig } from "../src/app/config.ts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
 
 const ORIGIN = `https://${["cairn", "test"].join(".")}`;
+const LOCAL = "http://localhost:4319";
 const ELSEWHERE = `https://${["elsewhere", "test"].join(".")}/new`;
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const TYPES = new Map([[".js", "text/javascript"], [".css", "text/css"], [".svg", "image/svg+xml"], [".png", "image/png"]]);
@@ -37,17 +43,60 @@ async function servePage(route: Route, path: string): Promise<void> {
 }
 
 /** The built app over HTTPS with the host's own page headers, a scripted host and a GitHub that only records. */
-async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean }) {
+async function open(context: TestContext, host: { apps: GitHubApp[]; action?: string; finishes?: Answer[]; statusFails?: boolean; holdsFirstList?: boolean; unreadable?: GitHubApp["kind"][]; githubStays?: boolean; local?: "person" | "passphrase" | "refused" }) {
   const browser = await chromium.launch();
   context.after(() => browser.close());
   const tab = await browser.newPage();
+  const origin = host.local === undefined ? ORIGIN : LOCAL;
+  const signIn = randomUUID();
+  if (host.local !== undefined) await tab.addInitScript(({ signIn, signInKey, tokenKey, passphrase }) => {
+    if (passphrase) sessionStorage.setItem(tokenKey, signIn);
+    else localStorage.setItem(signInKey, signIn);
+  }, { signIn, signInKey: LOCAL_SIGN_IN_STORAGE_KEY, tokenKey: webConfig.authTokenStorageKey, passphrase: host.local === "passphrase" });
+  const reads: string[] = [];
+  const tokenWrites: { signed: boolean; authorization: boolean; origin: string | undefined }[] = [];
+
   const posts: { origin: string | undefined; authorization: string | undefined; body: Record<string, unknown> }[] = [];
   const forms: { url: string; method: string; body: string }[] = [];
   const violations: string[] = [];
   const logs: string[] = [];
   let socket: WebSocketRoute | undefined;
   let answerFirstList: (() => Promise<void>) | undefined;
+  const firstListReleased = Promise.withResolvers<void>();
   tab.on("console", (message) => { if (message.text().includes("form-action")) violations.push(message.text()); else logs.push(message.text()); });
+  function serveLocal(route: Route, path: string, mode: NonNullable<typeof host.local>): Promise<void> | undefined {
+    const request = route.request();
+    const json = (status: number, body: object) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    if (path === LOCAL_SIGN_IN_PATH) {
+      return json(200, { mode: mode === "passphrase" ? "passphrase" : "local", person: mode !== "passphrase" });
+    }
+    if ([GITHUB_ACCESS_PATH, GITHUB_APPS_PATH, LINEAR_CONNECTIONS_PATH,
+      PROVIDER_ACCOUNTS_PATH, PROVIDER_KEYS_PATH, PROVIDER_ENDPOINTS_PATH].includes(path)) {
+      reads.push(path);
+      if (mode === "refused") return json(403, { error: "Operator sign-in required" });
+      if (path === GITHUB_ACCESS_PATH) {
+        const writing = request.method() === "POST";
+        if (writing) {
+          return request.allHeaders().then(headers => {
+            tokenWrites.push({ signed: headers[LOCAL_SIGN_IN_HEADER] === signIn, authorization: headers.authorization !== undefined, origin: headers.origin });
+            return route.fulfill({ json: { rows: [{ owner: "example", expiresAt: null, status: "readable" }] },
+              headers: { [GITHUB_ACCESS_REVISION_HEADER]: "revision" } });
+          });
+        }
+        return route.fulfill({ json: { rows: [] },
+          headers: { [GITHUB_ACCESS_REVISION_HEADER]: "revision" } });
+      }
+      if (path === LINEAR_CONNECTIONS_PATH) return json(200, {
+        rows: [{ name: "work", workspace: "example", source: "settings", checkedAt: null, webhook: "none" }], writable: true,
+      });
+      if (path === PROVIDER_ACCOUNTS_PATH) return json(200, {
+        status: "available", observedAt: "2026-01-01T00:00:00.000Z", accounts: [],
+      });
+      if (path === PROVIDER_KEYS_PATH) return json(200, { status: "paid", names: ["work"] });
+      if (path === PROVIDER_ENDPOINTS_PATH) return json(200, { status: "available", endpoints: [] });
+    }
+    return undefined;
+  }
   await tab.routeWebSocket(/./u, (route) => { socket = route; });
   await tab.route(`${GITHUB_WEB_ORIGIN}/**`, async (route) => {
     forms.push({ url: route.request().url(), method: route.request().method(), body: route.request().postData() ?? "" });
@@ -55,10 +104,12 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     if (host.githubStays === true) return route.fulfill({ status: 204 });
     await route.fulfill({ contentType: "text/html", body: "<!doctype html><title>Create GitHub App</title>" });
   });
-  await tab.route(`${ORIGIN}/**`, async (route) => {
+  await tab.route(`${origin}/**`, async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     const json = (status: number, body: object) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
+    const local = host.local === undefined ? undefined : serveLocal(route, path, host.local);
+    if (local !== undefined) return local;
     if (path === GITHUB_APP_STATUS_PATH) {
       // As the real host: it has no key to ask GitHub about the workflow app.
       const statuses = host.apps.map(({ kind, appId }) => kind === "checks" ? { appId, status: "selected", url: page } : { appId, status: "unverified", url: pushPage });
@@ -82,9 +133,11 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
       if (answer.status === 200 || answer.saves === true) host.apps = [...host.apps.filter(({ appId }) => appId !== saved.appId), saved];
       await json(answer.status, answer.body);
       if (answerFirstList === undefined) return;
-      // Two frames, so the page has acted on the save's answer. A read it gave up on refuses a late one.
-      await tab.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-      return answerFirstList().catch((error: unknown) => context.diagnostic(`first list read was given up: ${String(error)}`));
+      // A read the page gave up on can refuse the late answer.
+      await tab.getByText(saved.name, { exact: true }).waitFor();
+      await answerFirstList().catch((error: unknown) => context.diagnostic(`first list read was given up: ${String(error)}`));
+      firstListReleased.resolve();
+      return;
     }
     return servePage(route, path);
   });
@@ -108,10 +161,93 @@ async function open(context: TestContext, host: { apps: GitHubApp[]; action?: st
     await section.getByText("No GitHub apps").waitFor();
   };
   const finishes = () => posts.filter(({ body }) => body.operation === "finish").length;
-  return { tab, section, create, form, row, posts, forms, violations, logs, signInAgain, remove, finishes };
+  return { tab, section, create, form, row, posts, forms, violations, logs, signInAgain, remove, finishes, reads, tokenWrites, firstListReleased: firstListReleased.promise };
 }
 
 const back = `${ORIGIN}/settings?code=made-up&state=mark`;
+
+void test("localhost Settings shows credential controls and saves with the sign-in header", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, form, section, tokenWrites, remove } = await open(context, { apps: [pushApp], local: "person" });
+  await tab.goto(`${LOCAL}/settings`);
+  const access = tab.locator(`#${GITHUB_ACCESS_SECTION_ID}`);
+  await access.getByRole("button", { name: "Add organization" }).click();
+  await access.getByLabel("GitHub owner").fill("example");
+  await access.getByLabel("Fine-grained token").fill(randomUUID());
+  await access.getByRole("button", { name: "Save", exact: true }).click();
+  await access.getByText("Saved", { exact: true }).waitFor();
+  assert.deepEqual(tokenWrites, [{ signed: true, authorization: false, origin: LOCAL }]);
+
+  await section.getByText(pushApp.name, { exact: true }).waitFor();
+  assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isEnabled(), true);
+  await section.getByText("Needs a web address", { exact: true }).waitFor();
+  assert.equal(await form(PUSH).count(), 0);
+  await remove();
+  const linear = tab.locator(`#${LINEAR_ACCESS_SECTION_ID}`);
+  await linear.getByRole("button", { name: "Add workspace" }).waitFor();
+  await linear.getByText("Needs a web address", { exact: true }).waitFor();
+  assert.equal(await linear.getByRole("button", { name: /Set up Linear updates/ }).count(), 0);
+  const providers = tab.getByRole("region", { name: "Providers", exact: true });
+  await providers.getByRole("button", { name: "Add account", exact: true }).first().waitFor();
+  await providers.getByText("No endpoints", { exact: true }).waitFor();
+  await providers.getByRole("region", { name: "Gemini accounts", exact: true }).waitFor();
+  await providers.getByRole("region", { name: "Paid key", exact: true }).first().waitFor();
+});
+
+void test("Settings asks for a person with only the passphrase", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, reads } = await open(context, { apps: [], local: "passphrase" });
+  await tab.goto(`${LOCAL}/settings`);
+  for (const name of ["GitHub access", "GitHub apps", "Linear access", "Providers"]) {
+    await tab.getByRole("region", { name, exact: true }).getByText("Open this page at its public address", { exact: true }).waitFor();
+  }
+  assert.deepEqual(reads, []);
+});
+
+void test("a localhost person sees refused Settings lists", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { tab, form } = await open(context, { apps: [], local: "refused" });
+  await tab.goto(`${LOCAL}/settings`);
+  for (const name of ["GitHub access", "GitHub apps", "Linear access"]) {
+    await tab.getByRole("region", { name, exact: true }).getByText("Operator sign-in required", { exact: true }).waitFor();
+  }
+  assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isDisabled(), true);
+  await tab.getByRole("region", { name: "Endpoints", exact: true }).getByText("Request refused", { exact: true }).waitFor();
+  await tab.getByRole("region", { name: "Gemini accounts", exact: true }).getByText(/request refused/u).waitFor();
+  for (const kind of ["claude", "codex", "gemini"]) {
+    await tab.locator(`section[aria-labelledby="${kind}-keys-heading"]`).getByText("request refused", { exact: true }).waitFor();
+  }
+});
+
+void test("a failed credential reload shows the save notice first", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { tab } = await open(context, { apps: [app], local: "person" });
+  const cases = [
+    { title: "GitHub access", path: GITHUB_ACCESS_PATH, error: "GitHub access save unconfirmed", notice: "Save unconfirmed" },
+    { title: "GitHub apps", path: GITHUB_APPS_PATH, error: "GitHub app not removed", notice: "GitHub app not removed" },
+    { title: "Linear access", path: LINEAR_CONNECTIONS_PATH, error: "Linear connection save unconfirmed", notice: "Save unconfirmed" },
+  ];
+  for (const { path, error } of cases) {
+    let sent = false;
+    await tab.route(LOCAL + path, async route => {
+      if (route.request().method() === "POST") {
+        sent = true;
+        return route.fulfill({ status: 503, json: { error } });
+      }
+      if (sent) return route.fulfill({ status: 403, json: { error: "Operator sign-in required" } });
+      if (path !== GITHUB_ACCESS_PATH) return route.fallback();
+      return route.fulfill({ headers: { [GITHUB_ACCESS_REVISION_HEADER]: "revision" },
+        json: { rows: [{ owner: "example", expiresAt: null, status: "readable" }] } });
+    });
+  }
+  await tab.goto(`${LOCAL}/settings`);
+  for (const { title, notice } of cases) {
+    const section = tab.getByRole("region", { name: title, exact: true });
+    await section.getByRole("button", { name: "Remove", exact: true }).click();
+    await section.getByRole("button", { name: "Confirm removal" }).click();
+    await section.getByText(notice, { exact: true }).waitFor();
+    await section.getByRole("button", { name: "Reload" }).click();
+    await section.getByText("Operator sign-in required", { exact: true }).waitFor();
+    const notices = section.getByRole("status").filter({ hasText: /^(Save unconfirmed|GitHub app not removed|Operator sign-in required)$/u });
+    assert.deepEqual(await notices.allTextContents(), [notice, "Operator sign-in required"], title);
+  }
+});
 
 void test("a fresh install without a token offers a new GitHub app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { tab, section, create, posts, forms } = await open(context, { apps: [] });
@@ -362,19 +498,21 @@ void test("a lost answer's note ends with its removed app", { timeout: WEB_TEST_
   removedAppEndsNote(context, { status: 500, body: {}, saves: true }, "The app may already exist on GitHub"));
 
 void test("a list read that started before the save does not hide the saved app", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { tab, section } = await open(context, { apps: [], finishes: [{ status: 200, body: { app } }], holdsFirstList: true });
-  await tab.goto(back);
+  const { tab, section, firstListReleased } = await open(context, { apps: [], finishes: [{ status: 200, body: { app } }], holdsFirstList: true, local: "person" });
+  await tab.goto(back.replace(ORIGIN, LOCAL));
   await section.getByText("GitHub app saved").waitFor();
-  await section.getByText(app.name).waitFor();
+  await firstListReleased;
   assert.equal(await section.getByText(app.name).count(), 1);
   assert.equal(await section.getByText("No GitHub apps").count(), 0);
 });
 
 void test("a list with an unreadable vault says so instead of having no apps", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { tab, section } = await open(context, { apps: [], unreadable: ["checks"] });
+  const { tab, section, form } = await open(context, { apps: [], unreadable: ["checks"] });
   await tab.goto(`${ORIGIN}/settings`);
   const said = section.getByRole("status").filter({ hasText: "GitHub app credential store unavailable" });
   await said.getByText(CHECKS).waitFor();
   assert.equal(await said.getByText(PUSH).count(), 0);
   assert.equal(await section.getByText("No GitHub apps").count(), 0);
+  assert.equal(await form(CHECKS).getByRole("button", { name: "Create GitHub app" }).isDisabled(), true);
+  assert.equal(await form(PUSH).getByRole("button", { name: "Create GitHub app" }).isEnabled(), true);
 });

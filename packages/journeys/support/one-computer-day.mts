@@ -129,7 +129,7 @@ export const workLimit = (day: AbortSignal, ceiling = COMMAND_CEILING_MS) => () 
 
 type KeySave = Readonly<{ url: string; origin: string; assertion: string; key: string; signal: AbortSignal }>;
 
-/** Saves the key through the route behind Settings. The page saves over HTTPS only, and the run's page is loopback HTTP. */
+/** Uses the fixture's Access assertion and configured origin to save the key through Settings. */
 export async function saveGitHubKey({ url, origin, assertion, key, signal }: KeySave, send: typeof fetch = fetch): Promise<void> {
   const headers = { "cf-access-jwt-assertion": assertion, origin };
   const listed = await send(`${url}${GITHUB_ACCESS_PATH}`, { headers, signal });

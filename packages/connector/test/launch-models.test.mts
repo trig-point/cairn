@@ -615,3 +615,71 @@ void test("muse models are listed once the gateway serves them, and absent while
   }
   assert.equal(timer.countDelay(agyIntervalMs), 0);
 });
+
+void test("gemini-helium leads the reported Gemini catalog only when the gateway offers it and agy is present", async () => {
+  const timer = new ManualTimer();
+  const capture = readFileSync(new URL("./fixtures/agy-models.tsv", import.meta.url), "utf8");
+  const expectedAgyCatalog = [
+    "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium", "gemini-4-neon-low",
+    "gemini-4-carbon-high", "gemini-4-carbon-medium", "gemini-4-carbon-low",
+    "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low",
+    "gemini-4-argon-high", "gemini-4-argon-medium", "gemini-4-argon-low",
+    "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low",
+    "gemini-3.7-flash-high", "gemini-3.7-flash-medium", "gemini-3.7-flash-low",
+    "gemini-3.6-flash-high", "gemini-3.6-flash-medium", "gemini-3.6-flash-low",
+    "gemini-3.1-pro-high", "gemini-3.1-pro-low",
+  ];
+  const expectedGatewayCatalog = [
+    "gemini-helium",
+    "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-4-neon-medium", "gemini-4-neon-low",
+    "gemini-4-hydrogen", "gemini-3.8-flash",
+  ];
+  let offersHelium = true;
+  const responses = [
+    { kind: "exited", code: 0, stdout: capture },
+    { kind: "exited", code: 0, stdout: `${capture}\ngemini-helium\tGemini Helium\n` },
+    { kind: "spawn-error", code: "ENOENT", message: "spawn agy ENOENT" },
+  ] as const;
+  const pending = [...responses];
+  const probe = new LaunchModelProbe({
+    agyRefreshTimer: timer,
+    runCodex: () => Promise.resolve({ kind: "missing", reason: "test" }),
+    agy: {
+      platform: "linux",
+      run: () => Promise.resolve(pending.shift() ?? responses[2]),
+    },
+    geminiOffersHelium: () => offersHelium,
+    onDiagnostic: () => undefined,
+  });
+  try {
+    await probe.refresh();
+    assert.deepEqual(probe.reading().gemini, expectedGatewayCatalog);
+    assert.deepEqual(await probe.freshGeminiModels(), expectedAgyCatalog);
+
+    offersHelium = false;
+    assert.deepEqual(probe.reading().gemini, expectedAgyCatalog);
+    assert.equal(probe.reading().gemini?.includes("gemini-helium"), false);
+
+    offersHelium = true;
+    timer.runDelay(agyIntervalMs);
+    await probe.refresh();
+    assert.deepEqual(probe.reading().gemini, expectedGatewayCatalog);
+
+    timer.runDelay(agyIntervalMs);
+    await probe.refresh();
+    assert.equal(probe.reading().gemini, undefined);
+  } finally {
+    probe.stop();
+  }
+});
+
+void test("geminiGatewayOffersHelium requires both a gateway start route and a configured Gemini gateway report", async () => {
+  const { geminiGatewayOffersHelium } = await import("../src/launch-models.ts");
+  const configured = { route: "configured", label: "Gemini gateway" } as const;
+  const unusable = { route: "unusable", reason: "missing-route-key" } as const;
+  assert.equal(geminiGatewayOffersHelium({ route: "gateway" }, configured), true);
+  assert.equal(geminiGatewayOffersHelium({ route: "own-sign-in" }, configured), false);
+  assert.equal(geminiGatewayOffersHelium({ route: "refused", reason: "record-unreadable" }, configured), false);
+  assert.equal(geminiGatewayOffersHelium({ route: "gateway" }, unusable), false);
+  assert.equal(geminiGatewayOffersHelium({ route: "gateway" }, undefined), false);
+});

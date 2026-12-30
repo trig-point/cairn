@@ -24,6 +24,12 @@ export async function savesFromPage(request: IncomingMessage, configured: readon
   return identity.kind === "identity" && identity.operatorAccess !== undefined && isLiveOperator({ operatorAccess: identity.operatorAccess });
 }
 
+/** A local host takes credential changes only at the address it actually serves. */
+export async function savesCredentialsFromPage(request: IncomingMessage, configured: readonly string[], verifier: AccessAssertionVerifier | undefined): Promise<boolean> {
+  const allowed = verifier?.localSignIn !== true && request.headers.origin?.startsWith("https://") === true ? configured : [];
+  return await savesFromPage(request, allowed, verifier);
+}
+
 export function bearerMatches(header: string | undefined, token: string): boolean {
   if (header === undefined || token === "") return false;
   const digest = (value: string) => createHash("sha256").update(value).digest();
@@ -93,8 +99,7 @@ async function runSettingsRoute<Change>(request: IncomingMessage, response: Serv
   const vault = route.vault;
   if (vault === undefined) return replySettings(response, 405, { error: `${route.label} settings are read-only on this host` });
 
-  const configured = request.headers.origin?.startsWith("https://") === true ? route.config.allowedOrigins : [];
-  if (request.method !== "POST" || !await savesFromPage(request, configured, verifier)) return replySettings(response, 403, { error: `${route.label} settings request refused` });
+  if (request.method !== "POST" || !await savesCredentialsFromPage(request, route.config.allowedOrigins, verifier)) return replySettings(response, 403, { error: `${route.label} settings request refused` });
   const busy = { error: `Another ${route.label} save is in progress` };
   if (route.state.saving) return replySettings(response, 409, busy);
   route.state.saving = true;

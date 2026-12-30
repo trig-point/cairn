@@ -129,9 +129,12 @@ void test("lane start --one-shot is refused where the lane could never be closed
 });
 
 void test("lane start --orchestrator accepts Muse and refuses resume and one-shot", () => {
-  const muse = ["start", "muse-lead", "--machine", "member", "--kind", "muse", "--cwd", "/work", "--brief", "brief.md",
-    "--model", "muse-wonder-full-1.0", "--effort", "high", "--standalone", "--orchestrator"];
-  assert.partialDeepStrictEqual(parseLaneStartArguments(muse), { kind: "muse", name: "muse-lead", orchestrator: true });
+  const museBase = ["start", "muse-lead", "--machine", "member", "--kind", "muse", "--cwd", "/work", "--brief", "brief.md"];
+  const museWonder = [...museBase, "--model", "muse-wonder-full-1.0", "--effort", "high", "--standalone", "--orchestrator"];
+  assert.partialDeepStrictEqual(parseLaneStartArguments(museWonder), { kind: "muse", name: "muse-lead", orchestrator: true });
+  const museEmber = [...museBase, "--model", "muse-ember-1.1", "--effort", "max", "--standalone", "--orchestrator"];
+  assert.partialDeepStrictEqual(parseLaneStartArguments(museEmber),
+    { kind: "muse", name: "muse-lead", model: "muse-ember-1.1", effort: "max", orchestrator: true });
   const sessionId = "11111111-1111-4111-8111-111111111111";
   assert.throws(() => parseLaneStartArguments([...flags, "--resume", sessionId, "--orchestrator"]),
     { message: "a resume cannot start an orchestrator" });

@@ -176,7 +176,8 @@ export const repoAnswer = (state: "nobody" | "worker" | "not-known", reason?: st
   ({ kind: "answer" as const, repository: "owner/repo", number: 5, state, agents: [], ...reason === undefined ? {} : { reason } });
 
 export function approachArgs(file: string, id: string) {
-  return ["--mode", "approach", "--prompt-file", file, "--request-id", id, "--ticket", "CAI-4327", "--round", "R1", "--include", "muse-wonder"];
+  // Test contract corrected because: the Muse approach seat ID is now muse-ember.
+  return ["--mode", "approach", "--prompt-file", file, "--request-id", id, "--ticket", "CAI-4327", "--round", "R1", "--include", "muse-ember"];
 }
 
 // The handoff files the credential owner publishes: the header, and a receipt that stamps it and its folder.

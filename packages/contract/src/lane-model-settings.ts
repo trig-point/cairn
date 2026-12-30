@@ -84,18 +84,18 @@ export const DEFAULT_LANE_MODEL_SETTINGS: LaneModelSettings = laneModelSettingsS
   providers: {
     claude: {
       steps: [
-        { model: "claude-sonnet-5-6", effort: "low" }, { model: "claude-sonnet-5-6", effort: "medium" },
         { model: "claude-opus-5-6", effort: "low" }, { model: "claude-opus-5-6", effort: "medium" },
         { model: "claude-opus-5-6", effort: "high" }, { model: "claude-opus-5-6", effort: "xhigh" },
       ],
-      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 4 }, workerRetryThrough: 5,
+      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 2 }, workerRetryThrough: 3,
     },
     codex: {
       steps: [
-        { model: "gpt-6.2-sol", effort: "low" }, { model: "gpt-6.2-sol", effort: "medium" },
+        { model: "gpt-6.1-terra", effort: "high" }, { model: "gpt-6.1-terra", effort: "xhigh" },
+        { model: "gpt-6.2-sol", effort: "medium" },
         { model: "gpt-6.2-sol", effort: "high" }, { model: "gpt-6.2-sol", effort: "xhigh" }, { model: "gpt-6.2-sol", effort: "max" },
       ],
-      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 2 }, workerRetryThrough: 4,
+      starts: { helper: 0, normal: 1, hard: 2, orchestrator: 3 }, workerRetryThrough: 5,
     },
     gemini: {
       steps: [
@@ -106,9 +106,12 @@ export const DEFAULT_LANE_MODEL_SETTINGS: LaneModelSettings = laneModelSettingsS
       starts: { helper: 2, normal: 3, hard: 4, orchestrator: 5 }, workerRetryThrough: 4,
     },
     muse: {
-      steps: [{ model: "muse-wonder-full-1.0", effort: "high" }],
-      starts: { helper: 0, normal: 0, hard: 0, orchestrator: 0 }, workerRetryThrough: 0,
+      steps: [
+        { model: "muse-ember-1.1", effort: "high" }, { model: "muse-ember-1.1", effort: "xhigh" },
+        { model: "muse-ember-1.1", effort: "max" },
+      ],
+      starts: { helper: 0, normal: 2, hard: 2, orchestrator: 2 }, workerRetryThrough: 2,
     },
   },
-  newLanes: { providers: ["codex", "claude", "gemini", "muse"] },
+  newLanes: { providers: ["muse", "codex", "gemini", "claude"] },
 });

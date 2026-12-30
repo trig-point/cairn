@@ -31,8 +31,8 @@ export function CredentialSection({ id, title, add, children }: {
   );
 }
 
-export function HttpsOnlySection({ id, title }: { readonly id: string; readonly title: string }): React.JSX.Element {
-  return <CredentialSection id={id} title={title}><p className="m-0 text-ink-2">Open Settings over HTTPS</p></CredentialSection>;
+export function CredentialSignIn({ id, title, notice }: { readonly id: string; readonly title: string; readonly notice: string }): React.JSX.Element {
+  return <CredentialSection id={id} title={title}><p className="m-0 text-ink-2">{notice}</p></CredentialSection>;
 }
 
 /** One saved change at a time; a success replaces the listing with the reply and closes the editor and removal. */
@@ -46,7 +46,7 @@ export function useCredentialChanges<View, Editing, Removing>({ queryKey, known,
   const [notice, setNotice] = useState<string>();
 
   async function save(removal: boolean, send: () => Promise<View>): Promise<void> {
-    if (window.location.protocol !== "https:" || pending) return;
+    if (pending) return;
     setPending(true);
     setNotice(undefined);
     try {
@@ -68,8 +68,7 @@ export function useCredentialChanges<View, Editing, Removing>({ queryKey, known,
 
   /** An unconfirmed save keeps its notice and the lock on every action until a refetch succeeds. */
   async function reloadListing(refetch: () => Promise<Readonly<{ isSuccess: boolean }>>): Promise<void> {
-    if (notice !== SAVE_UNCONFIRMED) setNotice(undefined);
-    if ((await refetch()).isSuccess) setNotice(current => current === SAVE_UNCONFIRMED ? undefined : current);
+    if ((await refetch()).isSuccess) setNotice(current => current === notice ? undefined : current);
   }
 
   return { editor, setEditor, removing, setRemoving, pending, locked: pending || notice === SAVE_UNCONFIRMED, notice, setNotice, save, reloadListing };
@@ -106,15 +105,20 @@ export function EditorButtons({ pending, onCancel }: { readonly pending: boolean
 }
 
 /** The notice line, with Reload after anything but a save or a removal. */
-export function ChangeNotice({ notice, pending, onReload }: { readonly notice: string | undefined; readonly pending: boolean; readonly onReload: () => void }): React.JSX.Element | null {
-  if (notice === undefined) return null;
+export function ChangeNotice({ notice, listNotice, pending, onReload }: { readonly notice: string | undefined; readonly listNotice?: string | undefined; readonly pending: boolean; readonly onReload: () => void }): React.JSX.Element | null {
+  if (notice === undefined && listNotice === undefined) return null;
   return (
     <>
-      <p className="m-0 min-w-0 break-words text-step--1 text-ink-2" role="status">{notice}</p>
+      {notice === undefined ? null : <NoticeLine text={notice} />}
+      {listNotice === undefined || listNotice === notice ? null : <NoticeLine text={listNotice} />}
       {notice === SAVE_UNCONFIRMED ? <p className="m-0 text-step--1 text-ink-2">{RELOAD_BEFORE_SAVING}</p> : null}
-      {notice === "Saved" || notice === "Removed" ? null : (
+      {listNotice === undefined && (notice === "Saved" || notice === "Removed") ? null : (
         <Button type="button" variant="outline" className="w-fit" disabled={pending} onClick={onReload}>Reload</Button>
       )}
     </>
   );
+}
+
+function NoticeLine({ text }: { readonly text: string }): React.JSX.Element {
+  return <p className="m-0 min-w-0 break-words text-step--1 text-ink-2" role="status">{text}</p>;
 }

@@ -380,9 +380,10 @@ void test("a Windows approach round stores what its reviewer answered and ends n
     during.push(readdirSync(reviewSeatScratchRoot()));
     return reply;
   });
-  const viewed = await run("approach-view", "qwen3.8,muse-wonder", repository);
+  // Test contract corrected because: the Muse approach seat ID is now muse-ember.
+  const viewed = await run("approach-view", "qwen3.8,muse-ember", repository);
   assert.deepEqual([viewed.exitCode, viewed.stored], [0, [{ complete: true,
-    seats: [{ seatId: "muse-wonder", noWord: "unavailable" }, { seatId: "qwen3.8", word: "APPROVE" }] }]], viewed.answers.join("\n"));
+    seats: [{ seatId: "muse-ember", noWord: "unavailable" }, { seatId: "qwen3.8", word: "APPROVE" }] }]], viewed.answers.join("\n"));
   assert.match(viewed.answers[0]!, /^SEAT_STATUS: UNAVAILABLE Muse approach seats are unavailable on Windows$/mu);
   assert.ok(during[0]!.some(name => name.startsWith(`${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`)), during[0]!.join());
   assert.deepEqual(left(), { places: 0, scratch: [] });
@@ -397,7 +398,8 @@ void test("a Windows approach round stores what its reviewer answered and ends n
 void test("a stopped Windows approach round leaves no place and no folder", windows, async context => {
   const stop = new AbortController();
   const { run, left, repository } = await approachSandbox(context, () => { stop.abort(); return undefined; });
-  const stopped = await run("approach-stopped", "qwen3.8,muse-wonder", repository, stop.signal);
+  // Test contract corrected because: the Muse approach seat ID is now muse-ember.
+  const stopped = await run("approach-stopped", "qwen3.8,muse-ember", repository, stop.signal);
   assert.equal(stopped.exitCode, 2);
   assert.equal(stop.signal.aborted, true);
   assert.deepEqual(left(), { places: 0, scratch: [] });

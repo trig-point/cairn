@@ -42,6 +42,7 @@ Repository settings also control which jobs run. `STORYBOOK_CI=off` skips the `s
 | `queue-result` | 5 | 0 | job limit 5 |
 | `windows` | 14 | 2 | 12 |
 | `coverage` | 5 | 1 | job limit 5 |
+| `test-results` | 5 | 2 | job limit 5 |
 | `route`, `ci-result`, `platform-result` | 10 | 0 | none (not test steps) |
 
 Two more limits come from the same file. Node's test runner and Vitest both take their test timeout, `testTimeoutMs` (150 seconds), from that file. A web test or a PR journey never waits on anything longer than `hangCeilingMs` (120 seconds); web tests read it from `ci/targets.json`, and the journeys hardcode 120 seconds. The nightly Playwright journeys set no test timeout. The test step in the Windows job also gives each package its own ceiling (11 minutes) so one hung package costs one row in the results table, not the whole job. macOS uses 7 minutes per package.
@@ -125,10 +126,11 @@ A red quick check is named in `ci-result`, with the note that no test job starte
 | `build-test-cli` | `@cairn/cli` is selected. It runs as two legs on separate runners: the `test` leg, in two shards on two runners, runs the CLI tests and checks their coverage reports, and the `typecheck` leg typechecks `@cairn/cli` | It is not selected |
 | `build-test-sidecar` | `@cairn/sidecar` is selected | It is not selected |
 | `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg, in two shards on two runners, runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked by their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
-| `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/`. It runs in three shards on three runners | Neither is true |
+| `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/`. It runs in four shards on four runners | Neither is true |
 | `storybook` | Every ready PR; it builds Storybook's module graph and runs only the story tests that the changed files reach. Stylesheets, assets, config and package files run every story test | `STORYBOOK_CI` is `off` |
 | `checks` | Every ready PR | `CI_PILOT` is `on` (Fast CI runs these instead). On a docs-only PR it runs only the red proofs of the config guards, the install guide command test and the secret scan |
 | `coverage` | A ready PR in full CI whose `route` passed | The PR is a draft or uses quick CI |
+| `test-results` | Route passes on a ready same-repository PR or a run on main, started by hand or by the schedule | Drafts, forks, queue bundles, manual runs off main, or a route that did not pass |
 | `windows` | Full CI touches a Windows path or a listed nightly-only test | Quick CI or no Windows path is touched |
 | `macos` | Full CI touches a macOS path. It runs in six shards even with quick CI off | Quick CI or no macOS path is touched |
 
@@ -248,3 +250,7 @@ On Windows the process guard counts the `powershell.exe` processes each test fil
 | Lint | `pnpm lint` |
 
 Set `CAIRN_TEST_SELECTION=pr` to skip the files listed in `ci/nightly-only.json` on your platform, the way the PR job does. `CAIRN_TEST_SELECTION=nightly` runs them. The real-process journeys refuse to start unless one of the two is set.
+
+Mergify Test Engine is a service outside GitHub. It receives JUnit reports containing test names, file paths, timings, failure text, and output captured from tests. The `test-results` job downloads the available reports from same-repository pull requests and CI runs on main, started by hand or by the schedule, then submits them by platform. Fork pull requests show the job as skipped.
+
+The job reports delivery by platform for the reports it received. A failed **Save test reports** step can leave a shard missing even when the platform upload succeeds. After a rerun, an earlier attempt's report can be sent if the shard did not save a new report. Check the shard's save step for that failure. If the upload job detects a delivery failure, it warns on pull requests or fails its own job on main. Test and merge-queue results are independent of delivery.
