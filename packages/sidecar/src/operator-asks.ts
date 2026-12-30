@@ -34,6 +34,7 @@ const directorSchema = askSchema.shape.directorDelivery.unwrap().extend({
   target: targetSchema.optional(), updatedAt: askSchema.shape.updatedAt,
 });
 const storedAskSchema = askSchema.extend({ owner: askSchema.shape.machine, postHash: askSchema.shape.title.regex(/^[0-9a-f]{64}$/u),
+  reviewMachine: askSchema.shape.machine.optional(),
   reviewOwner: askSchema.shape.machine.optional(),
   /** The option clicked in the answer, or null for none. An answer without the field is from before it was kept. */
   answeredOption: askSchema.shape.title.nullable().optional(),
@@ -433,6 +434,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
     for (const row of rows) {
       const ask = readAsk(row.record);
       if (pendingReviews.has(ask.id)) continue;
+      const reviewMachine = ask.reviewMachine ?? ask.machine;
       const reviewOwner = ask.reviewOwner ?? ask.owner;
       if (ask.reviewDestination === undefined || ask.reviewAnsweredAt === undefined) {
         review.onError(new Error("Pending approval has no receipt scope"));
@@ -445,7 +447,7 @@ export function operatorAskDisposition(path: string, browserOrigin: string | Ask
       const markWrite = (started: boolean) => database.prepare("UPDATE asks SET record = json_set(record, '$.reviewWriteStarted', json(?)) " +
         "WHERE id = ? AND json_extract(record, '$.reviewReceipt') = 'pending' AND json_extract(record, '$.reviewWriteStarted') = ?")
         .run(JSON.stringify(started), ask.id, Number(!started));
-      void sendReviewReceipt(review, { nodeId: ask.machine, owner: reviewOwner, destinationDigest: ask.reviewDestination },
+      void sendReviewReceipt(review, { nodeId: reviewMachine, owner: reviewOwner, destinationDigest: ask.reviewDestination },
         ask, ask.reviewAnsweredAt, lifetime.signal, ask.reviewWriteStarted !== false, () => {
           if (markWrite(true).changes !== 1) throw new Error("Review approval no longer pending");
         }).then(state => {
@@ -842,7 +844,7 @@ function claimReviewApproval(db: DatabaseSync, ask: StoredAsk, names: Repository
   if (known.some(name => claimed.get(name.toLowerCase(), scope.pr, scope.round) !== undefined)) ask.reviewReceipt = "already-approved";
 }
 
-type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; decision?: string };
+type AskAccess = { verified?: { reviewRound: NonNullable<OperatorAsk["reviewRound"]>; destinationDigest: string; reviewMachine: string; reviewOwner: string } | undefined; operator: boolean; signedIn?: boolean; machine: string | undefined; owner: string | undefined; link: string | null; delivery: AskDelivery | undefined; inboxPane?: string; host?: string; knowsMachine: KnowsMachine; repositoryNames?: (() => RepositoryNames) | undefined; stillOperator?: () => boolean; decision?: string };
 type AskFailure = Pick<ErrorMessage, "code" | "message">;
 type AskOutcome = { ask: StoredAsk; changed: boolean; attachments?: EncodedPromptAttachment[] } | AskFailure;
 type StoredAskOperation = Exclude<AskOperation, { action: "list" | "list-decisions" } | AnswerOperation | DirectorOperation>;
@@ -1088,6 +1090,16 @@ function withDecision(ask: StoredAsk, decision: StoredAsk["decision"]): AskOutco
   return storedAskSchema.safeParse(tied).success ? { ask: tied, changed: true } : { code: "validation-failed", message: "The question is too long" };
 }
 
+function reviewFields(verified: AskAccess["verified"], reviewAnswers: Extract<AskOperation, { action: "post" }>["reviewAnswers"],
+  machine: string, owner: string): Partial<StoredAsk> {
+  if (verified === undefined) return {};
+  return {
+    reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest,
+    ...(verified.reviewMachine === machine ? {} : { reviewMachine: verified.reviewMachine }),
+    ...(verified.reviewOwner === owner ? {} : { reviewOwner: verified.reviewOwner }),
+  };
+}
+
 function postAsk(db: DatabaseSync, operation: Extract<AskOperation, { action: "post" }>,
   { machine, owner, link, delivery, verified, inboxPane, knowsMachine, decision }: AskAccess, existing: StoredAsk | undefined): AskOutcome {
   const { id, crew, title, body, options, pane, ticket, reviewAnswers, command } = operation;
@@ -1113,7 +1125,7 @@ function postAsk(db: DatabaseSync, operation: Extract<AskOperation, { action: "p
     ...(command === undefined ? {} : { command }),
     // A pane-less post came through the inbox: its pane is the director's, and the text is the sender's.
     ...repositoryField(pane === undefined ? undefined : bound?.githubRepo),
-    ...(verified === undefined ? {} : { reviewRound: verified.reviewRound, reviewAnswers, reviewDestination: verified.destinationDigest }),
+    ...reviewFields(verified, reviewAnswers, machine, owner),
     status: "open", createdAt: now, updatedAt: now, answer: null, target,
     deliveryPane: target?.paneId, deliveryAgent: target?.name };
   return withDecision(ask, decision);
