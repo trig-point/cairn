@@ -37,6 +37,7 @@ export type StoredOpenPull = Readonly<{
   branch: string;
   head: string;
   base: string;
+  baseTip?: string;
   /** Null while GitHub has only ever answered UNKNOWN for this pull request. */
   conflict: OpenPullConflict | null;
   checks: readonly OpenPullCheck[];
@@ -62,6 +63,7 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS open_pulls (
   branch TEXT NOT NULL,
   head TEXT NOT NULL,
   base TEXT NOT NULL,
+  base_tip TEXT,
   conflict TEXT CHECK (conflict IN ('none', 'conflict')),
   checks TEXT NOT NULL,
   checks_complete INTEGER NOT NULL CHECK (checks_complete IN (0, 1)),
@@ -92,12 +94,13 @@ const INVALIDATE = `INSERT INTO ${MERGE_READINESS_ANSWERS_TABLE} (repository, nu
   ON CONFLICT(repository, number) DO UPDATE SET generation = generation + 1, answer = NULL, retry_at = 0, failures = 0`;
 
 const UPSERT_PULL = `INSERT INTO open_pulls
-  (repository, number, branch, head, base, conflict, checks, checks_complete, check_counts, bundle, changed_at)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  (repository, number, branch, head, base, base_tip, conflict, checks, checks_complete, check_counts, bundle, changed_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(repository, number) DO UPDATE SET
     branch = excluded.branch,
     head = excluded.head,
     base = excluded.base,
+    base_tip = excluded.base_tip,
     conflict = excluded.conflict,
     checks = excluded.checks,
     checks_complete = excluded.checks_complete,
@@ -122,7 +125,7 @@ const RECORD_FAILURE = `INSERT INTO open_pull_repositories (repository, last_goo
  * Shared opener for `.readiness.sqlite` so multiple readiness tables live in one file under one
  * version. The version is checked before writing so an unknown schema stays untouched.
  */
-export function openReadinessDatabase(path: string, schema: string, busyMs = READINESS_BUSY_MS): DatabaseSync {
+export function openReadinessDatabase(path: string, schema: string, busyMs = READINESS_BUSY_MS, migrate?: (database: DatabaseSync) => void): DatabaseSync {
   let database: DatabaseSync | undefined;
   try {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
@@ -137,6 +140,7 @@ export function openReadinessDatabase(path: string, schema: string, busyMs = REA
     opened.exec("PRAGMA journal_mode = WAL");
     const busy = writeTransaction(opened, () => {
       opened.exec(schema);
+      migrate?.(opened);
       if (version === 0) opened.exec(`PRAGMA user_version = ${READINESS_SCHEMA_VERSION}`);
     });
     if (busy !== undefined) throw new Error("the file is locked");
@@ -187,6 +191,7 @@ export class ReadinessOpenPullsStore {
           row.branch,
           row.head,
           row.base,
+          row.baseTip ?? null,
           row.conflict,
           JSON.stringify(row.checks),
           row.checksComplete ? 1 : 0,
@@ -348,7 +353,11 @@ export class ReadinessOpenPullsStore {
     if (this.#closed) return undefined;
     if (this.#database !== undefined) return this.#database;
     try {
-      this.#database = openReadinessDatabase(this.#options.path, SCHEMA, this.#options.busyMs ?? READINESS_BUSY_MS);
+      this.#database = openReadinessDatabase(this.#options.path, SCHEMA, this.#options.busyMs ?? READINESS_BUSY_MS, (database) => {
+        if (!database.prepare("SELECT name FROM pragma_table_info('open_pulls') WHERE name = 'base_tip'").get()) {
+          database.exec("ALTER TABLE open_pulls ADD COLUMN base_tip TEXT");
+        }
+      });
       this.#reported.delete("opened");
       return this.#database;
     } catch (error: unknown) {
@@ -374,6 +383,7 @@ function selectPulls(database: DatabaseSync, repository?: string): StoredOpenPul
     branch: String(row.branch),
     head: String(row.head),
     base: String(row.base),
+    ...(typeof row.base_tip === "string" && { baseTip: row.base_tip }),
     conflict: row.conflict === null ? null : String(row.conflict) as OpenPullConflict,
     checks: JSON.parse(String(row.checks)) as OpenPullCheck[],
     checksComplete: row.checks_complete === 1,

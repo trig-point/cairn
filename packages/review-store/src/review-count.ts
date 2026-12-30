@@ -8,7 +8,7 @@ import { optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, type ReviewPanelS
 import type { ReviewCountResult } from "@cairn/contract/tracked-work";
 
 /** Raise it with every change that can count the same stored runs another way. */
-const REVIEW_COUNT_VERSION = 4;
+const REVIEW_COUNT_VERSION = 5;
 
 /** `ids` keeps replaced seat IDs, so an older one counts as the same reviewer. `commit` seats read the commit, not the folder. */
 type Reviewer = Readonly<{ company: ReviewCompany; commit?: readonly string[]; folder?: readonly string[]; aside?: true }>;
@@ -53,7 +53,7 @@ export function modelName(model: string): string {
   let name = model.toLowerCase();
   if (GEMINI_HELIUM_MODELS.some(variant => variant === name)) return GEMINI_HELIUM_MODEL;
   while (mark.test(name)) name = name.replace(mark, "");
-  return name;
+  return GEMINI_HELIUM_MODELS.some(variant => variant === name) ? GEMINI_HELIUM_MODEL : name;
 }
 
 
@@ -84,6 +84,9 @@ export type ReviewCount = Readonly<{
   version: number;
   result: ReviewCountResult;
   missing: readonly string[];
+  size?: "neither" | "quick" | "full";
+  usableCount?: number;
+  fullMissing?: readonly string[];
   own: Readonly<Tally>;
   counted: Readonly<Tally>;
   reviewers: readonly Readonly<{ reviewer: string; company: ReviewCompany; models: readonly string[]; own: Word; effective: Effective;
@@ -93,6 +96,7 @@ export type ReviewCount = Readonly<{
   unrecordedRuns: readonly CountKey[];
   /** Each file that needs a reader, with who read it; an empty list is a file nobody read. */
   files: readonly Readonly<{ path: string; readers: readonly string[] }>[];
+  readFiles?: readonly string[];
   commit?: string; targetBranch?: string; mergeBase?: string;
   oneCompany?: boolean;
 }>;
@@ -105,6 +109,7 @@ export function uncounted(result: "not-recorded" | "not-read", missing: string):
 
 const needsReader = (path: string) => !harmlessPath(path, generalRiskEntries, new Set()) && !PRODUCED.test(path);
 const keyOf = ({ machine, runId }: CountKey) => JSON.stringify([machine, runId]);
+const optInReviewers = new Set([...optInReviewSeatIds].flatMap((id) => reviewerOf(id) ?? []));
 
 type Seat = CountKey & { reviewer: string; recordedReviewer: string; company: ReviewCompany; aside: boolean; model: string; word: Word; votes: boolean; read: ReadonlySet<string> };
 
@@ -136,7 +141,7 @@ function voters(seats: readonly Seat[], standing: readonly Seat[], declined: rea
     const word: Word = answers.length ? "HOLD" : "SHIP";
     const effective: Effective = answers.length && answers.every((entry) => entry !== undefined) ? "declined" : word;
     return { reviewer, company: own[0]!.company, aside: own[0]!.aside, models: [...new Set(own.map((seat) => seat.model))],
-      own: word, effective, reasons: answers.flatMap((entry) => entry?.reason ?? []), seats: own,
+      own: word, effective, reasons: answers.flatMap((entry) => entry?.reason ?? []), seats: own.map((seat) => ({ ...seat, inGroup: here.has(seat) })),
       inGroup: own.some((seat) => here.has(seat)), read: new Set(own.flatMap((seat) => here.has(seat) ? [...seat.read] : [])) };
   });
 }
@@ -146,27 +151,28 @@ type Voter = ReturnType<typeof voters>[number];
 function newestAnswers(reports: readonly CountSetUp[]) {
   const recent = [...reports]
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at) || Date.parse(left.receivedAt) - Date.parse(right.receivedAt));
-  const newest = new Map<string, { company: ReviewCompany; setUp: boolean }>();
+  const newest = new Map<string, { reviewer: string; company: ReviewCompany; setUp: boolean }>();
   for (const report of recent) {
     // One reviewer can be reached in more than one way, and any way that is set up will do.
-    const answers = new Map<string, { company: ReviewCompany; setUp: boolean }>();
+    const answers = new Map<string, { reviewer: string; company: ReviewCompany; setUp: boolean }>();
     for (const { seatId, state } of report.reviewers) {
       const known = bySeat.get(seatId);
-      if (!known || state === "unknown" || optInReviewSeatIds.has(seatId)) continue;
-      answers.set(known.name, { company: known.company, setUp: state === "set-up" || answers.get(known.name)?.setUp === true });
+      if (!known || known.aside || state === "unknown" || optInReviewSeatIds.has(seatId)) continue;
+      const reviewer = seatId === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : known.name;
+      answers.set(reviewer, { reviewer, company: known.company, setUp: state === "set-up" || answers.get(reviewer)?.setUp === true });
     }
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
   }
-  const reported = [...newest.values()].filter((answer) => answer.setUp).map((answer) => answer.company);
-  return { reported: newest.size > 0, companies: new Set(reported) };
+  const eligible = [...newest.values()].filter((answer) => answer.setUp);
+  return { reported: newest.size > 0, companies: new Set(eligible.map(({ company }) => company)),
+    reviewers: new Set(eligible.map(({ reviewer }) => reviewer)) };
 }
 
-/** The companies set up at `at`: the newest answers of the 30 days before it, the required ones and whoever answered. */
-function companiesSetUp({ setUp, at, required }: CountInput, seats: readonly Seat[]) {
+function companiesSetUp({ setUp, at, runs }: CountInput) {
   const until = Date.parse(at);
-  const { reported, companies } = newestAnswers(setUp.filter((report) =>
+  const hosts = new Set(runs.map(({ machine }) => machine));
+  return newestAnswers(setUp.filter((report) => hosts.has(report.machine) &&
     Date.parse(report.at) <= until && Date.parse(report.at) >= until - 30 * 86_400_000));
-  return { reported, companies: new Set([...companies, ...required, ...seats.map((seat) => seat.company)]) };
 }
 
 /** The companies that could be added: each has a reviewer that votes and is not paused. */
@@ -192,18 +198,51 @@ export function companiesNowOf(reports: readonly CountSetUp[], offered = offered
     : { state: "one", line: oneCompanyLine(only, offered) };
 }
 
+const modelsFor = (voters: readonly Voter[], path: string | undefined) => new Set(voters.flatMap(({ seats }) =>
+  seats.filter((seat) => seat.inGroup && (path === undefined || seat.read.has(path))).map(({ model }) => model)));
+
 /** What one file still lacks, or whether the votes pass it. `against` hold without having read it, so they fill no need. */
-function judgeFile(readers: readonly Voter[], against: readonly Voter[], companies: ReadonlySet<ReviewCompany>,
-  required: readonly ReviewCompany[]) {
+function judgeFile(readers: readonly Voter[], against: readonly Voter[], companyMinimum: number,
+  required: readonly ReviewCompany[], path: string | undefined) {
   const full = readers.filter((voter) => !voter.aside);
   const read = new Set(full.map((voter) => voter.company));
   const missing = [
-    ...(full.length < 2 || new Set(full.flatMap((voter) => voter.models)).size < 2 ? ["two reviewers with two different models"] : []),
-    ...(companies.size >= 2 && read.size < 2 ? ["two companies"] : []),
+    ...(full.length < 2 || modelsFor(full, path).size < 2 ? ["two reviewers with two different models"] : []),
+    ...(read.size < companyMinimum ? ["two companies"] : []),
     ...required.filter((company) => !read.has(company)).map((company) => `the required company ${company}`),
   ];
   const ship = readers.filter((voter) => voter.effective === "SHIP").length;
   return { missing, passes: ship > [...readers, ...against].filter((voter) => voter.effective === "HOLD").length };
+}
+
+function fullDeficits(readers: readonly Voter[], setup: ReturnType<typeof companiesSetUp>, required: readonly ReviewCompany[], path: string | undefined): string[] {
+  const eligible = readers.filter(({ aside, reviewer }) => !aside &&
+    (setup.reviewers.size === 0 ? !optInReviewers.has(reviewer) : setup.reviewers.has(reviewer)));
+  const companies = new Set(eligible.map(({ company }) => company));
+  const small = setup.reviewers.size > 0 && setup.companies.size < 3;
+  return [
+    ...(small ? [...setup.reviewers].filter((name) => !eligible.some(({ reviewer }) => reviewer === name)).map((name) => `a verdict from ${name}`)
+      : companies.size < 3 ? ["three eligible companies"] : []),
+    ...(small ? [...setup.companies].filter((company) => !companies.has(company)).map((company) => `a verdict from ${company}`) : []),
+    ...(eligible.length < 2 || modelsFor(eligible, path).size < 2 ? ["two eligible reviewers with different models"] : []),
+    ...required.filter((company) => !readers.some((voter) => !voter.aside && voter.company === company)).map((company) => `the required company ${company}`),
+  ];
+}
+
+function coverage(input: CountInput, seats: readonly Seat[], voted: readonly Voter[]) {
+  const setup = companiesSetUp(input);
+  const companies = new Set([...setup.companies, ...input.required, ...seats.filter((seat) => seat.votes && !seat.aside).map(({ company }) => company)]);
+  const paths = [...new Set(input.runs.flatMap((run) => run.changedFiles))].filter(needsReader).sort();
+  const files = paths.map((path) => ({ path, readers: voted.filter((voter) => voter.read.has(path)) }));
+  // Text-only and generated changes still need a quorum when a panel is required.
+  const subjects = files.length ? files : [{ path: undefined, readers: voted.filter((voter) => voter.inGroup) }];
+  const idle = voted.filter((voter) => !subjects.some(({ readers }) => readers.includes(voter)));
+  const minimum = setup.reviewers.size === 0 || companies.size >= 2 ? 2 : 1;
+  const judged = subjects.map(({ readers, path }) => judgeFile(readers, idle, minimum, input.required, path));
+  const deficits = subjects.flatMap(({ path, readers }) => fullDeficits(readers, setup, input.required, path).map((reason) => `${path ?? "whole change"}: ${reason}`));
+  const size = judged.some(({ missing }) => missing.length > 0) ? "neither" as const : deficits.length > 0 ? "quick" as const : "full" as const;
+  const fullMissing = [...deficits, ...(setup.reviewers.size === 0 ? ["a report of what is set up from the 30 days before"] : [])];
+  return { files, judged, size, fullMissing, ...(setup.reported && { oneCompany: companies.size <= 1 }) };
 }
 
 /** Whether a reviewer said something that a recorded round has to judge. */
@@ -243,8 +282,8 @@ const tally = (words: readonly Effective[]): Tally =>
 /** The result of one commit's stored runs against one merge base. Pure: it reads no store and no clock. */
 export function countReview(input: CountInput): ReviewCount {
   const [first] = input.runs;
-  if (!first) return uncounted("not-recorded", "no stored run");
-  if (input.runs.some((run) => run.commit !== first.commit || run.targetBranch !== first.targetBranch || run.mergeBase !== first.mergeBase)) {
+  if (!first && !input.others.length && !input.rounds.length) return uncounted("not-recorded", "no stored run");
+  if (first && input.runs.some((run) => run.commit !== first.commit || run.targetBranch !== first.targetBranch || run.mergeBase !== first.mergeBase)) {
     throw new Error("Stored runs of different commits, target branches or merge bases cannot be counted together");
   }
   const all = [...input.runs, ...input.others];
@@ -252,24 +291,17 @@ export function countReview(input: CountInput): ReviewCount {
   const standing = verdicts(input.others).filter((seat) => seat.word === "HOLD");
   const declined = input.rounds.flatMap((round) => round.declinedHolds);
   const voted = voters(seats, standing, declined);
-  const { reported, companies } = companiesSetUp(input, [...seats, ...standing]);
-  const paths = [...new Set(input.runs.flatMap((run) => run.changedFiles))].filter(needsReader).sort();
-  // With no file that needs a reader, the rule is applied once, to the whole change.
-  const files = paths.map((path) => ({ path, readers: voted.filter((voter) => voter.read.has(path)) }));
-  const subjects = files.length ? files : [{ readers: voted.filter((voter) => voter.inGroup) }];
-  // A reviewer who read none of them holds against every one.
-  const idle = voted.filter((voter) => !subjects.some(({ readers }) => readers.includes(voter)));
-  const judged = subjects.map(({ readers }) => judgeFile(readers, idle, companies, input.required));
+  const { files, judged, size, fullMissing, oneCompany } = coverage(input, seats, voted);
   const findings = findingsOf(all, input.rounds);
   const unknown = [...new Set(all.flatMap((run) => run.seats)
     .filter((seat) => seat.verdict !== null && !bySeat.has(seat.seatId)).map((seat) => `${seat.seatId} answered and is not on the reviewer list`))];
-  const lacking = [...new Set([...judged.flatMap((file) => file.missing), ...unknown,
-    ...(reported ? [] : ["a report of what is set up from the 30 days before"])])];
-  const held = findings.critical || judged.some((file) => file.missing.length === 0 && !file.passes);
+  const lacking = [...new Set([...judged.flatMap((file) => file.missing), ...unknown])];
+  const held = findings.critical || (!first && voted.some((voter) => voter.effective === "HOLD")) || judged.some((file) => file.missing.length === 0 && !file.passes);
   return {
     version: REVIEW_COUNT_VERSION,
-    result: held ? "held" : findings.missing.length ? "findings-not-recorded" : lacking.length ? "no-result" : "passed",
+    result: held ? "held" : findings.missing.length ? "findings-not-recorded" : !first ? "not-recorded" : lacking.length ? "no-result" : "passed",
     missing: [...lacking, ...findings.missing, ...(findings.critical ? ["a critical finding is open"] : [])],
+    ...(first && { size, fullMissing, usableCount: voted.filter((voter) => voter.inGroup && !voter.aside).length }),
     own: tally(voted.map((voter) => voter.own)),
     counted: tally(voted.map((voter) => voter.effective)),
     reviewers: voted.map(({ reviewer, company, models, own, effective, reasons, seats: answered }) =>
@@ -279,8 +311,9 @@ export function countReview(input: CountInput): ReviewCount {
       .map(({ machine, runId, recordedReviewer }) => ({ machine, runId, reviewer: recordedReviewer }))),
     unrecordedRuns: findings.unrecordedRuns,
     files: files.map(({ path, readers }) => ({ path, readers: readers.filter((voter) => !voter.aside).map((voter) => voter.reviewer) })),
-    commit: first.commit, targetBranch: first.targetBranch, mergeBase: first.mergeBase,
-    ...(reported && { oneCompany: companies.size <= 1 }),
+    readFiles: [...new Set(voted.filter(({ aside }) => !aside).flatMap(({ read }) => [...read]))],
+    ...(first && { commit: first.commit, targetBranch: first.targetBranch, mergeBase: first.mergeBase }),
+    ...(oneCompany !== undefined && { oneCompany }),
   };
 }
 

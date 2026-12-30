@@ -1433,7 +1433,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: LANE_STARTERS,
 		title: "Read pull request readiness",
 		description: `Reads one pull request fresh on the host and returns JSON, the same as cairn tracked-work pr-read --json. ${PULL_REQUEST_READ_NOTICE} ` +
-			"Omit number to read the repository's kept openPullRequests without asking GitHub. The mayMerge answer is watching only. Review need and size were not checked. " +
+			"Omit number to read the repository's kept openPullRequests without asking GitHub. The mayMerge answer is watching only and shows the required and achieved review sizes. " +
 			"kind is reading (head commit, target branch, required checks, review result for that commit and linked ticket, each with readAt or not-read with reason), " +
 			"changed (Changed, ask again when the head commit or target branch moved during the read), or not-read. " +
 			"A review round without a stored review run has targetBranch null and says in words that its target branch is not known. repository is owner/name and number is the pull request number.",

@@ -53,6 +53,7 @@ function pullNode(
     head?: string;
     commitOid?: string;
     base?: string;
+    baseTip?: string;
     mergeable?: string;
     rollup?: unknown;
     rollupState?: string;
@@ -84,6 +85,7 @@ function pullNode(
     headRefName: options.branch ?? `feature/pr-${number}`,
     headRefOid: head,
     baseRefName: options.base ?? "main",
+    baseRefOid: options.baseTip,
     mergeable: options.mergeable ?? "MERGEABLE",
     commits: {
       nodes: [{
@@ -195,7 +197,7 @@ const goodAnswer = mayMerge({
 
 function passingReview(pull: Pick<MergeReview, "repository" | "number" | "head" | "targetBranch">): MergeReview {
   return { ...pull, round: null, basis: { reviewed: pull.head }, repair: { result: "not-needed" },
-    headCount: { result: "passed", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] },
+    headCount: { result: "passed", size: "full", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] },
     newerRuns: [], findings: [], declinedHolds: [] };
 }
 
@@ -275,12 +277,13 @@ void test("repository mismatch survives a restart and outage until GitHub confir
 void test("covered pulls refresh on list and review changes, hourly rules, and unknown backoff", async (context) => {
   const numbers = Array.from({ length: 24 }, (_, index) => index + 1);
   let head = HEAD_ONE, base = "main", attempt = 1, check = "SUCCESS", mergeable = "MERGEABLE", rule = false, holds = false, rulesRead = 0;
+  let baseTip = "c".repeat(40), riskPending = true;
   let displaced = false;
   const world = await createWorld(context, (call) => {
     const name = `${String(call.variables.owner)}/${String(call.variables.name)}`;
     if (name !== repository) return pageReply(name, [pullNode(7)]);
     const pulls = numbers.map((number) => pullNode(number, number === 1 ? {
-      head, base, mergeable, contexts: [checkNode("build", { run: 10, attempt, conclusion: check })],
+      head, base, baseTip, mergeable, contexts: [checkNode("build", { run: 10, attempt, conclusion: check })],
     } : { base }));
     return pageReply(name, [...pulls, pullNode(90, { base, branch: "mergify/merge-queue/main/pr-90" })], { defaultBranch: base });
   });
@@ -299,6 +302,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
       value: number === 1 && mergeable === "CONFLICTING" ? { answer: "conflict" as const }
         : { answer: "nothing-required" as const, ...(number === 1 && mergeable === "UNKNOWN" ? { conflictUnknown: true } : {}) } };
     return Promise.resolve({ kind: "reading", commit: review.value.head, branch: review.value.targetBranch, headReadAt: readAt, verifiedAt: readAt,
+      ...(review.value.baseTip && { baseTip: review.value.baseTip }),
       required: requiredFact, checks, review: { kind: "read", value: { kind: "none-for-this-commit", olderCommit: null }, readAt },
       ticket: { kind: "not-read", reason: "Linear lookup omitted" },
       mayMerge: mayMerge({ headReadAt: readAt, required: requiredFact, checks, review: { kind: "read", ...review } }) });
@@ -316,6 +320,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
       batches.push(operation.arguments.pullRequests.map(({ number }) => number));
       return Promise.resolve(tool(operation.arguments.pullRequests.map((pull) => {
         const review = passingReview(pull);
+        if (pull.number === 1) review.risk = riskPending ? { state: "calculating", reasons: [] } : { state: "answered", level: "quick", reasons: ["ordinary"] };
         if (pull.number === 1 && holds) review.headCount.result = "held";
         return review;
       })));
@@ -329,7 +334,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
         } } } }, errors: [], readAt: new Date(world.clock.now) });
       },
       readBranch: () => Promise.resolve({ body: { protection: { enabled: false } } }),
-      rest: () => Promise.resolve({ failure: "unused" }),
+      rest: () => Promise.resolve({ body: { base_commit: { sha: baseTip }, merge_base_commit: { sha: "9".repeat(40) }, files: [] } }),
     }) },
     readPull,
   });
@@ -349,6 +354,12 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   };
   const kept = () => loop.answers(repository)?.pulls[0]?.mayMerge;
   assert.equal(kept()?.answer, "may-merge");
+  assert.equal(kept()?.reviewNeed?.status, "calculating");
+  riskPending = false;
+  await step([1]);
+  assert.equal(kept()?.reviewNeed?.required, "quick");
+  baseTip = "d".repeat(40);
+  await step([1]);
   await step([]);
   displaced = true;
   attempt++; await step([1]);

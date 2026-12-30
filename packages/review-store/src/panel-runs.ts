@@ -303,16 +303,18 @@ export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], ro
     || left.machine.localeCompare(right.machine) || left.runId.localeCompare(right.runId));
   const newest = ordered.filter((run) => (asked.targetBranch === undefined || run.targetBranch === asked.targetBranch)
     && (asked.mergeBase === undefined || run.mergeBase === asked.mergeBase)).at(-1);
-  if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, reviewAt: undefined, unjudged: false, rounds };
+  if (!newest) return { count: asked.mergeBase === undefined ? uncounted("not-recorded", "no stored run")
+    : countReview({ runs: [], others: runs, rounds, setUp: [], required, at: "" }),
+  at: undefined, reviewAt: undefined, unjudged: false, rounds };
   // What is set up is asked for the commit's newest run, whichever branch is read.
   const setUpAt = ordered.at(-1)!.at;
   const at = asked.targetBranch === undefined ? setUpAt : newest.at;
   const runKey = ({ machine, runId }: { machine: string; runId: string }) => JSON.stringify([machine, runId]);
   const branchByRun = new Map(runs.map((run) => [runKey(run), run.targetBranch]));
-  const branchRuns = runs.filter((run) => run.targetBranch === newest.targetBranch);
+  const branchRuns = asked.mergeBase === undefined ? runs.filter((run) => run.targetBranch === newest.targetBranch) : runs;
   const branchRounds = rounds.filter((round) =>
-    round.runs.length === 0 || round.runs.some((run) => branchByRun.get(runKey(run)) === newest.targetBranch));
-  const group = (run: CountRun) => run.mergeBase === newest.mergeBase;
+    asked.mergeBase !== undefined || round.runs.length === 0 || round.runs.some((run) => branchByRun.get(runKey(run)) === newest.targetBranch));
+  const group = (run: CountRun) => run.mergeBase === newest.mergeBase && run.targetBranch === newest.targetBranch;
   const counted = branchRuns.filter(group);
   const reviewAt = ordered.findLast((run) => run.targetBranch === newest.targetBranch && group(run) && gaveReview(run))?.at;
   const named = new Set(branchRounds.flatMap((round) => round.runs.map(runKey)));

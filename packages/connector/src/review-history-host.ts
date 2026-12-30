@@ -258,6 +258,8 @@ export function createReviewHistoryHost(
         return { outcome: "judge-result", result };
       };
       let built: BuiltRound | undefined;
+      const afterRead: (() => void)[] = [];
+      let mergeRisk: Awaited<ReturnType<typeof createReviewRisk>> | undefined;
       const run = () => (dispatch ?? store.dispatchReviewHistoryTool)(operation, {
         readRound: (roundKey) => read((reader) => reader.readRound(roundKey)),
         queryRounds: (filters, now, onCutOff) => read((reader) => reader.queryRounds(filters, now, onCutOff)),
@@ -271,7 +273,8 @@ export function createReviewHistoryHost(
         queryReport: (date, now) => read((reader) => reader.queryReport(date, now)),
         queryPanelRuns: (asked) => read((reader) => reader.queryPanelRuns(asked)),
         startRepair: (asked) => read((reader) => reader.startRepair(asked)),
-        queryMergeReviews: (asked) => read((reader) => reader.queryMergeReviews(asked)),
+        queryMergeReviews: (asked) => read((reader) => reader.queryMergeReviews(asked,
+          mergeRisk === undefined ? undefined : (review, riskRead) => mergeRisk!.attach(review, riskRead, afterRead))),
         reviewedRepositories: () => read((reader) => reader.reviewedRepositories()),
         queryLastReviews: (input) => read((reader) => reader.queryLastReviews(picksPanel ? input : {
           ...input, pullRequests: input.pullRequests.map((pull) => {
@@ -306,7 +309,9 @@ export function createReviewHistoryHost(
           if (preflightFailed) return reviewHistoryDeliveryFailure(false);
           return checkedPreview(result, { requestId, operation, largeReply }, deadline);
         }
+        if (operation.name === "host_merge_reviews" && riskAccess !== undefined) mergeRisk = await riskService(store, riskAccess);
         const result = run();
+        for (const enqueue of afterRead) enqueue();
         noteRecorded(store, operation, result, built);
         return preflightFailed ? reviewHistoryDeliveryFailure(false) : result;
       } catch (cause) {

@@ -78,6 +78,7 @@ void test("risk answers choose a panel with the reason for that choice", () => {
   const cases: [string, object, string, string | undefined, string][] = [
     ["auto-none-text", textRisk, "none", "none", "only text changed"],
     ["auto-none-code", { level: "none", reasons: ["very-low-score"] }, "quick", "none", "the risk level is none, and code still gets the quick panel"],
+    ["auto-none-unknown", { level: "none", reasons: ["ordinary"] }, "full", "none", "the host gave no recognized reason to skip review"],
     ["auto-quick", {}, "quick", "quick", "the risk level is quick"],
     ["auto-full", { level: "full", reasons: ["auth-place"] }, "full", "full", "the risk level is full"],
     ["auto-undecided", { state: "could-not-decide", level: undefined, mergeBase: null, reasons: ["unread-base"] }, "full", undefined, "the host could not decide"],

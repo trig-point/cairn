@@ -31,6 +31,7 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
+  let riskNow = Date.now() + 3_600_000;
   const answer = (url: string): unknown => {
     const head = /\.\.\.([0-9a-f]{40})/u.exec(url)?.[1] ?? commit("a");
     if (url.includes("/compare/")) {
@@ -42,7 +43,8 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     if (url.includes("/commits/")) return [{ number: 1, state: "closed", head: { sha: url.split("/commits/")[1]!.slice(0, 40) } }];
     if (url.includes("/files?")) return [{ filename: changed, status: "modified", additions: 1, deletions: 0,
       contents_url: new URL(`?ref=${head}`, url).href }];
-    if (url.includes("/pulls/")) return { head: { sha: commit("a") }, base: { sha: github.cappedComparison ? commit("d") : mergeBase, ref: "main" }, changed_files: 1 };
+    if (url.includes("/pulls/")) return { number: Number(url.split("/").at(-1)), head: { sha: commit("a") },
+      base: { sha: github.cappedComparison ? commit("d") : mergeBase, ref: "main" }, changed_files: 1 };
     const rows = url.includes(mergeBase) ? [] : [{ path: changed, mode: "100644", type: "blob", sha: "head" }];
     return { truncated: false, tree: rows };
   };
@@ -63,7 +65,7 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
       return Promise.reject(new Error("not loaded"));
     },
     // After every round a case records, so a cut-off taken from the clock would count them.
-    now: () => new Date(Date.now() + 3_600_000),
+    now: () => new Date(riskNow),
     deadline: (milliseconds) => {
       const controller = new AbortController();
       limits.push({ milliseconds, expire: () => controller.abort(new Error("time")) });
@@ -124,8 +126,57 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     handles.push(handle);
     return handle;
   };
-  return { opened, send, databasePath, github, limits, reports, route, ask, record, rows, until };
+  return { opened, send, databasePath, github, limits, reports, route, ask, record, rows, until,
+    step: (milliseconds: number) => { riskNow += milliseconds; } };
 }
+
+void test("readiness risk isolates pull requests sharing a commit and preserves a completed legacy answer", async (context) => {
+  const host = setup(context);
+  const options = { databasePath: host.databasePath, environment: {} };
+  const writer = host.opened(openReviewRoundWriter(options));
+  const key = { repository: "owner/repo", commit: commit("a"), scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version };
+  writer.recordRiskAnswer({ ...key, base: "main", mergeBase, pr: 1, cutOff: null, askedBy: "recording",
+    answeredAt: "2026-12-02T00:00:00.000Z", level: "none", answer: { reasons: ["harmless-text"], causes: [] } });
+  const asks = [1, 2].map((number) => ({ repository: key.repository, number, head: key.commit, targetBranch: "main", mergeBase, baseTip: mergeBase }));
+  const read = async (asked = asks) => {
+    const reply = await host.send({ name: "host_merge_reviews", arguments: { pullRequests: asked } });
+    assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true);
+    return (JSON.parse((reply.result.content[0] as { text: string }).text) as { risk?: { state: string; level?: string } }[]).map(({ risk }) => risk);
+  };
+  assert.deepEqual(await read(asks.map(({ mergeBase: _base, ...pull }) => pull)), [undefined, undefined]);
+  assert.equal(host.github.asked.length, 0);
+  assert.deepEqual((await read()).map((risk) => risk?.state), ["calculating", "calculating"]);
+  const reader = host.opened(openReviewHistory(options));
+  const exact = (pr: number) => reader.readRiskAnswer({ ...key, scope: { pr, targetBranch: "main", mergeBase } });
+  await host.until(() => exact(1) !== undefined && exact(2) !== undefined);
+  assert.deepEqual([reader.readRiskAnswer(key)?.level, exact(1)?.level, exact(2)?.level], ["none", "quick", "quick"]);
+  assert.deepEqual((await read()).map((risk) => risk?.state), ["answered", "answered"]);
+});
+
+void test("readiness risk backs off and stops after repeated unread inputs", async (context) => {
+  const host = setup(context);
+  const repository = "owner/repo", head = commit("a"), pr = 1;
+  const pull = { repository, number: pr, head, targetBranch: "main", mergeBase, baseTip: mergeBase };
+  const ask = () => host.send({ name: "host_merge_reviews", arguments: { pullRequests: [pull] } });
+  const reader = host.opened(openReviewHistory({ databasePath: host.databasePath, environment: {} }));
+  const exact = () => reader.readRiskAnswer({ repository, commit: head, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version,
+    scope: { pr, targetBranch: "main", mergeBase } });
+  host.github.away = true;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    await Promise.all([ask(), ask()]);
+    await host.until(() => exact()?.answer.attempts === attempt);
+    assert.equal(host.github.asked.length, attempt);
+    await ask();
+    await new Promise(setImmediate);
+    assert.equal(host.github.asked.length, attempt);
+    host.step(120_000);
+  }
+  assert.equal(exact()?.answer.retryAt, undefined);
+  const terminal = await ask();
+  assert.match(JSON.stringify(terminal), /could-not-decide/u);
+  await new Promise(setImmediate);
+  assert.equal(host.github.asked.length, 3);
+});
 
 void test("one commit has one answer, whoever asks and with whatever base, and another rules version its own", async (context) => {
   const host = setup(context);

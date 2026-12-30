@@ -1,7 +1,7 @@
 import { MAY_START_LIMIT_MS, type LinearTicket, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
 import type { MergeReason, MergeStopSubject } from "@cairn/contract/lifted-stops";
 import type { ExternalRef, ScopeFor, SourceSnapshot } from "@cairn/contract/tracked-work";
-import type { MergeReview } from "@cairn/contract/review-history-tools";
+import { GITHUB_COMPARE_FILE_LIMIT, type MergeReview } from "@cairn/contract/review-history-tools";
 import { readMergeReview, type HostReviewRead } from "./host-review-reads.ts";
 import type { LeaseScheduler } from "./lease/index.ts";
 import type { LiftedStopStore } from "./lifted-stops.ts";
@@ -28,6 +28,7 @@ type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
 export type FreshPullReading = NotRead
   | Readonly<{ kind: "changed"; firstCommit: string; lastCommit: string; firstBranch: string; lastBranch: string }>
   | Readonly<{ kind: "reading"; repository?: string; state?: string; commit: string; branch: string; headReadAt: string; verifiedAt: string;
+      baseTip?: string;
       required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket>;
       mayMerge: MayMergeAnswer; rawReasons?: readonly MergeReason[] }>;
 
@@ -74,10 +75,10 @@ function waitWithin(schedule: LeaseScheduler, milliseconds: number, signal: Abor
   });
 }
 type GitHub = ReturnType<GitHubMergeReader["freshSource"]>;
-type HeadReading = CommitAddress & Readonly<{ state?: string }>;
+type HeadReading = CommitAddress & Readonly<{ state?: string; baseTip?: string }>;
 const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
   rateLimit { cost limit remaining resetAt }
-  repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName state } }
+  repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName baseRefOid state } }
 }`;
 
 async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number): Promise<Fact<HeadReading>> {
@@ -88,17 +89,38 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
   const pull = record(repository?.pullRequest);
   const commit = pull?.headRefOid;
   const branch = pull?.baseRefName;
+  const baseTip = typeof pull?.baseRefOid === "string" && REVISION.test(pull.baseRefOid) ? pull.baseRefOid : undefined;
   const state = typeof pull?.state === "string" && pull.state.length > 0 ? pull.state : undefined;
   if (typeof repository?.nameWithOwner !== "string" || repository.nameWithOwner.toLowerCase() !== `${owner}/${name}` ||
     typeof commit !== "string" || !REVISION.test(commit) || typeof branch !== "string" || branch.length === 0) {
     return notRead("GitHub did not identify the pull request and its head");
   }
-  return read({ owner, name, number, head: commit, base: branch, ...(state === undefined ? {} : { state }) }, reply.readAt.toISOString());
+  return read({ owner, name, number, head: commit, base: branch, ...(baseTip && { baseTip }), ...(state === undefined ? {} : { state }) }, reply.readAt.toISOString());
 }
 
-async function review(options: Options, repository: string, address: CommitAddress, now: () => Date, signal: AbortSignal) {
+type PullDiff = Readonly<{ mergeBase: string; headFiles?: string[] }>;
+export async function pullDiff(github: Pick<GitHub, "rest">, repository: string, head: string, baseTip: string | undefined): Promise<PullDiff | undefined> {
+  if (baseTip === undefined || !REVISION.test(baseTip) || !REVISION.test(head)) return undefined;
+  const answer = await github.rest(`/repos/${repository}/compare/${baseTip}...${head}`);
+  if ("failure" in answer) return undefined;
+  const body = record(answer.body);
+  const base = record(body?.merge_base_commit)?.sha;
+  if (record(body?.base_commit)?.sha !== baseTip || typeof base !== "string" || !REVISION.test(base)) return undefined;
+  const rows: unknown[] | undefined = Array.isArray(body?.files) && body.files.length < GITHUB_COMPARE_FILE_LIMIT ? body.files : undefined;
+  const files = rows?.flatMap((row) => {
+    const file = record(row);
+    if (typeof file?.filename !== "string" || !file.filename) return [null];
+    if (file.status !== "renamed") return [file.filename];
+    return typeof file.previous_filename === "string" && file.previous_filename ? [file.filename, file.previous_filename] : [null];
+  });
+  return { mergeBase: base, ...(files?.every((file) => file !== null) && { headFiles: [...new Set(files)].sort() }) };
+}
+
+async function review(options: Options, github: GitHub, repository: string, address: HeadReading, now: () => Date, signal: AbortSignal) {
   if (options.reviews === undefined) return notRead("Review store is not configured");
-  const result = await readMergeReview(options.reviews, { repository, number: address.number, head: address.head, targetBranch: address.base }, signal);
+  const diff = await pullDiff(github, repository, address.head, address.baseTip);
+  const result = await readMergeReview(options.reviews, { repository, number: address.number, head: address.head, targetBranch: address.base,
+    ...(address.baseTip && { baseTip: address.baseTip }), ...diff }, signal);
   return "reason" in result ? notRead(result.reason) : read(result.value, now().toISOString());
 }
 
@@ -213,7 +235,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const first = await within(() => head(github, owner, name, number));
       if (first.kind === "not-read") return first;
       const address = first.value;
-      const readingReview = background === undefined ? within(() => review(options, present, address, now, sourceSignal))
+      const readingReview = background === undefined ? within(() => review(options, github, present, address, now, sourceSignal))
         : Promise.resolve(read(background.review.value, background.review.readAt));
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
         if (background !== undefined || options.omitLinear === true) return notRead("Linear lookup omitted");
@@ -264,15 +286,18 @@ export function createReadPullNow(options: Options): ReadPullNow {
         kind: "merge", repository: present, number: address.number, targetBranch: address.base, commit: address.head.toLowerCase(),
       };
       const lifts = readSubjectLifts(options.lifts, subject, options.diagnostics);
+      const currentReview = address.baseTip === last.value.baseTip && (background === undefined || background.review.value.baseTip === last.value.baseTip) ? reviewFact :
+        await within(() => review(options, githubReader.freshSource(owner, signal, share), present, last.value, now, signal), signal);
       const evaluated = evaluateMayMerge({
-        headReadAt: first.readAt, required, checks, review: reviewFact,
+        headReadAt: first.readAt, required, checks, review: currentReview,
         ownCheckAppId: background?.ownApp ?? null, lifts,
       });
       const state = last.value.state ?? first.value.state;
       const result: FreshPullReading = {
         kind: "reading", repository: present, ...(state === undefined ? {} : { state }),
+        ...(last.value.baseTip && { baseTip: last.value.baseTip }),
         commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
-        required, checks, review: displayReview(reviewFact), ticket: ticketFact,
+        required, checks, review: displayReview(currentReview), ticket: ticketFact,
         mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,
       };
       options.onReading?.(repository, address.number, result);

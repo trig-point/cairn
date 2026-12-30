@@ -25,6 +25,8 @@ import type { ReviewRound } from "@cairn/contract/tracked-work";
 import { companiesNowOf, countReview, offeredCompanies, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
 import { countHead, pullRequestRunKeys, unrecordedPullRequestRuns } from "../src/panel-runs.ts";
 import { readPullRequestRounds } from "../src/report-rounds.ts";
+import { replayReadiness } from "../src/risk/replay-readiness.ts";
+import { RISK_RULES, SCORE_VERSION } from "../src/risk/index.ts";
 import { queryLiveScorecard } from "../src/scorecard.ts";
 import { easternDay } from "@cairn/contract/review-report";
 import { loadSql } from "./support.mts";
@@ -2125,6 +2127,28 @@ const reported = (at: string, ...seatIds: string[]) =>
 const sol = "codex-gpt-6.2-sol", glm = "glm-gw";
 const heliumNames = ["gemini-helium", "gemini-helium-minimal", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"];
 
+void test("review size uses the contributing hosts and requires every eligible voter on smaller panels", () => {
+  const at = "2026-12-28T00:00:00.000Z";
+  const four = [sol, "codex-gpt-6.1-terra", "sonnet", "opus"];
+  const check = (ids: string[], setup = four, others: CountInput["setUp"] = []) => counted([
+    countRun("size", ids.map((id) => [id, "SHIP"])),
+  ], { setUp: [reported(at, ...setup), ...others] });
+  const otherHost = { ...reported(at, glm), machine: "other" };
+  assert.equal(check(four, four, [otherHost]).size, "full");
+  const down = check(four.slice(0, 3));
+  assert.equal(down.size, "quick");
+  assert.ok(down.fullMissing?.some((reason) => reason.includes("src/a.ts") && reason.includes("opus")));
+  assert.equal(check([sol], [sol]).size, "neither");
+  assert.equal(check(four.slice(0, 2), four.slice(0, 2)).size, "full");
+  assert.equal(check([sol, "sonnet", "musewonder-1.0"], [sol, "sonnet", glm]).size, "quick");
+  assert.equal(check([sol, "sonnet", glm], [], [otherHost]).size, "full");
+  assert.equal(check([sol, "codex-gpt-6.1-terra"], [], [otherHost]).size, "neither");
+  const held = counted([countRun("hold", [[sol, "SHIP"], ["sonnet", "HOLD"]])], {
+    setUp: [reported(at, sol, "sonnet", glm)],
+  });
+  assert.deepEqual([held.result, held.size], ["held", "quick"]);
+});
+
 void test("a commit's result is counted from its stored verdicts by companies, models, declines and recorded findings", () => {
   const both = countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]]);
   const split = [countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]], { changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch: ["src/b.ts"] }),
@@ -2144,7 +2168,7 @@ void test("a commit's result is counted from its stored verdicts by companies, m
     ["HOLDs of reviewers who read only a file that needs none", counted([
       countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]], { changedFiles: ["src/a.ts", "README.md"] }),
       countRun("r2", [[glm, "HOLD"], ["qwen3.8-gw", "HOLD"]], { changedFiles: ["src/a.ts", "README.md"], filesNotInPatch: ["src/a.ts"] })]), "held"],
-    ["nobody said what is set up", counted([both], { setUp: [] }), "no-result"],
+    ["nobody said what is set up", counted([both], { setUp: [] }), "passed"],
     ["a reviewer the list does not know", counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"], ["new-model", "HOLD"]])]), "no-result"],
     ["three HOLDs", counted([countRun("r1", [[sol, "HOLD"], ["sonnet", "HOLD"], [glm, "HOLD"]])]), "held"],
     ["two verdicts from one model", counted([countRun("r1", [["codex", "SHIP", { askedModel: "same" }], ["sonnet", "SHIP", { askedModel: "same-high" }]])]), "no-result"],
@@ -2203,20 +2227,20 @@ void test("a commit's result is counted from its stored verdicts by companies, m
   const before = reported("2026-12-28T00:00:00.000Z", "sonnet");
   assert.equal(asked([before, reported("2026-12-28T13:00:00.000Z", sol)]), "passed", "a later login changes nothing");
   assert.equal(asked([before, reported("2026-11-01T00:00:00.000Z", sol)]), "passed", "a report older than 30 days");
-  assert.ok(named("nobody said what is set up").includes("a report of what is set up from the 30 days before"));
+  assert.ok(cases.find(([name]) => name === "nobody said what is set up")?.[1].fullMissing?.includes("a report of what is set up from the 30 days before"));
   const unknown = { ...reported("2026-12-28T11:00:00.000Z"), reviewers: [{ seatId: sol, state: "unknown" as const }] };
   assert.equal(asked([reported("2026-12-28T00:00:00.000Z", sol), unknown]), "no-result", "an unknown answer wipes nothing");
 });
 
 void test("countReview counts Muse Ember as a Meta reviewer distinct from Wonder", () => {
   const emberOnly = counted([countRun("r1", [["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(emberOnly.version, 4);
+  assert.equal(emberOnly.version, 5);
   assert.equal(emberOnly.result, "passed", emberOnly.missing.join("; "));
   assert.deepEqual(emberOnly.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
     ["muse-ember", "meta"], ["sonnet", "anthropic"],
   ]);
   const bothMuse = counted([countRun("r1", [["musewonder-1.0", "SHIP"], ["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(bothMuse.version, 4);
+  assert.equal(bothMuse.version, 5);
   assert.equal(bothMuse.result, "passed", bothMuse.missing.join("; "));
   assert.deepEqual([bothMuse.own, bothMuse.counted], [{ ship: 3, hold: 0 }, { ship: 3, hold: 0 }]);
   assert.deepEqual(bothMuse.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -2260,6 +2284,46 @@ function storeCalls(context: TestContext) {
   };
   return { sql, writer, call };
 }
+
+void test("read-only readiness replay keeps the round that was active at merge time", (context) => {
+  const { sql, writer, call } = storeCalls(context);
+  const repository = "owner/repo", number = 7, head = "a".repeat(40), mergeBase = "c".repeat(40);
+  const mergedAt = "2028-01-02T00:00:00.000Z";
+  const before = "2028-01-01T00:00:00.000Z";
+  const after = "2028-01-03T00:00:00.000Z";
+  const seats = [sol, "sonnet", glm].map((seatId) => panelSeat(seatId, "VERDICT: SHIP", { askedModel: seatId, startedAt: before }));
+  assert.equal(call("review_run_record", panelRun({ seats, pullRequest: { repository, number } })).status, "recorded");
+  const round = { correlationId: "history", repo: repository, pr: number, targetRef: head, changedFiles: ["a.ts"], findings: [],
+    census: [{ seatId: "sonnet", outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null }, inspected: [] }],
+    runs: [{ machine: "one", runId: "panel-run-1" }] };
+  const first = call("review_record", round);
+  assert.equal(first.status, "recorded");
+  const later = call("review_record", { ...round, supersedesRoundKey: first.roundKey, targetRef: `later@${head}`,
+    findings: [{ id: "late", summary: "A later finding", severity: "high", locations: ["a.ts:1"], foundBy: "sonnet",
+      corroboratedBy: [], critical: true, assessment: "accepted", touches: ["concurrency"] }] });
+  assert.equal(later.status, "recorded", JSON.stringify(later));
+  sql.prepare("UPDATE review_round SET recorded_at = CASE WHEN round_key = ? THEN ? ELSE ? END").run(first.roundKey, before, after);
+  sql.prepare("UPDATE review_panel_run SET received_at = ?").run(before);
+  writer.recordRiskAnswer({ repository, commit: head, pr: number, base: "main", mergeBase,
+    scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version, cutOff: before, answeredAt: before,
+    askedBy: "recording", level: "quick", answer: { reasons: ["ordinary"], causes: [] } });
+  const textHead = "e".repeat(40);
+  writer.recordRiskAnswer({ repository, commit: textHead, pr: 8, base: "main", mergeBase,
+    scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version, cutOff: before, answeredAt: before,
+    askedBy: "recording", level: "none", answer: { reasons: ["harmless-text"], causes: [] } });
+  const copy = new DatabaseSync(sql.location()!, { readOnly: true });
+  try {
+    const [atMerge, afterMerge, text, noData] = replayReadiness(copy, [
+      { repository, number, head, mergeBase, targetBranch: "main", mergedAt },
+      { repository, number, head, mergeBase, targetBranch: "main", mergedAt: "2028-01-04T00:00:00.000Z" },
+      { repository, number: 8, head: textHead, mergeBase, targetBranch: "main", mergedAt },
+      { repository, number, head: "f".repeat(40), mergeBase, targetBranch: "main", mergedAt },
+    ]);
+    assert.deepEqual([atMerge?.bucket, atMerge?.achieved, atMerge?.usableCount], ["oversized", "full", 3]);
+    assert.deepEqual([afterMerge?.bucket, afterMerge?.achieved], ["undersized", "full"]);
+    assert.deepEqual([text?.bucket, text?.required, noData?.bucket], ["exact", "none", "no-data"]);
+  } finally { copy.close(); }
+});
 
 void test("the store counts a commit's runs, keeps a round's declined HOLDs and never reads a broken store as passed", (context) => {
   const { sql, writer, call } = storeCalls(context);
@@ -2907,6 +2971,27 @@ void test("a repair receipt counts for one head, is never the author's, and ends
   const restarted = start();
   assert.equal(restarted.result, "ready", "a receipt with another digest counts as no receipt");
   assert.equal(record({ reviewDigest: restarted.reviewDigest }).status, "recorded");
+  const mergeBase = "c".repeat(40);
+  const headDiff = { mergeBase, files: ["a.ts"] };
+  const scoped = start({ headDiff });
+  assert.equal(scoped.result, "ready");
+  const scopedRecord = { headDiff, reviewDigest: scoped.reviewDigest, basisMergeBase: mergeBase };
+  assert.equal(record({ ...scopedRecord, headDiff: { ...headDiff, files: ["other.ts"] } }).code, "REPAIR_REFUSED");
+  assert.equal(record({ ...scopedRecord, basisMergeBase: "d".repeat(40) }).code, "REPAIR_REFUSED");
+  assert.equal(record(scopedRecord).status, "recorded");
+  const reader = openReviewHistory(options);
+  try {
+    const pull = { repository: asked.repository, number: asked.pr, head, targetBranch: asked.targetBranch, mergeBase, headFiles: ["a.ts"] };
+    const [matching, differentBase, differentFiles] = reader.queryMergeReviews({ pullRequests: [
+      pull, { ...pull, mergeBase: "d".repeat(40) }, { ...pull, headFiles: ["b.ts"] },
+    ] });
+    assert.deepEqual([matching?.basis?.size, differentBase?.repair.result, differentFiles?.repair.result], ["quick", "not-checked", "not-checked"]);
+    const movedDiff = { mergeBase, files: ["b.ts"] };
+    const movedReady = start({ headDiff: movedDiff });
+    assert.equal(record({ ...scopedRecord, headDiff: movedDiff, reviewDigest: movedReady.reviewDigest }).status, "recorded");
+    const [uncovered] = reader.queryMergeReviews({ pullRequests: [{ ...pull, headFiles: movedDiff.files }] });
+    assert.deepEqual([uncovered?.repair.result, uncovered?.basis?.size], ["pass", undefined]);
+  } finally { reader.close(); }
   // A head with runs of its own answers for itself.
   const own = "9".repeat(40);
   const fresh = start({ head: own });

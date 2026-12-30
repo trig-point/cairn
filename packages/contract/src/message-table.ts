@@ -290,6 +290,14 @@ const mergeFindingFields = {
   touches: { kind: "array", items: { kind: "enum", values: REVIEW_TOUCHES }, optional: true },
   ticket: optionalTextField, ground: optionalTextField,
 } as const;
+const requiredReviewField = { kind: "enum", values: ["none", "quick", "full"] } as const;
+const achievedReviewField = { kind: "enum", values: ["neither", "quick", "full"] } as const;
+const reviewShortfallFields = {
+  repository: nonEmptyStringField, pr: { kind: "integer", min: 1 }, head: nonEmptyStringField,
+  targetBranch: nonEmptyStringField, mergeBase: nonEmptyStringField, required: requiredReviewField,
+  achieved: { ...achievedReviewField, nullable: true },
+  deficits: { kind: "array", items: nonEmptyStringField },
+} as const;
 const pullMayMergeField = {
   kind: "object",
   fields: {
@@ -298,13 +306,21 @@ const pullMayMergeField = {
     factsAt: nonEmptyStringField,
     watchingOnly: { kind: "literal", value: true },
     note: nonEmptyStringField,
+    reviewNeed: { kind: "object", optional: true, fields: {
+      status: { kind: "enum", values: ["answered", "calculating", "could-not-decide"] },
+      required: requiredReviewField,
+      reasons: { kind: "array", items: nonEmptyStringField },
+      achieved: { ...achievedReviewField, optional: true },
+      creditedBasis: optionalTextField,
+    } },
     reasons: { kind: "array", items: { kind: "object", fields: {
-      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "readiness"] },
+      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "readiness"] },
       missing: nonEmptyStringField,
       owner: { kind: "enum", values: ["pull-request-agent", "orchestrator", "github-ci"] },
       check: { ...pullJudgedCheck, optional: true },
       reviewState: { kind: "enum", values: ["held", "findings-not-recorded", "not-recorded", "no-result", "not-read"], optional: true },
       reviewed: optionalTextField,
+      shortfall: { kind: "object", optional: true, fields: reviewShortfallFields },
       findings: { kind: "array", items: { kind: "object", fields: mergeFindingFields }, optional: true },
       openHolds: { kind: "array", items: { kind: "object", fields: { ...mergeRunFields, reviewer: nonEmptyStringField } }, optional: true },
       unrecordedRuns: { kind: "array", items: { kind: "object", fields: mergeRunFields }, optional: true },

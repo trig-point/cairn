@@ -885,7 +885,7 @@
       "name": "Review risk",
       "technology": "TypeScript, data host",
       "description": "Calculates how much review a commit needs and records the answer.",
-      "details": "Only the connector on the data host does this. It reads the commit's change from GitHub with a token from the sidecar, gives the calculation ten seconds, runs two at once at most, and stores one answer for each commit. With panel selection enabled on the host, a caller can ask for automatic selection. A known pull request can get a quick panel or skip the panel for text-only changes. Reading the daily review report tries again, oldest first and 25 at a time, the answers that failed on something that can pass, such as a time-out, a server error or a rate limit.",
+      "details": "The data host's connector uses GitHub to calculate review risk at a pinned head and merge base. It attaches the saved risk answer to the same snapshot as the stored reviews. Readiness polls can queue missing or retryable answers for that pull request. Each job gets ten seconds, with at most two jobs at once. When automatic panel selection is enabled, a caller can get a quick panel or skip review for text-only changes.",
       "pointers": [
         {
           "path": "packages/connector/src/review-risk.ts",
@@ -1670,7 +1670,7 @@
       "from": "sidecar-tracked-work",
       "to": "github",
       "kind": "http",
-      "label": "Reads open PRs, app installs, checks and branch rules",
+      "label": "Reads open PRs, checks, branch rules and merge bases",
       "pointers": [
         {
           "path": "packages/sidecar/src/tracked-work-github.ts",

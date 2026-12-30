@@ -1,6 +1,6 @@
 import { READINESS_CHECK_NAMES, pullRequestReasonText, type JudgedCheck, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
 import { mergeReasonsLeft, type CoveringLift } from "@cairn/contract/lifted-stops";
-import { isOpenAndSerious, type MergeReview } from "@cairn/contract/review-history-tools";
+import { isOpenAndSerious, requiredReviewLevel, type MergeReview } from "@cairn/contract/review-history-tools";
 
 type Fact<Value> = { kind: "read"; value: Value; readAt: string } | { kind: "not-read"; reason: string };
 type Reason = MayMergeAnswer["reasons"][number];
@@ -16,12 +16,12 @@ type Input = Readonly<{
   lifts?: readonly CoveringLift[];
 }>;
 
-const ruleVersion = 1;
-const note = "Watching only. Review need and size were not checked.";
+const ruleVersion = 2;
+const note = "Watching only.";
 
 export function readinessWait(missing: string, factsAt: string): MayMergeAnswer {
   return { answer: "waits", reasons: [{ kind: "readiness", missing, owner: "orchestrator" }],
-    ruleVersion, factsAt, watchingOnly: true, note, declaredWrong: [], declinedHolds: [] };
+    ruleVersion, factsAt, watchingOnly: true, note, declaredWrong: [], declinedHolds: [], reviewNeed: reviewNeed(undefined) };
 }
 const ownCheck = ({ name, app }: Pick<JudgedCheck, "name" | "app">, ownApp: Input["ownCheckAppId"]) =>
   ownApp != null && app === ownApp && READINESS_CHECK_NAMES.some((ownName) => ownName === name);
@@ -140,28 +140,68 @@ function reviewReasons(fact: Input["review"]): Reason[] {
     ...details, findings: findings.map(findingDetails) }];
 }
 
-function passingReceipt({ number, head, targetBranch, basis, repair }: MergeReview) {
+function passingReceipt({ repository, number, head, targetBranch, mergeBase, basis, repair }: MergeReview) {
   if (repair.result !== "pass") return undefined;
   const { receipt } = repair;
-  return receipt.pr === number && receipt.head === head && receipt.targetBranch === targetBranch
+  return receipt.repository.toLowerCase() === repository.toLowerCase() && receipt.pr === number && receipt.head === head && receipt.targetBranch === targetBranch
+    && (mergeBase === undefined || receipt.headDiff?.mergeBase === mergeBase)
     && receipt.reviewed === basis?.reviewed && receipt.reviewDigest === basis.reviewDigest ? receipt : undefined;
 }
 
+type ReviewNeed = NonNullable<MayMergeAnswer["reviewNeed"]>;
+
+function reviewNeed(review: MergeReview | undefined): ReviewNeed {
+  const risk = review?.risk;
+  const status = risk?.state ?? "could-not-decide";
+  const unverified = review?.mergeBase === undefined ? "the review target could not be verified" : undefined;
+  const { required, reason } = requiredReviewLevel(status === "answered" ? risk : undefined, unverified ??
+    (status === "calculating" ? "the review service is calculating" : undefined));
+  const head = review?.headCount;
+  const basis = review?.basis;
+  const receipt = review === undefined ? undefined : passingReceipt(review);
+  const useBasis = basis?.size !== undefined && receipt !== undefined
+    && review?.newerRuns.length === 0
+    && !review?.findings.some((finding) => finding.declaredWrong === undefined && isOpenAndSerious(finding)
+      && !receipt.findings.some((covered) => sameFinding(finding, covered)))
+    && (head?.result === "not-recorded" || head?.result === "passed" && (head.size === undefined || basis.size === "full" && head.size !== "full"));
+  const achieved = useBasis ? basis.size : head?.size;
+  return { status, required, reasons: [reason, ...risk?.reasons ?? []], ...(achieved && { achieved }),
+    ...(useBasis && basis.reviewed !== review.head && { creditedBasis: basis.reviewed }) };
+}
+
+function sizeReasons(need: ReviewNeed, review: MergeReview | undefined): Reason[] {
+  const { required, achieved, creditedBasis } = need;
+  if (required === "none") return [];
+  const head = review?.headCount;
+  const enough = achieved === "full" || achieved === "quick" && required === "quick";
+  if (enough && (head?.result === "passed" || creditedBasis !== undefined || head?.result === "held")) return [];
+  const deficits = required === "full" ? review?.headCount.fullMissing ?? [] : review?.headCount.missing ?? [];
+  const shortfall = review?.mergeBase === undefined ? undefined : {
+    repository: review.repository, pr: review.number, head: review.head, targetBranch: review.targetBranch,
+    mergeBase: review.mergeBase, required, achieved: achieved ?? null, deficits: [...deficits],
+  };
+  return [{ kind: "review-size", missing: `Needs ${required} review${achieved && achieved !== "neither" ? `, has ${achieved}` : ""}`,
+    owner: "pull-request-agent", ...(shortfall && { shortfall }) }];
+}
+
 export function evaluateMayMerge(input: Input): Readonly<{ answer: MayMergeAnswer; rawReasons: readonly Reason[] }> {
-  const rawReasons = [...checkReasons(input), ...reviewReasons(input.review)];
+  const stored = input.review.kind === "read" ? input.review.value : undefined;
+  const need = reviewNeed(stored);
+  const reviewStops = [...reviewReasons(input.review), ...sizeReasons(need, stored)];
+  const rawReasons = [...checkReasons(input), ...reviewStops.filter(({ kind }) => need.required !== "none" ||
+    !["review", "serious-findings", "repair-check", "review-size"].includes(kind))];
   const reasons = input.lifts === undefined || input.lifts.length === 0 ? rawReasons : mergeReasonsLeft(rawReasons, input.lifts).left;
   const conflict = rawReasons.some(({ kind }) => kind === "conflict");
   const reads = [input.headReadAt, ...[input.review, input.checks, ...conflict ? [] : [input.required]]
     .flatMap((fact) => fact.kind === "read" ? [fact.readAt] : [])];
   const factsAt = reads.reduce((oldest, at) => Date.parse(at) < Date.parse(oldest) ? at : oldest);
-  const stored = input.review.kind === "read" ? input.review.value : undefined;
   const declaredWrong = stored?.findings.flatMap((finding) =>
     finding.declaredWrong === undefined ? [] : [{ ...findingDetails(finding), ...finding.declaredWrong }]) ?? [];
   return {
     rawReasons,
     answer: {
       answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion, factsAt, watchingOnly: true,
-      note, declaredWrong, declinedHolds: stored?.declinedHolds ?? [],
+      note, declaredWrong, declinedHolds: stored?.declinedHolds ?? [], reviewNeed: need,
     },
   };
 }

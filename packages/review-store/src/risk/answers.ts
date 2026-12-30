@@ -23,6 +23,11 @@ const definition = `CREATE TABLE ${table} (
   PRIMARY KEY (repo, commit_sha, score_version, rules_version)
 ) STRICT, WITHOUT ROWID`;
 const tableExists = (database: DatabaseSync) => exactTableExists(database, table, definition, "Risk answer table is incompatible");
+const scopedTable = "review_risk_pull_answer";
+const scopedDefinition = definition.replace(`CREATE TABLE ${table}`, `CREATE TABLE ${scopedTable}`)
+  .replace("PRIMARY KEY (repo, commit_sha, score_version, rules_version)",
+    "PRIMARY KEY (repo, pr, commit_sha, base, merge_base, score_version, rules_version)");
+const scopedExists = (database: DatabaseSync) => exactTableExists(database, scopedTable, scopedDefinition, "Pull risk answer table is incompatible");
 
 export type RiskAnswerKey = Readonly<{
   /** Lower case. */
@@ -30,7 +35,10 @@ export type RiskAnswerKey = Readonly<{
   commit: string;
   scoreVersion: number;
   rulesVersion: number;
+  scope?: RiskScope | undefined;
 }>;
+
+type RiskScope = Readonly<{ pr: number; targetBranch: string; mergeBase: string }>;
 
 export type StoredRiskAnswer = RiskAnswerKey & Readonly<{
   /** The first asker's base; empty when it named none. */
@@ -42,20 +50,29 @@ export type StoredRiskAnswer = RiskAnswerKey & Readonly<{
   answeredAt: string;
   /** Null when an input could not be read; only such an answer is ever replaced. */
   level: "none" | "quick" | "full" | null;
-  answer: Readonly<{ reasons: readonly string[]; score?: number; facts?: Assessment["facts"]; baseCommit?: string; places?: Assessment["places"]; fromHead?: true; input?: string; causes: readonly string[] }>;
+  answer: Readonly<{ reasons: readonly string[]; score?: number; facts?: Assessment["facts"]; baseCommit?: string; places?: Assessment["places"]; fromHead?: true; input?: string; causes: readonly string[]; attempts?: number; retryAt?: string }>;
 }>;
 
 const keyValues = (key: RiskAnswerKey) => [key.repository, key.commit, key.scoreVersion, key.rulesVersion] as const;
 const columns = "repo, commit_sha, score_version, rules_version, base, merge_base, pr, cut_off, asked_by, answered_at, level, answer_json";
 
-const stored = (row: Record<string, unknown>): StoredRiskAnswer => ({
+const stored = (row: Record<string, unknown>, scope?: RiskScope): StoredRiskAnswer => ({
   repository: row.repo as string, commit: row.commit_sha as string, scoreVersion: row.score_version as number, rulesVersion: row.rules_version as number,
   base: row.base as string, mergeBase: row.merge_base as string | null, pr: row.pr as number | null, cutOff: row.cut_off as string | null,
   askedBy: row.asked_by as StoredRiskAnswer["askedBy"], answeredAt: row.answered_at as string,
   level: row.level as StoredRiskAnswer["level"], answer: JSON.parse(row.answer_json as string) as StoredRiskAnswer["answer"],
+  ...(scope && { scope }),
 });
 
 export function readRiskAnswerWithin(database: DatabaseSync, key: RiskAnswerKey): StoredRiskAnswer | undefined {
+  const { scope } = key;
+  if (scope !== undefined) {
+    if (!scopedExists(database)) return undefined;
+    const row = database.prepare(`SELECT ${columns} FROM main.${scopedTable}
+      WHERE repo = ? AND commit_sha = ? AND score_version = ? AND rules_version = ? AND pr = ? AND base = ? AND merge_base = ?`)
+      .get(...keyValues(key), scope.pr, scope.targetBranch, scope.mergeBase);
+    return row === undefined ? undefined : stored(row, scope);
+  }
   if (!tableExists(database)) return undefined;
   const row = database.prepare(`SELECT ${columns} FROM main.${table}
     WHERE repo = ? AND commit_sha = ? AND score_version = ? AND rules_version = ?`).get(...keyValues(key));
@@ -65,10 +82,18 @@ export function readRiskAnswerWithin(database: DatabaseSync, key: RiskAnswerKey)
 /** Inside the caller's write transaction; the first write adds the table. */
 export function recordRiskAnswerWithin(database: DatabaseSync, row: StoredRiskAnswer): void {
   if (!tableExists(database)) database.exec(definition);
+  const { scope } = row;
+  if (scope !== undefined) {
+    if (row.pr !== scope.pr || row.base !== scope.targetBranch || row.mergeBase !== scope.mergeBase) {
+      throw new Error("Risk answer provenance does not match its key");
+    }
+    if (!scopedExists(database)) database.exec(scopedDefinition);
+  }
   if (row.pr !== null) numberChangeWithin(database, row.repository, row.pr);
   const held = readRiskAnswerWithin(database, row);
-  if (held !== undefined && held.level !== null) return;
-  changeOneReviewRow(database.prepare(`INSERT OR REPLACE INTO main.${table} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+  if (held?.level != null && held.answer.fromHead !== true) return;
+  const destination = scope === undefined ? table : scopedTable;
+  changeOneReviewRow(database.prepare(`INSERT OR REPLACE INTO main.${destination} VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     row.repository, row.commit, row.base, row.scoreVersion, row.rulesVersion, row.mergeBase, row.pr, row.cutOff, row.askedBy, row.answeredAt, row.level, JSON.stringify(row.answer));
 }
 
@@ -141,7 +166,11 @@ export function readChangeNumbers(database: DatabaseSync): Map<string, number> {
 /** Every stored answer: the newest versions first, then by cut-off. */
 export function readRiskAnswers(database: DatabaseSync): StoredRiskAnswer[] {
   if (!tableExists(database)) return [];
-  return database.prepare(`SELECT ${columns} FROM main.${table} ORDER BY score_version DESC, rules_version DESC, cut_off`).all().map(stored);
+  const exact = scopedExists(database) ? database.prepare(`SELECT ${columns} FROM main.${scopedTable}`).all().map((row) => stored(row, {
+    pr: row.pr as number, targetBranch: row.base as string, mergeBase: row.merge_base as string,
+  })) : [];
+  return [...database.prepare(`SELECT ${columns} FROM main.${table}`).all().map((row) => stored(row)), ...exact]
+    .sort((left, right) => right.scoreVersion - left.scoreVersion || right.rulesVersion - left.rulesVersion || (left.cutOff ?? "").localeCompare(right.cutOff ?? ""));
 }
 
 export type WrongCall = Readonly<{ number: number; level: string; words: string; saidAt: string }>;

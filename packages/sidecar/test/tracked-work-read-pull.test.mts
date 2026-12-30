@@ -49,6 +49,7 @@ function trackedStore(context: TestContext, linkCount: number) {
 function fixture(context: TestContext, options: { reviewCommit?: string; changed?: boolean; missingCheck?: boolean; reviewDown?: boolean; hangReview?: boolean;
   holdBoard?: boolean; retargeted?: boolean; rulesDown?: boolean; reviewBusy?: boolean; linkCount?: number; lateTicket?: boolean; hangRules?: boolean; holdVerification?: boolean; holdAccess?: boolean; mergeable?: readonly string[];
   omitLinear?: boolean; nothingRequired?: boolean; inQueue?: boolean; headCommit?: string; targetBranch?: string; pullNumber?: number;
+  baseTips?: readonly [string, string];
   lifts?: LiftedStopStore; onReading?: (repository: string, number: number, reading: FreshPullReading) => void } = {}) {
   const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
@@ -79,14 +80,18 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   const currentBranch = options.targetBranch ?? "main";
   const pullNumber = options.pullNumber ?? 1;
   const address = { repository: REPO, number: pullNumber, head: currentHead, targetBranch: currentBranch };
+  const reviewedBaseTips: string[] = [];
   const review: HostReviewRead = async (operation) => {
-    assert.deepEqual(operation, { name: "host_merge_reviews", arguments: { pullRequests: [address] } });
+    const baseTip = options.baseTips?.[heads > 1 ? 1 : 0];
+    if (baseTip !== undefined) reviewedBaseTips.push(baseTip);
+    const scoped = baseTip === undefined ? address : { ...address, baseTip, mergeBase: "c".repeat(40), headFiles: ["src/a.ts"] };
+    assert.deepEqual(operation, { name: "host_merge_reviews", arguments: { pullRequests: [scoped] } });
     if (options.hangReview) return new Promise(() => undefined);
     if (options.reviewBusy) return { outcome: "busy" };
     if (options.reviewDown) return { outcome: "unavailable", reason: "data-host-unavailable" };
     const round = { number: 1, result: "SHIP", commit: options.reviewCommit ?? currentHead, at: STORED_AT, worst: "none", touches: [] };
-    return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify([{ ...address, round,
-      headCount: { result: "passed", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] }, repair: { result: "not-needed" },
+    return { outcome: "tool-result", result: { content: [{ type: "text", text: JSON.stringify([{ ...scoped, round,
+      headCount: { result: "passed", size: "full", missing: [], openHolds: [], unrecordedRuns: [], reviewers: [] }, repair: { result: "not-needed" },
       basis: { reviewed: currentHead }, findings: [], declinedHolds: [], newerRuns: [] }]) }] } };
   };
   const answerHead = async () => {
@@ -97,7 +102,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       if (options.holdVerification) await releaseVerification.promise;
     }
     return { nameWithOwner: REPO, pullRequest: { headRefOid: options.changed && final ? OTHER : currentHead,
-      baseRefName: options.retargeted && final ? "next" : currentBranch } };
+      baseRefName: options.retargeted && final ? "next" : currentBranch, baseRefOid: options.baseTips?.[final ? 1 : 0] } };
   };
   const answerRules = async (signal: AbortSignal | null | undefined) => {
     rulesEntered.resolve();
@@ -125,6 +130,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       const address = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
       if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
       if (address.includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
+      if (address.includes("/compare/")) return Response.json({ base_commit: { sha: address.split("/compare/")[1]?.split("...")[0] },
+        merge_base_commit: { sha: "c".repeat(40) }, files: [{ filename: "src/a.ts", status: "modified" }] });
       const { query, variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Record<string, unknown> };
       if (query === "board" && options.holdBoard) {
         enteredBoard.resolve();
@@ -187,7 +194,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       } } }),
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
-  return { read: (requestedRepository = REPO) => reader(requestedRepository, pullNumber), reader, deadlines, github, enteredBoard, releaseBoard, store, verified,
+  return { read: (requestedRepository = REPO) => reader(requestedRepository, pullNumber), reader, deadlines, github, enteredBoard, releaseBoard, store, verified, reviewedBaseTips,
     advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess, mergeableWaitEntered, secondMergeableWaitEntered };
 }
 
@@ -207,6 +214,17 @@ void test("two asked reads displace the background read without an interactive b
   assert.deepEqual(await background, { kind: "not-read", reason: "Displaced by an interactive read" });
   world.releaseAccess.resolve();
   assert.deepEqual((await Promise.all([first, second])).map(({ kind }) => kind), ["reading", "reading"]);
+});
+
+void test("advancing the target tip keeps a fresh pull read when the merge base stays the same", async (context) => {
+  const baseTips = ["d".repeat(40), "e".repeat(40)] as const;
+  const world = fixture(context, { baseTips, omitLinear: true });
+  const answer = await world.read();
+  assert.equal(answer.kind, "reading");
+  assert.equal(answer.baseTip, baseTips[1]);
+  assert.deepEqual(world.reviewedBaseTips, [...baseTips]);
+  assert.equal(answer.review.kind, "read");
+  assert.equal(answer.mayMerge.answer, "may-merge");
 });
 
 void test("an interactive read finishes while the background branch lookup is held", async (context) => {

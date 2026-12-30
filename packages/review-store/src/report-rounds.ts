@@ -101,7 +101,7 @@ function roundScope(scope: RoundScope | undefined): { where: string; args: strin
     args: [numbers, numbers, JSON.stringify([...scope.runKeys])] };
 }
 
-function readRounds(database: DatabaseSync, times: Times, spellings?: readonly string[], payloads?: RoundPayloads, scope?: RoundScope): ReportRound[] {
+function readRounds(database: DatabaseSync, times: Times, spellings?: readonly string[], payloads?: RoundPayloads, scope?: RoundScope, at?: string): ReportRound[] {
   const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
   const { where, args } = roundScope(scope);
   const prScope = scope !== undefined && "linked" in scope ? scope : undefined;
@@ -109,8 +109,9 @@ function readRounds(database: DatabaseSync, times: Times, spellings?: readonly s
       json_extract(payload_json, '$.pr') AS pr, json_extract(payload_json, '$.roundVerdict') AS result
       ${payloads === undefined ? "" : `, ${roundPayloadFields}`}
       ${prScope === undefined ? "" : `, ${roundHasRun} AS linked`}
-    FROM review_round round WHERE ${activeReviewRoundClause("round")} ${spellings === undefined ? "" : panelRoundsOf}
-    ${where}`).all(...prScope === undefined ? [] : [JSON.stringify([...prScope.runKeys])],
+    FROM review_round round WHERE ${activeReviewRoundClause("round", at)} ${spellings === undefined ? "" : panelRoundsOf}
+    ${at === undefined ? "" : "AND julianday(round.recorded_at) <= julianday(:cutoff)"} ${where}`).all(
+    at === undefined ? {} : { cutoff: at }, ...prScope === undefined ? [] : [JSON.stringify([...prScope.runKeys])],
     ...spellings === undefined ? [] : [JSON.stringify(spellings)], ...args) as (Row & { payload_json: string; reviewed: number; linked?: number })[];
   return rows.map((row) => {
     payloads?.set(row.round_key, row);
@@ -305,9 +306,9 @@ function readAskedRounds(database: DatabaseSync, pullRequests: ReviewsInput["pul
   }) };
 }
 
-function roundsForRepositories(database: DatabaseSync, spellings: readonly string[], display: ReadonlyMap<string, string>, payloads?: RoundPayloads, scope?: RoundScope) {
+function roundsForRepositories(database: DatabaseSync, spellings: readonly string[], display: ReadonlyMap<string, string>, payloads?: RoundPayloads, scope?: RoundScope, at?: string) {
   const times = seatTimes(database);
-  return readRounds(database, times, spellings, payloads, scope).map(completeCorrection(database, times, display)).sort(inOrder);
+  return readRounds(database, times, spellings, payloads, scope, at).map(completeCorrection(database, times, display)).sort(inOrder);
 }
 
 export type PullRequestRound = Readonly<{
@@ -342,19 +343,19 @@ export function payloadRunKeys(payload: Record<string, unknown>): string[] {
   return (rawRuns as readonly { machine: string; runId: string }[]).map(({ machine, runId }) => JSON.stringify([machine, runId]));
 }
 
-export function readRepositoryRounds(database: DatabaseSync, spellings: readonly string[], commits: readonly string[]): PullRequestRound[] {
+export function readRepositoryRounds(database: DatabaseSync, spellings: readonly string[], commits: readonly string[], at?: string): PullRequestRound[] {
   const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
   const payloads: RoundPayloads = new Map();
-  return withRoundPayloads(roundsForRepositories(database, spellings, display, payloads, { commits }), payloads);
+  return withRoundPayloads(roundsForRepositories(database, spellings, display, payloads, { commits }, at), payloads);
 }
 
 /** Commit refs of active rounds, including unnamed rounds whose stored runs name a requested pull request. */
-export function readPullRequestRounds(database: DatabaseSync, repository: string, numbers: readonly number[]): string[] {
+export function readPullRequestRounds(database: DatabaseSync, repository: string, numbers: readonly number[], at?: string): string[] {
   const runKeys = pullRequestRunKeys(database, repository, numbers);
   const names = selectRepo(database, repository);
   const display = repoDisplaySpellings(storedRepoCounts(database), readRepoLinks(database));
   const linked = new Set<string>();
-  return roundsForRepositories(database, names, display, undefined, { numbers, runKeys, linked })
+  return roundsForRepositories(database, names, display, undefined, { numbers, runKeys, linked }, at)
     .filter(({ key, pr }) => pr === null ? linked.has(key) : numbers.includes(pr)).map(({ commit }) => commitOf(commit));
 }
 
