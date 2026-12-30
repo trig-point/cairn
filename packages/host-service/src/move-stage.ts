@@ -57,7 +57,7 @@ export async function openMoveStaging(root: string, maxBytes?: number) {
       },
       async close(): Promise<void> {
         try { await removeStaging(path); }
-        catch (error) { process.emitWarning(moveTransferError("Move staging could not be removed. The next move will retry cleanup.", error).message); }
+        catch (error) { process.emitWarning(moveTransferError("Move staging could not be removed. Check the private state directory before the next move.", error).message); }
         finally { attempt.lock.release(); }
       },
     };

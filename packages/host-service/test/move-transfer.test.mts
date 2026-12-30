@@ -337,6 +337,35 @@ void test("a lost confirmation preserves a receipt the receiver already authenti
   assert.equal(move.handoffs(), 1);
 });
 
+void test("a cut on the confirmation write after acceptance completes without redialing", ceiling, async context => {
+  let senderDials = 0;
+  let deadlineStoppedAtWrite = false;
+  let senderDeadline: AbortSignal | undefined;
+  const move = await fixture(context, ({ side, connection, index, bytes }, cut) => {
+    if (side !== "sender" || connection !== 0 || index !== 5) return bytes;
+    deadlineStoppedAtWrite = senderDeadline?.aborted === true;
+    cut();
+    return new MovePipeCut();
+  });
+  let receiverDials = 0;
+  const [saved] = await Promise.all([move.receive({ dial: (fingerprint, signal) => {
+    if (receiverDials++ > 0) return Promise.reject(new MovePipeCut());
+    return move.network.dial("receiver")(fingerprint, signal);
+  } }), move.send(undefined, {
+    clock: { ...move.options("sender").clock!, wait: (_milliseconds, signal) => {
+      senderDeadline = signal;
+      return once(signal, "abort").then(() => undefined);
+    } },
+    dial: (fingerprint, signal) => {
+      assert.equal(++senderDials, 1, "The sender already verified acceptance.");
+      return move.network.dial("sender")(fingerprint, signal);
+    },
+  })]);
+  assert.ok(deadlineStoppedAtWrite);
+  assert.ok(saved.equals(Buffer.concat([FIRST, SECRET])));
+  assert.equal(move.handoffs(), 1);
+});
+
 void test("a cut keeps the underlying read failure when retries run out", ceiling, async context => {
   const move = await fixture(context);
   const cause = new Error("Fixture read failure.");
@@ -396,6 +425,7 @@ void test("the staging cap counts encrypted bytes across items", ceiling, async 
 
 void test("a staging cleanup error preserves the successful handoff and releases the lock", ceiling, async context => {
   const remove = fs.rm;
+  const warning = context.mock.method(process, "emitWarning", () => undefined);
   for (const code of ["EBUSY", "EACCES"]) {
     const move = await fixture(context);
     let removed = false;
@@ -414,6 +444,7 @@ void test("a staging cleanup error preserves the successful handoff and releases
       const attempt = await tryTakeRunLock(join(move.root, ".move-staging.db"));
       assert.equal(attempt.kind, "held");
       attempt.lock.release();
+      if (code === "EACCES") assert.match(String(warning.mock.calls.at(-1)?.arguments[0]), /Check the private state directory/u);
     } finally {
       mocked.mock.restore();
       syncBuiltinESMExports();

@@ -153,12 +153,16 @@ export async function sendMoveItems(options: MoveTransferOptions, items: readonl
       }
       await pipe.send(checkpoint.make("received", next));
       if (!checkpoint.matches(await reader.read(MOVE_SEAL_CHECKPOINT_BYTES), "accepted", next)) throw damagedMove();
-      await pipe.send(checkpoint.make("confirmed", next));
-      // Keep the connection open while the confirmation crosses the relay.
-      await reader.read(1).then(() => { throw damagedMove(); }, (error: unknown) => {
+      stopWaiting.abort();
+      try {
+        await pipe.send(checkpoint.make("confirmed", next));
+        // Keep the connection open while the confirmation crosses the relay.
+        await reader.read(1);
+        throw damagedMove();
+      } catch (error) {
         options.signal.throwIfAborted();
         if (!(error instanceof MovePipeCut)) throw error;
-      });
+      }
     });
   } finally {
     stopWaiting.abort();

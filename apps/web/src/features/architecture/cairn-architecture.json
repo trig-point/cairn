@@ -397,7 +397,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite lock on its journal. The CLI records go-back and end-wait. A separate lock guards the request check and open and started writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages ciphertext in private state and verifies authenticated receipts. Sender authentication is deferred.",
+      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite journal lock. The CLI records go-back and end-wait. A separate lock guards request checks and open and started writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages items in private state with per-item AES-GCM keys held only in memory. It verifies the final receipt.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -754,7 +754,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "The uplink carries actions, feed and move questions. A heartbeat asks participants to confirm records saved under the move lock. Connectors check while control is down. During a switch, the old sidecar can restart with only its move record route. The program reports presence and result. The new host acknowledges retries from its finished record. During a gateway move, changes and new starts pause. A stopped host or a machine left behind gets an ask. The pipe stores no bytes. HPKE Base mode protects against passive observers and leftovers. The host can inject items or swap receiver keys.",
+      "details": "The uplink carries actions, feed and move questions. A heartbeat asks participants to confirm records saved under the move lock. Connectors check while control is down. The old sidecar can restart with its move record route. The program reports presence and result. The new host confirms retries from its finished record. During a gateway move, changes and starts pause. A stopped host or a machine left behind gets an ask. The pipe stores no bytes. HPKE Base mode protects against passive eavesdropping in transit. The host can inject items or swap receiver keys. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
         {

@@ -77,6 +77,7 @@ export async function openMovePipe({ url, protocols, headers, maxPayload }: Plan
       }
     },
     received: (async function* () {
+      // Read errors can include peer data. Write errors come from the local send callback.
       try { for await (const bytes of stream.iterator({ destroyOnReturn: false })) yield bytes as Buffer; }
       catch (error) { throw new MovePipeCut(undefined, { cause: error instanceof Error ? error.name : undefined }); }
       throw new MovePipeCut();
