@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { mergeStopReasonsOf } from "@cairn/contract/lifted-stops";
-import type { ExternalRef, RefreshScope, ScopeFor } from "@cairn/contract/tracked-work";
+import { REVIEWS_SUBJECT, type ExternalRef, type RefreshScope, type ScopeFor } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
@@ -186,7 +186,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       } } }),
     shutdown: new AbortController().signal, diagnostics: assert.ifError,
   });
-  return { read: () => reader(REPO, pullNumber), deadlines, github, enteredBoard, releaseBoard, store, verified,
+  return { read: (requestedRepository = REPO) => reader(requestedRepository, pullNumber), deadlines, github, enteredBoard, releaseBoard, store, verified,
     advance, rulesEntered, ticketEntered, releaseTicket, releaseVerification, put, issues, accessEntered, releaseAccess, mergeableWaitEntered, secondMergeableWaitEntered };
 }
 
@@ -523,4 +523,37 @@ void test("Fresh pull request reads apply active merge lifts only for the exact 
   assert.equal(afterTakeBack.kind, "reading");
   assert.equal(afterTakeBack.mayMerge.answer, "waits");
   assert.deepEqual(observed, ["waits", "may-merge", "waits", "waits", "waits", "waits"]);
+});
+
+void test("Fresh pull request reads resolve a renamed repository alias to its canonical name and forward the requested alias to onReading", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-read-pull-rename-"));
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(async () => { lifts.close(); await rm(folder, { recursive: true, force: true }); });
+  const seenCalls: Array<readonly [string, string | undefined]> = [];
+  const world = fixture(context, {
+    missingCheck: true, omitLinear: true, lifts,
+    onReading: (requestedRepository, _num, reading) => {
+      seenCalls.push([requestedRepository, reading.kind === "reading" ? reading.repository : undefined]);
+    },
+  });
+  world.put(REVIEWS_SUBJECT, { role: "reviews" }, {
+    pullRequests: [],
+    tickets: [],
+    links: [{ githubId: 1, first: "old-org/cairn", present: REPO, names: ["old-org/cairn", REPO] }],
+  });
+  const first = await world.read("old-org/cairn");
+  assert.equal(first.kind, "reading");
+  assert.equal(first.repository, REPO);
+  assert.equal(first.mayMerge.answer, "waits");
+  const stored = lifts.liftMerge({
+    subject: { kind: "merge", repository: REPO, number: 1, targetBranch: "main", commit: HEAD },
+    why: "canonical lift", by: "operator@cairn.invalid",
+    entries: first.mayMerge.reasons.flatMap((reason) => mergeStopReasonsOf(reason)),
+  });
+  assert.ok(stored !== undefined);
+  const second = await world.read("old-org/cairn");
+  assert.equal(second.kind, "reading");
+  assert.equal(second.repository, REPO);
+  assert.equal(second.mayMerge.answer, "may-merge");
+  assert.deepEqual(seenCalls, [["old-org/cairn", REPO], ["old-org/cairn", REPO]]);
 });

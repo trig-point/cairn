@@ -1679,6 +1679,7 @@ export type TrackedWorkPullRequestResultMessage = {
         }>;
         inQueue?: true | undefined;
         conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "not-read";
         checks: Array<{
@@ -1691,6 +1692,7 @@ export type TrackedWorkPullRequestResultMessage = {
         }>;
         inQueue?: true | undefined;
         conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "running";
         checks: Array<{
@@ -1703,6 +1705,7 @@ export type TrackedWorkPullRequestResultMessage = {
         }>;
         inQueue?: true | undefined;
         conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "missing";
         checks: Array<{
@@ -1715,6 +1718,7 @@ export type TrackedWorkPullRequestResultMessage = {
         }>;
         inQueue?: true | undefined;
         conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "from-queue";
         checks: Array<{
@@ -1727,6 +1731,7 @@ export type TrackedWorkPullRequestResultMessage = {
         }>;
         inQueue?: true | undefined;
         conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "skipped";
         checks: Array<{
@@ -1739,6 +1744,7 @@ export type TrackedWorkPullRequestResultMessage = {
         }>;
         inQueue?: true | undefined;
         conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "neutral";
         checks: Array<{
@@ -1751,6 +1757,7 @@ export type TrackedWorkPullRequestResultMessage = {
         }>;
         inQueue?: true | undefined;
         conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       } | {
         answer: "passed";
         checks: Array<{
@@ -1763,6 +1770,7 @@ export type TrackedWorkPullRequestResultMessage = {
         }>;
         inQueue?: true | undefined;
         conflictUnknown?: true | undefined;
+        mergeCommitIncomplete?: true | undefined;
       });
       readAt: string;
     } | {

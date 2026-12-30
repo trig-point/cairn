@@ -96,8 +96,13 @@ void test("merge stop identities distinguish check reruns, missing-to-failed che
     reviewed: head, openHolds: [], unrecordedRuns: [],
   };
   const reviewHeldNoHolds: MergeReason = { ...reviewNoResult, reviewState: "held", missing: "The head review is held" };
+  const reviewHeldWithCritical: MergeReason = {
+    ...reviewHeldNoHolds,
+    findings: [{ commit: head, round: "round-1", id: "f-crit", summary: "Critical flaw", critical: true, touches: ["security" as const] }],
+  };
   const reviewUnrecordedFlag: MergeReason = { ...reviewNoResult, reviewState: "findings-not-recorded", missing: "Record the review findings" };
   assert.equal(mergeReasonsLeft([reviewHeldNoHolds], [mergeLift("r-no-res", [reviewNoResult])]).left.length, 1);
+  assert.equal(mergeReasonsLeft([reviewHeldWithCritical], [mergeLift("r-held", [reviewHeldNoHolds])]).left.length, 1);
   assert.equal(mergeReasonsLeft([reviewUnrecordedFlag], [mergeLift("r-no-res", [reviewNoResult])]).left.length, 1);
 
   const findingOne = { commit: head, round: "round-1", id: "f1", summary: "Fix auth", critical: false, touches: ["security" as const] };

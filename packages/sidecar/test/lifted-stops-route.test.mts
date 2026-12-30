@@ -486,14 +486,48 @@ void test("pull request stops treat unread checks and repairs as unread, canonic
   assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 10), true);
   hold.resolve();
   await Promise.all(machine.reanswerDone);
-  assert.ok(machine.diagnostics.some((line) => line.includes("github-down")));
+  assert.ok(machine.diagnostics.some((line) => line.includes("after take-back") && line.includes("github-down")));
   assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 10), true);
 
-  // Closed PR is removed from waitingPullRequests; stale entries expire after WAITING_MS.
+  // Repeated take-back of an already taken-back lift does not re-trigger reanswer or overwrite waiting state.
+  const reanswerCountBefore = machine.reanswers.length;
+  const repeatTaken = await machine.send(TAKE_BACK_LIFT_API_PATH, { id: liftId });
+  assert.equal(repeatTaken.status, 200);
+  assert.equal(machine.reanswers.length, reanswerCountBefore);
+
+  // Taking back a historical lift for an older commit does not overwrite an existing waiting entry for the current commit.
+  const olderCommit = "d".repeat(40);
+  const historical = machine.store.liftMerge({
+    subject: { kind: "merge", repository: "trig-point/cairn", number: 10, targetBranch: "main", commit: olderCommit },
+    why: "old commit lift", by: OPERATOR,
+    entries: [{ reason: { kind: "required-check", name: "ci-result", app: 17, checkRun: 90, workflowRun: 400, answer: "failed" }, text: "old failed" }],
+  });
+  assert.ok(historical !== undefined);
+  assert.equal((await machine.send(TAKE_BACK_LIFT_API_PATH, { id: historical.id })).status, 200);
+  assert.equal((await machine.waitingPullLines()).find(({ number }) => number === 10)?.commit, head);
+
+  // Closed PR is removed from waitingPullRequests and cannot be lifted; duplicate unliftable text is deduped and busy maps cleanly.
   aliasPull.state = "CLOSED";
-  await machine.lookPull("trig-point/cairn", 10);
+  const closedView = await machine.lookPull("trig-point/cairn", 10);
+  assert.equal(closedView.subject, undefined);
+  assert.deepEqual(closedView.holds, []);
+  assert.deepEqual(closedView.unread, ["Pull request is closed"]);
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, { subject: aliased.subject, digest: aliased.digest, why: "closed" })).status, 409);
   assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 10), false);
   assert.equal((await machine.waitingPullLines()).some(({ number }) => number === 11), true);
+
+  aliasPull.state = "OPEN";
+  aliasPull.reasons = [
+    { kind: "mergeable-unknown", missing: "GitHub is still determining whether the pull request can merge", owner: "github-ci" },
+    { kind: "required-check", missing: "GitHub is still determining whether the pull request can merge", owner: "github-ci", check: { name: "ci-result", app: 17, answer: "running", reason: "mergeable-unknown" } },
+  ];
+  assert.deepEqual((await machine.lookPull("trig-point/cairn", 10)).holds, [
+    { text: "GitHub is still determining whether the pull request can merge", liftable: false },
+  ]);
+  aliasPull.notRead = "busy";
+  assert.deepEqual((await machine.lookPull("trig-point/cairn", 10)).unread, ["Host is busy, try again"]);
+  delete aliasPull.notRead;
+
   nowMs += 8 * 24 * 60 * 60 * 1_000;
   assert.deepEqual(await machine.waitingPullLines(), []);
 });

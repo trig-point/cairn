@@ -53,6 +53,9 @@ function checkReasons({ required, checks, ownCheckAppId }: Input): Reason[] {
   if ("conflictUnknown" in value && value.conflictUnknown === true) {
     reasons.push({ kind: "mergeable-unknown", missing: mergeableUnknown, owner: "github-ci" });
   }
+  if ("mergeCommitIncomplete" in value && value.mergeCommitIncomplete === true) {
+    reasons.push({ kind: "checks-not-read", missing: "Could not read all merge commit checks", owner: "github-ci" });
+  }
   if ("inQueue" in value && value.inQueue) {
     reasons.push({ kind: "in-merge-queue", missing: "GitHub is processing the pull request in the merge queue", owner: "github-ci" });
   }
@@ -80,7 +83,7 @@ function reviewDetails({ head, headCount, newerRuns, basis, repair, number, targ
     openHolds: headCount.openHolds.map((hold) => ({ ...hold, commit: head })),
     unrecordedRuns,
     repair: { result: repair.result, pr: number, head, targetBranch,
-      reviewDigest: receipt?.reviewDigest ?? basis?.reviewDigest, cause: "cause" in repair ? repair.cause : undefined },
+      reviewDigest: basis?.reviewDigest ?? receipt?.reviewDigest, cause: "cause" in repair ? repair.cause : undefined },
   };
 }
 

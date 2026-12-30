@@ -197,6 +197,12 @@ void test("Required checks preserve conflictUnknown when mergeable stays unknown
   assert.equal("conflictUnknown" in result && result.conflictUnknown === true, true);
 });
 
+void test("Required checks preserve mergeCommitIncomplete when a check fails on an incomplete test merge commit", async () => {
+  const result = await judge({ contexts: [[check("ci-result", "FAILURE", [1])]], runs: [[workflowRun(1)]], mergeMore: true });
+  assert.equal(result.answer, "failed");
+  assert.equal("mergeCommitIncomplete" in result && result.mergeCommitIncomplete === true, true);
+});
+
 void test("CAI-7437: a commit that was not read gives each required check the reason", async () => {
   const answer = await judge({ head: "def" }, required(["ci-result", ACTIONS], ["lint", null]));
   assert.deepEqual("checks" in answer ? answer.checks.map(({ name, answer: found, reason }) => [name, found, reason]) : answer,

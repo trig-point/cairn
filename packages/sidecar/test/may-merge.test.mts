@@ -131,6 +131,12 @@ void test("Active lifts clear each liftable merge reason and return to waits on 
   const reviewLift = liftOf("l-review", mayMerge(heldReview()).reasons);
   assert.equal(mayMerge({ ...heldReview(), lifts: [reviewLift] }).answer, "may-merge");
   assert.equal(mayMerge({ ...heldReview({ newerRuns: [{ machine: "host", runId: "r2", commit: head, at }] }), lifts: [reviewLift] }).answer, "waits");
+  // A new critical finding on a held review invalidates the prior held-review lift.
+  assert.equal(mayMerge({ ...heldReview({ findings: [{ ...finding, critical: true }] }), lifts: [reviewLift] }).answer, "waits");
+  // An unread repair check beside a review hold stays waiting even when the review hold is lifted.
+  const unreadWithReviewHold = mayMerge({ ...heldReview({ repair: { result: "not-read", cause: "offline" } }), lifts: [reviewLift] });
+  assert.equal(unreadWithReviewHold.answer, "waits");
+  assert.deepEqual(kinds(unreadWithReviewHold), ["repair-check"]);
 
   // Lifting no-result on the head does not cover held (0 openHolds) or findings-not-recorded on the same head.
   const reviewStateInput = (result: MergeReview["headCount"]["result"]) => ({
@@ -154,15 +160,22 @@ void test("Active lifts clear each liftable merge reason and return to waits on 
   assert.equal(unreadWithFindings.answer, "waits");
   assert.deepEqual(kinds(unreadWithFindings), ["repair-check"]);
 
-  const repairInput = (repair: MergeReview["repair"]) => ({ ...base, review: read({ ...repaired, findings: [], repair }) });
+  const repairInput = (repair: MergeReview["repair"], basisDigest = "digest") => ({
+    ...base, review: read({ ...repaired, basis: { reviewed, reviewDigest: basisDigest }, findings: [], repair }),
+  });
   const repairLift = liftOf("l-repair", mayMerge(repairInput({ result: "not-checked", cause: "missing" })).reasons);
   assert.equal(mayMerge({ ...repairInput({ result: "not-checked", cause: "missing" }), lifts: [repairLift] }).answer, "may-merge");
   assert.equal(mayMerge({ ...repairInput({ result: "not-checked", cause: "stale" }), lifts: [repairLift] }).answer, "waits");
   assert.equal(mayMerge({ ...repairInput({ result: "fail", receipt: { ...receipt, result: "fail" } }), lifts: [repairLift] }).answer, "waits");
+  // A changed basis reviewDigest invalidates a stale repair-check lift even when an older receipt carries the old digest.
+  const staleReceiptFail = { result: "fail" as const, receipt: { ...receipt, result: "fail" as const, reviewDigest: "digest" } };
+  const staleFailLift = liftOf("l-stale-fail", mayMerge(repairInput(staleReceiptFail, "digest")).reasons);
+  assert.equal(mayMerge({ ...repairInput(staleReceiptFail, "digest"), lifts: [staleFailLift] }).answer, "may-merge");
+  assert.equal(mayMerge({ ...repairInput(staleReceiptFail, "digest-2"), lifts: [staleFailLift] }).answer, "waits");
   const unreadRepair = mayMerge(repairInput({ result: "not-read", cause: "offline" }));
   assert.deepEqual(liftOf("l-unread-repair", unreadRepair.reasons).reasons, []);
 
-  // Lifting a failed required check never hides unknown mergeability.
+  // Lifting a failed required check never hides unknown mergeability or an incomplete test merge commit.
   const unknownWithFailed = {
     ...base,
     required: read([failed101]),
@@ -171,6 +184,15 @@ void test("Active lifts clear each liftable merge reason and return to waits on 
   const afterCheckLift = mayMerge({ ...unknownWithFailed, lifts: [checkLift] });
   assert.equal(afterCheckLift.answer, "waits");
   assert.deepEqual(kinds(afterCheckLift), ["mergeable-unknown"]);
+
+  const incompleteWithFailed = {
+    ...base,
+    required: read([failed101]),
+    checks: read<ReadinessChecks>({ answer: "failed", checks: [failed101], mergeCommitIncomplete: true }),
+  };
+  const afterIncompleteLift = mayMerge({ ...incompleteWithFailed, lifts: [checkLift] });
+  assert.equal(afterIncompleteLift.answer, "waits");
+  assert.deepEqual(kinds(afterIncompleteLift), ["checks-not-read"]);
 
   // Unread required checks, conflicts, queue, and unknown mergeability are unliftable.
   const unreadCheck = { name: "ci-result", app: 17, answer: "not-read" as const, reason: "http-403" };

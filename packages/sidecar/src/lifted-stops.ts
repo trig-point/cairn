@@ -117,17 +117,22 @@ export class LiftedStopStore {
     });
   }
 
-  /** The first take-back stands; a second one answers the same record. */
-  public takeBack(id: string, by: string): Lift | undefined {
+  /** The first take-back stands; `changed` is true only when this call transitioned an active lift. */
+  public takeBackWithStatus(id: string, by: string): Readonly<{ lift: Lift; changed: boolean }> | undefined {
     return this.#write(() => {
       const row = this.#open().prepare("SELECT record FROM lifts WHERE id = ?").get(id);
       if (row === undefined) return undefined;
       const lift = liftSchema.parse(JSON.parse(String(row.record)));
-      if (lift.takenBack !== undefined) return lift;
+      if (lift.takenBack !== undefined) return { lift, changed: false };
       const record: Lift = { ...lift, takenBack: { at: new Date(this.#now()).toISOString(), by } };
       this.#open().prepare("UPDATE lifts SET record = ? WHERE id = ?").run(JSON.stringify(record), id);
-      return record;
+      return { lift: record, changed: true };
     });
+  }
+
+  /** The first take-back stands; a second one answers the same record. */
+  public takeBack(id: string, by: string): Lift | undefined {
+    return this.takeBackWithStatus(id, by)?.lift;
   }
 
   public close(): void {

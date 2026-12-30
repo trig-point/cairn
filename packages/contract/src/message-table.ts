@@ -154,6 +154,7 @@ const pullJudgedCheckList: FieldTable = {
   checks: { kind: "array", items: pullJudgedCheck },
   inQueue: { kind: "literal", value: true, optional: true },
   conflictUnknown: { kind: "literal", value: true, optional: true },
+  mergeCommitIncomplete: { kind: "literal", value: true, optional: true },
 };
 
 const pullRequiredField: FieldDefinition = {

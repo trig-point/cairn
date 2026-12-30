@@ -70,6 +70,11 @@ export class WaitingPullRequests {
   public markWaiting(subject: MergeStopSubject, reasons: readonly string[], factsAt: string): void {
     const canonical = subject.repository.toLowerCase();
     const key = `${canonical}#${subject.number}`;
+    const existing = this.#entries.get(key)?.item;
+    if (
+      existing !== undefined
+      && (existing.commit !== subject.commit.toLowerCase() || existing.targetBranch !== subject.targetBranch)
+    ) return;
     this.#entries.delete(key);
     this.#store(key, {
       repository: canonical,
@@ -135,14 +140,26 @@ function isUnreadMergeReason(reason: MergeReason): boolean {
 function classifyMergeHolds(left: readonly MergeReason[]): Readonly<{ holds: PullRequestStops["holds"]; unread: string[] }> {
   const holds: PullRequestStops["holds"] = [];
   const unread: string[] = [];
+  const seenHolds = new Set<string>();
+  const seenUnread = new Set<string>();
+  const addHold = (hold: PullRequestStops["holds"][number]) => {
+    const key = JSON.stringify([hold.text, hold.liftable]);
+    if (!seenHolds.has(key)) {
+      seenHolds.add(key);
+      holds.push(hold);
+    }
+  };
   for (const reason of left) {
     if (isUnreadMergeReason(reason)) {
-      unread.push(reason.missing);
+      if (!seenUnread.has(reason.missing)) {
+        seenUnread.add(reason.missing);
+        unread.push(reason.missing);
+      }
       continue;
     }
     const mapped = mergeStopReasonsOf(reason);
-    if (mapped.length === 0) holds.push({ text: reason.missing, liftable: false });
-    else for (const entry of mapped) holds.push({ text: entry.text, liftable: true });
+    if (mapped.length === 0) addHold({ text: reason.missing, liftable: false });
+    else for (const entry of mapped) addHold({ text: entry.text, liftable: true });
   }
   return { holds, unread };
 }
@@ -257,7 +274,8 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     rawReasons: readonly MergeReason[]; factsAt: string; canLift: boolean;
   }> {
     if (reading.kind === "not-read") {
-      return { view: { repository, number, holds: [], unread: [pullRequestReasonText(reading.reason)], lifted: [] },
+      const reasonText = reading.reason === "busy" ? "Host is busy, try again" : pullRequestReasonText(reading.reason);
+      return { view: { repository, number, holds: [], unread: [reasonText], lifted: [] },
         subject: undefined, entries: [], rawReasons: [], factsAt: "", canLift: false };
     }
     if (reading.kind === "changed") {
@@ -265,6 +283,10 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
         subject: undefined, entries: [], rawReasons: [], factsAt: "", canLift: false };
     }
     const canonical = (reading.repository ?? repository).toLowerCase();
+    if (reading.state !== undefined && reading.state !== "OPEN") {
+      return { view: { repository: canonical, number, holds: [], unread: ["Pull request is closed"], lifted: [] },
+        subject: undefined, entries: [], rawReasons: [], factsAt: "", canLift: false };
+    }
     const subject: MergeStopSubject = {
       kind: "merge", repository: canonical, number, targetBranch: reading.branch, commit: reading.commit.toLowerCase(),
     };
@@ -356,13 +378,15 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     if (!sent.success) return replySettings(response, 400, { error: "Name the lift" });
     // CAI-7552: requirePersonFor("lift-stop") goes here; until then the verified sign-in stands alone.
     if (!isLiveOperator({ operatorAccess: access })) return replySettings(response, 403, { error: "Operator sign-in required" });
-    const lift = store.takeBack(sent.data.id, access.email);
-    if (lift === undefined) return replySettings(response, 404, { error: "No such lift" });
-    if (lift.subject.kind === "merge") {
-      options.waitingPulls?.markWaiting(lift.subject, lift.reasons.map(({ text }) => text), new Date(now()).toISOString());
-      void reanswerMerge(lift.subject, "take-back");
+    const outcome = store.takeBackWithStatus(sent.data.id, access.email);
+    if (outcome === undefined) return replySettings(response, 404, { error: "No such lift" });
+    if (outcome.changed && outcome.lift.subject.kind === "merge") {
+      if (options.readPull?.() !== undefined) {
+        options.waitingPulls?.markWaiting(outcome.lift.subject, outcome.lift.reasons.map(({ text }) => text), new Date(now()).toISOString());
+      }
+      void reanswerMerge(outcome.lift.subject, "take-back");
     }
-    replySettings(response, 200, { lift });
+    replySettings(response, 200, { lift: outcome.lift });
   }
 
   async function switchStartStops(request: IncomingMessage, response: ServerResponse, access: VerifiedOperatorAccess): Promise<void> {

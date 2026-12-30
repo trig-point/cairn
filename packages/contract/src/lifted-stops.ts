@@ -14,6 +14,7 @@ export type StartReason = Readonly<{ holds: boolean }> & (
 export type MergeReason = MayMergeAnswer["reasons"][number];
 type MergeReviewHold = Readonly<{ commit: string; machine: string; runId: string; reviewer: string }>;
 type MergeReviewRun = Readonly<{ commit: string; machine: string; runId: string }>;
+type MergeReviewFinding = Readonly<{ commit: string; round: string; id: string; critical: boolean | null; touches: readonly string[] | null }>;
 type MergeReviewState = NonNullable<MergeReason["reviewState"]>;
 type MergeRepairResult = NonNullable<MergeReason["repair"]>["result"];
 
@@ -25,7 +26,7 @@ export type StopReason =
   | Readonly<{ kind: "wait"; where: "description"; words: string }>
   | Readonly<{ kind: "design-decision"; decisionId: string; line: string }>
   | Readonly<{ kind: "required-check"; name: string; app: number | null; checkRun: number | null; workflowRun: number | null; answer: RequiredCheckAnswer }>
-  | Readonly<{ kind: "review"; reviewState: MergeReviewState | null; reviewed: string | null; openHolds: readonly MergeReviewHold[]; unrecordedRuns: readonly MergeReviewRun[] }>
+  | Readonly<{ kind: "review"; reviewState: MergeReviewState | null; reviewed: string | null; openHolds: readonly MergeReviewHold[]; unrecordedRuns: readonly MergeReviewRun[]; findings?: readonly MergeReviewFinding[] }>
   | Readonly<{ kind: "finding"; commit: string; round: string; id: string; critical: boolean | null; touches: readonly string[] | null }>
   | Readonly<{ kind: "repair-check"; pr: number; head: string; targetBranch: string; reviewDigest: string | null; result: MergeRepairResult; cause: string | null }>;
 
@@ -62,6 +63,16 @@ function checkStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
   }];
 }
 
+function normalizeFinding(finding: NonNullable<MergeReason["findings"]>[number]): MergeReviewFinding {
+  return {
+    commit: finding.commit,
+    round: finding.round,
+    id: finding.id,
+    critical: finding.critical ?? null,
+    touches: finding.touches === undefined ? null : [...new Set(finding.touches)].sort(),
+  };
+}
+
 function reviewStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
   if (
     reason.openHolds === undefined
@@ -78,6 +89,7 @@ function reviewStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
       reviewed: reason.reviewed ?? null,
       openHolds: reason.openHolds.map(({ commit, machine, runId, reviewer }) => ({ commit, machine, runId, reviewer })),
       unrecordedRuns: reason.unrecordedRuns.map(({ commit, machine, runId }) => ({ commit, machine, runId })),
+      findings: (reason.findings ?? []).map(normalizeFinding),
     },
     text: reason.missing,
   }];
@@ -86,11 +98,7 @@ function reviewStopEntry(reason: MergeReason): readonly MergeStopEntry[] {
 function findingStopEntries(reason: MergeReason): readonly MergeStopEntry[] {
   if (reason.findings === undefined || reason.findings.length === 0) return [];
   return reason.findings.map((finding) => ({
-    reason: {
-      kind: "finding", commit: finding.commit, round: finding.round, id: finding.id,
-      critical: finding.critical ?? null,
-      touches: finding.touches === undefined ? null : [...new Set(finding.touches)].sort(),
-    },
+    reason: { kind: "finding", ...normalizeFinding(finding) },
     text: `${finding.id}: ${finding.summary}`,
   }));
 }
@@ -123,7 +131,7 @@ export function mergeStopReasonsOf(reason: MergeReason): readonly MergeStopEntry
   }
 }
 
-function canonicalTuples<Tuple extends readonly string[]>(tuples: readonly Tuple[]): Tuple[] {
+function canonicalTuples<Tuple extends readonly unknown[]>(tuples: readonly Tuple[]): Tuple[] {
   const unique = new Map<string, Tuple>();
   for (const tuple of tuples) unique.set(JSON.stringify(tuple), tuple);
   return [...unique.entries()]
@@ -145,7 +153,9 @@ export function stopReasonKey(reason: StopReason): string {
     case "review": {
       const holds = canonicalTuples(reason.openHolds.map(({ commit, machine, runId, reviewer }) => [commit, machine, runId, reviewer] as const));
       const runs = canonicalTuples(reason.unrecordedRuns.map(({ commit, machine, runId }) => [commit, machine, runId] as const));
-      return JSON.stringify([reason.kind, reason.reviewState ?? null, reason.reviewed, holds, runs]);
+      const findings = canonicalTuples((reason.findings ?? []).map(({ commit, round, id, critical, touches }) =>
+        [commit, round, id, critical, touches === null ? null : [...new Set(touches)].sort()] as const));
+      return JSON.stringify([reason.kind, reason.reviewState ?? null, reason.reviewed, holds, runs, findings]);
     }
     case "finding": {
       const touches = reason.touches === null ? null : [...new Set(reason.touches)].sort();

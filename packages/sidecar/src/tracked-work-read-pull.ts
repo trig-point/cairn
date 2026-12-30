@@ -252,7 +252,7 @@ export function createReadPullNow(options: Options): ReadPullNow {
         required, checks, review: displayReview(reviewFact), ticket: ticketFact,
         mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,
       };
-      options.onReading?.(present, address.number, result);
+      options.onReading?.(repository, address.number, result);
       return result;
     } finally {
       cancelSources();
