@@ -2054,14 +2054,14 @@ export type TrackedWorkDirectorRequestMessage = {
   } | {
     action: "machines";
   } | {
+    action: "move-status";
+  } | {
     action: "board-setting";
   } | {
     action: "set-board-setting";
     projects?: Array<string> | undefined;
     limit?: number | undefined;
     operatorFromRound?: number | undefined;
-  } | {
-    action: "move-status";
   });
 };
 

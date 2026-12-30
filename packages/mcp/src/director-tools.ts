@@ -1082,7 +1082,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		type: "lane-model-settings.request", requestId: randomUUID(),
 		operation: {op: "write", paneId, change: JSON.stringify(input)},
 	}), reply => modelSettingsResult(modelSettingsAnswer(reply, true)), "change-unconfirmed", {undoable: false}, options));
-	const [add, setOrchestrator, , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
+	const [add, setOrchestrator, , , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("design_decision", {
 		roles: EVERY_AGENT,
 		title: "Record the operator's design decision",

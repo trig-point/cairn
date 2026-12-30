@@ -2187,14 +2187,14 @@ export const trackedWorkDirectorRequestSchema = zod.object({
   }).strict(), zod.object({
     "action": zod.literal("machines"),
   }).strict(), zod.object({
+    "action": zod.literal("move-status"),
+  }).strict(), zod.object({
     "action": zod.literal("board-setting"),
   }).strict(), zod.object({
     "action": zod.literal("set-board-setting"),
     "projects": zod.array(zod.string().min(1)).optional(),
     "limit": zod.number().int().optional(),
     "operatorFromRound": zod.number().int().optional(),
-  }).strict(), zod.object({
-    "action": zod.literal("move-status"),
   }).strict()]),
 }).strict();
 export const trackedWorkDirectorResultSchema = zod.object({
