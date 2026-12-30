@@ -1131,7 +1131,7 @@ cases.push(suite.test("a key file comes back byte for byte, and a key folder's l
 cases.push(suite.test("a path on neither list is named, and one that stays alone is not", async (context) => {
   const { root, lines, folder, host: saved } = host(context);
   const unknown = ["state/new-store.sqlite", "state/fleet-revocation.json.new-store", "connector/new-folder/file", "launcher/tools/newtool/file"];
-  for (const path of [...unknown, "state/install-record.json.1.id.tmp", "state/install-record.json.original", "config/config.json.restore", "config/config.json.changed-1", "state/fleet-revocation.json.terminals.sqlite.changed-2-wal", "state/fleet-revocation.json.operator-asks.changed-1.sent-images/ask-answers/file", "launcher/tools/launcher.json.original", "state/agent-usage.json", "state/review-runs/run/file", "state/setup-cloudflare/node/credentials.json", "connector/claude-agent-profiles/node/file", "launcher/tools/releases/cairn-new/file"]) {
+  for (const path of [...unknown, "state/host-move-view.json", "state/host-move-view.json.123.0b9d0f6e-2f0c-4a56-9a52-0d6a5b0c7e11.tmp", "state/install-record.json.1.id.tmp", "state/install-record.json.original", "config/config.json.restore", "config/config.json.changed-1", "state/fleet-revocation.json.terminals.sqlite.changed-2-wal", "state/fleet-revocation.json.operator-asks.changed-1.sent-images/ask-answers/file", "launcher/tools/launcher.json.original", "state/agent-usage.json", "state/review-runs/run/file", "state/setup-cloudflare/node/credentials.json", "connector/claude-agent-profiles/node/file", "launcher/tools/releases/cairn-new/file"]) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), "12345");
   }

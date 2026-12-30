@@ -1,4 +1,4 @@
-import { MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveViewSchema, moveYesRefusalSchema, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
+import { MOVE_DETAILS_UNREADABLE, MOVE_JOURNAL_UNREADABLE, MOVE_PLAN_UNREADABLE, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveViewSchema, moveYesRefusalSchema, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
 
 export const moveKeys = { view: () => ["move", "view"] as const };
 
@@ -26,8 +26,8 @@ export async function readMove(signal: AbortSignal): Promise<MoveView> {
   if (response.status === 503 && response.headers.get("content-type")?.includes("json") === true) {
     const body: unknown = await response.json();
     if (typeof body === "object" && body !== null && "error" in body
-      && (body.error === "The move journal can't be read" || body.error === "The move details can't be read")) throw new MoveJournalError(body.error);
-    throw new MoveProblem("The move plan can't be read");
+      && (body.error === MOVE_JOURNAL_UNREADABLE || body.error === MOVE_DETAILS_UNREADABLE)) throw new MoveJournalError(body.error);
+    throw new MoveProblem(MOVE_PLAN_UNREADABLE);
   }
   if (!response.ok) throw new Error(`The host answered ${String(response.status)}`);
   return moveViewSchema.parse(await response.json());

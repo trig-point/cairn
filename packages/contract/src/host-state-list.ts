@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER_PREFIX } from "./cairn-folders.ts";
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
+import { HOST_MOVE_VIEW_FILE_NAME } from "./host-move.ts";
 import { LANE_MODEL_SETTINGS_CACHE_PREFIX, LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
@@ -149,7 +150,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string }>[] = [
   // review-round-overrides is owned by packages/connector/src/review-round-destination.ts.
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"], account: ["review-round-overrides"] }),
-  ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),
+  ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json", HOST_MOVE_VIEW_FILE_NAME] }),
   ...leftAlone("One question of a move and its answer, gone once it is read.", { state: ["move-question.json", "move-answer.json"] }),
   ...leftAlone("It tells open pages that an update begins, and is gone when the update ends.", { state: [UPDATE_NOTICE_FILE_NAME] }),
   ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),

@@ -1,7 +1,8 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
+import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveView, removeMoveYes, saveMoveView, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { isSameMove, readMoveRefusal, readRecordEntries } from "@cairn/contract/host-record";
+import { readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 import type { MoveEntry } from "./move-record.ts";
 import type { ProgramStep } from "./program-run.ts";
 import { readReportedMachines } from "./reported-machines.ts";
@@ -30,6 +31,8 @@ export type YesPort<Plan extends Readonly<{ madeAt: string }>, Yes extends Reado
   saveShown(shown: ShownPlan<Plan>): Promise<void>;
   readYes(): Promise<Yes | undefined>;
   removeYes(): Promise<unknown>;
+  removeViewOnRefusal?(): Promise<unknown>;
+  saveAcceptedView?(plan: Plan, yes: Yes): Promise<void>;
   removeShown(): Promise<unknown>;
 }>;
 
@@ -81,13 +84,15 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
     async run() {
       let shown = await port.readShown() ?? { plan: await check(), seenAt: at() };
       await port.saveShown(shown);
+      await port.removeViewOnRefusal?.();
       for (let checkedAt: number | undefined; ;) {
         const yes = await port.readYes();
         if (yes !== undefined) {
           const refused = await judge(shown, yes);
-          if (refused === undefined) { isGiven = true; return; }
+          if (refused === undefined) { await port.saveAcceptedView?.(shown.plan, yes); isGiven = true; return; }
           shown = refused;
           await port.saveShown(shown);
+          await port.removeViewOnRefusal?.();
           await port.removeYes();
         } else if (checkedAt === undefined || clock.now() - checkedAt >= MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS) {
           checkedAt = clock.now();
@@ -142,6 +147,12 @@ export function hostYesPort({ statePath, draft, environment }: Readonly<{ stateP
     saveShown: (shown) => writeHostMove(shown, environment),
     readYes: () => readMoveYes(environment),
     removeYes: () => removeMoveYes(environment),
+    removeViewOnRefusal: () => removeMoveView(environment),
+    async saveAcceptedView(plan, yes) {
+      const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
+      if (journal.kind !== "run" || journal.run.end !== null || !journal.run.id.startsWith(`${plan.role}-`)) throw new Error("The move journal cannot identify this yes.");
+      await saveMoveView({ plan, at: yes.at, runId: journal.run.id, accepted: true }, environment);
+    },
     removeShown: () => removeHostMove(environment),
   };
 }

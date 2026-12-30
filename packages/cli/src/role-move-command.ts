@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveYes } from "@cairn/contract/host-move";
+import { isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveView, removeMoveYes } from "@cairn/contract/host-move";
 import { readRecordEntries, readRunningMove, recordGuide, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { canStillStartASide, endMoveByHand, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
@@ -471,12 +471,13 @@ async function endMove(context: Context, giveUp?: string): Promise<number> {
     if (run !== undefined) for (const line of describe(run)) print(line);
     const yes = await removeMoveYes(environment);
     const plan = await removeHostMove(environment);
+    const view = await removeMoveView(environment);
     // A program that died while it asked leaves its question, which the next move would serve.
     await removeMoveQuestion(environment);
     await removeMoveAnswer(environment);
     // Last, so that an end that broke off still shows the move.
     const journal = await removeProgramRun(ROLE_MOVE_RUN, environment);
-    print(yes || plan || journal || removedJob ? "Ended." : "No move is running.");
+    print(yes || plan || view || journal || removedJob ? "Ended." : "No move is running.");
     if (run !== undefined) for (const line of leftBehind(run, entries)) print(line);
     return 0;
   } finally {

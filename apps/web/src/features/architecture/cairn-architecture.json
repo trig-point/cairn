@@ -435,7 +435,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, readiness open pull requests, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and credential vaults (in the Keychain on Mac). In JSON, SQLite and folders. host-state-list.ts lists them.",
+      "details": "Who hosts and what stops a host, move journals and host-move-view.json, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, readiness open pull requests, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and credential vaults (in the Keychain on Mac). In JSON, SQLite and folders. host-state-list.ts lists them.",
       "parent": "cairn",
       "pointers": [
         {
@@ -457,6 +457,10 @@
         {
           "path": "packages/contract/src/host-move.ts",
           "symbol": "export const HOST_MOVE_YES_FILE_NAME"
+        },
+        {
+          "path": "packages/contract/src/host-move.ts",
+          "symbol": "export const HOST_MOVE_VIEW_FILE_NAME"
         },
         {
           "path": "packages/sidecar/src/architecture-store.ts",
@@ -1615,6 +1619,19 @@
       ]
     },
     {
+      "id": "server-move-state",
+      "from": "sidecar-web-server",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Reads move files and host records; saves the yes",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/host-move.ts",
+          "symbol": "export function createHostMoveRoute("
+        }
+      ]
+    },
+    {
       "id": "server-reads-images",
       "from": "sidecar-web-server",
       "to": "fleet-state",
@@ -2727,7 +2744,7 @@
       "from": "role-move",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Journal, run lock, plan, yes and host record",
+      "label": "Journal, lock, plan, yes, retained view and host record",
       "pointers": [
         {
           "path": "packages/host-service/src/role-move-runner.ts",
@@ -2736,6 +2753,10 @@
         {
           "path": "packages/host-service/src/move-record.ts",
           "symbol": "export async function continueRoleMove("
+        },
+        {
+          "path": "packages/host-service/src/move-yes.ts",
+          "symbol": "export function hostYesPort("
         }
       ]
     },

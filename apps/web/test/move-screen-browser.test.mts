@@ -364,6 +364,17 @@ void test("a move that went back shows where it stopped and why", { timeout: WEB
   assert.equal(await page.getByText("Connected", { exact: true }).count(), 0);
 });
 
+void test("a rollback without a plan shows its journal and a damaged record", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const view: MoveView = { kind: "journal", role: "host", recordUnreadable: true, progress: { end: "stayed", switchBegun: false,
+    reason: "The host check failed", steps: [{ label: "Check host installs", state: "failed" }] } };
+  const { page, given: yes } = await open(context, view);
+  await page.getByText("The host check failed").waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Host not moved" }).count(), 1);
+  assert.equal(await page.getByText("The host record can't be read").count(), 1);
+  assert.equal(await page.getByText("Check host installs").count(), 1);
+  assert.equal(await yes.count(), 0);
+});
+
 void test("the open page keeps the steps while the new host receives the journal", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { page, next } = await open(context, moving(true));
   await page.getByRole("listitem").filter({ hasText: "Switch, now" }).waitFor();

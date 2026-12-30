@@ -7,8 +7,9 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveFleetStateLockPaths, resolveFleetStatePath, resolveMachineReportsPath } from "@cairn/contract/config";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
-import { movePlanDigest, readHostMove, readMoveYes, saveMoveYes } from "@cairn/contract/host-move";
+import { movePlanDigest, readHostMove, readMoveYes, readSavedMoveView, saveMoveView, saveMoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
+import { ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import type { ProgramStep } from "../src/program-run.ts";
 import { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesPort } from "../src/move-yes.ts";
 import { SERVER_LOCK_COMMAND } from "../src/reported-machines.ts";
@@ -143,6 +144,8 @@ async function realHost(context: TestContext, each: (seconds: number, change: { 
   let now = START;
   const statePath = resolveFleetStatePath(undefined, environment);
   await mkdir(dirname(statePath), { recursive: true, mode: 0o700 });
+  await saveProgramRun({ version: 1, run: ROLE_MOVE_RUN, id: "gateways-1", startedAt: iso(START), direction: "forward", end: null, reason: null,
+    steps: [{ name: "wait-for-yes", state: "begun", at: iso(START), reason: null }] }, environment);
   const server = await tryTakeRunLock(resolveFleetStateLockPaths(statePath).runLockPath, SERVER_LOCK_COMMAND);
   assert.ok(server.kind === "held");
   context.after(() => { server.lock.release(); return rm(root, { recursive: true, force: true }); });
@@ -191,6 +194,55 @@ void test("on the host's files, a yes for a plan that is no longer shown makes n
   await step.run();
   await saveMoveYes({ digest: "0".repeat(64), by: "operator", how: "button", at: iso(START) }, environment);
   await assert.rejects(agreed(7), { message: "There is no yes for this plan." });
+});
+
+void test("a refused button yes removes its retained view before a terminal yes and rollback", async (context) => {
+  const { step, environment } = await realHost(context, async (seconds, _change, files) => {
+    if (seconds === 5) {
+      const shown = (await readHostMove(files))!;
+      await saveMoveView({ plan: shown.plan, at: iso(START + 5_000), runId: "gateways-1" }, files);
+      await saveMoveYes({ digest: "0".repeat(64), by: "operator", how: "button", at: iso(START + 5_000) }, files);
+    }
+    if (seconds === 6) {
+      assert.equal(await readSavedMoveView(files), undefined);
+      const shown = (await readHostMove(files))!;
+      await saveMoveYes({ digest: movePlanDigest(shown.plan), by: "operator", how: "terminal", at: iso(START + 6_000) }, files);
+    }
+  });
+  await step.run();
+  const plan = (await readHostMove(environment))!.plan;
+  await step.undo();
+  assert.partialDeepStrictEqual(await readSavedMoveView(environment), { plan, at: iso(START + 6_000), runId: "gateways-1", accepted: true });
+});
+
+void test("accepted button and terminal yes retain their own plan through rollback", async (context) => {
+  for (const how of ["button", "terminal"] as const) {
+    const { step, environment } = await realHost(context, async (seconds, _change, files) => {
+      if (seconds === 1) assert.equal(await readSavedMoveView(files), undefined);
+      if (seconds === 5) {
+        const shown = (await readHostMove(files))!;
+        await saveMoveYes({ digest: movePlanDigest(shown.plan), by: "operator", how, at: iso(START + 5_000) }, files);
+      }
+    });
+    const oldPlan = { ...REAL_PLAN, madeAt: iso(START - MINUTE), copyCheckedAt: iso(START - MINUTE), notReported: [] };
+    await saveMoveView({ plan: oldPlan, at: iso(START - MINUTE), runId: "gateways-1" }, environment);
+    await saveProgramRun({ version: 1, run: ROLE_MOVE_RUN, id: "gateways-1", startedAt: iso(START), direction: "forward", end: null, reason: null,
+      steps: [{ name: "wait-for-yes", state: "begun", at: iso(START), reason: null }] }, environment);
+    await step.run();
+    const plan = (await readHostMove(environment))!.plan;
+    assert.partialDeepStrictEqual(await readSavedMoveView(environment), { plan, at: iso(START + 5_000), runId: "gateways-1", accepted: true });
+    await step.undo();
+    assert.partialDeepStrictEqual(await readSavedMoveView(environment), { plan, at: iso(START + 5_000), runId: "gateways-1", accepted: true });
+  }
+});
+
+void test("a previous result stays when the next plan cannot be made", async (context) => {
+  const { step, environment, stopServer } = await realHost(context, () => Promise.resolve());
+  const plan = { ...REAL_PLAN, madeAt: iso(START - MINUTE), copyCheckedAt: iso(START - MINUTE), notReported: [] };
+  await saveMoveView({ plan, at: iso(START - MINUTE), runId: "gateways-1", accepted: true }, environment);
+  stopServer();
+  await assert.rejects(step.run(), { message: "Cairn's server isn't running on the host, or couldn't save its start. Restart it." });
+  assert.partialDeepStrictEqual(await readSavedMoveView(environment), { plan, at: iso(START - MINUTE), accepted: true });
 });
 
 void test("no plan and no yes counts while a machine knows a newer number, or while the new machine has not reported since the host's start", async (context) => {
