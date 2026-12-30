@@ -47,6 +47,7 @@ type HeartbeatFields = Readonly<{
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityWireSample;
   providerUsageProbe?: ProviderUsageProbe;
+  museCatalogWithdrawn?: true;
   resetAccountIds?: true;
   signInPairRequest?: SignInPairRequest;
 }>;

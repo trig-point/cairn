@@ -1278,9 +1278,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return disconnectedReviewCapacity(lastCalibration);
   }
 
-  public hasLaunchCatalog(nodeId: string): boolean {
+  public museCatalogPresence(nodeId: string): boolean | undefined {
     const leg = this.connections.get(nodeId)?.leg;
-    return leg?.launchModels !== undefined || leg?.museCatalogWithdrawn === true;
+    if (leg?.launchModels?.muse !== undefined) return true;
+    return leg?.museCatalogWithdrawn === true ? false : undefined;
   }
 
   /** Undefined while no connector is attached or has reported a model. */

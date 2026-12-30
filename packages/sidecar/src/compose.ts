@@ -1179,14 +1179,12 @@ function resetUsageSnapshot(snapshot: UsageSnapshot, news: ReturnType<ResetNews[
   return { ...snapshot, providers, ...(news === undefined ? {} : { resetNews: news }) };
 }
 
-function museResetPresence(uplink: ConnectorUplinkServer | undefined): { musecode?: boolean } {
-  let reported = false;
-  for (const node of uplink?.controlNodeIds() ?? []) {
-    const catalog = uplink?.launchModelsFor(node);
-    if ((catalog?.muse?.length ?? 0) > 0) return { musecode: true };
-    reported ||= uplink?.hasLaunchCatalog(node) === true;
-  }
-  return reported ? { musecode: false } : {};
+function museResetPresence(uplink: ConnectorUplinkServer | undefined): [string, boolean][] {
+  if (uplink === undefined) return [];
+  return [...uplink.controlNodeIds()].flatMap(node => {
+    const present = uplink.museCatalogPresence(node);
+    return present === undefined ? [] : [[node, present]];
+  });
 }
 
 function geminiResetClock(now: (() => number) | undefined) {
@@ -2344,8 +2342,8 @@ async function composeStartedSidecar(
           ...(claude.status === "unconfigured" ? { claude: false } : {}),
           ...(codex.status === "unconfigured" ? { codex: false } : {}),
           ...(gemini.status === "not-installed" ? { gemini: false } : {}),
-          ...museResetPresence(uplink),
         },
+        museCatalogs: museResetPresence(uplink),
         samples: resetSamples(codex, readGeminiUsage.cachedResetAccounts()),
         codexWeeks: codex.status === "fresh" ? codex.accounts.map(({ displayLabel, weekly }, index) => {
           const label = displayLabel ?? `Codex ${index + 1}`;

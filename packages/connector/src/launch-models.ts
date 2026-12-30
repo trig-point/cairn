@@ -703,6 +703,7 @@ export class LaunchModelProbe {
   readonly #readMuse: ((waitMs: number) => Promise<readonly string[] | undefined>) | undefined;
   readonly #geminiOffersHelium: (() => boolean) | undefined;
   #muse: readonly string[] | undefined;
+  #museRead = false;
   #museInFlight: Promise<void> | undefined;
   #museTimeout: unknown;
   #stopped = false;
@@ -737,6 +738,8 @@ export class LaunchModelProbe {
   public codexEfforts(): CodexModelEfforts | undefined {
     return this.#codexEfforts;
   }
+
+  public museCatalogRead(): boolean { return this.#museRead; }
 
   public reading(): LaunchModels {
     // Asked from here, not at startup: the gateway opens after the connector is built.
@@ -796,6 +799,7 @@ export class LaunchModelProbe {
         if (this.#stopped) return;
         this.#museProblem(problem);
         this.#muse = models;
+        this.#museRead = true;
         this.#museTimeout = this.#agyTimer.setTimeout(() => { this.#museTimeout = undefined; },
           models === undefined ? MUSE_RETRY_MS : AGY_REFRESH_MS);
       });

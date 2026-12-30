@@ -173,7 +173,7 @@ function seedTrackedItem(config: CairnConfig, statePath: string, enabled?: true)
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
 function configureResetProvider(config: CairnConfig, usage: true | undefined, provider: "codex" | "gemini" | "musecode" | undefined): void {
   if (provider === "gemini") config.modelRelay!.balancers = ["gemini"];
-  if (provider === "codex") config.sidecar.providerUsage = { codex: { mode: "explicit", nodeId: LANE_NODE_ID } };
+  else if (provider === "codex") config.sidecar.providerUsage = { codex: { mode: "explicit", nodeId: LANE_NODE_ID } };
   else if (usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
 }
 
@@ -3289,12 +3289,16 @@ void test("Only a Muse catalog reported by the machine enables Muse notices", as
   await waitFor(() => fixture.world.sidecar.connectorUplink?.launchModelsFor(LANE_NODE_ID)?.muse?.length === 1, "Muse catalog");
   await fixture.poll();
   assert.match(fixture.notices()[0] ?? "", /^Muse Code reset reported\./u);
-  fixture.world.control.send(serializeFrame({ type: "connector.heartbeat", nonce: "muse-withdrawn",
-    sentAtMilliseconds: 1, museCatalogWithdrawn: true }));
-  await waitFor(() => fixture.world.sidecar.connectorUplink?.launchModelsFor(LANE_NODE_ID)?.muse === undefined, "withdrawn Muse catalog");
+  const replacement = await fixture.world.openControl("muse-reconnected");
   await fixture.poll();
   const database = new DatabaseSync(`${fixture.world.config.sidecar.fleet!.statePath}${RESET_NEWS_SUFFIX}`, { readOnly: true });
   try {
-    assert.equal(database.prepare("SELECT 1 FROM installed_accounts WHERE provider = 'musecode'").get(), undefined);
+    const installed = database.prepare("SELECT 1 FROM installed_accounts WHERE provider = 'musecode'");
+    assert.ok(installed.get());
+    replacement.send(serializeFrame({ type: "connector.heartbeat", nonce: "muse-withdrawn",
+      sentAtMilliseconds: 1, museCatalogWithdrawn: true }));
+    await waitFor(() => fixture.world.sidecar.connectorUplink?.museCatalogPresence(LANE_NODE_ID) === false, "withdrawn Muse catalog");
+    await fixture.poll();
+    assert.equal(installed.get(), undefined);
   } finally { database.close(); }
 });

@@ -611,14 +611,16 @@ void test("only an account that shares and has its own name, index and project i
 });
 
 void test("Gemini reset identity survives removal and a changed auth index", async context => {
-  const { world, port } = await limitsRig(context, [askable("first"), askable("second")]);
-  const ids = async (negotiated: boolean) => {
-    const result = await port.usage(signal(), false, negotiated);
+  const { world, port, path } = await limitsRig(context, [askable(FILE), askable("second")]);
+  const ids = async (negotiated: boolean, reader = port) => {
+    const result = await reader.usage(signal(), false, negotiated);
     assert.ok(result.status === "usage" && result.accounts.status === "read");
     return result.accounts.rows.map(row => row.resetAccountId);
   };
   const before = await ids(true);
   assert.equal(new Set(before).size, 2);
+  assert.notEqual(before[0], machineSecretHash(FILE));
+  assert.deepEqual(await ids(true, balancer(world.files, path).port), before);
   world.files = [askable("second", { auth_index: "moved-index" })];
   assert.deepEqual(await ids(true), [before[1]]);
   assert.deepEqual(await ids(false), [undefined]);

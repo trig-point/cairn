@@ -715,6 +715,7 @@ void test("Two trackers and two account drops across polls produce one attribute
   let first = 70;
   let second = 80;
   let measured = base;
+  let siAvailable = true;
   const entries = new Map<string, string>();
   const tick = () => new Date(base + hour).toISOString();
   const news = new ResetNews({
@@ -725,18 +726,19 @@ void test("Two trackers and two account drops across polls produce one attribute
       })),
     } }),
     fetch: url => Promise.resolve(url.hostname === "si-resets.com"
-      ? Response.json({ data: [{ id: "codex", active_watch: null, scheduled_reset: null, latest_reset: now === base ? null : {
+      ? !siAvailable ? new Response(null, { status: 503 }) : Response.json({ data: [{ id: "codex", active_watch: null, scheduled_reset: null, latest_reset: now === base ? null : {
         id: "first-tracker", kind: "reset", reset_type: "full", announced: false, announced_at: tick(),
       } }] })
       : Response.json({ providers: { openai: { latest_event: now === base ? null : {
         provider: "openai", type: "regular", occurred_at: tick(), source_url: "https://example.com/reset",
       } } } })),
     post: (key, message) => { entries.set(key, message); return true; },
-    onError: error => { throw error; },
+    onError: error => assert.match(String(error), /SI Resets unread/u),
   });
   context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
   await news.poll();
   now += hour;
+  siAvailable = false;
   measured = now + 2 * hour;
   first = 0;
   await news.poll();
@@ -748,11 +750,11 @@ void test("Two trackers and two account drops across polls produce one attribute
   now += hour;
   measured += hour;
   second = 0;
+  siAvailable = true;
   await news.poll();
   assert.equal(entries.size, 1);
-  assert.match([...entries.values()][0]!, /Codex reset landed\. The provider has not posted about it\./u);
-  assert.match([...entries.values()][0]!, /Data from SI Resets/u);
-  assert.match([...entries.values()][0]!, /Data from WhenAIReset/u);
+  assert.match([...entries.values()][0]!, /Codex reset landed\./u);
+  assert.match([...entries.values()][0]!, /Data from SI Resets:[^\n]+\nData from WhenAIReset:/u);
   assert.match([...entries.values()][0]!, /Account 1: 70% to 0% · Account 2: 80% to 0%/u);
 });
 
@@ -764,6 +766,7 @@ void test("Restart keeps a posted group together when a late report matches one 
   let now = base;
   let late = false;
   let interrupt = true;
+  const attempts: string[] = [];
   const entries = new Map<string, string>();
   const create = () => new ResetNews({
     path: join(directory, "news.sqlite"), enabled: () => true, now: () => now,
@@ -781,6 +784,7 @@ void test("Restart keeps a posted group together when a late report matches one 
       } : null }] })
       : Response.json({ providers: { google: { latest_event: null } } })),
     post: (key, message) => {
+      attempts.push(message);
       entries.set(key, entries.get(key) ?? message);
       if (interrupt) throw new Error("Interrupted after inbox write");
       return true;
@@ -803,7 +807,146 @@ void test("Restart keeps a posted group together when a late report matches one 
   interrupt = false;
   await news.poll();
   assert.equal(entries.size, 1);
+  assert.deepEqual(attempts, [attempts[0], attempts[0]]);
   now += 49 * hour;
   await news.poll();
   assert.equal(entries.size, 1);
+});
+
+void test("Unlisted account drops one hour and one second apart share a notice", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const hour = 3_600_000;
+  const base = Date.parse(observedAt);
+  let now = base;
+  const notices = new Map<string, string>();
+  const news = new ResetNews({
+    path: join(directory, "news.sqlite"), enabled: () => true, now: () => now,
+    accounts: () => ({ presence: { codex: true }, codexWeeks: [], samples: {
+      codex: [base + hour, base + 2 * hour + 1000].map((dropAt, index) => ({
+        id: `account-${index}`, used: now >= dropAt ? 0 : 70,
+        measuredAt: now >= dropAt ? dropAt : base,
+        refreshAt: base + 8 * hour,
+      })),
+    } }),
+    fetch: url => Promise.resolve(Response.json(url.hostname === "si-resets.com"
+      ? { data: [{ id: "codex", active_watch: null, scheduled_reset: null, latest_reset: null }] }
+      : { providers: { openai: { latest_event: null } } })),
+    post: (key, message) => { notices.set(key, message); return true; },
+    onError: error => { throw error; },
+  });
+  context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
+  await news.poll();
+  now += hour;
+  await news.poll();
+  now += hour + 1000;
+  await news.poll();
+  now += hour;
+  await news.poll();
+  assert.equal(notices.size, 1);
+  assert.match([...notices.values()][0]!, /Account 1: 70% to 0% · Account 2: 70% to 0%/u);
+});
+
+void test("A late report matching the second account joins the first drop incident", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const hour = 3_600_000;
+  const base = Date.parse(observedAt);
+  let now = base;
+  const notices = new Map<string, string>();
+  const news = new ResetNews({
+    path: join(directory, "news.sqlite"), enabled: () => true, now: () => now,
+    accounts: () => ({ presence: { codex: true }, codexWeeks: [], samples: {
+      codex: [base + hour, base + 2 * hour + 1000].map((dropAt, index) => ({
+        id: `account-${index}`, used: now >= dropAt ? 0 : 70,
+        measuredAt: now >= dropAt ? dropAt : base + (index === 1 && now > base ? hour : 0),
+        refreshAt: base + 8 * hour,
+      })),
+    } }),
+    fetch: url => Promise.resolve(Response.json(url.hostname === "si-resets.com"
+      ? { data: [{ id: "codex", active_watch: null, scheduled_reset: null, latest_reset: now < base + 2 * hour + 1000 ? null : {
+        id: "late-reset", kind: "reset", reset_type: "full", announced: false,
+        announced_at: new Date(base + 2 * hour).toISOString(),
+      } }] }
+      : { providers: { openai: { latest_event: null } } })),
+    post: (key, message) => { notices.set(key, message); return true; },
+    onError: error => { throw error; },
+  });
+  context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
+  await news.poll();
+  now += hour;
+  await news.poll();
+  now += hour + 1000;
+  await news.poll();
+  now += hour;
+  await news.poll();
+  assert.equal(notices.size, 1);
+  assert.match([...notices.values()][0]!, /^Codex reset landed\./u);
+  assert.match([...notices.values()][0]!, /Account 1: 70% to 0% · Account 2: 70% to 0%/u);
+});
+
+void test("An interrupted undelivered drop expires after restart", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const path = join(directory, "news.sqlite");
+  const hour = 3_600_000;
+  const base = Date.parse(observedAt);
+  let now = base;
+  let calls = 0;
+  const create = () => new ResetNews({
+    path, enabled: () => true, now: () => now,
+    accounts: () => ({ presence: { codex: true }, codexWeeks: [], samples: { codex: [{
+      id: "account", used: now === base ? 70 : 0,
+      measuredAt: Math.min(now, base + hour), refreshAt: base + 8 * hour,
+    }] } }),
+    fetch: url => Promise.resolve(Response.json(url.hostname === "si-resets.com"
+      ? { data: [{ id: "codex", active_watch: null, scheduled_reset: null, latest_reset: null }] }
+      : { providers: { openai: { latest_event: null } } })),
+    post: () => { calls++; throw new Error("Interrupted post"); },
+    onError: error => assert.match(String(error), /Interrupted post/u),
+  });
+  let news = create();
+  context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
+  await news.poll();
+  now += hour;
+  await news.poll();
+  now += hour;
+  await news.poll();
+  assert.equal(calls, 1);
+  news.close();
+  news = create();
+  now += 49 * hour;
+  await news.poll();
+  const database = new DatabaseSync(path, { readOnly: true });
+  try {
+    assert.equal(database.prepare("SELECT 1 FROM reset_incidents").get(), undefined);
+  } finally { database.close(); }
+  assert.equal(calls, 1);
+});
+
+void test("Muse catalog presence changes only with evidence from the same machine", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const path = join(directory, "news.sqlite");
+  let catalogs: [string, boolean][] = [["muse-machine", true]];
+  const create = () => new ResetNews({
+    path, enabled: () => true, now: () => Date.parse(observedAt),
+    accounts: () => ({ presence: {}, codexWeeks: [], museCatalogs: catalogs }),
+    fetch: url => Promise.resolve(Response.json(url.hostname === "si-resets.com"
+      ? { data: [{ id: "musecode", active_watch: null, scheduled_reset: null, latest_reset: null }] }
+      : { providers: { openai: { latest_event: null } } })),
+    post: () => true,
+    onError: error => { throw error; },
+  });
+  let news = create();
+  context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
+  await news.poll();
+  news.close();
+  news = create();
+  catalogs = [["other-machine", false]];
+  await news.poll();
+  assert.equal(news.read()?.si, "read");
+  catalogs = [["muse-machine", false]];
+  await news.poll();
+  assert.equal(news.read(), undefined);
 });

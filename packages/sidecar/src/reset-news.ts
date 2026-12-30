@@ -9,6 +9,7 @@ const MINUTE_MS = 60_000;
 const HOUR = 60 * MINUTE_MS;
 const REPORT_WAIT = HOUR;
 const REPORT_SKEW = 10 * MINUTE_MS;
+const DROP_GROUP_WINDOW = HOUR + REPORT_SKEW;
 const DROP_EXPIRY = 48 * HOUR;
 const MAX_BYTES = 128 * 1024;
 
@@ -30,6 +31,7 @@ export type ResetAccountSample = { id: string; used: number; measuredAt: number;
 type Accounts = {
   presence: Partial<Record<ResetProvider, boolean>>;
   codexWeeks: string[];
+  museCatalogs?: readonly [string, boolean][];
   samples?: Partial<Record<ComparedProvider, ResetAccountSample[]>>;
 };
 type Options = {
@@ -190,6 +192,7 @@ const schema = `
     key TEXT PRIMARY KEY, provider TEXT NOT NULL, state TEXT NOT NULL
   ) STRICT;
   CREATE INDEX IF NOT EXISTS reset_incidents_provider ON reset_incidents(provider);
+  CREATE TABLE IF NOT EXISTS muse_catalog_nodes (node TEXT PRIMARY KEY) STRICT;
   CREATE TABLE IF NOT EXISTS installed_accounts (provider TEXT PRIMARY KEY) STRICT;
 `;
 type Database = ReturnType<typeof openWalStore>;
@@ -247,9 +250,9 @@ export class ResetNews {
       const now = (this.options.now ?? Date.now)();
       const database = this.database ??= this.openDatabase();
       database.prepare("INSERT OR IGNORE INTO tracker_start VALUES (1, ?)").run(now);
-      const { presence, codexWeeks, samples } = await this.options.accounts();
+      const { presence, codexWeeks, samples, museCatalogs } = await this.options.accounts();
       if (this.stop.signal.aborted) return;
-      this.providers = this.updateInstalled(database, presence);
+      this.providers = this.updateInstalled(database, { ...presence, ...this.updateMuseCatalogs(database, museCatalogs) });
       if (this.providers.length === 0) return;
       const start = database.prepare("SELECT at FROM tracker_start WHERE singleton = 1").get()?.at;
       if (typeof start !== "number") throw new Error("Missing reset tracker start time");
@@ -268,6 +271,16 @@ export class ResetNews {
     } finally {
       this.pending = false;
     }
+  }
+
+  private updateMuseCatalogs(database: Database, catalogs: Accounts["museCatalogs"]): { musecode?: boolean } {
+    if (catalogs === undefined || catalogs.length === 0) return {};
+    inTransaction(database, () => {
+      const add = database.prepare("INSERT OR IGNORE INTO muse_catalog_nodes VALUES (?)");
+      const remove = database.prepare("DELETE FROM muse_catalog_nodes WHERE node = ?");
+      for (const [node, present] of catalogs) (present ? add : remove).run(node);
+    });
+    return { musecode: database.prepare("SELECT 1 FROM muse_catalog_nodes LIMIT 1").get() !== undefined };
   }
 
   private updateInstalled(database: Database, presence: Partial<Record<ResetProvider, boolean>>): ResetProvider[] {
@@ -348,7 +361,7 @@ export class ResetNews {
       : event.kind === "banked" ? `Claim the ${name} reset in Settings before ${date}.`
       : `${name} reset reported.${event.unannounced ? " The provider has not posted about it." : ""}`;
     const usage = event.kind === "announced" && event.provider === "codex" ? boundedWeeklyUsage(codexWeeks) : "";
-    return [heading, event.text === undefined ? undefined : `“${event.text}”`, event.link, usage || undefined, ...[...sources].map(id => {
+    return [heading, event.text === undefined ? undefined : `“${event.text}”`, event.link, usage || undefined, ...SOURCES.filter(({ id }) => sources.has(id)).map(({ id }) => {
       const source = RESET_NEWS_SOURCES[id];
       return `Data from ${source.name}: ${source.url}`;
     })].filter(line => line !== undefined).join("\n");
@@ -424,13 +437,19 @@ export class ResetNews {
     incidents.push({ key, provider, received: now, drops: [], reports: [report], aliases: [key] });
   }
 
-  private admitDrop(incidents: Incident[], provider: ComparedProvider, drop: Drop, now: number): void {
+  private admitDrop(database: Database, incidents: Incident[], provider: ComparedProvider, drop: Drop, now: number): void {
     const matchingReport = incidents.find(incident => incident.reports.some(({ event }) =>
       event.kind === "landed" && this.matchesDrop(event, drop.since, drop.measured, now)));
     const matchingDrop = incidents.find(incident => incident.drops.length > 0 && incident.drops.every(previous =>
       previous.id !== drop.id && previous.since <= drop.measured && drop.since <= previous.measured
-      && Math.abs(previous.measured - drop.measured) <= REPORT_WAIT));
-    const incident = matchingReport ?? matchingDrop;
+      && Math.abs(previous.measured - drop.measured) <= DROP_GROUP_WINDOW));
+    const incident = matchingDrop ?? matchingReport;
+    if (matchingDrop !== undefined && matchingReport !== undefined && matchingDrop !== matchingReport
+      && matchingReport.drops.length === 0 && matchingReport.delivered === undefined && matchingReport.pending === undefined) {
+      for (const report of matchingReport.reports) this.attachReport(matchingDrop, report);
+      incidents.splice(incidents.indexOf(matchingReport), 1);
+      database.prepare("DELETE FROM reset_incidents WHERE key = ?").run(matchingReport.key);
+    }
     if (incident !== undefined && !incident.drops.some(previous => previous.id === drop.id)) {
       incident.drops.push(drop);
       return;
@@ -450,7 +469,7 @@ export class ResetNews {
       const drops = compared ? this.observe(database, provider, samples?.[provider] ?? [], now) : [];
       for (const report of this.collectReports(provider)) this.admitReport(incidents, provider, report, start, now);
       if (compared) {
-        for (const drop of drops) this.admitDrop(incidents, provider, drop, now);
+        for (const drop of drops) this.admitDrop(database, incidents, provider, drop, now);
       }
       for (const incident of incidents) this.saveIncident(database, incident);
     });
@@ -459,13 +478,13 @@ export class ResetNews {
   }
 
   private deliverIncident(database: Database, incident: Incident, results: Reading[], codexWeeks: string[], now: number, comparable: boolean): void {
-    const pending = incident.pending;
-    if (pending !== undefined) {
-      if (incident.drops.length === 0 || now < incident.received + DROP_EXPIRY) this.postOnce(database, incident, pending);
+    if (incident.drops.length > 0 && now >= incident.received + DROP_EXPIRY) {
+      this.expireDropDelivery(database, incident);
       return;
     }
-    if (incident.drops.length > 0 && incident.delivered === undefined && now >= incident.received + DROP_EXPIRY) {
-      database.prepare("DELETE FROM reset_incidents WHERE key = ?").run(incident.key);
+    const pending = incident.pending;
+    if (pending !== undefined) {
+      this.postOnce(database, incident, pending);
       return;
     }
     if (incident.drops.length === 0) {
@@ -484,6 +503,15 @@ export class ResetNews {
       `Account ${index + 1}: ${Math.round(drop.before)}% to ${Math.round(drop.after)}%`);
     this.postOnce(database, incident, { text: `${heading}\n${boundedWeeklyUsage(lines)}`, confirmation: true,
       ...(report === undefined ? { unlisted: true } : {}) });
+  }
+
+  private expireDropDelivery(database: Database, incident: Incident): void {
+    if (incident.delivered === undefined) {
+      database.prepare("DELETE FROM reset_incidents WHERE key = ?").run(incident.key);
+    } else if (incident.pending !== undefined) {
+      delete incident.pending;
+      this.saveIncident(database, incident);
+    }
   }
 
   private deliverReport(database: Database, incident: Incident, results: Reading[], codexWeeks: string[], now: number, comparable: boolean): void {

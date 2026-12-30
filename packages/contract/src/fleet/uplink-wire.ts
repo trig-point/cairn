@@ -2568,6 +2568,7 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityWireSample;
   providerUsageProbe?: ProviderUsageProbe;
+  museCatalogWithdrawn?: true;
   resetAccountIds?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;

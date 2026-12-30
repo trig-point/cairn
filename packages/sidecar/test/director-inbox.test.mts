@@ -711,6 +711,8 @@ void test("a host reset notice uses the same inbox entry after restart", async c
   reopen();
   assert.equal(postResetNotice("codex:reset:post:123", "Codex reset reported by two sources."), true);
   assert.deepEqual(openEntries(), first);
+  assert.equal(postResetNotice("codex:reset:post:123", "界".repeat(4_000), true), false);
+  assert.deepEqual(openEntries(), first);
   assert.equal(postResetNotice("codex:reset:post:123", "Codex reset landed.", true), true);
   const confirmed = openEntries();
   assert.equal(confirmed.length, 1);

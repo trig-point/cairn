@@ -419,6 +419,7 @@ export type FleetConnectorOptions = Readonly<{
   codexModelEfforts?: () => CodexModelEfforts | undefined;
   /** Reads the current Gemini catalog for negotiated heartbeats without refreshing it. */
   readLaunchModels?: () => LaunchModels;
+  museCatalogRead?: () => boolean;
   stopLaunchModels?: () => void;
   agentCliPresence?: () => AgentCliPresence | undefined;
   probeAgentCliPresence?: ActionExecutorOptions["probeAgentCliPresence"];
@@ -2341,8 +2342,8 @@ export class FleetConnector {
 
   /** The lists read after the hello, which only a heartbeat can carry. */
   private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels; museCatalogWithdrawn?: true } {
-    if (!currentControl) return {};
-    const { gemini, muse } = this.options.readLaunchModels?.() ?? {};
+    if (!currentControl || this.options.readLaunchModels === undefined) return {};
+    const { gemini, muse } = this.options.readLaunchModels();
     const late = {
       ...(gemini === undefined || !this.peerKnowsGemini() ? {} : { gemini }),
       ...(muse === undefined ? {} : { muse }),
@@ -2350,7 +2351,8 @@ export class FleetConnector {
     if (muse !== undefined) this.museCatalogLink = this.controlLink;
     return {
       ...(Object.keys(late).length === 0 ? {} : { launchModels: late }),
-      ...(muse === undefined && this.museCatalogLink !== undefined && this.museCatalogLink === this.controlLink
+      ...(muse === undefined && (this.options.museCatalogRead?.() === true
+        || (this.museCatalogLink !== undefined && this.museCatalogLink === this.controlLink))
         ? { museCatalogWithdrawn: true as const } : {}),
     };
   }
