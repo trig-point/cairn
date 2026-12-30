@@ -1596,7 +1596,7 @@ export class ActionExecutor {
     return this.allowBypass ? "allowed" : "not-allowed";
   }
 
-  public servesMuseSwitch(): boolean {
+  private servesMuseSwitch(): boolean {
     return this.platform === "darwin" && this.museProof?.back !== undefined
       && this.sessionLister !== undefined && this.supportedActions.has("agent.switch");
   }
@@ -1629,6 +1629,7 @@ export class ActionExecutor {
       reviewRoundCheckpoint: control && this.supportedActions.has("review-round.checkpoint"),
       reviewRoundWrite: control && this.supportedActions.has("review-round.write") && (this.reviewRoundWrite?.available?.() ?? true),
       supportsManagedStarts: this.supportedActions.has("agent.start.attempt"),
+      museSwitch: this.servesMuseSwitch() ? { museSwitch: true as const } : {},
       sourceHold: bulkMoveHold === undefined ? {} : { bulkMoveHold },
       observeManagedStarts: (generation: number | undefined, agents: readonly RawAgentSnapshot[]) => this.observeManagedStarts(generation, agents),
     };

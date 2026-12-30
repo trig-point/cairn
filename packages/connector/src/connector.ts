@@ -566,11 +566,8 @@ function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOpt
     codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId) };
 }
 
-function museHello(options: FleetConnectorOptions, executor: ActionExecutor | undefined): { museRead?: true; museSwitch?: true } {
-  return {
-    ...(options.livePermissionMode?.readsMuse === true ? { museRead: true as const } : {}),
-    ...(executor?.servesMuseSwitch() === true ? { museSwitch: true as const } : {}),
-  };
+function museReadHello(options: FleetConnectorOptions): { museRead?: true } {
+  return options.livePermissionMode?.readsMuse === true ? { museRead: true } : {};
 }
 
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "museRead" | "laneHiddenSkills"> {
@@ -2451,14 +2448,15 @@ export class FleetConnector {
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
       ...this.updateNeedsPasswordHello(),
-      ...museHello(this.options, this.actionExecutor),
+      ...museReadHello(this.options),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
-    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined
+    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals, museSwitch } = this.actionExecutor === undefined
       ? {
         reviewRoundWrite: false,
         reviewRoundCheckpoint: false,
         terminals: {},
+        museSwitch: {},
         capabilities: hasConfiguredRoot ? ["directory.list", "directory.resolve"] as const : [],
         supportsManagedStarts: false,
         sourceHold: {},
@@ -2516,6 +2514,7 @@ export class FleetConnector {
       ...this.commandProofHello(),
       ...bypass,
       ...resume,
+      ...museSwitch,
       ...launchModels,
       ...launchStatus,
       ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const, clearLine: true as const } : {}),
