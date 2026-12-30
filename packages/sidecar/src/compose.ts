@@ -349,7 +349,7 @@ type MuseConversation = NonNullable<RawAgentSnapshot["agent_session"]>;
  */
 class HostMuseConversations {
   readonly #known = new Map<string, MuseConversation>();
-  /** Terminals the current connection has named a conversation for: only there is a bare row news. */
+  /** Terminals the current connection has named a conversation for. */
   readonly #carried = new Set<string>();
 
   public newConnection(): void {
@@ -369,6 +369,7 @@ class HostMuseConversations {
     let changed = false;
     for (const [terminalId, session] of muses) {
       if (session === null) {
+        this.#carried.delete(terminalId);
         changed = this.#known.delete(terminalId) || changed;
         continue;
       }
@@ -378,7 +379,9 @@ class HostMuseConversations {
       this.#known.set(terminalId, session);
     }
     for (const terminalId of this.#carried) {
-      if (muses.get(terminalId) === undefined) changed = this.#known.delete(terminalId) || changed;
+      if (muses.has(terminalId)) continue;
+      this.#carried.delete(terminalId);
+      changed = this.#known.delete(terminalId) || changed;
     }
     return changed;
   }

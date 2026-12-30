@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -272,13 +272,40 @@ void test("Windows presence keeps readable locks when another file refuses shari
       const datedBlocked = join(blockedFolder, ".session.lock");
       mkdirSync(sessionFolder, { recursive: true });
       mkdirSync(blockedFolder, { recursive: true });
-      symlinkSync(sessionFolder, join(folder, "2026", "12", "29", "01a2c579-f048-72e1-8435-0ddee99d0553"), "junction");
       writeFileSync(datedLock, "");
       writeFileSync(datedBlocked, "");
       const dated = await holder.request({ exclusive: true, path: datedLock }, nested.signal);
       assert.ok("answer" in dated && !("failure" in dated), JSON.stringify(dated));
       const read = () => powershell.readWindowsPresence([pid], folder, ".session.lock", ceiling, nested.signal, "muse");
       assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [datedLock] }] } });
+      const junction = join(folder, "2026", "12", "29", "01a2c579-f048-72e1-8435-0ddee99d0553");
+      symlinkSync(sessionFolder, junction, "junction");
+      try {
+        const linked = await read();
+        assert.ok(linked !== "skipped" && "failure" in linked, JSON.stringify(linked));
+      } finally {
+        unlinkSync(junction);
+      }
+
+      const linkedRoot = join(folder, "linked-sessions");
+      symlinkSync(sessionFolder, linkedRoot, "junction");
+      try {
+        const result = await powershell.readWindowsPresence([pid], linkedRoot, ".session.lock", ceiling, nested.signal, "muse");
+        assert.ok(result !== "skipped" && "failure" in result, JSON.stringify(result));
+      } finally {
+        unlinkSync(linkedRoot);
+      }
+
+      const linkedLock = join(blockedFolder, ".session.lock");
+      rmSync(datedBlocked);
+      symlinkSync(sessionFolder, linkedLock, "junction");
+      try {
+        const lockResult = await read();
+        assert.ok(lockResult !== "skipped" && "failure" in lockResult, JSON.stringify(lockResult));
+      } finally {
+        unlinkSync(linkedLock);
+      }
+      writeFileSync(datedBlocked, "");
       const datedDenied = await blocker.request({ denySharing: true, path: datedBlocked }, nested.signal);
       assert.ok("answer" in datedDenied && !("failure" in datedDenied), JSON.stringify(datedDenied));
       const incomplete = await read();

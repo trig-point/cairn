@@ -11,7 +11,7 @@ export function museTuple(conversation: string): ProviderTuple {
 /**
  * The listed agent with the session its Muse was proven to hold. Only a Muse row changes, and the
  * session is replaced rather than added, so applying this twice is applying it once. `null` is a
- * proven absence. Windows callers omit the raw null until a presence read confirms it.
+ * proven absence. The connector omits the raw Herdr null until it proves a session or its absence.
  */
 export function withMuseSession(
   agent: RawAgentSnapshot, proven: (terminalId: string) => string | null | undefined, omitUnprovenNull = false,

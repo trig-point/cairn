@@ -41,10 +41,11 @@ export interface GeminiSessionSyncOptions {
   readonly record: (pane: GeminiForeground, conversation: string) => Promise<boolean>;
   readonly windowsRoute?: (pane: GeminiRouteProcess, conversation: string) => Promise<WindowsRoute>;
   readonly windowsMuse?: {
-    read: (agents: readonly GeminiListedAgent[], signal: AbortSignal) =>
+    read: (agents: readonly GeminiListedAgent[], signal: AbortSignal, onDiagnostic: (message: string, error: unknown) => void) =>
       Promise<readonly { pane: GeminiForeground & { paneId: string }; lock: WindowsMuseLock }[]>;
     publish: (pane: GeminiForeground, conversation: string | null, observedAt: number) => boolean;
     matches: (pane: GeminiForeground, conversation: string | null) => boolean;
+    withdraw: (terminalId: string) => void;
     clock?: () => number;
   };
   readonly report: (paneId: string, conversation: string, holderPids?: readonly number[]) => Promise<void>;
@@ -331,25 +332,43 @@ export class GeminiSessionSync {
       this.changed.delete(agent.paneId);
       this.panes.set(agent.paneId, { ...agent, again: false, emptyLeft: 0, recheckAt: next });
     }
-    const { read, publish, matches } = this.options.windowsMuse;
-    const results = await read(agents, this.windowsRead.signal);
+    const { read, publish, matches, withdraw } = this.options.windowsMuse;
+    const diagnose = (message: string, error: unknown) => {
+      if (epoch === this.epoch) this.onDiagnosticOnce(message, error);
+    };
+    const results = await read(agents, this.windowsRead.signal, diagnose);
+    if (epoch !== this.epoch) return;
     const observedAt = this.options.windowsMuse.clock?.() ?? performance.now();
+    const stillListed = (pane: GeminiForeground & { paneId: string }) => this.windowsMusePanes.get(pane.paneId) === pane.terminalId;
+    const verified = results.flatMap(({ pane, lock }) =>
+      typeof lock !== "string" && lock.startedAtMs === pane.startedAtMs && stillListed(pane) ? [{ pane, lock }] : []);
+    for (const { pane, lock } of verified) {
+      if ("kind" in lock) withdraw(pane.terminalId);
+    }
     let reported = false;
-    for (const { pane, lock } of results) {
+    for (const { pane, lock } of verified) {
       if (epoch !== this.epoch) return;
-      if (typeof lock === "string" || "kind" in lock || lock.startedAtMs !== pane.startedAtMs) continue;
+      if ("kind" in lock || !stillListed(pane)) continue;
       const { conversation } = lock;
-      if (!matches(pane, conversation)) {
-        const now = await this.options.foreground(pane.paneId);
-        if (epoch !== this.epoch) return;
-        if (now?.terminalId !== pane.terminalId || now.pid !== pane.pid || now.startedAtMs !== pane.startedAtMs) continue;
-      }
-      if (this.windowsMusePanes.get(pane.paneId) !== pane.terminalId) continue;
+      if (!matches(pane, conversation) && !await this.confirmWindowsMuse(pane, epoch)) continue;
+      if (epoch !== this.epoch) return;
+      if (!stillListed(pane)) continue;
       reported = publish(pane, conversation, observedAt) || reported;
       this.panes.set(pane.paneId, { terminalId: pane.terminalId, session: conversation ?? undefined,
         again: false, emptyLeft: 0, recheckAt: next });
     }
     if (reported) this.options.refresh();
+  }
+
+  private async confirmWindowsMuse(pane: GeminiForeground & { paneId: string }, epoch: number): Promise<boolean> {
+    try {
+      const now = await this.options.foreground(pane.paneId);
+      return epoch === this.epoch && now?.terminalId === pane.terminalId
+        && now.pid === pane.pid && now.startedAtMs === pane.startedAtMs;
+    } catch (error: unknown) {
+      if (epoch === this.epoch) this.onDiagnosticOnce(`Muse pane ${pane.paneId}: processes not read.`, error);
+      return false;
+    }
   }
 
   private forget(agents: readonly GeminiListedAgent[]): void {

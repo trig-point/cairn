@@ -35,6 +35,7 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   let refreshes = 0;
   let active: readonly string[] = [FIRST];
   let foregroundDelay = 0;
+  const diagnostics: string[] = [];
   let fail = false;
   let replacement = false;
   const gate: { pending?: Promise<void> } = {};
@@ -53,7 +54,7 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
       return Promise.resolve(replacement ? startedAtMs + 1 : startedAtMs);
     },
     refresh: () => { refreshes += 1; },
-    onDiagnostic: () => undefined,
+    onDiagnostic: message => { diagnostics.push(message); },
     windowsTable: async () => {
       reads += 1;
       await gate.pending;
@@ -69,15 +70,24 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   const shown = () => (muse.shown(event) as typeof event & { agents: Array<{ agent_session?: unknown }> }).agents[0]?.agent_session;
   const observe = () => sync.observe([{ ...pane, session: muse.conversation(pane.terminalId) }]);
   const recheck = () => { now += 2_000; return observe(); };
+  const answer = () => (muse.answer("agent.get", { agent: raw }).agent as typeof raw & { agent_session?: unknown }).agent_session;
   await observe();
   assert.deepEqual(shown(), museTuple(FIRST));
-  active = [FIRST, SECOND];
-  await recheck();
-  assert.deepEqual(shown(), museTuple(FIRST), "two main locks leave the proven binding intact");
+  assert.deepEqual(answer(), museTuple(FIRST));
   fail = true;
   await recheck();
   assert.deepEqual(shown(), museTuple(FIRST));
+  assert.deepEqual(answer(), museTuple(FIRST), "a failed scan leaves the last fresh answer available");
+  await recheck();
+  assert.equal(diagnostics.filter(message => message === "Muse presence files not read.").length, 1);
   fail = false;
+  active = [FIRST, SECOND];
+  await recheck();
+  assert.deepEqual(shown(), museTuple(FIRST), "two main locks leave the proven binding intact");
+  assert.equal(answer(), undefined, "two main locks withdraw the conversation from action checks");
+  active = [FIRST];
+  await recheck();
+  assert.deepEqual(answer(), museTuple(FIRST), "a confirmed single lock restores the answer");
   active = [SECOND];
   replacement = true;
   await recheck();
@@ -87,12 +97,11 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   await recheck();
   foregroundDelay = 0;
   assert.deepEqual(shown(), museTuple(SECOND));
-  assert.equal((muse.answer("agent.get", { agent: raw }).agent as typeof raw & { agent_session?: unknown }).agent_session,
-    undefined, "a scan can age out before the foreground recheck lets it publish");
+  assert.equal(answer(), undefined, "a scan can age out before the foreground recheck lets it publish");
   active = [];
   await recheck();
   assert.equal(shown(), null);
-  assert.equal((muse.answer("agent.get", { agent: raw }).agent as typeof raw & { agent_session?: unknown }).agent_session, null);
+  assert.equal(answer(), null);
   const idle = { reads, refreshes };
   await Promise.all([observe(), observe(), observe()]);
   assert.deepEqual({ reads, refreshes }, idle);
@@ -107,6 +116,63 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   paused.resolve();
   await oldPass;
   assert.equal(shown(), undefined, "the old feed cannot publish after reconnect");
+});
+
+void test("Windows Muse publishes healthy panes when another pane read or recheck fails", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const dataHome = await mkdtemp(join(tmpdir(), "muse-windows-pane-failure-"));
+  context.after(async () => await rm(dataHome, { recursive: true, force: true }));
+  const started = "2026-12-30T05:43:13.4369460Z";
+  const birth = windowsStartTime(started)!;
+  let now = 0;
+  const brokenReads: ("initial" | "recheck")[] = [];
+  let brokenPhase: "initial" | "recheck" = "initial";
+  let diagnostics = 0;
+  const muse = new MuseSessions(() => true, dataHome, "win32", () => now);
+  const panes = [{ paneId: "broken", terminalId: "first" }, { paneId: "healthy", terminalId: "second" }];
+  const sync = createMuseSessionSync(muse, {
+    dataHome,
+    read: (method, { pane_id: paneId }) => {
+      const broken = paneId === "broken";
+      if (method === "pane.get") {
+        if (broken) {
+          brokenReads.push(brokenPhase);
+          if (brokenPhase === "initial" || brokenReads.length === 3) return Promise.reject(new Error("pane closed"));
+        }
+        return Promise.resolve({ pane: { terminal_id: broken ? "first" : "second", workspace_id: "w1" } });
+      }
+      return Promise.resolve({ process_info: { shell_pid: broken ? 10 : 20 } });
+    },
+    startedAt: () => Promise.resolve(birth),
+    refresh: () => undefined,
+    onDiagnostic: () => { diagnostics += 1; },
+    windowsTable: () => Promise.resolve([10, 11, 20, 21].map(pid => ({
+      kind: "valid", pid, parentPid: pid % 10 === 0 ? 1 : pid - 1,
+      basename: pid % 10 === 0 ? "pwsh.exe" : "muse-bin-1.5.5.exe",
+      startedAtMs: pid % 10 === 0 ? birth - 1_000 : birth, state: undefined,
+    }))),
+    windowsReader: pids => Promise.resolve({ answer: { rows: pids.map(Pid => ({ Pid, Started: started, Paths: [] })) } }),
+  });
+  const observe = () => sync.observe(panes.map(pane => ({ ...pane, session: muse.conversation(pane.terminalId) })));
+  const shown = (terminalId: string) => {
+    const agent = { agent: "muse", terminal_id: terminalId, pane_id: terminalId, workspace_id: "w1", agent_status: "idle" as const };
+    const event = muse.shown({ event: "agent.list", agents: [agent] });
+    assert.equal(event.event, "agent.list");
+    return event.agents[0]?.agent_session;
+  };
+  await observe();
+  assert.equal(shown("second"), null, "a failed initial pane read leaves the healthy clear publishable");
+  assert.equal(shown("first"), undefined);
+
+  brokenPhase = "recheck";
+  muse.reportWindows({ terminalId: "second", pid: 21, startedAtMs: birth }, FIRST, now);
+  now += 2_000;
+  await observe();
+  assert.equal(shown("second"), null, "a failed foreground recheck also leaves the healthy clear publishable");
+  assert.equal(shown("first"), undefined);
+  assert.deepEqual(brokenReads, ["initial", "recheck", "recheck"]);
+  assert.equal(diagnostics, 1, "both failures are logged once for this pane in a feed generation");
 });
 
 /** A real Muse data folder, with this process standing for the Muse in one pane. */
@@ -305,11 +371,11 @@ void test("a row loses its conversation when its Muse leaves the front, dies or 
   await look();
   state.inFront = false;
   await look();
-  assert.equal(listed().agent_session, undefined, "suspended");
+  assert.equal(listed().agent_session, null, "suspended");
   state.inFront = true;
   await look();
   state.dead = true;
-  assert.equal(listed().agent_session, undefined, "killed, its file stays");
+  assert.equal(listed().agent_session, null, "killed, its file stays");
   assert.equal(single(), undefined);
 });
 
@@ -358,7 +424,7 @@ void test("another process in front, or a terminal without a Muse, takes the con
   trust.state.pid = 99_999_999;
   trust.state.startedAtMs = undefined;
   await trust.look();
-  assert.equal(trust.listed().agent_session, undefined);
+  assert.equal(trust.listed().agent_session, null);
   const gone = await world(context);
   await gone.enter(FIRST);
   await gone.look();

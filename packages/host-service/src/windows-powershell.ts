@@ -966,11 +966,12 @@ public static class CairnPresenceFiles {
   };
 
   static IEnumerable<string> MuseLocks(string folder, string ending, int level) {
-    if (IsReparsePoint(folder)) yield break;
+    if (IsReparsePoint(folder)) throw new System.IO.IOException("Muse session directory is a reparse point");
     if (level == MuseFolders.Length) {
-      foreach (string file in System.IO.Directory.EnumerateFiles(folder, ending)) {
-        if (String.Equals(System.IO.Path.GetFileName(file), ending, StringComparison.OrdinalIgnoreCase)
-            && !IsReparsePoint(file)) yield return file;
+      foreach (string file in System.IO.Directory.EnumerateFileSystemEntries(folder, ending)) {
+        if (!String.Equals(System.IO.Path.GetFileName(file), ending, StringComparison.OrdinalIgnoreCase)) continue;
+        if (IsReparsePoint(file)) throw new System.IO.IOException("Muse session lock is a reparse point");
+        yield return file;
       }
       yield break;
     }
@@ -982,7 +983,7 @@ public static class CairnPresenceFiles {
 
   static IEnumerable<string> PresencePaths(string folder, string ending, bool muse) {
     if (muse) {
-      try { if (IsReparsePoint(folder)) return new string[0]; }
+      try { if (IsReparsePoint(folder)) throw new System.IO.IOException("Muse sessions root is a reparse point"); }
       catch (System.IO.DirectoryNotFoundException) { return new string[0]; }
       catch (System.IO.FileNotFoundException) { return new string[0]; }
       return MuseLocks(folder, ending, 0);

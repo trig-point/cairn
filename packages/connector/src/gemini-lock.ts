@@ -19,6 +19,12 @@ export type WindowsMuseLock = Readonly<{ conversation: string | null; startedAtM
   | Readonly<{ kind: "unknown"; startedAtMs: number }>
   | "unknown" | "skipped";
 
+type WindowsMusePresence = Readonly<{
+  home: string;
+  rows: readonly ProcessTableRow[];
+  refreshRows: () => Promise<readonly ProcessTableRow[]>;
+}>;
+
 export function sameGeminiConversation(left: string | null | undefined, right: string | null | undefined): boolean {
   return left === right || (typeof left === "string" && typeof right === "string" && left.toLowerCase() === right.toLowerCase());
 }
@@ -50,12 +56,12 @@ export function geminiPresenceFolder(geminiHome = join(homedir(), DEFAULT_GEMINI
  * file the process holds open counts, never the file's existence.
  */
 export function readHeldConversations(
-  pids: readonly number[], options: GeminiLockOptions & { platform: "win32"; windowsMuse: { home: string; rows: readonly ProcessTableRow[] } },
+  pids: readonly number[], options: GeminiLockOptions & { platform: "win32"; windowsMuse: WindowsMusePresence },
 ): Promise<ReadonlyMap<number, WindowsMuseLock>>;
 export function readHeldConversations(pids: readonly number[], options?: GeminiLockOptions): Promise<ReadonlyMap<number, HeldConversation>>;
 export async function readHeldConversations(
   pids: readonly number[],
-  options: GeminiLockOptions & { windowsMuse?: { home: string; rows: readonly ProcessTableRow[] } } = {},
+  options: GeminiLockOptions & { windowsMuse?: WindowsMusePresence } = {},
 ): Promise<ReadonlyMap<number, HeldConversation | WindowsMuseLock>> {
   const platform = options.platform ?? process.platform;
   if (pids.length === 0) return new Map();
@@ -128,14 +134,17 @@ async function readWindowsLockRows(pids: readonly number[], folder: string, endi
   return held;
 }
 
-async function readWindowsMuseLocks(pids: readonly number[], muse: { home: string; rows: readonly ProcessTableRow[] },
+async function readWindowsMuseLocks(pids: readonly number[], muse: WindowsMusePresence,
   options: GeminiLockOptions): Promise<ReadonlyMap<number, WindowsMuseLock>> {
   const folder = win32.join(muse.home, "sessions");
-  const roots = new Map(pids.map(pid => [pid, windowsProcessSubtree(muse.rows, pid)]));
-  const all = [...new Set([...roots.values()].flatMap(tree => tree?.map(row => row.pid) ?? []))];
-  if (all.length === 0) return new Map(pids.map(pid => [pid, "unknown"]));
-  const read = () => readWindowsLockRows(all, folder, ".session.lock", options, "muse");
-  const initial = await read();
+  const subtrees = (rows: readonly ProcessTableRow[]) => new Map(pids.map(pid => [pid, windowsProcessSubtree(rows, pid)]));
+  const read = (trees: ReturnType<typeof subtrees>) => {
+    const holders = [...new Set([...trees.values()].flatMap(tree => tree?.map(row => row.pid) ?? []))];
+    return holders.length === 0 ? new Map<number, WindowsLockRow>()
+      : readWindowsLockRows(holders, folder, ".session.lock", options, "muse");
+  };
+  const roots = subtrees(muse.rows);
+  const initial = await read(roots);
   const paths = new Map([...roots].map(([pid, tree]) => [pid, tree === undefined ? "unknown" as const : pathsFor(tree, initial)]));
   const unique = new Set([...paths.values()].flatMap(value => typeof value === "string" ? [] : value));
   const classifications = new Map(await Promise.all([...unique].map(async path => {
@@ -153,18 +162,20 @@ async function readWindowsMuseLocks(pids: readonly number[], muse: { home: strin
       return [path, undefined] as const;
     }
   })));
-  const confirmed = unique.size > 0 ? await read() : undefined;
+  const refreshed = [...paths.values()].some(value => typeof value !== "string")
+    ? subtrees(await muse.refreshRows()) : undefined;
+  const confirmed = refreshed === undefined ? undefined : await read(refreshed);
   return new Map(pids.map((pid): [number, WindowsMuseLock] => {
     const tree = roots.get(pid);
     const before = paths.get(pid);
     const root = tree?.[0];
     if (tree === undefined || root === undefined || before === undefined) return [pid, "unknown"];
     if (typeof before === "string") return [pid, before];
-    if (confirmed !== undefined) {
-      const after = pathsFor(tree, confirmed);
-      if (typeof after === "string") return [pid, after];
-      if (after.length !== before.length || after.some((path, index) => path !== before[index])) return [pid, "unknown"];
-    }
+    const freshTree = refreshed?.get(pid);
+    if (confirmed === undefined || freshTree === undefined || freshTree[0]?.startedAtMs !== root.startedAtMs) return [pid, "unknown"];
+    const after = pathsFor(freshTree, confirmed);
+    if (typeof after === "string") return [pid, after];
+    if (after.length !== before.length || after.some((path, index) => path !== before[index])) return [pid, "unknown"];
     const sessions = before.map(path => classifications.get(path));
     if (sessions.includes(undefined)) return [pid, "unknown"];
     const main = sessions.filter(session => typeof session === "string");

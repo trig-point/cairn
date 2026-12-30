@@ -30,7 +30,7 @@ export async function museSessionLane(museHome: string, sessionId: string, folde
         continue;
       }
       if (!isRecord(record) || !isRecord(record.stream) || typeof record.stream.id !== "string"
-        || record.stream.id.toLowerCase() !== sessionId) continue;
+        || record.stream.id.toLowerCase() !== sessionId.toLowerCase()) continue;
       if (record.sequence === 2 && record.record_type === "session.side.started" && isRecord(record.payload)
         && isRecord(record.payload.side_lane) && record.payload.side_lane.kind === "side") return "side_lane";
       if (record.payload_type === "session.started") return "main";

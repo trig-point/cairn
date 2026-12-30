@@ -98,7 +98,7 @@ void test("a host Muse row gains the connector's conversation and the next one, 
   assert.equal(herdr.refreshes, 2);
 });
 
-void test("a bare row clears a conversation only on the connection that named one", async (context) => {
+void test("an omitted session keeps a carried conversation until its terminal leaves the connector list", async (context) => {
   const { herdr, connector, served } = await world(context);
   connector.list(row(FIRST));
   connector.dropLink();
@@ -108,7 +108,9 @@ void test("a bare row clears a conversation only on the connection that named on
   assert.equal(herdr.refreshes, 1);
   connector.list(row(FIRST));
   connector.list(row());
-  assert.equal(served()?.sessionId, null, "it named one here, so bare means gone");
+  assert.equal(served()?.sessionId, FIRST, "an omitted session is still unread");
+  connector.list();
+  assert.equal(served()?.sessionId, null, "the connector no longer lists the Muse terminal");
 });
 
 void test("explicit no-session and a Herdr reconnect discard the host Muse conversation", async (context) => {
@@ -131,6 +133,29 @@ void test("explicit no-session and a Herdr reconnect discard the host Muse conve
   connector.list(row(SECOND));
   herdr.dropLink();
   herdr.list(row());
+  assert.equal(served()?.sessionId, null);
+});
+
+void test("a restarted macOS connector preserves a parsed Muse row until it proves the process left", async context => {
+  const { connector, served } = await world(context);
+  const parsed = parseHerdrAgentListResponse({ result: { type: "agent_list", agents: [row()] } });
+  assert.equal(parsed[0]?.agent_session, null);
+  const publish = (muse: MuseSessions) => {
+    const event = muse.shown({ event: "agent.list", agents: parsed });
+    assert.equal(event.event, "agent.list");
+    connector.list(...event.agents);
+  };
+  const restarted = new MuseSessions(() => true, undefined, "darwin");
+  connector.list(row(FIRST));
+  connector.dropLink();
+  publish(restarted);
+  assert.equal(served()?.sessionId, FIRST);
+  const { terminal_id: terminalId, pane_id: paneId } = row();
+  restarted.front(paneId, terminalId, process.pid, 1_000);
+  restarted.report(paneId, FIRST);
+  publish(restarted);
+  restarted.front(paneId, terminalId, undefined, undefined);
+  publish(restarted);
   assert.equal(served()?.sessionId, null);
 });
 
