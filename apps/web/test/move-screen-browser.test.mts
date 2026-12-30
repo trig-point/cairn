@@ -88,7 +88,7 @@ void test("a silent journal offers lost-machine recovery only after the move sta
   const hint = page.getByText(/only if the new machine is lost for good/iu);
   await page.getByText("Waiting for the move program").waitFor();
   assert.equal(await hint.count(), 0);
-  const started = { ...progress, started: true, steps: [{ label: "Started", state: "done" as const }] };
+  const started: typeof journal.progress = { ...progress, started: true, steps: [{ label: "Started", state: "done" }] };
   await next({ ...journal, progress: started });
   await hint.waitFor();
 });
