@@ -46,6 +46,7 @@ export type KillObservationPort = Readonly<{
 export type KillReportChannel = Readonly<{
   connection: object;
   send(report: AgentKillReportMessage): void;
+  onUnconfirmed?(cause: string): void;
 }>;
 
 export type KillReportFeedView = Readonly<{

@@ -94,6 +94,7 @@ void test("another crew's orchestrator, a lane that is a parent, and a name that
     ["sub-lane", { ...inPane("fresh-lane"), CAIRN_AGENT_KIND: "orchestrator" }, { roster }, 1, "set-ticket refused: lanes do not change tickets"],
     ["build-1", { HERDR_PANE_ID: "w9:p9", CAIRN_AGENT_KIND: "lane" }, {}, 1, "set-ticket refused: lanes do not change tickets"],
     ["other-orch", {}, {}, 1, "set-ticket refused: other-orch is an orchestrator, not a lane"],
+    ["other-orch", inPane("cairn-director"), {}, 1, "set-ticket refused: other-orch is an orchestrator, not a lane"],
     ["build-1", {}, { roster }, 1, "build-1 is on several machines; add --machine"],
     ["build-1", {}, { feeds: [feed(HERE, "feed-available"), pending] }, 5, "machine-b's agent list has not arrived; retry"],
     ["build-1", {}, { feeds: [feed(HERE, "feed-available"), feed(THERE, "feed-unavailable")] }, 5, "machine-b is offline; add --machine to change a lane elsewhere"],

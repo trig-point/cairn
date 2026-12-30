@@ -15,8 +15,6 @@ Rows are in the order of the work. Every ticket names the merged Gemini, Codex o
 - [ ] 2.2 CAI-7419 On Windows, Cairn knows which conversation a Muse pane holds (depends on: 2.1)
   - Waits for: CAI-7058, the same reading for Gemini on Windows, is merged.
 - [x] 2.4 CAI-7421 When a Mac is the host, its own Muse agents also show their conversation (depends on: 2.1)
-- [ ] 2.5 CAI-7839 After a connector restart, a Muse row shows the right conversation from the first moment (depends on: 2.4)
-  - Waits for its trigger: somebody was misled by a wrong or missing conversation right after a connector restart.
 - [x] 2.6 CAI-7846 A Muse agent in any permission mode gets its first brief (depends on: 2.1)
 - [ ] 2.7 CAI-7931 cairn lane start --kind muse fails on a Mac with "retained session not found: session <id> has no saved log" (depends on: 2.1)
 
@@ -50,7 +48,6 @@ Rows are in the order of the work. Every ticket names the merged Gemini, Codex o
     { "task": "2.1", "ticket": "CAI-2684", "noPr": null, "dependsOn": ["1.3", "1.2"], "complexity": "judgment", "gate": "none" },
     { "task": "2.2", "ticket": "CAI-7419", "noPr": null, "dependsOn": ["2.1"], "waitsFor": "CAI-7058, the same reading for Gemini on Windows, is merged.", "complexity": "judgment", "gate": "none" },
     { "task": "2.4", "ticket": "CAI-7421", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
-    { "task": "2.5", "ticket": "CAI-7839", "noPr": null, "dependsOn": ["2.4"], "waitsFor": "Its trigger: somebody was misled by a wrong or missing conversation right after a connector restart.", "complexity": "standard", "gate": "none" },
     { "task": "2.6", "ticket": "CAI-7846", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
     { "task": "2.7", "ticket": "CAI-7931", "noPr": null, "dependsOn": ["2.1"], "complexity": "standard", "gate": "none" },
     { "task": "3.1", "ticket": "CAI-7418", "noPr": null, "dependsOn": ["2.1", "2.4"], "complexity": "judgment", "gate": "none" },

@@ -19,6 +19,7 @@ import {
   rewriteIdentityHints,
   readAgentIdentities,
   recordAgentIdentity,
+  recordSessionRotations,
   saveAgentSwitch,
   relaunchAgentIdentity,
   resolveAgentIdentitiesPath,
@@ -2213,6 +2214,49 @@ void test("Gemini resumes a conversation with the agy bypass flag", async (conte
   assert.deepEqual(harness.daemon.starts[0]?.args, [
     "--dangerously-skip-permissions", "--settings", join(harness.directory, "agy-settings.json"), "--conversation", SESSION,
   ]);
+});
+
+void test("Gemini resumes the conversation from an uppercase Herdr rotation", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  const launchTerminalId = "term-old";
+  const launchProcess = { pid: process.pid, startedAtMs: 1 };
+  const fromTuple = { ...AGY_RECORD.tuple, value: THREAD };
+  const tuple = { ...fromTuple, value: SESSION.toUpperCase() };
+  assert.deepEqual(await recordAgentIdentity(harness.path, { ...AGY_RECORD, launchTerminalId, launchProcess, tuple: fromTuple }, []),
+    { kind: "recorded" });
+  const before = await readAgentIdentities(harness.path);
+  const stamped = stampFeedEvent({ event: "agent.list", agents: [{
+    agent: "agy", name: "gem", agent_status: "idle", agent_session: tuple,
+    pane_id: AGY_RECORD.launchPaneId, workspace_id: "w1", terminal_id: launchTerminalId,
+  }] }, before, AGY_RECORD.herdrSession, () => ({ process: launchProcess, listedSession: tuple.value }));
+  assert.equal(stamped.sessionRotations.length, 1);
+  await recordSessionRotations(harness.path, stamped.sessionRotations.map(rotation => ({ ...rotation, heldNow: () => SESSION })));
+  const read = await readAgentIdentities(harness.path);
+  assert.ok(read.kind === "ok");
+  const [record] = read.records;
+  assert.ok(record);
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId: record.tuple.value }, 0);
+  assert.deepEqual(harness.finds.map(find => [find.kind, find.sessionId]), [["gemini", SESSION]]);
+  const args = harness.daemon.starts[0]?.args;
+  assert.ok(Array.isArray(args));
+  assert.deepEqual(args.slice(-2), ["--conversation", SESSION]);
+  assert.equal(record.tuple.value, SESSION);
+});
+
+void test("Gemini resumes a previously stored uppercase conversation UUID", async (context) => {
+  const harness = await world(context, { gatewayMember: "configured", trustWorkspace: true });
+  harness.daemon.cwd = harness.directory;
+  const sessionId = SESSION.toUpperCase();
+  assert.deepEqual(await recordAgentIdentity(harness.path, { ...AGY_RECORD, launchPaneId: "w9:p1",
+    tuple: { ...AGY_RECORD.tuple, value: sessionId } }, []),
+    { kind: "recorded" });
+  await harness.resume({ ...restoreTarget(harness.directory), kind: "gemini", sessionId }, 0);
+  assert.deepEqual(harness.finds.map(find => [find.kind, find.sessionId]), [["gemini", SESSION]]);
+  const args = harness.daemon.starts[0]?.args;
+  assert.ok(Array.isArray(args));
+  assert.deepEqual(args.slice(-2), ["--conversation", SESSION]);
+  assert.ok(harness.log.includes("relaunch"));
 });
 
 void test("gemini resume reads a daemon-returned agy antigravity_cli agent_session", async (context) => {

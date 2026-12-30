@@ -153,6 +153,7 @@ type AdmittedTarget = Readonly<{
   admission: KillAdmission;
   record: KillTargetRecord;
   current: (() => boolean) | undefined;
+  refusal: (() => string | undefined) | undefined;
 }>;
 
 type AdmissionOutcome =
@@ -258,9 +259,10 @@ export class SessionKillHandler {
     reports?: KillReportChannel,
     takeover?: KillTakeover,
     current?: () => boolean,
+    refusal?: () => string | undefined,
   ): Promise<AgentKillAckMessage | ErrorMessage> {
     if (takeover === undefined) {
-      return this.#handle(message, ownerId, sendStalled, reports, undefined, current);
+      return this.#handle(message, ownerId, sendStalled, reports, undefined, current, refusal);
     }
     // The recorded session picks the chains, never the request's claim; the turn checks it again.
     const reservedSessionId = this.#feed.lookupKillTarget(message.nodeId, message.agentId)?.sessionId;
@@ -268,7 +270,7 @@ export class SessionKillHandler {
       message.nodeId,
       reservedSessionId,
       message.occurrenceId,
-      () => this.#handle(message, ownerId, sendStalled, reports, { takeover, reservedSessionId }, current),
+      () => this.#handle(message, ownerId, sendStalled, reports, { takeover, reservedSessionId }, current, refusal),
     );
   }
 
@@ -279,13 +281,14 @@ export class SessionKillHandler {
     reports: KillReportChannel | undefined,
     turn: TakeoverTurn | undefined,
     current: (() => boolean) | undefined,
+    refusal: (() => string | undefined) | undefined,
   ): Promise<AgentKillAckMessage | ErrorMessage> {
     if (turn?.takeover.isLive() === false) {
       this.#onDiagnostic(`kill ${message.requestId} dropped: the requester disconnected before its turn`);
       return createError(message.requestId, "no-lease", "The requester disconnected before the stop was admitted");
     }
     if (current?.() === false) return createError(message.requestId, "unauthorized", "Operator sign-in required");
-    const outcome = this.#admit(message, ownerId, turn, () => current?.() !== false && turn?.takeover.isLive() !== false);
+    const outcome = this.#admit(message, ownerId, turn, () => current?.() !== false && turn?.takeover.isLive() !== false, refusal);
     if (outcome.kind === "refused") {
       return outcome.error;
     }
@@ -307,7 +310,7 @@ export class SessionKillHandler {
       this.#liveAttempts.delete(attemptKey);
     };
     const flow = this.#createFlow(outcome.target, reports);
-    const attempt = this.#closeReported(outcome.target, sendStalled, forget, flow);
+    const attempt = this.#closeReported(outcome.target, sendStalled, forget, flow, reports?.onUnconfirmed);
     this.#liveAttempts.set(attemptKey, attempt);
     try {
       return await attempt;
@@ -401,13 +404,14 @@ export class SessionKillHandler {
     sendStalled: KillStalledSender,
     onMemberFinished: () => void,
     flow: KillReportFlow | undefined,
+    onUnconfirmed: KillReportChannel["onUnconfirmed"],
   ): Promise<AgentKillAckMessage | ErrorMessage> {
     let response: AgentKillAckMessage | ErrorMessage;
     try {
       if (flow !== undefined) {
         await flow.capture(target.record.agentKind ?? "unknown");
       }
-      response = await this.#close(target, sendStalled, onMemberFinished, flow);
+      response = await this.#close(target, sendStalled, onMemberFinished, flow, onUnconfirmed);
     } catch (error: unknown) {
       flow?.cancel();
       throw error;
@@ -427,7 +431,8 @@ export class SessionKillHandler {
    * A record with no session is admitted only under its own occurrence lease, which is exactly
    * who could already drive that pane; any other session id is target-has-no-session.
    */
-  #admit(message: AgentKillMessage, ownerId: string, turn: TakeoverTurn | undefined, current: (() => boolean) | undefined): AdmissionOutcome {
+  #admit(message: AgentKillMessage, ownerId: string, turn: TakeoverTurn | undefined,
+    current: (() => boolean) | undefined, refusal: (() => string | undefined) | undefined): AdmissionOutcome {
     const statuses = this.#feed.getFeedStatuses();
     const machineStatus = statuses.find((status) => status.nodeId === message.nodeId);
     if (machineStatus === undefined) {
@@ -491,6 +496,8 @@ export class SessionKillHandler {
       // The chains held for this turn no longer cover the agent's input.
       return notFound;
     }
+    const denied = refusal?.();
+    if (denied !== undefined) return { kind: "refused", error: createError(message.requestId, "unauthorized", denied) };
 
     // The lease moves only after every binding above has held, and a refusal that follows it is
     // still a refusal: taking the lease is not a stop.
@@ -522,7 +529,7 @@ export class SessionKillHandler {
         error: admissionVerdictError(message.requestId, admission, verdict),
       };
     }
-    return { kind: "admitted", target: { admission, record, current } };
+    return { kind: "admitted", target: { admission, record, current, refusal } };
   }
 
   #leaseKey(admission: KillAdmission): LeaseKey {
@@ -578,6 +585,7 @@ export class SessionKillHandler {
     sendStalled: KillStalledSender,
     onMemberFinished: () => void,
     flow: KillReportFlow | undefined,
+    onUnconfirmed: KillReportChannel["onUnconfirmed"],
   ): Promise<AgentKillAckMessage | ErrorMessage> {
     const admission = target.admission;
     // Two connections can send the same requestId, so the owner is part of the member key.
@@ -650,6 +658,7 @@ export class SessionKillHandler {
     const extraCaptureBudgetMs = flow?.extraCaptureBudgetMs ?? 0;
     const maxProcesses = this.#report?.maxCapturedProcesses;
     let outcome: KillCloseOutcome;
+    let denied: string | undefined;
     try {
       outcome = await this.#port.closePane({
         nodeId: admission.nodeId,
@@ -660,7 +669,13 @@ export class SessionKillHandler {
           processCapture: { agentKind: target.record.agentKind ?? "unknown", maxProcesses },
         } : {}),
         caller: callerFor(admission),
-        admission: { admit: () => this.#revalidate(target) },
+        admission: { admit: () => {
+          denied = undefined;
+          const verdict = this.#revalidate(target);
+          if (verdict.kind !== "ok") return verdict;
+          denied = target.refusal?.();
+          return denied === undefined ? verdict : { kind: "no-lease" };
+        } },
         onWriteAttempted: (minimumWaitMs) => {
           // The wait's timer is armed first, so at a shared deadline its stall is seen before the
           // flow's own timer fires.
@@ -678,7 +693,15 @@ export class SessionKillHandler {
     if (outcome.kind === "accepted") {
       flow?.observeCloseCapture(outcome.processCapture);
     }
-    return this.#classify(target, wait, outcome);
+    if (outcome.kind === "admission-refused" && denied !== undefined) {
+      wait.abandon();
+      return createError(admission.requestId, "unauthorized", denied);
+    }
+    const response = this.#classify(target, wait, outcome);
+    if (response.type === "agent.kill.ack" && response.daemonResult === "unknown" && "message" in outcome) {
+      onUnconfirmed?.(outcome.message);
+    }
+    return response;
   }
 
   #classify(

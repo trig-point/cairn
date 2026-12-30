@@ -316,8 +316,8 @@
     "reason": "measured when this guard was added; not reduced yet"
   },
   "packages/host-service/test/windows-powershell.test.mts": {
-    "count": 14,
-    "reason": "tests PowerShell starts, dead helpers and isolated sessions on purpose"
+    "count": 18,
+    "reason": "tests PowerShell starts, dead helpers, isolated sessions, and real byte-0 locks and sharing violations in Windows presence reads (CAI-7058)"
   },
   "packages/host-service/test/windows-release-link.test.mts": {
     "count": 9,

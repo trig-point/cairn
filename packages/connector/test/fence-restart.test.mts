@@ -804,6 +804,33 @@ void test("the connector records a moved pane's conversation on its lane, and re
   assert.equal(attempts.geminiConversationRoute(sighted, "w1:p1"), "unrecorded");
 });
 
+void test("Gemini start attempts match saved routes across UUID case", async context => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-gemini-route-case-"));
+  const attempts = new StartAttempts(root, NODE_ID);
+  context.after(async () => {
+    attempts.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const conversation = "5a1e0c77-2b4d-4f6a-9c3e-8d5b7f0a1c92";
+  const uppercase = conversation.toUpperCase();
+  const unrouted = "c4b90d12-7e35-4a88-b1f6-0d2e9a47c5b3";
+  const ownLogin = "3f1d9a52-6c0e-4b7d-9a18-2e5c4b6a7d01";
+  assert.equal(attempts.rememberOwnGeminiConversation(ownLogin), true);
+  const legacy = new DatabaseSync(startAttemptsPath(root, NODE_ID));
+  try {
+    legacy.prepare("INSERT INTO gemini_conversations VALUES (?, ?)").run(uppercase, "gateway");
+    legacy.prepare("INSERT INTO gemini_unclear VALUES (?, 1)").run(unrouted.toUpperCase());
+  } finally {
+    legacy.close();
+  }
+  assert.equal(attempts.geminiLaneHolds("gateway", conversation), true);
+  assert.equal(attempts.geminiConversationRoute(conversation, "w1:p1"), "gateway");
+  assert.equal(attempts.geminiConversationRoute(ownLogin.toUpperCase(), "w1:p1"), "own-login");
+  assert.equal(attempts.recordGeminiGatewayConversation("gateway", ownLogin.toUpperCase()), false);
+  assert.equal(attempts.geminiConversationRoute(unrouted, "w1:p1"), "unrecorded");
+  assert.equal(attempts.recordGeminiGatewayConversation("gateway", unrouted), false);
+});
+
 void test("StartAttempts keeps a Gemini model mismatch refusal across a connector restart and never settles ready", async context => {
   const root = await mkdtemp(join(tmpdir(), "cairn-gemini-mismatch-restart-"));
   const first = new StartAttempts(root, NODE_ID);

@@ -3,7 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { readFileSync, renameSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isSafeLaneSkillName, paidKeyName, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
+import { agentKindAcceptsEffort, isAgentEffortLevel, isAgentRole, isResumeSessionId, isSafeLaneSkillName, paidKeyName, supportedAgentKindFor, type AgentEffortLevel, type AgentRole } from "@cairn/contract";
 import { retryWindowsFileReplace, type ReplacingCommitOptions } from "@cairn/contract/config-writer";
 import { CAIRN_AGENT_ID_PATTERN } from "@cairn/contract/fleet";
 
@@ -11,6 +11,7 @@ import { acquireRosterKernelLock } from "./dispatch-roster-kernel-lock.ts";
 import { githubRepositoryOwner } from "./github-git-relay.ts";
 import { SYSTEM_DURABLE_WRITE_OPERATIONS, writeFileDurably } from "./durable-write.ts";
 import { isKeptClaudeMode, type KeptClaudeMode } from "./claude-mode.ts";
+import { sameGeminiConversation } from "./gemini-lock.ts";
 
 /** The file beside the dispatch roster that holds each web spawn's Cairn agent ID (CAI-2034). */
 export const AGENT_IDENTITIES_FILE_NAME = "agent-identities.json";
@@ -198,11 +199,17 @@ export function agentIdentitiesLockPath(identitiesPath: string): string {
   return `${identitiesPath}.lock`;
 }
 
-function sameProviderTuple(left: ProviderTuple, right: ProviderTuple): boolean {
+export function providerTupleValue(tuple: ProviderTuple): string {
+  if (tuple.kind !== "id" || supportedAgentKindFor(tuple.agent) !== "gemini") return tuple.value;
+  const folded = tuple.value.toLowerCase();
+  return isResumeSessionId(folded) ? folded : tuple.value;
+}
+
+export function sameProviderTuple(left: ProviderTuple, right: ProviderTuple): boolean {
   return left.agent === right.agent
     && left.source === right.source
     && left.kind === right.kind
-    && left.value === right.value;
+    && providerTupleValue(left) === providerTupleValue(right);
 }
 
 /**
@@ -428,7 +435,7 @@ function geminiMark(current: StoredRecord, update: SessionRotation): Partial<Pic
   if (typeof held !== "string") return {};
   const attached = { ...current.attached };
   delete (attached as { otherSession?: true }).otherSession;
-  return { attached: held === update.tuple.value ? attached : { ...attached, otherSession: true } };
+  return { attached: sameGeminiConversation(held, update.tuple.value) ? attached : { ...attached, otherSession: true } };
 }
 
 /**
@@ -455,7 +462,7 @@ export async function recordSessionRotations(
         || [...records.values()].some((other) => sameProviderTuple(other.tuple, update.tuple))) {
         continue;
       }
-      records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple }, ...changedSettings(current, update.changed),
+      records.set(update.cairnAgentId, { ...current, tuple: { ...update.tuple, value: providerTupleValue(update.tuple) }, ...changedSettings(current, update.changed),
         ...switchLeftBehind(current), ...geminiMark(current, update) });
       changed = true;
     }

@@ -9036,3 +9036,73 @@ void test("agent.prompt with delivery falls back to plain send when agent is at 
   assert.equal(replies(plainWorld.link)[0]?.outcome, "ok");
   assert.equal((successfulResult(plainWorld.link) as { submission?: string }).submission, "held");
 });
+
+void test("agy delivery sends Enter for +lines and CRLF/LF chars paste placeholders instead of aborting", async () => {
+  const RULE = "─".repeat(60);
+  const agyEmpty = ansiFixture("agy-1.6.4-empty-ansi");
+  const agyWorking = {
+    agent: "agy",
+    agent_status: "working",
+    agent_session: { agent: "agy", value: "session-a" },
+    terminal_id: "term-a",
+    pane_id: "pane-a",
+  };
+  const agyPlaceholderScreen = (placeholder: string) => [
+    RULE,
+    `\u001b[38;2;138;180;248m>\u001b[0m ${placeholder}`,
+    RULE,
+    "  Gemini 4 Neon · high",
+  ].join("\n");
+
+  const multiLine28 = Array.from({ length: 28 }, (_, index) => `line ${String(index + 1)}`).join("\n");
+  const crlfLong = `${"a".repeat(550)}\r\n${"b".repeat(553)}`;
+  const cases = [
+    { id: "agy-multiline-paste", text: multiLine28, placeholder: "[Pasted text #1 +27 lines]" },
+    { id: "agy-crlf-chars-paste", text: crlfLong, placeholder: "[Pasted text #1 1105 chars]" },
+  ] as const;
+
+  const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-paste-"));
+  try {
+    for (const testCase of cases) {
+      const client = new FakeDaemonClient();
+      const draftScreen = agyPlaceholderScreen(testCase.placeholder);
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.process_info", { result: { process_info: {
+        foreground_process_group_id: 101,
+        foreground_processes: [{ pid: 101, cwd: geminiHome, argv: ["agy"] }],
+      } } });
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.read", { result: { read: { text: agyEmpty } } });
+      client.enqueue("pane.send_text", { result: { type: "ok" } });
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+      client.enqueue("pane.send_keys", { result: { type: "ok" } });
+      client.enqueue("agent.get", { result: { agent: agyWorking } });
+      client.enqueue("pane.read", { result: { read: { text: agyEmpty } } });
+      const clock = new FakeClock();
+      const world = actionWorld(client, {
+        clock,
+        platform: "darwin",
+        geminiHome,
+        timer: (callback, delayMs) => {
+          const cancel = clock.timer(callback, delayMs);
+          if (delayMs <= 400) setImmediate(() => { clock.advance(delayMs); clock.runDueTimers(); });
+          return cancel;
+        },
+      });
+      world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: testCase.text, delivery: "queue" }, testCase.id), world.link);
+      while (replies(world.link).length === 0) await new Promise(setImmediate);
+      assert.equal(replies(world.link)[0]?.outcome, "ok", testCase.id);
+      assert.equal((successfulResult(world.link) as { submission?: string }).submission, "confirmed", testCase.id);
+      assert.deepEqual(
+        client.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys),
+        [["enter"]],
+        testCase.id,
+      );
+    }
+  } finally {
+    rmSync(geminiHome, { recursive: true, force: true });
+  }
+});

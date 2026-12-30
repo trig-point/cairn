@@ -68,6 +68,7 @@ const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
 const ANY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+(?: \+(\d+) lines?)?\]$/u;
 const AGY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+ (\d+) chars\]$/u;
+const AGY_PASTED_LINES_PLACEHOLDER = /^\[Pasted text #\d+ \+(\d+) lines?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
 const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 
@@ -486,8 +487,24 @@ export function promptStandsInLine(
   if (actualWords === expectedWords || withoutWhitespace(joined) === compactExpected) return "held";
   if (kind === "codex") return actualWords === codexPasteMarker(safe) ? "held" : "unclear";
   if (kind === "claude") return matchesClaudePaste(joined.trim(), safe) ? "held" : "unclear";
-  const agyPlaceholder = AGY_PASTED_TEXT_PLACEHOLDER.exec(joined.trim());
-  return agyPlaceholder !== null && Number(agyPlaceholder[1]) === [...safe].length ? "held" : "unclear";
+  return matchesAgyPaste(joined.trim(), safe) ? "held" : "unclear";
+}
+
+function matchesAgyPaste(trimmed: string, safe: string): boolean {
+  const newlines = safe.split("\n").length - 1;
+  const linesPlaceholder = AGY_PASTED_LINES_PLACEHOLDER.exec(trimmed);
+  if (linesPlaceholder !== null) {
+    const extraLines = Number(linesPlaceholder[1]);
+    return extraLines > 0 && extraLines === newlines;
+  }
+  const charsPlaceholder = AGY_PASTED_TEXT_PLACEHOLDER.exec(trimmed);
+  if (charsPlaceholder === null) return false;
+  const chars = Number(charsPlaceholder[1]);
+  const codePoints = [...safe].length;
+  return chars === codePoints
+    || chars === codePoints + newlines
+    || chars === safe.length
+    || chars === safe.length + newlines;
 }
 
 function matchesClaudePaste(trimmed: string, safe: string): boolean {

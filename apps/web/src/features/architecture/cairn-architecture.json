@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "It starts only on the host the operator's record names. One port serves the web build, /healthz and the browser WebSocket, checking origin and Access or a token; another takes uplinks. It keeps machines and revocations, routes spawns, prompts and keys, hands out the typing lease, relays the corpus. It reads Linear and GitHub for Tracked Work, repository maps, the host's herdr for agents, and agent-config master to judge each machine's copy, but never changes a pane itself. On the operator's Run or Update, a connector runs the command in a new terminal and closes it, never mid-update.",
+      "details": "The host named in the operator's record serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -190,7 +190,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar. Through Herdr it opens workspaces, runs agents, sends input and reads transcripts. It rejects stale writes, verifies Gemini launch models, resumes agents after restart and closes unused restored workspaces. It checks for merged work before removing its lane copies and records recovery in SQLite. It handles role, mode and model changes, corpus access, lane starts, gateway traffic and review rounds. It picks judges by gateway usage and reports agent-config sync.",
+      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes, verifies Gemini models and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. It picks judges by usage and reports agent-config sync.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -397,7 +397,7 @@
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler, outside the sidecar, relay, connector and Herdr. Each tick takes a SQLite run lock in program-runs, reads the move journal and runs steps through continueRoleMove with per-role builders. After a crash, kill or reboot it resumes on its next tick. Once the journal ends and is confirmed on disk, it removes its job under the lock: macOS unlinks the plist before launchctl bootout ends the process; Windows disables, unregisters and deletes its files without stopping its job. Start, end and uninstall remove owned jobs.",
+      "details": "The move program runs every 60 seconds under launchd or Windows Task Scheduler. It takes a SQLite run lock and resumes from its journal. For a started host move it sends signs of life directly to the sidecar over WebSocket, using the fleet address if the connector points to the old host's local listener. After the move the old machine waits for confirmation before removing its job. macOS unlinks the plist before bootout. Windows disables, unregisters and deletes the job files without stopping the running job.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -636,7 +636,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "Every socket message arrives here after hello. It parses JSON against the schema and dispatches each message type, replying with an error for unknown types. One connection's frames run in order. Lane sockets may send only their allowed set. Browser sockets cannot send usage.get with limits; machine reads get Gemini limits on a separate host clock and oversized snapshots fail with reply-over-cap instead of dropping Gemini. It sends replies, updates and host update notices from the notice file, and stores transport-drop reports once by outage ID for OTLP export.",
+      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests read Gemini limits on a separate host clock. Oversized snapshots fail with reply-over-cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -646,6 +646,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/gemini-usage.ts",
           "symbol": "export function createGeminiUsage("
+        },
+        {
+          "path": "packages/sidecar/src/kill/agent-permission.ts",
+          "symbol": "export function agentStopPermission("
         }
       ]
     },
@@ -746,7 +750,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Only an open move's two machines get its record question, and a pipe between them that stores nothing here but sees what passes. Connectors dial this server on its own port. A connector needs a credential the machine registry accepts, and a revoked machine's connections are closed. Actions such as send keys go down them, time-limited; pane states, spawn requests and replies come back. Registry and revocations are saved. While gateways move, they get no change or new start, and each machine is told. A stopped host or a machine left behind gets an ask.",
+      "details": "Connectors use the uplink for actions, feed and move questions. A heartbeat prompts the participant to confirm its record after saving under the move lock. Connectors check for questions while control is down. During a switch the old sidecar can restart with just the move record route. The program reports its presence and sends the result. The new host can acknowledge retries from its finished record. The move pipe passes bytes without storing them. During a gateway move the uplink pauses changes and new starts. A stopped host or a machine left behind gets an ask.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1914,6 +1918,23 @@
         {
           "path": "packages/sidecar/src/role-fault-alerts.ts",
           "symbol": "export class RoleFaultAlerts {"
+        }
+      ]
+    },
+    {
+      "id": "move-record-confirmations",
+      "from": "connector-uplink",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Connectors ask the sidecar and confirm saved records",
+      "pointers": [
+        {
+          "path": "packages/connector/src/move-record-reporter.ts",
+          "symbol": "export function followMoveRecords("
+        },
+        {
+          "path": "packages/sidecar/src/move-record-route.ts",
+          "symbol": "export function createMoveRecordRoute("
         }
       ]
     },

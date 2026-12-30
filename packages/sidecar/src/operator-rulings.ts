@@ -5,8 +5,7 @@ import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import type { OperatorRulingRequestMessage, OperatorRulingResultMessage } from "@cairn/contract";
 import { cardDigest, MAX_HORIZON_DAYS, v2EntryProblem, type OverrideEntry } from "@cairn/contract/operator-ruling";
-import { holdsKey } from "./sender-identity.ts";
-import { isClosed, keptReceipt, NOT_CHECKED, shownReceipts, spokenWords, type CheckWords, type RulingReceipts } from "./ruling-receipts.ts";
+import { foundReceipt, isClosed, NOT_CHECKED, RECEIPT_WAYS, shownReceipts, spokenWords, type CheckWords, type RulingReceipts } from "./ruling-receipts.ts";
 
 const pageSize = 50;
 const maxEntryBytes = 16 * 1024;
@@ -28,6 +27,7 @@ type Refusal = Extract<Result, { kind: "error" }>;
 type Actor = EntryResult["origin"] & { owner: string };
 type Row = Record<string, SQLOutputValue>;
 type Revision = Pick<ListResult, "storeId" | "revision">;
+type WorkClosed = (work: readonly string[]) => boolean;
 
 const activeAt = "closed = 0 AND (expires_at IS NULL OR expires_at > ?)";
 
@@ -173,13 +173,13 @@ function openCount(db: DatabaseSync, now: number): number {
   return Number(db.prepare(`SELECT count(*) AS total FROM rulings WHERE ${activeAt}`).get(now)?.total);
 }
 
-function insert(db: DatabaseSync, entry: OverrideEntry, actor: Actor, now: number, receipts?: RulingReceipts): void {
-  const active = isActive(entry, now);
+function insert(db: DatabaseSync, entry: OverrideEntry, actor: Actor, now: number, receipts?: RulingReceipts, forceClosed = false): void {
+  const active = !forceClosed && isActive(entry, now);
   if (active) {
     // Keep replaced generations ended even if the host clock steps back.
     db.prepare("UPDATE rulings SET closed = 1 WHERE id = ? AND closed = 0 AND expires_at <= ?").run(entry.id, now);
   }
-  const closed = isClosed(entry) || (!active &&
+  const closed = forceClosed || isClosed(entry) || (!active &&
     db.prepare("SELECT 1 FROM rulings WHERE id = ? AND closed = 0").get(entry.id) !== undefined);
   const record = JSON.stringify(entry);
   db.prepare(`
@@ -203,6 +203,16 @@ const unchangedSourceNote = "Nothing changed. This source was not checked, the s
 
 type Add = Extract<Mutation, { action: "add" }>;
 
+function addReceipts(
+  check: CheckWords, entry: OverrideEntry, rawSource: Add["rawSource"], confirmedSource: Add["confirmedSource"],
+): RulingReceipts | Refusal {
+  const raw = foundReceipt(check, rawSource, spokenWords(entry), "The words behind the rule");
+  if ("refused" in raw) return refusal("invalid", raw.refused);
+  const confirmed = foundReceipt(check, confirmedSource, entry.confirmed?.words, "The yes to the card");
+  if ("refused" in confirmed) return refusal("invalid", confirmed.refused);
+  return { raw: raw.kept, confirmed: confirmed.kept };
+}
+
 function add(db: DatabaseSync, { entry, rawSource, confirmedSource }: Add, actor: Actor, now: number, check: CheckWords): EntryWrite | Refusal {
   if (entry.legacy || isClosed(entry)) return refusal("invalid", "Add requires a new confirmed ruling");
   const problem = entryProblem(entry);
@@ -223,18 +233,15 @@ function add(db: DatabaseSync, { entry, rawSource, confirmedSource }: Add, actor
   }
   if (exactRow(db, entry.id, entry.setAt)) return refusal("conflict", "A ruling already uses this id and setAt");
   if (openCount(db, now) >= maxOpen) return refusal("too-large", "Active ruling limit reached");
-  const notes: string[] = [];
-  const raw = keptReceipt(check, rawSource, spokenWords(entry), "The words behind the rule", notes);
-  const confirmed = keptReceipt(check, confirmedSource, entry.confirmed.words, "The yes to the card", notes);
-  const receipts: RulingReceipts = { ...(raw === undefined ? {} : { raw }), ...(confirmed === undefined ? {} : { confirmed }) };
+  const receipts = addReceipts(check, entry, rawSource, confirmedSource);
+  if ("kind" in receipts) return receipts;
   insert(db, entry, actor, now, receipts);
-  return entryWrite(entry, actor, true, receipts, notes);
+  return entryWrite(entry, actor, true, receipts);
 }
 
 function importEntries(db: DatabaseSync, entries: OverrideEntry[], actor: Actor, now: number): ImportWrite | Refusal {
   let imported = 0;
   let unchanged = 0;
-  let open = openCount(db, now);
   const conflicts = new Set<string>();
   for (const entry of entries) {
     const problem = entryProblem(entry);
@@ -244,13 +251,15 @@ function importEntries(db: DatabaseSync, entries: OverrideEntry[], actor: Actor,
       unchanged++;
       continue;
     }
-    const active = isActive(entry, now);
-    if (existing || (active && activeRow(db, entry.id, now))) {
+    if (isActive(entry, now)) {
+      return refusal("invalid", "Import cannot bring an active ruling into force without a found receipt. Use add instead.");
+    }
+    if (existing) {
       conflicts.add(entry.id);
       continue;
     }
-    if (active && ++open > maxOpen) return refusal("too-large", "Active ruling limit reached");
-    insert(db, entry, actor, now);
+    // Historical imports stay ended even if the host clock later steps back.
+    insert(db, entry, actor, now, undefined, true);
     imported++;
   }
   if (conflicts.size > 0) {
@@ -301,29 +310,39 @@ function rescope(entry: OverrideEntry, { scope, confirmed }: Extract<Edit, { act
   }] };
 }
 
-/** The receipts after the edit. An earlier yes takes its receipt with it into the history. */
-function editedReceipts(
-  entry: OverrideEntry, receipts: RulingReceipts, operation: Edit, check: CheckWords, notes: string[],
-): RulingReceipts {
-  if (operation.action !== "scope") {
-    const words = operation.action === "clear" ? operation.words : operation.retired.words;
-    const ended = keptReceipt(check, operation.source, words, "The words that end it", notes);
-    if (operation.action === "retire" || words === undefined) return ended === undefined ? receipts : { ...receipts, ended };
-    // The entry has no place for the words of a clear, so they stand here.
-    const kept = ended ?? NOT_CHECKED;
-    if (!holdsKey(words)) return { ...receipts, ended: { ...kept, words } };
-    // With a stored source, the check has already refused these words and said why.
-    if (ended?.source === undefined) notes.push("The words that end it: not stored, they hold a key");
-    return { ...receipts, ended: kept };
+function clearReceipts(
+  entry: OverrideEntry, receipts: RulingReceipts, operation: Extract<Edit, { action: "clear" }>, check: CheckWords, workClosed: WorkClosed,
+): RulingReceipts | Refusal {
+  if (operation.source === undefined && operation.words === undefined) {
+    if (entry.kind === "work-bound" && entry.work !== undefined && entry.work.length > 0) {
+      if (workClosed(entry.work)) return receipts;
+      return refusal("invalid", `The words that end it: work is not read as closed, and no receipt was given. ${RECEIPT_WAYS}`);
+    }
   }
-  if (entry.legacy) return receipts;
-  const confirmed = keptReceipt(check, operation.source, operation.confirmed?.words, "The yes to the card", notes);
-  const earlier = (entry.earlierScopes ?? []).map((_, index) => receipts.earlier?.[index] ?? NOT_CHECKED);
-  const { confirmed: before, ...rest } = receipts;
-  return { ...rest, ...(confirmed === undefined ? {} : { confirmed }), earlier: [...earlier, before ?? NOT_CHECKED] };
+  const ended = foundReceipt(check, operation.source, operation.words, "The words that end it");
+  if ("refused" in ended) return refusal("invalid", ended.refused);
+  // The entry has no place for the words of a clear, so they stand here.
+  return { ...receipts, ended: { ...ended.kept, words: ended.words } };
 }
 
-function edit(db: DatabaseSync, operation: Edit, actor: Actor, now: number, check: CheckWords): EntryWrite | Refusal {
+/** The receipts after the edit. An earlier yes takes its receipt with it into the history. */
+function editedReceipts(
+  entry: OverrideEntry, receipts: RulingReceipts, operation: Edit, check: CheckWords, workClosed: WorkClosed,
+): RulingReceipts | Refusal {
+  if (operation.action === "retire") {
+    const ended = foundReceipt(check, operation.source, operation.retired.words, "The words that end it");
+    return "refused" in ended ? refusal("invalid", ended.refused) : { ...receipts, ended: ended.kept };
+  }
+  if (operation.action === "clear") return clearReceipts(entry, receipts, operation, check, workClosed);
+  if (entry.legacy) return receipts;
+  const confirmed = foundReceipt(check, operation.source, operation.confirmed?.words, "The yes to the card");
+  if ("refused" in confirmed) return refusal("invalid", confirmed.refused);
+  const earlier = (entry.earlierScopes ?? []).map((_, index) => receipts.earlier?.[index] ?? NOT_CHECKED);
+  const { confirmed: before, ...rest } = receipts;
+  return { ...rest, confirmed: confirmed.kept, earlier: [...earlier, before ?? NOT_CHECKED] };
+}
+
+function edit(db: DatabaseSync, operation: Edit, actor: Actor, now: number, check: CheckWords, workClosed: WorkClosed): EntryWrite | Refusal {
   const row = editRow(db, operation, now);
   if (!row) return refusal("not-found", "No matching ruling");
   const entry = storedEntry(row);
@@ -352,21 +371,35 @@ function edit(db: DatabaseSync, operation: Edit, actor: Actor, now: number, chec
   if (!isActive(entry, now)) return refusal("not-found", "No active ruling");
   const problem = entryProblem(updated);
   if (problem) return problem;
-  const notes: string[] = [];
-  const receipts = editedReceipts(entry, storedReceipts(row), operation, check, notes);
+  const receipts = editedReceipts(entry, storedReceipts(row), operation, check, workClosed);
+  if ("kind" in receipts) return receipts;
   db.prepare("UPDATE rulings SET closed = ?, record = ?, machine = ?, owner = ?, received_at = ?, receipts = ? WHERE sequence = ?")
     .run(Number(isClosed(updated)), JSON.stringify(updated), actor.machine, actor.owner, actor.receivedAt, JSON.stringify(receipts),
       Number(row.sequence));
-  return entryWrite(updated, actor, true, receipts, notes);
+  return entryWrite(updated, actor, true, receipts);
 }
 
-function applyMutation(db: DatabaseSync, operation: Mutation, actor: Actor, check: CheckWords): Exclude<Result, ListResult> {
+function pendingWorkForClear(
+  db: DatabaseSync, operation: Extract<Mutation, { action: "clear" }>, receivedAt: string,
+): readonly string[] | undefined {
+  if (operation.source !== undefined || operation.words !== undefined) return undefined;
+  const now = receiveTime(receivedAt);
+  const row = editRow(db, operation, now);
+  if (!row) return undefined;
+  const entry = storedEntry(row);
+  if (entry.kind !== "work-bound" || entry.clearedAt !== undefined || !isActive(entry, now) || !entry.work?.length) return undefined;
+  return entry.work;
+}
+
+function applyMutation(
+  db: DatabaseSync, operation: Mutation, actor: Actor, check: CheckWords, workClosed: WorkClosed,
+): Exclude<Result, ListResult> {
   const now = receiveTime(actor.receivedAt);
   return transaction(db, "BEGIN IMMEDIATE", () => {
     const state = revisionOf(db);
     const write = operation.action === "add" ? add(db, operation, actor, now, check)
       : operation.action === "import" ? importEntries(db, operation.entries, actor, now)
-        : edit(db, operation, actor, now, check);
+        : edit(db, operation, actor, now, check, workClosed);
     if (write.kind === "error") return write;
     const changed = write.kind === "entry" ? write.changed : write.imported > 0;
     const revision = changed ? state.revision + 1 : state.revision;
@@ -377,13 +410,18 @@ function applyMutation(db: DatabaseSync, operation: Mutation, actor: Actor, chec
   }, result => result.kind !== "error");
 }
 
-/** Without a check, a source is stored as "not checked". */
-export function openOperatorRulings(statePath: string, check: CheckWords = () => NOT_CHECKED) {
+/** Without a check, every source reads as "not checked", so writes that need a found receipt are refused. */
+export function openOperatorRulings(
+  statePath: string, check: CheckWords = () => NOT_CHECKED, workClosed: WorkClosed = () => false,
+) {
   const db = openDatabase(`${statePath}.operator-rulings`);
   return {
     list: (includeEnded: boolean, receivedAt: string, cursor?: ListOperation["cursor"], withTexts?: boolean) =>
       listPage(db, { includeEnded, cursor, withTexts }, receivedAt, check),
-    mutate: (operation: Mutation, actor: Actor) => applyMutation(db, operation, actor, check),
+    pendingWorkForClear: (operation: Extract<Mutation, { action: "clear" }>, receivedAt: string) =>
+      pendingWorkForClear(db, operation, receivedAt),
+    mutate: (operation: Mutation, actor: Actor, closedWork: WorkClosed = workClosed) =>
+      applyMutation(db, operation, actor, check, closedWork),
     close: () => db.close(),
   };
 }
