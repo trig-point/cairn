@@ -303,11 +303,11 @@ export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], ro
     || left.machine.localeCompare(right.machine) || left.runId.localeCompare(right.runId));
   const newest = ordered.filter((run) => (asked.targetBranch === undefined || run.targetBranch === asked.targetBranch)
     && (asked.mergeBase === undefined || run.mergeBase === asked.mergeBase)).at(-1);
-  if (!newest) return { count: asked.mergeBase === undefined ? uncounted("not-recorded", "no stored run")
-    : countReview({ runs: [], others: runs, rounds, setUp: [], required, at: "" }),
+  const setUpAt = ordered.at(-1)?.at;
+  if (!newest || setUpAt === undefined) return { count: asked.mergeBase === undefined ? uncounted("not-recorded", "no stored run")
+    : countReview({ runs: [], others: runs, rounds, setUp: setUpAt ? setUp(setUpAt) : [], required, at: setUpAt ?? "" }),
   at: undefined, reviewAt: undefined, unjudged: false, rounds };
   // What is set up is asked for the commit's newest run, whichever branch is read.
-  const setUpAt = ordered.at(-1)!.at;
   const at = asked.targetBranch === undefined ? setUpAt : newest.at;
   const runKey = ({ machine, runId }: { machine: string; runId: string }) => JSON.stringify([machine, runId]);
   const branchByRun = new Map(runs.map((run) => [runKey(run), run.targetBranch]));

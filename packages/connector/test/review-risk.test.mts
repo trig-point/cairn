@@ -29,7 +29,7 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
   const databasePath = existingDatabase ?? join(directory, "history.sqlite");
   if (existingDatabase === undefined) createReviewHistory(databasePath);
   const github = { away: false, held: false, headAway: false, limited: 0, workflows: false, cappedComparison: false, stalePage: false,
-    loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
+    baseTip: mergeBase, loads: 0, unloadable: 0, gone: "", asked: [] as { url: string; signal: AbortSignal }[], owners: [] as string[] };
   const limits: { milliseconds: number; expire: () => void }[] = [];
   const reports: string[] = [];
   let riskNow = Date.now() + 3_600_000;
@@ -45,7 +45,7 @@ function setup(context: TestContext, riskPicksPanel?: boolean, changed = "src/a.
     if (url.includes("/files?")) return [{ filename: changed, status: "modified", additions: 1, deletions: 0,
       contents_url: new URL(`?ref=${github.stalePage ? commit("b") : head}`, url).href }];
     if (url.includes("/pulls/")) return { number: Number(url.split("/").at(-1)), head: { sha: commit("a") },
-      base: { sha: github.cappedComparison ? commit("d") : mergeBase, ref: "main" }, changed_files: 1 };
+      base: { sha: github.cappedComparison ? commit("d") : github.baseTip, ref: "main" }, changed_files: 1 };
     const rows = url.includes(mergeBase) ? [] : [{ path: changed, mode: "100644", type: "blob", sha: "head" }];
     return { truncated: false, tree: rows };
   };
@@ -163,8 +163,8 @@ void test("readiness risk backs off and stops after repeated unread inputs", asy
   const pull = { repository, number: pr, head, targetBranch: "main", mergeBase, baseTip: mergeBase };
   const ask = () => host.send({ name: "host_merge_reviews", arguments: { pullRequests: [pull] } });
   const reader = host.opened(openReviewHistory({ databasePath: host.databasePath, environment: {} }));
-  const exact = () => reader.readRiskAnswer({ repository, commit: head, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version,
-    scope: { pr, targetBranch: "main", mergeBase } });
+  const exact = (number = pr) => reader.readRiskAnswer({ repository, commit: head, scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version,
+    scope: { pr: number, targetBranch: "main", mergeBase } });
   host.github.away = true;
   for (let attempt = 1; attempt <= 3; attempt++) {
     await Promise.all([ask(), ask()]);
@@ -175,7 +175,9 @@ void test("readiness risk backs off and stops after repeated unread inputs", asy
     assert.equal(host.github.asked.length, attempt);
     host.step(120_000);
   }
-  assert.equal(exact()?.answer.retryAt, undefined);
+  const exhausted = exact();
+  assert.ok(exhausted);
+  assert.equal(exhausted.answer.retryAt, undefined);
   const terminal = await ask();
   assert.match(JSON.stringify(terminal), /could-not-decide/u);
   await new Promise(setImmediate);
@@ -188,6 +190,16 @@ void test("readiness risk backs off and stops after repeated unread inputs", asy
   await host.until(() => exact()?.answer.attempts === 4);
   assert.equal(exact()?.level, "quick");
   assert.equal(exact()?.answer.baseCommit, mergeBase);
+  const writer = host.opened(openReviewRoundWriter({ databasePath: host.databasePath, environment: {} }));
+  const nextPr = 2, baseTip = commit("d");
+  host.github.baseTip = baseTip;
+  const prior = host.github.asked.length;
+  writer.recordRiskAnswer({ ...exhausted, pr: nextPr, scope: { pr: nextPr, targetBranch: "main", mergeBase } });
+  await host.send({ name: "host_merge_reviews", arguments: { pullRequests: [{ ...pull, number: nextPr, baseTip }] } });
+  await new Promise(setImmediate);
+  assert.ok(host.github.asked.length > prior, "the live poll starts a new exact risk request");
+  await host.until(() => exact(nextPr)?.answer.attempts === 4);
+  assert.deepEqual([exact(nextPr)?.level, exact(nextPr)?.answer.baseCommit], ["quick", baseTip]);
 });
 
 void test("readiness risk retries a stale file page for the same pinned pull", async (context) => {

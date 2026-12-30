@@ -361,7 +361,7 @@ export type RepairMoveGround = (typeof repairMoveGrounds)[number];
 const repairQuestion = {
   repository: z.string().toLowerCase().pipe(repositoryName), pr: z.number().int().positive(), head: z.string().toLowerCase().pipe(commitId),
   targetBranch: trimmedText,
-  headDiff: z.strictObject({ mergeBase: commitId, files: z.array(trimmedText) }).exactOptional(),
+  headDiff: z.strictObject({ mergeBase: commitId, files: z.array(z.string().min(1)) }).exactOptional(),
   /** Every model that wrote part of the repair by its full name, or "person". */
   authors: z.array(trimmedText).min(1).max(20),
   /** Findings intentionally left out of the repair, each with the ticket tracking it and ground when required. */
@@ -424,7 +424,7 @@ export const reviewsInput = z.strictObject({
 export type ReviewsInput = z.infer<typeof reviewsInput>;
 
 const mergePull = reviewedPullRequest.extend({ head: commitId, targetBranch: trimmedText, mergeBase: commitId.exactOptional(),
-  baseTip: commitId.exactOptional(), headFiles: z.array(trimmedText).exactOptional() });
+  baseTip: commitId.exactOptional(), headFiles: z.array(z.string().min(1)).exactOptional() });
 export const mergeReviewsInput = z.strictObject({ pullRequests: z.array(mergePull).max(MAX_REVIEWS_PULL_REQUESTS) });
 export type MergeReviewsInput = z.infer<typeof mergeReviewsInput>;
 const replayCompanies = z.custom<ReviewCompany>((name) => typeof name === "string" && Object.hasOwn(REVIEW_COMPANY_NAMES, name));

@@ -217,10 +217,11 @@ export async function createReviewRisk(options: ReviewRiskOptions) {
       if (mergeBase === undefined || baseTip === undefined) return review;
       const key = { ...keyOf(repository, head), scope: { pr, targetBranch, mergeBase } };
       const stored = read(key);
-      if (canCalculate(stored, true)) {
-        afterRead.push(() => start({ key, base: targetBranch, baseCommit: baseTip, pr, askedBy: "panel-start" }));
+      const reportRetry = reportRetryDue(stored);
+      if (canCalculate(stored, true) || reportRetry) {
+        afterRead.push(() => start({ key, base: targetBranch, baseCommit: baseTip, pr, askedBy: "panel-start", ...(reportRetry && { reportRetry: true }) }));
       }
-      const risk = stored === undefined || stored.answer.retryAt !== undefined
+      const risk = stored === undefined || stored.answer.retryAt !== undefined || reportRetry
         ? { state: "calculating" as const, reasons: [...stored?.answer.reasons ?? []] }
         : stored.level === null || stored.answer.fromHead === true
           ? { state: "could-not-decide" as const, reasons: [...stored.answer.reasons] }

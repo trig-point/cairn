@@ -351,7 +351,8 @@ function repairForMerge(basis: Basis, receipt: RepairReceipt | undefined, failur
   const { reviewed, reviewDigest, result } = receipt;
   const saved = { ...receipt, repository, findings: [...(receipt.findings ?? [])], moved: [...(receipt.moved ?? [])] };
   if (basis.kind === "not-checked") return { result: "not-checked", cause: basis.cause, receipt: saved };
-  if (basis.reviewDigest !== reviewDigest || basis.reviewed !== reviewed || receipt.headDiff?.mergeBase !== mergeBase ||
+  if (basis.reviewDigest !== reviewDigest || basis.reviewed !== reviewed ||
+    (mergeBase !== undefined && receipt.headDiff?.mergeBase !== mergeBase) ||
     (receipt.headDiff !== undefined && receipt.basisMergeBase !== basis.mergeBase) ||
     (headFiles !== undefined && fileSet(headFiles) !== fileSet(receipt.headDiff?.files))) {
     return { result: "not-checked", cause: "the review or its findings changed after the check", receipt: saved };

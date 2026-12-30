@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { mergeReviewsReply } from "@cairn/contract/review-history-tools";
+import { mergeReviewsInput, mergeReviewsReply, repairStartInput } from "@cairn/contract/review-history-tools";
 import type { ReviewHistoryOperation, ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { judgeClaimReply, type JudgeOwner, type JudgeWriteRequest } from "@cairn/contract/judge-history";
 import { test } from "node:test";
@@ -2324,7 +2324,7 @@ void test("read-only readiness replay keeps the round that was active at merge t
   sql.prepare("UPDATE review_panel_run SET received_at = ?").run(before);
   writer.recordRiskAnswer({ repository, commit: head, pr: number, base: "main", mergeBase,
     scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version, cutOff: before, answeredAt: "2027-12-31T00:00:00.000Z",
-    askedBy: "recording", level: "quick", answer: { reasons: ["ordinary"], causes: [] } });
+    askedBy: "recording", level: "none", answer: { reasons: ["harmless-text"], causes: [] } });
   const scoped = { repository, commit: head, pr: number, base: "main", mergeBase,
     scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version, cutOff: before, answeredAt: before,
     askedBy: "recording" as const, level: "quick" as const, answer: { reasons: ["ordinary"], causes: [] },
@@ -2334,6 +2334,8 @@ void test("read-only readiness replay keeps the round that was active at merge t
   writer.recordRiskAnswer({ repository, commit: textHead, pr: 8, base: "main", mergeBase,
     scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version, cutOff: before, answeredAt: before,
     askedBy: "recording", level: "none", answer: { reasons: ["harmless-text"], causes: [] } });
+  writer.recordRiskAnswer({ ...scoped, commit: textHead, pr: 8, scope: { ...scoped.scope, pr: 8 },
+    level: "full", answer: { reasons: ["ordinary"], causes: [], fromHead: true } });
   const copy = new DatabaseSync(sql.location()!, { readOnly: true });
   try {
     const [atMerge, afterMerge, text, noData, beforeScoped] = replayReadiness(copy, [
@@ -2345,8 +2347,8 @@ void test("read-only readiness replay keeps the round that was active at merge t
     ]);
     assert.deepEqual([atMerge?.bucket, atMerge?.achieved, atMerge?.usableCount], ["oversized", "full", 3]);
     assert.deepEqual([afterMerge?.bucket, afterMerge?.achieved], ["undersized", "full"]);
-    assert.deepEqual([text?.bucket, text?.required, noData?.bucket], ["exact", "none", "no-data"]);
-    assert.equal(beforeScoped?.required, "full");
+    assert.deepEqual([atMerge?.required, beforeScoped?.required, text?.required], ["quick", "none", "none"]);
+    assert.deepEqual([text?.bucket, noData?.bucket], ["exact", "no-data"]);
   } finally { copy.close(); }
 });
 
@@ -2998,6 +3000,11 @@ void test("a repair receipt counts for one head, is never the author's, and ends
   assert.equal(record({ reviewDigest: restarted.reviewDigest }).status, "recorded");
   const mergeBase = "c".repeat(40);
   const headDiff = { mergeBase, files: ["a.ts"] };
+  const files = ["deploy.sh", " deploy.sh"];
+  const repairPaths = repairStartInput.parse({ ...asked, headDiff: { mergeBase, files } }).headDiff?.files;
+  const mergePaths = mergeReviewsInput.parse({ pullRequests: [{ repository: asked.repository, number: asked.pr, head,
+    targetBranch: asked.targetBranch, headFiles: files }] }).pullRequests[0]?.headFiles;
+  assert.deepEqual([repairPaths, mergePaths], [files, files]);
   const scoped = start({ headDiff });
   assert.equal(scoped.result, "ready");
   const scopedRecord = { headDiff, reviewDigest: scoped.reviewDigest, basisMergeBase: mergeBase };
@@ -3498,6 +3505,8 @@ void test("countHead filters rounds and runs by targetBranch while keeping earli
     findings: [{ assessment: "accepted", summary: "Earlier main merge-base critical bug", severity: "high", locations: ["a.ts:2"], foundBy: "sonnet", critical: true, touches: ["keys"] }],
   }).status, "recorded");
 
+  const mismatched = countHead(sql, { repository: "owner/repo", head: commit, targetBranch: "main", mergeBase: "f".repeat(40) }, []).count;
+  assert.equal(mismatched.missing.includes("a report of what is set up from the 30 days before"), false);
   const onMainAfter = countHead(sql, { repository: "owner/repo", head: commit, targetBranch: "main" }, []).count;
   assert.deepEqual([onMainAfter.result, onMainAfter.mergeBase], ["held", "e".repeat(40)]);
   assert.ok(onMainAfter.missing.includes("a critical finding is open"), onMainAfter.missing.join("; "));
