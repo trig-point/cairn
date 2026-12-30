@@ -1,7 +1,10 @@
-import { createContext, useContext, useSyncExternalStore } from "react";
+import { createContext, useContext, useEffect, useRef, useSyncExternalStore } from "react";
 import { machineUpdateOutcome, type MachineUpdateRun, isFailureOver, updateOffered } from "@cairn/contract";
 import { create } from "zustand";
 import type { MachineFeed } from "./model.ts";
+
+/** How long a completed "Updated" confirmation stays visible before clearing automatically. */
+export const UPDATED_NOTICE_TTL_MS = 5 * 60 * 1000;
 
 /** Absent until the host has listed the updates once. A lost connection keeps the last list on screen. */
 export type MachineUpdateView = Readonly<{ connected: boolean; runs: readonly MachineUpdateRun[]; problem?: string }> | undefined;
@@ -31,7 +34,7 @@ export function useMachineUpdateView(): MachineUpdateView {
 }
 
 export type UpdatableMachine = Readonly<{
-  [Key in "machine" | "feed" | "unavailable" | "actionCapabilities" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"]?: MachineFeed[Key] | undefined;
+  [Key in "machine" | "machineName" | "feed" | "unavailable" | "actionCapabilities" | "updateCommand" | "updateBuild" | "updateBlocked" | "hostUpdate"]?: MachineFeed[Key] | undefined;
 }>;
 
 /** What one machine offers now. The host alone decides, and names why there is no Update. */
@@ -40,43 +43,304 @@ export function updateOffer(feed: UpdatableMachine | undefined, run: MachineUpda
   return feed.feed === "live" && feed.updateBlocked === undefined && feed.actionCapabilities?.includes("terminal.run") === true ? "run" : "copy";
 }
 
-type Seen = Readonly<Record<string, string>>;
+export type SeenUpdate = Readonly<{
+  runId: string;
+  /** Epoch ms when this browser first observed the run reach "updated". */
+  completedAt?: number;
+  /** True once the operator dismissed this run's "Updated" confirmation. */
+  dismissed?: true;
+}>;
+
+/** Accepts both the structured record and the legacy plain-runId string stored by earlier builds. */
+type SeenUpdateEntry = SeenUpdate | string;
+
+type Seen = Readonly<Record<string, SeenUpdate>>;
 const SEEN_KEY = "cairn.machine-updates-seen";
+const HEX_SHA_RE = /^[0-9a-f]{8,}$/iu;
+
+function normalizeSeenUpdate(entry: unknown, now?: number): SeenUpdate | undefined {
+  if (typeof entry === "string") return { runId: entry };
+  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
+  const candidate = entry as Record<string, unknown>;
+  if (typeof candidate.runId !== "string") return undefined;
+  const rawCompletedAt = typeof candidate.completedAt === "number" && Number.isFinite(candidate.completedAt)
+    ? candidate.completedAt
+    : undefined;
+  const completedAt = rawCompletedAt === undefined
+    ? undefined
+    : now === undefined ? rawCompletedAt : Math.min(rawCompletedAt, now);
+  const dismissed = candidate.dismissed === true ? true : undefined;
+  return {
+    runId: candidate.runId,
+    ...(completedAt === undefined ? {} : { completedAt }),
+    ...(dismissed === undefined ? {} : { dismissed }),
+  };
+}
 
 function savedSeen(): Seen {
   if (typeof window === "undefined") return {};
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}");
-    return typeof saved === "object" && saved !== null ? saved as Seen : {};
+    if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return {};
+    const normalized = Object.create(null) as Record<string, SeenUpdate>;
+    for (const [nodeId, raw] of Object.entries(saved as Record<string, unknown>)) {
+      const entry = normalizeSeenUpdate(raw);
+      if (entry !== undefined) normalized[nodeId] = entry;
+    }
+    return normalized;
   } catch (error: unknown) {
     console.warn("Saved updates could not be read", error);
     return {};
   }
 }
 
-/** Per browser: the run of each machine that was seen going. */
-export const useSeenUpdates = create<Readonly<{ seen: Seen; see: (nodeId: string, runId: string) => void }>>()((set, get) => ({
-  seen: savedSeen(),
+const unsavedNodeIds = new Set<string>();
+
+function persistSeen(seen: Seen): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+    unsavedNodeIds.clear();
+  } catch (error: unknown) {
+    const saved = savedSeen();
+    for (const nodeId of Object.keys(seen)) {
+      if (!seenEqual({ [nodeId]: seen[nodeId]! }, saved[nodeId] === undefined ? {} : { [nodeId]: saved[nodeId] })) {
+        unsavedNodeIds.add(nodeId);
+      }
+    }
+    console.warn("Seen updates could not be saved", error);
+  }
+}
+
+/**
+ * Reconciles in-memory and persisted state per machine:
+ * - Preserves sticky `dismissed: true` and the earliest `completedAt` for matching runs.
+ * - Keeps unsaved local transitions when `localStorage` writes are failing.
+ */
+function reconcileEntry(
+  localEntry: SeenUpdate | undefined,
+  remoteEntry: SeenUpdate | undefined,
+  preserveLocalUnsaved: boolean,
+): SeenUpdate | undefined {
+  if (localEntry === undefined) return remoteEntry;
+  if (remoteEntry === undefined) return localEntry;
+  if (localEntry.runId !== remoteEntry.runId) return preserveLocalUnsaved ? localEntry : remoteEntry;
+  const completedAt = localEntry.completedAt !== undefined && remoteEntry.completedAt !== undefined
+    ? Math.min(localEntry.completedAt, remoteEntry.completedAt)
+    : (localEntry.completedAt ?? remoteEntry.completedAt);
+  const dismissed = localEntry.dismissed === true || remoteEntry.dismissed === true ? true : undefined;
+  return {
+    runId: localEntry.runId,
+    ...(completedAt === undefined ? {} : { completedAt }),
+    ...(dismissed === undefined ? {} : { dismissed }),
+  };
+}
+
+function reconcileSeen(local: Seen, remote: Seen): Seen {
+  const merged = Object.create(null) as Record<string, SeenUpdate>;
+  for (const nodeId of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+    const next = reconcileEntry(local[nodeId], remote[nodeId], unsavedNodeIds.has(nodeId));
+    if (next !== undefined) merged[nodeId] = next;
+  }
+  return merged;
+}
+
+function readMergedSeen(inMemory: Seen, now: number = Date.now()): Seen {
+  if (typeof window === "undefined") return inMemory;
+  const saved = savedSeen();
+  const merged = reconcileSeen(inMemory, saved);
+  const clamped = clampSeen(merged, now);
+  if (!seenEqual(saved, clampSeen(saved, now)) || !seenEqual(merged, clamped)) persistSeen(clamped);
+  return clamped;
+}
+
+function clampSeen(seen: Seen, now: number): Seen {
+  return Object.fromEntries(Object.entries(seen).map(([nodeId, entry]) => [nodeId, normalizeSeenUpdate(entry, now)!]));
+}
+
+function initialSeen(): Seen {
+  const saved = savedSeen();
+  const clamped = clampSeen(saved, Date.now());
+  if (!seenEqual(saved, clamped)) persistSeen(clamped);
+  return clamped;
+}
+
+function seenEqual(left: Seen, right: Seen): boolean {
+  const leftKeys = Object.keys(left);
+  const rightKeys = Object.keys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (const key of leftKeys) {
+    const a = left[key];
+    const b = right[key];
+    if (a?.runId !== b?.runId || a?.completedAt !== b?.completedAt || a?.dismissed !== b?.dismissed) return false;
+  }
+  return true;
+}
+
+interface SeenUpdatesState {
+  readonly seen: Seen;
+  readonly see: (nodeId: string, runId: string) => void;
+  readonly markCompleted: (nodeId: string, runId: string, completedAt?: number) => void;
+  readonly dismiss: (nodeId: string, runId: string, now?: number) => void;
+}
+
+/** Per browser: the run of each machine that was seen going, when it finished, and whether it was dismissed. */
+export const useSeenUpdates = create<SeenUpdatesState>()((set, get) => ({
+  seen: initialSeen(),
   see(nodeId, runId) {
     // Another tab may have written since this one read.
-    const seen = { ...get().seen, ...savedSeen(), [nodeId]: runId };
+    const merged = readMergedSeen(get().seen);
+    const existing = merged[nodeId];
+    const next: SeenUpdate = existing?.runId === runId ? existing : { runId };
+    const seen = { ...merged, [nodeId]: next };
     set({ seen });
-    try {
-      localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
-    } catch (error: unknown) {
-      console.warn("Seen updates could not be saved", error);
+    persistSeen(seen);
+  },
+  markCompleted(nodeId, runId, completedAt = Date.now()) {
+    const merged = readMergedSeen(get().seen, completedAt);
+    const existing = merged[nodeId];
+    if (existing?.runId !== runId || existing.dismissed === true) {
+      if (!seenEqual(get().seen, merged)) set({ seen: merged });
+      return;
     }
+    if (existing.completedAt !== undefined && existing.completedAt <= completedAt) {
+      if (!seenEqual(get().seen, merged)) set({ seen: merged });
+      return;
+    }
+    const seen = { ...merged, [nodeId]: { ...existing, completedAt } };
+    set({ seen });
+    persistSeen(seen);
+  },
+  dismiss(nodeId, runId, now = Date.now()) {
+    const merged = readMergedSeen(get().seen, now);
+    const existing = merged[nodeId];
+    if (existing !== undefined && existing.runId !== runId) {
+      if (!seenEqual(get().seen, merged)) set({ seen: merged });
+      return;
+    }
+    const completedAt = existing?.completedAt === undefined ? now : Math.min(existing.completedAt, now);
+    const seen = { ...merged, [nodeId]: { runId, completedAt, dismissed: true as const } };
+    set({ seen });
+    persistSeen(seen);
   },
 }));
 
-/** A finished update reads "Updated" only where it was seen going, so a new browser does not list every old one. */
-export function isUpdateShown(run: MachineUpdateRun, seenRunId: string | undefined): boolean {
-  return machineUpdateOutcome(run) !== "updated" || seenRunId === run.id;
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== SEEN_KEY && event.key !== null) return;
+    const current = useSeenUpdates.getState().seen;
+    const next = readMergedSeen(current);
+    if (!seenEqual(current, next)) {
+      useSeenUpdates.setState({ seen: next });
+    }
+  });
+}
+
+/** Concise label for a finished update, slicing 7 chars only for hex SHAs and falling back when reportedBuild is blank. */
+export function updatedBuildLabel(run: Pick<MachineUpdateRun, "wantedBuild" | "reportedBuild">): string {
+  const reported = run.reportedBuild?.trim() ?? "";
+  const raw = reported.length > 0 ? reported : run.wantedBuild.trim();
+  if (raw.length === 0) return "Updated";
+  const label = HEX_SHA_RE.test(raw) ? raw.slice(0, 7) : raw;
+  return `Updated to ${label}`;
+}
+
+/** A finished update reads "Updated" only where it was seen going, until dismissed or its window expires. */
+export function isUpdateShown(
+  run: MachineUpdateRun,
+  seen: SeenUpdateEntry | undefined,
+  now: number = Date.now(),
+): boolean {
+  if (machineUpdateOutcome(run) !== "updated") return true;
+  const entry = normalizeSeenUpdate(seen);
+  if (entry === undefined || entry.runId !== run.id) return false;
+  if (entry.dismissed === true) return false;
+  if (entry.completedAt !== undefined && now - entry.completedAt >= UPDATED_NOTICE_TTL_MS) return false;
+  return true;
+}
+
+/** Earliest epoch ms at which any currently shown "updated" confirmation expires, or undefined if none. */
+function nextUpdateExpiry(
+  runs: readonly MachineUpdateRun[] | undefined,
+  seen: Seen,
+  now: number,
+): number | undefined {
+  if (runs === undefined) return undefined;
+  let earliest: number | undefined;
+  for (const run of runs) {
+    if (machineUpdateOutcome(run) !== "updated") continue;
+    const entry = normalizeSeenUpdate(seen[run.nodeId]);
+    if (entry === undefined || entry.runId !== run.id || entry.dismissed === true || entry.completedAt === undefined) continue;
+    const expiresAt = entry.completedAt + UPDATED_NOTICE_TTL_MS;
+    if (expiresAt <= now) continue;
+    if (earliest === undefined || expiresAt < earliest) earliest = expiresAt;
+  }
+  return earliest;
+}
+
+const expiryTargets = new Map<symbol, number>();
+const expiryListeners = new Set<() => void>();
+let expiryTick = 0;
+let expiryTimer: number | undefined;
+
+function subscribeExpiry(listener: () => void): () => void {
+  expiryListeners.add(listener);
+  return () => {
+    expiryListeners.delete(listener);
+  };
+}
+
+function getExpiryTick(): number {
+  return expiryTick;
+}
+
+function rescheduleSharedExpiry(): void {
+  if (typeof window === "undefined") return;
+  if (expiryTimer !== undefined) {
+    window.clearTimeout(expiryTimer);
+    expiryTimer = undefined;
+  }
+  let earliest: number | undefined;
+  for (const target of expiryTargets.values()) {
+    if (earliest === undefined || target < earliest) earliest = target;
+  }
+  if (earliest === undefined) return;
+  const delay = Math.min(UPDATED_NOTICE_TTL_MS, Math.max(1, earliest - Date.now()));
+  expiryTimer = window.setTimeout(() => {
+    expiryTimer = undefined;
+    expiryTick += 1;
+    for (const listener of expiryListeners) listener();
+  }, delay);
+}
+
+/** Shares a single expiry timer across all update views and re-renders when the earliest active "Updated" notice expires. */
+export function useUpdateExpiryNow(runs: readonly MachineUpdateRun[] | undefined): number {
+  const seen = useSeenUpdates((state) => state.seen);
+  const tick = useSyncExternalStore(subscribeExpiry, getExpiryTick, getExpiryTick);
+  const targetIdRef = useRef<symbol | undefined>(undefined);
+  targetIdRef.current ??= Symbol("machine-update-expiry");
+  const now = Date.now();
+  const nextExpiry = nextUpdateExpiry(runs, seen, now);
+  useEffect(() => {
+    const id = targetIdRef.current!;
+    if (nextExpiry === undefined) {
+      expiryTargets.delete(id);
+    } else {
+      expiryTargets.set(id, nextExpiry);
+    }
+    rescheduleSharedExpiry();
+    return () => {
+      expiryTargets.delete(id);
+      rescheduleSharedExpiry();
+    };
+  }, [nextExpiry, tick]);
+  return now;
 }
 
 /** The machines whose line says how an update stands. */
 export function useShownUpdates(feeds: readonly MachineFeed[]): ReadonlySet<string> {
   const view = useMachineUpdateView();
   const seen = useSeenUpdates((state) => state.seen);
-  return new Set(view?.runs.filter((run) => isUpdateShown(run, seen[run.nodeId]) && !isFailureOver(run, feeds.find((feed) => feed.machine === run.nodeId))).map(({ nodeId }) => nodeId));
+  const now = useUpdateExpiryNow(view?.runs);
+  return new Set(view?.runs.filter((run) => isUpdateShown(run, seen[run.nodeId], now) && !isFailureOver(run, feeds.find((feed) => feed.machine === run.nodeId))).map(({ nodeId }) => nodeId));
 }

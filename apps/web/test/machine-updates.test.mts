@@ -4,7 +4,7 @@ import { clientMessageSchema, parseServerMessage, type ClientMessage, type Machi
 import type { Page } from "playwright";
 import { updateLine, updateReason } from "@cairn/contract";
 import { createMachineUpdateTransport } from "../src/features/transport/machine-updates.ts";
-import { isUpdateShown, updateOffer, type UpdatableMachine } from "../src/shared/fleet/machine-updates.ts";
+import { isUpdateShown, UPDATED_NOTICE_TTL_MS, updatedBuildLabel, updateOffer, useSeenUpdates, type UpdatableMachine } from "../src/shared/fleet/machine-updates.ts";
 import { closeDashboardPage, openDashboardPage, storyFleet } from "./support/fleet-dashboard-page.mts";
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { nextFrame, sentFrames } from "./support/ask-page.mts";
@@ -132,6 +132,25 @@ void test("a finished update reads Updated only where it was seen going", () => 
   assert.equal(isUpdateShown(ran("ended"), undefined), true, "a failure is news in any browser");
 });
 
+void test("a finished update hides once dismissed or past its five-minute window, while failures stay shown", () => {
+  const updated = ran("exited", { exitCode: 0, reportedBuild: WANTED });
+  assert.equal(updatedBuildLabel(updated), "Updated to aaaaaaa");
+  assert.equal(updatedBuildLabel({ wantedBuild: WANTED, reportedBuild: "" }), "Updated to aaaaaaa");
+  assert.equal(updatedBuildLabel({ wantedBuild: "v1.2.3-rc1", reportedBuild: "v1.2.3-rc1" }), "Updated to v1.2.3-rc1");
+  assert.equal(updatedBuildLabel({ wantedBuild: "", reportedBuild: undefined }), "Updated");
+  assert.equal(isUpdateShown(updated, { runId: FIRST, completedAt: 1_000 }, 1_000 + UPDATED_NOTICE_TTL_MS - 1), true);
+  assert.equal(isUpdateShown(updated, { runId: FIRST, completedAt: 1_000 }, 1_000 + UPDATED_NOTICE_TTL_MS), false);
+  assert.equal(isUpdateShown(updated, { runId: FIRST, completedAt: 9_999_999_999_999 }, 1_000), true);
+  assert.equal(isUpdateShown(updated, { runId: FIRST, completedAt: 1_000, dismissed: true }, 1_000), false);
+  assert.equal(isUpdateShown(ran("exited", { exitCode: 7 }), { runId: FIRST, completedAt: 1_000, dismissed: true }, 1_000 + UPDATED_NOTICE_TTL_MS), true);
+  assert.equal(isUpdateShown(ran("running"), { runId: FIRST, completedAt: 1_000, dismissed: true }, 1_000 + UPDATED_NOTICE_TTL_MS), true);
+  // Dismissing an older run must not clobber a newer run recorded for the same machine.
+  useSeenUpdates.setState({ seen: { [NODE]: { runId: SECOND } } });
+  useSeenUpdates.getState().dismiss(NODE, FIRST, 1_000);
+  assert.deepEqual(useSeenUpdates.getState().seen[NODE], { runId: SECOND });
+  useSeenUpdates.setState({ seen: {} });
+});
+
 const report: HarnessReport = {
   cairn: { status: "read", value: { version: "0.1.0", build: OLD, generation: 1 } }, agentConfig: { status: "read", value: { result: "success", commit: OLD, time: "2026-12-26T21:00:00.000Z", reason: "" } },
   claudeCode: { status: "read", value: { version: "2.0.0" } }, codex: { status: "read", value: { version: "0.1.0" } },
@@ -149,7 +168,7 @@ function fleet(change: Partial<MachineFeed> = {}): FleetSnapshot {
 
 const SEEN_KEY = "cairn.machine-updates-seen";
 
-type Load = Readonly<{ saved?: string; readOnly?: true; snapshot?: FleetSnapshot; route?: string; width?: number }>;
+type Load = Readonly<{ saved?: string; readOnly?: true; clock?: true; snapshot?: FleetSnapshot; route?: string; width?: number }>;
 /** `saved` is what an earlier load of the same browser left in storage; `readOnly` storage counts and refuses writes. */
 /** The same fleet with nothing behind, so only the update itself keeps a machine's line. */
 function notBehind(): FleetSnapshot {
@@ -159,12 +178,14 @@ function notBehind(): FleetSnapshot {
     : { ...feed, harness: { ...feed.harness, drift: { ...feed.harness.drift, cairn: current } } }) };
 }
 
-async function withFleet(body: (page: Page) => Promise<void>, { saved, readOnly, snapshot = fleet(), route = "/settings", width = 1280 }: Load = {}): Promise<void> {
+async function withFleet(body: (page: Page) => Promise<void>, { saved, readOnly, clock, snapshot = fleet(), route = "/settings", width = 1280 }: Load = {}): Promise<void> {
   const page = await openDashboardPage(browser, { width, height: 800 }, { route, asks: 0, snapshot,
-    ...(saved === undefined ? {} : { prepare: async (context) => {
+    ...(saved === undefined && clock !== true ? {} : { prepare: async (context) => {
+      if (clock === true) await context.clock.install();
+      if (saved === undefined) return;
       await context.addInitScript(([key, value, refuses]) => {
         localStorage.setItem(key!, value!);
-        if (refuses === undefined) return;
+        if (refuses !== "yes") return;
         const write = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")!.value as Storage["setItem"];
         Storage.prototype.setItem = function (name: string, text: string): void {
           if (name !== key) return write.call(this, name, text);
@@ -270,8 +291,9 @@ void test("Updated survives a reload in the browser that saw the update going", 
   }) };
   await withFleet(async (page) => {
     await listed(page, ran("exited", { exitCode: 0, reportedBuild: WANTED }));
-    await line(page).getByText("Updated").waitFor();
-    assert.equal(await line(page).getByRole("button").count(), 0);
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    assert.equal(await line(page).getByRole("button", { name: "Update", exact: true }).count(), 0);
+    await line(page).getByRole("button", { name: `Dismiss update for ${NODE}`, exact: true }).waitFor();
   }, { saved, snapshot: reloaded });
 });
 
@@ -365,3 +387,232 @@ void test("a failed check shows its reason and Check again, which asks for the c
     await receive(page, { type: "machine.update.result", requestId: asked.requestId, result: { kind: "run", run } });
     await line(page).getByText("Checking").waitFor();
   }));
+
+function updatedSnapshot(): FleetSnapshot {
+  const current = notBehind();
+  return { ...current, feeds: current.feeds.map((feed) => {
+    const offered = { ...feed };
+    delete offered.updateCommand;
+    delete offered.updateBuild;
+    return offered;
+  }) };
+}
+
+void test("a finished update shows its build in success ink, clears on Dismiss across reloads, and auto-clears after five minutes", async () => {
+  const updatedRun = ran("exited", { exitCode: 0, reportedBuild: WANTED });
+
+  // 1. Auto-expiry and non-warning styling in the rail footer.
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await listed(page, updatedRun);
+    const status = line(page).getByRole("status").getByText("Updated to aaaaaaa");
+    await status.waitFor();
+    const colors = await line(page).evaluate((row) => {
+      const probe = (token: string): string => {
+        const el = document.createElement("span");
+        el.style.color = `var(${token})`;
+        document.body.append(el);
+        const value = getComputedStyle(el).color;
+        el.remove();
+        return value;
+      };
+      const statusEl = row.querySelector('[role="status"]');
+      return {
+        rowColor: getComputedStyle(row).color,
+        statusColor: statusEl === null ? "" : getComputedStyle(statusEl).color,
+        caution: probe("--color-caution"),
+        ok: probe("--color-ok"),
+      };
+    });
+    assert.notEqual(colors.rowColor, colors.caution, "a healthy updated row must not use warning color");
+    assert.equal(colors.statusColor, colors.ok, "Updated status uses success ink");
+    await line(page).getByRole("button", { name: `Dismiss update for ${NODE}` }).focus();
+    await page.clock.fastForward(UPDATED_NOTICE_TTL_MS);
+    await line(page).waitFor({ state: "detached" });
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), "BODY", "expiry retains focus");
+  }, { clock: true, snapshot: updatedSnapshot() });
+
+  // 2. Manual keyboard Dismiss on the home page preserves focus off document.body and persists across reloads.
+  let savedAfterDismiss: string | null = null;
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    const list = page.getByRole("list", { name: "Machine updates" });
+    await list.getByText("Updating").waitFor();
+    await listed(page, updatedRun);
+    await list.getByText("Updated to aaaaaaa").waitFor();
+    const dismissButton = list.getByRole("button", { name: `Dismiss update for ${NODE}`, exact: true });
+    await dismissButton.focus();
+    await page.keyboard.press("Enter");
+    await list.waitFor({ state: "detached" });
+    const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? "");
+    assert.notEqual(activeTag, "", "focus remains on a surviving element");
+    assert.notEqual(activeTag, "BODY", "keyboard dismissal does not drop focus to document.body");
+    savedAfterDismiss = await page.evaluate((key) => localStorage.getItem(key), SEEN_KEY);
+  }, { route: "/", snapshot: updatedSnapshot() });
+  assert.ok(savedAfterDismiss, "dismissal is saved in storage");
+  await withFleet(async (page) => {
+    await listed(page, updatedRun);
+    assert.equal(await page.getByRole("list", { name: "Machine updates" }).count(), 0);
+  }, { route: "/", saved: savedAfterDismiss, snapshot: updatedSnapshot() });
+});
+
+void test("a finished update syncs dismissal and completion from another tab and keeps in-memory runs under read-only storage", async () => {
+  const updatedRun = ran("exited", { exitCode: 0, reportedBuild: WANTED });
+
+  // 1. Storage event from another tab immediately clears a dismissed confirmation.
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    const list = page.getByRole("list", { name: "Machine updates" });
+    await list.getByText("Updating").waitFor();
+    await listed(page, updatedRun);
+    await list.getByText("Updated to aaaaaaa").waitFor();
+    await list.getByRole("button", { name: `Dismiss update for ${NODE}` }).focus();
+    await page.evaluate(([key, node, runId]) => {
+      const next = JSON.stringify({ [node!]: { runId, completedAt: Date.now(), dismissed: true } });
+      localStorage.setItem(key!, next);
+      window.dispatchEvent(new StorageEvent("storage", { key: key!, newValue: next }));
+    }, [SEEN_KEY, NODE, FIRST]);
+    await list.waitFor({ state: "detached" });
+    assert.equal(await list.count(), 0);
+    assert.notEqual(await page.evaluate(() => document.activeElement?.tagName), "BODY", "cross-tab dismissal retains focus");
+  }, { route: "/", snapshot: updatedSnapshot() });
+
+  // 2. Cross-tab completion timestamp delivered via storage event re-arms expiry to the earlier completedAt.
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await listed(page, updatedRun);
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    await page.evaluate(([key, node, runId, ttl]) => {
+      const earlier = Date.now() - Number(ttl) + 10_000;
+      const next = JSON.stringify({ [node!]: { runId, completedAt: earlier } });
+      localStorage.setItem(key!, next);
+      window.dispatchEvent(new StorageEvent("storage", { key: key!, newValue: next }));
+    }, [SEEN_KEY, NODE, FIRST, String(UPDATED_NOTICE_TTL_MS)]);
+    await page.clock.fastForward(10_000);
+    await line(page).waitFor({ state: "detached" });
+    assert.equal(await line(page).count(), 0);
+  }, { clock: true, snapshot: updatedSnapshot() });
+
+  // 3. markCompleted adopts an already-dismissed entry written by another tab.
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    const list = page.getByRole("list", { name: "Machine updates" });
+    await list.getByText("Updating").waitFor();
+    await page.evaluate(([key, node, runId]) => {
+      const next = JSON.stringify({ [node!]: { runId, completedAt: Date.now(), dismissed: true } });
+      localStorage.setItem(key!, next);
+    }, [SEEN_KEY, NODE, FIRST]);
+    await listed(page, updatedRun);
+    await list.waitFor({ state: "detached" });
+    assert.equal(await list.count(), 0);
+  }, { route: "/", snapshot: updatedSnapshot() });
+
+  // 4. Under read-only storage, a second machine's update and an incoming storage event do not wipe the first machine's unsaved run.
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await listed(page, ran("running"), ran("running", { id: SECOND, nodeId: OTHER }));
+    await page.locator('footer[aria-label="Machine feeds"] .fleet-rail__foot-line').filter({ hasText: OTHER }).getByText("Updating").waitFor();
+    await page.evaluate((key) => {
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: localStorage.getItem(key) }));
+    }, SEEN_KEY);
+    await listed(page, updatedRun, ran("running", { id: SECOND, nodeId: OTHER }));
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    assert.equal(await line(page).getByText("Updated to aaaaaaa").count(), 1);
+  }, { saved: JSON.stringify({ [NODE]: "old", [OTHER]: "old" }), readOnly: true, snapshot: updatedSnapshot() });
+
+  await withFleet(async (page) => {
+    const result = await page.evaluate(async ([key, node, other, first, second]) => {
+      const modulePath = "/src/shared/fleet/machine-updates.ts";
+      const { useSeenUpdates } = await import(/* @vite-ignore */ modulePath) as typeof import("../src/shared/fleet/machine-updates.ts");
+      const old = { [node!]: { runId: "old" }, [other!]: { runId: "old" } };
+      localStorage.setItem(key!, JSON.stringify(old));
+      useSeenUpdates.setState({ seen: old });
+      const write = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")!.value as Storage["setItem"];
+      Storage.prototype.setItem = function (): void { throw new Error("Storage is full"); };
+      try {
+        useSeenUpdates.getState().see(node!, first!);
+      } finally {
+        Storage.prototype.setItem = write;
+      }
+      const remote = JSON.stringify({ [other!]: { runId: second } });
+      localStorage.setItem(key!, remote);
+      window.dispatchEvent(new StorageEvent("storage", { key: key!, newValue: remote }));
+      const afterFailure = useSeenUpdates.getState().seen;
+      useSeenUpdates.getState().see(other!, second!);
+      localStorage.setItem(key!, remote);
+      window.dispatchEvent(new StorageEvent("storage", { key: key!, newValue: remote }));
+      return { afterFailure, afterOmission: useSeenUpdates.getState().seen };
+    }, [SEEN_KEY, NODE, OTHER, FIRST, SECOND]);
+    assert.equal(result.afterFailure[NODE]?.runId, FIRST, "unsaved machine remains local");
+    assert.equal(result.afterFailure[OTHER]?.runId, SECOND, "other machine adopts remote run");
+    assert.equal(result.afterOmission[NODE]?.runId, FIRST, "missing remote entry keeps local run");
+  }, { snapshot: updatedSnapshot() });
+});
+
+void test("far-future completedAt, backward clock steps, and JSON array storage payloads are bounded safely", async () => {
+  const updatedRun = ran("exited", { exitCode: 0, reportedBuild: WANTED });
+
+  // 1. Far-future completedAt is clamped once on load and expires after UPDATED_NOTICE_TTL_MS without sliding forward.
+  let savedAfterExpiry: string | null = null;
+  let expiryTime = 0;
+  await withFleet(async (page) => {
+    await listed(page, updatedRun);
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    const clamped = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!) as Record<string, { completedAt: number }>, SEEN_KEY);
+    assert.ok(clamped[NODE]);
+    assert.ok(clamped[NODE].completedAt <= await page.evaluate(() => Date.now()), "clamped timestamp is saved");
+    await page.clock.fastForward(UPDATED_NOTICE_TTL_MS);
+    await line(page).waitFor({ state: "detached" });
+    assert.equal(await line(page).count(), 0);
+    expiryTime = await page.evaluate(() => Date.now());
+    savedAfterExpiry = await page.evaluate((key) => localStorage.getItem(key), SEEN_KEY);
+  }, { clock: true, saved: JSON.stringify({ [NODE]: { runId: FIRST, completedAt: 9_999_999_999_999 } }), snapshot: updatedSnapshot() });
+  assert.ok(savedAfterExpiry);
+  await withFleet(async (page) => {
+    await page.clock.setSystemTime(expiryTime);
+    await listed(page, updatedRun);
+    assert.equal(await line(page).count(), 0, "expired notice stays gone on reload");
+  }, { clock: true, saved: savedAfterExpiry, snapshot: updatedSnapshot() });
+
+  await withFleet(async (page) => {
+    const repaired = await page.evaluate(async ([key, node, runId, ttl]) => {
+      const modulePath = "/src/shared/fleet/machine-updates.ts";
+      const store = (await import(/* @vite-ignore */ modulePath) as typeof import("../src/shared/fleet/machine-updates.ts")).useSeenUpdates;
+      const now = Date.now();
+      const future = { [node!]: { runId: runId!, completedAt: now + Number(ttl) } };
+      localStorage.setItem(key!, JSON.stringify(future));
+      store.setState({ seen: future });
+      store.getState().markCompleted(node!, runId!, now);
+      const saved = JSON.parse(localStorage.getItem(key!)!) as Record<string, { completedAt: number }>;
+      return saved[node!]?.completedAt;
+    }, [SEEN_KEY, NODE, FIRST, String(UPDATED_NOTICE_TTL_MS)]);
+    assert.ok(repaired !== undefined && repaired <= await page.evaluate(() => Date.now()), "markCompleted saves the repaired timestamp");
+  }, { clock: true, snapshot: updatedSnapshot() });
+
+  // 2. Backward clock step causes the initial timer to fire early; [nextExpiry, tick] re-arms for the remaining time.
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await listed(page, updatedRun);
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.setSystemTime(now - 60_000);
+    await page.clock.runFor(UPDATED_NOTICE_TTL_MS);
+    assert.equal(await line(page).getByText("Updated to aaaaaaa").count(), 1, "still visible when timer fires 60s early");
+    await page.clock.runFor(60_000);
+    assert.equal(await line(page).count(), 0);
+  }, { clock: true, snapshot: updatedSnapshot() });
+
+  // 3. JSON array payload in localStorage is rejected rather than matching a run.
+  await withFleet(async (page) => {
+    await listed(page, updatedRun);
+    assert.equal(await line(page).count(), 0);
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!) as Record<string, unknown>, SEEN_KEY);
+    assert.equal(Object.hasOwn(stored, "0"), false, "array index is not adopted as a machine");
+  }, { saved: JSON.stringify([FIRST]), snapshot: updatedSnapshot() });
+});

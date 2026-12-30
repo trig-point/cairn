@@ -1,3 +1,4 @@
+import { machineUpdateStanding } from "@cairn/contract";
 import { OneShotMark } from "../../../shared/ui/OneShotMark.tsx";
 import { machineNamesFromFeeds } from "../../../shared/fleet/derive.ts";
 import { permissionLabel } from "../../../shared/fleet/permissionMode.ts";
@@ -12,7 +13,7 @@ import { railWidthBand, railWidthBounds, type RailWidthBand } from "../../../sha
 import { useRailEffectiveWidth } from "../../../shared/railEffectiveWidth.js";
 import { driftedMachines, type DriftBadge } from "../../../shared/fleet/harness.ts";
 import { UpdateCairn } from "../../../shared/components/UpdateCairn.tsx";
-import { useShownUpdates } from "../../../shared/fleet/machine-updates.ts";
+import { useMachineUpdateView, useShownUpdates } from "../../../shared/fleet/machine-updates.ts";
 import { fleetGroupExpansionId, groupAgents } from "../rollup.js";
 import {
   isStartingAgentStuck,
@@ -738,6 +739,7 @@ function FeedFoot({ machineFeeds, band, drifted }: Readonly<{
   band: RailWidthBand;
   drifted: ReadonlyMap<string, DriftBadge>;
 }>): React.JSX.Element | null {
+  const view = useMachineUpdateView();
   const updates = useShownUpdates(machineFeeds);
   // The bottom strip already shows healthy machines, including idle ones.
   const feedsToShow = machineFeeds.filter((machineFeed) => (
@@ -752,8 +754,15 @@ function FeedFoot({ machineFeeds, band, drifted }: Readonly<{
       {feedsToShow.map((machineFeed) => {
         const remedy = machineRemedyInstruction(machineFeed);
         const badge = machineFeed.feed === "live" ? drifted.get(machineFeed.machine) : undefined;
+        const run = view?.runs.find(({ nodeId }) => nodeId === machineFeed.machine);
+        const healthyUpdated = machineFeed.feed === "live"
+          && badge === undefined
+          && machineUpdateStanding(machineFeed, run)?.kind === "updated";
         return (
-          <div className="fleet-rail__foot-line" key={machineFeed.machine}>
+          <div
+            className={healthyUpdated ? "fleet-rail__foot-line fleet-rail__foot-line--ok" : "fleet-rail__foot-line"}
+            key={machineFeed.machine}
+          >
             <span title={badge?.summary ?? machineFeed.reason}>
               {machineFeed.machineName ?? machineFeed.machine}{badge !== undefined
                 ? `: ${badge.headline}`
