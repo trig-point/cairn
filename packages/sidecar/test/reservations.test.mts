@@ -87,7 +87,8 @@ function isBusyRefusal(error: unknown): boolean {
 
 void test("a reservation retries after SQLite releases a write lock", async (context) => {
   const { pool, locker } = await reservationDatabase(context);
-  const run = StatementSync.prototype.run;
+  const run = Object.getOwnPropertyDescriptors(StatementSync.prototype).run.value;
+  assert.ok(run);
   let contention: unknown;
   locker.exec("BEGIN IMMEDIATE");
   context.mock.method(StatementSync.prototype, "run", function (this: StatementSync, ...args: Parameters<typeof run>) {
