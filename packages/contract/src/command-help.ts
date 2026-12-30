@@ -105,6 +105,8 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandHelp> = new Map<string, 
   ["host-state save", ["Saves a copy of everything on the host that an update can change into a new folder.", "install/reference.md#rollback"]],
   ["host-state restore", ["Puts a saved host state back and leaves Cairn's tasks stopped for you to start.", "install/reference.md#rollback"]],
   ["role-move status", ["Shows an unfinished move of the host or gateway role, and what it needs.", "install/troubleshooting.md#no-move-can-start"]],
+  ["role-move go-back", ["Reverses a role move before the host records it as started.", "install/troubleshooting.md#no-move-can-start"]],
+  ["role-move end-wait", ["Uses the move ID to end the wait for an unreachable old machine after the switch.", "install/troubleshooting.md#no-move-can-start"]],
   ["role-move end", ["Clears an unfinished host or gateway move, and refuses while the move still has to stay.", "install/troubleshooting.md#no-move-can-start"]],
   ["role-move start", ["Starts a host or gateway move when that role's move steps are available.", "install/troubleshooting.md#no-move-can-start"]],
   ["role-move run", ["Runs one scheduled step of an open host or gateway move; Cairn runs it, not you.", "install/troubleshooting.md#no-move-can-start"]],
@@ -168,7 +170,7 @@ export const CAIRN_COMMANDS_WITHOUT_OPERANDS: ReadonlySet<string> = new Set([
   "ruling add", "ruling clear", "ruling retire", "ruling scope", "ruling import", "decision list",
   "knowledge reads", "tracked-work list", "tracked-work review-tokens", "tracked-work clear-merge-observations", "corpus init", "mcp prepare",
   "mcp reset", "mcp install", "setup", "setup install", "setup connect", "setup agents",
-  "setup check", "role-move status", "workflow-change list", "workflow-change send", "sign-herdr", "open",
+  "setup check", "role-move status", "role-move go-back", "workflow-change list", "workflow-change send", "sign-herdr", "open",
   "review-panel", "review-panel ship", "lane not-back", "bot-round-sweep", "lane copies", "receipt check",
 ]);
 
