@@ -4,10 +4,10 @@ import { emitHelperRun } from "../../packages/cli/src/command-telemetry.ts";
 import { LINEAR_WEB_ORIGIN } from "../../packages/contract/src/linear-team-keys.ts";
 import { isMainModule } from "../main-module.mts";
 
-const titlePattern = /^(?:feat|fix|refactor|perf|test|docs|chore|ci|build|style|revert)(?:\([a-z0-9][a-z0-9._/-]*\))?!?: (\S(?:[^\r\n]*\S)?) \((CAI-\d+)\)$/u;
+const titlePattern = /^(?:feat|fix|refactor|perf|test|docs|chore|ci|build|style|revert)(?:\([a-z0-9][a-z0-9._/-]*\))?!?: (\S(?:[^\r\n]*\S)?) \((CAI-[1-9]\d*)\)$/u;
 const ticketPattern = /\(CAI-\d+\)/gu;
 const linearOriginPattern = LINEAR_WEB_ORIGIN.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-const linearLinkPattern = new RegExp(String.raw`(?:^|[\s([<])${linearOriginPattern}/[a-z0-9][a-z0-9-]*/issue/(CAI-\d+)(?=$|[/?#\s)>]|[.,;](?=$|[\s)>]))`, "gu");
+const linearLinkPattern = new RegExp(String.raw`(?:^|[\s([<>*":])${linearOriginPattern}/[a-z0-9][a-z0-9-]*/issue/(CAI-[1-9]\d*)(?=$|[/?#\s)>]|[.,;!:](?=$|[\s)>]))`, "gu");
 
 export function checkPrTitle(title: string): string | undefined {
   const match = titlePattern.exec(title);
@@ -18,14 +18,14 @@ export function checkPrTitle(title: string): string | undefined {
 function withoutFencedCode(body: string): string {
   let fence = "";
   return body.split(/\r?\n/u).map((line) => {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line.replace(/^(?: {0,3}>[ \t]?)+/u, ""));
     if (fence) {
       if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && /^\s*$/u.test(marker[2]!)) fence = "";
       return "";
     }
-    if (marker) { fence = marker[1]!; return ""; }
+    if (marker && (marker[1]![0] !== "`" || !marker[2]!.includes("`"))) { fence = marker[1]!; return ""; }
     return line;
-  }).join("\n").replace(/<!--[\s\S]*?(?:-->|$)/gu, "").replace(/(`+)(?!`)[\s\S]*?\1(?!`)/gu, "");
+  }).join("\n").replace(/(?<!`)(`+)(?!`)[^\r\n]*?(?<!`)\1(?!`)|<!--[\s\S]*?(?:-->|$)/gu, "");
 }
 
 export function checkPrMetadata(title: string, body: string): string[] {
