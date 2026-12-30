@@ -11,6 +11,7 @@ import { InstallInputError } from "@cairn/contract/install-config";
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
 import { processReleaseBuild } from "@cairn/contract/config";
 import { CAIRN_COMMANDS } from "@cairn/contract/command-help";
+import { LOCAL_SIGN_IN_COMMAND, PERSON_CHECK_RECOVERY_FLAG } from "@cairn/contract";
 import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-service";
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
 import { HOST_INSTALL_CHECK_USAGE, runInstallCommand, type InstallRequest, type ParsedInstallRequest } from "./install.ts";
@@ -117,7 +118,7 @@ const USAGE = [
   PATHS_USAGE,
   "  cairn bot-round-sweep (--since <YYYY-MM-DD> | --rolling-days <n>) --operator <login> [--until <YYYY-MM-DD>] [--repo <owner/name>] [--dry-run]",
   "  cairn bot-round-sweep install --operator <login> [--preview]",
-  "  cairn open",
+  `  ${LOCAL_SIGN_IN_COMMAND} [${PERSON_CHECK_RECOVERY_FLAG}]`,
   "  cairn model-gateway login [gemini]",
   "  cairn model-gateway usage gemini",
   "  cairn model-gateway open gemini",

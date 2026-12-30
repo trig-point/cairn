@@ -48,9 +48,14 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await node(page, "sidecar-web-server").click();
     await page.waitForURL((url) => url.searchParams.get("box") === "sidecar-web-server");
     await details.getByRole("heading", { level: 2, name: "Web server" }).waitFor();
+    for (const text of ["503 if unready or Access lacks an operator email", "WebAuthn verifies new browser sign-ins on single-computer local installs", "The operator authorizes starts"]) {
+      assert.ok((await details.textContent())?.includes(text), text);
+    }
     await details.getByRole("tab", { name: "Connections" }).click();
     const outLinks = await details.getByRole("region", { name: "Out" }).getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
     const onMain = (path: string) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/${path}`;
+    const inLinks = await details.getByRole("region", { name: "In" }).getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
+    assert.ok(inLinks.includes(onMain("apps/web/src/features/transport/localSignInPersonCheck.ts")));
     assert.deepEqual(outLinks, [onMain("packages/sidecar/src/auth.ts"), onMain("packages/sidecar/src/sidecar.ts"), onMain("packages/sidecar/src/host-move.ts"),
       onMain("packages/sidecar/src/sent-image-route.ts"), onMain("packages/sidecar/src/architecture-onboarding.ts"), onMain("packages/sidecar/src/proven-build.ts"), onMain("packages/sidecar/src/github-app.ts"), onMain("packages/sidecar/src/workflow-press.ts"), onMain("packages/sidecar/src/github-app.ts"), onMain("packages/sidecar/src/architecture-map-source.ts"),
       onMain("packages/sidecar/src/agent-config-head.ts")]);
