@@ -110,7 +110,7 @@ import {askPullRequestAgent, originRepository, PullRequestAgentError} from "@cai
 type Operation = TrackedWorkDirectorRequestMessage["operation"];
 type Result = TrackedWorkDirectorResultMessage["result"];
 type HostCode = Extract<Result, {kind: "error"}>["code"];
-type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
+type LocalCode = "health-unreadable" | keyof typeof CALLER_PANE_REFUSALS | "pane-proof-needed" | "not-configured" | "refused" | "host-unreachable" | "host-too-old" | "unconfirmed" | "usage-version-mismatch" | "usage-too-large" | "no-answer" | "fleet-unread" | "usage-unreadable" | "invalid-reply" | "asks-unavailable" | "machines-unavailable" | "move-unavailable" | "machine-not-found" | "dismissal-unconfirmed" | "change-unconfirmed" | "decision-unconfirmed" | "invalid-change" | "too-many-reads" | "project-too-large" | "command-unconfirmed";
 type OrchestratorState = Extract<Result, {kind: "orchestrator-set"}>["state"];
 interface DirectorToolOptions {readonly environment: NodeJS.ProcessEnv; readonly clock?: RetryClock; readonly runCairn?: typeof runCairn; readonly timeoutSignal?: (milliseconds: number) => AbortSignal}
 interface SessionToolOptions extends DirectorToolOptions {readonly checkPane: PaneCheck}
@@ -143,6 +143,7 @@ const FAILURE: Readonly<Record<HostCode | LocalCode, string>> = {
 	"fleet-unread": "The fleet could not be read.",
 	"asks-unavailable": "The host could not read its asks.",
 	"machines-unavailable": "The host could not read its machines.",
+	"move-unavailable": "The host could not read its move status.",
 	"change-unconfirmed": "Not confirmed; read the list before trying again.",
 	"decision-unconfirmed": "Not confirmed; wait ten seconds, then read the list before adding it again.",
 	"command-unconfirmed": "Not confirmed; do not send it again.",
@@ -253,7 +254,9 @@ async function askAsSession(request: (paneId: string) => ClientMessage & {reques
 
 export const askHost = (operation: Operation, change: {readonly undoable: boolean}, options: SessionToolOptions) => {
 	const lost = ["board-setting", "directed-crews", "paid-agents", "machines", "move-status"].includes(operation.action) ? "no-answer" : "unconfirmed";
-	const answerWith = operation.action === "machines" ? machinesAnswer : (reply: ServerMessage) => answer(reply, lost);
+	const answerWith = operation.action === "machines" ? machinesAnswer
+		: operation.action === "move-status" ? moveStatusAnswer
+		: (reply: ServerMessage) => answer(reply, lost);
 	return askAsSession(paneId => ({type: "tracked-work.director.request", requestId: randomUUID(), paneId, operation}), answerWith, lost, change, options);
 };
 
@@ -262,6 +265,13 @@ function machinesAnswer(reply: ServerMessage) {
 	if (reply.type !== "tracked-work.director.result") return answer(reply, "no-answer");
 	const {result} = reply;
 	return result.kind === "error" && result.code === "unavailable" ? failure("machines-unavailable") : answer(reply, "no-answer");
+}
+
+// "unavailable" is worded for Tracked work, which this read does not touch.
+function moveStatusAnswer(reply: ServerMessage) {
+	if (reply.type !== "tracked-work.director.result") return answer(reply, "no-answer");
+	const {result} = reply;
+	return result.kind === "error" && result.code === "unavailable" ? failure("move-unavailable") : answer(reply, "no-answer");
 }
 
 const OPERATORS = "Answering an ask and stopping an agent stay with the operator.";
@@ -1183,7 +1193,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("role_move_read", {
 		roles: ROLES,
 		title: "Read a move",
-		description: "Reads the host's move journal and record. Returns the move's current step, when it began, the next step, direction and reason. " +
+		description: `Reads the host's move journal and record. ${FOR_WHOM} Returns the move's current step, when it began, the next step, direction and reason. ` +
 			"If the detailed journal is elsewhere, returns the active move recorded on the host. A damaged file is reported with its reason.",
 		annotations: {readOnlyHint: true, destructiveHint: false, openWorldHint: false, idempotentHint: true},
 	}, () => askHost({action: "move-status"}, {undoable: true}, options));

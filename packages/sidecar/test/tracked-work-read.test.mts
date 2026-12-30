@@ -1,6 +1,6 @@
 import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,7 +8,9 @@ import test from "node:test";
 import { performance } from "node:perf_hooks";
 import { LINEAR_WEB_ORIGIN, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, type ServerMessage as Reply, type TrackedWorkDirectorRequestMessage } from "@cairn/contract";
 import { LINEAR_CONFIG_KEY } from "@cairn/contract/config-values";
+import { recordFirstHost, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { readKeel } from "@cairn/contract/keel";
+import { openProgramRun, programRunProgress, removeProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
 import { CLASS_CHANGE_ACTOR_MAX, CLASS_CHANGE_REASON_MAX, CLASS_CHANGES_SHOWN, KEEL_NOT_FOUND, REVIEWS_SUBJECT, BUILD_TOKENS_SUBJECT, REVIEW_TOKENS_SUBJECT, type EvidenceRole, type ExternalRef, type RefreshScope, type SourceSnapshot } from "@cairn/contract/tracked-work";
 import {
   decodeTrackedWorkPage,
@@ -1967,4 +1969,151 @@ void test("board orchestrator writes save Orchestrator and notify one running un
   assert.deepEqual(name(first.itemId, "store-fail-agent"),
     { type: "tracked-work.orchestrator.saved", requestId: "r1", itemId: first.itemId, roleMissing: true });
   assert.equal(notices.length, 5);
+});
+
+async function readMoveStatusDisposition(
+  stateEnvironment: NodeJS.ProcessEnv,
+  checkDirector: () => DirectorCheck = () => ({ ref: { kind: "cairn", node: DEFAULT_NODE, value: "director-1" }, name: "Director" }),
+) {
+  const diagnostics: unknown[] = [];
+  const routes = createTrackedWorkDispositions(undefined, {
+    stateEnvironment,
+    checkDirector,
+    diagnostics: (message) => diagnostics.push(message),
+  });
+  const route = routes["tracked-work.director.request"];
+  assert.equal(route.kind, "handler");
+  const sent: Reply[] = [];
+  await route.handle(
+    { type: "tracked-work.director.request", requestId: "r1", paneId: "pane-1", operation: { action: "move-status" } },
+    { ...laneConnection(), send: (message: Reply) => sent.push(message) } as unknown as RouterHandlerContext,
+    0,
+  );
+  assert.equal(sent.length, 1);
+  const [reply] = sent;
+  assert.equal(reply?.type, "tracked-work.director.result");
+  return { result: reply.result, diagnostics };
+}
+
+void test("move read returns the host journal's shared progress over the plane", async (context) => {
+  const state = mkdtempSync(join(tmpdir(), "move-read-"));
+  context.after(() => rmSync(state, { recursive: true, force: true }));
+  const environment = { XDG_STATE_HOME: state };
+  const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-2", steps: ["copy", "start"] }, environment);
+  const changed = { ...run, steps: [{ ...run.steps[0]!, state: "begun" as const, at: run.startedAt, reason: "Waiting for the new machine" }, run.steps[1]!] };
+  await saveProgramRun(changed, environment);
+  assert.deepEqual(programRunProgress(changed), { step: "copy", since: changed.startedAt, next: "start", reason: "Waiting for the new machine" });
+  assert.deepEqual((await readMoveStatusDisposition(environment)).result, {
+    kind: "move-status",
+    reading: { kind: "journal", id: changed.id, direction: changed.direction, end: changed.end, ...programRunProgress(changed) },
+  });
+  const back = { ...changed, direction: "back" as const };
+  await saveProgramRun(back, environment);
+  assert.deepEqual((await readMoveStatusDisposition(environment)).result, {
+    kind: "move-status",
+    reading: { kind: "journal", id: back.id, direction: back.direction, end: back.end, ...programRunProgress(back) },
+  });
+  await removeProgramRun(ROLE_MOVE_RUN, environment);
+  assert.deepEqual((await readMoveStatusDisposition(environment)).result, {
+    kind: "move-status",
+    reading: { kind: "none", detail: "No move journal or active move is recorded on the host." },
+  });
+});
+
+void test("move read reports a damaged host journal with its reason", async (context) => {
+  const state = mkdtempSync(join(tmpdir(), "move-read-damaged-"));
+  context.after(() => rmSync(state, { recursive: true, force: true }));
+  const environment = { XDG_STATE_HOME: state };
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-2", steps: ["copy"] }, environment);
+  const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
+  writeFileSync(path, "{broken");
+  const { result } = await readMoveStatusDisposition(environment);
+  assert.equal(result.kind, "move-status");
+  assert.equal(result.reading.kind, "damaged");
+  assert.equal(result.reading.path, path);
+  assert.ok(result.reading.reason.length > 0);
+});
+
+void test("move read keeps journal progress when the host record is damaged", async (context) => {
+  const state = mkdtempSync(join(tmpdir(), "move-read-damaged-record-"));
+  context.after(() => rmSync(state, { recursive: true, force: true }));
+  const environment = { XDG_STATE_HOME: state };
+  const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-2", steps: ["copy"] }, environment);
+  await recordFirstHost("host", environment);
+  const { recordPath } = resolveHostRecordPaths(environment);
+  writeFileSync(recordPath, "{broken");
+  const { result } = await readMoveStatusDisposition(environment);
+  assert.equal(result.kind, "move-status");
+  assert.equal(result.reading.kind, "journal");
+  assert.equal(result.reading.id, run.id);
+  assert.ok(result.reading.recordProblem !== undefined);
+  assert.equal(result.reading.recordProblem.path, recordPath);
+  assert.ok(result.reading.recordProblem.reason.length > 0);
+});
+
+void test("move read reports a recorded move when the host has no journal", async (context) => {
+  const state = mkdtempSync(join(tmpdir(), "move-read-record-"));
+  context.after(() => rmSync(state, { recursive: true, force: true }));
+  const environment = { XDG_STATE_HOME: state };
+  const entry = await recordOpenMove({ role: "gateways", machine: "new", previousMachine: "old", by: "Operator", how: "button" }, environment);
+  const expected = {
+    kind: "move-status" as const,
+    reading: {
+      kind: "record" as const,
+      role: entry.role,
+      number: entry.number,
+      machine: entry.machine,
+      previousMachine: entry.previousMachine,
+      outcome: entry.outcome,
+      since: entry.at,
+      detail: "The detailed step journal is on the machine running the move.",
+    },
+  };
+  assert.deepEqual((await readMoveStatusDisposition(environment)).result, expected);
+  const old = await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-1", steps: ["copy"] }, environment);
+  await saveProgramRun({ ...old, end: "completed" }, environment);
+  assert.deepEqual((await readMoveStatusDisposition(environment)).result, expected);
+});
+
+void test("move read checks the director again after reading the journal, logs refusals, and catches checkDirector errors", async (context) => {
+  const state = mkdtempSync(join(tmpdir(), "move-read-director-"));
+  context.after(() => rmSync(state, { recursive: true, force: true }));
+  const environment = { XDG_STATE_HOME: state };
+  await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-2", steps: ["copy"] }, environment);
+  const named: DirectorCheck = { ref: { kind: "cairn", node: DEFAULT_NODE, value: "director-1" }, name: "Director" };
+
+  let checks = 0;
+  const revokedAfter = await readMoveStatusDisposition(environment, () => ++checks === 1 ? named : { refused: "not-the-director" });
+  assert.equal(checks, 2);
+  assert.deepEqual(revokedAfter.result, { kind: "error", code: "not-the-director" });
+  assert.equal("reading" in revokedAfter.result, false);
+  assert.deepEqual(revokedAfter.diagnostics, ["Tracked work director move-status refused: not-the-director, machine member-a"]);
+
+  let beforeChecks = 0;
+  const refusedBefore = await readMoveStatusDisposition(environment, () => {
+    beforeChecks += 1;
+    return { refused: "no-director-named" };
+  });
+  assert.equal(beforeChecks, 1);
+  assert.deepEqual(refusedBefore.result, { kind: "error", code: "no-director-named" });
+  assert.deepEqual(refusedBefore.diagnostics, ["Tracked work director move-status refused: no-director-named, machine member-a"]);
+
+  const threwBefore = await readMoveStatusDisposition(environment, () => { throw new Error("before boom"); });
+  assert.deepEqual(threwBefore.result, { kind: "error", code: "unavailable" });
+  assert.deepEqual(threwBefore.diagnostics, [
+    "Tracked work director move-status failed: before boom",
+    "Tracked work director move-status refused: unavailable, machine member-a",
+  ]);
+
+  let afterThrowChecks = 0;
+  const threwAfter = await readMoveStatusDisposition(environment, () => {
+    if (++afterThrowChecks === 1) return named;
+    throw new Error("after boom");
+  });
+  assert.equal(afterThrowChecks, 2);
+  assert.deepEqual(threwAfter.result, { kind: "error", code: "unavailable" });
+  assert.deepEqual(threwAfter.diagnostics, [
+    "Tracked work director move-status failed: after boom",
+    "Tracked work director move-status refused: unavailable, machine member-a",
+  ]);
 });

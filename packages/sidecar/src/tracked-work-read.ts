@@ -489,23 +489,9 @@ export function createTrackedWorkDispositions(
       context.send(setOrchestrator(requestId, itemId, name, context));
     } },
     "tracked-work.director.request": { kind: "handler", async handle({ requestId, operation, paneId }, context) {
-      if (operation.action === "move-status") {
-        const before = options.checkDirector?.(context, paneId);
-        if (before === undefined || "refused" in before) {
-          return context.send({ type: "tracked-work.director.result", requestId, result: refuseDirector(before?.refused ?? "unavailable") });
-        }
-        try {
-          const reading = await readMoveStatus(options.stateEnvironment ?? process.env);
-          const after = options.checkDirector?.(context, paneId);
-          const result: DirectorResult = after === undefined || "refused" in after
-            ? refuseDirector(after?.refused ?? "unavailable") : { kind: "move-status", reading };
-          return context.send({ type: "tracked-work.director.result", requestId, result });
-        } catch (error) {
-          diagnostics(error);
-          return context.send({ type: "tracked-work.director.result", requestId, result: refuseDirector("unavailable") });
-        }
-      }
-      const result = directorWrite(operation, paneId, context);
+      const result = operation.action === "move-status"
+        ? await directorMoveStatus(paneId, context)
+        : directorWrite(operation, paneId, context);
       if (result.kind === "error") logRefusal(`Tracked work director ${operation.action} refused: ${result.code}, machine ${context.laneNodeId ?? "none"}`);
       context.send({ type: "tracked-work.director.result", requestId, result });
     } },
@@ -819,6 +805,23 @@ export function createTrackedWorkDispositions(
     refusalLog.lines += 1;
     if (refusalLog.lines <= REFUSAL_LOG_LIMIT) diagnostics(line);
     else if (refusalLog.lines === REFUSAL_LOG_LIMIT + 1) diagnostics("More refused director requests are left out of the log for up to a minute");
+  }
+
+  /** Reads the host's move journal and record, checking the director before and after the async file read. */
+  async function directorMoveStatus(paneId: string, context: RouterHandlerContext): Promise<DirectorResult> {
+    try {
+      const before = options.checkDirector?.(context, paneId);
+      if (before === undefined) return refuseDirector("unavailable");
+      if ("refused" in before) return refuseDirector(before.refused);
+      const reading = await readMoveStatus(options.stateEnvironment ?? process.env);
+      const after = options.checkDirector?.(context, paneId);
+      if (after === undefined) return refuseDirector("unavailable");
+      if ("refused" in after) return refuseDirector(after.refused);
+      return { kind: "move-status", reading };
+    } catch (error) {
+      diagnostics(`Tracked work director move-status failed: ${error instanceof Error ? error.message : String(error)}`);
+      return refuseDirector("unavailable");
+    }
   }
 
   /** The named director's reads and writes. Check and use are one synchronous pass, so the director cannot change between them. */
