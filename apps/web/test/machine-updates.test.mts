@@ -526,11 +526,11 @@ void test("a finished update syncs dismissal and completion from another tab and
   await withFleet(async (page) => {
     const result = await page.evaluate(async ([key, node, other, first, second]) => {
       const modulePath = "/src/shared/fleet/machine-updates.ts";
-      const { useSeenUpdates } = await import(/* @vite-ignore */ modulePath);
+      const { useSeenUpdates } = await import(/* @vite-ignore */ modulePath) as typeof import("../src/shared/fleet/machine-updates.ts");
       const old = { [node!]: { runId: "old" }, [other!]: { runId: "old" } };
       localStorage.setItem(key!, JSON.stringify(old));
       useSeenUpdates.setState({ seen: old });
-      const write = Storage.prototype.setItem;
+      const write = Object.getOwnPropertyDescriptor(Storage.prototype, "setItem")!.value as Storage["setItem"];
       Storage.prototype.setItem = function (): void { throw new Error("Storage is full"); };
       try {
         useSeenUpdates.getState().see(node!, first!);
@@ -561,7 +561,8 @@ void test("far-future completedAt, backward clock steps, and JSON array storage 
   await withFleet(async (page) => {
     await listed(page, updatedRun);
     await line(page).getByText("Updated to aaaaaaa").waitFor();
-    const clamped = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), SEEN_KEY);
+    const clamped = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!) as Record<string, { completedAt: number }>, SEEN_KEY);
+    assert.ok(clamped[NODE]);
     assert.ok(clamped[NODE].completedAt <= await page.evaluate(() => Date.now()), "clamped timestamp is saved");
     await page.clock.fastForward(UPDATED_NOTICE_TTL_MS);
     await line(page).waitFor({ state: "detached" });
@@ -579,15 +580,16 @@ void test("far-future completedAt, backward clock steps, and JSON array storage 
   await withFleet(async (page) => {
     const repaired = await page.evaluate(async ([key, node, runId, ttl]) => {
       const modulePath = "/src/shared/fleet/machine-updates.ts";
-      const store = (await import(/* @vite-ignore */ modulePath)).useSeenUpdates;
+      const store = (await import(/* @vite-ignore */ modulePath) as typeof import("../src/shared/fleet/machine-updates.ts")).useSeenUpdates;
       const now = Date.now();
-      const future = { [node!]: { runId, completedAt: now + Number(ttl) } };
+      const future = { [node!]: { runId: runId!, completedAt: now + Number(ttl) } };
       localStorage.setItem(key!, JSON.stringify(future));
       store.setState({ seen: future });
       store.getState().markCompleted(node!, runId!, now);
-      return JSON.parse(localStorage.getItem(key!)!)[node!].completedAt;
+      const saved = JSON.parse(localStorage.getItem(key!)!) as Record<string, { completedAt: number }>;
+      return saved[node!]?.completedAt;
     }, [SEEN_KEY, NODE, FIRST, String(UPDATED_NOTICE_TTL_MS)]);
-    assert.ok(repaired <= await page.evaluate(() => Date.now()), "markCompleted saves the repaired timestamp");
+    assert.ok(repaired !== undefined && repaired <= await page.evaluate(() => Date.now()), "markCompleted saves the repaired timestamp");
   }, { clock: true, snapshot: updatedSnapshot() });
 
   // 2. Backward clock step causes the initial timer to fire early; [nextExpiry, tick] re-arms for the remaining time.
@@ -610,7 +612,7 @@ void test("far-future completedAt, backward clock steps, and JSON array storage 
     assert.equal(await line(page).count(), 0);
     await listed(page, ran("running"));
     await line(page).getByText("Updating").waitFor();
-    const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!), SEEN_KEY);
+    const stored = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)!) as Record<string, unknown>, SEEN_KEY);
     assert.equal(Object.hasOwn(stored, "0"), false, "array index is not adopted as a machine");
   }, { saved: JSON.stringify([FIRST]), snapshot: updatedSnapshot() });
 });
