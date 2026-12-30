@@ -449,7 +449,9 @@ export class ResetNews {
     inTransaction(database, () => {
       const drops = compared ? this.observe(database, provider, samples?.[provider] ?? [], now) : [];
       for (const report of this.collectReports(provider)) this.admitReport(incidents, provider, report, start, now);
-      for (const drop of drops) this.admitDrop(incidents, provider, drop, now);
+      if (compared) {
+        for (const drop of drops) this.admitDrop(incidents, provider, drop, now);
+      }
       for (const incident of incidents) this.saveIncident(database, incident);
     });
     const comparable = compared && database.prepare("SELECT 1 FROM reset_samples WHERE provider = ? LIMIT 1").get(provider) !== undefined;
