@@ -457,7 +457,7 @@ void test("the Windows restart sweep resumes the recorded conversation after a G
   const running = { ...agent(1), agent: "agy", agent_session: latest };
   const process = { held: undefined as string | undefined, info: front(10) as unknown };
   const made = await rig(context, [record(1, { agentKind: "gemini", tuple: latest })], {
-    ...windows, agyProcesses: async () => [], processInfo: async () => process.info,
+    ...windows, agyProcesses: () => Promise.resolve([]), processInfo: () => Promise.resolve(process.info),
     geminiBack: (candidate, info, session) => geminiIsBack({
       attempts: undefined, daemonIdentity: () => undefined, lock: { platform: "win32" },
       windowsReading: () => process.held === undefined ? "unknown" : { conversation: process.held, startedAtMs: 42 },
@@ -485,7 +485,7 @@ void test("on Windows a gateway Gemini back requires its starter proof for the h
   const back = () => geminiIsBack({
     attempts, daemonIdentity: () => undefined, lock: { platform: "win32" },
     windowsReading: () => ({ conversation: sessionOf(2), startedAtMs: 30 }),
-    windowsGatewayBack: async (pane, conversation) => proved && pane.startedAtMs === 30 && conversation === sessionOf(2),
+    windowsGatewayBack: (pane, conversation) => Promise.resolve(proved && pane.startedAtMs === 30 && conversation === sessionOf(2)),
   }, { paneId: "w1:p1", terminalId: "new-1" }, info, sessionOf(2));
   assert.equal(await back(), false);
   proved = true;

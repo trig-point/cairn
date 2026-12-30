@@ -18,24 +18,24 @@ void test("the Windows batch normalizes paths and distinguishes incomplete readi
   const pids = [11, 12, 13, 14, 15, 16, 17];
   const started = "2026-12-29T16:00:00.1234567Z";
   const options = { platform: "win32" as const, geminiHome: "C:\\agy-test" };
-  const read = await readHeldConversations([...pids, 11], { ...options, windowsReader: async (due, folder) => {
+  const read = await readHeldConversations([...pids, 11], { ...options, windowsReader: (due, folder) => {
     assert.deepEqual(due, pids);
     const first = win32.join(folder, FIRST + ".lock");
     const second = win32.join(folder, SECOND + ".lock");
-    return { answer: { rows: [
+    return Promise.resolve({ answer: { rows: [
       { Pid: 11, Started: started, Paths: [first.toUpperCase(), win32.join(folder.toUpperCase(), FIRST + ".lock"), win32.join(folder, "nested", SECOND + ".lock")] },
       { Pid: 12, Started: started, Paths: [first, second] },
       { Pid: 13, Started: started, Paths: [] },
       { Pid: 14, Started: null, Paths: [first] },
       { Pid: 16, Started: started, Paths: [null] },
       { Pid: 17, Started: started, Paths: [first] }, { Pid: 17, Started: started, Paths: [first] },
-    ] } };
+    ] } });
   } });
   assert.deepEqual(pids.map(pid => read.get(pid)), [
     { conversation: FIRST, startedAtMs: windowsStartTime(started) }, "unknown", "none", "unknown", "unknown", "unknown", "unknown",
   ]);
-  const failed = await readHeldConversations([11], { ...options, windowsReader: async () => ({ failure: { step: "presence", message: "expired" } }) });
-  const skipped = await readHeldConversations([11], { ...options, windowsReader: async () => "skipped" });
+  const failed = await readHeldConversations([11], { ...options, windowsReader: () => Promise.resolve({ failure: { step: "presence", message: "expired" } }) });
+  const skipped = await readHeldConversations([11], { ...options, windowsReader: () => Promise.resolve("skipped") });
   assert.deepEqual([failed.get(11), skipped.get(11)], ["unknown", "skipped"]);
 });
 

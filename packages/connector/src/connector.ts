@@ -2138,7 +2138,7 @@ export class FleetConnector {
         if (marker.childEnv === undefined) return false;
         const deadline = Deadline.after(WINDOWS_GEMINI_PROOF_MS, options.actionClock ?? monotonicNowMs);
         const matches = await isMarkedGeminiAgent({ ...marker, childEnv: marker.childEnv }, pane, {
-          platform: "win32", windowsPrivacy: options.windowsPrivacy, readEnvironment: async () => undefined,
+          platform: "win32", windowsPrivacy: options.windowsPrivacy, readEnvironment: () => Promise.resolve(undefined),
           onDiagnostic: this.onDiagnostic, bounds: { timeoutMs: deadline.remainingMs(), signal: this.localReviewStop.signal },
         });
         return deadline.expired() || this.localReviewStop.signal.aborted ? undefined : matches;

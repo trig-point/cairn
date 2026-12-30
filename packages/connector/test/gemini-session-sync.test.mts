@@ -43,10 +43,10 @@ function pane(windows = false) {
       calls.push(`record ${conversation}`);
       return Promise.resolve(state.routed);
     },
-    ...(windows && { windowsRoute: async (_pane: GeminiRouteProcess, conversation: string) => {
-      if (state.pending) return "pending" as const;
-      if (!state.routed) return "other" as const;
-      return () => { calls.push(`record ${conversation}`); state.afterRecord?.(); return true; };
+    ...(windows && { windowsRoute: (_pane: GeminiRouteProcess, conversation: string) => {
+      if (state.pending) return Promise.resolve("pending" as const);
+      if (!state.routed) return Promise.resolve("other" as const);
+      return Promise.resolve(() => { calls.push(`record ${conversation}`); state.afterRecord?.(); return true; });
     } }),
     report: (_paneId, conversation) => {
       calls.push(`report ${conversation}`);
@@ -196,7 +196,7 @@ void test("a moved Windows pane needs exactly one matching start and reuses only
   start("gateway", argv);
   let checks = 0;
   let proved: boolean | undefined;
-  const prepare = windowsGeminiRoute(attempts, async () => { checks += 1; return proved; });
+  const prepare = windowsGeminiRoute(attempts, () => { checks += 1; return Promise.resolve(proved); });
   const moved = { paneId: "w2:p5", workspaceId: "w2", terminalId: startPane.terminalId, pid: 11, startedAtMs: 1,
     info: { foreground_process_group_id: 11, foreground_processes: [{ pid: 11, name: "agy.exe", argv }] } };
   assert.equal(await prepare(moved, SECOND), "pending");
