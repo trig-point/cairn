@@ -9,6 +9,12 @@ import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
 import { WINDOWS_MUSE_RECHECK_MS, windowsMuseIdentity, type ProcessTableRow } from "./process-table-rows.ts";
 
+function sameReading(left: ProcessReading | undefined, right: ProcessReading | undefined): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  return left.process.pid === right.process.pid && left.process.startedAtMs === right.process.startedAtMs
+    && left.bypassLaunch === right.bypassLaunch && left.listedSession === right.listedSession;
+}
+
 export type ProcessReadBounds = Readonly<{ timeoutMs: number; signal?: AbortSignal | undefined }>;
 
 export type AgentProcessReaderOptions = Readonly<{
@@ -57,6 +63,7 @@ export class AgentProcessReader {
       }
     }
     for (const terminalId of this.#feed.museChecks.keys()) if (!listed.has(terminalId)) this.#feed.museChecks.delete(terminalId);
+    for (const terminalId of this.#feed.diagnosedMuseTerminals) if (!listed.has(terminalId)) this.#feed.diagnosedMuseTerminals.delete(terminalId);
   }
 
   #observePass(refresh: (() => void) | undefined): (agent: RawAgentSnapshot) => void {
@@ -75,7 +82,7 @@ export class AgentProcessReader {
 
   #newFeed() {
     return { readings: new Map<string, ProcessReading>(), pending: new Set<string>(),
-      museChecks: new Map<string, { session: string | undefined; recheckAt: number }>(), diagnosedMusePanes: new Set<string>() };
+      museChecks: new Map<string, { session: string | undefined; recheckAt: number }>(), diagnosedMuseTerminals: new Set<string>() };
   }
 
   #museDue(agent: RawAgentSnapshot): boolean {
@@ -95,10 +102,10 @@ export class AgentProcessReader {
     const terminalId = agent.terminal_id;
     const listedSession = listedTuple(agent)?.value;
     const feed = this.#feed;
-    const { readings, pending, diagnosedMusePanes, museChecks } = feed;
+    const { readings, pending, diagnosedMuseTerminals, museChecks } = feed;
     const check = museTable === undefined ? undefined : museChecks.get(terminalId);
     pending.add(terminalId);
-    if (museTable !== undefined) readings.delete(terminalId);
+    const previous = readings.get(terminalId);
     const read = museTable === undefined
       ? this.readProcess(agent.pane_id).then(process => process === undefined ? undefined : { process })
       : this.#readWindowsMuse(agent.pane_id, museTable);
@@ -113,8 +120,8 @@ export class AgentProcessReader {
       (error: unknown) => {
         readings.delete(terminalId);
         if (museTable !== undefined) {
-          if (feed !== this.#feed || diagnosedMusePanes.has(agent.pane_id)) return;
-          diagnosedMusePanes.add(agent.pane_id);
+          if (feed !== this.#feed || museChecks.get(terminalId) !== check || diagnosedMuseTerminals.has(terminalId)) return;
+          diagnosedMuseTerminals.add(terminalId);
         }
         this.#options.onDiagnostic?.(`pane.process_info ${agent.pane_id} failed; the launch process could not be verified`, error);
       },
@@ -122,7 +129,7 @@ export class AgentProcessReader {
       pending.delete(terminalId);
       if (check === undefined || feed !== this.#feed || museChecks.get(terminalId) !== check) return;
       check.recheckAt = performance.now() + WINDOWS_MUSE_RECHECK_MS;
-      if (readings.has(terminalId)) refresh?.();
+      if (!sameReading(previous, readings.get(terminalId))) refresh?.();
     });
   }
 

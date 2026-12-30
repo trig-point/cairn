@@ -20,7 +20,7 @@ export async function museSessionLane(museHome: string, sessionId: string, folde
     const buffer = Buffer.alloc(Math.min(opened.size, 65_536));
     const { bytesRead } = await opened.fileHandle.read(buffer, 0, buffer.length, 0);
     const lines = buffer.toString("utf8", 0, bytesRead).split("\n");
-    // Muse writes the side header as sequence 2, before the main session's start event can appear.
+    let sawMain = false;
     for (const line of lines.slice(0, -1)) {
       let record: unknown;
       try {
@@ -33,8 +33,9 @@ export async function museSessionLane(museHome: string, sessionId: string, folde
         || record.stream.id.toLowerCase() !== sessionId.toLowerCase()) continue;
       if (record.sequence === 2 && record.record_type === "session.side.started" && isRecord(record.payload)
         && isRecord(record.payload.side_lane) && record.payload.side_lane.kind === "side") return "side_lane";
-      if (record.payload_type === "session.started") return "main";
+      if (record.payload_type === "session.started") sawMain = true;
     }
+    if (sawMain) return "main";
     throw new JsonlFileReaderError("reader-unavailable", "Muse session header could not be read");
   } finally {
     await opened.fileHandle.close();

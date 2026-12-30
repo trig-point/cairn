@@ -156,11 +156,12 @@ void test("two Windows Muse launch terminals share one CIM read and verify their
   assert.equal(reader.readingFor("term-2"), undefined);
 });
 
-void test("Windows Muse drops cached Bypass proof during rereads and logs failures once", async context => {
+void test("Windows Muse keeps cached Bypass proof until a reread settles", async context => {
   let now = 0;
   context.mock.method(performance, "now", () => now);
   const startedAtMs = LAUNCH_PROCESS.startedAtMs;
   const row = { ...snapshot("term-1", "w1:p1", SESSION), agent: "muse" };
+  let replacement = false;
   const requests: ReturnType<typeof Promise.withResolvers<unknown>>[] = [];
   const diagnostics: string[] = [];
   let refreshes = 0;
@@ -173,8 +174,8 @@ void test("Windows Muse drops cached Bypass proof during rereads and logs failur
     readStartedAtMs: () => Promise.resolve(startedAtMs),
     readWindowsMuseTable: () => Promise.resolve([
       { kind: "valid", pid: 1, parentPid: 0, startedAtMs: startedAtMs - 1, state: undefined, basename: "pwsh.exe" },
-      { kind: "valid", pid: LAUNCH_PROCESS.pid, parentPid: 1, startedAtMs, state: undefined,
-        basename: "muse-bin-fixture.exe", commandLine: "muse-bin-fixture.exe --yolo" },
+      { kind: "valid", pid: LAUNCH_PROCESS.pid + Number(replacement), parentPid: 1, startedAtMs, state: undefined,
+        basename: "muse-bin-fixture.exe", commandLine: replacement ? "muse-bin-fixture.exe" : "muse-bin-fixture.exe --yolo" },
     ]),
     onDiagnostic: message => { diagnostics.push(message); },
   });
@@ -189,15 +190,34 @@ void test("Windows Muse drops cached Bypass proof during rereads and logs failur
   assert.equal(requests.length, 1, "the publication list does not start another read");
   now += 2_000;
   observe();
-  assert.equal(reader.readingFor("term-1"), undefined, "a pending read cannot carry the previous process's Bypass proof");
-  requests[1]!.reject(new Error("pane unavailable"));
+  assert.equal(reader.readingFor("term-1")?.bypassLaunch, true, "pending reads leave the last result available");
+  requests[1]!.resolve({ shell_pid: 1 });
   await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(refreshes, 1, "an identical reading needs no refresh");
   now += 2_000;
   observe();
-  requests[2]!.reject(new Error("pane still unavailable"));
+  replacement = true;
+  requests[2]!.resolve({ shell_pid: 1 });
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.equal(diagnostics.length, 1);
-  assert.equal(refreshes, 1, "failed reads do not cause a list refresh");
+  assert.equal(reader.readingFor("term-1")?.bypassLaunch, false);
+  assert.equal(refreshes, 2, "a replacement needs a refresh");
+  now += 2_000;
+  observe();
+  requests[3]!.reject(new Error("pane unavailable"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reader.readingFor("term-1"), undefined);
+  assert.equal(refreshes, 3, "losing a cached reading needs a refresh");
+  now += 2_000;
+  reader.observe(list({ ...row, pane_id: "w1:p2" }), store, "default", true);
+  requests[4]!.reject(new Error("terminal moved"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(diagnostics.length, 1, "diagnostics follow the terminal across panes");
+  assert.equal(refreshes, 3, "another failed read changes nothing");
+  reader.observe(list(), store, "default", true);
+  observe();
+  requests[5]!.reject(new Error("terminal returned"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(diagnostics.length, 2, "a terminal that leaves can log again when it returns");
 });
 
 void test("the reader reads only bypass launch terminals, once at a time, and keeps the session it read under", async () => {

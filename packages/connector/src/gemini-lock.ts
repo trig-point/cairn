@@ -191,7 +191,7 @@ function confirmedMuseLock(
     return { kind: "unreadable", reason: "header", startedAtMs };
   }
   const main = sessions.filter(lane => lane?.kind === "main");
-  if (main.length > 1) return { kind: "unreadable", reason: "ambiguous", startedAtMs };
+  if (main.length > 1 || (main.length === 0 && paths.length > 0)) return { kind: "unreadable", reason: "ambiguous", startedAtMs };
   return main[0] === undefined ? { kind: "none", startedAtMs } : { kind: "bound", conversation: main[0].conversation, startedAtMs };
 }
 

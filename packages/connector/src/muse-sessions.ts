@@ -93,8 +93,9 @@ export class MuseSessions {
 
   public matchesWindows(pane: MuseProcess, lock: ProvenMuseLock): boolean {
     const last = this.windows.get(pane.terminalId);
-    return last?.action.kind === "observed" && last.pid === pane.pid && last.startedAtMs === pane.startedAtMs
-      && (lock.kind === "none" ? last.lock.kind === "none" : last.lock.kind === "bound" && last.lock.conversation === lock.conversation);
+    if (last?.pid !== pane.pid || last.startedAtMs !== pane.startedAtMs) return false;
+    if (lock.kind === "none") return last.lock.kind === "none";
+    return last.action.kind === "observed" && last.lock.kind === "bound" && last.lock.conversation === lock.conversation;
   }
 
   public reportWindows(pane: MuseProcess, lock: ProvenMuseLock, observedAt: number): boolean {

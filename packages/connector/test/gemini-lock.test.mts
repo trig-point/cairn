@@ -62,7 +62,7 @@ void test("Windows Muse confirms every pane and classifies main, side-only, and 
   assert.deepEqual(both.get(21), { ...born, kind: "unreadable", reason: "changed" }, "the second scan must also confirm initially empty panes");
   assert.deepEqual(both.get(11), { ...born, kind: "bound", conversation: FIRST }, "the header can follow a malformed line and use uppercase IDs");
   assert.deepEqual(await read([FIRST, SIDE]), { calls: 2, lock: { ...born, kind: "bound", conversation: FIRST } });
-  assert.deepEqual(await read([SIDE]), { calls: 2, lock: { ...born, kind: "none" } });
+  assert.deepEqual(await read([SIDE]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "ambiguous" } });
   assert.deepEqual(await read([FIRST, SECOND]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "ambiguous" } });
   assert.deepEqual(await read([]), { calls: 2, lock: { ...born, kind: "none" } });
   assert.deepEqual(await read([], [FIRST]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "changed" } });
