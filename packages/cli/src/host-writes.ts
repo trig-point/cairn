@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { DIRECTOR_RESET_NOTICE_SENDER } from "@cairn/contract";
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
 
 type Json = Record<string, unknown>;
@@ -45,6 +46,14 @@ function leaveOutOfAsks(database: DatabaseSync): void {
   }
 }
 
+function leaveOutOfInbox(database: DatabaseSync): void {
+  for (const side of SIDES) {
+    database.exec(`DELETE FROM ${side}.inbox_entries WHERE json_extract(record, '$.source') = 'host' AND acked_at IS NULL`);
+    database.prepare(`DELETE FROM ${side}.entries WHERE unread = 1 AND json_extract(record, '$.body.kind') = 'message'
+      AND json_extract(record, '$.sender.kind') = 'cairn' AND json_extract(record, '$.sender.value') = ?`).run(DIRECTOR_RESET_NOTICE_SENDER);
+  }
+}
+
 /** The generation of each machine at the save. A set of `cairn tracked-work backup` holds no registry. */
 function savedGenerations(folder: string): string {
   const path = join(folder, "fleet-registry");
@@ -84,8 +93,9 @@ const PROJECTS_OF_INITIATIVES = `
  * Takes out of two scratch copies, `main` (live) and `saved`, the rows and fields that the host writes by itself and that no
  * column name tells apart. What is left was entered by a person or an agent, and any difference in it stops the restore.
  */
-export const LEAVE_OUT: Readonly<Record<"operator-asks" | "lane-attempts" | "tracked-work", (copies: DatabaseSync, savedFolder: string) => void>> = {
+export const LEAVE_OUT: Readonly<Record<"operator-asks" | "director-inbox" | "lane-attempts" | "tracked-work", (copies: DatabaseSync, savedFolder: string) => void>> = {
   "operator-asks": leaveOutOfAsks,
+  "director-inbox": leaveOutOfInbox,
   "lane-attempts": leaveOutOfLaunches,
   "tracked-work": (copies) => { copies.exec(PROJECTS_OF_INITIATIVES); },
 };

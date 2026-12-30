@@ -65,8 +65,13 @@ const OPERATOR_ASKS_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze
 
 const DIRECTOR_INBOX_EXCLUSIONS: Readonly<Record<string, string>> = Object.freeze({
   aliases: "Reading the inbox records which names belong to one director. The next read records them again.",
+  host_notices: "The host records which reset notices it queued. A restore can make a notice eligible again.",
+  inbox_notices: "The host keeps the latest completion per lane and notice kind.",
+  sqlite_sequence: "SQLite assigns the next inbox sequence. Agents do not write it.",
   "entries.record.readAt": "Each read stamps the open entries. A restore puts back the older time, and the director is reminded again.",
   "entries.record.wakeProblem": "The host writes by itself why it could not wake the director (director-inbox-wake.ts).",
+  "inbox_entries.read_at": "Reading stamps the date. A restore puts back the older time.",
+  "inbox_entries.wake_problem": "The host records why a wake failed.",
 });
 
 /** What a start and each list of agents write into a lane's row (reservations.ts). Every other field counts, a new one too. */
@@ -324,10 +329,11 @@ function compareStore(store: Store, folder: string, scratch: string, copies: Map
     const original = seen(savedPath);
     copies.set(store.name, { backup: original, liveVersion });
     // The sidecar may have stopped before opening its unversioned operator stores.
-    if (store.name !== "tracked-work" && compareSaved(live, savedPath, liveVersion).tables.length === 0) return { tables: [] };
+    if (store.name !== "tracked-work" && original.version === liveVersion && compareSaved(live, savedPath, liveVersion).tables.length === 0) return { tables: [] };
+    if (store.name === "director-inbox") openInbox(livePath).close();
     migrateBackup(store, savedPath, scratchState, original.version, liveVersion);
     return compareSaved(live, savedPath, liveVersion, store.name === "tracked-work" ? trackedWorkExclusions(liveVersion) : EXCLUSIONS[store.name],
-      store.name === "director-inbox" || store.name === "operator-rulings" || (store.name === "tracked-work" && liveVersion < GROUP_IS_REFRESHED_FROM) ? undefined : (copies) => { LEAVE_OUT[store.name as keyof typeof LEAVE_OUT](copies, folder); });
+      store.name === "operator-rulings" || (store.name === "tracked-work" && liveVersion < GROUP_IS_REFRESHED_FROM) ? undefined : (copies) => { LEAVE_OUT[store.name as keyof typeof LEAVE_OUT](copies, folder); });
   } finally { live.close(); }
 }
 

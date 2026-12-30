@@ -58,7 +58,7 @@ import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
-import { PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
+import { DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -2232,7 +2232,7 @@ async function composeStartedSidecar(
   updates.resume();
   const receiptChecks = { database: asks.openDatabase, identities: senderIdentity, onError: (error: unknown) => diagnostics(error) };
   const inbox = directorInboxDisposition({
-    path: `${statePath}.director-inbox.sqlite`,
+    path: statePath + DIRECTOR_INBOX_SUFFIX,
     hosted: configuredUplink !== undefined, feed: consumer,
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     attempts: inboxAttempts, onError: error => diagnostics(error),

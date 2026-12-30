@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,12 +11,13 @@ import WebSocket from "ws";
 import {
   DIRECTOR_INBOX_PROTOCOL_VERSION_MIN as version, fleetParentRefFromWire, fleetParentRefKey, directorInboxRequestSchema, LINEAR_WEB_ORIGIN, parseServerMessage,
   type AskOperation, type DirectorGatewayRequestMessage, type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type DirectorReport, type ProviderEndpointsRequest, type ProviderEndpointsResult, type TrackedWorkDirectorRequestMessage,
+  AGENT_MESSAGE_MAX_BYTES, HOST_INBOX_LIMITS, MESSAGE_KEPT_MS,
 } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { directorGatewayDisposition } from "../src/director-gateway.ts";
-import { directorInboxDisposition, type DirectorInboxMessage } from "../src/director-inbox.ts";
+import { directorInboxDisposition, hostInboxStorage, openInbox, type DirectorInboxMessage } from "../src/director-inbox.ts";
 import { directorStartupAsksDisposition } from "../src/director-startup-asks.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { runClientHello } from "../src/handshake/hello.ts";
@@ -42,7 +44,7 @@ type Result = DirectorInboxResultMessage["result"];
 const report = (body: DirectorReport = { ...decision, options: [...decision.options] }, id = randomUUID()) =>
   ({ action: "post", id, body } as const);
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, beforeOpen?: (path: string) => void) {
   const directory = await mkdtemp(join(tmpdir(), "director-inbox-"));
   const hostFeed = new ScriptedFeedSource(host);
   const memberFeed = new ScriptedFeedSource(member);
@@ -59,6 +61,7 @@ async function fixture(context: TestContext) {
   const crews = new Map<string, string>();
   const controller = new FeedLeaseRouterController(feed, new LeaseRegistry({ ttlMs: timeout }), () => undefined, {});
   const inboxPath = join(directory, "inbox.sqlite");
+  beforeOpen?.(inboxPath);
   const failures: unknown[] = [];
   const openInbox = () => directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities: roles,
     asks, crewFor: node => crews.get(node), now: () => new Date(now), onError: error => { failures.push(error); },
@@ -171,6 +174,7 @@ async function fixture(context: TestContext) {
   const endpoints = (operation: DirectorGatewayRequestMessage["operation"] | { op: "remove" }, node = member) =>
     laneRequest(node, { type: "director.gateway.request", operation });
   return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
+    hostInbox: () => inbox.hostInbox,
     postMessage: (message: DirectorInboxMessage) => inbox.postMessage(message),
     postResetNotice: (key: string, text: string) => inbox.postResetNotice(key, host, text),
     findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false) => inbox.findMessage(id, sender, text, question),
@@ -339,7 +343,9 @@ void test("escalation saves one operator ask across retries and reopening", { ti
   const escalate = { action: "escalate", id: post.id } as const;
   const control = new DatabaseSync(inboxPath);
   try {
-    control.exec("CREATE TRIGGER fail_link BEFORE UPDATE ON entries BEGIN SELECT raise(ABORT, 'Link write failed'); END");
+    control.exec(`CREATE TRIGGER fail_link BEFORE UPDATE ON entries
+      WHEN json_extract(NEW.record, '$.askId') IS NOT json_extract(OLD.record, '$.askId')
+      BEGIN SELECT raise(ABORT, 'Link write failed'); END`);
     assert.equal((await request(escalate, "error", member)).code, "unavailable");
     assert.match(String(failures[0]), /Link write failed/u);
     assert.equal((await request({ action: "read" }, "unread", member)).entries[0]?.askId, null);
@@ -476,7 +482,7 @@ void test("a newly designated director does not inherit the previous director's 
   assert.equal((await request({ action: "ack", id: post.id }, "error", member, "other")).code, "not-found");
 });
 
-void test("an unreadable alias table falls back to the live keys and reports the failure", { timeout }, async context => {
+void test("an unreadable alias table refuses director reads and reports the failure", { timeout }, async context => {
   const { request, memberFeed, asks, designation, inboxPath, failures } = await fixture(context);
   const cairnId = randomUUID();
   memberFeed.emit(agentList([boundDirector(cairnId), rawAgent("other")]));
@@ -489,9 +495,9 @@ void test("an unreadable alias table falls back to the live keys and reports the
   } finally {
     control.close();
   }
-  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [post.id]);
+  assert.equal((await request({ action: "read" }, "error", member)).code, "unavailable");
   memberFeed.emit(agentList([boundDirector(cairnId, "session-director-cleared"), rawAgent("other")]));
-  assert.deepEqual(await request({ action: "read" }, "unread", member), { kind: "unread", entries: [], hasMore: false });
+  assert.equal((await request({ action: "read" }, "error", member)).code, "unavailable");
   assert.ok(failures.length > 0);
   assert.match(String(failures.at(-1)), /alias/u);
 });
@@ -711,4 +717,211 @@ void test("a host reset notice uses the same inbox entry after restart", async c
   reopen();
   assert.equal(postResetNotice("codex:reset:post:123", "Codex reset reported by two sources."), true);
   assert.deepEqual(openEntries(), first);
+});
+
+void test("version zero director data survives opening the two-box store", { timeout }, async context => {
+  const old = report();
+  const resetKey = "codex:reset:post:old";
+  const status = { ticket: decision.ticket, whatChanged: "Saved before upgrade", timestamp: now };
+  const directorKey = fleetParentRefKey(fleetParentRefFromWire(director));
+  const { request, inboxPath, postResetNotice } = await fixture(context, path => {
+    const database = new DatabaseSync(path);
+    try {
+      database.exec(readFileSync(new URL("./stores/director-inbox-v0.sql", import.meta.url), "utf8"));
+      database.prepare("INSERT INTO entries (id, director, ask_key, record) VALUES (?, ?, ?, ?)")
+        .run(old.id, directorKey, randomUUID(), JSON.stringify({ id: old.id, director, sender, body: old.body, postedAt: now, acknowledgedAt: null, askId: null }));
+      database.prepare("INSERT INTO snapshots VALUES (?, ?, ?)").run(fleetParentRefKey(fleetParentRefFromWire(sender)), directorKey,
+        JSON.stringify({ sender, body: status }));
+      database.prepare("INSERT INTO host_notices VALUES (?)").run(resetKey);
+    } finally { database.close(); }
+  });
+  assert.equal(postResetNotice(resetKey, "Already announced"), true);
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [old.id]);
+  assert.deepEqual((await request({ action: "status-read" }, "status", member)).snapshots, [{ sender, body: status }]);
+  assert.ok((await request({ action: "escalate", id: old.id }, "entry", member)).entry.askId);
+  assert.equal((await request({ action: "ack", id: old.id }, "entry", member)).entry.acknowledgedAt, now);
+  const database = new DatabaseSync(inboxPath, { readOnly: true });
+  try {
+    assert.equal(database.prepare("PRAGMA user_version").get()?.user_version, 0);
+    assert.equal(database.prepare("SELECT count(*) AS count FROM inbox_receipts").get()?.count, 0);
+  } finally { database.close(); }
+});
+
+async function hostFixture(context: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "host-inbox-"));
+  const path = join(directory, "inbox.sqlite");
+  let db: DatabaseSync | undefined;
+  let at = new Date(now);
+  const errors: unknown[] = [];
+  const database = () => db ??= openInbox(path);
+  const reopen = () => { db?.close(); db = undefined; };
+  const inbox = hostInboxStorage(database, error => { errors.push(error); }, () => at);
+  context.after(async () => { reopen(); await rm(directory, { recursive: true, force: true }); });
+  return { inbox, database, path, errors, reopen, advance: (ms: number) => { at = new Date(at.getTime() + ms); } };
+}
+
+const owner = { ref: director };
+const laneMail = { box: "lanes", priority: "normal", senderName: "writer", senderMachine: host } as const;
+const sendRequest = (text = "A report") => ({ id: randomUUID(), senderRef: sender, written: "--parent", text, question: false });
+const noticeFor = (sequence: number, text = "Turn finished") => ({
+  subjectLaneRef: sender, noticeKind: "turn", completionIdentity: { generation: 1, sequence }, text,
+});
+const storedId = (result: ReturnType<ReturnType<typeof hostInboxStorage>["send"]>): string => {
+  assert.equal(result.kind, "committed");
+  return result.receipt.entryId;
+};
+const hostTarget = (id: string) => ({ store: "orchestrator", id } as const);
+
+void test("inbox commits entry and full send receipt together and retries keep the receipt", async context => {
+  const { inbox, database, reopen } = await hostFixture(context);
+  const message = { ...sendRequest(), urgent: { kind: "live-fault", reason: "Service interrupted" } };
+  database().exec("CREATE TRIGGER refuse_receipt BEFORE INSERT ON inbox_receipts BEGIN SELECT raise(ABORT, 'receipt failed'); END");
+  assert.deepEqual(inbox.send(owner, message, laneMail), { kind: "error", code: "unavailable", detail: "receipt failed" });
+  assert.deepEqual(inbox.openEntries(owner, "lanes"), { kind: "open", entries: [] });
+  database().exec("DROP TRIGGER refuse_receipt");
+  const accepted = inbox.send(owner, message, laneMail);
+  const target = hostTarget(storedId(accepted));
+  assert.deepEqual(inbox.ack(owner, [target]), { kind: "acks", results: [{ target, kind: "acked" }] });
+  reopen();
+  assert.deepEqual(inbox.send({ ref: sender }, message, { ...laneMail, box: "orchestrators" }), accepted);
+  database().prepare("UPDATE inbox_entries SET id = ? WHERE id = ?").run(randomUUID(), target.id);
+  assert.deepEqual(inbox.receipt(message), accepted);
+  for (const changes of [{ text: "Edited" }, { written: "by-name" }, { question: true }, { senderRef: director },
+    { urgent: { ...message.urgent, reason: "Support" } }, { urgent: { ...message.urgent, kind: "operator-waiting" } }]) {
+    assert.deepEqual(inbox.send(owner, { ...message, ...changes }, laneMail), { kind: "error", code: "conflict", detail: "Message ID already used" });
+  }
+  assert.deepEqual(inbox.openEntries(owner, "lanes"), { kind: "open", entries: [] });
+});
+
+void test("a newer turn notice keeps its wait and invalidates stale acknowledgements", async context => {
+  const { inbox, advance, reopen } = await hostFixture(context);
+  const earlier = inbox.upsertNotice(owner, noticeFor(1));
+  assert.equal(earlier.kind, "stored");
+  const stale = hostTarget(earlier.id);
+  inbox.read(owner, "lanes");
+  inbox.setWakeProblem(owner, [stale], "Could not wake");
+  advance(1);
+  const later = inbox.upsertNotice(owner, noticeFor(2, "Latest turn"));
+  assert.equal(later.kind, "stored");
+  assert.notEqual(later.id, earlier.id);
+  assert.equal(inbox.upsertNotice(owner, noticeFor(1)).kind, "replayed");
+  const open = inbox.openEntries(owner, "lanes");
+  assert.equal(open.kind, "open");
+  assert.equal(open.entries.length, 1);
+  const item = open.entries[0]!;
+  assert.equal(item.store, "orchestrator");
+  assert.deepEqual([item.entry.id, item.entry.text, item.entry.postedAt, item.entry.readAt, item.entry.wakeProblem],
+    [later.id, "Latest turn", now, null, null]);
+  const current = hostTarget(later.id);
+  assert.deepEqual(inbox.ack(owner, [stale, current]), { kind: "acks", results: [{ target: stale, kind: "not-found" }, { target: current, kind: "acked" }] });
+  reopen();
+  assert.equal(inbox.upsertNotice(owner, noticeFor(2)).kind, "replayed");
+  assert.equal(inbox.upsertNotice(owner, noticeFor(3)).kind, "stored");
+  assert.equal(inbox.withdrawNotice(owner, noticeFor(3)).kind, "withdrawn");
+  assert.equal(inbox.upsertNotice(owner, noticeFor(3)).kind, "replayed");
+  assert.deepEqual(inbox.openEntries(owner, "lanes"), { kind: "open", entries: [] });
+});
+
+void test("pages count JSON escaping and carry maximum-size mail on a page by itself", async context => {
+  const { inbox } = await hostFixture(context);
+  const oldest = storedId(inbox.send(owner, sendRequest(), laneMail));
+  const large = storedId(inbox.send(owner, sendRequest('"'.repeat(AGENT_MESSAGE_MAX_BYTES)), { ...laneMail, priority: "director" }));
+  const escaped = storedId(inbox.send(owner, sendRequest('"'.repeat(HOST_INBOX_LIMITS.pageBytes / 2)), laneMail));
+  assert.equal(inbox.send(owner, sendRequest("x".repeat(AGENT_MESSAGE_MAX_BYTES + 1)), laneMail).kind, "error");
+  let after: Extract<ReturnType<typeof inbox.read>, { kind: "page" }>["next"];
+  for (const id of [large, oldest, escaped]) {
+    const page = inbox.read(owner, "lanes", after);
+    assert.equal(page.kind, "page");
+    assert.deepEqual(page.entries.map(item => item.entry.id), [id]);
+    after = page.next;
+  }
+  assert.equal(after, undefined);
+  assert.deepEqual(inbox.read(owner, "orchestrators"), { kind: "page", entries: [] });
+});
+
+void test("a full box refuses new mail while a fitting notice can replace its row", async context => {
+  const { inbox } = await hostFixture(context);
+  assert.equal(inbox.upsertNotice(owner, noticeFor(1)).kind, "stored");
+  for (let index = 1; index < HOST_INBOX_LIMITS.boxEntries; index++) storedId(inbox.send(owner, sendRequest(), laneMail));
+  const overflow = sendRequest();
+  assert.equal(inbox.send(owner, overflow, laneMail).kind, "error");
+  assert.deepEqual(inbox.receipt(overflow), { kind: "missing" });
+  assert.equal(inbox.upsertNotice(owner, noticeFor(2)).kind, "stored");
+  const byteOwner = { ref: sender };
+  const quoted = '"'.repeat(AGENT_MESSAGE_MAX_BYTES);
+  for (let index = 0; index < 26; index++) storedId(inbox.send(byteOwner, sendRequest(quoted), laneMail));
+  assert.deepEqual(inbox.send(byteOwner, sendRequest(quoted), laneMail), { kind: "error", code: "inbox-full", detail: "Inbox box is full" });
+});
+
+void test("retention purges old acknowledged mail and receipts while keeping open mail", async context => {
+  const { inbox, database, advance } = await hostFixture(context);
+  const closed = sendRequest(), waiting = sendRequest();
+  const target = hostTarget(storedId(inbox.send(owner, closed, laneMail)));
+  const waitingId = storedId(inbox.send(owner, waiting, laneMail));
+  inbox.ack(owner, [target]);
+  advance(MESSAGE_KEPT_MS);
+  inbox.purge();
+  assert.equal(inbox.receipt(closed).kind, "committed");
+  advance(1);
+  inbox.purge();
+  assert.deepEqual(inbox.receipt(closed), { kind: "missing" });
+  assert.equal(database().prepare("SELECT id FROM inbox_entries WHERE id = ?").get(target.id), undefined);
+  assert.equal(inbox.receipt(waiting).kind, "committed");
+  const open = inbox.openEntries(owner, "lanes");
+  assert.equal(open.kind, "open");
+  assert.deepEqual(open.entries.map(item => item.entry.id), [waitingId]);
+  inbox.ack(owner, [hostTarget(waitingId)]);
+  advance(MESSAGE_KEPT_MS + 1);
+  inbox.purge();
+  storedId(inbox.send(owner, sendRequest(), laneMail));
+  assert.equal(database().prepare("SELECT seq FROM inbox_entries").get()?.seq, 3);
+});
+
+void test("proven aliases merge transitively, including notices under the old keys", async context => {
+  const { inbox } = await hostFixture(context);
+  const bound = cairnDirector(randomUUID());
+  const previous = { ...director, value: JSON.stringify(["claude", "session-previous"]) };
+  const oldOwner = { ref: previous };
+  const oldMail = storedId(inbox.send(oldOwner, sendRequest(), laneMail));
+  assert.equal(inbox.upsertNotice(oldOwner, noticeFor(1)).kind, "stored");
+  const latest = inbox.upsertNotice(owner, noticeFor(2));
+  assert.equal(latest.kind, "stored");
+  inbox.bindAlias({ ref: bound, provenAlias: director });
+  inbox.bindAlias({ ref: director, provenAlias: previous });
+  assert.deepEqual(inbox.holds(bound, previous), { kind: "ownership", same: true });
+  const read = inbox.read({ ref: bound }, "lanes");
+  assert.equal(read.kind, "page");
+  assert.deepEqual(read.entries.map(item => item.entry.id), [oldMail, latest.id]);
+});
+
+void test("unread mail follows a promoted or demoted director by identity", { timeout }, async context => {
+  const { roles, asks, designation, request, hostInbox } = await fixture(context);
+  const legacy = report();
+  await request(legacy, "entry");
+  roles.setRole(director, "orchestrator");
+  const other = { ...director, value: JSON.stringify(["claude", "session-other"]) };
+  designate(asks, designation, other);
+  const demoted = hostInbox().read(owner, "orchestrators");
+  assert.equal(demoted.kind, "page");
+  assert.deepEqual(demoted.entries.map(item => item.entry.id), [legacy.id]);
+  assert.deepEqual(hostInbox().read({ ref: other }, "orchestrators"), { kind: "page", entries: [] });
+  const peerMail = storedId(hostInbox().send(owner, sendRequest(), { ...laneMail, box: "orchestrators" }));
+  designate(asks, designation, director);
+  const promoted = hostInbox().read(owner, "orchestrators");
+  assert.equal(promoted.kind, "page");
+  assert.deepEqual(promoted.entries.map(item => item.entry.id), [legacy.id, peerMail]);
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [legacy.id]);
+});
+
+void test("corrupt and empty inbox files fail closed without being replaced", async context => {
+  const { inbox, path, errors } = await hostFixture(context);
+  for (const bytes of [Buffer.from("not a SQLite file"), Buffer.alloc(0)]) {
+    writeFileSync(path, bytes);
+    const read = inbox.read(owner, "lanes");
+    assert.equal(read.kind, "error");
+    assert.equal(read.code, "unavailable");
+    assert.equal(inbox.send(owner, sendRequest(), laneMail).kind, "error");
+    assert.deepEqual(readFileSync(path), bytes);
+  }
+  assert.equal(errors.length, 4);
 });

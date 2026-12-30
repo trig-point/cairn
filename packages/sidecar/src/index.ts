@@ -60,7 +60,11 @@ export {
   type StartSidecarOptions,
 } from "./sidecar.ts";
 export { createNodeRevocationStateFilesystem, DurableRevocationStore, nodeRevocationStateFilesystem, RevocationStateLockedError, UNNAMED_STATE_HOLDER } from "./connector-uplink/revocation-store.ts";
-export { openInbox } from "./director-inbox.ts";
+export {
+  hostInboxStorage, openInbox,
+  type HostInboxAddress, type HostInboxCursor, type HostInboxItem, type HostInboxNoticeKey,
+  type HostInboxOwner, type HostInboxReceipt, type HostInboxSend,
+} from "./director-inbox.ts";
 export { openAsks, operatorAskDisposition } from "./operator-asks.ts";
 export { reconcileAskImages } from "./sent-images.ts";
 export { existingDatabaseUri } from "./sqlite-uri.ts";

@@ -311,7 +311,11 @@ export * from "./workflow-change-send.ts";
 export * from "./design-decision.ts";
 export * from "./receipt.ts";
 export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
-export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS } from "./director-inbox.ts";
+export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS, DIRECTOR_RESET_NOTICE_SENDER } from "./director-inbox.ts";
+export {
+  HOST_INBOX_LIMITS, inboxJsonBytes, hostInboxEntrySchema,
+  type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type TurnCompletionIdentity,
+} from "./director-inbox.ts";
 export {
   LANE_TEMPLATES_FILE_NAME,
   LANE_TEMPLATES_PATH,
@@ -346,6 +350,7 @@ export {
 export {
   AGENT_MESSAGE_ID_CONFLICT,
   AGENT_MESSAGE_MAX_BYTES,
+  MESSAGE_KEPT_MS,
   agentSendToolInputSchema,
   checkAgentMessageText,
   formatAgentMessageAnswer,

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { MESSAGE_KEPT_MS } from "@cairn/contract";
 import type { fleetParentRefToWire, PromptSender, ServerMessage } from "@cairn/contract";
 import { readCompletionReport } from "@cairn/contract/fleet";
 
@@ -16,8 +17,7 @@ export const MESSAGE_LIFE_MS = 24 * 60 * 60_000;
 export const MESSAGE_ABSENT_MS = 10 * 60_000;
 /** A message older than this says when it was sent. */
 const MESSAGE_DATED_MS = 10 * 60_000;
-/** Longer than anybody repeats an ID. */
-export const MESSAGE_KEPT_MS = 30 * 24 * 60 * 60_000;
+export { MESSAGE_KEPT_MS };
 const NOT_CONFIRMED = "it may or may not have been typed";
 
 type WireRef = ReturnType<typeof fleetParentRefToWire>;
