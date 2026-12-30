@@ -107,15 +107,40 @@ function UpdateOutput({ run }: Readonly<{ run: MachineUpdateRun }>): React.JSX.E
   );
 }
 
+/** Moves focus off a Dismiss button that is about to unmount, so keyboard activation never drops focus to document.body. */
+function moveFocusBeforeDismiss(button: HTMLButtonElement): void {
+  const container = button.closest<HTMLElement>('ul[aria-label="Machine updates"], footer[aria-label="Machine feeds"]');
+  if (container !== null) {
+    const buttons = [...container.querySelectorAll<HTMLButtonElement>('button[data-update-dismiss=""]')];
+    const index = buttons.indexOf(button);
+    const neighbor = index === -1 ? undefined : (buttons[index + 1] ?? buttons[index - 1]);
+    if (neighbor !== undefined) {
+      neighbor.focus();
+      return;
+    }
+  }
+  const fallback = button.closest<HTMLElement>('main, [role="tabpanel"], aside, [role="region"]');
+  if (fallback !== null) {
+    if (!fallback.hasAttribute("tabindex")) fallback.setAttribute("tabindex", "-1");
+    fallback.focus();
+  }
+}
+
 /** The run this browser last saw going on the machine, and when it reached "updated". */
-function useSeenRun(nodeId: string | undefined, run: MachineUpdateRun | undefined): SeenUpdate | undefined {
+function useSeenRun(nodeId: string | undefined, run: MachineUpdateRun | undefined, now: number): SeenUpdate | undefined {
   const see = useSeenUpdates((state) => state.see);
   const markCompleted = useSeenUpdates((state) => state.markCompleted);
   const seen = useSeenUpdates((state) => run === undefined ? undefined : state.seen[run.nodeId]);
   const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
   const going = outcome === "unfinished" || outcome === "waiting" || outcome === "checking";
   const goingRunId = run !== undefined && going ? run.id : undefined;
-  const completedRunId = run !== undefined && outcome === "updated" && seen?.runId === run.id && seen.completedAt === undefined ? run.id : undefined;
+  const completedRunId = run !== undefined
+    && outcome === "updated"
+    && seen?.runId === run.id
+    && seen.dismissed !== true
+    && (seen.completedAt === undefined || seen.completedAt > now)
+    ? run.id
+    : undefined;
   // Never on the mark itself: where storage cannot be written, two updates would rewrite each other's for good.
   useEffect(() => {
     if (goingRunId !== undefined && nodeId !== undefined) see(nodeId, goingRunId);
@@ -158,8 +183,8 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
   const view = useMachineUpdateView();
   const dismiss = useSeenUpdates((state) => state.dismiss);
   const run = view?.runs.find(({ nodeId }) => nodeId === machine.machine);
-  const seen = useSeenRun(machine.machine, run);
   const now = useUpdateExpiryNow(run === undefined ? undefined : [run]);
+  const seen = useSeenRun(machine.machine, run, now);
   const outcome = run === undefined ? undefined : machineUpdateOutcome(run);
   const standing = machineUpdateStanding(machine, run);
   if (standing === undefined) return null;
@@ -182,8 +207,12 @@ export function UpdateCairn({ machine }: Readonly<{ machine: UpdatableMachine }>
         <button
           type="button"
           className="button-quiet pointer-coarse:min-h-[44px]"
+          data-update-dismiss=""
           aria-label={`Dismiss update for ${machine.machineName ?? machine.machine ?? run.nodeId}`}
-          onClick={() => dismiss(run.nodeId, run.id)}
+          onClick={(event) => {
+            moveFocusBeforeDismiss(event.currentTarget);
+            dismiss(run.nodeId, run.id);
+          }}
         >
           Dismiss
         </button>

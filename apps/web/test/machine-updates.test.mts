@@ -431,7 +431,7 @@ void test("a finished update shows its build in success ink, clears on Dismiss a
     await line(page).waitFor({ state: "detached" });
   }, { clock: true, snapshot: updatedSnapshot() });
 
-  // 2. Manual Dismiss on the home page persists across reloads.
+  // 2. Manual keyboard Dismiss on the home page preserves focus off document.body and persists across reloads.
   let savedAfterDismiss: string | null = null;
   await withFleet(async (page) => {
     await listed(page, ran("running"));
@@ -439,8 +439,13 @@ void test("a finished update shows its build in success ink, clears on Dismiss a
     await list.getByText("Updating").waitFor();
     await listed(page, updatedRun);
     await list.getByText("Updated to aaaaaaa").waitFor();
-    await list.getByRole("button", { name: `Dismiss update for ${NODE}`, exact: true }).click();
+    const dismissButton = list.getByRole("button", { name: `Dismiss update for ${NODE}`, exact: true });
+    await dismissButton.focus();
+    await page.keyboard.press("Enter");
     await list.waitFor({ state: "detached" });
+    const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? "");
+    assert.notEqual(activeTag, "", "focus remains on a surviving element");
+    assert.notEqual(activeTag, "BODY", "keyboard dismissal does not drop focus to document.body");
     savedAfterDismiss = await page.evaluate((key) => localStorage.getItem(key), SEEN_KEY);
   }, { route: "/", snapshot: updatedSnapshot() });
   assert.ok(savedAfterDismiss, "dismissal is saved in storage");
@@ -469,7 +474,24 @@ void test("a finished update syncs dismissal and completion from another tab and
     assert.equal(await list.count(), 0);
   }, { route: "/", snapshot: updatedSnapshot() });
 
-  // 2. markCompleted adopts an already-dismissed entry written by another tab.
+  // 2. Cross-tab completion timestamp delivered via storage event re-arms expiry to the earlier completedAt.
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await listed(page, updatedRun);
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    await page.evaluate(([key, node, runId, ttl]) => {
+      const earlier = Date.now() - Number(ttl) + 10_000;
+      const next = JSON.stringify({ [node!]: { runId, completedAt: earlier } });
+      localStorage.setItem(key!, next);
+      window.dispatchEvent(new StorageEvent("storage", { key: key!, newValue: next }));
+    }, [SEEN_KEY, NODE, FIRST, String(UPDATED_NOTICE_TTL_MS)]);
+    await page.clock.fastForward(10_000);
+    await line(page).waitFor({ state: "detached" });
+    assert.equal(await line(page).count(), 0);
+  }, { clock: true, snapshot: updatedSnapshot() });
+
+  // 3. markCompleted adopts an already-dismissed entry written by another tab.
   await withFleet(async (page) => {
     await listed(page, ran("running"));
     const list = page.getByRole("list", { name: "Machine updates" });
@@ -483,14 +505,51 @@ void test("a finished update syncs dismissal and completion from another tab and
     assert.equal(await list.count(), 0);
   }, { route: "/", snapshot: updatedSnapshot() });
 
-  // 3. Under read-only storage, a second machine's update does not overwrite the first machine's in-memory run with stale disk data.
+  // 4. Under read-only storage, a second machine's update and an incoming storage event do not wipe the first machine's unsaved run.
   await withFleet(async (page) => {
     await listed(page, ran("running"));
     await line(page).getByText("Updating").waitFor();
     await listed(page, ran("running"), ran("running", { id: SECOND, nodeId: OTHER }));
     await page.locator('footer[aria-label="Machine feeds"] .fleet-rail__foot-line').filter({ hasText: OTHER }).getByText("Updating").waitFor();
+    await page.evaluate((key) => {
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue: localStorage.getItem(key) }));
+    }, SEEN_KEY);
     await listed(page, updatedRun, ran("running", { id: SECOND, nodeId: OTHER }));
     await line(page).getByText("Updated to aaaaaaa").waitFor();
     assert.equal(await line(page).getByText("Updated to aaaaaaa").count(), 1);
   }, { saved: JSON.stringify({ [NODE]: "old", [OTHER]: "old" }), readOnly: true, snapshot: updatedSnapshot() });
+});
+
+void test("far-future completedAt, backward clock steps, and JSON array storage payloads are bounded safely", async () => {
+  const updatedRun = ran("exited", { exitCode: 0, reportedBuild: WANTED });
+
+  // 1. Far-future completedAt is clamped once on load and expires after UPDATED_NOTICE_TTL_MS without sliding forward.
+  await withFleet(async (page) => {
+    await listed(page, updatedRun);
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    await page.clock.fastForward(UPDATED_NOTICE_TTL_MS);
+    await line(page).waitFor({ state: "detached" });
+    assert.equal(await line(page).count(), 0);
+  }, { clock: true, saved: JSON.stringify({ [NODE]: { runId: FIRST, completedAt: 9_999_999_999_999 } }), snapshot: updatedSnapshot() });
+
+  // 2. Backward clock step causes the initial timer to fire early; [nextExpiry, tick] re-arms for the remaining time.
+  await withFleet(async (page) => {
+    await listed(page, ran("running"));
+    await line(page).getByText("Updating").waitFor();
+    await listed(page, updatedRun);
+    await line(page).getByText("Updated to aaaaaaa").waitFor();
+    const now = await page.evaluate(() => Date.now());
+    await page.clock.setSystemTime(now - 60_000);
+    await page.clock.fastForward(UPDATED_NOTICE_TTL_MS);
+    assert.equal(await line(page).getByText("Updated to aaaaaaa").count(), 1, "still visible when timer fires 60s early");
+    await page.clock.fastForward(60_000);
+    await line(page).waitFor({ state: "detached" });
+    assert.equal(await line(page).count(), 0);
+  }, { clock: true, snapshot: updatedSnapshot() });
+
+  // 3. JSON array payload in localStorage is rejected rather than matching a run.
+  await withFleet(async (page) => {
+    await listed(page, updatedRun);
+    assert.equal(await line(page).count(), 0);
+  }, { saved: JSON.stringify([FIRST]), snapshot: updatedSnapshot() });
 });

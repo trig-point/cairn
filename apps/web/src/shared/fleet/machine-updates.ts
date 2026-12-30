@@ -77,14 +77,14 @@ function normalizeSeenUpdate(entry: unknown, now?: number): SeenUpdate | undefin
   };
 }
 
-function savedSeen(): Seen {
+function savedSeen(now: number = Date.now()): Seen {
   if (typeof window === "undefined") return {};
   try {
     const saved: unknown = JSON.parse(localStorage.getItem(SEEN_KEY) ?? "{}");
     if (typeof saved !== "object" || saved === null || Array.isArray(saved)) return {};
     const normalized = Object.create(null) as Record<string, SeenUpdate>;
     for (const [nodeId, raw] of Object.entries(saved as Record<string, unknown>)) {
-      const entry = normalizeSeenUpdate(raw);
+      const entry = normalizeSeenUpdate(raw, now);
       if (entry !== undefined) normalized[nodeId] = entry;
     }
     return normalized;
@@ -107,10 +107,43 @@ function persistSeen(seen: Seen): void {
   }
 }
 
-/** Merges in-memory and persisted state without letting stale disk data clobber accepted writes when storage is read-only. */
-function readMergedSeen(inMemory: Seen): Seen {
-  const disk = savedSeen();
-  return storageWriteFailed ? { ...disk, ...inMemory } : { ...inMemory, ...disk };
+/**
+ * Reconciles in-memory and persisted state per machine:
+ * - Preserves sticky `dismissed: true` and the earliest `completedAt` for matching runs.
+ * - Keeps unsaved local transitions when `localStorage` writes are failing.
+ */
+function reconcileEntry(
+  localEntry: SeenUpdate | undefined,
+  remoteEntry: SeenUpdate | undefined,
+  preserveLocalUnsaved: boolean,
+  dropMissingRemote: boolean,
+): SeenUpdate | undefined {
+  if (localEntry === undefined) return remoteEntry;
+  if (remoteEntry === undefined) return !dropMissingRemote || preserveLocalUnsaved ? localEntry : undefined;
+  if (localEntry.runId !== remoteEntry.runId) return preserveLocalUnsaved ? localEntry : remoteEntry;
+  const completedAt = localEntry.completedAt !== undefined && remoteEntry.completedAt !== undefined
+    ? Math.min(localEntry.completedAt, remoteEntry.completedAt)
+    : (localEntry.completedAt ?? remoteEntry.completedAt);
+  const dismissed = localEntry.dismissed === true || remoteEntry.dismissed === true ? true : undefined;
+  return {
+    runId: localEntry.runId,
+    ...(completedAt === undefined ? {} : { completedAt }),
+    ...(dismissed === undefined ? {} : { dismissed }),
+  };
+}
+
+function reconcileSeen(local: Seen, remote: Seen, preserveLocalUnsaved: boolean, dropMissingRemote: boolean): Seen {
+  const merged = Object.create(null) as Record<string, SeenUpdate>;
+  for (const nodeId of new Set([...Object.keys(local), ...Object.keys(remote)])) {
+    const next = reconcileEntry(local[nodeId], remote[nodeId], preserveLocalUnsaved, dropMissingRemote);
+    if (next !== undefined) merged[nodeId] = next;
+  }
+  return merged;
+}
+
+function readMergedSeen(inMemory: Seen, now: number = Date.now()): Seen {
+  if (typeof window === "undefined") return inMemory;
+  return reconcileSeen(inMemory, savedSeen(now), storageWriteFailed, false);
 }
 
 function seenEqual(left: Seen, right: Seen): boolean {
@@ -145,9 +178,13 @@ export const useSeenUpdates = create<SeenUpdatesState>()((set, get) => ({
     persistSeen(seen);
   },
   markCompleted(nodeId, runId, completedAt = Date.now()) {
-    const merged = readMergedSeen(get().seen);
+    const merged = readMergedSeen(get().seen, completedAt);
     const existing = merged[nodeId];
-    if (existing?.runId !== runId || existing.completedAt !== undefined || existing.dismissed === true) {
+    if (existing?.runId !== runId || existing.dismissed === true) {
+      if (!seenEqual(get().seen, merged)) set({ seen: merged });
+      return;
+    }
+    if (existing.completedAt !== undefined && existing.completedAt <= completedAt) {
       if (!seenEqual(get().seen, merged)) set({ seen: merged });
       return;
     }
@@ -156,13 +193,13 @@ export const useSeenUpdates = create<SeenUpdatesState>()((set, get) => ({
     persistSeen(seen);
   },
   dismiss(nodeId, runId, now = Date.now()) {
-    const merged = readMergedSeen(get().seen);
+    const merged = readMergedSeen(get().seen, now);
     const existing = merged[nodeId];
     if (existing !== undefined && existing.runId !== runId) {
       if (!seenEqual(get().seen, merged)) set({ seen: merged });
       return;
     }
-    const completedAt = existing?.completedAt ?? now;
+    const completedAt = existing?.completedAt === undefined ? now : Math.min(existing.completedAt, now);
     const seen = { ...merged, [nodeId]: { runId, completedAt, dismissed: true as const } };
     set({ seen });
     persistSeen(seen);
@@ -172,9 +209,9 @@ export const useSeenUpdates = create<SeenUpdatesState>()((set, get) => ({
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key !== SEEN_KEY && event.key !== null) return;
-    storageWriteFailed = false;
-    const next = savedSeen();
-    if (!seenEqual(useSeenUpdates.getState().seen, next)) {
+    const current = useSeenUpdates.getState().seen;
+    const next = reconcileSeen(current, savedSeen(Date.now()), storageWriteFailed, true);
+    if (!seenEqual(current, next)) {
       useSeenUpdates.setState({ seen: next });
     }
   });
@@ -196,7 +233,7 @@ export function isUpdateShown(
   now: number = Date.now(),
 ): boolean {
   if (machineUpdateOutcome(run) !== "updated") return true;
-  const entry = normalizeSeenUpdate(seen, now);
+  const entry = normalizeSeenUpdate(seen);
   if (entry === undefined || entry.runId !== run.id) return false;
   if (entry.dismissed === true) return false;
   if (entry.completedAt !== undefined && now - entry.completedAt >= UPDATED_NOTICE_TTL_MS) return false;
@@ -213,7 +250,7 @@ function nextUpdateExpiry(
   let earliest: number | undefined;
   for (const run of runs) {
     if (machineUpdateOutcome(run) !== "updated") continue;
-    const entry = normalizeSeenUpdate(seen[run.nodeId], now);
+    const entry = normalizeSeenUpdate(seen[run.nodeId]);
     if (entry === undefined || entry.runId !== run.id || entry.dismissed === true || entry.completedAt === undefined) continue;
     const expiresAt = entry.completedAt + UPDATED_NOTICE_TTL_MS;
     if (expiresAt <= now) continue;
