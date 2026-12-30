@@ -216,3 +216,20 @@ void test("the Windows vault file moves with the Node mover and keeps its prior 
     assert.equal(await readFile(file, "utf8"), "next");
   }
 });
+
+
+void test("the vault publication check refuses both Keychain and Windows writes before replacing a value", async () => {
+  const refusal = new Error("Person check expired");
+  const check = () => { throw refusal; };
+  const fake = fakeOperations("darwin");
+  const keychain = githubAppsVault(freshState(), fake.operations)!;
+  await keychain.write("prior");
+  await assert.rejects(keychain.write("[]", check), error => error === refusal);
+  assert.equal(await keychain.read(), "prior");
+
+  const file = join(freshState(), "apps.dpapi");
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, "prior");
+  await assert.rejects(replaceVaultFile(file, "replacement", nodeConfigWriteOperations, { check }), error => error === refusal);
+  assert.equal(await readFile(file, "utf8"), "prior");
+});

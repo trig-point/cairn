@@ -140,6 +140,9 @@
     {"kind":"auth","match":"path","pattern":"packages/connector/src/local-socket.ts","reason":"Checks or carries keys","addedOn":"2026-12-27"},
     {"kind":"auth","match":"path","pattern":"packages/sidecar/src/linear-webhook.ts","reason":"Checks or carries keys","addedOn":"2026-12-27"},
     {"kind":"auth","match":"path","pattern":"packages/connector/src/yo-adapter/request-policy.ts","reason":"Checks or carries keys","addedOn":"2026-12-27"},
-    {"kind":"concurrency","match":"name","pattern":"launchd*","reason":"Starts and stops the host's service","addedOn":"2026-12-27","notUnder":["apps/web/"]}
+    {"kind":"concurrency","match":"name","pattern":"launchd*","reason":"Starts and stops the host's service","addedOn":"2026-12-27","notUnder":["apps/web/"]},
+    {"kind":"permission","match":"path","pattern":"packages/host-service/src/windows-powershell.ts","reason":"Runs Windows PowerShell commands at the host execution boundary","addedOn":"2026-12-30"},
+    {"kind":"permission","match":"path","pattern":"packages/host-service/src/native-file.ts","reason":"Runs Windows PowerShell and native file operations at the host execution boundary","addedOn":"2026-12-30"},
+    {"kind":"permission","match":"path","pattern":"packages/host-service/src/pane-check.ts","reason":"Verifies caller pane ownership at the agent execution boundary","addedOn":"2026-12-30"}
   ]
 }

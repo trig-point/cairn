@@ -10,16 +10,19 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PERSON_CHECK_LATCH_FILE_NAME, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WAIT_MS, PERSON_CHECK_WEB_LATCH_PREFIX, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
 import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, MERGE_READINESS_ANSWERS_TABLE, unlistedHostState } from "@cairn/contract/host-state-list";
 import { takeReservationLock } from "@cairn/critic-harness";
-import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
+import { buildHostInstallConfig, buildInstallConfig, resolveInstallLockPath } from "@cairn/contract/install-config";
+import { HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "@cairn/contract/config-values";
+import { recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import { readRunningInstall, tryTakeRunLock } from "@cairn/host-service";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
-import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openPersonCheckStore, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { WebSocket } from "ws";
 import { registeredAgents, runHostStateCommand } from "../src/host-state-command.ts";
 import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
@@ -71,9 +74,9 @@ function layout(root: string) {
 }
 
 /** A store as a hard stop leaves it: its table and row are only in the WAL. */
-function leaveInWal(path: string): void {
+function leaveInWal(path: string, extraSql = ""): void {
   const database = new DatabaseSync(path);
-  database.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE kept (words TEXT); INSERT INTO kept VALUES ('old')");
+  database.exec(`PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE kept (words TEXT); INSERT INTO kept VALUES ('old'); ${extraSql}`);
   const files = [path, `${path}-wal`].map((each) => [each, readFileSync(each)] as const);
   database.close();
   for (const [each, bytes] of files) writeFileSync(each, bytes);
@@ -95,7 +98,11 @@ function makeFiles(root: string): string {
   openOperatorRulings(paths.fleetStatePath).close();
   openInbox(live("director-inbox")).close();
   upgradeLaneAttempts(live("lane-attempts"));
-  for (const { name, kind } of HOST_STATE) if (kind === "sqlite" && !existsSync(live(name))) leaveInWal(live(name));
+  for (const { name, kind } of HOST_STATE) {
+    if (kind === "sqlite" && !existsSync(live(name))) {
+      leaveInWal(live(name), name === "review-history" ? "CREATE TABLE store_meta (key TEXT, value TEXT); INSERT INTO store_meta VALUES ('schema_revision', '5')" : "");
+    }
+  }
   return root;
 }
 const template = makeFiles(mkdtempSync(join(tmpdir(), "host-state-template-")));
@@ -814,6 +821,65 @@ cases.push(suite.test("a first restore can go on over everything entered after t
     [[], [], "old", "new", "cairn-old", []]);
 }));
 
+cases.push(suite.test("host-state leaves scoped markers on disk and disarms a restored pending web key", async context => {
+  const { live, folder, host, lines } = smallHost(context, ["local-person-check"]);
+  const path = live("local-person-check");
+  const relyingParties = ["localhost", "loopback"];
+  const empty = { version: 1, everActive: false, keys: [], events: [] };
+  const activatesAt = Date.now() + PERSON_CHECK_WAIT_MS;
+  const latches = [];
+  const web = new Map<string, typeof empty & { pending: object }>();
+  for (const rpId of relyingParties) {
+    const digest = createHash("sha256").update(rpId).digest();
+    latches.push(join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + digest.toString("hex")));
+    web.set(digest.toString("base64url"), { ...empty, pending: {
+      key: { id: "key", rpId, publicKey: "key", counter: 0 }, activatesAt,
+    } });
+  }
+  const [pendingLatch, activeLatch] = latches as [string, string];
+  const lookalike = join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + "notes");
+  const directory = join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + "d".repeat(64));
+  mkdirSync(directory);
+  writeFileSync(lookalike, "user note");
+  writeFileSync(path, JSON.stringify({ ...empty, web: Object.fromEntries(web) }));
+  writeFileSync(pendingLatch, String(activatesAt));
+  writeFileSync(activeLatch, "");
+  assert.equal(await saveHostState(host, folder), 0, lines.join("\n"));
+  const unlisted = unlistedHostState(host.paths.roots).map((path) => normalize(path));
+  assert.ok(unlisted.includes(lookalike));
+  assert.ok(unlisted.includes(directory));
+  for (const latch of latches) assert.ok(!unlisted.includes(latch));
+  assert.ok(!readdirSync(folder, { recursive: true }).some(name => String(name).includes(PERSON_CHECK_WEB_LATCH_PREFIX)));
+  rmSync(path);
+  assert.equal(await restoreHostState(host, folder), 0, lines.join("\n"));
+  assert.equal(existsSync(pendingLatch), false);
+  assert.equal(readFileSync(activeLatch, "utf8"), "");
+  const after = () => activatesAt + 1;
+  const check = (state: { pending?: unknown; everActive: boolean }) => Promise.resolve([state.pending, state.everActive]);
+  assert.deepEqual(await openPersonCheckStore(path, after, undefined, relyingParties[0])(check), [undefined, false]);
+  await assert.rejects(openPersonCheckStore(path, after, undefined, relyingParties[1])(check), { name: "DamagedPersonCheckFile" });
+}));
+
+cases.push(suite.test("host-state restore preserves an expired web key latch from a pending backup", async context => {
+  const { live, folder, host, lines } = smallHost(context, ["local-person-check"]);
+  const path = live("local-person-check");
+  const rpId = "localhost";
+  const digest = createHash("sha256").update(rpId).digest();
+  const latch = join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + digest.toString("hex"));
+  const activatesAt = Date.now();
+  const empty = { version: 1, everActive: false, keys: [], events: [] };
+  const pending = { key: { id: "key", rpId, publicKey: "key", counter: 0 }, activatesAt };
+  writeFileSync(path, JSON.stringify({ ...empty, web: { [digest.toString("base64url")]: { ...empty, pending } } }));
+  writeFileSync(latch, String(activatesAt));
+  const open = (now: number) => openPersonCheckStore(path, () => now, undefined, rpId);
+  assert.deepEqual(await open(activatesAt - 1)(state => Promise.resolve(state.pending)), pending);
+  assert.equal(await saveHostState(host, folder), 0, lines.join("\n"));
+  rmSync(path);
+  assert.equal(await restoreHostState(host, folder), 0, lines.join("\n"));
+  assert.equal(readFileSync(latch, "utf8"), String(activatesAt));
+  await assert.rejects(open(activatesAt)(() => assert.fail("expired latch allowed a write")), { name: "DamagedPersonCheckFile" });
+}));
+
 cases.push(suite.test("restore puts back a missing person check file and keeps a present one", async (context) => {
   const each = smallHost(context, ["local-person-check"]), { live, folder, host: saved, lines, link: release } = each;
   const path = live("local-person-check"), latch = join(dirname(path), PERSON_CHECK_LATCH_FILE_NAME);
@@ -1211,7 +1277,7 @@ cases.push(suite.test("a failed save whose folder cannot be removed says both", 
 cases.push(suite.test("the review history is saved only when this build changes its schema", async (context) => {
   for (const historyChangedFrom of [["5"], ["2"], []]) {
     const { live, folder, host: saved } = host(context);
-    run(live("review-history"), "CREATE TABLE store_meta (key TEXT, value TEXT); INSERT INTO store_meta VALUES ('schema_revision', '5')");
+    run(live("review-history"), "DELETE FROM store_meta; INSERT INTO store_meta VALUES ('schema_revision', '5')");
     assert.equal(await saveHostState({ ...saved, historyChangedFrom }, folder), 0);
     assert.equal(existsSync(join(folder, "review-history")), historyChangedFrom.includes("5"));
     assert.equal(await restoreHostState(saved, folder), 0);
@@ -1478,3 +1544,42 @@ cases.push(suite.test("the command follows the config's own places and the relea
 
 await Promise.all(cases);
 }));
+
+void test("Windows host-state restore refuses after a move checks the locks", async (context) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-restore-move-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const environment = { HOME: root, USERPROFILE: root, XDG_STATE_HOME: join(root, "state"), XDG_CONFIG_HOME: join(root, "config") };
+  await recordOpenMove({ role: "gateways", machine: "next", previousMachine: "old", by: "operator", how: "button" }, environment);
+  assert.equal(await readRunningInstall(environment, "darwin"), undefined);
+  const lines: string[] = [];
+  const print = (line: string) => lines.push(line);
+  assert.equal(await runHostStateCommand(["restore", join(root, "missing")], { environment, platform: "win32", repositoryRoot: root, warn: print, print }), HOST_STATE_RESTORE_WAIT_EXIT_CODE);
+  assert.match(lines.join("\n"), /Gateways are moving to next/u);
+  assert.equal(await readRunningInstall(environment, "darwin"), undefined);
+});
+
+void test("Windows check-restore confirms admission and distinguishes busy and unreadable locks", async (context) => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "cairn-check-restore-")));
+  context.after(() => rmSync(root, { recursive: true, force: true }));
+  const environment = { HOME: root, USERPROFILE: root, XDG_STATE_HOME: join(root, "state"), XDG_CONFIG_HOME: join(root, "config") };
+  const lines: string[] = [], print = (line: string) => { lines.push(line); };
+  const check = () => runHostStateCommand(["check-restore", join(root, "missing")], { environment, platform: "win32", repositoryRoot: root, print, warn: print });
+  assert.equal(await check(), 0);
+  assert.deepEqual(lines.splice(0), [HOST_STATE_RESTORE_READY]);
+  const path = resolveInstallLockPath(environment);
+  const held = await tryTakeRunLock(path);
+  assert.equal(held.kind, "held");
+  try {
+    assert.equal(await check(), HOST_STATE_RESTORE_WAIT_EXIT_CODE);
+    assert.match(lines.join("\n"), /Cannot lock the Windows host-state restore/u);
+  } finally { held.lock.release(); }
+  rmSync(path);
+  mkdirSync(path, { mode: 0o700 });
+  assert.equal(await check(), 1);
+  rmSync(path, { recursive: true });
+  await recordOpenMove({ role: "gateways", machine: "next", previousMachine: "old", by: "operator", how: "button" }, environment);
+  assert.equal(await check(), HOST_STATE_RESTORE_WAIT_EXIT_CODE);
+  assert.match(lines.join("\n"), /Gateways are moving to next/u);
+  writeFileSync(resolveHostRecordPaths(environment).recordPath, "{");
+  assert.equal(await check(), 1);
+});

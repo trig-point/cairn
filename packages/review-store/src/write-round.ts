@@ -1,4 +1,5 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
+import { normalizeAskedEffort } from "./round/format.ts";
 import type { projectValidatedReviewRound } from "./round/projection.ts";
 
 type Projection = Extract<ReturnType<typeof projectValidatedReviewRound>, { ok: true }>;
@@ -50,8 +51,8 @@ function insertSeats(database: DatabaseSync, { round, roundKey: key, events }: P
   const insertSeat = database.prepare(`INSERT INTO review_seat
     (round_key, seat_id, outcome_status, verdict, attribution, inspected_json, usage_json, cost_usd,
       started_at, duration_ms, duration_source, timed_out, has_inspected_scope, charges_model_quality,
-      in_model_hit_rate, excluded_from_integrity, charges_harness)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      in_model_hit_rate, excluded_from_integrity, charges_harness, asked_effort)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   for (const census of round.census) {
     const event = events.find((candidate) => candidate.component === `critic:${census.seatId}`);
     const score = event?.detail?.score;
@@ -63,7 +64,7 @@ function insertSeats(database: DatabaseSync, { round, roundKey: key, events }: P
       usage === null ? null : JSON.stringify(usage), cost, census.startedAt ?? null, census.durationMs ?? null,
       census.durationSource ?? null, census.timedOut === undefined ? null : Number(census.timedOut),
       Number(census.inspected.length > 0), Number(score.chargesModelQuality), Number(score.inModelHitRate),
-      Number(score.excludedFromIntegrity), Number(score.chargesHarness),
+      Number(score.excludedFromIntegrity), Number(score.chargesHarness), normalizeAskedEffort(census.askedEffort),
     );
   }
 }

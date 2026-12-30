@@ -180,15 +180,19 @@ export const endMoveByHand = (environment: ConfigEnvironment = process.env): str
   `If that move is over, connect this machine to the host, or set its outcome in ${resolveHostRecordPaths(environment).recordPath} to done if the new machine took over, or went-back if it did not. Remove receiverKey from that entry.`;
 
 /** Why no install or update may begin on this machine, in one line, or undefined: a move is open here, or nobody can tell. */
-export async function readInstallMoveRefusal(environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+export async function readInstallMoveRefusal(environment: ConfigEnvironment = process.env, options: { throwIfUnreadable?: boolean } = {}): Promise<string | undefined> {
   let move: HostRecordEntry | undefined;
   try { move = await readRunningMove(environment); } catch (error) {
-    if (!(error instanceof UnreadableHostFile)) throw error;
+    if (!(error instanceof UnreadableHostFile) || options.throwIfUnreadable) throw error;
     return error.message;
   }
   const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
   const isOpen = journal.kind === "run" && journal.run.end === null;
-  if (journal.kind === "unreadable") return `Can't read ${journal.path}: ${journal.cause}. See: cairn role-move status`;
+  if (journal.kind === "unreadable") {
+    const error = new UnreadableHostFile(journal.path, journal.cause);
+    if (options.throwIfUnreadable) throw error;
+    return `${error.message}. See: cairn role-move status`;
+  }
   if (move !== undefined) return movingLine(move, isOpen ? undefined : endMoveByHand(environment));
   return isOpen ? `The move ${journal.run.id} isn't over. See: cairn role-move status` : undefined;
 }

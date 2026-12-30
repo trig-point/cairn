@@ -187,6 +187,14 @@ so in **Set role**, with the time, and you change it there.
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
 
+### The director closes a crew agent
+
+`director_agent_stop` closes a lane or orchestrator in the named director's crews. It reports
+whether the agent left the roster and which processes, if any, survived. The tool checks its own
+pane locally. The host authenticates the machine and checks the supplied pane against the named
+director and the target's crew. On a shared MCP server, use the command it shows from the director's
+own pane. [Stopping an agent and ending its lease](session-lease.md)
+
 ### The director keeps an agent's terminal at one size
 
 With the MCP tool `director_pane_size` the director can have an agent's terminal stay at 120 columns by
@@ -787,3 +795,18 @@ full SHA. Use that SHA to find the matching versioned release, or the file `cair
   With one, each low disk sends one alert with the machine's name and its free space. The next alert
   for that disk comes only after its free space rises to 10 percent above the limit. An unread disk
   neither sends an alert nor ends one.
+
+
+### Device confirmation
+
+Cairn shows what you are confirming before asking for your device key.
+This applies to saving provider keys, changing agent document approval,
+lifting or taking back stops, switching start stops on or off, connecting
+or removing GitHub apps, and changing or ending design decisions. Returning from GitHub uses
+the confirmation you already gave. Keeping a design decision takes no
+device check.
+
+Local hosts use a key for their own page. On a host with a web address, its
+first key works at that host name 24 hours after registration. Until it
+activates, you can continue with your sign-in alone. See
+[Operator access](install/operator-access.md#confirm-guarded-changes).

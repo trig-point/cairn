@@ -10,6 +10,7 @@ import { isWindowsAgyInstall } from "./windows-agy-install.ts";
 import { userInfo } from "node:os";
 import { isAbsolute, posix } from "node:path";
 import type { ProcessTableRead, ProcessTableRow } from "./process-table.ts";
+import { windowsMuseIdentity } from "./process-table-rows.ts";
 
 export type CaptureAgentKind = import("@cairn/contract").SupportedAgentKind | "unknown";
 export type IdentityPlatform = "mac" | "windows" | "other";
@@ -382,7 +383,7 @@ function isLauncher(process: ForegroundProcess, kind: CaptureAgentKind, platform
 function hasAgentEntry(kind: CaptureAgentKind, platform: IdentityPlatform): boolean {
   return (kind === "claude" && (platform === "mac" || platform === "windows"))
     || (kind === "codex" && platform === "mac")
-    || (kind === "muse" && platform === "mac")
+    || (kind === "muse" && (platform === "mac" || platform === "windows"))
     || (kind === "gemini" && (platform === "mac" || platform === "windows"));
 }
 
@@ -401,6 +402,11 @@ function identifyAgent(
   }
   if (!hasAgentEntry(kind, platform) && !(kind === "gemini" && verifiedGeminiPid !== undefined)) {
     return { kind: "unknown", reason: "no-agent-entry" };
+  }
+  if (kind === "muse" && platform === "windows") {
+    const identity = windowsMuseIdentity(rowsByPid.values(), shellPid);
+    if (identity?.kind !== "identified") return identity ?? { kind: "unknown", reason: "no-match" };
+    return members.has(identity.pid) ? { kind: "identified", pid: identity.pid } : { kind: "unknown", reason: "outside-tree" };
   }
   // Herdr's foreground entry may carry no executable path (Claude, or agy started by name); ps still names the shell's child.
   const childName = platform === "mac" ? { claude: "claude", gemini: "agy" }[kind as string] : undefined;

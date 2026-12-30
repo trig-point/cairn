@@ -132,7 +132,7 @@ import { collectPublication, systemCollectorDependencies } from "./corpus/public
 import { CorpusPublicationReporter } from "./corpus/publication-reporter.ts";
 import { PublicationJobReader } from "./corpus/publication-job.ts";
 import { processTablePlatformFor, readPosixProcessStartedAtMs } from "./process-table.ts";
-import { readWindowsProcessStartedAtMs } from "./windows-process-end.ts";
+import { readWindowsProcessStartedAtMs, readWindowsProcessTable } from "./windows-process-end.ts";
 import { ActiveRunReader, activeRunDirectory } from "./active-runs.ts";
 import { claudeSessionStatusReaderFor, type ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import { AgentProcessReader } from "./agent-process-reader.ts";
@@ -438,11 +438,13 @@ export function reviewJudge(openCodexRoute: Parameters<typeof createCodexJudge>[
 function createAgentProcessReader(
   platform: ReturnType<typeof processTablePlatformFor>,
   readProcessInfo: (paneId: string) => Promise<unknown>,
-  readers: Readonly<Record<"windows" | "posix", ConstructorParameters<typeof AgentProcessReader>[0]["readStartedAtMs"]>>,
+  readers: Readonly<Record<"windows" | "posix", ConstructorParameters<typeof AgentProcessReader>[0]["readStartedAtMs"]>>
+    & Pick<ConstructorParameters<typeof AgentProcessReader>[0], "readWindowsMuseTable">,
   onDiagnostic: (message: string, error?: unknown) => void,
 ): AgentProcessReader | undefined {
   return platform === undefined ? undefined : new AgentProcessReader({
     readProcessInfo, readStartedAtMs: platform === "windows" ? readers.windows : readers.posix, onDiagnostic,
+    ...(platform === "windows" && readers.readWindowsMuseTable !== undefined ? { readWindowsMuseTable: readers.readWindowsMuseTable } : {}),
   });
 }
 
@@ -461,6 +463,7 @@ export async function buildConnector(
   shutdown = new ShutdownBudget(undefined, (error) => writeDiagnostic("connector shutdown failed", error)),
   runtime: Readonly<{
     agentCli?: CodexCatalogRunnerOptions;
+    readHarnessVersion?: ConstructorParameters<typeof HarnessProbe>[0]["readVersion"];
     corpusApprovalAccessKeySet?: AccessVerifierOptions["keySet"];
     keepaliveTimer?: UplinkTimer;
     stopReviewGateway?: () => void | Promise<void>;
@@ -475,7 +478,7 @@ export async function buildConnector(
     onDiagnostic?: (message: string, error?: unknown) => void;
   }> = {},
 ): Promise<FleetConnector> {
-  const { agentCli, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute, onMoveQuestion, onMoveDisconnect,
+  const { agentCli, readHarnessVersion, corpusApprovalAccessKeySet, stopReviewGateway, windowsGitHubReady, githubRelayRoute, onMoveQuestion, onMoveDisconnect,
     reviewAdmissionService = installedReviewAdmissionService,
     verifyClaudeResume = verifyMemberClaudeResume,
     prepareClaudeResume = prepareMemberClaudeResume,
@@ -596,7 +599,7 @@ export async function buildConnector(
     releaseBuild: readReleaseBuild(dirname(fileURLToPath(import.meta.url)), onDiagnostic),
     ...harnessHomes(connectorConfig.transcript, process.env, homedir()),
     routeSources: () => routeSourcesFrom(launchRouteTable, gatewayPorts),
-    readVersion: (kind, signal) => readAgentVersion(kind, { ...serviceProbeOptions, signal, shareLookup: true }),
+    readVersion: readHarnessVersion ?? ((kind, signal) => readAgentVersion(kind, { ...serviceProbeOptions, signal, shareLookup: true })),
     serviceEnvironment: environment,
     windowsHarnessPort,
     requestPaneProbe: () => { environmentProbe.refreshSoon(); },
@@ -666,6 +669,12 @@ export async function buildConnector(
   };
   const processTablePlatform = processTablePlatformFor(process.platform);
   const processReader = createAgentProcessReader(processTablePlatform, readPaneProcessInfo, {
+    readWindowsMuseTable: async () => {
+      const table = await readWindowsProcessTable(config.input.daemonCallDeadlineMilliseconds,
+        connectorConfig.uplink.processTableMaxBufferBytes, new AbortController().signal, { museCommandLines: true });
+      if (table.kind === "failed") throw new Error(table.detail);
+      return table.rows;
+    },
     windows: async (pid, bounds) => await readWindowsProcessStartedAtMs(pid,
       Math.min(config.input.daemonCallDeadlineMilliseconds, bounds?.timeoutMs ?? Infinity), bounds?.signal),
     posix: async (pid, bounds) => await readPosixProcessStartedAtMs({
@@ -896,7 +905,7 @@ export async function buildConnector(
     directoryListing: createConnectorDirectoryListing(config, credential.nodeId),
     ...publication.options,
     providerUsage: { sources: getLocalProviderUsage(config), readers: heldUsageReaders(
-      { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader() }, () => modelGateway?.held() !== undefined) },
+      { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader({ resetAccountKeyPath: join(connectorConfig.paths.stateRoot, "codex-limits.account-key"), onDiagnostic }) }, () => modelGateway?.held() !== undefined) },
     ...(corpusReader === undefined ? {} : { corpusReader }),
     ...(corpusInbox === undefined ? {} : { corpusInbox }),
     ...await canonicalApprovalOptions(config, corpusInbox !== undefined, credential.nodeId, environment, corpusApprovalAccessKeySet, onDiagnostic),
@@ -912,6 +921,7 @@ export async function buildConnector(
     launchModels: () => launchModelProbe.current(),
     codexModelEfforts: () => launchModelProbe.codexEfforts(),
     readLaunchModels: () => launchModelProbe.reading(),
+    museCatalogRead: () => launchModelProbe.museCatalogRead(),
     stopLaunchModels: () => launchModelProbe.stop(),
     agentCliPresence: () => agentCliPresence.current(),
     probeAgentCliPresence: (kind) => agentCliPresence.probe(kind),
@@ -1095,9 +1105,9 @@ function withGatewayCa(report: (() => string | undefined) | undefined): Readonly
   return report === undefined ? {} : { gatewayCa: report };
 }
 
-// A Mac only, until somebody has seen Muse hold its registry file elsewhere: an unread row raises a false ask.
 function readMuseSessions(): MuseSessions | undefined {
-  return hasMuseProofReader(process.platform) ? new MuseSessions() : undefined;
+  return process.platform === "win32" || hasMuseProofReader(process.platform)
+    ? new MuseSessions(undefined, undefined, process.platform) : undefined;
 }
 
 function museDaemonClient(muse: MuseSessions | undefined, options: ConstructorParameters<typeof HerdrDaemonClient>[0]): HerdrDaemonClient {

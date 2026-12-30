@@ -1,6 +1,6 @@
 import { quote, runScript, type ToolRunner } from "@cairn/host-service";
 import type { ProcessStatusActionResult, ReReadProcessRow } from "@cairn/contract/fleet";
-import { WINDOWS_PROCESS_TABLE_ROWS, type ProcessTableRead } from "./process-table.ts";
+import { windowsProcessTableRows, type ProcessTableRead } from "./process-table.ts";
 import { parseWindowsProcessTable, windowsStartTime } from "./process-table-rows.ts";
 
 export type WindowsProcessIdentity = Readonly<{ pid: number; startedAtMs: number }>;
@@ -109,7 +109,7 @@ Emit @{ status = 'done'; rows = $rows }
 
 // A cold shell start can consume the capture budget before CIM starts.
 export async function readWindowsProcessTable(
-  timeoutMs: number, maxBufferBytes: number, signal: AbortSignal,
+  timeoutMs: number, maxBufferBytes: number, signal: AbortSignal, options?: { museCommandLines?: boolean },
 ): Promise<ProcessTableRead> {
   if (!Number.isFinite(timeoutMs) || timeoutMs < 1) {
     return { kind: "failed", reason: "timeout", detail: "no time left to read the process table", durationMs: 0 };
@@ -121,7 +121,7 @@ export async function readWindowsProcessTable(
   let dispatchedAtMs: number | undefined;
   const outcome = await runScript(undefined, "read-process-table",
     `$queryClock = [Diagnostics.Stopwatch]::StartNew()
-${WINDOWS_PROCESS_TABLE_ROWS}
+${windowsProcessTableRows(options?.museCommandLines)}
 $queryClock.Stop()
 Emit @{ status = 'done'; queryMs = $queryClock.Elapsed.TotalMilliseconds; table = (ConvertTo-Json -InputObject $rows -Compress -Depth 2) }`,
     (timing) => {

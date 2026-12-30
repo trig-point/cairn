@@ -12,12 +12,221 @@ import type { AgentIdentityStoreRead } from "../src/agent-identities.ts";
 import { readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
 import { museTuple } from "../src/muse-session-stamp.ts";
 import { createMuseSessionSync, museBack, museConversations, museInFront, MuseSessions } from "../src/muse-sessions.ts";
+import { windowsStartTime } from "../src/process-table-rows.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support/await-with-deadline.mts";
 
 const FIRST = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
 const SECOND = "01a2b7ac-9104-7b20-8901-1bdac5ecd239";
 const posix = { skip: process.platform === "win32", timeout: timeoutMs };
 const lsofPath = existsSync("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "/usr/bin/lsof";
+
+void test("Windows Muse withdraws action proof and clears only after consecutive empty scans", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const dataHome = await mkdtemp(join(tmpdir(), "muse-windows-sync-"));
+  context.after(async () => await rm(dataHome, { recursive: true, force: true }));
+  let now = 0;
+  const muse = new MuseSessions(() => true, dataHome, "win32", () => now);
+  const birth = "2026-12-30T05:43:13.4369460Z";
+  const startedAtMs = windowsStartTime(birth)!;
+  const raw = { agent: "muse", agent_status: "idle" as const, pane_id: "w1:p1", terminal_id: "t1", workspace_id: "w1" };
+  const pane = { paneId: raw.pane_id, terminalId: raw.terminal_id };
+  let reads = 0;
+  let refreshes = 0;
+  let active: readonly string[] = [FIRST];
+  let foregroundDelay = 0;
+  let foreground: { entered: () => void; wait: Promise<void> } | undefined;
+  const diagnostics: string[] = [];
+  let scanOutcome: "success" | "skipped" | "failed" = "success";
+  let replacement = false;
+  const gate: { pending?: Promise<void> } = {};
+  let scanDelay = 0;
+  for (const id of [FIRST, SECOND]) {
+    const folder = join(dataHome, "muse", "sessions", "2026", "12", "30", id);
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "session.jsonl"), JSON.stringify({
+      stream: { kind: "session", id }, sequence: 6, record_type: "event", payload_type: "session.started",
+    }) + "\n");
+  }
+  const sync = createMuseSessionSync(muse, {
+    dataHome,
+    read: method => Promise.resolve(method === "pane.get" ? { pane: raw } : { process_info: { shell_pid: 10 } }),
+    startedAt: async () => {
+      foreground?.entered();
+      await foreground?.wait;
+      now += foregroundDelay;
+      return replacement ? startedAtMs + 1 : startedAtMs;
+    },
+    refresh: () => { refreshes += 1; },
+    onDiagnostic: message => { diagnostics.push(message); },
+    windowsTable: async () => {
+      reads += 1;
+      await gate.pending;
+      return [
+        { kind: "valid", pid: 10, parentPid: 1, basename: "pwsh.exe", startedAtMs: startedAtMs - 1_000, state: undefined },
+        { kind: "valid", pid: 11, parentPid: 10, basename: "muse-bin-1.5.5-R11585.1.exe", startedAtMs, state: undefined },
+      ];
+    },
+    windowsReader: (_pids, folder) => {
+      now += scanDelay;
+      if (scanOutcome === "skipped") return Promise.resolve("skipped");
+      return Promise.resolve(scanOutcome === "failed" ? { failure: { step: "presence", message: "expired" } }
+        : { answer: { rows: [{ Pid: 11, Started: birth, Paths: active.map(id => join(folder, "2026", "12", "30", id, ".session.lock")) }] } });
+    },
+  });
+  const event = { event: "agent.list" as const, agents: [raw] };
+  const shown = () => (muse.shown(event) as typeof event & { agents: Array<{ agent_session?: unknown }> }).agents[0]?.agent_session;
+  const observe = () => sync.observe([{ ...pane, session: muse.conversation(pane.terminalId) }]);
+  const recheck = () => { now += 2_000; return observe(); };
+  const answer = () => (muse.answer("agent.get", { agent: raw }).agent as typeof raw & { agent_session?: unknown }).agent_session;
+  await observe();
+  assert.deepEqual(shown(), museTuple(FIRST));
+  assert.deepEqual(answer(), museTuple(FIRST));
+  scanOutcome = "skipped";
+  await recheck();
+  assert.equal(answer(), undefined, "a skipped scan withdraws action proof");
+  assert.deepEqual(shown(), museTuple(FIRST), "a skipped scan keeps the displayed binding");
+  scanOutcome = "failed";
+  await recheck();
+  assert.deepEqual(shown(), museTuple(FIRST));
+  assert.equal(answer(), undefined, "an unreadable scan withdraws the last fresh answer");
+  await recheck();
+  assert.equal(diagnostics.filter(message => message === "Muse presence files not read.").length, 1);
+  scanOutcome = "success";
+  await recheck();
+  assert.deepEqual(answer(), museTuple(FIRST));
+  active = [FIRST, SECOND];
+  await recheck();
+  assert.deepEqual(shown(), museTuple(FIRST), "two main locks leave the proven binding intact");
+  assert.equal(answer(), undefined, "two main locks withdraw the conversation from action checks");
+  active = [FIRST];
+  await recheck();
+  assert.deepEqual(answer(), museTuple(FIRST), "a confirmed single lock restores the answer");
+  active = [SECOND];
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  foreground = { entered: entered.resolve, wait: release.promise };
+  replacement = true;
+  const change = recheck();
+  await entered.promise;
+  try {
+    assert.equal(answer(), undefined, "the old action proof is gone before foreground confirmation finishes");
+    assert.deepEqual(shown(), museTuple(FIRST));
+  } finally {
+    release.resolve();
+    await change;
+    foreground = undefined;
+  }
+  assert.deepEqual(shown(), museTuple(FIRST), "a replaced process could not confirm the new binding");
+  replacement = false;
+  foregroundDelay = 10_001;
+  await recheck();
+  foregroundDelay = 0;
+  assert.deepEqual(shown(), museTuple(SECOND));
+  assert.equal(answer(), undefined, "a scan can age out before the foreground recheck lets it publish");
+  await recheck();
+  assert.deepEqual(answer(), museTuple(SECOND));
+  active = [];
+  await recheck();
+  assert.deepEqual(shown(), museTuple(SECOND), "one empty reading cannot clear a displayed conversation");
+  assert.equal(answer(), undefined);
+  scanOutcome = "skipped";
+  await recheck();
+  scanOutcome = "success";
+  for (let count = 0; count < 4; count += 1) {
+    await recheck();
+    assert.deepEqual(shown(), museTuple(SECOND), "a skipped scan breaks the empty streak");
+  }
+  scanDelay = 2_001;
+  await recheck();
+  scanDelay = 0;
+  assert.equal(shown(), null);
+  assert.equal(answer(), null);
+  const idle = { reads, refreshes };
+  await Promise.all([observe(), observe(), observe()]);
+  assert.deepEqual({ reads, refreshes }, idle);
+  scanOutcome = "skipped";
+  await recheck();
+  assert.equal(answer(), undefined);
+  assert.equal(shown(), null);
+  scanOutcome = "success";
+  await recheck();
+  assert.equal(answer(), null, "the same already proven empty process needs no new streak");
+  const paused = Promise.withResolvers<void>();
+  gate.pending = paused.promise;
+  active = [FIRST];
+  const oldPass = recheck();
+  const concurrent = observe();
+  assert.equal(oldPass, concurrent, "a list during the recheck shares the in-flight pass");
+  sync.reset();
+  muse.resetWindowsFeed();
+  paused.resolve();
+  await oldPass;
+  assert.equal(shown(), undefined, "the old feed cannot publish after reconnect");
+});
+
+void test("Windows Muse publishes healthy panes when another pane read or recheck fails", {
+  skip: process.platform !== "win32",
+}, async context => {
+  const dataHome = await mkdtemp(join(tmpdir(), "muse-windows-pane-failure-"));
+  context.after(async () => await rm(dataHome, { recursive: true, force: true }));
+  for (const id of [FIRST, SECOND]) {
+    const folder = join(dataHome, "muse", "sessions", "2026", "12", "30", id);
+    await mkdir(folder, { recursive: true });
+    await writeFile(join(folder, "session.jsonl"), JSON.stringify({ stream: { id }, payload_type: "session.started" }) + "\n");
+  }
+  const started = "2026-12-30T05:43:13.4369460Z";
+  const birth = windowsStartTime(started)!;
+  let now = 0;
+  const brokenReads: ("initial" | "recheck")[] = [];
+  let brokenPhase: "initial" | "recheck" = "initial";
+  let diagnostics = 0;
+  const muse = new MuseSessions(() => true, dataHome, "win32", () => now);
+  const panes = [{ paneId: "broken", terminalId: "first" }, { paneId: "healthy", terminalId: "second" }];
+  const sync = createMuseSessionSync(muse, {
+    dataHome,
+    read: (method, { pane_id: paneId }) => {
+      const broken = paneId === "broken";
+      if (method === "pane.get") {
+        if (broken) {
+          brokenReads.push(brokenPhase);
+          if (brokenPhase === "initial" || brokenReads.length === 3) return Promise.reject(new Error("pane closed"));
+        }
+        return Promise.resolve({ pane: { terminal_id: broken ? "first" : "second", workspace_id: "w1" } });
+      }
+      return Promise.resolve({ process_info: { shell_pid: broken ? 10 : 20 } });
+    },
+    startedAt: () => Promise.resolve(birth),
+    refresh: () => undefined,
+    onDiagnostic: () => { diagnostics += 1; },
+    windowsTable: () => Promise.resolve([10, 11, 20, 21].map(pid => ({
+      kind: "valid", pid, parentPid: pid % 10 === 0 ? 1 : pid - 1,
+      basename: pid % 10 === 0 ? "pwsh.exe" : "muse-bin-1.5.5.exe",
+      startedAtMs: pid % 10 === 0 ? birth - 1_000 : birth, state: undefined,
+    }))),
+    windowsReader: (pids, folder) => Promise.resolve({ answer: { rows: pids.map(Pid => ({
+      Pid, Started: started, Paths: [join(folder, "2026", "12", "30", brokenPhase === "initial" ? FIRST : SECOND, ".session.lock")],
+    })) } }),
+  });
+  const observe = () => sync.observe(panes.map(pane => ({ ...pane, session: muse.conversation(pane.terminalId) })));
+  const shown = (terminalId: string) => {
+    const agent = { agent: "muse", terminal_id: terminalId, pane_id: terminalId, workspace_id: "w1", agent_status: "idle" as const };
+    const event = muse.shown({ event: "agent.list", agents: [agent] });
+    assert.equal(event.event, "agent.list");
+    return event.agents[0]?.agent_session;
+  };
+  await observe();
+  assert.deepEqual(shown("second"), museTuple(FIRST), "a failed initial pane read leaves the healthy binding publishable");
+  assert.equal(shown("first"), undefined);
+
+  brokenPhase = "recheck";
+  now += 2_000;
+  await observe();
+  assert.deepEqual(shown("second"), museTuple(SECOND), "a failed foreground recheck leaves the healthy switch publishable");
+  assert.equal(shown("first"), undefined);
+  assert.deepEqual(brokenReads, ["initial", "recheck", "recheck"]);
+  assert.equal(diagnostics, 1, "both failures are logged once for this pane in a feed generation");
+});
 
 /** A real Muse data folder, with this process standing for the Muse in one pane. */
 async function world(context: test.TestContext, useProcFixture = false) {
@@ -215,11 +424,11 @@ void test("a row loses its conversation when its Muse leaves the front, dies or 
   await look();
   state.inFront = false;
   await look();
-  assert.equal(listed().agent_session, undefined, "suspended");
+  assert.equal(listed().agent_session, null, "suspended");
   state.inFront = true;
   await look();
   state.dead = true;
-  assert.equal(listed().agent_session, undefined, "killed, its file stays");
+  assert.equal(listed().agent_session, null, "killed, its file stays");
   assert.equal(single(), undefined);
 });
 
@@ -249,12 +458,14 @@ void test("a Muse record binds and attaches only where Muse is read", { timeout:
   const event = { event: "agent.list" as const, agents: [{ agent: "muse", agent_status: "idle" as const, pane_id: "w1:p1",
     terminal_id: "term-1", workspace_id: "w1", tab_id: "t1", focused: false, cwd: "/srv/work", agent_session: museTuple(FIRST) }] };
   const view = { panes: [{ paneId: "w1:p1", terminalId: "term-1" }], run: undefined, counts: { since: new Map() }, nowMs: 0 };
-  const stamp = (museRead: boolean) => stampFeedEvent(event, store, "default", undefined, view, undefined, museRead);
+  const stamp = (museRead: boolean, windows = false) => stampFeedEvent(event, store, "default", undefined, view, undefined, museRead, windows);
   const status = (stamped: ReturnType<typeof stamp>) => stamped.event.event === "agent.list"
     ? stamped.event.agents[0]?.cairn_agent_id_status : undefined;
   assert.equal(status(stamp(true)), "bound");
   assert.deepEqual(stamp(true).attachments, [{ cairnAgentId: store.records[0]?.cairnAgentId,
     attached: { cwd: "/srv/work", working: false } }]);
+  assert.equal(status(stamp(true, true)), "bound");
+  assert.deepEqual(stamp(true, true).attachments.filter((update) => "attached" in update), []);
   assert.equal(status(stamp(false)), "none");
 });
 
@@ -266,7 +477,7 @@ void test("another process in front, or a terminal without a Muse, takes the con
   trust.state.pid = 99_999_999;
   trust.state.startedAtMs = undefined;
   await trust.look();
-  assert.equal(trust.listed().agent_session, undefined);
+  assert.equal(trust.listed().agent_session, null);
   const gone = await world(context);
   await gone.enter(FIRST);
   await gone.look();

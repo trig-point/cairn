@@ -13,6 +13,7 @@ import { digest, type InstallRecord } from "../src/host-install-record.ts";
 import { handoffLaunchd } from "../src/member-handoff-launchd.ts";
 import { handoffDeadline, prepareHandoffCa, probeMemberQualification, waitForHandoff } from "../src/member-handoff-readiness.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
+import { readRunningInstall } from "@cairn/host-service";
 import { adoptedMemberConfig, handoffAnswersIdentity, handoffSavedAnswers, runMemberHandoff, underHandoffLocks } from "../src/member-handoff.ts";
 import type { CairnConfigInput } from "@cairn/contract/config";
 import { prepareAdoptedMemberRecord } from "../src/adopted-member-record.ts";
@@ -60,14 +61,10 @@ void test("a handoff looks at the move under both locks and runs only while none
   const environment = { HOME: root };
   const setup = resolveSetupLockPath(environment), install = resolveInstallLockPath(environment);
   const isBusy = async (path: string) => { const attempt = await tryTakeRunLock(path); if (attempt.kind === "held") attempt.lock.release(); return attempt.kind === "busy"; };
-  const handoff = (recovering = false) => underHandoffLocks(environment, install, async (checkForMove) => {
-    if (!recovering) await checkForMove();
-    return Promise.all([setup, install].map(isBusy));
-  });
+  const handoff = () => underHandoffLocks(environment, install, () => Promise.all([setup, install].map(isBusy)));
   assert.deepEqual(await handoff(), [true, true]);
   const move = await recordOpenMove({ role: "gateways", machine: "studio", previousMachine: "desk", by: "operator", how: "button" }, environment);
   await assert.rejects(handoff(), { message: `Gateways are moving to studio. ${endMoveByHand(environment)}` });
-  assert.deepEqual(await handoff(true), [true, true]);
   const attempt = await tryTakeRunLock(install);
   assert.ok(attempt.kind === "held", "the refused handoff gave its locks back");
   attempt.lock.release();
@@ -177,6 +174,20 @@ void test("an unsafe install record does not block recovery from the journal", {
   await writeFile(paths.recordPath, "{}", { mode: 0o644 });
   await writeFile(memberHandoffPath({ HOME: state.root }), "{}");
   await assert.rejects(runMemberHandoff(handoffRequest(state.root)), /Invalid handoff journal/u);
+});
+
+void test("setup connector handoff recovery refuses after a move checks the locks", { skip: process.platform !== "darwin" }, async (context) => {
+  const { root } = await fixture();
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const journal = memberHandoffPath(environment);
+  await mkdir(dirname(journal), { recursive: true, mode: 0o700 });
+  await writeFile(journal, "{}");
+  await recordOpenMove({ role: "gateways", machine: "next", previousMachine: "old", by: "operator", how: "button" }, environment);
+  assert.equal(await readRunningInstall(environment), undefined);
+  await assert.rejects(runMemberHandoff(handoffRequest(root)), /Gateways are moving to next/u);
+  assert.equal(await readFile(journal, "utf8"), "{}");
+  assert.equal(await readRunningInstall(environment), undefined);
 });
 
 void test("a journal without its copy path refuses instead of crashing", { skip: process.platform !== "darwin" }, async (context) => {

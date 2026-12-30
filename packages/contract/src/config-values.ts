@@ -127,3 +127,6 @@ export const WEBHOOK_LISTENER_LIMITS = Object.freeze({
 export const HERDR_MANUAL_RESUME_EXIT_CODE = 5;
 /** `cairn install --role host` saw a host input change after `--check` or could not complete the comparison, and stopped before changing Cairn's files or tasks. */
 export const HOST_STATE_CHANGED_EXIT_CODE = 6;
+
+export const HOST_STATE_RESTORE_WAIT_EXIT_CODE = 7;
+export const HOST_STATE_RESTORE_READY = "Host-state restore can begin";

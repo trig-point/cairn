@@ -1354,6 +1354,7 @@ export const operatorAskRequestSchema = zod.object({
     "attachments": zod.array(zod.object({
       "data": zod.string().min(1),
     }).strip()).min(1).optional(),
+    "personProof": zod.string().regex(new RegExp("^[\\s\\S]{1,4096}$", "u")).optional(),
   }).strict(), zod.object({
     "action": zod.literal("retry"),
     "id": zod.string().regex(new RegExp("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", "u")),
@@ -1682,6 +1683,7 @@ export const usageGetSchema = zod.object({
   "version": zod.number().int().min(1).max(2147483647),
   "limits": zod.literal(true).optional(),
   "resetNews": zod.literal(true).optional(),
+  "museResetNews": zod.literal(true).optional(),
 }).strip();
 export const usageSnapshotSchema = zod.object({
   "type": zod.literal("usage.snapshot"),
@@ -3145,6 +3147,7 @@ export const agentKillSchema = zod.object({
   "takeover": zod.boolean().optional(),
   "callerPaneId": zod.string().min(1).optional(),
   "withLanesLeft": zod.boolean().optional(),
+  "callerScope": zod.literal("crew").optional(),
 }).strip();
 export const agentParentSetSchema = zod.object({
   "type": zod.literal("agent.parent.set"),

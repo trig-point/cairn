@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -9,6 +9,9 @@ import type { RetryClock } from "@cairn/contract/connect-retry";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
+import { resolveInstallLockPath, resolveSetupLockPath } from "@cairn/contract/install-config";
+import { withMoveRestartLocks } from "../src/running-install.ts";
+import { tryTakeRunLock } from "../src/run-lock.ts";
 import type { ProgramStep } from "../src/program-run.ts";
 
 const ENTRY = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button" } as const;
@@ -45,6 +48,7 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
     const real = localRecordCopy(machine, home(machine));
     // A machine is lost only once the program is at work; before that the move would not begin.
     const reach = () => { if (state.offline === machine && log.length > 0) throw new MachineNotReached(`${machine} not reached`); };
+    const installing = () => state.installing === `${machine}?` ? Promise.reject(new Error("no answer")) : Promise.resolve(state.installing === machine ? "cairn install" : undefined);
     return { machine, read: async () => { reach(); if (state.lostAfterAnswer === machine) state.offline = machine; return real.read(); },
       save: async (target, reference) => {
         reach();
@@ -57,7 +61,12 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
         }
         if (machine === names.new) state.installing ??= state.installsAfterOpen;
       },
-      installing: () => state.installing === `${machine}?` ? Promise.reject(new Error("no answer")) : Promise.resolve(state.installing === machine ? "cairn install" : undefined) };
+      installing,
+      async withRestartLocks(start) {
+        const running = await installing();
+        if (running !== undefined) throw new Error(`${running} is running.`);
+        await start();
+      } };
   };
   const step = (name: string): ProgramStep => {
     let isDone = false;
@@ -469,7 +478,7 @@ void test("the way back starts the old side only if it doesn't run and nothing i
   assert.equal(await lost.start(), "again");
   assert.partialDeepStrictEqual(await lost.waitsFor(), { step: "start-old-again", reason: "Waiting for old: old not reached" });
   lost.parts.isOldRunning = isOldRunning;
-  for (const [installing, reason] of [["old", "cairn install is running on old."], ["old?", "Can't tell whether Cairn is being installed on old: no answer"]] as const) {
+  for (const [installing, reason] of [["old", "Waiting for old: cairn install is running."], ["old?", "Waiting for old: no answer"]] as const) {
     lost.state.installing = installing;
     assert.equal(await lost.start(), "again", installing);
     assert.partialDeepStrictEqual(await lost.waitsFor(), { step: "start-old-again", reason });
@@ -478,6 +487,78 @@ void test("the way back starts the old side only if it doesn't run and nothing i
   lost.state.installing = "new";
   assert.equal(await lost.start(), "went-back");
   assert.deepEqual(lost.log.slice(-2), ["start old again", "undo prepare"]);
+});
+
+void test("the old side keeps both install locks until it is ready again", async (context) => {
+  const home = await machines(context);
+  const made = await move(home, OF_HOST, { role: "host", failing: "copy" });
+  const environment = home("old");
+  const old = localRecordCopy("old", environment);
+  const parts = { ...made.parts, copies: { ...made.parts.copies, old, host: old } };
+  const entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+  const goingBack = continueRoleMove({ ...parts, startOldAgain: async () => {
+    entered.resolve();
+    await ready.promise;
+  } }, { environment: made.environment, clock: quietClock });
+  try {
+    await Promise.race([entered.promise, goingBack.then(result => assert.fail(result))]);
+    assert.equal(await outcomeOf(old, parts.reference), "went-back");
+    for (const path of [resolveInstallLockPath(environment), resolveSetupLockPath(environment)]) {
+      const attempt = await tryTakeRunLock(path);
+      if (attempt.kind === "held") attempt.lock.release();
+      assert.equal(attempt.kind, "busy");
+    }
+  } finally { ready.resolve(); }
+  assert.equal(await goingBack, "went-back");
+  assert.equal(await old.installing(), undefined);
+});
+
+void test("unreadable restart locks or update state leave the old side pending and name its machine", async (context) => {
+  for (const failure of ["lock", "update"] as const) {
+    const home = await machines(context);
+    const made = await move(home, OF_HOST, { role: "host", failing: "copy" });
+    const environment = home("old");
+    const old = localRecordCopy("old", environment);
+    const path = resolveInstallLockPath(environment);
+    const parts = { ...made.parts, copies: { ...made.parts.copies, old: {
+      ...made.parts.copies.old,
+      withRestartLocks: failure === "lock" ? old.withRestartLocks! : (start: () => Promise<void>) =>
+        withMoveRestartLocks(environment, start, "win32", () => Promise.reject(new Error("Cannot read the update task."))),
+    } } };
+    if (failure === "lock") {
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await mkdir(path, { mode: 0o700 });
+      if (process.platform !== "win32") assert.equal((await stat(dirname(path))).mode & 0o777, 0o700);
+    }
+    assert.equal(await continueRoleMove(parts, { environment: made.environment, clock: quietClock }), "again");
+    const reason = (await made.waitsFor())?.reason ?? "";
+    assert.match(reason, failure === "lock" ? /^Waiting for old: .*run-lock-failed/u : /^Waiting for old: Cannot read the update task/u);
+    assert.ok(!made.log.includes("start old again"));
+  }
+});
+
+void test("a move names handoff recovery or restore holding a lock after the records open", async (context) => {
+  for (const [resolve, command] of [[resolveSetupLockPath, "connector handoff recovery"], [resolveInstallLockPath, "Windows host-state restore"]] as const) {
+    const home = await machines(context);
+    const made = await move(home, THREE);
+    const copies = made.parts.copies;
+    const next = localRecordCopy("new", home("new"));
+    let release: (() => void) | undefined;
+    const save: RecordCopy["save"] = async (target, reference) => {
+      await next.save(target, reference);
+      if (await outcomeOf(next, reference) !== "open") return;
+      const attempt = await tryTakeRunLock(resolve(home("new")), command);
+      assert.equal(attempt.kind, "held");
+      release = attempt.lock.release;
+    };
+    try {
+      assert.equal(await continueRoleMove({ ...made.parts, copies: { ...copies, new: { ...next, save } } },
+        { environment: made.environment, clock: quietClock }), "went-back");
+      const reading = await readProgramRun("role-move", made.environment);
+      assert.equal(reading.kind === "run" && reading.run.reason, `${command} is running on new.`);
+      assert.ok(!made.log.includes("stop"));
+    } finally { release?.(); }
+  }
 });
 
 void test("another move that still runs in the host's record opens nothing", async (context) => {

@@ -3,7 +3,7 @@ import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
 import { HOST_MOVE_VIEW_FILE_NAME } from "./host-move.ts";
-import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME } from "./person-check.ts";
+import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WEB_LATCH_PREFIX, isPersonCheckWebLatchFile, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_LOCK_FILE_NAME } from "./person-check.ts";
 import { LANE_MODEL_SETTINGS_CACHE_PREFIX, LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
@@ -154,8 +154,9 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
   Object.entries(places).flatMap(([root, paths]) => paths.map((path) => ({ root: root as PlaceRoot, path, why })));
 
 /** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
-export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string }>[] = [
+export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string; matchFile?: (name: string) => boolean }>[] = [
   ...leftAlone("Records that a person-check key has been active on this host.", { state: [PERSON_CHECK_LATCH_FILE_NAME] }),
+  { root: "state", path: `${PERSON_CHECK_WEB_LATCH_PREFIX}*`, why: "Records when a web key takes effect.", matchFile: isPersonCheckWebLatchFile },
   ...leftAlone("A key recovery permit tied to a live sign-in code.", { state: [PERSON_CHECK_RECOVERY_FILE_NAME, `${PERSON_CHECK_RECOVERY_LOCK_FILE_NAME}*`] }),
   // review-round-overrides is owned by packages/connector/src/review-round-destination.ts.
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"], account: ["review-round-overrides"] }),
@@ -241,10 +242,10 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
 /** Cairn's own folders. The others are Herdr's or a person's, so an unknown name there says nothing. */
 const OWN_FOLDERS: readonly PlaceRoot[] = ["state", "account", "connector", "config", "publisher", "notify", "launcher", "commands", "home"];
 
-type FolderReader = (folder: string) => readonly Readonly<{ name: string; folder: boolean }>[];
+type FolderReader = (folder: string) => readonly Readonly<{ name: string; folder: boolean; file?: boolean }>[];
 
 const readFolder: FolderReader = (folder) => {
-  try { return readdirSync(folder, { withFileTypes: true }).map((entry) => ({ name: entry.name, folder: entry.isDirectory() })); }
+  try { return readdirSync(folder, { withFileTypes: true }).map((entry) => ({ name: entry.name, folder: entry.isDirectory(), file: entry.isFile() })); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
@@ -260,7 +261,7 @@ export const LEFT_BY_A_RESTORE = "\\.(?:original|restore|changed-\\d+(?:-wal|-sh
 
 /** What Cairn's folders hold that is on neither list. `home` is read only when it is given. A folder is opened only on the way to a listed path. */
 export function unlistedHostState(roots: HostStateRoots, read: FolderReader = readFolder): string[] {
-  const listed: RegExp[] = [], above = new Set<string>(), found: string[] = [], opened = new Set<string>();
+  const listed: RegExp[] = [], filesOnly: { at: string; check: (name: string) => boolean }[] = [], above = new Set<string>(), found: string[] = [], opened = new Set<string>();
   const add = (root: PlaceRoot, path: string, end?: string): void => {
     const at = roots[root];
     if (at === undefined) return;
@@ -269,7 +270,11 @@ export function unlistedHostState(roots: HostStateRoots, read: FolderReader = re
     names.split("/").forEach((_name, index, all) => { above.add(all.slice(0, index).join("/")); });
   };
   for (const { root, path, also = [], kind } of HOST_STATE) for (const each of [path, ...also]) add(root, each, `${kind === "sqlite" ? "(?:-wal|-shm|-journal)?" : ""}(?:${LEFT_BY_A_RESTORE})?`);
-  for (const { root, path } of HOST_STATE_LEFT_ALONE) add(root, path);
+  for (const { root, path, matchFile } of HOST_STATE_LEFT_ALONE) {
+    const at = roots[root];
+    if (matchFile === undefined) add(root, path);
+    else if (at !== undefined) filesOnly.push({ at: plain(at), check: matchFile });
+  }
   const leads = [...above].map((path) => matcher(path));
   const open = (folder: string, prefix = ""): void => {
     if (opened.has(folder.toLowerCase())) return;
@@ -278,6 +283,7 @@ export function unlistedHostState(roots: HostStateRoots, read: FolderReader = re
       if (!entry.name.startsWith(prefix)) continue;
       const path = `${folder}/${entry.name}`;
       if (listed.some((expression) => expression.test(path))) continue;
+      if ((entry.file ?? !entry.folder) && filesOnly.some(({ at, check }) => folder === at && check(entry.name))) continue;
       if (entry.folder && leads.some((expression) => expression.test(path))) open(path);
       else found.push(path);
     }

@@ -2333,6 +2333,8 @@ type ConnectorHeartbeatFrame = Readonly<{
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityUpdate;
   providerUsageProbe?: ProviderUsageProbe;
+  resetAccountIds?: true;
+  museCatalogWithdrawn?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;
   laneCredentials?: LaneCredentials;
@@ -2370,6 +2372,7 @@ type ConnectorHeartbeatAckFrame = Readonly<{
   reviewCapacitySupported?: true;
   reviewCapacityReceipt?: ReviewCapacityReceipt;
   providerUsage?: ProviderUsageEcho;
+  resetAccountIds?: true;
 }>;
 
 export type ConnectorFenceFrame = Readonly<{
@@ -2565,6 +2568,8 @@ export function serializeHeartbeat(heartbeat: Readonly<{
   reviewCapacityProbe?: true;
   reviewCapacity?: ReviewCapacityWireSample;
   providerUsageProbe?: ProviderUsageProbe;
+  museCatalogWithdrawn?: true;
+  resetAccountIds?: true;
   corpusHelper?: CorpusHelperReading;
   gatewayHealth?: GatewayHealth;
   laneCredentials?: LaneCredentials;
@@ -6371,6 +6376,14 @@ function heartbeatReviewFields(
   return reviewCapacity === undefined ? {} : { reviewCapacity };
 }
 
+function museCatalogWithdrawalField(value: unknown): { museCatalogWithdrawn?: true } {
+  return value === true ? { museCatalogWithdrawn: true } : {};
+}
+
+function resetAccountIdsField(value: unknown): { resetAccountIds?: true } {
+  return value === true ? { resetAccountIds: true } : {};
+}
+
 function heartbeatUsageFields(raw: unknown): Pick<ConnectorHeartbeatFrame, "providerUsageProbe"> {
   const providerUsageProbe = parseProviderUsageProbe(raw);
   return providerUsageProbe === undefined ? {} : { providerUsageProbe };
@@ -6448,6 +6461,8 @@ function parseHeartbeatFrame(
     ...heartbeatSignInPairRequest(record.signInPairRequest, options.onLaunchStatusDropped),
     ...heartbeatReviewFields(record, nonce, options.onLaunchStatusDropped),
     ...heartbeatUsageFields(record.providerUsageProbe),
+    ...museCatalogWithdrawalField(record.museCatalogWithdrawn),
+    ...resetAccountIdsField(record.resetAccountIds),
     nonce,
     sentAtMilliseconds: requiredNonNegativeInteger(record, "sentAtMilliseconds"),
     ...launchModels,
@@ -6643,6 +6658,7 @@ function parseHeartbeatAckFrame(record: Record<string, unknown>, onDropped?: Lau
   if (record.endedMove !== undefined && endedMove === undefined) onDropped?.(["endedMove: invalid move outcome"]);
   return {
     type: "connector.heartbeat.ack",
+    ...resetAccountIdsField(record.resetAccountIds),
     ...(endedMove === undefined ? {} : { endedMove }),
     ...(record.moveQuestion === true ? { moveQuestion: true } : {}),
     nonce,

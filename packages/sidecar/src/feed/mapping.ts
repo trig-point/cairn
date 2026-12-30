@@ -7,6 +7,7 @@ import {
   AGENT_REPORT_MODEL_PATTERN,
   UNRECORDED_LAUNCH_VALUE,
   type AgentParentLink,
+  type AgentRole,
   type AgentStateMessage,
   type FleetParentRef,
   type SupportedAgentKind,
@@ -214,11 +215,11 @@ function launchObservations(
   };
 }
 
-function roleField(
+export function roleField(
   snapshot: RawAgentSnapshot,
   sessionId: string | null,
   mappingContext: SnapshotMappingContext | undefined,
-): Pick<AgentStateMessage, "role"> {
+): Readonly<{ role?: AgentRole }> {
   const lookup = mappingContext?.roleForRef;
   if (mappingContext === undefined || lookup === undefined) return snapshot.role === undefined ? {} : { role: snapshot.role };
   const sessionIdentity = { nodeId: mappingContext.nodeId, agentKind: agentKindForSnapshot(snapshot), sessionId };

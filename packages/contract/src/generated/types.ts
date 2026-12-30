@@ -1181,6 +1181,7 @@ export type OperatorAskRequestMessage = {
     attachments?: Array<{
       data: string;
     }> | undefined;
+    personProof?: string | undefined;
   } | {
     action: "retry";
     id: string;
@@ -1519,6 +1520,7 @@ export type UsageGetMessage = {
   version: number;
   limits?: true | undefined;
   resetNews?: true | undefined;
+  museResetNews?: true | undefined;
 };
 
 export type UsageSnapshotMessage = {
@@ -3029,6 +3031,7 @@ export type AgentKillMessage = {
   takeover?: boolean | undefined;
   callerPaneId?: string | undefined;
   withLanesLeft?: boolean | undefined;
+  callerScope?: "crew" | undefined;
 };
 
 export type AgentParentSetMessage = {

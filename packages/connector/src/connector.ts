@@ -123,7 +123,7 @@ import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
 import { museSessionLaunchReader, resolveMuseHome } from "./muse-session-launch.ts";
 import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
-import { createMuseSessionSync, museBack, museBackProcess, museConversations, type MuseSessions } from "./muse-sessions.ts";
+import { createMuseSessionSync, hasMuseProofReader, museBack, museBackProcess, museConversations, MuseDaemonClient, type MuseSessions } from "./muse-sessions.ts";
 import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
@@ -419,6 +419,7 @@ export type FleetConnectorOptions = Readonly<{
   codexModelEfforts?: () => CodexModelEfforts | undefined;
   /** Reads the current Gemini catalog for negotiated heartbeats without refreshing it. */
   readLaunchModels?: () => LaunchModels;
+  museCatalogRead?: () => boolean;
   stopLaunchModels?: () => void;
   agentCliPresence?: () => AgentCliPresence | undefined;
   probeAgentCliPresence?: ActionExecutorOptions["probeAgentCliPresence"];
@@ -674,6 +675,7 @@ export class FleetConnector {
   private readonly dispatchRoster: DispatchRosterReader | undefined;
   private readonly laneTickets: LaneTicketReader | undefined;
   private controlLink: OwnedSocket | undefined;
+  private museCatalogLink: OwnedSocket | undefined;
   private memberLaunchRead: MemberLaunchRead | undefined;
   private readonly reviewHistory: ReviewHistoryClient;
   private readonly localReviewJudge: LocalReviewJudge;
@@ -1325,11 +1327,12 @@ export class FleetConnector {
       : { kind, durationMs, reason: table.reason, detail: table.reason };
   }
 
-  private async readPaneShellTable(): Promise<ProcessTableRead> {
+  private async readPaneShellTable(signal: AbortSignal = this.localReviewStop.signal): Promise<ProcessTableRead> {
     const port = this.options.processTable;
     if (port === undefined) return { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 };
     if (port.read !== undefined) return await port.read(PANE_SHELL_TABLE_TIMEOUT_MS);
-    return await readWindowsProcessTable(PANE_SHELL_TABLE_TIMEOUT_MS, port.maxBufferBytes, this.localReviewStop.signal);
+    return await readWindowsProcessTable(PANE_SHELL_TABLE_TIMEOUT_MS, port.maxBufferBytes,
+      AbortSignal.any([signal, this.localReviewStop.signal]));
   }
 
   /**
@@ -1861,7 +1864,7 @@ export class FleetConnector {
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
           ...(laneCalibration === undefined ? {} : { laneCalibration }),
-          ...(currentControl ? { machineLoad: sampleLoad(), ...this.corpusToolsField() } : {}),
+          ...(currentControl ? { resetAccountIds: true as const, machineLoad: sampleLoad(), ...this.corpusToolsField() } : {}),
           ...(token !== undefined && token === this.activeControlToken ? this.slashCommandField() : {}),
           ...(reviewCanPublish ? reviewCapacity?.fields(nonce) : undefined),
           ...usage?.fields(nonce, sentAt),
@@ -1941,7 +1944,7 @@ export class FleetConnector {
         if (matched === true && frame.moveQuestion === true) this.options.recordedMove?.asked?.();
         this.reconcileAgentProfile(link);
         if (matched === true) reviewCapacity?.acknowledge(frame);
-        if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);
+        if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage, frame.resetAccountIds === true);
         if (matched === true && this.ownsSignInPairLink(link)) pairReader?.acknowledge(frame);
         if (matched && calibration !== undefined) {
           calibration.supported = frame.laneCalibrationSupported === true;
@@ -1967,6 +1970,7 @@ export class FleetConnector {
         return;
       }
       const hello = this.helloFrame(true);
+      this.rememberHelloMuseCatalog(hello, link);
       this.offeredKnowledgeRecordLink = hello.type === "connector.hello" && hello.knowledgeRecord === true ? link : undefined;
       this.offeredKnowledgeReadLink = hello.type === "connector.hello" && hello.knowledgeRead === true ? link : undefined;
       this.offeredKnowledgeTopicListLink = hello.type === "connector.hello" && hello.knowledgeTopicList === true ? link : undefined;
@@ -2120,7 +2124,7 @@ export class FleetConnector {
   }
 
   private museProofOptions(): Pick<ActionExecutorOptions, "museProof"> {
-    if (this.options.museSessions === undefined) return {};
+    if (this.options.museSessions === undefined || !hasMuseProofReader(process.platform)) return {};
     const held = { conversations: museConversations(), includeDescendants: true, onDiagnostic: this.onDiagnostic };
     const running = { onDiagnostic: this.onDiagnostic };
     return { museProof: {
@@ -2135,13 +2139,19 @@ export class FleetConnector {
   private createMuseSync(daemon: FleetConnectorOptions["daemonClient"]): GeminiSessionSync | undefined {
     const muse = this.options.museSessions;
     if (muse === undefined || daemon === undefined) return undefined;
+    const request = daemon instanceof MuseDaemonClient ? daemon.requestRaw.bind(daemon) : daemon.request.bind(daemon);
     return createMuseSessionSync(muse, {
-      read: async (method, params, expected) => await daemon.request(this.options.credential.nodeId, method, params, expected, {
+      read: async (method, params, expected) => await request(this.options.credential.nodeId, method, params, expected, {
         ...(this.daemonGeneration === undefined ? {} : { expectedGeneration: this.daemonGeneration }),
         deadline: Deadline.after(5_000, this.options.actionClock ?? monotonicNowMs) }),
       startedAt: async (pid) => (await this.agyBirth(pid, { timeoutMs: 2_000 }))?.startedAtMs,
       refresh: () => this.options.feedSource.refresh?.(),
       onDiagnostic: this.onDiagnostic,
+      ...(muse.platform === "win32" ? { windowsTable: async (signal?: AbortSignal) => {
+        const table = await this.readPaneShellTable(signal);
+        if (table.kind === "failed") throw new Error(table.detail);
+        return table.rows;
+      } } : {}),
     });
   }
 
@@ -2278,6 +2288,8 @@ export class FleetConnector {
       this.unroutedGemini?.generationChanged();
       this.geminiSessions?.reset();
       this.museSync?.reset();
+      this.options.museSessions?.resetWindowsFeed();
+      if (this.options.museSessions?.platform === "win32") this.options.agentIdentities?.processes?.reader.resetFeed();
     }
     // A gap in the connection changes the generation too; only another socket is another Herdr.
     if (generation !== undefined) this.options.museSessions?.herdr(this.options.daemonClient?.readSocketIdentity?.());
@@ -2333,15 +2345,25 @@ export class FleetConnector {
     return this.geminiKindLink !== undefined && this.geminiKindLink === this.controlLink;
   }
 
+  private rememberHelloMuseCatalog(hello: ReturnType<FleetConnector["helloFrame"]>, link: OwnedSocket): void {
+    this.museCatalogLink = hello.type === "connector.hello" && hello.launchModels?.muse !== undefined ? link : undefined;
+  }
+
   /** The lists read after the hello, which only a heartbeat can carry. */
-  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
-    if (!currentControl) return {};
-    const { gemini, muse } = this.options.readLaunchModels?.() ?? {};
+  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels; museCatalogWithdrawn?: true } {
+    if (!currentControl || this.options.readLaunchModels === undefined) return {};
+    const { gemini, muse } = this.options.readLaunchModels();
     const late = {
       ...(gemini === undefined || !this.peerKnowsGemini() ? {} : { gemini }),
       ...(muse === undefined ? {} : { muse }),
     };
-    return Object.keys(late).length === 0 ? {} : { launchModels: late };
+    if (muse !== undefined) this.museCatalogLink = this.controlLink;
+    return {
+      ...(Object.keys(late).length === 0 ? {} : { launchModels: late }),
+      ...(muse === undefined && (this.options.museCatalogRead?.() === true
+        || (this.museCatalogLink !== undefined && this.museCatalogLink === this.controlLink))
+        ? { museCatalogWithdrawn: true as const } : {}),
+    };
   }
 
   private sentSlashRevision: string | undefined;
@@ -2740,7 +2762,8 @@ export class FleetConnector {
     }
     const store = identities.cache.current();
     const processes = identities.processes;
-    processes?.reader.observe(event, store, identities.port.herdrSession, this.options.museSessions !== undefined);
+    processes?.reader.observe(event, store, identities.port.herdrSession, this.options.museSessions !== undefined,
+      () => this.options.feedSource.refresh?.());
     const generation = this.daemonGeneration;
     const run = this.restartSweep === undefined ? undefined : this.herdrRun;
     const counts = this.goneCounts;
@@ -2757,6 +2780,7 @@ export class FleetConnector {
         ...this.heldConversations() },
       (terminalId, session) => this.geminiSessions?.allowsListedSession(terminalId, session) ?? true,
       this.options.museSessions !== undefined,
+      this.options.museSessions?.platform === "win32",
     );
     // While a write runs, even a list that changes nothing here may have to correct it.
     // A write before the run is decided would move the records its missing agents are read from.

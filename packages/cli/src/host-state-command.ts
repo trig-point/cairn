@@ -2,9 +2,11 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig, resolveConfigFilePath, resolveDispatchRosterPath, resolveFleetStatePath, resolveModelSettingsPaths, type CairnConfig } from "@cairn/contract/config";
-import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { resolveHostInstallPaths, resolveInstallLockPath } from "@cairn/contract/install-config";
+import { HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "@cairn/contract/config-values";
+import { readInstallMoveRefusal } from "@cairn/contract/program-run";
 import { installedAdmissionDirectory } from "@cairn/critic-harness";
-import { putTaskXml, readTaskJobProcesses, readTaskXml } from "@cairn/host-service";
+import { describeLockRefusal, protectInstallLock, putTaskXml, readTaskJobProcesses, readTaskXml, tryTakeRunLock, type RunLock } from "@cairn/host-service";
 import { resolveReviewStorePath } from "@cairn/review-store";
 import { admissionClock } from "./admission-probe.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
@@ -28,12 +30,33 @@ type Context = Output & Readonly<{ environment: NodeJS.ProcessEnv; platform: Nod
 export async function runHostStateCommand(args: readonly string[], context: Context): Promise<number> {
   const started = process.hrtime.bigint();
   let exitCode = 1;
+  let restoreLock: RunLock | undefined;
   try {
     const [action, folder, option] = args, replaceChanged = action === "restore" && option === "--replace-changed";
     const forUpdate = action === "save" && option === "--for-update";
-    if (args.length !== (replaceChanged || forUpdate ? 3 : 2) || folder === undefined || (action !== "save" && action !== "restore")) {
-      context.warn(HOST_STATE_USAGE);
+    const checkRestore = action === "check-restore" && context.platform === "win32";
+    if (args.length !== (replaceChanged || forUpdate ? 3 : 2) || folder === undefined || !hostStateAction(action, checkRestore)) {
+      context.warn(hostStateUsage(context.platform));
       return exitCode = 64;
+    }
+    if (context.platform === "win32" && action !== "save") {
+      const path = resolveInstallLockPath(context.environment);
+      const attempt = await tryTakeRunLock(path, "Windows host-state restore");
+      if (attempt.kind !== "held") {
+        context.warn(`Cannot lock the Windows host-state restore: ${describeLockRefusal(attempt)}`);
+        return exitCode = attempt.kind === "busy" ? HOST_STATE_RESTORE_WAIT_EXIT_CODE : 1;
+      }
+      restoreLock = attempt.lock;
+      await protectInstallLock(path);
+      const moving = await readInstallMoveRefusal(context.environment, { throwIfUnreadable: true });
+      if (moving !== undefined) {
+        context.warn(moving);
+        return exitCode = HOST_STATE_RESTORE_WAIT_EXIT_CODE;
+      }
+    }
+    if (action === "check-restore") {
+      context.print(HOST_STATE_RESTORE_READY);
+      return exitCode = 0;
     }
     const host = { system: windowsSystem(context, action), output: context, program: `${context.platform === "win32" ? "& " : ""}"${process.execPath}" "${process.argv[1] ?? "cairn"}"` };
     const computer = hostname();
@@ -47,7 +70,18 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
   } catch (error) {
     context.warn(error instanceof Error ? error.message : String(error));
     return exitCode;
-  } finally { await emitCommandRun("host-state-command.ts", started, exitCode, context.environment); }
+  } finally {
+    try { restoreLock?.release(); }
+    finally { await emitCommandRun("host-state-command.ts", started, exitCode, context.environment); }
+  }
+}
+
+function hostStateUsage(platform: NodeJS.Platform): string {
+  return platform === "win32" ? `${HOST_STATE_USAGE}\n  cairn host-state check-restore <saved folder>` : HOST_STATE_USAGE;
+}
+
+function hostStateAction(action: string | undefined, checkRestore: boolean): action is "save" | "restore" | "check-restore" {
+  return action === "save" || action === "restore" || checkRestore;
 }
 
 /** The failed update may have left a config that cannot be read. Its text can hold keys, so only the kind of error is said. */
