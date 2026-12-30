@@ -29,7 +29,7 @@ import { keptGatewaysRefusal } from "./kept-gateways.ts";
 import { resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
-import { memberAdmitLine, recoverSetupHerdr } from "./install-member.ts";
+import { memberAdmitLine } from "./install-member.ts";
 import type { SetUpRecord } from "./review-request.ts";
 import { oneCompanyAtSetupEnd, reviewsNotActiveLine, setupReviewHistoryStep, setupReviewStep } from "./setup-reviews.ts";
 import { runSetupSteps, pinnedNodeStep, type SetupOptions, type SetupStep } from "./setup-runner.ts";
@@ -78,8 +78,6 @@ interface SetupCommandOptions {
   /** Consent to restart Herdr, which ends its panes; setup sets the install request's field from it. */
   restartHerdr?: boolean;
   takeOverHerdr?: boolean;
-  /** Uses the installed state when a move holds back a fresh takeover. */
-  recoverHerdr?: typeof recoverSetupHerdr;
   hostOnly?: boolean;
   addGateway?: boolean;
   environment: ConfigEnvironment & NodeJS.ProcessEnv;
@@ -519,7 +517,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     await refuseStoppedHost(selected, values, options);
     return withSetupCommandLock(options, async (heldLock, folders) => {
       const moving = selected === "check" ? undefined : await installMoveRefusal(options.environment, heldLock.lock, resolveSetupLockPath(options.environment));
-      if (moving !== undefined) await refuseSetupDuringMove(moving, values, options);
+      if (moving !== undefined) throw new SetupInputError(moving);
       let readError: unknown;
       const lockedAnswers = await readSavedAnswers(options, confirmSaved ? error => { readError = error; } : undefined);
       if (confirmSaved && lockedAnswers === undefined) await reportUnusableAnswers(options, readError);
@@ -540,15 +538,6 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     });
 }
 
-async function refuseSetupDuringMove(moving: string, values: SetupValues, options: SetupCommandOptions): Promise<never> {
-  if (values["take-over-herdr"] === true) {
-    const recovery = await (options.recoverHerdr ?? recoverSetupHerdr)({
-      ...options, runningNodeVersion: process.versions.node, progress: bindInstallProgress(),
-    });
-    if (recovery?.status === "refused") throw new SetupInputError(recovery.reason);
-  }
-  throw new SetupInputError(moving);
-}
 
 function setupSelection(values: SetupValues, positionals: readonly string[], signal: AbortSignal) {
   requireSetup(values["machine-name"] === undefined || machineNameSchema.safeParse(values["machine-name"]).success, "Invalid machine name.");

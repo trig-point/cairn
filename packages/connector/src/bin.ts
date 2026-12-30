@@ -896,7 +896,7 @@ export async function buildConnector(
     directoryListing: createConnectorDirectoryListing(config, credential.nodeId),
     ...publication.options,
     providerUsage: { sources: getLocalProviderUsage(config), readers: heldUsageReaders(
-      { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader() }, () => modelGateway?.held() !== undefined) },
+      { claude: openTeamClaudeUsage, codex: createCodexLbUsageReader({ resetAccountKeyPath: join(connectorConfig.paths.stateRoot, "codex-limits.account-key"), onDiagnostic }) }, () => modelGateway?.held() !== undefined) },
     ...(corpusReader === undefined ? {} : { corpusReader }),
     ...(corpusInbox === undefined ? {} : { corpusInbox }),
     ...await canonicalApprovalOptions(config, corpusInbox !== undefined, credential.nodeId, environment, corpusApprovalAccessKeySet, onDiagnostic),
@@ -912,6 +912,7 @@ export async function buildConnector(
     launchModels: () => launchModelProbe.current(),
     codexModelEfforts: () => launchModelProbe.codexEfforts(),
     readLaunchModels: () => launchModelProbe.reading(),
+    museCatalogRead: () => launchModelProbe.museCatalogRead(),
     stopLaunchModels: () => launchModelProbe.stop(),
     agentCliPresence: () => agentCliPresence.current(),
     probeAgentCliPresence: (kind) => agentCliPresence.probe(kind),

@@ -180,7 +180,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
     advance: (ms: number) => { at = new Date(at.getTime() + ms); },
     closeInbox: () => inbox.close(),
     postMessage: (message: DirectorInboxMessage) => inbox.postMessage(message),
-    postResetNotice: (key: string, text: string) => inbox.postResetNotice(key, host, text),
+    postResetNotice: (key: string, text: string, confirmation?: boolean) => inbox.postResetNotice(key, host, text, confirmation),
     findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false) => inbox.findMessage(id, sender, text, question),
     openEntries: () => inbox.openEntries(director) };
 }
@@ -720,6 +720,27 @@ void test("a host reset notice uses the same inbox entry after restart", async c
   reopen();
   assert.equal(postResetNotice("codex:reset:post:123", "Codex reset reported by two sources."), true);
   assert.deepEqual(openEntries(), first);
+  assert.equal(postResetNotice("codex:reset:post:123", "界".repeat(4_000), true), false);
+  assert.deepEqual(openEntries(), first);
+  assert.equal(postResetNotice("codex:reset:post:123", "Codex reset landed.", true), true);
+  const confirmed = openEntries();
+  assert.equal(confirmed.length, 1);
+  assert.equal(confirmed[0]?.id, first[0]?.id);
+  assert.partialDeepStrictEqual(confirmed[0]?.body, { text: "Codex reset landed." });
+});
+
+void test("A pre-upgrade reset report can still receive one confirmation", async context => {
+  const { inboxPath, postResetNotice, openEntries } = await fixture(context);
+  const key = "codex:landed:post:123";
+  assert.equal(postResetNotice(key, "Codex reset reported."), true);
+  const database = new DatabaseSync(inboxPath);
+  try {
+    database.prepare("DELETE FROM reset_notice_entries WHERE key = ?").run(key);
+  } finally { database.close(); }
+  assert.equal(postResetNotice(key, "Codex reset landed.", true), true);
+  assert.equal(postResetNotice(key, "Codex reset landed.", true), true);
+  assert.deepEqual(openEntries().map(entry => entry.body).filter(body => body.kind === "message").map(body => body.text).sort(),
+    ["Codex reset landed.", "Codex reset reported."]);
 });
 
 void test("version zero director data survives opening the two-box store", { timeout }, async context => {

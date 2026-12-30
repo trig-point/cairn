@@ -3,7 +3,7 @@ import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import { assertWindowsUpdateChildRelay } from "./test-support/windows-update-child-relay.mts";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -14,7 +14,7 @@ import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/
 import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
 import { HERDR_WENT_BACK } from "../packages/cli/src/host-state.ts";
 import { HOST_INSTALL_SERVICE_PREFIX } from "../packages/contract/src/install-config.ts";
-import { HOST_STATE_CHANGED_EXIT_CODE } from "../packages/contract/src/config-values.ts";
+import { HOST_STATE_CHANGED_EXIT_CODE, HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_WAIT_EXIT_CODE } from "../packages/contract/src/config-values.ts";
 import { HOST_CHECK_PLAN_PREFIX, hostKeepRunningAllowed, HOST_STATE_CHANGED_CODE, HOST_STATE_UNVERIFIED_CODE } from "../packages/cli/src/host-state-snapshot.ts";
 import { HOST_INSTALL_CHECK_USAGE } from "../packages/cli/src/install.ts";
 import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts";
@@ -1095,7 +1095,7 @@ void test("only the herdr track passes restart consent and gates on the agents",
 /** Stands in for the Windows reads and children of a run, and records what it was asked to run in order. */
 type FakeOptions = {
   releaseUsers?: number | Error; served?: string; unhealthy?: string; notStopped?: string; notStarted?: string; endsWhileAwaited?: string; startedMeanwhile?: string; startedByInstall?: string; startFails?: Error;
-  child?: (args: string[]) => ChildResult | undefined; herdrWentBack?: true; left?: () => number;
+  child?: (args: string[]) => ChildResult | undefined; restoreAdmission?: ChildResult; herdrWentBack?: true; left?: () => number;
   updateState?: string; tasks?: Record<string, string>;
 };
 function stopAnswer(script: string, env: Record<string, string>, options: FakeOptions, disabled: Set<string>, clock: number) {
@@ -1168,6 +1168,10 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       }
       if ([0, 3, 4, 5].includes(install.code)) installed = args[0]!.includes(`cairn-${target}`) || args[0] === "bin.js" ? target : rollback;
       return Promise.resolve({ code: install.code, stdout: "", timedOut: false, stderr: install.stderr ?? "" });
+    },
+    restoreAdmission: (_paths, bin, _release, backup) => {
+      children.push([bin, "host-state", "check-restore", backup]);
+      return Promise.resolve(options.restoreAdmission ?? { code: 0, stdout: `${HOST_STATE_RESTORE_READY}\n`, timedOut: false });
     },
     loopbackRead: () => Promise.resolve({ served: options.served ?? installed, health: installed === options.unhealthy ? "unhealthy" : "ok" }),
     pause: (ms) => { clock += ms; return Promise.resolve(); },
@@ -1707,6 +1711,176 @@ void test("at sign-in a missing stop list falls back to the matching archived go
   assert.deepEqual([after.code, after.events], [0, [`stop ${cairnOnly}`, "host-state restore", `start ${allTasks}`]]);
 });
 
+void test("a move refusal at sign-in leaves the restore pending and stops no tasks", async (context) => {
+  const { paths } = await cutOff(context, "files", true);
+  const after = fakeIo({ code: 0 }, { restoreAdmission: {
+    code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Gateways are moving to next.\n",
+  } });
+  assert.equal(await runner.scheduledUpdate(paths, false, after.io), 1);
+  assert.ok(existsSync(planOf(paths)));
+  assert.ok(!after.events.some(event => event.startsWith("stop ") || event.startsWith("start ") || event === "host-state restore"));
+  assert.match(reasonsIn(paths).join("\n"), /Gateways are moving to next/u);
+});
+
+void test("an older saved CLI without check-restore can finish a pending restore", async (context) => {
+  const { paths, resume } = await cutOff(context, "begun");
+  const after = await resume({
+    restoreAdmission: { code: 64, stdout: "", timedOut: false, stderr: "  cairn host-state restore <saved folder> [--replace-changed]" },
+    child: args => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; },
+  });
+  assert.equal(after.code, 0);
+  assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
+});
+
+void test("sign-in keeps the minute task armed when restore admission waits before or after stopping", async (context) => {
+  for (const late of [false, true]) {
+    const { paths, recordPath } = await cutOff(context, "begun", true);
+    rmSync(paths.go, { force: true });
+    let blocked = true;
+    const refusal = { code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Gateways are moving to next." };
+    const fake = fakeIo({ code: 0 }, { child: args => {
+      if (args[2] !== "restore") return undefined;
+      if (late && blocked) return refusal;
+      rmSync(planOf(paths));
+      return undefined;
+    } });
+    const check = fake.io.restoreAdmission!;
+    if (!late) fake.io.restoreAdmission = (...args) => blocked ? Promise.resolve(refusal) : check(...args);
+    fake.io.releasePaths = { releases: join(paths.root, "releases"), recordPath };
+    assert.equal(await runner.scheduledUpdate(paths, false, fake.io), 1);
+    assert.equal(fake.events.some(event => event.startsWith("start ")), false);
+    assert.deepEqual(fake.scripts.flatMap(({ env }) => env.CAIRN_RECOVERY_ENABLE ?? []), ["1"]);
+    assert.ok(existsSync(planOf(paths)));
+    blocked = false;
+    assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 0);
+    assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
+    assert.equal(fake.scripts.findLast(({ env }) => env.CAIRN_RECOVERY_ENABLE !== undefined)?.env.CAIRN_RECOVERY_ENABLE, "0");
+  }
+});
+
+void test("a new go refused during a waiting sign-in restore leaves the minute retry armed", async (context) => {
+  const { paths, steps, recordPath } = await cutOff(context, "begun", true);
+  const digest = goDigestOf(paths), plan = planOf(paths);
+  rmSync(paths.go, { force: true });
+  const refusal = { code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Gateways are moving to next." };
+  const fake = fakeIo({ code: 0 }, { restoreAdmission: refusal, child: args => {
+    if (args[2] === "restore") rmSync(plan);
+    return undefined;
+  } });
+  fake.io.releasePaths = { releases: join(paths.root, "releases"), recordPath };
+  fake.io.now = Date.now;
+  assert.equal(await runner.scheduledUpdate(paths, false, fake.io), 1);
+  writeFileSync(paths.go, encode({ ...trackGo("cairn"), allow: [] }));
+  const later = sha256(readFileSync(paths.go));
+  assert.notEqual(later, digest);
+  assert.equal(await runner.scheduledUpdate(paths, false, fake.io, steps), 2);
+  assert.ok(existsSync(plan));
+  assert.ok(!fake.scripts.some(({ env }) => env.CAIRN_RECOVERY_ENABLE === "0"));
+  fake.io.restoreAdmission = () => Promise.resolve({ code: 0, stdout: HOST_STATE_RESTORE_READY, timedOut: false });
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 0);
+  assert.equal(existsSync(plan), false);
+  const receipt = JSON.parse(readFileSync(join(paths.receipts.run, `${digest}.json`), "utf8")) as { outcome: string };
+  assert.equal(receipt.outcome, "ROLLED-BACK");
+});
+
+void test("a journal-less sign-in restore still retries after an interrupted minute wake", async (context) => {
+  const { paths, recordPath } = await cutOff(context, "begun", true);
+  const digest = goDigestOf(paths), plan = planOf(paths);
+  rmSync(paths.go, { force: true });
+  rmSync(runner.runJournalPath(paths, digest));
+  const fake = fakeIo({ code: 0 }, {
+    restoreAdmission: { code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Gateways are moving to next." },
+    child: args => { if (args[2] === "restore") rmSync(plan); return undefined; },
+  });
+  fake.io.releasePaths = { releases: join(paths.root, "releases"), recordPath };
+  assert.equal(await runner.scheduledUpdate(paths, false, fake.io), 1);
+  appendFileSync(join(paths.receipts.run, `${digest}.steps.jsonl`), JSON.stringify({ step: "rollback-stop", at: new Date().toISOString() }) + "\n");
+  fake.io.restoreAdmission = () => Promise.resolve({ code: 0, stdout: HOST_STATE_RESTORE_READY, timedOut: false });
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 0);
+  assert.equal(existsSync(plan), false);
+  assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
+});
+
+void test("a partial step line does not swallow a restore wait or block the next wake", async (context) => {
+  const { paths, recordPath } = await cutOff(context, "begun", true);
+  const digest = goDigestOf(paths), plan = planOf(paths);
+  const log = join(paths.receipts.run, `${digest}.steps.jsonl`);
+  rmSync(paths.go, { force: true });
+  const refusal = { code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Restore is busy." };
+  const fake = fakeIo({ code: 0 }, { restoreAdmission: refusal, child: args => {
+    if (args[2] === "restore") rmSync(plan);
+    return undefined;
+  } });
+  fake.io.releasePaths = { releases: join(paths.root, "releases"), recordPath };
+  assert.equal(await runner.scheduledUpdate(paths, false, fake.io), 1);
+  const partial = '{"step":"rollback-';
+  appendFileSync(log, partial);
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 1);
+  const lines = readFileSync(log, "utf8").trimEnd().split("\n");
+  assert.equal(lines.at(-2), partial);
+  assert.equal((JSON.parse(lines.at(-1)!) as { step: string }).step, "resume-waiting");
+  appendFileSync(log, partial + "\n" + JSON.stringify({ step: "rollback-stop" }) + "\n");
+  fake.io.restoreAdmission = () => Promise.resolve({ code: 0, stdout: HOST_STATE_RESTORE_READY, timedOut: false });
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 0);
+  assert.equal(existsSync(plan), false);
+});
+
+void test("a transient task read failure keeps a waiting sign-in restore armed", async (context) => {
+  const { paths, recordPath } = await cutOff(context, "begun", true);
+  const plan = planOf(paths);
+  rmSync(paths.go, { force: true });
+  const fake = fakeIo({ code: 0 }, {
+    restoreAdmission: { code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Restore is busy." },
+    child: args => { if (args[2] === "restore") rmSync(plan); return undefined; },
+  });
+  fake.io.releasePaths = { releases: join(paths.root, "releases"), recordPath };
+  const read = fake.io.powershell;
+  let unavailable = false;
+  fake.io.powershell = (script, env, timeout) => unavailable && script.includes("update=")
+    ? Promise.reject(new Error("Task Scheduler did not answer.")) : read(script, env, timeout);
+  const recovery = () => fake.scripts.findLast(({ env }) => env.CAIRN_RECOVERY_ENABLE !== undefined)?.env.CAIRN_RECOVERY_ENABLE;
+  assert.equal(await runner.scheduledUpdate(paths, false, fake.io), 1);
+  unavailable = true;
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 1);
+  assert.match(reasonsIn(paths).join("\n"), /Task Scheduler did not answer/u);
+  assert.equal(recovery(), "1");
+  unavailable = false;
+  fake.io.restoreAdmission = () => Promise.resolve({ code: 0, stdout: HOST_STATE_RESTORE_READY, timedOut: false });
+  assert.equal(await runner.scheduledUpdate(paths, true, fake.io), 0);
+  assert.equal(existsSync(plan), false);
+  assert.equal(recovery(), "0");
+});
+
+void test("journal-less restore check failure keeps the earlier receipt and names the saved restore command", async (context) => {
+  const { paths, resume } = await cutOff(context, "begun", true);
+  const digest = goDigestOf(paths), file = join(paths.receipts.run, `${digest}.json`);
+  const earlier: unknown = JSON.parse(readFileSync(file, "utf8"));
+  rmSync(runner.runJournalPath(paths, digest));
+  const after = await resume({ restoreAdmission: { code: 1, stdout: "", timedOut: false, stderr: "Restore check failed." } });
+  assert.equal(after.code, 1);
+  const receipt = JSON.parse(readFileSync(file, "utf8")) as { outcome: string; earlier?: unknown; manualRecovery: string };
+  assert.equal(receipt.outcome, "FAILED");
+  assert.deepEqual(receipt.earlier, earlier);
+  assert.match(receipt.manualRecovery, /bin\.js' host-state restore '/u);
+  assert.ok(receipt.manualRecovery.includes(join(paths.owned, `${digest}.stores`)));
+});
+
+void test("an unexpected sign-in restore check failure writes a failure receipt with manual recovery", async (context) => {
+  for (const [code, timedOut] of [[1, false], [null, true], [64, false]] as const) {
+    const { paths, resume } = await cutOff(context, "begun");
+    const error = code === 64 ? [
+      "  cairn host-state restore <saved folder> [--replace-changed]",
+      "  cairn host-state check-restore <saved folder>",
+    ].join("\n") : "Restore check failed";
+    const after = await resume({ restoreAdmission: { code, timedOut, stdout: "", stderr: error } });
+    assert.equal(after.code, 1);
+    assert.deepEqual(after.events, []);
+    assert.partialDeepStrictEqual(JSON.parse(readFileSync(join(paths.receipts.run, `${goDigestOf(paths)}.json`), "utf8")) as unknown,
+      { outcome: "FAILED", step: "resume-failed", recoveryError: error.trim() });
+    assert.match(readFileSync(join(paths.receipts.run, `${goDigestOf(paths)}.json`), "utf8"), /"manualRecovery":/u);
+  }
+});
+
 void test("a restore that a restart of Windows cut off goes on at sign-in, with the new release's own command, and the old release starts", async (context) => {
   assert.equal(runner.RESTORE_PLAN_FILE, /PLAN_FILE = "([^"]+)"/u.exec(readFileSync(new URL("../packages/cli/src/host-state.ts", import.meta.url), "utf8"))?.[1]);
   // While the restore switches the tasks off, some still run and some are off already.
@@ -1715,7 +1889,10 @@ void test("a restore that a restart of Windows cut off goes on at sign-in, with 
     const { paths, resume } = await cutOff(context, step, receiptStays);
     const after = await resume({ ...step === undefined ? { tasks: halfOff } : {}, child: (args) => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; } });
     assert.equal(after.code, 0, step);
-    assert.deepEqual(after.children, [["bin.js", "host-state", "restore", join(planOf(paths), "..")]], "never with --replace-changed");
+    assert.deepEqual(after.children, [
+      ["bin.js", "host-state", "check-restore", join(planOf(paths), "..")],
+      ["bin.js", "host-state", "restore", join(planOf(paths), "..")],
+    ], "checks the move before stopping, then restores without --replace-changed");
     assert.deepEqual(after.events, [`stop ${cairnOnly}`, "host-state restore", `start ${allTasks}`], step);
     const receipt = receiptOf(paths);
     assert.deepEqual([receipt.outcome, receipt.restored?.at(-1)], ["ROLLED-BACK", "Cairn was started again."], step);
@@ -1892,7 +2069,7 @@ void test("after a failed restore the new release starts again only when nothing
 void test("a rollback that fails or runs out of time ends FAILED with its step named and the backup in the receipt, never ROLLED-BACK", async (context) => {
   const cases: [string, FakeOptions, RegExp][] = [
     ["the rollback is not served healthy", { unhealthy: target, notStarted: "cairn.tunnel" }, /; rollback failed at rollback-start: tasks not Running: cairn\.tunnel$/u],
-    ["no time is left when the rollback starts", { unhealthy: target, left: () => 0 }, /; rollback failed at rollback-stop: no time left$/u],
+    ["no time is left when the rollback starts", { unhealthy: target, left: () => 0 }, /; rollback failed at rollback-check: no time left$/u],
   ];
   for (const [name, options, reason] of cases) {
     const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
@@ -2980,6 +3157,8 @@ const keptPair = [relayTask, tunnelTask];
 
 void test("runner check-plan parser accepts only tunnel and relay from one readable line and matches CLI constants", async (context) => {
   assert.equal(runner.HOST_STATE_CHANGED_EXIT_CODE, HOST_STATE_CHANGED_EXIT_CODE);
+  assert.equal(runner.HOST_STATE_RESTORE_WAIT_EXIT_CODE, HOST_STATE_RESTORE_WAIT_EXIT_CODE);
+  assert.equal(runner.HOST_STATE_RESTORE_READY, HOST_STATE_RESTORE_READY);
   assert.equal(runner.HOST_CHECK_PLAN_PREFIX, HOST_CHECK_PLAN_PREFIX);
   assert.deepEqual([...runner.KEEP_RUNNING_ALLOWED], [...hostKeepRunningAllowed({ platform: "win32", servicePrefix: HOST_INSTALL_SERVICE_PREFIX })]);
   assert.equal(runner.hostStateChangedRefusal(`${HOST_STATE_CHANGED_CODE} (config,keys): cairn: changed`)?.inputs.join(","), "config,keys");
@@ -3384,6 +3563,73 @@ void test("refused or timed-out restores can restart an untouched candidate with
     assert.deepEqual([...fake.disabled], [], String(code));
     if (code !== null && code >= 2) assert.equal(receipt.restoreCommand, "Run restore --replace-changed");
   }
+});
+
+void test("rollback checks restore admission before stopping candidate tasks", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
+  const run = { paths, digest, go: parseGo(goBytesOf(paths), Date.now()), receipt: {}, step: () => undefined,
+    left: (ceiling: number) => ceiling, recoverable: true };
+  const fake = fakeIo({ code: 0 }, { restoreAdmission: {
+    code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Windows host-state restore is busy.",
+  } });
+  await assert.rejects(rollBack(run, await steps.preflight(run), "bin.js", releaseDir, paths.owned, fake.io), /restore is busy/u);
+  assert.ok(!fake.events.some(event => event.startsWith("stop ")));
+  assert.equal(fake.disabled.size, 0);
+});
+
+void test("interrupted rollback retries a transient admission check and skips it after restore completed", async (context) => {
+  for (const restored of [false, true]) {
+    const { paths } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
+    writeJournal(paths, digest, "install");
+    writeFileSync(join(paths.owned, `${digest}.stopped.json`), JSON.stringify({ digest, target, rollback, tasks: cairnOnly.split(",") }));
+    const releases = join(paths.root, "releases");
+    writeInterruptedBackup(paths, digest, releases, restored ? "finished" : "healthy candidate");
+    let checks = 0;
+    const fake = fakeIo();
+    fake.io.releasePaths = { releases, recordPath: join(paths.root, "install-record.json") };
+    fake.io.restoreAdmission = () => Promise.resolve(++checks === 1
+      ? { code: 1, stdout: "", timedOut: false, stderr: "Check unavailable." }
+      : { code: 0, stdout: HOST_STATE_RESTORE_READY, timedOut: false });
+    await runner.recoverUpdate(paths, digest, fake.io);
+    assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
+    assert.equal(checks, restored ? 0 : 2);
+    assert.equal(fake.events.includes("host-state restore"), !restored);
+  }
+});
+
+void test("normal rollback leaves the candidate stopped when restore admission refuses", async (context) => {
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
+  mkdirSync(runner.runDir(paths, digest), { recursive: true });
+  mkdirSync(releaseDir, { recursive: true });
+  const run = { paths, digest, go: parseGo(goBytesOf(paths), Date.now()), receipt: {}, step: () => undefined,
+    left: (ceiling: number) => ceiling, recoverable: true };
+  const fake = fakeIo({ code: 0 }, { served: target, child: args => args[2] === "restore"
+    ? { code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Windows host-state restore is busy." } : undefined });
+  fake.io.releasePaths = { releases: currentNames(paths, releaseDir), recordPath: join(paths.root, "install-record.json") };
+  await assert.rejects(rollBack(run, await steps.preflight(run), "bin.js", releaseDir, paths.owned, fake.io), /restore is busy/u);
+  assert.ok(!fake.events.some(event => event.startsWith("start ")));
+  assert.ok(!("rollbackRestart" in run.receipt));
+});
+
+void test("interrupted update keeps its journal open when the restore itself refuses admission", async (context) => {
+  const { paths } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
+  writeJournal(paths, digest, "install");
+  writeFileSync(join(paths.owned, `${digest}.stopped.json`), JSON.stringify({ digest, target, rollback, tasks: cairnOnly.split(",") }));
+  const releases = join(paths.root, "releases");
+  writeInterruptedBackup(paths, digest, releases, "healthy candidate");
+  const refusal = { code: HOST_STATE_RESTORE_WAIT_EXIT_CODE, stdout: "", timedOut: false, stderr: "Gateways are moving to next." };
+  let blocked = true;
+  const fake = fakeIo({ code: 0 }, { child: args => args[2] === "restore" && blocked ? refusal : undefined });
+  fake.io.releasePaths = { releases, recordPath: join(paths.root, "install-record.json") };
+  for (let wake = 0; wake < 3; wake += 1) {
+    assert.equal(await runner.recoverUpdate(paths, digest, fake.io), 1);
+    assert.equal(existsSync(runner.runResultPath(paths, digest)), false);
+    assert.equal((JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as RunJournal).end, null);
+    assert.ok(!fake.events.some(event => event.startsWith("start ")));
+  }
+  blocked = false;
+  await runner.recoverUpdate(paths, digest, fake.io);
+  assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
 });
 
 void test("rollback leaves unsaved scheduled tasks enabled", async (context) => {

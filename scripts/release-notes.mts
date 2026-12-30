@@ -44,7 +44,7 @@ function readNoteLines(body: string): { notes: { kind: Kind; text: string }[]; n
 
 /** Somebody's words as one line of plain text: no HTML, and no link, mention or reference that works. */
 function plainText(raw: string): string {
-  const characters = [...raw.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ")
+  const characters = [...raw.replace(/^(?:feat|fix|refactor|perf|test|docs|chore|ci|build|style|revert)(?:\([a-z0-9][a-z0-9._/-]*\))?!?:\s*/u, "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, " ")
     .replace(/[([]?\bCAI-\d+\b[)\]]?:?/giu, "").replace(/\s+/gu, " ").trim()];
   const line = characters.length > TEXT_LIMIT ? characters.slice(0, TEXT_LIMIT).join("").trimEnd() + "…" : characters.join("");
   // Code spans stay: GitHub links and mentions nothing inside them.

@@ -11,7 +11,7 @@
  */
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, copyFileSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
@@ -82,7 +82,7 @@ const HERDR_RESUME_CHECK_MS = 30_000;
 const PAGE_OFF_MS = 60_000;
 const FORWARD_RUN_MS = STOP_TASKS_MS * 2 + HOST_STATE_MS + INSTALL_MS + START_TASKS_MS + TASK_EXPORT_MS * 2 + FACTS_READ_MS;
 const CHECK_RUN_MS = REVIEW_HISTORY_MS + CANARY_CEILING_MS + HERDR_RESUME_CHECK_MS + HERDR_JOB_READ_MS + HERDR_LIST_MS;
-const ROLLBACK_PASS_MS = PAGE_OFF_MS + ROLLBACK_JUDGE_WAIT_MS + STOP_TASKS_MS * 2 + HOST_STATE_MS + START_TASKS_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2;
+const ROLLBACK_PASS_MS = PAGE_OFF_MS + ROLLBACK_JUDGE_WAIT_MS + STOP_TASKS_MS * 2 + HOST_STATE_MS * 2 + START_TASKS_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2;
 export const ROLLBACK_RUN_MS = ROLLBACK_PASS_MS * 2;
 export const UPDATE_RUN_MS = RUN_DEADLINE_MS + FORWARD_RUN_MS + CHECK_RUN_MS + ROLLBACK_RUN_MS;
 export const RUN_TASK_MINUTES = Math.ceil((UPDATE_RUN_MS + JUDGE_WAIT_MS + JOURNAL_DEAD_AFTER_MS * 2) / 60_000);
@@ -408,6 +408,11 @@ export function installExitReason(code: number | null): string {
 export const INSTALL_REFUSAL = /^herdr-change-needs-herdr-track \(([a-z-]+)\): .*$/mu;
 /** What `cairn install --role host` exits when a host input changed after `--check` or the comparison could not be completed; a test keeps it equal to HOST_STATE_CHANGED_EXIT_CODE. */
 export const HOST_STATE_CHANGED_EXIT_CODE = 6;
+// The standalone runner mirrors these CLI values. The runner test checks both copies.
+export const HOST_STATE_RESTORE_WAIT_EXIT_CODE = 7;
+export const HOST_STATE_RESTORE_READY = "Host-state restore can begin";
+const LEGACY_RESTORE_USAGE = "cairn host-state restore <saved folder> [--replace-changed]";
+const RESTORE_CHECK_USAGE = "cairn host-state check-restore <saved folder>";
 /** The line install writes for exit 6 when inputs changed; a test keeps it equal to HOST_STATE_CHANGED_CODE. */
 export const HOST_STATE_CHANGED_REFUSAL = /^host-state-changed \(([a-z0-9,-]+)\): .*$/mu;
 /** The line install writes for exit 6 when the comparison itself failed; a test keeps it equal to HOST_STATE_UNVERIFIED_CODE. */
@@ -1047,19 +1052,24 @@ function requireReviewHistoryReply(reply: ReviewHistoryChildResult): void {
   throw invalid;
 }
 
-function readInstalledReviewHistory(bin: string, releaseDir: string, profile: string, timeout: number): Promise<ReviewHistoryChildResult> {
+function runCairnCommand(bin: string, args: string[], releaseDir: string, env: NodeJS.ProcessEnv, timeout: number, input?: string): Promise<ReviewHistoryChildResult> {
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [bin, "review-request"], {
-      cwd: releaseDir, env: { ...process.env, XDG_CONFIG_HOME: win32.join(profile, ".config") },
+    const child = execFile(process.execPath, [bin, ...args], {
+      cwd: releaseDir, env,
       timeout: Math.max(timeout, 1), maxBuffer: 8 * 1024 * 1024, windowsHide: true,
     }, (error, stdout, stderr) => {
       const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
       const timedOut = error?.killed === true && error.signal === "SIGTERM" && typeof error.code !== "string";
       resolve({ code, stdout, stderr: stderr.trim() || error?.message || "", timedOut });
     });
-    child.stdin?.on("error", (error) => reject(new Error("review history request could not be sent", { cause: error })));
-    child.stdin?.end(JSON.stringify({ name: "review_query", arguments: { limit: 1 } }));
+    child.stdin?.on("error", (error) => reject(new Error("Cairn command input could not be sent", { cause: error })));
+    child.stdin?.end(input);
   });
+}
+
+function readInstalledReviewHistory(bin: string, releaseDir: string, profile: string, timeout: number): Promise<ReviewHistoryChildResult> {
+  return runCairnCommand(bin, ["review-request"], releaseDir, { ...process.env, XDG_CONFIG_HOME: win32.join(profile, ".config") },
+    timeout, JSON.stringify({ name: "review_query", arguments: { limit: 1 } }));
 }
 
 export type PowerShell = (script: string, env: Record<string, string>, timeoutMs: number) => Promise<Record<string, unknown>>;
@@ -1295,7 +1305,7 @@ function removeUnpacked(folder: string): string | undefined {
 type ReleasePaths = { releases: string; recordPath: string };
 
 /** The Windows reads and children `deploy` uses, replaceable so a test drives the real deploy off Windows. */
-export type DeployIo = { powershell: PowerShell; runChild: RunChild; loopbackRead: typeof loopbackRead; pause: (ms: number) => Promise<unknown>; now: () => number; releasePaths?: ReleasePaths };
+export type DeployIo = { powershell: PowerShell; runChild: RunChild; loopbackRead: typeof loopbackRead; pause: (ms: number) => Promise<unknown>; now: () => number; releasePaths?: ReleasePaths; restoreAdmission?: typeof readRestoreAdmission };
 const releasePaths = (io: DeployIo, paths: Paths): ReleasePaths => io.releasePaths ?? {
   releases: releasesFolder(process.env.LOCALAPPDATA), recordPath: installRecordFile(paths.profile, process.env.XDG_STATE_HOME),
 };
@@ -1497,6 +1507,8 @@ class HostStateFailure extends Error {
 
 class RollbackUnsafe extends Error {}
 class UpdateChildBusy extends Error {}
+class RestoreAdmissionRefused extends Error {}
+class RestoreAdmissionFailed extends Error {}
 
 /** Saves or restores the host's state with the target's command, which runs no installer. */
 async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: string, args: string[], timeoutMs: number, digest?: string): Promise<string[]> {
@@ -1506,6 +1518,9 @@ async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: st
   const lines = (result.stderr ?? "").split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "");
   // Its progress lines frame the cause. An error outside the command carries the same prefix.
   const cause = lines.filter((line) => !line.startsWith("cairn: ")), said = (cause.length > 0 ? cause : lines).join(" ");
+  if (!result.timedOut && result.code === HOST_STATE_RESTORE_WAIT_EXIT_CODE && args[0] === "restore") {
+    throw new RestoreAdmissionRefused(said || "The restore must wait.");
+  }
   if (result.timedOut || result.code !== 0) {
     throw new HostStateFailure(`host-state ${args[0]} ${result.timedOut ? "timed out" : `exited ${String(result.code)}`}${said ? `: ${said}` : ""}`,
       result.timedOut ? null : result.code, cause);
@@ -1535,6 +1550,30 @@ export function usualUpdateSeconds(receipts: string, track: Track): number | und
   if (past.length === 0) return undefined;
   const middle = Math.floor(past.length / 2);
   return Math.max(1, Math.round(past.length % 2 === 1 ? past[middle]! : (past[middle - 1]! + past[middle]!) / 2));
+}
+
+function readRestoreAdmission(paths: Paths, bin: string, releaseDir: string, backup: string, timeout: number): Promise<ChildResult> {
+  return runCairnCommand(bin, ["host-state", "check-restore", backup], releaseDir, cairnEnv(paths), timeout);
+}
+
+// Task Scheduler keeps the task visible to the move while the runner stops and restarts services.
+async function checkRestoreAdmission(read: typeof readRestoreAdmission, paths: Paths, bin: string, releaseDir: string, backup: string, timeout: number): Promise<void> {
+  try {
+    const answer = await read(paths, bin, releaseDir, backup, timeout);
+    const reason = answer.stderr?.trim();
+    if (!answer.timedOut) {
+      if (answer.code === HOST_STATE_RESTORE_WAIT_EXIT_CODE) throw new RestoreAdmissionRefused(reason || "The restore must wait.");
+      if (answer.code === 64) {
+        const usage = reason?.split(/\r?\n/u).map(line => line.trim());
+        if (usage?.includes(LEGACY_RESTORE_USAGE) && !usage.includes(RESTORE_CHECK_USAGE)) return;
+      }
+      if (answer.code === 0 && answer.stdout.split(/\r?\n/u).includes(HOST_STATE_RESTORE_READY)) return;
+    }
+    throw new Error(reason || (answer.timedOut ? "The restore check timed out." : "The restore check did not confirm admission."));
+  } catch (error) {
+    if (error instanceof RestoreAdmissionRefused) throw error;
+    throw new RestoreAdmissionFailed(message(error), { cause: error });
+  }
 }
 
 /** Words for open pages only, so a failure is recorded and the update goes on. */
@@ -1699,7 +1738,7 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
   try {
     return await hostState(io, paths, bin, releaseDir, ["restore", backup], budget(HOST_STATE_MS), recoverable ? run.digest : undefined);
   } catch (error) {
-    if (error instanceof UpdateChildBusy) throw error;
+    if (error instanceof UpdateChildBusy || error instanceof RestoreAdmissionRefused) throw error;
     if (recoverable) recordRestoreRefusal(error, receipt);
     if (changedNothing(run, error, releaseDir, backup, io)) {
       step("rollback-refused-restart");
@@ -1779,6 +1818,7 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
   let stopped: string[] = [];
   if (!filesRestored) {
     step("rollback-check");
+    await checkRestoreAdmission(io.restoreAdmission ?? readRestoreAdmission, paths, bin, releaseDir, backup, budget(HOST_STATE_MS));
     if (herdrTrack && baseline === undefined) {
       baseline = await herdrBaseline(run, checked);
       if (startup !== undefined) {
@@ -2489,6 +2529,16 @@ function retireOrRecord(paths: Paths, digest: string, folders: string[], active:
   }
 }
 
+function appendStepLine(path: string, line: string): void {
+  const file = openSync(path, "a+");
+  try {
+    const { size } = fstatSync(file);
+    const last = Buffer.alloc(1);
+    const needsBreak = size > 0 && readSync(file, last, 0, last.length, size - 1) === last.length && last.toString() !== "\n";
+    appendFileSync(file, `${needsBreak ? "\n" : ""}${line}\n`);
+  } finally { closeSync(file); }
+}
+
 /** Appends each step to the steps log and writes the one receipt, in the folders where the go file's mode is polled. */
 function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undefined, receipt: Record<string, unknown>,
   journal?: () => UpdateJournalHandle | undefined) {
@@ -2496,7 +2546,7 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
   const folders = mode === undefined ? [paths.receipts.run, paths.receipts.dry] : [paths.receipts[mode]];
   const step = (name: string, fields?: Record<string, unknown>): void => {
     receipt.step = name;
-    for (const folder of folders) appendFileSync(join(folder, `${digest}.steps.jsonl`), `${JSON.stringify({ step: name, at: new Date().toISOString(), ...fields })}\n`);
+    for (const folder of folders) appendStepLine(join(folder, `${digest}.steps.jsonl`), JSON.stringify({ step: name, at: new Date().toISOString(), ...fields }));
     journal?.()?.step(name, fields);
   };
   const finish = async (outcome: ReceiptOutcome, reason?: string, over = false): Promise<number> => {
@@ -2622,6 +2672,14 @@ async function checkUpdatedHost(run: Run, checked: Checked, bin: string, release
   return problems.length > 0 ? problems.join("; ") : undefined;
 }
 
+async function waitForRollbackAdmission(error: unknown, locked: boolean | undefined, journal: UpdateJournalHandle | undefined, step: Run["step"]): Promise<number | undefined> {
+  if (error instanceof UpdateChildBusy) return 0;
+  if (!(error instanceof RestoreAdmissionRefused) || !locked) return undefined;
+  step("rollback-waiting", { reason: message(error) });
+  await journal?.flush();
+  return 1;
+}
+
 /**
  * Runs one go file to a receipt. Exits 0 for DONE or DRY, 1 for failures and held outcomes, 2 for REFUSED,
  * 3 when already claimed, and 5 for RESUME-UNCONFIRMED.
@@ -2670,7 +2728,8 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       receipt.reason = message(error);
       try { await rollBack(); outcome = "ROLLED-BACK"; }
       catch (failure) {
-        if (failure instanceof UpdateChildBusy) return 0;
+        const waiting = await waitForRollbackAdmission(failure, options.locked, activeJournal, step);
+        if (waiting !== undefined) return waiting;
         const result = recordRollbackFailure(receipt, failure);
         outcome = result.outcome;
         parts.push(result.reason);
@@ -2855,7 +2914,8 @@ export async function updateRollback(run: Run, checked: Checked, bin: string, re
     attempts += 1;
     const started = performance.now();
     const elapsed = () => used + performance.now() - started;
-    const checkpoint = () => replaceFile(clockFile, JSON.stringify({ attempts, used: elapsed() }));
+    let paused = false;
+    const checkpoint = () => replaceFile(clockFile, JSON.stringify({ attempts: paused ? attempts - 1 : attempts, used: paused ? used : elapsed() }));
     checkpoint();
     const saveProgress = () => {
       try { checkpoint(); } catch (error) { run.receipt.rollbackClockError = message(error); }
@@ -2866,7 +2926,8 @@ export async function updateRollback(run: Run, checked: Checked, bin: string, re
       await restore({ ...run, left: (ceiling) => Math.min(ceiling, ROLLBACK_RUN_MS - elapsed()) }, checked, bin, releaseDir, backup);
       return;
     } catch (error) {
-      if (error instanceof RollbackUnsafe || error instanceof UpdateChildBusy) throw error;
+      paused = error instanceof RestoreAdmissionRefused;
+      if (paused || error instanceof RollbackUnsafe || error instanceof UpdateChildBusy) throw error;
       failure = error;
       run.receipt.rollbackRetry = message(error);
     } finally {
@@ -3009,6 +3070,11 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   let result: Awaited<ReturnType<typeof recover>>;
   try { result = await recover(); }
   catch (error) {
+    if (error instanceof RestoreAdmissionRefused) {
+      await resumed?.stop();
+      writer.step("rollback-waiting", { reason: message(error) });
+      return 1;
+    }
     if (error instanceof UpdateChildBusy) {
       await resumed?.stop();
       if (error.cause !== undefined) throw error;
@@ -3025,23 +3091,48 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
 export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo = WINDOWS_IO, steps: Steps = WINDOWS_STEPS): Promise<number> {
   return await withRunLock(paths, async () => {
     const active = await interruptedDigest(paths);
+    let code = 0;
     if (active !== undefined) {
-      const code = await recoverUpdate(paths, active, io);
+      code = await recoverUpdate(paths, active, io);
       if (await interruptedDigest(paths) !== undefined) return code;
-      if (wake || !existsSync(paths.go) || settledReceiptOutcome(paths, active) === undefined) {
-        await setRecoveryTask(false, io);
-        if (!wake && !existsSync(paths.go) && pendingRestore(paths) !== undefined) return resumeRestore(paths, io, { locked: true });
-        return code;
+    }
+    if (wake || !existsSync(paths.go) || active !== undefined && settledReceiptOutcome(paths, active) === undefined) {
+      const pending = pendingRestore(paths);
+      if (pending !== undefined && (!wake || restoreWasWaiting(paths, pending))) {
+        code = await resumeRestore(paths, io, { locked: true });
       }
+      const waiting = code === HOST_STATE_RESTORE_WAIT_EXIT_CODE || (pending !== undefined && restoreWasWaiting(paths, pending));
+      await setRecoveryTask(waiting, io);
+      return code === HOST_STATE_RESTORE_WAIT_EXIT_CODE ? 1 : code;
     }
-    if (wake || !existsSync(paths.go)) {
-      await setRecoveryTask(false, io);
-      return wake ? 0 : resumeRestore(paths, io, { locked: true });
+    code = await runGo(paths, steps, io, { locked: true, io });
+    if (await interruptedDigest(paths) === undefined) {
+      const pending = pendingRestore(paths);
+      if (pending === undefined || !restoreWasWaiting(paths, pending)) await setRecoveryTask(false, io);
     }
-    const code = await runGo(paths, steps, io, { locked: true, io });
-    if (await interruptedDigest(paths) === undefined) await setRecoveryTask(false, io);
     return code;
   }, true) ?? 0;
+}
+
+const RESTORE_WAIT_STEP = "resume-waiting";
+function restoreWasWaiting(paths: Paths, digest: string): boolean {
+  const path = join(paths.receipts.run, `${digest}.steps.jsonl`);
+  if (!existsSync(path)) return false;
+  const lines = readFileSync(path, "utf8").split("\n");
+  // A stopped writer may have left an incomplete last line.
+  lines.pop();
+  for (const line of lines.reverse()) {
+    if (line.trim() === "") continue;
+    let step: unknown;
+    try { step = (JSON.parse(line) as { step?: unknown } | null)?.step; }
+    catch (error) {
+      if (error instanceof SyntaxError) continue;
+      throw error;
+    }
+    if (step === RESTORE_WAIT_STEP) return true;
+    if (step === "resumed" || step === "resume-failed") return false;
+  }
+  return false;
 }
 
 /** Why a restore that stopped is no longer this program's to end. The restore itself refuses the changes only it can see. */
@@ -3079,13 +3170,22 @@ async function openResumeJournal(paths: Pick<Paths, "owned">, digest: string, re
       const snapshot = journal;
       pending = pending.then(async () => { try { await saveRunJournal(jPath, snapshot); } catch (error) { recordProblem(error); } });
     },
-    stop: async () => { clearInterval(heartbeat); await pending; },
+    stop: async (restorePrior = false) => {
+      clearInterval(heartbeat);
+      await pending;
+      if (restorePrior) await saveRunJournal(jPath, reading.run);
+    },
   };
+}
+
+function manualHostRestore(bin: string, backup: string): string {
+  const argument = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+  return `& ${argument(process.execPath)} ${argument(bin)} host-state restore ${argument(backup)}`;
 }
 
 /**
  * Ends the restore that a restart of Windows cut off, and starts the old release. Without one it does nothing at all.
- * Exits 0 when there is nothing to do or the host is back, and 1 when the restore stays unfinished.
+ * Returns 0 when idle or restored, 1 on failure, or the restore wait code while a move or install blocks it.
  */
 export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, options: { heartbeatMs?: number; locked?: boolean } = {}): Promise<number> {
   const digest = pendingRestore(paths);
@@ -3099,26 +3199,30 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, opt
   const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), mode: "run" };
   mkdirSync(paths.receipts.run, { recursive: true });
   let resumeJournal: Awaited<ReturnType<typeof openResumeJournal>>;
+  let restoreCommand: string | undefined;
+  const first = join(paths.receipts.run, `${digest}.json`);
+  const keepEarlier = () => { if (existsSync(first)) receipt.earlier = readJson(first); };
   const writer = receiptWriter(paths, digest, "run", receipt);
   const step = (name: string, fields?: Record<string, unknown>): void => { writer.step(name, fields); resumeJournal?.step(name); };
   try {
     const { update, tasks } = await readTwice(receipt, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(FACTS_READ_MS))) as { update: string; tasks: Record<string, string> };
     if (update === "Running" && !options.locked) return 0;
-    resumeJournal = await openResumeJournal(paths, digest, receipt, options.heartbeatMs);
-    step("resume");
     const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
     const { bin, releaseDir, configPath, go: facts } = readJson(join(backup, FACTS_FILE)) as UpdateFacts, list = readStopped(paths, digest);
     const go = { ...facts, expectedTasks: ["cairn.herdr", ...list] };
     Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     const run = { go, paths, step, receipt }, byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, list);
     if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
+    restoreCommand = manualHostRestore(bin, backup);
+    await checkRestoreAdmission(io.restoreAdmission ?? readRestoreAdmission, paths, bin, releaseDir, backup, budget(HOST_STATE_MS));
+    resumeJournal = await openResumeJournal(paths, digest, receipt, options.heartbeatMs);
+    step("resume");
     step("rollback-stop");
     const { stopped } = await stopTasks(io, list, budget(STOP_TASKS_MS), true);
     await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);
     step("resumed");
     await resumeJournal?.stop();
-    const first = join(paths.receipts.run, `${digest}.json`);
-    if (existsSync(first)) receipt.earlier = readJson(first);
+    keepEarlier();
     const reason = "The restore went on after a restart of Windows";
     try { await closeRunJournalUnlocked(paths, digest, "went-back", reason, { ignoreMissing: true, replaceEnded: true }); } catch (error) {
       receipt.journalCloseProblem = {
@@ -3130,9 +3234,23 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, opt
     await writer.finish("ROLLED-BACK", reason, true);
     return 0;
   } catch (error) {
-    await resumeJournal?.stop();
-    receipt.reason = message(error);
-    step("resume-stopped", { reason: receipt.reason });
+    const waiting = error instanceof RestoreAdmissionRefused;
+    await resumeJournal?.stop(waiting);
+    const reason = message(error);
+    receipt.reason = reason;
+    if (waiting) {
+      writer.step(RESTORE_WAIT_STEP, { reason });
+      return HOST_STATE_RESTORE_WAIT_EXIT_CODE;
+    }
+    if (error instanceof RestoreAdmissionFailed) {
+      step("resume-failed", { reason });
+      receipt.recoveryError = reason;
+      keepEarlier();
+      const journal = await readRunJournal(runJournalPath(paths, digest));
+      receipt.manualRecovery = journal.kind === "none" ? restoreCommand : `& "${process.execPath}" "${paths.runner}" end ${digest}`;
+      return writer.finish("FAILED", reason, true);
+    }
+    step("resume-stopped", { reason });
     return 1;
   }
 }

@@ -419,6 +419,7 @@ export type FleetConnectorOptions = Readonly<{
   codexModelEfforts?: () => CodexModelEfforts | undefined;
   /** Reads the current Gemini catalog for negotiated heartbeats without refreshing it. */
   readLaunchModels?: () => LaunchModels;
+  museCatalogRead?: () => boolean;
   stopLaunchModels?: () => void;
   agentCliPresence?: () => AgentCliPresence | undefined;
   probeAgentCliPresence?: ActionExecutorOptions["probeAgentCliPresence"];
@@ -674,6 +675,7 @@ export class FleetConnector {
   private readonly dispatchRoster: DispatchRosterReader | undefined;
   private readonly laneTickets: LaneTicketReader | undefined;
   private controlLink: OwnedSocket | undefined;
+  private museCatalogLink: OwnedSocket | undefined;
   private memberLaunchRead: MemberLaunchRead | undefined;
   private readonly reviewHistory: ReviewHistoryClient;
   private readonly localReviewJudge: LocalReviewJudge;
@@ -1861,7 +1863,7 @@ export class FleetConnector {
           ...this.harnessField(),
           ...this.memberLaunchHeartbeat(currentControl),
           ...(laneCalibration === undefined ? {} : { laneCalibration }),
-          ...(currentControl ? { machineLoad: sampleLoad(), ...this.corpusToolsField() } : {}),
+          ...(currentControl ? { resetAccountIds: true as const, machineLoad: sampleLoad(), ...this.corpusToolsField() } : {}),
           ...(token !== undefined && token === this.activeControlToken ? this.slashCommandField() : {}),
           ...(reviewCanPublish ? reviewCapacity?.fields(nonce) : undefined),
           ...usage?.fields(nonce, sentAt),
@@ -1941,7 +1943,7 @@ export class FleetConnector {
         if (matched === true && frame.moveQuestion === true) this.options.recordedMove?.asked?.();
         this.reconcileAgentProfile(link);
         if (matched === true) reviewCapacity?.acknowledge(frame);
-        if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage);
+        if (matched === true) usage?.acknowledge(frame.nonce, frame.providerUsage, frame.resetAccountIds === true);
         if (matched === true && this.ownsSignInPairLink(link)) pairReader?.acknowledge(frame);
         if (matched && calibration !== undefined) {
           calibration.supported = frame.laneCalibrationSupported === true;
@@ -1967,6 +1969,7 @@ export class FleetConnector {
         return;
       }
       const hello = this.helloFrame(true);
+      this.rememberHelloMuseCatalog(hello, link);
       this.offeredKnowledgeRecordLink = hello.type === "connector.hello" && hello.knowledgeRecord === true ? link : undefined;
       this.offeredKnowledgeReadLink = hello.type === "connector.hello" && hello.knowledgeRead === true ? link : undefined;
       this.offeredKnowledgeTopicListLink = hello.type === "connector.hello" && hello.knowledgeTopicList === true ? link : undefined;
@@ -2333,15 +2336,25 @@ export class FleetConnector {
     return this.geminiKindLink !== undefined && this.geminiKindLink === this.controlLink;
   }
 
+  private rememberHelloMuseCatalog(hello: ReturnType<FleetConnector["helloFrame"]>, link: OwnedSocket): void {
+    this.museCatalogLink = hello.type === "connector.hello" && hello.launchModels?.muse !== undefined ? link : undefined;
+  }
+
   /** The lists read after the hello, which only a heartbeat can carry. */
-  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels } {
-    if (!currentControl) return {};
-    const { gemini, muse } = this.options.readLaunchModels?.() ?? {};
+  private lateLaunchModels(currentControl: boolean): { launchModels?: LaunchModels; museCatalogWithdrawn?: true } {
+    if (!currentControl || this.options.readLaunchModels === undefined) return {};
+    const { gemini, muse } = this.options.readLaunchModels();
     const late = {
       ...(gemini === undefined || !this.peerKnowsGemini() ? {} : { gemini }),
       ...(muse === undefined ? {} : { muse }),
     };
-    return Object.keys(late).length === 0 ? {} : { launchModels: late };
+    if (muse !== undefined) this.museCatalogLink = this.controlLink;
+    return {
+      ...(Object.keys(late).length === 0 ? {} : { launchModels: late }),
+      ...(muse === undefined && (this.options.museCatalogRead?.() === true
+        || (this.museCatalogLink !== undefined && this.museCatalogLink === this.controlLink))
+        ? { museCatalogWithdrawn: true as const } : {}),
+    };
   }
 
   private sentSlashRevision: string | undefined;

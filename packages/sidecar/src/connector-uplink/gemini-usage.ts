@@ -10,6 +10,7 @@ const REQUEST = { balancer: "gemini", op: "usage" } as const;
 const LIMITS_REQUEST = { balancer: "gemini", op: "usage", limits: true } as const;
 type GeminiUsageRequest = typeof REQUEST | typeof LIMITS_REQUEST;
 const READ_AGAIN_MS = 60_000;
+const MEASUREMENT_SKEW_MS = 30_000;
 const NOT_READ_MS = 15 * 60_000;
 const READING_WINDOW: GeminiUsageWindow = { status: "unavailable", reason: "reading" };
 
@@ -36,6 +37,7 @@ function accountWindow(
 }
 
 function accountRow({ limits, ...row }: GeminiAccountReading, withLimits: boolean, readingLimits: boolean, now: number): GeminiAccountUsage {
+  delete row.resetAccountId;
   if (!withLimits) return row;
   const canAsk = askable(row);
   const fiveHour = accountWindow(limits?.fiveHour, readingLimits, canAsk, now);
@@ -161,6 +163,17 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
     return answer(reading ? "reading" : undefined, limits, limitsInFlight);
   };
   return Object.assign(readUsage, {
+    cachedResetAccounts(): readonly GeminiAccountReading[] {
+      const cached = view(accounts, undefined, false);
+      const now = clock().wallMs;
+      return cached.status === "read" && !cached.stale ? cached.rows.filter(({ limits }) => {
+        const weekly = limits?.weekly;
+        if (weekly?.status !== "read") return false;
+        const age = now - Date.parse(weekly.measuredAt);
+        return age >= -MEASUREMENT_SKEW_MS && age < GOOGLE_LIMITS_OLD_MS
+          && (weekly.resetAt === null || Date.parse(weekly.resetAt) > now);
+      }) : [];
+    },
     async readAccountPresence(): Promise<GeminiUsage> {
       const current = readUsage();
       if (inFlight === undefined) return current;

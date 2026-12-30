@@ -88,6 +88,9 @@ const inboxSchema = `
         unread INTEGER GENERATED ALWAYS AS (json_extract(record, '$.acknowledgedAt') IS NULL) VIRTUAL,
         open INTEGER GENERATED ALWAYS AS (unread AND json_extract(record, '$.askId') IS NULL) VIRTUAL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS reset_notice_entries (
+        key TEXT PRIMARY KEY, entry_id TEXT NOT NULL, confirmed INTEGER NOT NULL
+      ) STRICT, WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS host_notices (
         key TEXT PRIMARY KEY
       ) STRICT, WITHOUT ROWID;
@@ -679,6 +682,16 @@ function post(db: DatabaseSync, operation: Extract<Operation, { action: "post" }
   });
 }
 
+function inboxEntryProblem(entry: Entry, askKey: string): Refusal | undefined {
+  const fullest = { ...entry, askId: askKey, readAt: entry.postedAt, wakeProblem: "x".repeat(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS) };
+  if (jsonBytes([fullest]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) {
+    return refuse("invalid", entry.body.kind === "message"
+      ? "This message is too large once quoted for the inbox. Shorten it, or use cairn director post" : "Entry exceeds unread limit");
+  }
+  if (!entrySchema.safeParse(entry).success) return refuse("invalid", "A message needs a text, and its sender's name and machine");
+  return undefined;
+}
+
 /** One entry for each ID: a repeat by the same sender with the same body answers with the saved one. */
 function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: AgentRoleRef, director: AgentRoleRef,
   directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean): Extract<Result, { kind: "entry" | "error" }> {
@@ -695,14 +708,8 @@ function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: A
   if (Number(counts?.open) >= maxOpen) return refuse("inbox-full", "Too many open entries");
   const entry: Entry = { id, sender, director, postedAt: now.toISOString(), body: checked, acknowledgedAt: null, askId: null };
   const askKey = randomUUID();
-  // Room for what a read and a wake add later, so a saved entry always fits a page.
-  const fullest = { ...entry, askId: askKey, readAt: entry.postedAt, wakeProblem: "x".repeat(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS) };
-  if (inboxJsonBytes([fullest]) > DIRECTOR_INBOX_MAX_UNREAD_BYTES) {
-    return refuse("invalid", checked.kind === "message"
-      ? "This message is too large once quoted for the inbox. Shorten it, or use cairn director post" : "Entry exceeds unread limit");
-  }
-  // A stored entry that the schema refuses would fail every later read.
-  if (!entrySchema.safeParse(entry).success) return refuse("invalid", "A message needs a text, and its sender's name and machine");
+  const problem = inboxEntryProblem(entry, askKey);
+  if (problem !== undefined) return problem;
   const record = JSON.stringify({ ...entry, messageQuestion: question });
   if (!hasSpace(db, JSON.stringify(directorKeys), "orchestrators", record, null)) return refuse("inbox-full", "Inbox box is full");
   db.prepare("INSERT INTO entries (id, director, crew, ask_key, record) VALUES (?, ?, ?, ?, ?)")
@@ -762,7 +769,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
    * It does not check the sender's crew or right to write: the caller does.
    */
   postMessage(message: DirectorInboxMessage): Result;
-  postResetNotice(key: string, node: string, text: string): boolean;
+  postResetNotice(key: string, node: string, text: string, confirmation?: boolean): boolean;
   findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean): "same" | "differs" | undefined;
   hostInbox: ReturnType<typeof hostInboxStorage>;
   close(): void;
@@ -878,7 +885,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         }
       });
     },
-    postResetNotice(key, node, text) {
+    postResetNotice(key, node, text, confirmation = false) {
       if (closed) return false;
       let stored;
       try {
@@ -886,16 +893,38 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         if (director === undefined) return false;
         const database = store();
         stored = inTransaction(database, () => {
-          if (database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined) return "repeat";
+          const exists = database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined;
+          if (exists && !confirmation) return "repeat";
+          const directorKeys = keysOf(database, director);
+          const saved = database.prepare(`
+            SELECT record, ask_key, confirmed FROM entries
+            JOIN reset_notice_entries ON entries.id = entry_id
+            WHERE key = ? AND ${inKeys}
+          `).get(key, JSON.stringify(directorKeys));
+          if (saved !== undefined) {
+            const entry = entrySchema.parse(JSON.parse(String(saved.record)));
+            if (entry.body.kind !== "message") return "refused";
+            const problem = inboxEntryProblem({ ...entry, body: { ...entry.body, text } }, String(saved.ask_key));
+            if (problem !== undefined) {
+              options.onError(problem.detail);
+              return "refused";
+            }
+            if (saved.confirmed !== 1) database.prepare("UPDATE reset_notice_entries SET confirmed = 1 WHERE key = ?").run(key);
+            if (entry.body.text === text) return "repeat";
+            database.prepare("UPDATE entries SET record = json_set(record, '$.body.text', ?) WHERE id = ?").run(text, entry.id);
+            return "stored";
+          }
           const sender: AgentRoleRef = { kind: "cairn", node, value: DIRECTOR_RESET_NOTICE_SENDER };
           const body: DirectorMessage = { kind: "message", text, from: { name: "Cairn", machine: node } };
-          const result = storeEntry(database, randomUUID(), body, sender, director, keysOf(database, director),
+          const entryId = randomUUID();
+          const result = storeEntry(database, entryId, body, sender, director, directorKeys,
             undefined, now(), () => body);
           if (result.kind !== "entry") {
             options.onError(result.detail);
             return "refused";
           }
-          database.prepare("INSERT INTO host_notices VALUES (?)").run(key);
+          database.prepare("INSERT OR IGNORE INTO host_notices VALUES (?)").run(key);
+          database.prepare("INSERT OR REPLACE INTO reset_notice_entries VALUES (?, ?, ?)").run(key, entryId, confirmation ? 1 : 0);
           return "stored";
         });
       } catch (error) {

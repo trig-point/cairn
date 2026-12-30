@@ -610,6 +610,22 @@ void test("only an account that shares and has its own name, index and project i
   assert.equal(slow.world.asks.length, 1);
 });
 
+void test("Gemini reset identity survives removal and a changed auth index", async context => {
+  const { world, port, path } = await limitsRig(context, [askable(FILE), askable("second")]);
+  const ids = async (negotiated: boolean, reader = port) => {
+    const result = await reader.usage(signal(), false, negotiated);
+    assert.ok(result.status === "usage" && result.accounts.status === "read");
+    return result.accounts.rows.map(row => row.resetAccountId);
+  };
+  const before = await ids(true);
+  assert.equal(new Set(before).size, 2);
+  assert.notEqual(before[0], machineSecretHash(FILE));
+  assert.deepEqual(await ids(true, balancer(world.files, path).port), before);
+  world.files = [askable("second", { auth_index: "moved-index" })];
+  assert.deepEqual(await ids(true), [before[1]]);
+  assert.deepEqual(await ids(false), [undefined]);
+});
+
 void test("neither the answer, the file nor the log holds what names an account", async (context) => {
   const index = "secret-marker-index";
   const project = "secret-marker-project";
@@ -627,7 +643,13 @@ void test("neither the answer, the file nor the log holds what names an account"
   for (const [label, reply] of cases) {
     const { world, port, path } = await limitsRig(context, [entry]);
     world.google = reply;
-    const result = await port.usage(signal(), true);
+    const result = await port.usage(signal(), true, true);
+    const cached = await port.usage(signal(), false, true);
+    assert.ok(result.status === "usage" && result.accounts.status === "read");
+    assert.ok(cached.status === "usage" && cached.accounts.status === "read");
+    const id = result.accounts.rows[0]?.resetAccountId;
+    assert.match(id ?? "", /^[a-f0-9]{64}$/u);
+    assert.equal(cached.accounts.rows[0]?.resetAccountId, id);
     const saved = await readFile(path, "utf8").catch(() => "");
     assert.doesNotMatch(JSON.stringify([result, world.logged, saved]), markers, label);
   }

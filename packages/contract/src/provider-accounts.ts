@@ -65,7 +65,7 @@ export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
   z.strictObject({ balancer: either, op: z.literal("list") }),
   // Counts and states only. The host sends it for usage.get; the browser route refuses it.
   // `limits` permits one question to Google where the last is old enough.
-  z.strictObject({ balancer: z.literal("gemini"), op: z.literal("usage"), limits: z.literal(true).optional() }),
+  z.strictObject({ balancer: z.literal("gemini"), op: z.literal("usage"), limits: z.literal(true).optional(), resetAccountIds: z.literal(true).optional() }),
   z.strictObject({ balancer: renamed, op: z.literal("rename"), handle, label: z.string().min(1).max(160) }),
   z.strictObject({ balancer: either, op: z.literal("remove"), handle }),
   z.strictObject({ balancer: either, op: z.literal("add") }),

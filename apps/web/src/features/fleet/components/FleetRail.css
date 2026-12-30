@@ -542,6 +542,11 @@
   font-size: var(--step--1);
 }
 
+/* Healthy completed updates use neutral ink instead of inheriting --color-caution from offline/drifted/failed rows. */
+.fleet-rail__foot-line--ok {
+  color: var(--color-ink-2);
+}
+
 /* A reserved strip beside the scroll container, never over its scrollbar. */
 .fleet-rail__resize-handle {
   width: var(--spacing-2);
