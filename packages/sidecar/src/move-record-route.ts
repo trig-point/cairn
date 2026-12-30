@@ -3,6 +3,7 @@ import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import { isSameMove, readHostStanding, readRecordEntries, readRunningMove } from "@cairn/contract/host-record";
 import { heardRemoteMoveProgram, moveProgramReportSchema, readProgramRun, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
 import { isMoveReplaced, moveAnswerMessageSchema, readHostMove, readMoveAnswer, readMoveMachines, readMoveQuestion, saveMoveAnswer, writeHostMove, type MoveQuestionMessage } from "@cairn/contract/host-move";
+import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
 import { RevocableMachineRegistry } from "./connector-uplink/registry.ts";
 
 export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; awaitsReply?: true; take(answer: string): Promise<unknown> }>;
@@ -10,6 +11,14 @@ export type MoveRecordTurn = Readonly<{ message: MoveQuestionMessage; awaitsRepl
 export type MoveRecordRoute = (nodeId: string, program?: boolean) => Promise<MoveRecordTurn | undefined>;
 
 const nothingAsked: MoveRecordTurn = { message: { question: null }, take: () => Promise.resolve() };
+
+async function underMoveRunLock(environment: ConfigEnvironment, save: () => Promise<void>): Promise<void> {
+  const path = resolveRoleMoveLockPath(environment);
+  const attempt = await tryTakeRunLock(path);
+  if (attempt.kind !== "held") throw new Error(`Cannot take the move run lock: ${describeLockRefusal(attempt)}`);
+  try { await protectInstallLock(path); await save(); }
+  finally { attempt.lock.release(); }
+}
 
 export async function moveQuestionPending(nodeId: string, environment: ConfigEnvironment): Promise<boolean> {
   const asked = await readMoveQuestion(environment);
@@ -65,11 +74,12 @@ export function createMoveRecordRoute(environment: ConfigEnvironment, localNodeI
         if (plan !== undefined && (plan.role !== "host" || plan.from.nodeId !== nodeId || plan.to.nodeId !== localNodeId || plan.madeAt > latest.at)) {
           throw new Error("The plan does not fit the move outcome.");
         }
-        await saveReceivedMoveEnd(report.entry, report.journal, environment);
-        if (plan !== undefined) {
+        await underMoveRunLock(environment, async () => {
+          await saveReceivedMoveEnd(report.entry, report.journal, environment);
+          if (plan === undefined) return;
           const current = await readHostMove(environment);
           if (current === undefined || current.plan.madeAt < plan.madeAt) await writeHostMove({ plan, seenAt: latest.at }, environment);
-        }
+        });
         return undefined;
       },
     };

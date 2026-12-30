@@ -11,7 +11,7 @@ import { MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, saveMov
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS,
   readProgramRun, readUpdatesHeldSync, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
-import { continueRoleMove, exchangeMoveRecord, localRecordCopy, remoteRecordCopy, roleMoveSteps, type RoleMoveParts } from "@cairn/host-service";
+import { continueRoleMove, exchangeMoveRecord, localRecordCopy, remoteRecordCopy, resolveRoleMoveLockPath, roleMoveSteps, tryTakeRunLock, type RoleMoveParts } from "@cairn/host-service";
 import { followMoveRecords } from "@cairn/connector";
 import WebSocket from "ws";
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
@@ -130,6 +130,11 @@ void test("the new host takes the end only from the old host for its own move an
   const ended = { kind: "end", entry: { ...entry, outcome: "done" }, journal };
   await assert.rejects(old.take(JSON.stringify({ ...ended, entry: { ...ended.entry, number: 8 } })), /does not own/u);
   await assert.rejects(old.take(JSON.stringify({ ...ended, entry: { ...ended.entry, at: "2027-01-15T18:31:00Z" } })), /does not own/u);
+  const starting = await tryTakeRunLock(resolveRoleMoveLockPath(environment));
+  assert.equal(starting.kind, "held");
+  try { await assert.rejects(old.take(JSON.stringify(ended)), /lock/u); }
+  finally { starting.lock.release(); }
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
   const { recordPath } = resolveHostRecordPaths(environment);
   const oldEnough = new Date(Date.now() - 2 * PROGRAM_RUN_SILENT_AFTER_MILLISECONDS);
   await utimes(recordPath, oldEnough, oldEnough);
