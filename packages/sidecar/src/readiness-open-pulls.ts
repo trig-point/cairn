@@ -545,7 +545,7 @@ export class ReadinessOpenPullsLoop {
     const ready = await Promise.all([...groups].map(async ([repo, group]) => {
       if (!saved.has(repo) || store.repositoryStatus(repo)?.failure !== null) return [];
       const result: PullInput[] = [];
-      for (const [base, branch] of Map.groupBy(group, ({ pull }) => pull.base)) {
+      for (const branch of Map.groupBy(group, ({ pull }) => pull.base).values()) {
         const required = await this.#branchRules(readiness.github, branch[0]!.pull);
         if (required === undefined) continue;
         result.push(...branch.map((input) => ({ ...input, required, ownApp: this.#covered.get(repo) ?? null })));

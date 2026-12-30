@@ -545,7 +545,8 @@ void test("the may-start read returns the host's answer as JSON, asks again once
 
 void test("tracked_work_pull_request_read accepts a repository without a pull number and returns kept answers", async context => {
 	const openPullRequests = {lastGoodAt: "2026-12-28T00:01:00.000Z", failure: null, pulls: []};
-	const sidecar = await host(context, () => ({type: "tracked-work.pull-request.result", answer: {kind: "open-pull-requests"}, openPullRequests}));
+	const reply = {type: "tracked-work.pull-request.result", answer: {kind: "open-pull-requests"}, openPullRequests};
+	const sidecar = await host(context, () => reply);
 	const {call} = await machine(context, sidecar.port, {});
 	const result = await call({...PULL_READ, arguments: {repository: "Acme/App"}});
 	assert.deepEqual(JSON.parse(result.text), {repository: "acme/app", notice: PULL_REQUEST_READ_NOTICE, kind: "open-pull-requests", openPullRequests});
