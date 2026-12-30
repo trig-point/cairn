@@ -268,11 +268,14 @@ void test("a receiver sweeps abandoned move staging before opening a new pipe", 
   await writeFile(join(orphan, "0"), Buffer.alloc(1));
   const unrelated = join(move.root, ".move-other-state");
   await mkdir(unrelated);
+  const stagingNamedFile = join(move.root, ".move-123456");
+  await writeFile(stagingNamedFile, "Keep this file.");
   const [saved] = await Promise.all([move.receive(), move.send()]);
   assert.ok(saved.equals(Buffer.concat([FIRST, SECRET])));
   const entries = await readdir(move.root);
   assert.ok(!entries.includes(basename(orphan)));
   assert.ok(entries.includes(basename(unrelated)));
+  assert.equal(await readFile(stagingNamedFile, "utf8"), "Keep this file.");
 });
 
 void test("the staging cap counts encrypted bytes across items", ceiling, async context => {
@@ -329,18 +332,33 @@ void test("a synced staging file contains no plaintext before the transfer compl
     if (packet.side === "receiver" && packet.index === 2) resolve();
     return packet.bytes;
   });
+  const sqliteSidecar = join(move.root, ".move-staging.db-shm");
+  await writeFile(sqliteSidecar, "Keep the SQLite sidecar.");
+  const list = fs.readdir;
+  const sidecarName = basename(sqliteSidecar);
+  const ordered = context.mock.method(fs, "readdir", (path: string, options?: { withFileTypes?: boolean }) => {
+    if (options?.withFileTypes) return list(path, { withFileTypes: true });
+    return list(path).then(entries => entries.sort((left, right) => Number(right === sidecarName) - Number(left === sidecarName)));
+  });
+  syncBuiltinESMExports();
   const received = move.receive();
   const sending = sendMoveItems({
     record: move.record, signal: context.signal, dial: move.network.dial("sender"),
   }, [{ name: ITEM, chunks: (async function* () { yield SECRET; yield FIRST.subarray(SECRET.length); await continueSend; })() }]);
   try {
     await synced;
-    const directory = (await readdir(move.root)).find(entry => entry.startsWith(".move-") && !entry.endsWith(".db"));
+    const directory = (await readdir(move.root, { withFileTypes: true })).find(entry => entry.isDirectory() && entry.name.startsWith(".move-"));
     assert.ok(directory);
-    const file = await readFile(join(move.root, directory, "0"));
+    const file = await readFile(join(move.root, directory.name, "0"));
     assert.ok(file.length >= FIRST.length);
     assert.ok(!file.includes(SECRET), "Synced staging would leave readable sign-in bytes after a kill.");
-  } finally { release(); await Promise.all([received, sending]); }
+    assert.equal(await readFile(sqliteSidecar, "utf8"), "Keep the SQLite sidecar.");
+  } finally {
+    ordered.mock.restore();
+    syncBuiltinESMExports();
+    release();
+    await Promise.all([received, sending]);
+  }
 });
 
 void test("a fresh receiver starts empty and refuses the prior fingerprint", ceiling, async context => {
