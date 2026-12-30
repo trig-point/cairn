@@ -777,8 +777,9 @@ cases.push(suite.test("host-state leaves scoped markers on disk and disarms a re
   writeFileSync(pendingLatch, String(activatesAt));
   writeFileSync(activeLatch, "");
   assert.equal(await saveHostState(host, folder), 0, lines.join("\n"));
-  const unlisted = unlistedHostState(host.paths.roots);
-  assert.ok(unlisted.includes(lookalike) && unlisted.includes(directory));
+  const unlisted = unlistedHostState(host.paths.roots).map((path) => normalize(path));
+  assert.ok(unlisted.includes(lookalike));
+  assert.ok(unlisted.includes(directory));
   for (const latch of latches) assert.ok(!unlisted.includes(latch));
   assert.ok(!readdirSync(folder, { recursive: true }).some(name => String(name).includes(PERSON_CHECK_WEB_LATCH_PREFIX)));
   rmSync(path);
