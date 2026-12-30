@@ -387,9 +387,11 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       if (director === undefined) return false;
       const database = store();
       const stored = inTransaction(database, () => {
-        if (database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined) {
-          const notice = database.prepare("SELECT entry_id, confirmed FROM reset_notice_entries WHERE key = ?").get(key);
-          if (!confirmation || notice === undefined || notice.confirmed === 1) return "repeat";
+        const exists = database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined;
+        if (exists && !confirmation) return "repeat";
+        const notice = database.prepare("SELECT entry_id, confirmed FROM reset_notice_entries WHERE key = ?").get(key);
+        if (notice !== undefined) {
+          if (notice.confirmed === 1) return "repeat";
           database.prepare("UPDATE entries SET record = json_set(record, '$.body.text', ?) WHERE id = ?")
             .run(text, String(notice.entry_id));
           database.prepare("UPDATE reset_notice_entries SET confirmed = 1 WHERE key = ?").run(key);
@@ -404,7 +406,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
           options.onError(result.detail);
           return "refused";
         }
-        database.prepare("INSERT INTO host_notices VALUES (?)").run(key);
+        database.prepare("INSERT OR IGNORE INTO host_notices VALUES (?)").run(key);
         database.prepare("INSERT INTO reset_notice_entries VALUES (?, ?, ?)").run(key, entryId, confirmation ? 1 : 0);
         return "stored";
       });

@@ -2317,7 +2317,7 @@
         },
         {
           "path": "packages/sidecar/src/director-inbox.ts",
-          "symbol": "postResetNotice(key, node, text, confirmation"
+          "symbol": "postResetNotice(key, node, text, confirmation = false)"
         }
       ]
     },

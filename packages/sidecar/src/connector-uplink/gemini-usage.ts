@@ -10,6 +10,7 @@ const REQUEST = { balancer: "gemini", op: "usage" } as const;
 const LIMITS_REQUEST = { balancer: "gemini", op: "usage", limits: true } as const;
 type GeminiUsageRequest = typeof REQUEST | typeof LIMITS_REQUEST;
 const READ_AGAIN_MS = 60_000;
+const MEASUREMENT_SKEW_MS = 30_000;
 const NOT_READ_MS = 15 * 60_000;
 const READING_WINDOW: GeminiUsageWindow = { status: "unavailable", reason: "reading" };
 
@@ -167,7 +168,9 @@ export function createGeminiUsage({ gateway, dispatch, onDiagnostic = () => unde
       const now = clock().wallMs;
       return cached.status === "read" && !cached.stale ? cached.rows.filter(({ limits }) => {
         const weekly = limits?.weekly;
-        return weekly?.status === "read" && now - Date.parse(weekly.measuredAt) < GOOGLE_LIMITS_OLD_MS
+        if (weekly?.status !== "read") return false;
+        const age = now - Date.parse(weekly.measuredAt);
+        return age >= -MEASUREMENT_SKEW_MS && age < GOOGLE_LIMITS_OLD_MS
           && (weekly.resetAt === null || Date.parse(weekly.resetAt) > now);
       }) : [];
     },

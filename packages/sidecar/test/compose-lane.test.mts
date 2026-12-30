@@ -10,6 +10,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -3175,7 +3176,7 @@ async function resetNewsWorld(context: TestContext, provider: "codex" | "gemini"
     now += hour;
     await run();
   };
-  const drop = () => { used = provider === "gemini" ? 0 : 3; measured = base + 1000; };
+  const drop = (future = false) => { used = provider === "gemini" ? 0 : 3; measured = base + (future ? hour : 1000); };
   const publishCodex = async () => {
     const nonce = String(measured);
     const frames: Array<Record<string, unknown>> = [];
@@ -3214,8 +3215,10 @@ void test("Codex account messages confirm a reported reset in one director entry
   fixture.drop();
   await fixture.publishCodex();
   await fixture.poll();
-  assert.deepEqual(fixture.notices(),
-    ["Codex reset landed.\nAccount 1: 70% to 3% · Account 2: 70% to 3%"]);
+  assert.equal(fixture.notices().length, 1);
+  assert.match(fixture.notices()[0]!, /^Codex reset landed\. The provider has not posted about it\./u);
+  assert.match(fixture.notices()[0]!, /Data from SI Resets/u);
+  assert.match(fixture.notices()[0]!, /Account 1: 70% to 3% · Account 2: 70% to 3%/u);
 });
 
 void test("Gemini account replies report an early drop only after both sites are read", async context => {
@@ -3223,6 +3226,10 @@ void test("Gemini account replies report an early drop only after both sites are
   await fixture.poll();
   const baseline = fixture.world.actionRequests.find(request => request.action === "balancer.accounts");
   assert.partialDeepStrictEqual(baseline?.payload, { resetAccountIds: true });
+  fixture.drop(true);
+  await fixture.poll();
+  await fixture.poll();
+  assert.deepEqual(fixture.notices(), []);
   fixture.drop();
   fixture.whenUnavailable();
   await fixture.poll();
@@ -3245,4 +3252,13 @@ void test("Only a Muse catalog reported by the machine enables Muse notices", as
   await waitFor(() => fixture.world.sidecar.connectorUplink?.launchModelsFor(LANE_NODE_ID)?.muse?.length === 1, "Muse catalog");
   await fixture.poll();
   assert.match(fixture.notices()[0] ?? "", /^Muse Code reset reported\./u);
+  const replacement = await fixture.world.openControl("replacement-catalog");
+  replacement.send(serializeFrame({ type: "connector.heartbeat", nonce: "gemini-catalog", sentAtMilliseconds: 1,
+    launchModels: { gemini: ["gemini-pro"] } }));
+  await waitFor(() => fixture.world.sidecar.connectorUplink?.launchModelsFor(LANE_NODE_ID)?.gemini?.length === 1, "catalog without Muse");
+  await fixture.poll();
+  const database = new DatabaseSync(`${fixture.world.config.sidecar.fleet!.statePath}${RESET_NEWS_SUFFIX}`, { readOnly: true });
+  try {
+    assert.equal(database.prepare("SELECT 1 FROM installed_accounts WHERE provider = 'musecode'").get(), undefined);
+  } finally { database.close(); }
 });

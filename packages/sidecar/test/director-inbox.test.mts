@@ -717,3 +717,17 @@ void test("a host reset notice uses the same inbox entry after restart", async c
   assert.equal(confirmed[0]?.id, first[0]?.id);
   assert.partialDeepStrictEqual(confirmed[0]?.body, { text: "Codex reset landed." });
 });
+
+void test("A pre-upgrade reset report can still receive one confirmation", async context => {
+  const { inboxPath, postResetNotice, openEntries } = await fixture(context);
+  const key = "codex:landed:post:123";
+  assert.equal(postResetNotice(key, "Codex reset reported."), true);
+  const database = new DatabaseSync(inboxPath);
+  try {
+    database.prepare("DELETE FROM reset_notice_entries WHERE key = ?").run(key);
+  } finally { database.close(); }
+  assert.equal(postResetNotice(key, "Codex reset landed.", true), true);
+  assert.equal(postResetNotice(key, "Codex reset landed.", true), true);
+  assert.deepEqual(openEntries().map(entry => entry.body).filter(body => body.kind === "message").map(body => body.text).sort(),
+    ["Codex reset landed.", "Codex reset reported."]);
+});

@@ -1179,11 +1179,15 @@ function resetUsageSnapshot(snapshot: UsageSnapshot, news: ReturnType<ResetNews[
   return { ...snapshot, providers, ...(news === undefined ? {} : { resetNews: news }) };
 }
 
-function museResetPresence(uplink: ConnectorUplinkServer | undefined): { musecode?: true } {
+function museResetPresence(uplink: ConnectorUplinkServer | undefined): { musecode?: boolean } {
+  let reported = false;
   for (const node of uplink?.controlNodeIds() ?? []) {
-    if ((uplink?.launchModelsFor(node)?.muse?.length ?? 0) > 0) return { musecode: true };
+    const catalog = uplink?.launchModelsFor(node);
+    if (catalog === undefined) continue;
+    if ((catalog.muse?.length ?? 0) > 0) return { musecode: true };
+    reported = true;
   }
-  return {};
+  return reported ? { musecode: false } : {};
 }
 
 function geminiResetClock(now: (() => number) | undefined) {

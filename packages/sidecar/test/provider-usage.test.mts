@@ -517,7 +517,7 @@ void test("Reset news joins two reports and survives a restart with independent 
         return Promise.resolve(Response.json({ data: [{
           id: "codex", scheduled_reset: null,
           active_watch: watch ? { tweet_id: "789", tweet_url: "https://x.com/provider/status/789",
-            reset_type: "full", text: "Reset tomorrow" } : null,
+            reset_type: "full", observed_at: new Date(now).toISOString(), text: "Reset tomorrow" } : null,
           latest_reset: { id: event, kind: "reset", reset_type: "full", announced: true,
             announced_at: new Date(event === "123" ? Date.parse(observedAt) : now).toISOString(), source: { url: link } },
         }] }));
@@ -653,6 +653,7 @@ void test("A pending reset survives restart and malformed tracker data cannot cl
   let used = 70;
   let malformed = false;
   let accept = true;
+  let lateReport = false;
   const attempts: string[] = [];
   const delivered = new Map<string, string>();
   const create = () => new ResetNews({
@@ -660,8 +661,11 @@ void test("A pending reset survives restart and malformed tracker data cannot cl
     accounts: () => ({ presence: { gemini: true }, codexWeeks: [],
       samples: { gemini: [{ id: "stable", used, measuredAt: now, refreshAt: used === 0 ? null : base + 8 * hour }] } }),
     fetch: url => Promise.resolve(url.hostname === "si-resets.com"
-      ? Response.json({ data: [{ id: "gemini", active_watch: null, scheduled_reset: null,
-        latest_reset: malformed ? { id: "bad-reset" } : null }] })
+      ? Response.json({ data: [{ id: "gemini", active_watch: null,
+        scheduled_reset: malformed ? { tweet_id: "123", tweet_url: "https://x.com/provider/status/123",
+          reset_type: "full", scheduled_for: "unreadable" } : null,
+        latest_reset: lateReport ? { id: "late", kind: "reset", reset_type: "full", announced: false,
+          announced_at: new Date(base + hour).toISOString() } : null }] })
       : Response.json({ providers: { google: { latest_event: null } } })),
     post: (key, message) => {
       attempts.push(key);
@@ -695,4 +699,99 @@ void test("A pending reset survives restart and malformed tracker data cannot cl
   assert.equal(delivered.size, 1);
   await news.poll();
   assert.equal(attempts.length, 2);
+  now += hour;
+  lateReport = true;
+  await news.poll();
+  assert.equal(attempts.length, 2);
+  assert.match([...delivered.values()][0]!, /^Gemini looks like a reset, no site reports it\./u);
+});
+
+void test("Two trackers and two account drops across polls produce one attributed confirmation", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const hour = 3_600_000;
+  const base = Date.parse(observedAt);
+  let now = base;
+  let first = 70;
+  let second = 80;
+  const entries = new Map<string, string>();
+  const tick = () => new Date(base + hour).toISOString();
+  const news = new ResetNews({
+    path: join(directory, "news.sqlite"), enabled: () => true, now: () => now,
+    accounts: () => ({ presence: { codex: true }, codexWeeks: [], samples: {
+      codex: [first, second].map((used, index) => ({
+        id: `account-${index}`, used, measuredAt: index === 1 && second === 80 ? base : now, refreshAt: base + 8 * hour,
+      })),
+    } }),
+    fetch: url => Promise.resolve(url.hostname === "si-resets.com"
+      ? Response.json({ data: [{ id: "codex", active_watch: null, scheduled_reset: null, latest_reset: now === base ? null : {
+        id: "first-tracker", kind: "reset", reset_type: "full", announced: false, announced_at: tick(),
+      } }] })
+      : Response.json({ providers: { openai: { latest_event: now === base ? null : {
+        provider: "openai", type: "regular", occurred_at: tick(), source_url: "https://example.com/reset",
+      } } } })),
+    post: (key, message) => { entries.set(key, message); return true; },
+    onError: error => { throw error; },
+  });
+  context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
+  await news.poll();
+  now += hour;
+  first = 0;
+  await news.poll();
+  now += hour;
+  second = 0;
+  await news.poll();
+  assert.equal(entries.size, 1);
+  assert.match([...entries.values()][0]!, /Codex reset landed\. The provider has not posted about it\./u);
+  assert.match([...entries.values()][0]!, /Data from SI Resets/u);
+  assert.match([...entries.values()][0]!, /Data from WhenAIReset/u);
+});
+
+void test("Restart keeps a posted group together when a late report matches one account", async context => {
+  const { ResetNews } = await import("../src/reset-news.ts");
+  const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
+  const hour = 3_600_000;
+  const base = Date.parse(observedAt);
+  let now = base;
+  let late = false;
+  let interrupt = true;
+  const entries = new Map<string, string>();
+  const create = () => new ResetNews({
+    path: join(directory, "news.sqlite"), enabled: () => true, now: () => now,
+    accounts: () => ({ presence: { gemini: true }, codexWeeks: [], samples: {
+      gemini: ["first", "second"].map((id, index) => ({
+        id, used: now === base ? 70 : 0,
+        measuredAt: now === base ? base + index * hour / 2 : base + hour,
+        refreshAt: now === base ? base + 8 * hour : null,
+      })),
+    } }),
+    fetch: url => Promise.resolve(url.hostname === "si-resets.com"
+      ? Response.json({ data: [{ id: "gemini", active_watch: null, scheduled_reset: null, latest_reset: late ? {
+        id: "late-reset", kind: "reset", reset_type: "full", announced: false,
+        announced_at: new Date(base + 1_000).toISOString(),
+      } : null }] })
+      : Response.json({ providers: { google: { latest_event: null } } })),
+    post: (key, message) => {
+      entries.set(key, entries.get(key) ?? message);
+      if (interrupt) throw new Error("Interrupted after inbox write");
+      return true;
+    },
+    onError: error => assert.match(String(error), /Interrupted after inbox write/u),
+  });
+  let news = create();
+  context.after(() => { news.close(); rmSync(directory, { recursive: true, force: true }); });
+  await news.poll();
+  now += hour;
+  await news.poll();
+  now += hour;
+  await news.poll();
+  assert.equal(entries.size, 1);
+  assert.match([...entries.values()][0]!, /Account 1: 70% to 0% · Account 2: 70% to 0%/u);
+  news.close();
+  news = create();
+  now += hour;
+  late = true;
+  interrupt = false;
+  await news.poll();
+  assert.equal(entries.size, 1);
 });
