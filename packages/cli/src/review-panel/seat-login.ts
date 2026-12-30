@@ -3,7 +3,7 @@ import { lstatSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { askGatewaysMoving, openReviewClaudeRoute, openReviewCodexRoute, openReviewGeminiKey, openReviewGeminiRoute } from "@cairn/connector";
-import { createCredentialDirectory, credentialOwnerRoot, pausedSeatIds, reviewPanelRoster, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
+import { createCredentialDirectory, credentialOwnerRoot, optInReviewSeatIds, pausedSeatIds, reviewPanelRoster, writeOwnerCredential, type ClaudeGatewayRoute, type CodexGatewayRoute,
   type GeminiGatewayRoute, type ReviewPanelSeat, type ReviewSetUpVariable, type SeatProviderRoute } from "@cairn/critic-harness";
 import { ConfigResolutionError, loadConfigSync, type CairnConfig } from "@cairn/contract/config";
 
@@ -113,8 +113,9 @@ function company(seat: ReviewPanelSeat): string {
 
 /** True when no reviewer of another company is set up here. One that cannot be told counts as set up. */
 export function companyIsAlone(seat: ReviewPanelSeat, login: SeatLogin, codexCommand?: string,
-  env: NodeJS.ProcessEnv = process.env, home: string = homedir()): boolean {
+  env: NodeJS.ProcessEnv = process.env, home: string = homedir(), selected: ReadonlySet<string> = new Set()): boolean {
   return reviewPanelRoster.every(other => company(other) === company(seat) || pausedSeatIds.includes(other.callerId)
+    || (optInReviewSeatIds.has(other.id) && !selected.has(other.id))
     || seatNotSetUp(other, login, codexCommand, env, home) !== undefined);
 }
 

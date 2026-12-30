@@ -32,6 +32,7 @@ const panelSeatLabels = new Map([
   ["opus", "Opus"],
   ["hydrogen-agy", "Gemini 4 Hydrogen (agy)"],
   ["musewonder-1.0", "Muse Wonder 1.0"],
+  ["muse-ember-1.1", "Muse Ember 1.1"],
   ["kimik3-gw", "Kimi K3 (gateway)"],
   ["deepseek-v4.1-flash-1214-gw", "DeepSeek V4.1 Flash 1214 (gateway)"],
   ["kimi-k3.1-pro-gw", "Kimi K3.1 Pro (gateway)"],
@@ -61,7 +62,7 @@ function groupCosts(seats: readonly CostSeat[]): CostGroup[] {
     const rosterId = seat.seat.split(":", 1)[0] ?? "";
     const knownSeat = panelSeatLabels.has(rosterId);
     const reviewMode = seat.reviewMode ?? (knownSeat ? "agentic-repo" : null);
-    const pool = seat.pool ?? (knownSeat ? scorecardSeatPool(rosterId) : null);
+    const pool = seat.pool ?? (knownSeat ? scorecardSeatPool(rosterId, true) : null);
     const key = JSON.stringify([reviewMode, pool]);
     const group = groups.get(key);
     if (group === undefined) groups.set(key, { reviewMode, pool, seats: [seat] });

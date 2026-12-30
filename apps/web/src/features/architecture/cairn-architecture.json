@@ -2791,11 +2791,19 @@
       "from": "cli",
       "to": "agent-clis",
       "kind": "process",
-      "label": "Starts review panel seats",
+      "label": "Starts review seats (Muse on a read-only committed view)",
       "pointers": [
         {
           "path": "packages/critic-harness/src/seat-cli-process.ts",
           "symbol": "const child = spawn("
+        },
+        {
+          "path": "packages/critic-harness/src/seat-signed-in.ts",
+          "symbol": "export async function launchSignedInReviewSeat("
+        },
+        {
+          "path": "packages/critic-harness/src/seat-cli-profile.ts",
+          "symbol": "export function prepareCli("
         }
       ]
     },
