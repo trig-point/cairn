@@ -76,6 +76,21 @@ function waitWithin(schedule: LeaseScheduler, milliseconds: number, signal: Abor
 }
 type GitHub = ReturnType<GitHubMergeReader["freshSource"]>;
 type HeadReading = CommitAddress & Readonly<{ state?: string; baseTip?: string }>;
+type VerifiedHead = Extract<Fact<HeadReading>, { kind: "read" }>;
+
+function compareVerifiedHead(first: VerifiedHead, last: VerifiedHead, background: BackgroundRead | undefined) {
+  const { head, base, baseTip } = first.value;
+  const current = last.value;
+  if (head !== current.head || base !== current.base) {
+    return { kind: "changed" as const, firstCommit: head, lastCommit: current.head, firstBranch: base, lastBranch: current.base };
+  }
+  const state = current.state ?? first.value.state;
+  return {
+    kind: "verified" as const,
+    reuseReview: baseTip === current.baseTip && (background === undefined || background.review.value.baseTip === current.baseTip),
+    fields: { ...(state === undefined ? {} : { state }), ...(current.baseTip && { baseTip: current.baseTip }) },
+  };
+}
 const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number: Int!) {
   rateLimit { cost limit remaining resetAt }
   repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName baseRefOid state } }
@@ -279,23 +294,20 @@ export function createReadPullNow(options: Options): ReadPullNow {
       cancelSources();
       const last = await within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal, share) }, owner, name, number), signal);
       if (last.kind === "not-read") return last;
-      if (address.head !== last.value.head || address.base !== last.value.base) {
-        return { kind: "changed", firstCommit: address.head, lastCommit: last.value.head, firstBranch: address.base, lastBranch: last.value.base };
-      }
+      const verification = compareVerifiedHead(first, last, background);
+      if (verification.kind === "changed") return verification;
       const subject: MergeStopSubject = {
         kind: "merge", repository: present, number: address.number, targetBranch: address.base, commit: address.head.toLowerCase(),
       };
       const lifts = readSubjectLifts(options.lifts, subject, options.diagnostics);
-      const currentReview = address.baseTip === last.value.baseTip && (background === undefined || background.review.value.baseTip === last.value.baseTip) ? reviewFact :
+      const currentReview = verification.reuseReview ? reviewFact :
         await within(() => review(options, githubReader.freshSource(owner, signal, share), present, last.value, now, signal), signal);
       const evaluated = evaluateMayMerge({
         headReadAt: first.readAt, required, checks, review: currentReview,
         ownCheckAppId: background?.ownApp ?? null, lifts,
       });
-      const state = last.value.state ?? first.value.state;
       const result: FreshPullReading = {
-        kind: "reading", repository: present, ...(state === undefined ? {} : { state }),
-        ...(last.value.baseTip && { baseTip: last.value.baseTip }),
+        kind: "reading", repository: present, ...verification.fields,
         commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: last.readAt,
         required, checks, review: displayReview(currentReview), ticket: ticketFact,
         mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,

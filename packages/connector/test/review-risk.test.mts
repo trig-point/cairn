@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { CairnConfig } from "@cairn/contract/config";
+import type { MergeReviewsInput } from "@cairn/contract/review-history-tools";
 import { hostReviewRequest, prepareReviewHistoryRelay, REVIEW_HISTORY_PROTOCOL_VERSION, type ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { checkReviewHistory, createReviewHistory, openReviewHistory, ReviewHistoryError, openReviewRoundWriter } from "@cairn/review-store";
 import { RISK_RULES, SCORE_VERSION, type StoredRiskAnswer } from "@cairn/review-store/risk";
@@ -137,13 +138,14 @@ void test("readiness risk isolates pull requests sharing a commit and preserves 
   const key = { repository: "owner/repo", commit: commit("a"), scoreVersion: SCORE_VERSION, rulesVersion: RISK_RULES.version };
   writer.recordRiskAnswer({ ...key, base: "main", mergeBase, pr: 1, cutOff: null, askedBy: "recording",
     answeredAt: "2026-12-02T00:00:00.000Z", level: "none", answer: { reasons: ["harmless-text"], causes: [] } });
-  const asks = [1, 2].map((number) => ({ repository: key.repository, number, head: key.commit, targetBranch: "main", mergeBase, baseTip: mergeBase }));
-  const read = async (asked = asks) => {
+  const withoutBase = [1, 2].map((number) => ({ repository: key.repository, number, head: key.commit, targetBranch: "main", baseTip: mergeBase }));
+  const asks = withoutBase.map((pull) => ({ ...pull, mergeBase }));
+  const read = async (asked: MergeReviewsInput["pullRequests"] = asks) => {
     const reply = await host.send({ name: "host_merge_reviews", arguments: { pullRequests: asked } });
     assert.ok(reply.outcome === "tool-result" && reply.result.isError !== true);
     return (JSON.parse((reply.result.content[0] as { text: string }).text) as { risk?: { state: string; level?: string } }[]).map(({ risk }) => risk);
   };
-  assert.deepEqual(await read(asks.map(({ mergeBase: _base, ...pull }) => pull)), [undefined, undefined]);
+  assert.deepEqual(await read(withoutBase), [undefined, undefined]);
   assert.equal(host.github.asked.length, 0);
   assert.deepEqual((await read()).map((risk) => risk?.state), ["calculating", "calculating"]);
   const reader = host.opened(openReviewHistory(options));
