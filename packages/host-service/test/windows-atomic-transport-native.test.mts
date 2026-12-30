@@ -52,15 +52,24 @@ $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
 $acl = [Security.AccessControl.DirectorySecurity]::new()
 $acl.SetOwner($user)
 $acl.SetAccessRuleProtection($true, $false)
-$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+$trustedSids = @($user.Value, 'S-1-5-18', 'S-1-5-32-544')
+foreach ($sid in $trustedSids) {
+  $identity = [Security.Principal.SecurityIdentifier]::new($sid)
+  $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))
+}
 [IO.Directory]::SetAccessControl($base, $acl)
 $cairn = Join-Path $base 'Cairn'
 [void][IO.Directory]::CreateDirectory($cairn)
 $before = [IO.Directory]::GetAccessControl($cairn)
 $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($before.Sddl)
 $inherited = [int][Security.AccessControl.AceFlags]::Inherited
-if ($before.AreAccessRulesProtected -or @($descriptor.DiscretionaryAcl | Where-Object { ([int]$_.AceFlags -band $inherited) -ne 0 }).Count -eq 0) {
+if ($before.AreAccessRulesProtected) {
   throw 'Cairn fixture must be unprotected and have inherited entries'
+}
+foreach ($sid in $trustedSids) {
+  if (@($descriptor.DiscretionaryAcl | Where-Object { $_.SecurityIdentifier.Value -eq $sid -and ([int]$_.AceFlags -band $inherited) -ne 0 }).Count -eq 0) {
+    throw "Cairn fixture is missing an inherited entry for $sid"
+  }
 }
 
 function VerifyPrivate([string]$path) {
@@ -87,6 +96,9 @@ function OpenFixture([string]$path, [string]$leaf, [string[]]$components = @()) 
 $lease = OpenFixture $base '${randomUUID()}'
 try {
   $lease.Check()
+  if ($lease.ParentPath -cne (Join-Path $cairn 'atomic-sessions') -or (Split-Path -Parent $lease.Path) -cne $lease.ParentPath) {
+    throw 'The launcher created session directories outside the Cairn fixture'
+  }
   VerifyPrivate $lease.ParentPath
   VerifyPrivate $lease.Path
   if (([IO.Directory]::GetAccessControl($cairn)).Sddl -cne $before.Sddl) {
