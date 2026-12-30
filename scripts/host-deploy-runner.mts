@@ -82,7 +82,7 @@ const HERDR_RESUME_CHECK_MS = 30_000;
 const PAGE_OFF_MS = 60_000;
 const FORWARD_RUN_MS = STOP_TASKS_MS * 2 + HOST_STATE_MS + INSTALL_MS + START_TASKS_MS + TASK_EXPORT_MS * 2 + FACTS_READ_MS;
 const CHECK_RUN_MS = REVIEW_HISTORY_MS + CANARY_CEILING_MS + HERDR_RESUME_CHECK_MS + HERDR_JOB_READ_MS + HERDR_LIST_MS;
-const ROLLBACK_PASS_MS = PAGE_OFF_MS + ROLLBACK_JUDGE_WAIT_MS + STOP_TASKS_MS * 2 + HOST_STATE_MS + START_TASKS_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2;
+const ROLLBACK_PASS_MS = PAGE_OFF_MS + ROLLBACK_JUDGE_WAIT_MS + STOP_TASKS_MS * 2 + HOST_STATE_MS * 2 + START_TASKS_MS + HERDR_JOB_READ_MS * 2 + HERDR_LIST_MS * 2;
 export const ROLLBACK_RUN_MS = ROLLBACK_PASS_MS * 2;
 export const UPDATE_RUN_MS = RUN_DEADLINE_MS + FORWARD_RUN_MS + CHECK_RUN_MS + ROLLBACK_RUN_MS;
 export const RUN_TASK_MINUTES = Math.ceil((UPDATE_RUN_MS + JUDGE_WAIT_MS + JOURNAL_DEAD_AFTER_MS * 2) / 60_000);
@@ -1818,6 +1818,7 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
   let stopped: string[] = [];
   if (!filesRestored) {
     step("rollback-check");
+    await checkRestoreAdmission(io.restoreAdmission ?? readRestoreAdmission, paths, bin, releaseDir, backup, budget(HOST_STATE_MS));
     if (herdrTrack && baseline === undefined) {
       baseline = await herdrBaseline(run, checked);
       if (startup !== undefined) {
@@ -3049,7 +3050,6 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     const reason = word?.reason ?? (failure === undefined ? `the update broke off during ${phase}` : message(failure.cause));
     Object.assign(receipt, { reason, track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     if (isRecord(facts.herdrAfter)) receipt.herdrAfter = facts.herdrAfter;
-    await checkRestoreAdmission(io.restoreAdmission ?? readRestoreAdmission, paths, bin, releaseDir, backup, HOST_STATE_MS);
     resumed = await openResumeJournal(paths, digest, receipt);
     const run: Run = { go, paths, digest, receipt, recoverable: true, step, left: () => 0 };
     const checked: Checked = { configPath, archiveBytes: Buffer.alloc(0), managedHerdr: String(facts.managedHerdr), readAgents: () => Promise.resolve([]),
@@ -3095,7 +3095,10 @@ export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo 
       return code === HOST_STATE_RESTORE_WAIT_EXIT_CODE ? 1 : code;
     }
     code = await runGo(paths, steps, io, { locked: true, io });
-    if (await interruptedDigest(paths) === undefined) await setRecoveryTask(false, io);
+    if (await interruptedDigest(paths) === undefined) {
+      const pending = pendingRestore(paths);
+      if (pending === undefined || !restoreWasWaiting(paths, pending)) await setRecoveryTask(false, io);
+    }
     return code;
   }, true) ?? 0;
 }
@@ -3104,9 +3107,16 @@ const RESTORE_WAIT_STEP = "resume-waiting";
 function restoreWasWaiting(paths: Paths, digest: string): boolean {
   const path = join(paths.receipts.run, `${digest}.steps.jsonl`);
   if (!existsSync(path)) return false;
-  const log = readFileSync(path, "utf8").trimEnd();
-  const line = log.slice(log.lastIndexOf("\n") + 1);
-  return line !== "" && (JSON.parse(line) as { step?: string }).step === RESTORE_WAIT_STEP;
+  const lines = readFileSync(path, "utf8").split("\n");
+  // A stopped writer may have left an incomplete last line.
+  lines.pop();
+  for (const line of lines.reverse()) {
+    if (line.trim() === "") continue;
+    const { step } = JSON.parse(line) as { step?: string };
+    if (step === RESTORE_WAIT_STEP) return true;
+    if (step === "resumed" || step === "resume-failed") return false;
+  }
+  return false;
 }
 
 /** Why a restore that stopped is no longer this program's to end. The restore itself refuses the changes only it can see. */
@@ -3152,6 +3162,11 @@ async function openResumeJournal(paths: Pick<Paths, "owned">, digest: string, re
   };
 }
 
+function manualHostRestore(bin: string, backup: string): string {
+  const argument = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+  return `& ${argument(process.execPath)} ${argument(bin)} host-state restore ${argument(backup)}`;
+}
+
 /**
  * Ends the restore that a restart of Windows cut off, and starts the old release. Without one it does nothing at all.
  * Returns 0 when idle or restored, 1 on failure, or the restore wait code while a move or install blocks it.
@@ -3168,6 +3183,9 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, opt
   const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), mode: "run" };
   mkdirSync(paths.receipts.run, { recursive: true });
   let resumeJournal: Awaited<ReturnType<typeof openResumeJournal>>;
+  let restoreCommand: string | undefined;
+  const first = join(paths.receipts.run, `${digest}.json`);
+  const keepEarlier = () => { if (existsSync(first)) receipt.earlier = readJson(first); };
   const writer = receiptWriter(paths, digest, "run", receipt);
   const step = (name: string, fields?: Record<string, unknown>): void => { writer.step(name, fields); resumeJournal?.step(name); };
   try {
@@ -3179,6 +3197,7 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, opt
     Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     const run = { go, paths, step, receipt }, byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, list);
     if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
+    restoreCommand = manualHostRestore(bin, backup);
     await checkRestoreAdmission(io.restoreAdmission ?? readRestoreAdmission, paths, bin, releaseDir, backup, budget(HOST_STATE_MS));
     resumeJournal = await openResumeJournal(paths, digest, receipt, options.heartbeatMs);
     step("resume");
@@ -3187,8 +3206,7 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, opt
     await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);
     step("resumed");
     await resumeJournal?.stop();
-    const first = join(paths.receipts.run, `${digest}.json`);
-    if (existsSync(first)) receipt.earlier = readJson(first);
+    keepEarlier();
     const reason = "The restore went on after a restart of Windows";
     try { await closeRunJournalUnlocked(paths, digest, "went-back", reason, { ignoreMissing: true, replaceEnded: true }); } catch (error) {
       receipt.journalCloseProblem = {
@@ -3211,7 +3229,9 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, opt
     if (error instanceof RestoreAdmissionFailed) {
       step("resume-failed", { reason });
       receipt.recoveryError = reason;
-      receipt.manualRecovery = `& "${process.execPath}" "${paths.runner}" end ${digest}`;
+      keepEarlier();
+      const journal = await readRunJournal(runJournalPath(paths, digest));
+      receipt.manualRecovery = journal.kind === "none" ? restoreCommand : `& "${process.execPath}" "${paths.runner}" end ${digest}`;
       return writer.finish("FAILED", reason, true);
     }
     step("resume-stopped", { reason });
