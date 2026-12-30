@@ -240,7 +240,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
     },
     register(caller: LocalCaller, proof: Proof<RegistrationResponseJSON>, permit?: string, saveReplacement?: SaveReplacement, setupOnly = false) {
       const submitted = consume(proof.id);
-      return run(async (state, save) => {
+      return run(async (state, save, latchDeadline) => {
         const replacing = saveReplacement !== undefined;
         const firstByTerminal = replacing && !state.everActive;
         const entry = match(submitted, caller, registrationBinding(replacing, firstByTerminal));
@@ -258,6 +258,7 @@ export function openPersonChecks(path: string, now = Date.now, onDiagnostic?: (m
           return undefined;
         });
         if (checked?.verified !== true || !caller.live() || now() >= entry.expiresAt) return REFUSED;
+        if (latchDeadline !== undefined && now() >= latchDeadline) return REFUSED;
         const credential = checked.registrationInfo.credential;
         if (state.keys.some(key => key.id === credential.id && key.rpId === rpId)) return REFUSED;
         const key = { id: credential.id, rpId, publicKey: Buffer.from(credential.publicKey).toString("base64url"), counter: credential.counter };

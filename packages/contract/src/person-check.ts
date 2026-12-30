@@ -1,6 +1,10 @@
 export const PERSON_CHECK_FILE_NAME = "local-person-check.json";
 export const PERSON_CHECK_LATCH_FILE_NAME = "local-person-check.active";
 export const PERSON_CHECK_WEB_LATCH_PREFIX = `${PERSON_CHECK_LATCH_FILE_NAME}.`;
+const WEB_LATCH_SUFFIX = /^[0-9a-f]{64}(?:\.tmp(?:\..*)?)?$/u;
+export function isPersonCheckWebLatchFile(name: string): boolean {
+  return name.startsWith(PERSON_CHECK_WEB_LATCH_PREFIX) && WEB_LATCH_SUFFIX.test(name.slice(PERSON_CHECK_WEB_LATCH_PREFIX.length));
+}
 export const PERSON_CHECK_RECOVERY_FILE_NAME = "local-person-check.recovery";
 export const PERSON_CHECK_RECOVERY_LOCK_FILE_NAME = `${PERSON_CHECK_RECOVERY_FILE_NAME}.sqlite`;
 export const PERSON_CHECK_RECOVERY_FLAG = "--recover-key";

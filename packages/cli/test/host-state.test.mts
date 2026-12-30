@@ -19,7 +19,7 @@ import { takeReservationLock } from "@cairn/critic-harness";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { putTaskXml, readTaskXml, runScript, withSharedPowerShell } from "@cairn/host-service";
-import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
+import { composeSidecar, nodeRevocationStateFilesystem, openAsks, openPersonCheckStore, openInbox, openOperatorRulings, reconcileAskImages, runClientHello, TrackedWorkStore, trackedWorkStorePath, upgradeLaneAttempts } from "@cairn/sidecar";
 import { WebSocket } from "ws";
 import { registeredAgents, runHostStateCommand } from "../src/host-state-command.ts";
 import { HERDR_WENT_BACK, hostStateFiles, restoreHostState, saveHostState, type HostStatePaths, type HostSystem } from "../src/host-state.ts";
@@ -753,24 +753,42 @@ cases.push(suite.test("a first restore can go on over everything entered after t
     [[], [], "old", "new", "cairn-old", []]);
 }));
 
-cases.push(suite.test("host-state saves and restores scoped latches and drops pending web keys", async context => {
+cases.push(suite.test("host-state leaves scoped markers on disk and disarms a restored pending web key", async context => {
   const { live, folder, host, lines } = smallHost(context, ["local-person-check"]);
   const path = live("local-person-check");
-  const web = Object.fromEntries(["a", "b"].map(letter => [letter.repeat(43), { version: 1, everActive: false, keys: [], events: [] }]));
-  const latches = Object.keys(web).map(scope => join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + scope));
-  const backup = { version: 1, everActive: false, keys: [], events: [], web };
-  const pending = { key: { id: "key", rpId: "localhost", publicKey: "key", counter: 0 }, activatesAt: 123 };
-  writeFileSync(path, JSON.stringify({ ...backup, web: Object.fromEntries(Object.entries(web).map(([scope, state]) => [scope, { ...state, pending }])) }));
-  for (const latch of latches) writeFileSync(latch, String(pending.activatesAt));
-  assert.equal(await saveHostState(host, folder), 0, lines.join("\n"));
-  for (const latch of latches) {
-    assert.ok(!lines.some(line => line.includes("Not on Cairn's list") && line.includes(latch)));
-    rmSync(latch);
+  const relyingParties = ["localhost", "loopback"];
+  const empty = { version: 1, everActive: false, keys: [], events: [] };
+  const activatesAt = 123;
+  const latches = [];
+  const web = new Map<string, typeof empty & { pending: object }>();
+  for (const rpId of relyingParties) {
+    const digest = createHash("sha256").update(rpId).digest();
+    latches.push(join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + digest.toString("hex")));
+    web.set(digest.toString("base64url"), { ...empty, pending: {
+      key: { id: "key", rpId, publicKey: "key", counter: 0 }, activatesAt,
+    } });
   }
+  const [pendingLatch, activeLatch] = latches as [string, string];
+  const lookalike = join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + "notes");
+  const directory = join(dirname(path), PERSON_CHECK_WEB_LATCH_PREFIX + "d".repeat(64));
+  mkdirSync(directory);
+  writeFileSync(lookalike, "user note");
+  writeFileSync(path, JSON.stringify({ ...empty, web: Object.fromEntries(web) }));
+  writeFileSync(pendingLatch, String(activatesAt));
+  writeFileSync(activeLatch, "");
+  assert.equal(await saveHostState(host, folder), 0, lines.join("\n"));
+  const unlisted = unlistedHostState(host.paths.roots);
+  assert.ok(unlisted.includes(lookalike) && unlisted.includes(directory));
+  for (const latch of latches) assert.ok(!unlisted.includes(latch));
+  assert.ok(!readdirSync(folder, { recursive: true }).some(name => String(name).includes(PERSON_CHECK_WEB_LATCH_PREFIX)));
   rmSync(path);
   assert.equal(await restoreHostState(host, folder), 0, lines.join("\n"));
-  for (const latch of latches) assert.equal(readFileSync(latch, "utf8"), String(pending.activatesAt));
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), backup);
+  assert.equal(existsSync(pendingLatch), false);
+  assert.equal(readFileSync(activeLatch, "utf8"), "");
+  const after = () => activatesAt + 1;
+  const check = (state: { pending?: unknown; everActive: boolean }) => Promise.resolve([state.pending, state.everActive]);
+  assert.deepEqual(await openPersonCheckStore(path, after, undefined, relyingParties[0])(check), [undefined, false]);
+  await assert.rejects(openPersonCheckStore(path, after, undefined, relyingParties[1])(check), { name: "DamagedPersonCheckFile" });
 }));
 
 cases.push(suite.test("restore puts back a missing person check file and keeps a present one", async (context) => {

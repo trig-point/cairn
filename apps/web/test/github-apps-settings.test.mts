@@ -555,13 +555,24 @@ void test("stop confirmation works inside both lift dialogs and the start switch
   await routeJson(LIFT_PULL_REQUEST_API_PATH, { ...holds, repository: "owner/repo", number: 7,
     subject: { kind: "merge", repository: "owner/repo", number: 7, targetBranch: "main", commit: "a".repeat(40) } });
   let lifts = 0;
-  await tab.route(url => url.pathname === LIFT_STOP_API_PATH, route => { lifts++; return route.fulfill({ json: {} }); });
+  let posted = Promise.withResolvers<void>();
+  let releaseLift = Promise.withResolvers<void>();
+  await tab.route(url => url.pathname === LIFT_STOP_API_PATH, async route => {
+    lifts++;
+    posted.resolve();
+    await releaseLift.promise;
+    await route.fulfill({ json: {} });
+  });
   await tab.route(url => url.pathname === START_STOPS_SWITCH_API_PATH, route => {
     reading.startStops = { ...startStops, state: "on" };
     return route.fulfill({ json: { startStops: reading.startStops } });
   });
   await tab.goto(`${ORIGIN}/settings`);
   const toggle = tab.getByRole("switch", { name: "Refuse starts that have to wait" });
+  await tab.route(ORIGIN + PERSON_CHECK_PATH, route => route.fulfill({ status: 302, headers: { location: ORIGIN + "/login" } }), { times: 1 });
+  await toggle.click();
+  await tab.getByText("Sign in again", { exact: true }).waitFor();
+  await tab.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Refuse starts that have to wait");
   await toggle.click();
   const startPrompt = tab.getByRole("dialog", { name: "Confirm turning start stops on." });
   await startPrompt.getByRole("button", { name: "Cancel" }).waitFor();
@@ -590,8 +601,15 @@ void test("stop confirmation works inside both lift dialogs and the start switch
     assert.equal(await outer.getByLabel("Reason").inputValue(), "Confirmed");
     await outer.getByText(PERSON_CHECK_UNCHANGED).waitFor();
     await outer.getByRole("button", { name: "Lift" }).click();
+    const finished = tab.waitForEvent("requestfinished", request => new URL(request.url()).pathname === LIFT_STOP_API_PATH);
     await prompt.getByRole("button", { name: "Continue" }).click();
-    await outer.waitFor({ state: "hidden" });
+    await posted.promise;
+    await tab.keyboard.press("Escape");
+    try { await outer.waitFor({ state: "hidden" }); }
+    finally { releaseLift.resolve(); }
+    await finished;
+    posted = Promise.withResolvers<void>();
+    releaseLift = Promise.withResolvers<void>();
   }
   assert.equal(lifts, 2);
 });

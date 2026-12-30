@@ -1172,5 +1172,5 @@ void test("provider key refusal reports when the device key was saved first", as
   assert.equal(notice(request, reply, PROVIDER_KEYS_REASON_TEXT, true), "Device key saved. Provider key save cancelled.");
   assert.equal(notice(request, reply, PROVIDER_KEYS_REASON_TEXT), PROVIDER_KEYS_REASON_TEXT[PERSON_CHECK_REFUSED]);
   assert.equal(notice(request, { ...reply, message: "Host refusal" }, PROVIDER_KEYS_REASON_TEXT, true), "Device key saved. Host refusal");
-  assert.equal(notice(request, { ...reply, reason: "write-refused" }, PROVIDER_KEYS_REASON_TEXT, true), "Device key saved. Provider key save cancelled.");
+  assert.equal(notice(request, { ...reply, reason: "write-refused" }, PROVIDER_KEYS_REASON_TEXT, true), "Device key saved. Not added");
 });

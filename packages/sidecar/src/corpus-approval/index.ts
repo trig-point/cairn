@@ -136,7 +136,7 @@ export class CorpusApprovalHandler {
     }
     const accessAssertion = caller.operatorAccess?.assertion;
     const permitted = () => accessAssertion !== undefined && isLiveOperator(caller);
-    const route = async (): Promise<Reply> => {
+    const route = async (live = permitted): Promise<Reply> => {
       if (accessAssertion === undefined || !permitted()) return refuse("operator-session-required", "operator-session-required");
       if (nodeId !== canonicalNodeId) return refuse("not-canonical-machine");
       if (!current() || deadline.expired()) return refuse("route-unavailable");
@@ -154,7 +154,7 @@ export class CorpusApprovalHandler {
           ? authority.dispatch(nodeId, authorityCaller, "corpus.approval.read", { accessAssertion }, { deadline, mutation: false })
           : authority.dispatch(nodeId, authorityCaller, "corpus.approval.save", {
               accessAssertion, saveId: request.saveId, rootId: request.rootId, approvalRequired: request.approvalRequired,
-            }, { deadline, mutation: true, onSent: (sentId) => { issuedRequest = sentId; } });
+            }, { deadline, mutation: true, restartOperatorCurrent: live, onSent: (sentId) => { issuedRequest = sentId; } });
         if (outcome.kind === "refused") return refuse(outcome.reason);
         const { settlement } = await outcome.settled;
         if (request.op === "read" && !permitted()) return refuse("operator-session-required", "operator-session-required");
@@ -169,10 +169,10 @@ export class CorpusApprovalHandler {
         caller.signal.removeEventListener("abort", cancel);
       }
     };
-    const dispatch = (live = () => true) => !permitted() || !current() || nodeId !== canonicalNodeId
+    const dispatch = (live = permitted) => !permitted() || !current() || nodeId !== canonicalNodeId
       ? route()
       : withCurrentFenceReadiness<Promise<Reply>>({
-          authority, nodeId, deadline, timer: this.#timer, runReady: () => live() ? route() : Promise.resolve(refuse(PERSON_CHECK_REFUSED, "refused", true)),
+          authority, nodeId, deadline, timer: this.#timer, runReady: () => live() ? route(live) : Promise.resolve(refuse(PERSON_CHECK_REFUSED, "refused", true)),
           onTimedOut: () => Promise.resolve(refuse("fence-unavailable")),
           onWaitRejected: () => Promise.resolve(refuse("fence-unavailable")),
         });

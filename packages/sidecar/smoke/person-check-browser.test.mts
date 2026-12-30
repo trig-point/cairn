@@ -10,7 +10,7 @@ import { once } from "node:events";
 import { WebSocket } from "ws";
 import { chromium } from "playwright";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_DAMAGED, PROVIDER_KEYS_PATH, PERSON_CHECK_PATH, PERSON_CHECK_REFUSED, PERSON_CHECK_NO_AUTHENTICATOR, SAVE_PROVIDER_KEY, PERSON_CHECK_UNCHANGED, parseClientMessage, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS, PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_PROOF_HEADER, PERSON_CHECK_FILE_NAME, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_DAMAGED, PROVIDER_KEYS_PATH, PERSON_CHECK_PATH, PERSON_CHECK_REFUSED, PERSON_CHECK_NO_AUTHENTICATOR, SAVE_PROVIDER_KEY, PERSON_CHECK_UNCHANGED, parseClientMessage, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS, PROTOCOL_VERSION_MIN, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL } from "@cairn/contract";
 import { decodeSocketText } from "@cairn/contract/fleet";
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
@@ -316,7 +316,7 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
     const page = await browser.newPage();
     const cdp = await page.context().newCDPSession(page);
     await cdp.send("WebAuthn.enable");
-    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    const { authenticatorId } = await cdp.send("WebAuthn.addVirtualAuthenticator", {
       options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true },
     });
     const minted = await fetch(origin + LOCAL_SIGN_IN_CODE_PATH, { method: "POST", headers: { authorization: `Bearer ${VALID_TOKEN}` } });
@@ -363,6 +363,19 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
     await dialog.getByRole("button", { name: "Set up device key" }).click();
     await dialog.getByRole("button", { name: "Verify" }).waitFor();
     assert.deepEqual(saved, []);
+    await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: false });
+    await dialog.getByRole("button", { name: "Verify" }).click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await page.getByText(PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, { exact: true }).waitFor();
+    assert.deepEqual(saved, []);
+    await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: true });
+    await rm(personCheckPath);
+    await rm(join(home, PERSON_CHECK_LATCH_FILE_NAME));
+    const retryPermit = await savePersonSetupPermit(personCheckPath, now);
+    await open(key);
+    await dialog.getByLabel("Setup permit").fill(retryPermit);
+    await dialog.getByRole("button", { name: "Set up device key" }).click();
+    await dialog.getByRole("button", { name: "Verify" }).waitFor();
     await page.route(`**${PROVIDER_KEYS_PATH}`, route => route.request().method() === "POST"
       ? route.fulfill({ status: 403, json: { reason: PERSON_CHECK_REFUSED } }) : route.fallback());
     await dialog.getByRole("button", { name: "Verify" }).click();

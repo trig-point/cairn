@@ -568,3 +568,45 @@ void test("a web key's latch closes writes when state disappears after the deadl
   assert.ok("message" in blocked && blocked.message.includes(latch));
   assert.equal(write.mock.callCount(), 1);
 });
+
+
+void test("web enrollment cannot replace a latch that expires during verification", async context => {
+  const { path, time } = await fixture(context);
+  const origin = ALLOWED_ORIGIN;
+  const authenticator = softwareKey(origin);
+  const latch = join(dirname(path), personCheckLatchName(new URL(origin).hostname));
+  const deadline = time.value + 1;
+  await writeFile(latch, String(deadline));
+  let reads = 0;
+  let registering = false;
+  const caller = { origin, signIn: "operator", live: () => {
+    if (registering && ++reads === 2) time.value = deadline;
+    return true;
+  } };
+  const checks = openPersonChecks(path, () => time.value, undefined, false, origin);
+  const question = await checks.webRegistration(caller);
+  assert.equal(question.outcome, "challenge");
+  registering = true;
+  assert.equal((await checks.register(caller, { id: question.id, response: authenticator.registration(question.options.challenge) })).outcome, "refused");
+  assert.equal(await readFile(latch, "utf8"), String(deadline));
+  await assert.rejects(stat(path), { code: "ENOENT" });
+});
+
+void test("an unpublished web enrollment restores the previous latch or leaves no latch", async context => {
+  const { path, time } = await fixture(context);
+  const rpId = new URL(ALLOWED_ORIGIN).hostname;
+  const latch = join(dirname(path), personCheckLatchName(rpId));
+  const deadline = time.value + 1;
+  const refused = new Error("cannot publish");
+  const store = openPersonCheckStore(path, () => time.value, () => Promise.reject(refused), rpId);
+  const enroll = () => store((state, save) => {
+    state.pending = { key: softwareKey(ALLOWED_ORIGIN).key, activatesAt: time.value + PERSON_CHECK_WAIT_MS };
+    return save();
+  });
+  await assert.rejects(enroll(), error => error === refused);
+  await assert.rejects(stat(latch), { code: "ENOENT" });
+  await writeFile(latch, String(deadline));
+  await assert.rejects(enroll(), error => error === refused);
+  assert.equal(await readFile(latch, "utf8"), String(deadline));
+  await assert.rejects(stat(path), { code: "ENOENT" });
+});

@@ -144,13 +144,19 @@ function restoreFocusWhenEnabled(element: HTMLElement) {
 
 export async function confirmPerson(text: string, action: string, fields: object, restoreWhenEnabled = false, signal?: AbortSignal): Promise<Result> {
   const focused = document.activeElement;
+  const restore = () => {
+    if (restoreWhenEnabled && focused instanceof HTMLElement) restoreFocusWhenEnabled(focused);
+  };
   try {
     const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(personCheckContent(fields)));
     const content = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
     const start = () => requestPersonCheck({ action, content }, signal);
     const first = await start();
     if (signal?.aborted) return cancelled;
-    if (first.message === "Sign in again") return { kind: "cancelled", notice: first.message };
+    if (first.message === "Sign in again") {
+      restore();
+      return { kind: "cancelled", notice: first.message };
+    }
     if (first.outcome === "not-local") return { kind: "passed" };
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
@@ -165,7 +171,7 @@ export async function confirmPerson(text: string, action: string, fields: object
           root.unmount();
           container.remove();
           resolve(result);
-          if (restoreWhenEnabled && focused instanceof HTMLElement) restoreFocusWhenEnabled(focused);
+          restore();
         });
       }
       signal?.addEventListener("abort", abort, { once: true });

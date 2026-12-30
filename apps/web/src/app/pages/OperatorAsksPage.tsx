@@ -379,17 +379,24 @@ export function OperatorAskDetailPage(): React.JSX.Element {
 }
 
 function useAskWrite() {
+  const lifetime = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const abort = new AbortController();
+    lifetime.current = abort;
+    return () => abort.abort();
+  }, []);
   const { client, connection } = useAskSession();
   const queryClient = useQueryClient();
   type WriteOperation = Extract<AskOperation, { action: "answer" | "retry" }>;
-  const mutation = useMutation({ mutationFn: async ({ operation, confirmDecision, connectionId, transport }: {
-    operation: WriteOperation; confirmDecision?: boolean; connectionId: number; transport: OperatorAskClient | undefined; saved?: () => void;
+  const mutation = useMutation({ mutationFn: async ({ operation, confirmDecision, signal, connectionId, transport }: {
+    operation: WriteOperation; confirmDecision?: boolean; signal: AbortSignal; connectionId: number; transport: OperatorAskClient | undefined; saved?: () => void;
   }) => {
     if (transport?.connection() !== connectionId) throw new Error("Operator asks unavailable");
     let sent = operation;
     if (confirmDecision && operation.action === "answer" && operation.option !== DESIGN_DECISION_KEEP) {
       const text = operation.option === DESIGN_DECISION_END ? "Confirm ending this design decision." : "Confirm changing this design decision.";
-      const check = await confirmPerson(text, END_DESIGN_DECISION, operation, true);
+      const check = await confirmPerson(text, END_DESIGN_DECISION, operation, true, signal);
+      signal.throwIfAborted();
       if (check.kind === "cancelled") throw new Error(check.notice);
       if (check.proof !== undefined) sent = { ...operation, personProof: check.proof };
     }
@@ -406,7 +413,7 @@ function useAskWrite() {
     queryClient.invalidateQueries({ queryKey: [...askQueryKey(submitted.connectionId), "list"] }),
   ]) });
   return { ...mutation, submit: (operation: WriteOperation, saved?: () => void, confirmDecision = false) =>
-    mutation.mutate({ operation, confirmDecision, connectionId: connection, transport: client, ...(saved === undefined ? {} : { saved }) }) };
+    mutation.mutate({ operation, confirmDecision, signal: lifetime.current!.signal, connectionId: connection, transport: client, ...(saved === undefined ? {} : { saved }) }) };
 }
 
 function AskDetail({ askId }: { askId: string }): React.JSX.Element {

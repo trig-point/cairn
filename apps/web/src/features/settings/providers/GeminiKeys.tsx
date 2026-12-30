@@ -30,7 +30,7 @@ const views = {
 export function providerKeyNotice(request: ProviderKeysRequest, result: (ProviderKeysResult & { message?: string }) | undefined,
   reasons: Record<ProviderKeysUnavailable, string>, enrolled?: boolean): string {
   if (enrolled && result?.status === "unavailable") {
-    const refusal = result.message ?? ([PERSON_CHECK_REFUSED, "write-refused"].some(reason => reason === result.reason)
+    const refusal = result.message ?? (result.reason === PERSON_CHECK_REFUSED
       ? "Provider key save cancelled." : reasons[result.reason]);
     return `Device key saved. ${refusal}`;
   }

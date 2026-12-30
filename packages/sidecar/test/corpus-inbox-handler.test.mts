@@ -88,7 +88,9 @@ function world(options: Readonly<{
   const actionLeg = { nodeId: CANONICAL_NODE_ID, credentialGeneration: 1 };
   const dispatcher = new UplinkActionDispatcher({
     resolveControlLeg: () => actionLeg,
-    trySend: (_leg, frame) => {
+    trySend: (_leg, frame, beforeSend) => {
+      const refusal = beforeSend?.();
+      if (refusal !== undefined) return { sent: false, reason: refusal };
       sentFrames.push(frame);
       options.onFrame?.(frame);
       frameWaiters.splice(0).forEach((wake) => wake());
@@ -656,12 +658,13 @@ void test("web document approval checks the exact save before relaying it", asyn
     rootId: "a".repeat(64), approvalRequired: false };
   const { nodeId, controlEpoch, ...request } = fields;
   const save = { type: "corpus.approval", requestId: "save", nodeId, controlEpoch, request: { op: "save", ...request } } as const;
+  let checksBeforeDispatch = 0;
   let live = false;
   const personWriteCheck: PersonWriteCheck = async (action, digest, proof, write) => {
     if (action !== SWITCH_CORPUS_APPROVAL || digest !== personCheckContentDigest(fields) || proof?.id !== "answer") {
       return { outcome: "required" };
     }
-    await write(() => live);
+    await write(() => live && ++checksBeforeDispatch === 1);
     return { outcome: "verified" };
   };
   const caller = { ...OPERATOR, personWriteCheck, signal: new AbortController().signal };
@@ -670,7 +673,13 @@ void test("web document approval checks the exact save before relaying it", asyn
   assert.deepEqual((await route.handle(checked, caller)).result, { outcome: "refused", reason: PERSON_CHECK_REFUSED });
   assert.deepEqual(sentFrames, []);
   live = true;
-  const pending = route.handle(checked, caller);
+  const denied = await route.handle(checked, caller);
+  assert.equal(denied.result.outcome, "refused");
+  assert.equal(sentFrames.length, 0);
+  const pending = route.handle(checked, { ...caller, personWriteCheck: async (_action, _digest, _proof, write) => {
+    await write(() => true);
+    return { outcome: "verified" };
+  } });
   const frame = await nextFrame();
   assert.ok(frame.action === "corpus.approval.save");
   const result = { outcome: "state", rootId: request.rootId, approvalRequired: false } as const;
