@@ -52,12 +52,12 @@ export type SeenUpdate = Readonly<{
 }>;
 
 /** Accepts both the structured record and the legacy plain-runId string stored by earlier builds. */
-export type SeenUpdateEntry = SeenUpdate | string;
+type SeenUpdateEntry = SeenUpdate | string;
 
 type Seen = Readonly<Record<string, SeenUpdate>>;
 const SEEN_KEY = "cairn.machine-updates-seen";
 
-export function normalizeSeenUpdate(entry: unknown): SeenUpdate | undefined {
+function normalizeSeenUpdate(entry: unknown): SeenUpdate | undefined {
   if (typeof entry === "string") return { runId: entry };
   if (typeof entry !== "object" || entry === null) return undefined;
   const candidate = entry as Record<string, unknown>;
@@ -157,7 +157,7 @@ export function isUpdateShown(
 }
 
 /** Earliest epoch ms at which any currently shown "updated" confirmation expires, or undefined if none. */
-export function nextUpdateExpiry(
+function nextUpdateExpiry(
   runs: readonly MachineUpdateRun[] | undefined,
   seen: Seen,
   now: number,
