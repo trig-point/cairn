@@ -206,8 +206,10 @@ try {
   while ($null -ne ($line = [Console]::ReadLine())) {
     $request = ConvertFrom-Json $line
     $requestId = $request.id
+    if ($null -ne $handle) { $handle.Dispose(); $handle = $null }
     $sharing = if ($request.denySharing) { 'None' } else { 'ReadWrite, Delete' }
-    $handle = [IO.File]::Open(${powershell.quote(lock)}, 'Open', 'ReadWrite', $sharing)
+    $path = if ($request.path) { $request.path } else { ${powershell.quote(lock)} }
+    $handle = [IO.File]::Open($path, 'Open', 'ReadWrite', $sharing)
     if ($request.exclusive) { $handle.Lock(0, 1) }
     Emit @{ pid = $PID; started = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); nativeBits = [IntPtr]::Size * 8 }
   }
@@ -262,6 +264,26 @@ void test("Windows presence keeps readable locks when another file refuses shari
     assert.throws(() => readFileSync(blocked), { code: "EBUSY" });
     assert.deepEqual(await powershell.readWindowsPresence([pid], folder, ".lock", ceiling, context.signal),
       { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
+    await context.test("Windows Muse presence reads dated session locks and rejects a partial scan", async nested => {
+      const sessionId = "01a2c579-db48-77a1-9025-7e939916e17e";
+      const sessionFolder = join(folder, "2026", "12", "30", sessionId);
+      const blockedFolder = join(folder, "2026", "12", "29", sessionId);
+      const datedLock = join(sessionFolder, ".session.lock");
+      const datedBlocked = join(blockedFolder, ".session.lock");
+      mkdirSync(sessionFolder, { recursive: true });
+      mkdirSync(blockedFolder, { recursive: true });
+      symlinkSync(sessionFolder, join(folder, "2026", "12", "29", "01a2c579-f048-72e1-8435-0ddee99d0553"), "junction");
+      writeFileSync(datedLock, "");
+      writeFileSync(datedBlocked, "");
+      const dated = await holder.request({ exclusive: true, path: datedLock }, nested.signal);
+      assert.ok("answer" in dated && !("failure" in dated), JSON.stringify(dated));
+      const read = () => powershell.readWindowsPresence([pid], folder, ".session.lock", ceiling, nested.signal, "muse");
+      assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [datedLock] }] } });
+      const datedDenied = await blocker.request({ denySharing: true, path: datedBlocked }, nested.signal);
+      assert.ok("answer" in datedDenied && !("failure" in datedDenied), JSON.stringify(datedDenied));
+      const incomplete = await read();
+      assert.ok(incomplete !== "skipped" && "failure" in incomplete, JSON.stringify(incomplete));
+    });
   } finally {
     await Promise.all([holder.close(), blocker.close()]);
     rmSync(folder, { recursive: true, force: true });
@@ -276,37 +298,6 @@ void test("a cancelled Windows presence read that never reaches the helper is sk
       () => powershell.readWindowsPresence([process.pid], tmpdir(), ".lock", ceiling));
     assert.equal(result, "skipped");
   }, { report: result => assert.equal(result.starts, 0) });
-});
-
-void test("Windows Muse presence reads dated session locks and rejects a partial scan", windowsOnly, async context => {
-  const folder = mkdtempSync(join(tmpdir(), "cairn-muse-presence-"));
-  const sessionId = "01a2c579-db48-77a1-9025-7e939916e17e";
-  const sessionFolder = join(folder, "2026", "12", "30", sessionId);
-  const blockedFolder = join(folder, "2026", "12", "29", sessionId);
-  const lock = join(sessionFolder, ".session.lock");
-  const blocked = join(blockedFolder, ".session.lock");
-  mkdirSync(sessionFolder, { recursive: true });
-  mkdirSync(blockedFolder, { recursive: true });
-  symlinkSync(sessionFolder, join(folder, "2026", "12", "29", "01a2c579-f048-72e1-8435-0ddee99d0553"), "junction");
-  writeFileSync(lock, "");
-  writeFileSync(blocked, "");
-  const holder = presenceFileSession(lock);
-  const blocker = presenceFileSession(blocked);
-  try {
-    const locked = await holder.request({ exclusive: true }, context.signal);
-    assert.ok("answer" in locked && !("failure" in locked), JSON.stringify(locked));
-    const { pid, started } = locked.answer;
-    assert.ok(typeof pid === "number");
-    const read = () => powershell.readWindowsPresence([pid], folder, ".session.lock", ceiling, context.signal, "muse");
-    assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
-    const denied = await blocker.request({ denySharing: true }, context.signal);
-    assert.ok("answer" in denied && !("failure" in denied), JSON.stringify(denied));
-    const incomplete = await read();
-    assert.ok(incomplete !== "skipped" && "failure" in incomplete, JSON.stringify(incomplete));
-  } finally {
-    await Promise.all([holder.close(), blocker.close()]);
-    rmSync(folder, { recursive: true, force: true });
-  }
 });
 
 type Who = Readonly<{ pid: number; file: string; folder: string; probe: string | null }>;
