@@ -1142,47 +1142,60 @@ function seedRestoreNotice(db: DatabaseSync, sample: NoticeSample, text: string)
   return { kind: "pending", ...found, completion: notice.completionIdentity };
 }
 
+function checkJoinedState(original: RestoredNoticeState, newer: RestoredNoticeState, expected: RestoredNoticeState, label: string): void {
+  const joined = reconcileNoticeState(original, newer);
+  assert.strictEqual(joined, expected, label);
+  assert.strictEqual(reconcileNoticeState(joined, newer), joined, label);
+  if (original.kind !== "absent") assert.strictEqual(reconcileNoticeState(original, noNotice), original, label);
+  if (newer.kind !== "absent") assert.strictEqual(reconcileNoticeState(noNotice, newer), newer, label);
+}
+
+function checkRestoredTurn(actual: ReturnType<typeof readInboxNoticeSnapshot>, expected: RestoredNoticeState,
+  original: RestoredNoticeState, unrelatedId: string, label: string): void {
+  const turn = actual.notices.find(row => row.kind === "turn");
+  if (expected.kind === "absent") assert.equal(turn, undefined, label);
+  else {
+    assert.deepEqual(turn?.completion, expected.completion, label);
+    assert.equal(turn?.entryId, expected.kind === "pending" ? expected.entry.id : null, label);
+  }
+  if (expected.kind === "pending") {
+    const persisted = actual.pending.get(expected.entry.id)?.entry;
+    assert.equal(persisted?.postedAt, expected.entry.postedAt, label);
+    assert.equal(persisted?.text, expected.entry.text, label);
+    if (original.kind === "pending") {
+      assert.equal(persisted?.seq, original.entry.seq, label);
+      assert.deepEqual([...actual.pending.keys()], [expected.entry.id, unrelatedId], label);
+    }
+  }
+}
+
+const rank = (sample: NoticeSample) => sample.sequence * 2 + Number(sample.kind === "settled");
+
+function checkNoticePair(saved: Awaited<ReturnType<typeof hostFixture>>, live: Awaited<ReturnType<typeof hostFixture>>,
+  before: NoticeSample, after: NoticeSample): void {
+  const label = JSON.stringify([before, after]);
+  for (const db of [saved.database(), live.database()]) db.exec("DELETE FROM inbox_notices; DELETE FROM inbox_entries");
+  const original = seedRestoreNotice(saved.database(), before, "Saved body");
+  const newer = seedRestoreNotice(live.database(), after, "Live body");
+  const expected = rank(after) > rank(before) ? newer : original;
+  checkJoinedState(original, newer, expected, label);
+
+  const unrelated = saved.inbox.upsertNotice(owner, { ...noticeFor(1), noticeKind: "other-turn" });
+  assert.equal(unrelated.kind, "stored");
+  const snapshot = readInboxNoticeSnapshot(live.database());
+  inTransaction(saved.database(), () => mergeRestoredInboxNotices(saved.database(), snapshot));
+  saved.reopen();
+  checkNoticeReferences(saved.database());
+  const actual = readInboxNoticeSnapshot(saved.database());
+  checkRestoredTurn(actual, expected, original, unrelated.id, label);
+}
+
 void test("notice reconciliation covers every saved and live state pair in SQLite", async context => {
   const saved = await hostFixture(context), live = await hostFixture(context);
   const cases: readonly NoticeSample[] = [{ sequence: 0, kind: "absent" },
     { sequence: 1, kind: "pending" }, { sequence: 1, kind: "settled" },
     { sequence: 2, kind: "pending" }, { sequence: 2, kind: "settled" }];
-  const rank = (sample: NoticeSample) => sample.sequence * 2 + Number(sample.kind === "settled");
-  for (const before of cases) for (const after of cases) {
-    const label = JSON.stringify([before, after]);
-    for (const db of [saved.database(), live.database()]) db.exec("DELETE FROM inbox_notices; DELETE FROM inbox_entries");
-    const original = seedRestoreNotice(saved.database(), before, "Saved body");
-    const newer = seedRestoreNotice(live.database(), after, "Live body");
-    const expected = rank(after) > rank(before) ? newer : original;
-    const joined = reconcileNoticeState(original, newer);
-    assert.strictEqual(joined, expected, label);
-    assert.strictEqual(reconcileNoticeState(joined, newer), joined, label);
-    if (original.kind !== "absent") assert.strictEqual(reconcileNoticeState(original, noNotice), original, label);
-    if (newer.kind !== "absent") assert.strictEqual(reconcileNoticeState(noNotice, newer), newer, label);
-
-    const unrelated = saved.inbox.upsertNotice(owner, { ...noticeFor(1), noticeKind: "other-turn" });
-    assert.equal(unrelated.kind, "stored");
-    const snapshot = readInboxNoticeSnapshot(live.database());
-    inTransaction(saved.database(), () => mergeRestoredInboxNotices(saved.database(), snapshot));
-    saved.reopen();
-    checkNoticeReferences(saved.database());
-    const actual = readInboxNoticeSnapshot(saved.database());
-    const turn = actual.notices.find(row => row.kind === "turn");
-    if (expected.kind === "absent") assert.equal(turn, undefined, label);
-    else {
-      assert.deepEqual(turn?.completion, expected.completion, label);
-      assert.equal(turn?.entryId, expected.kind === "pending" ? expected.entry.id : null, label);
-    }
-    if (expected.kind === "pending") {
-      const persisted = actual.pending.get(expected.entry.id)?.entry;
-      assert.equal(persisted?.postedAt, expected.entry.postedAt, label);
-      assert.equal(persisted?.text, expected.entry.text, label);
-      if (original.kind === "pending") {
-        assert.equal(persisted?.seq, original.entry.seq, label);
-        assert.deepEqual([...actual.pending.keys()], [expected.entry.id, unrelated.id], label);
-      }
-    }
-  }
+  for (const before of cases) for (const after of cases) checkNoticePair(saved, live, before, after);
 });
 
 void test("restore joins aliased recipient and subject notices by completion", async context => {
@@ -1211,6 +1224,49 @@ type ModelNotice = Readonly<{ sequence: number; id: string | null }>;
 type InboxModel = { notices: Map<number, ModelNotice>; mail: Map<string, boolean>; bound: boolean };
 const blankModel = (): InboxModel => ({ notices: new Map(), mail: new Map(), bound: false });
 
+function checkInboxModel(db: DatabaseSync, inbox: ReturnType<typeof hostInboxStorage>, current: InboxModel,
+  bound: ReturnType<typeof cairnDirector>, other: ReturnType<typeof cairnDirector>): void {
+  checkNoticeReferences(db);
+  const snapshot = readInboxNoticeSnapshot(db);
+  assert.deepEqual(new Map(snapshot.notices.map(row => [Number(row.kind), { sequence: row.completion.sequence, id: row.entryId }])), current.notices);
+  const open = inbox.openEntries(owner, "lanes");
+  assert.equal(open.kind, "open");
+  assert.deepEqual(new Set(open.entries.filter(item => item.entry.kind === "message").map(item => item.entry.id)),
+    new Set([...current.mail].filter(([, acked]) => !acked).map(([id]) => id)));
+  for (const [kind, accepted] of current.notices) {
+    assert.equal(inbox.upsertNotice(owner, { ...noticeFor(accepted.sequence), noticeKind: String(kind) }).kind, "replayed");
+  }
+  assert.deepEqual(inbox.holds(bound, director), { kind: "ownership", same: current.bound });
+  assert.deepEqual(inbox.holds(bound, other), { kind: "ownership", same: false });
+  if (current.bound) {
+    const checkCollision = hostInboxStorage(() => db, () => undefined);
+    assert.equal(checkCollision.bindAlias({ ref: other, provenAlias: director }).kind, "error");
+    assert.deepEqual(checkCollision.holds(other, director), { kind: "ownership", same: false });
+  }
+}
+
+function acknowledgeModelEntry(inbox: ReturnType<typeof hostInboxStorage>, model: InboxModel, key: number): void {
+  const notice = model.notices.get(key);
+  const mail = [...model.mail].find(([, acked]) => !acked);
+  const id = notice?.id ?? mail?.[0];
+  if (id === undefined) return;
+  const target = hostTarget(id);
+  assert.deepEqual(inbox.ack(owner, [target]), { kind: "acks", results: [{ kind: "acked", target }] });
+  if (notice?.id != null) model.notices.set(key, { ...notice, id: null });
+  else model.mail.set(id, true);
+}
+
+function restoreModel(saved: InboxModel, live: InboxModel): InboxModel {
+  const notices = new Map(saved.notices);
+  for (const [kind, after] of live.notices) {
+    const before = notices.get(kind);
+    if (before === undefined || after.sequence > before.sequence || (after.sequence === before.sequence && after.id === null)) {
+      notices.set(kind, after);
+    }
+  }
+  return { notices, mail: new Map(saved.mail), bound: saved.bound || (live.bound && live.notices.size > 0) };
+}
+
 function exerciseInboxRestore(path: string, steps: readonly RestoreOperation[]): void {
   const backup = path + ".backup";
   let db = openInbox(path), at = Date.parse(now), sequence = 0;
@@ -1235,26 +1291,11 @@ function exerciseInboxRestore(path: string, steps: readonly RestoreOperation[]):
           break;
         }
         case "mail": current.mail.set(storedId(inbox.send(owner, sendRequest(), laneMail)), false); break;
-        case "ack": {
-          const pending = current.notices.get(key);
-          if (pending?.id != null) {
-            const target = hostTarget(pending.id);
-            assert.deepEqual(inbox.ack(owner, [target]), { kind: "acks", results: [{ kind: "acked", target }] });
-            current.notices.set(key, { ...pending, id: null });
-          } else {
-            const mail = [...current.mail].find(([, acked]) => !acked);
-            if (mail !== undefined) {
-              const target = hostTarget(mail[0]);
-              assert.deepEqual(inbox.ack(owner, [target]), { kind: "acks", results: [{ kind: "acked", target }] });
-              current.mail.set(mail[0], true);
-            }
-          }
-          break;
-        }
+        case "ack": acknowledgeModelEntry(inbox, current, key); break;
         case "purge":
           at += MESSAGE_KEPT_MS + 1;
           assert.equal(inbox.purge().kind, "purged");
-          for (const [id, acked] of current.mail) if (acked) current.mail.delete(id);
+          current.mail = new Map([...current.mail].filter(([, acked]) => !acked));
           break;
         case "save":
           db.close();
@@ -1274,15 +1315,7 @@ function exerciseInboxRestore(path: string, steps: readonly RestoreOperation[]):
           const snapshot = readInboxNoticeSnapshot(db);
           replace(backup);
           inTransaction(db, () => mergeRestoredInboxNotices(db, snapshot));
-          const notices = new Map(saved.notices);
-          for (const [kind, after] of current.notices) {
-            const before = notices.get(kind);
-            if (before === undefined || after.sequence > before.sequence || (after.sequence === before.sequence && after.id === null)) {
-              notices.set(kind, after);
-            }
-          }
-          const aliasCarried = current.bound && current.notices.size > 0;
-          current = { notices, mail: new Map(saved.mail), bound: saved.bound || aliasCarried };
+          current = restoreModel(saved, current);
           break;
         }
         case "interrupted-open":
@@ -1291,23 +1324,7 @@ function exerciseInboxRestore(path: string, steps: readonly RestoreOperation[]):
           db = openInbox(path);
           break;
       }
-      checkNoticeReferences(db);
-      const snapshot = readInboxNoticeSnapshot(db);
-      assert.deepEqual(new Map(snapshot.notices.map(row => [Number(row.kind), { sequence: row.completion.sequence, id: row.entryId }])), current.notices);
-      const open = inbox.openEntries(owner, "lanes");
-      assert.equal(open.kind, "open");
-      assert.deepEqual(new Set(open.entries.filter(item => item.entry.kind === "message").map(item => item.entry.id)),
-        new Set([...current.mail].filter(([, acked]) => !acked).map(([id]) => id)));
-      for (const [kind, accepted] of current.notices) {
-        assert.equal(inbox.upsertNotice(owner, { ...noticeFor(accepted.sequence), noticeKind: String(kind) }).kind, "replayed");
-      }
-      assert.deepEqual(inbox.holds(bound, director), { kind: "ownership", same: current.bound });
-      assert.deepEqual(inbox.holds(bound, other), { kind: "ownership", same: false });
-      if (current.bound) {
-        const checkCollision = hostInboxStorage(() => db, () => undefined);
-        assert.equal(checkCollision.bindAlias({ ref: other, provenAlias: director }).kind, "error");
-        assert.deepEqual(checkCollision.holds(other, director), { kind: "ownership", same: false });
-      }
+      checkInboxModel(db, inbox, current, bound, other);
     }
   } finally { db.close(); }
 }
