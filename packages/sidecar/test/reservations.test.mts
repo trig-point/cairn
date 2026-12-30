@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
-import { DatabaseSync } from "node:sqlite";
+import test, { type TestContext } from "node:test";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import fc from "fast-check";
 import { SPAWN_RELAY_TIMEOUT_MS, type ManagedRoute } from "@cairn/contract/fleet";
 import { PROTOCOL_VERSION_MAX, type AgentSpawnedMessage, type AgentSpawnReleaseMessage, type AgentStateMessage, type ServerMessage } from "@cairn/contract";
@@ -57,6 +57,190 @@ function beginStart(pool: LaneReservations, requestId?: string, identity: Parame
   hold.beforeStart(identity);
   return hold;
 }
+
+async function reservationDatabase(context: TestContext) {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-reservation-lock-"));
+  const path = join(directory, "attempts.sqlite");
+  const connections: { pool?: LaneReservations; locker?: DatabaseSync } = {};
+  context.after(async () => {
+    connections.locker?.close();
+    connections.pool?.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const pool = connections.pool = LaneReservations.open(path, { ...policy, ceilings: { [nodeId]: 1 } }, () => reading(connections.pool, 0));
+  const locker = connections.locker = new DatabaseSync(path);
+  return { pool, locker, path };
+}
+
+function assertDatabaseLocked(error: unknown): void {
+  assert.ok(error instanceof Error && "code" in error && "errcode" in error);
+  assert.equal(error.code, "ERR_SQLITE_ERROR");
+  assert.equal(error.errcode, 5);
+}
+
+function isBusyRefusal(error: unknown): boolean {
+  assert.ok(error instanceof ReservationRefused);
+  assert.match(error.message, /storage (?:busy|unavailable)/i);
+  assertDatabaseLocked(error.cause);
+  return true;
+}
+
+void test("a reservation retries after SQLite releases a write lock", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const run = Object.getOwnPropertyDescriptors(StatementSync.prototype).run.value;
+  assert.ok(run);
+  let contention: unknown;
+  locker.exec("BEGIN IMMEDIATE");
+  context.mock.method(StatementSync.prototype, "run", function (this: StatementSync, ...args: Parameters<typeof run>) {
+    try { return run.apply(this, args); }
+    catch (error) {
+      if (this.sourceSQL.startsWith("INSERT INTO lane_attempts") && locker.isTransaction) {
+        contention = error;
+        locker.exec("ROLLBACK");
+      }
+      throw error;
+    }
+  });
+  const held = claim(pool).reserve();
+  assertDatabaseLocked(contention);
+  assert.equal(locker.prepare("SELECT request_id FROM lane_attempts").get()?.request_id, request.requestId);
+  held.finish();
+});
+
+void test("a reservation refused under a persistent SQLite lock leaves the next start writable", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const first = claim(pool);
+  locker.exec("BEGIN IMMEDIATE");
+  assert.throws(() => first.reserve(), isBusyRefusal);
+  first.finish();
+  locker.exec("ROLLBACK");
+  assert.equal(locker.prepare("SELECT count(*) AS total FROM lane_attempts").get()?.total, 0);
+  const next = beginStart(pool, "next-start");
+  assert.equal(next.dispatched(), true);
+  next.finish();
+});
+
+void test("a busy create and cleanup leave room for the next management start", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const launch = { target: { nodeId, generation: 7, management: true }, record: { agentName: request.name, harness: request.kind } };
+  const held = claim(pool).reserve();
+  locker.exec("BEGIN IMMEDIATE");
+  assert.throws(() => held.beforeCreate(undefined, undefined, undefined, launch), isBusyRefusal);
+  assert.equal(held.dispatched(), false);
+  assert.throws(() => held.finish(), isBusyRefusal);
+  locker.exec("ROLLBACK");
+  const next = claim(pool, "next-management-start").reserve();
+  next.beforeCreate(undefined, undefined, undefined, launch);
+  assert.equal(next.dispatched(), true);
+  assert.deepEqual(locker.prepare("SELECT request_id FROM lane_attempts").all().map(row => row.request_id), ["next-management-start"]);
+  next.finish();
+});
+
+void test("a busy member create retries the launch and reservation together", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const held = claim(pool).reserve();
+  const launch = { target: { nodeId, generation: 7, management: false }, record: { agentName: request.name, harness: request.kind } };
+  const exec = Object.getOwnPropertyDescriptors(DatabaseSync.prototype).exec.value;
+  assert.ok(exec);
+  let contention: unknown;
+  let busyAttemptsBeforeUnlock = 1;
+  locker.exec("BEGIN IMMEDIATE");
+  context.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    try { return exec.call(this, sql); }
+    catch (error) {
+      if (sql === "BEGIN IMMEDIATE" && locker.isTransaction) {
+        contention = error;
+        busyAttemptsBeforeUnlock -= 1;
+        if (busyAttemptsBeforeUnlock === 0) locker.exec("ROLLBACK");
+      }
+      throw error;
+    }
+  });
+  held.beforeCreate(undefined, undefined, undefined, launch);
+  assertDatabaseLocked(contention);
+  assert.equal(held.dispatched(), true);
+  assert.equal(pool.launches.read(held.id)?.phase, "pending");
+  held.closed();
+  held.finish();
+
+  const next = claim(pool, "busy-member").reserve();
+  busyAttemptsBeforeUnlock = 2;
+  locker.exec("BEGIN IMMEDIATE");
+  assert.throws(() => next.beforeCreate(undefined, undefined, undefined, launch), isBusyRefusal);
+  assert.equal(locker.isTransaction, false);
+  assert.equal(next.dispatched(), false);
+  assert.equal(pool.launches.read(next.id), undefined);
+  next.finish();
+});
+
+void test("the next management start finishes a launch whose cleanup was busy", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const launch = { target: { nodeId, generation: 7, management: true }, record: { agentName: request.name, harness: request.kind } };
+  const held = claim(pool).reserve();
+  held.beforeCreate(undefined, undefined, undefined, launch);
+  held.closed();
+  locker.exec("BEGIN IMMEDIATE");
+  held.finish();
+  assert.equal(pool.launches.read(held.id)?.held, 1);
+  locker.exec("ROLLBACK");
+  const next = claim(pool, "next-management-start").reserve();
+  next.beforeCreate(undefined, undefined, undefined, launch);
+  assert.deepEqual(pool.launches.held(nodeId).map(row => row.id), [next.id]);
+  assert.equal(pool.launches.read(held.id)?.phase, "ended");
+  next.closed();
+  next.finish();
+});
+
+void test("a standalone launch retries after SQLite releases a write lock", async (context) => {
+  const { pool, locker } = await reservationDatabase(context);
+  const target = { nodeId, generation: 7, management: true };
+  const exec = Object.getOwnPropertyDescriptors(DatabaseSync.prototype).exec.value;
+  assert.ok(exec);
+  let contention: unknown;
+  locker.exec("BEGIN IMMEDIATE");
+  context.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    try { return exec.call(this, sql); }
+    catch (error) {
+      if (sql === "BEGIN IMMEDIATE" && locker.isTransaction) {
+        contention = error;
+        locker.exec("ROLLBACK");
+      }
+      throw error;
+    }
+  });
+  const key = pool.beginLaunch(target, { agentName: request.name, harness: request.kind });
+  assertDatabaseLocked(contention);
+  assert.ok(key);
+  assert.deepEqual(pool.launches.held(nodeId).map(row => row.id), [key.id]);
+});
+
+void test("a busy optional launch read still saves the reservation binding", async (context) => {
+  const { pool, locker, path } = await reservationDatabase(context);
+  const reader = new DatabaseSync(path);
+  const held = claim(pool).reserve();
+  held.beforeCreate();
+  let attempts = 0;
+  try {
+    context.mock.method(pool.launches, "read", () => {
+      try { reader.prepare("SELECT id FROM launches").get(); }
+      catch (error) {
+        assertDatabaseLocked(error);
+        attempts += 1;
+        if (attempts === 2) locker.exec("ROLLBACK");
+        throw error;
+      }
+      assert.fail("Expected the launch read to be locked");
+    });
+    locker.exec("BEGIN EXCLUSIVE");
+    held.bind(binding);
+    const saved = locker.prepare("SELECT state FROM lane_attempts").get();
+    assert.partialDeepStrictEqual(JSON.parse(String(saved?.state)), { binding });
+
+    attempts = 0;
+    locker.exec("BEGIN EXCLUSIVE");
+    assert.throws(() => pool.launchForRelease(nodeId, held.id), isBusyRefusal);
+  } finally { reader.close(); }
+});
 
 void test("a changed launch leaves management starts and member release available", () => {
   const pool = LaneReservations.open(":memory:", policy, () => reading(pool, 0));
