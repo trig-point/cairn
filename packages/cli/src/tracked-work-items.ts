@@ -397,6 +397,7 @@ function pullRequestReadLines(repository: string, number: number, raw: PullReque
   const label = `${printable(repository)}#${number}`;
   if (answer.kind === "not-read") return [`${label}  not read: ${printable(answer.reason)}`, PULL_REQUEST_READ_NOTICE];
   if (answer.kind === "changed") return [`${label}  ${PULL_REQUEST_READ_CHANGED}: ${pullChangedText(answer)}.`, PULL_REQUEST_READ_NOTICE];
+  if (answer.kind === "open-pull-requests") return [`${label}  No fresh reading`, PULL_REQUEST_READ_NOTICE];
   return [
     `${label}  commit ${printable(answer.commit)} -> ${printable(answer.branch)} (read ${formatEastern(answer.headReadAt)}, verified ${formatEastern(answer.verifiedAt)})`,
     ...pullCheckLines(answer),

@@ -1,11 +1,17 @@
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
-import type { RequiredCheckAnswer } from "@cairn/contract";
+import type { MayMergeAnswer, OpenPullRequests, RequiredCheckAnswer } from "@cairn/contract";
+import { MERGE_READINESS_ANSWERS_TABLE } from "@cairn/contract/host-state-list";
+import { readinessWait } from "./may-merge.ts";
+import { PR_STATUS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
 import { writeTransaction } from "./tracked-work-store.ts";
 
 const READINESS_SCHEMA_VERSION = 1;
 const READINESS_BUSY_MS = 50;
+const ANSWER_MAX_AGE_MS = 10 * 60_000;
+const REPOSITORY_MISMATCH = "repository-mismatch";
+const expired = (at: number, now: number): boolean => !(now - at < ANSWER_MAX_AGE_MS);
 
 export type OpenPullConflict = "none" | "conflict";
 
@@ -69,7 +75,21 @@ CREATE TABLE IF NOT EXISTS open_pull_repositories (
   last_good_at TEXT,
   failing_since TEXT,
   failure TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS ${MERGE_READINESS_ANSWERS_TABLE} (
+  repository TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  generation INTEGER NOT NULL DEFAULT 0,
+  review TEXT,
+  review_at INTEGER NOT NULL DEFAULT 0,
+  answer TEXT,
+  retry_at INTEGER NOT NULL DEFAULT 0,
+  failures INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (repository, number)
 ) STRICT;`;
+
+const INVALIDATE = `INSERT INTO ${MERGE_READINESS_ANSWERS_TABLE} (repository, number) VALUES (?, ?)
+  ON CONFLICT(repository, number) DO UPDATE SET generation = generation + 1, answer = NULL, retry_at = 0, failures = 0`;
 
 const UPSERT_PULL = `INSERT INTO open_pulls
   (repository, number, branch, head, base, conflict, checks, checks_complete, check_counts, bundle, changed_at)
@@ -139,6 +159,7 @@ export class ReadinessOpenPullsStore {
   readonly #reported = new Set<string>();
   #database: DatabaseSync | undefined;
   #closed = false;
+  #lastGeneration = 0;
 
   public constructor(options: ReadinessOpenPullsStoreOptions) {
     this.#options = options;
@@ -154,8 +175,12 @@ export class ReadinessOpenPullsStore {
       const existing = new Map(selectPulls(database, repository).map((row) => [row.number, row] as const));
       const keep = new Set<number>();
       const upsert = database.prepare(UPSERT_PULL);
+      const invalidate = database.prepare(INVALIDATE);
+      const lastGood = database.prepare("SELECT last_good_at FROM open_pull_repositories WHERE repository = ?").get(repository);
+      const listExpired = expired(Date.parse(String(lastGood?.last_good_at)), Date.parse(readAt));
       for (const row of compute(existing)) {
         keep.add(row.number);
+        if (!row.bundle && (existing.get(row.number)?.changedAt !== row.changedAt || listExpired)) invalidate.run(repository, row.number);
         upsert.run(
           repository,
           row.number,
@@ -171,8 +196,12 @@ export class ReadinessOpenPullsStore {
         );
       }
       const remove = database.prepare("DELETE FROM open_pulls WHERE repository = ? AND number = ?");
+      const removeAnswer = database.prepare(`DELETE FROM ${MERGE_READINESS_ANSWERS_TABLE} WHERE repository = ? AND number = ?`);
       for (const number of existing.keys()) {
-        if (!keep.has(number)) remove.run(repository, number);
+        if (!keep.has(number)) {
+          remove.run(repository, number);
+          removeAnswer.run(repository, number);
+        }
       }
       database.prepare(RECORD_GOOD).run(repository, readAt);
     });
@@ -183,9 +212,13 @@ export class ReadinessOpenPullsStore {
     let changed = false;
     const outcome = this.#write((database) => {
       const previous = database.prepare("SELECT failure FROM open_pull_repositories WHERE repository = ?").get(repository);
-      const previousFailure = previous === undefined || previous.failure === null ? null : String(previous.failure);
-      changed = previousFailure !== failure;
+      if (previous?.failure === REPOSITORY_MISMATCH) return;
+      changed = (previous?.failure ?? null) !== failure;
       database.prepare(RECORD_FAILURE).run(repository, failedAt, failure);
+      if (failure === REPOSITORY_MISMATCH) {
+        database.prepare(`UPDATE ${MERGE_READINESS_ANSWERS_TABLE}
+          SET generation = generation + 1, answer = NULL, retry_at = 0, failures = 0 WHERE repository = ?`).run(repository);
+      }
     });
     return outcome === "saved" ? { kind: "saved", changed } : { kind: outcome };
   }
@@ -193,6 +226,73 @@ export class ReadinessOpenPullsStore {
   /** Stored open pull requests, ordered by repository and number; undefined if the store is unavailable. */
   public list(repository?: string): readonly StoredOpenPull[] | undefined {
     return this.#read((database) => selectPulls(database, repository));
+  }
+
+  public observeReviews(repository: string, reviews: readonly { number: number; fingerprint: string }[], now: number): WriteOutcome {
+    return this.#write((database) => {
+      const observe = database.prepare(`INSERT INTO ${MERGE_READINESS_ANSWERS_TABLE} (repository, number, review, review_at) VALUES (?, ?, ?, ?)
+        ON CONFLICT(repository, number) DO UPDATE SET review = excluded.review, review_at = excluded.review_at,
+        generation = generation + (review IS NOT excluded.review OR review_at <= ?),
+        answer = CASE WHEN review IS NOT excluded.review OR (review_at <= ? AND answer IS NOT NULL) THEN NULL ELSE answer END,
+        retry_at = CASE WHEN review IS NOT excluded.review OR review_at <= ? THEN 0 ELSE retry_at END,
+        failures = CASE WHEN review IS NOT excluded.review THEN 0 ELSE failures END`);
+      const cutoff = now - ANSWER_MAX_AGE_MS;
+      for (const { number, fingerprint } of reviews) observe.run(repository, number, fingerprint, now, cutoff, cutoff, cutoff);
+    });
+  }
+
+  public invalidate(repository: string, number: number): WriteOutcome {
+    return this.#write((database) => { database.prepare(INVALIDATE).run(repository, number); });
+  }
+
+  public due(repository: string, number: number, now: number): boolean {
+    return this.#read((database) => {
+      const row = database.prepare(`SELECT retry_at FROM ${MERGE_READINESS_ANSWERS_TABLE} WHERE repository = ? AND number = ?`).get(repository, number);
+      return row === undefined || Number(row.retry_at) <= now;
+    }) === true;
+  }
+
+  public beginAnswer(repository: string, number: number): number | undefined {
+    let generation: number | undefined;
+    const result = this.#write((database) => {
+      const row = database.prepare(`UPDATE ${MERGE_READINESS_ANSWERS_TABLE} SET generation = MAX(generation + 1, ?), answer = NULL
+        WHERE repository = ? AND number = ? RETURNING generation`).get(this.#lastGeneration + 1, repository, number);
+      if (row !== undefined) this.#lastGeneration = generation = Number(row.generation);
+    });
+    return result === "saved" ? generation : undefined;
+  }
+
+  public saveAnswer(repository: string, number: number, generation: number, answer: MayMergeAnswer, retry: boolean, now: number): void {
+    this.#write((database) => {
+      const row = database.prepare(`SELECT failures FROM ${MERGE_READINESS_ANSWERS_TABLE} WHERE repository = ? AND number = ? AND generation = ?`)
+        .get(repository, number, generation);
+      if (row === undefined) return;
+      const failures = retry ? Number(row.failures) + 1 : 0;
+      const delay = retry ? Math.min(REQUIRED_CHECKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS * 2 ** (failures - 1))
+        : answer.answer === "may-merge" ? REQUIRED_CHECKS_INTERVAL_MS : undefined;
+      database.prepare(`UPDATE ${MERGE_READINESS_ANSWERS_TABLE} SET answer = ?, retry_at = ?, failures = ?
+        WHERE repository = ? AND number = ?`).run(JSON.stringify(answer), delay === undefined ? Number.MAX_SAFE_INTEGER : now + delay, failures, repository, number);
+    });
+  }
+
+  public answers(repository: string, now: number): OpenPullRequests | undefined {
+    return this.#read((database) => {
+      const status = this.repositoryStatus(repository);
+      if (status == null || status.failure === REPOSITORY_MISMATCH) return undefined;
+      const rows = new Map(database.prepare(`SELECT number, answer, review_at FROM ${MERGE_READINESS_ANSWERS_TABLE} WHERE repository = ?`)
+        .all(repository).map((row) => [Number(row.number), row]));
+      return { lastGoodAt: status.lastGoodAt, failure: status.failure,
+        pulls: selectPulls(database, repository).map(({ number, head, base, changedAt, bundle }) => {
+          const pull = { number, head, base, changedAt, bundle };
+          if (bundle) return pull;
+          const row = rows.get(number);
+          const answer = typeof row?.answer === "string" ? JSON.parse(row.answer) as MayMergeAnswer : undefined;
+          const stale = expired(Date.parse(status.lastGoodAt ?? ""), now) || expired(Number(row?.review_at), now);
+          const mayMerge = answer === undefined ? readinessWait("Being read again", changedAt)
+            : answer.answer === "may-merge" && stale ? readinessWait("Readiness facts expired", answer.factsAt) : answer;
+          return { ...pull, mayMerge };
+        }) };
+    });
   }
 
   /** Last good read and current failure of one repository; null if never read, undefined if unavailable. */

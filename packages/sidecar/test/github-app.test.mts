@@ -11,7 +11,7 @@ import { CAIRN_SOURCE_REPOSITORY, GITHUB_APP_STATUS_PATH, GITHUB_APPS_PATH, GITH
 import { GITHUB_API_ORIGIN } from "@cairn/contract/config";
 import { PRODUCT_NAME } from "@cairn/contract/config-values";
 import { takeVaultWriteLock, type CredentialVault } from "../src/credential-vault.ts";
-import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes } from "../src/github-app.ts";
+import { createRepositoryToken, GITHUB_APP_EXCHANGE_ATTEMPTS, GITHUB_APP_MARK_LIFETIME_MS, GitHubAppRoutes, installedCheckRepositories } from "../src/github-app.ts";
 import { ALLOWED_ORIGIN, sidecarConfig, UNTRUSTED_ORIGIN, TEST_OPERATOR_ACCESS, VALID_TOKEN } from "./helpers.mts";
 
 const directory = await mkdtemp(join(tmpdir(), "cairn-github-app-test-"));
@@ -42,6 +42,7 @@ function fakeGitHub() {
     conversion: ((): Response => Response.json(conversion(), { status: 201 })) as (signal: AbortSignal) => Response | Promise<Response>,
     installations: ((): Response => Response.json([])) as (page: string) => Response,
     app: (): Response => Response.json({}),
+    repositories: ((): Response => Response.json({ repositories: [] })) as (page: string) => Response,
     token: () => Response.json({ token: SHORT_KEY, expires_at: "2030-01-01T00:00:00Z", repositories: [{ name: "cairn" }], permissions: { checks: "write", metadata: "read" } }, { status: 201 }),
   };
   const request: typeof fetch = async (input, options) => {
@@ -51,6 +52,7 @@ function fakeGitHub() {
     if (url.pathname.startsWith("/app-manifests/")) return answers.conversion(options!.signal!);
     if (url.pathname === "/app") return answers.app();
     if (url.pathname === "/app/installations") return answers.installations(url.searchParams.get("page")!);
+    if (url.pathname === "/installation/repositories") return answers.repositories(url.searchParams.get("page")!);
     if (url.pathname.endsWith("/installation")) return Response.json({ id: 9 });
     return answers.token();
   };
@@ -393,6 +395,33 @@ void test("GitHub app list names saved apps without asking GitHub, and status re
   const [header, payload, signature] = github.calls.at(-1)!.authorization!.slice("Bearer ".length).split(".") as [string, string, string];
   assert.equal(verify("RSA-SHA256", Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, "base64url")), true);
   assert.equal((JSON.parse(Buffer.from(payload, "base64url").toString()) as { iss: string }).iss, "Iv1.client");
+}));
+
+void test("coverage reads every repository page of active checks installations", () => using({}, async ({ begin, finish, github, saved }) => {
+  await finish(await begin());
+  const active = { id: 9, account: { id: ACCOUNT }, repository_selection: "selected", suspended_at: null };
+  github.answers.installations = () => Response.json([active, { ...active, id: 10, suspended_at: "2026-12-01T00:00:00Z" }]);
+  github.answers.repositories = (page) => page === "1"
+    ? Response.json({ repositories: [{ id: 1, full_name: "Trig-Point/Cairn" }] }, { headers: { link: '<next>; rel="next"' } })
+    : Response.json({ repositories: [{ id: 2, full_name: "trig-point/private" }] });
+  const dependencies = { fetch: github.request, now: () => 1_000_000, deadline: () => new AbortController().signal, diagnostics: () => undefined };
+  const installed = () => installedCheckRepositories(saved.vault, new AbortController().signal, dependencies);
+  const expected = new Map([["trig-point/cairn", 77], ["trig-point/private", 77]]);
+  assert.deepEqual(await installed(), { repositories: expected, incomplete: false });
+  assert.equal(github.calls.some(({ path }) => path === "/app/installations/10/access_tokens"), false);
+  github.answers.installations = () => Response.json([active, { ...active, id: 11 }]);
+  const deadlines: AbortController[] = [];
+  const partial = await installedCheckRepositories(saved.vault, new AbortController().signal, {
+    ...dependencies,
+    deadline: () => { const limit = new AbortController(); deadlines.push(limit); return limit.signal; },
+    fetch: (input, init) => {
+      if (input instanceof URL && input.pathname.includes("/9/access_tokens")) deadlines[0]!.abort();
+      if (init?.signal?.aborted === true) return Promise.reject(new Error("Deadline elapsed"));
+      return input instanceof URL && input.pathname.includes("/11/access_tokens")
+        ? Promise.resolve(new Response("", { status: 503 })) : github.request(input, init);
+    },
+  });
+  assert.deepEqual(partial, { repositories: expected, incomplete: true });
 }));
 
 void test("a short-lived key names one repository and its rights, and nothing is kept", () => using({}, async ({ begin, finish, github, saved }) => {

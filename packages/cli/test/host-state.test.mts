@@ -14,7 +14,7 @@ import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOC
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
-import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, unlistedHostState } from "@cairn/contract/host-state-list";
+import { HOST_STATE, HOST_STATE_LEFT_ALONE, hostStatePath, MERGE_READINESS_ANSWERS_TABLE, unlistedHostState } from "@cairn/contract/host-state-list";
 import { takeReservationLock } from "@cairn/critic-harness";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
@@ -137,6 +137,19 @@ function host(context: TestContext) {
 // Each case has its own folder, so they overlap; one PowerShell session serves them all.
 void test("host state", { concurrency: 5 }, (suite) => withSharedPowerShell(async () => {
 const cases: Promise<void>[] = [];
+cases.push(suite.test("undoing an update keeps the live open pull list and its additive readiness answers", async (context) => {
+  const { live, lines, folder, host: saved, link } = host(context);
+  const readiness = live("readiness");
+  run(readiness, "CREATE TABLE open_pulls (number INTEGER); INSERT INTO open_pulls VALUES (1); PRAGMA user_version = 1;");
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  link.release = "cairn-new";
+  run(readiness, `CREATE TABLE ${MERGE_READINESS_ANSWERS_TABLE} (generation INTEGER);
+    INSERT INTO ${MERGE_READINESS_ANSWERS_TABLE} VALUES (2); INSERT INTO open_pulls VALUES (2)`);
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.equal(link.release, "cairn-old");
+  assert.deepEqual(query(readiness, "SELECT * FROM open_pulls ORDER BY number"), [{ number: 1 }, { number: 2 }]);
+  assert.deepEqual(query(readiness, `SELECT * FROM ${MERGE_READINESS_ANSWERS_TABLE}`), [{ generation: 2 }]);
+}));
 cases.push(suite.test("a saved set holds every file on the list, and the tasks, variables and release link", async (context) => {
   const { live, lines, folder, host: saved } = host(context);
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));

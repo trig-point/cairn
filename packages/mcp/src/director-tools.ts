@@ -788,7 +788,7 @@ async function readMayStart(options: DirectorToolOptions, key: string) {
 }
 
 /** The command's answer: a host that cannot be asked is `not-read` here too, never a tool error. */
-async function readPullRequest(options: DirectorToolOptions, repository: string, number: number, callerSignal?: AbortSignal) {
+async function readPullRequest(options: DirectorToolOptions, repository: string, number: number | undefined, callerSignal?: AbortSignal) {
 	const normalized = repository.toLowerCase();
 	const answerWith = (read: PullRequestReadAnswer) => line(JSON.stringify(pullRequestReadPayload(normalized, number, read)));
 	const cancelled = () => callerSignal?.aborted === true;
@@ -799,7 +799,7 @@ async function readPullRequest(options: DirectorToolOptions, repository: string,
 	}
 	try {
 		return answerWith(await askPullRequestRead(
-			() => sendAndWait(link.connection, {type: "tracked-work.pull-request.get", requestId: randomUUID(), version: "1", repository: normalized, number}, link.signal),
+			() => sendAndWait(link.connection, {type: "tracked-work.pull-request.get", requestId: randomUUID(), version: "1", repository: normalized, number, includeOpenPullRequests: true}, link.signal),
 			(milliseconds, signal) => (options.clock ?? systemRetryClock).wait(milliseconds, signal), link.signal,
 			error => { console.error("[cairn-mcp] no answer to a pull-request read:", error instanceof Error ? error.name : typeof error); }));
 	} finally { link.connection.close("terminate"); }
@@ -1431,13 +1431,13 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	}, ({key}) => readMayStart(options, key));
 	registrar.registerTool("tracked_work_pull_request_read", {
 		roles: LANE_STARTERS,
-		title: "Read one pull request fresh",
+		title: "Read pull request readiness",
 		description: `Reads one pull request fresh on the host and returns JSON, the same as cairn tracked-work pr-read --json. ${PULL_REQUEST_READ_NOTICE} ` +
-			"Use it for one pull request at a decision, not for watching. The mayMerge answer is watching only. Review need and size were not checked. " +
+			"Omit number to read the repository's kept openPullRequests without asking GitHub. The mayMerge answer is watching only. Review need and size were not checked. " +
 			"kind is reading (head commit, target branch, required checks, review result for that commit and linked ticket, each with readAt or not-read with reason), " +
 			"changed (Changed, ask again when the head commit or target branch moved during the read), or not-read. " +
 			"A review round without a stored review run has targetBranch null and says in words that its target branch is not known. repository is owner/name and number is the pull request number.",
-		inputSchema: githubPullRequestRequestSchema,
+		inputSchema: githubPullRequestRequestSchema.partial({number: true}),
 		annotations: {readOnlyHint: true},
 	}, ({repository, number}, extra) => readPullRequest(options, repository, number, extra.signal));
 }
