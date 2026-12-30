@@ -3,12 +3,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { classifyCompletedReview, defaultReviewPanelSeats, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
+import { classifyCompletedReview, defaultReviewPanelSeats, optInReviewSeatIds, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 
 void test("the full roster adds the new gateway models and keeps Ember opt-in", () => {
-  const models = ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro", "minimax-m3.1-flash"];
+  const models = ["deepseek-v4.1-flash-1214", "kimi-k3.1-pro"];
   for (const model of models) {
     const seat = reviewPanelRoster.find(candidate => candidate.model === model);
     assert.equal(seat?.id, `${model}-gw`);
@@ -18,6 +18,16 @@ void test("the full roster adds the new gateway models and keeps Ember opt-in", 
   assert.ok(defaultReviewPanelSeats.some(seat => seat.id === "glm-gw"));
   assert.ok(reviewPanelRoster.some(seat => seat.id === "ember1-gw"));
   assert.ok(!defaultReviewPanelSeats.some(seat => seat.id === "ember1-gw"));
+});
+
+void test("minimax-m3.1-flash-gw is opt-in while glm-gw and other default seats stay on the default panel", () => {
+  assert.ok(optInReviewSeatIds.has("minimax-m3.1-flash-gw"));
+  assert.ok(reviewPanelRoster.some(seat => seat.id === "minimax-m3.1-flash-gw" && seat.callerId === "minimax-m3.1-flash"));
+  assert.ok(!pausedSeatIds.includes("minimax-m3.1-flash"));
+  assert.deepEqual(defaultReviewPanelSeats.map(seat => seat.id), [
+    "codex-gpt-6.2-sol", "glm-gw", "sonnet", "deepseek-v4.1-flash-1214-gw",
+    "kimi-k3.1-pro-gw", "qwen3.8-gw", "conventions", "neon-agy",
+  ]);
 });
 
 void test("the CLI roster keeps each reviewer's own model, effort and vote and leaves both Muse reviewers opt-in", () => {

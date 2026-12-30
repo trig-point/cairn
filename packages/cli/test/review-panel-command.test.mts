@@ -268,6 +268,16 @@ void test("Ember remains selectable by its caller ID", () => {
   assert.deepEqual(ember.seats.map(seat => seat.id), ["ember1-gw"]);
 });
 
+void test("minimax-m3.1-flash is omitted from default options and selectable with --include", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "minimax-opt-in"];
+  const defaults = parseReviewPanelOptions(args);
+  if (defaults === "help") assert.fail("Expected review options");
+  assert.ok(!defaults.seats.some(seat => seat.id === "minimax-m3.1-flash-gw"));
+  const included = parseReviewPanelOptions([...args, "--include", "minimax-m3.1-flash"]);
+  if (included === "help") assert.fail("Expected review options");
+  assert.deepEqual(included.seats.map(seat => seat.id), ["minimax-m3.1-flash-gw"]);
+});
+
 void test("the default panel and a named include carry both Codex seats", () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "codex-seats"];
   const selected = (...extra: string[]) => {
@@ -1938,7 +1948,7 @@ void test("with another company set up the request and the profile are named as 
   assert.ok(options !== "help");
   const round = joinAloneSeats(options, {});
   assert.equal(requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
-    "d82a59695bafce1bc73bbfe08dbbdb87792e12cea900c562808c4137da62cc34");
+    "473919d75164620e7bcbb49ddbb70cfa8fe25699efe2ba79384da34477c495ee");
   const excluding = parseReviewPanelOptions(["--prompt-file", "/fixture/focus.md", "--request-id", "same-as-before", "--repo", "/fixture", "--exclude", "glm-5.3,opus"]);
   assert.ok(excluding !== "help");
   assert.notEqual(requestFingerprint(excluding, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
@@ -1947,7 +1957,7 @@ void test("with another company set up the request and the profile are named as 
   assert.notEqual(requestFingerprint(changedEffort, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }),
     requestFingerprint(round, "prompt", undefined, { gateway: undefined, direct: undefined }, { head: "a".repeat(40), base: "b".repeat(40) }, { kind: "own" }));
   const { key: profileName } = reviewPanelProfile({ seatIds: round.seats.map(seat => seat.id), billing: "work" });
-  assert.equal(profileName, "review-panel-v1:3ddae1708c9764b5c10de30f76f6490de0412a7da23c736a913883265083ec30");
+  assert.equal(profileName, "review-panel-v1:a3f315ee968d106366aa01ae752b4ff5776ee9927104da58815e3c33d25d3bc6");
 });
 
 function installStandInMuse(bin: string, body: string): void {
@@ -2076,7 +2086,7 @@ void test("unselected opt-in Muse seats do not block alone-company joining or en
   const defaultRun = await fixture.run("default-omits-opt-in");
   assert.equal(defaultRun.exitCode, 0, fixture.errors.join(""));
   const defaultStored = fixture.sent.find(({ arguments: run }) => run.runId === "default-omits-opt-in")!.arguments;
-  assert.deepEqual(defaultStored.setUp!.filter(entry => ["musewonder-1.0", "muse-ember-1.1", "ember1-gw"].includes(entry.seatId)), []);
+  assert.deepEqual(defaultStored.setUp!.filter(entry => ["musewonder-1.0", "muse-ember-1.1", "ember1-gw", "minimax-m3.1-flash-gw"].includes(entry.seatId)), []);
 
   // Mixed two-Muse run: only the seat that returned signed_out flips to not-set-up.
   const bin = process.env.PATH!.split(delimiter)[0]!;
