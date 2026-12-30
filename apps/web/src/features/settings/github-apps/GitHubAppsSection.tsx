@@ -1,3 +1,4 @@
+import { isPersonContext, personNeeded, useOptionalAuth } from "../../../app/auth.ts";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import {
@@ -6,7 +7,7 @@ import {
 } from "@cairn/contract";
 import { Button } from "../../../shared/ui/button.tsx";
 import {
-  ChangeNotice, CredentialSection, HttpsOnlySection, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
+  ChangeNotice, CredentialSection, CredentialSignIn, inputClass, RowActions, throwKnownRefusal, useCredentialChanges,
 } from "../github-access/credentialSection.tsx";
 import { forgetGitHubAppReturn, githubAppReturn, rememberStartedApp, type GitHubAppReturn } from "./githubAppReturn.ts";
 import { githubAppKeys } from "./queries/queryKeys.ts";
@@ -94,16 +95,16 @@ function CreateForm({ kind, disabled, onSubmit }: Readonly<{
   );
 }
 
-export function GitHubAppsSection({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
-  return window.location.protocol === "https:" ? <GitHubAppsEditor accessToken={accessToken} /> : <HttpsOnlySection id={SECTION_ID} title={TITLE} />;
+export function GitHubAppsSection(): React.JSX.Element {
+  const auth = useOptionalAuth();
+  return isPersonContext(auth) ? <GitHubAppsEditor /> : <CredentialSignIn id={SECTION_ID} title={TITLE} notice={personNeeded(auth)} />;
 }
 
-function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | undefined }): React.JSX.Element {
-  const headers = accessToken === undefined ? undefined : { authorization: `Bearer ${accessToken}` };
+function GitHubAppsEditor(): React.JSX.Element {
   const request = { cache: "no-store", mode: "same-origin", redirect: "error" } as const;
-  const get = async (path: string, signal: AbortSignal) => read(await fetch(path, { ...request, ...(headers === undefined ? {} : { headers }), signal }));
+  const get = async (path: string, signal: AbortSignal) => read(await fetch(path, { ...request, signal }));
   const post = async (change: GitHubAppChange) => read(await fetch(GITHUB_APPS_PATH, {
-    ...request, method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(change),
+    ...request, method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(change),
   }));
   const queryClient = useQueryClient();
   const queryKey = githubAppKeys.apps();
@@ -151,10 +152,13 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
     queryKey, known: knownErrors, fallback: "Could not change GitHub apps", reload: "Reload GitHub apps",
   });
   const [starting, setStarting] = useState(false);
-  const notice = list.isError ? knownErrors.has(list.error.message) ? list.error.message : "Could not load GitHub apps" : saveNotice;
+  const listNotice = list.isError ? knownErrors.has(list.error.message) ? list.error.message : "Could not load GitHub apps" : undefined;
 
+  const canCreate = (kind: GitHubApp["kind"]) => apps !== undefined && !unreadable.includes(kind)
+    && !starting && !locked && !finishing.isFetching;
   async function create(kind: GitHubApp["kind"], event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
+    if (!canCreate(kind)) return;
     const owner = new FormData(event.currentTarget).get("owner");
     if (typeof owner !== "string") return;
     setStarting(true);
@@ -225,10 +229,10 @@ function GitHubAppsEditor({ accessToken }: { readonly accessToken?: string | und
         })}
       </ul>
       {(["checks", "workflow-push"] as const).map(kind => (
-        <CreateForm key={kind} kind={kind} disabled={starting || locked} onSubmit={(event) => { void create(kind, event); }} />
+        <CreateForm key={kind} kind={kind} disabled={!canCreate(kind)} onSubmit={(event) => { void create(kind, event); }} />
       ))}
       <p className="m-0 text-step--1 text-ink-2">Sign in to GitHub with an account that may add apps there</p>
-      <ChangeNotice notice={notice} pending={pending} onReload={() => { void reloadListing(() => list.refetch()); }} />
+      <ChangeNotice notice={saveNotice} listNotice={listNotice} pending={pending} onReload={() => { void reloadListing(() => list.refetch()); }} />
     </CredentialSection>
   );
 }

@@ -36,7 +36,7 @@ import { SWITCH_STOP_DEADLINE_MS } from "../src/agent-switch-action.ts";
 import { StartAttempts } from "../src/actions/start-attempts.ts";
 import { UnroutedGemini, WINDOWS_GEMINI_LIST_PROOF_MS } from "../src/actions/unrouted-gemini.ts";
 import { createAgentIdentities } from "../src/agent-identity-runtime.ts";
-import { readAgentIdentities, saveAgentSwitch, updateAgentSwitch } from "../src/agent-identities.ts";
+import { readAgentIdentities, recordAgentIdentity, saveAgentSwitch, updateAgentSwitch } from "../src/agent-identities.ts";
 import { AgentProcessReader, type ProcessReadBounds } from "../src/agent-process-reader.ts";
 import { isMarkedGeminiAgent, windowsHerdrIdentity } from "../src/gemini-agent-proof.ts";
 import { takeGeminiArguments } from "../src/gemini-launch-claim.ts";
@@ -310,7 +310,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   /** An agy in the pane: what its box holds once text was sent, and whether Enter ends it. */
   agy?: { box?: string; stays?: boolean; conversation?: "not held" | "unlisted"; menu?: true; stopsUntrusted?: true; emptiesOnEnter?: true; asking?: true; gateway?: true; slowBox?: true; unlocked?: true; others?: readonly string[];
     /** A model switch to this model: agy's own list, and a task strip or a working agent once it is saved. */
-    model?: string; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
+    model?: string; savedModel?: string; forRole?: true; listedModels?: readonly string[]; busyAfterSave?: "task" | "working" };
   /** A Codex in the pane: the line its box holds instead of being empty, and a question over it. */
   codex?: { box?: string; asking?: true; stays?: true; bareProgram?: true; realTrust?: true; refusal?: "review" | "unread" | "gateway" | "cmd" };
 } = {}) {
@@ -321,7 +321,7 @@ async function switchEndFixture(context: test.TestContext, options: {
   const sessionId = "c0d0a14e-6c83-4ecd-9135-10f472c5874d";
   const wish = { step: "save", switchId: "switch-one", paneId: "w1:p1", terminalId: "term-1", sessionId,
     ...(options.agy?.model === undefined ? { permissionMode: "default" } : { launch: { to: { model: options.agy.model, effort: null } } }),
-    ...(options.codex === undefined ? {} : { forRole: true as const }),
+    ...(options.codex === undefined && options.agy?.forRole !== true ? {} : { forRole: true as const }),
     ...(options.offered === undefined ? {} : { expectedRoute: { label: "Work route", revision: "e".repeat(64) } }) } as const;
   const listed = { agent: "claude", name: "worker", pane_id: wish.paneId, terminal_id: wish.terminalId,
     workspace_id: "w1", cwd: folder, agent_status: "idle",
@@ -413,7 +413,7 @@ async function switchEndFixture(context: test.TestContext, options: {
     sessionLister: { find: () => options.agy?.conversation === "unlisted" ? Promise.reject(new SessionListRefusal("unread"))
       : Promise.resolve(options.agy?.conversation !== "not held"), list: () => Promise.reject(new Error("Unexpected conversation list")) },
     geminiModels: () => Promise.resolve(options.agy?.listedModels),
-    ...(options.agy?.model === undefined || options.agy.gateway !== true ? {}
+    ...(options.agy?.gateway !== true || (options.agy.model === undefined && options.agy.savedModel === undefined) ? {}
       : { launchRoute: (() => ({ accepted: true, flags: [], childEnv: {}, verify: () => Promise.resolve(undefined) })) as never }),
     ownSignIn: () => true, ...offeredRoute(options.offered), agentCliPresence: () => ({ claude: "present", gemini: "present", codex: "present" }),
     ...(options.codex === undefined ? {} : {
@@ -455,6 +455,14 @@ async function switchEndFixture(context: test.TestContext, options: {
     await updateAgentSwitch(path, "switch-a", (saved) => ({ ...saved, home: { ...saved.home, paneId: wish.paneId, terminalId: wish.terminalId } }));
   };
   if (options.held === "before the save") await hold();
+  if (options.agy?.savedModel !== undefined) {
+    const recorded = await recordAgentIdentity(join(folder, "identities.json"), {
+      cairnAgentId: "82222222-2222-4222-8222-222222222222", herdrSession: "default", lastName: listed.name, agentKind: "gemini",
+      tuple: { agent: "agy", source: "herdr:antigravity_cli", kind: "id", value: sessionId },
+      launchSettings: { permissionMode: "default", model: options.agy.savedModel },
+    }, []);
+    assert.equal(recorded.kind, "recorded");
+  }
   const first = await ask(wish);
   saveAnswered = true;
   if (options.held !== "before the save" && options.codex?.refusal === undefined) assert.equal(first.outcome, "ok");
@@ -2456,19 +2464,30 @@ void test("a Gemini model switch ends agy only for a model its route serves and 
     else process.env.CAIRN_AGY_PATH = previous;
   });
   for (const [name, agy, words] of [
-    ["gateway, served", { model: "gemini-4-neon", gateway: true }, undefined],
+    ["gateway, served and listed", { model: "gemini-4-neon-high", gateway: true, listedModels: ["gemini-4-neon-high"] }, undefined],
+    ["gateway, served but unlisted", { model: "gemini-3.1-flash-lite-preview", gateway: true, listedModels: ["gemini-4-neon-high"] },
+      "Installed agy does not list gemini-3.1-flash-lite-preview."],
+    ["gateway, permission switch replays an unlisted model", { savedModel: "gemini-3.1-flash-lite-preview", gateway: true, listedModels: ["gemini-4-neon-high"] },
+      "Installed agy does not list gemini-3.1-flash-lite-preview."],
+    ["gateway, role restart replays an unlisted model", { savedModel: "gemini-3.1-flash-lite-preview", forRole: true, gateway: true, listedModels: ["gemini-4-neon-high"] },
+      "Installed agy does not list gemini-3.1-flash-lite-preview."],
+    ["gateway, list unread", { model: "gemini-4-neon-high", gateway: true }, undefined],
+    ["gateway, suffixed catalog entry for base model", { model: "gemini-4-hydrogen", gateway: true, listedModels: ["gemini-4-hydrogen-high"] }, undefined],
+    ["gateway, injected model", { model: "gemini-helium-high", gateway: true, listedModels: ["gemini-4-neon-high"] }, undefined],
     ["gateway, unserved", { model: "gemini-9-nowhere", gateway: true }, AGENT_SWITCH_REFUSALS.modelNotServed],
     ["own login, listed", { model: "gemini-9-own", listedModels: ["gemini-9-own"] }, undefined],
     ["own login, unlisted", { model: "gemini-9-own", listedModels: ["gemini-4-neon-low"] }, AGENT_SWITCH_REFUSALS.modelNotServed],
     ["own login, list unread", { model: "gemini-9-own" }, AGENT_SWITCH_REFUSALS.modelsUnread],
-    ["a background task since the save", { model: "gemini-4-neon", gateway: true, busyAfterSave: "task" }, AGENT_SWITCH_REFUSALS.backgroundTask],
-    ["working since the save", { model: "gemini-4-neon", gateway: true, busyAfterSave: "working" }, AGENT_SWITCH_REFUSALS.busy],
+    ["a background task since the save", { model: "gemini-4-neon-high", gateway: true, listedModels: ["gemini-4-neon-high"], busyAfterSave: "task" }, AGENT_SWITCH_REFUSALS.backgroundTask],
+    ["working since the save", { model: "gemini-4-neon-high", gateway: true, listedModels: ["gemini-4-neon-high"], busyAfterSave: "working" }, AGENT_SWITCH_REFUSALS.busy],
   ] as const) {
     signal.mock.resetCalls();
     const fixture = await switchEndFixture(context, { platform: "darwin", agy });
     const reply = await fixture.end();
     assert.equal(reply.outcome === "refused" ? "cause" in reply.reason && reply.reason.cause : undefined, words, name);
     assert.deepEqual([signal.mock.callCount(), fixture.sent], [words === undefined ? 1 : 0, []], name);
+    assert.equal(fixture.diagnostics.some(line => line.includes("agy models unavailable")),
+      name === "gateway, list unread", name);
   }
 });
 

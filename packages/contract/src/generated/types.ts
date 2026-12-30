@@ -1518,6 +1518,7 @@ export type UsageGetMessage = {
   requestId: string;
   version: number;
   limits?: true | undefined;
+  resetNews?: true | undefined;
 };
 
 export type UsageSnapshotMessage = {
@@ -1665,6 +1666,7 @@ export type TrackedWorkPullRequestResultMessage = {
       } | {
         answer: "nothing-required";
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       } | {
         answer: "failed";
         checks: Array<{
@@ -1817,6 +1819,76 @@ export type TrackedWorkPullRequestResultMessage = {
       kind: "not-read";
       reason: string;
     });
+    mayMerge: {
+      answer: "may-merge" | "waits";
+      ruleVersion: number;
+      factsAt: string;
+      watchingOnly: true;
+      note: string;
+      reasons: Array<{
+        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check";
+        missing: string;
+        owner: "pull-request-agent" | "orchestrator" | "github-ci";
+        check?: {
+          name: string;
+          app: number | null;
+          answer: "failed" | "not-read" | "running" | "missing" | "from-queue" | "skipped" | "neutral" | "passed";
+          reason?: string | undefined;
+          checkRun?: number | undefined;
+          workflowRun?: number | undefined;
+        } | undefined;
+        reviewed?: string | undefined;
+        findings?: Array<{
+          commit: string;
+          round: string;
+          id: string;
+          summary: string;
+          critical?: boolean | undefined;
+          touches?: Array<"security" | "keys" | "money" | "concurrency" | "data-migration"> | undefined;
+          ticket?: string | undefined;
+          ground?: string | undefined;
+        }> | undefined;
+        openHolds?: Array<{
+          machine: string;
+          runId: string;
+          commit: string;
+          reviewer: string;
+        }> | undefined;
+        unrecordedRuns?: Array<{
+          machine: string;
+          runId: string;
+          commit: string;
+        }> | undefined;
+        repair?: {
+          result: "pass" | "fail" | "not-checked" | "not-read" | "not-needed";
+          cause?: string | undefined;
+          pr: number;
+          head: string;
+          targetBranch: string;
+          reviewDigest?: string | undefined;
+        } | undefined;
+      }>;
+      declaredWrong: Array<{
+        commit: string;
+        round: string;
+        id: string;
+        summary: string;
+        critical?: boolean | undefined;
+        touches?: Array<"security" | "keys" | "money" | "concurrency" | "data-migration"> | undefined;
+        ticket?: string | undefined;
+        ground?: string | undefined;
+        by: string | null;
+        reason: string;
+      }>;
+      declinedHolds: Array<{
+        machine: string;
+        runId: string;
+        commit: string;
+        reviewer: string;
+        reason: string;
+        recordedBy?: string | undefined;
+      }>;
+    };
   } | {
     kind: "changed";
     firstCommit: string;
@@ -2054,6 +2126,8 @@ export type TrackedWorkDirectorRequestMessage = {
   } | {
     action: "machines";
   } | {
+    action: "move-status";
+  } | {
     action: "board-setting";
   } | {
     action: "set-board-setting";
@@ -2130,6 +2204,38 @@ export type TrackedWorkDirectorResultMessage = {
         }) | null;
       } | null;
     };
+  } | {
+    kind: "move-status";
+    reading: ({
+      kind: "journal";
+      id: string;
+      direction: "forward" | "back";
+      end: "completed" | "went-back" | null;
+      step: string | null;
+      since: string;
+      next: string | null;
+      reason: string | null;
+      recordProblem?: {
+        path: string;
+        reason: string;
+      } | undefined;
+    } | {
+      kind: "damaged";
+      path: string;
+      reason: string;
+    } | {
+      kind: "record";
+      role: "host" | "gateways";
+      number: number;
+      machine: string;
+      previousMachine: string | null;
+      outcome: "open" | "started";
+      since: string;
+      detail: string;
+    } | {
+      kind: "none";
+      detail: string;
+    });
   } | {
     kind: "machines";
     machines: Array<{

@@ -434,6 +434,7 @@ type AdmittedLeg = {
   promptAttachments: boolean;
   guardedStop: boolean;
   clearLine: boolean;
+  strictInputLine: boolean;
   museRead: boolean;
   sessionCommands: boolean;
   /** True when this connector's hello said it stamps Claude agents with their session status. */
@@ -1190,6 +1191,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg.clearLine === true;
   }
 
+  public strictInputLineFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.strictInputLine === true;
+  }
+
   /** False while no connector is attached or its hello did not offer prompt images. */
   public sessionCommandsFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.sessionCommands === true;
@@ -1640,6 +1645,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       promptAttachments: false,
       guardedStop: false,
       clearLine: false,
+      strictInputLine: false,
       museRead: false,
       sessionCommands: false,
       claudeSessionStatus: false,
@@ -1733,6 +1739,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.promptAttachments = frame.promptAttachments === true;
     leg.guardedStop = frame.guardedStop === true;
     leg.clearLine = frame.clearLine === true;
+    leg.strictInputLine = frame.strictInputLine === true;
     leg.museRead = frame.museRead === true;
     leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.some((action) => action === "agent.prompt");
     leg.claudeSessionStatus = frame.claudeSessionStatus === "read";

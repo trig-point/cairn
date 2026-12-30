@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { useTemporaryStateHome } from "./private-file-fixtures.mts";
 import {
+  LOCAL_SIGN_IN_HEADER,
   NO_CORPUS_CONFIGURED_MESSAGE,
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
@@ -15,6 +16,7 @@ import {
   SIDECAR_TOKEN_SUBPROTOCOL_PREFIX,
   type ServerMessage,
 } from "@cairn/contract";
+import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH } from "@cairn/contract/workflow-change-view";
 import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
 import { tryTakeRunLock } from "@cairn/host-service";
 import { trackedWorkHoldPath, trackedWorkStorePath } from "../src/tracked-work-store.ts";
@@ -40,6 +42,7 @@ import {
   ALLOWED_ORIGIN,
   COMPOSE_TEST_HANG_CEILING_MILLISECONDS,
   closeWebSocket,
+  localPageCredentials,
   openLocalPage,
   openWebSocket,
   VALID_TOKEN,
@@ -162,6 +165,31 @@ function webSocketDataText(data: RawData): string {
   }
   return data.toString("utf8");
 }
+
+void test("a composed host with an HTTPS browser address and no Access accepts localhost workflow requests", async (context) => {
+  const socketAddress = socketFixtureAddress(process.platform);
+  const daemon = new CompositionFeedServer(socketAddress.socketPath);
+  context.after(() => daemon.close());
+  let composed: Awaited<ReturnType<typeof composeSidecar>> | undefined;
+  context.after(() => composed?.close());
+  await useTemporaryStateHome(context);
+  await daemon.ready();
+  const base = compositionConfig(socketAddress);
+  const sidecar = composed = await composeSidecar({
+    ...base, sidecar: { ...base.sidecar, authToken: new SecretValue(VALID_TOKEN) },
+    tunnel: { ...base.tunnel, browserHostname: new URL(ALLOWED_ORIGIN).hostname },
+  });
+  const { origin, signIn } = await localPageCredentials(sidecar.address.port, VALID_TOKEN);
+  for (const [path, error] of [
+    [WORKFLOW_CHANGE_PRESS_API_PATH, "Send the change's ID, version and digest"],
+    [WORKFLOW_CHANGE_HAND_BACK_API_PATH, "Send the press's ID"],
+  ]) {
+    const response = await fetch(origin + path, {
+      method: "POST", headers: { origin, [LOCAL_SIGN_IN_HEADER]: signIn, "content-type": "application/json" }, body: "{}",
+    });
+    assert.deepEqual([response.status, await response.json()], [400, { error }], path);
+  }
+});
 
 void test("the composed lane count serves unknown to direct loopback GETs only", async (context) => {
   const socketAddress = socketFixtureAddress(process.platform);

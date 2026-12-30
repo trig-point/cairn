@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { directorInboxRequestSchema } from "@cairn/contract";
 import { processReleaseBuild } from "@cairn/contract/config";
 import { GUIDES, guideWithVersion } from "@cairn/contract/guides";
 import { AGENT_SEND_USAGE, parseAgentSendCommand } from "../src/agent-send.ts";
 import { ASK_USAGE } from "../src/ask-command.ts";
 import { runCliEntry } from "../src/cli-main.ts";
+import { DIRECTOR_USAGE, parseOperation } from "../src/director-command.ts";
 import { GUIDE_USAGE, runGuideCommand } from "../src/guide-command.ts";
+import { LANE_SET_PARENT_USAGE, parseLaneSetParentRequest } from "../src/lane-set-parent.ts";
 import { LANE_START_USAGE, parseLaneStartArguments } from "../src/lane-start.ts";
 import { LANE_STOP_USAGE, parseLaneStopRequest } from "../src/lane-stop.ts";
 import { parseReviewPanelOptions, REVIEW_PANEL_USAGE } from "../src/review-panel/options.ts";
 import { parseRepairOptions, REPAIR_USAGE } from "../src/review-panel/repair.ts";
-import { TRACKED_WORK_ITEMS_USAGE } from "../src/tracked-work-items.ts";
+import { parseTrackedWorkItemsCommand, TRACKED_WORK_ITEMS_USAGE } from "../src/tracked-work-items.ts";
 
 const PLACEHOLDER_VALUES = new Map<string, string>([
   ["<path of that file>", "/tmp/ask.json"],
@@ -35,11 +38,15 @@ const PLACEHOLDER_VALUES = new Map<string, string>([
   ["<dir>", "/work/repo"],
   ["<file>", "/tmp/brief.md"],
   ["<effort>", "high"],
+  ["<id>", "22222222-2222-4222-8222-222222222222"],
+  ["<your name>", "lead"],
 ]);
 
 const USAGE_BY_COMMAND = new Map<string, string>([
   ["ask post", ASK_USAGE],
   ["ask get", ASK_USAGE],
+  ["director read", DIRECTOR_USAGE],
+  ["director ack", DIRECTOR_USAGE],
   ["guide", GUIDE_USAGE],
   ["review-panel", REVIEW_PANEL_USAGE],
   ["review-panel record", REVIEW_PANEL_USAGE],
@@ -48,6 +55,7 @@ const USAGE_BY_COMMAND = new Map<string, string>([
   ["tracked-work show", TRACKED_WORK_ITEMS_USAGE],
   ["tracked-work may-start", TRACKED_WORK_ITEMS_USAGE],
   ["lane start", LANE_START_USAGE],
+  ["lane set-parent", LANE_SET_PARENT_USAGE],
   ["lane stop", LANE_STOP_USAGE],
   ["agent send", AGENT_SEND_USAGE],
 ]);
@@ -93,23 +101,49 @@ function commandKey(tokens: readonly string[]): string {
   return USAGE_BY_COMMAND.has(twoWord) ? twoWord : first;
 }
 
-function parseGuideCommand(
+async function parseGuideCommand(
   key: string,
   command: string,
   resolved: readonly string[],
-  laneStarts: ReturnType<typeof parseLaneStartArguments>[],
-): void {
+  parsedState: {
+    laneStarts: ReturnType<typeof parseLaneStartArguments>[];
+    directorCommands: string[];
+    trackedWorkCommands: string[];
+    setParentCount: number;
+  },
+): Promise<void> {
   if (key === "lane start") {
     const parsed = parseLaneStartArguments(resolved.slice(1));
-    laneStarts.push(parsed);
+    parsedState.laneStarts.push(parsed);
     assert.deepEqual([parsed.oneShot, parsed.parentName, parsed.nodeId], [false, undefined, undefined]);
     for (const kind of ["claude", "codex", "gemini"]) {
       const kindArgs = resolved.slice(1).map(token => token === "claude" ? kind : token);
-      assert.equal(parseLaneStartArguments(kindArgs).kind, kind, `${command} (${kind})`);
+      const kindParsed = parseLaneStartArguments(kindArgs);
+      assert.equal(kindParsed.kind, kind, `${command} (${kind})`);
+      assert.equal(kindParsed.orchestrator, parsed.orchestrator, `${command} (${kind})`);
     }
     return;
   }
-  if (key === "lane stop") {
+  if (key === "lane set-parent") {
+    assert.deepEqual(parseLaneSetParentRequest(resolved.slice(2)), { agent: "worker", parent: "lead", machine: undefined }, command);
+    parsedState.setParentCount += 1;
+  } else if (key === "director read" || key === "director ack") {
+    const operation = await parseOperation(resolved.slice(1));
+    const validated = directorInboxRequestSchema.safeParse({
+      type: "director.inbox.request",
+      requestId: "33333333-3333-4333-8333-333333333333",
+      paneId: "w1:p1",
+      operation,
+    });
+    assert.equal(validated.success, true, command);
+    parsedState.directorCommands.push(key);
+  } else if (key === "tracked-work list" || key === "tracked-work show" || key === "tracked-work may-start") {
+    const parsed = parseTrackedWorkItemsCommand(resolved.slice(1));
+    assert.ok(parsed !== undefined, command);
+    if (key === "tracked-work show") assert.equal(parsed.verb === "show" && parsed.itemId, "item-1", command);
+    if (key === "tracked-work may-start") assert.equal(parsed.verb === "may-start" && parsed.key, "ABC-123", command);
+    parsedState.trackedWorkCommands.push(key);
+  } else if (key === "lane stop") {
     assert.ok(parseLaneStopRequest(resolved.slice(2)) !== undefined, command);
   } else if (key === "agent send") {
     assert.ok(parseAgentSendCommand(resolved.slice(2)).file.length > 0, command);
@@ -124,11 +158,16 @@ function parseGuideCommand(
   }
 }
 
-function verifyGuideCommand(
+async function verifyGuideCommand(
   guideName: string,
   command: string,
-  laneStarts: ReturnType<typeof parseLaneStartArguments>[],
-): void {
+  parsedState: {
+    laneStarts: ReturnType<typeof parseLaneStartArguments>[];
+    directorCommands: string[];
+    trackedWorkCommands: string[];
+    setParentCount: number;
+  },
+): Promise<void> {
   const tokens = tokenizeCommand(command);
   assert.equal(tokens[0], "cairn", command);
   const key = commandKey(tokens);
@@ -140,7 +179,7 @@ function verifyGuideCommand(
   }
   const resolved = tokens.slice(1).map(token => PLACEHOLDER_VALUES.get(token) ?? token);
   assert.ok(resolved.every(token => !token.includes("<")), `unfilled placeholder in ${guideName}: ${resolved.join(" ")}`);
-  parseGuideCommand(key, command, resolved, laneStarts);
+  await parseGuideCommand(key, command, resolved, parsedState);
 }
 
 void test("cairn guide prints the guide with version, lists the names, and refuses another name", () => {
@@ -182,18 +221,29 @@ void test("cairn guide reaches each guide through the command dispatch with the 
   }
 });
 
-void test("every command and flag in every guide matches the real usage text and parser", () => {
-  const laneStarts: ReturnType<typeof parseLaneStartArguments>[] = [];
+void test("every command and flag in every guide matches the real usage text and parser", async () => {
+  const parsedState = {
+    laneStarts: [] as ReturnType<typeof parseLaneStartArguments>[],
+    directorCommands: [] as string[],
+    trackedWorkCommands: [] as string[],
+    setParentCount: 0,
+  };
   const allUsage = [...USAGE_BY_COMMAND.values()].join("\n");
   for (const guide of GUIDES) {
     const commands = extractCairnCommands(guide.text);
     assert.ok(commands.length > 0, `${guide.name} should name at least one cairn command`);
-    for (const command of commands) verifyGuideCommand(guide.name, command, laneStarts);
+    for (const command of commands) await verifyGuideCommand(guide.name, command, parsedState);
     for (const flagMatch of guide.text.matchAll(/`(--[a-z][a-z0-9-]*)`/gu)) {
       const flag = flagMatch[1]!;
       if (flag !== "--squash") assert.ok(allUsage.includes(flag), `flag ${flag} in ${guide.name} not found in CLI usage`);
     }
   }
-  assert.equal(laneStarts.length, 2, "orchestrator guide defines both lane start forms");
-  assert.deepEqual(laneStarts.map(start => start.ticket), ["ABC-123", undefined]);
+  assert.equal(parsedState.laneStarts.length, 3, "orchestrator and director guides define all three lane start forms");
+  assert.deepEqual(
+    parsedState.laneStarts.map(start => [start.ticket, start.orchestrator]),
+    [["ABC-123", undefined], [undefined, undefined], [undefined, true]],
+  );
+  assert.deepEqual(parsedState.directorCommands, ["director read", "director ack"]);
+  assert.deepEqual(new Set(parsedState.trackedWorkCommands), new Set(["tracked-work list", "tracked-work show", "tracked-work may-start"]));
+  assert.equal(parsedState.setParentCount, 1);
 });

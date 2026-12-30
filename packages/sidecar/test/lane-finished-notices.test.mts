@@ -35,9 +35,10 @@ type Step = Partial<Pick<RawAgentSnapshot, "agent_status" | "completion_seq" | "
 type Checkpoint = Readonly<{ path: string; wall: { ms: number }; logs: string[] }>;
 
 /** A real FeedConsumer over scripted daemon lists, a stepped clock, and a report queue that records notices. */
-function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true, messageSources, messageWaiting }:
+function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true, messageSources, messageWaiting, readApiErrorTurn }:
   { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; checkpoint?: Checkpoint; subscribed?: boolean; reopens?: boolean;
-    messageSources?: readonly ReportAttemptSource[]; messageWaiting?: () => boolean } = {}) {
+    messageSources?: readonly ReportAttemptSource[]; messageWaiting?: () => boolean;
+    readApiErrorTurn?: () => "pending" | "stopped" | "fine" } = {}) {
   const laneSource = new ScriptedFeedSource(LANE_NODE);
   const parentSource = new ScriptedFeedSource(PARENT_NODE);
   let listAt = START;
@@ -49,7 +50,7 @@ function world({ parentListed = true, parentRole = "orchestrator", settleNotices
   const sent: { text: string; to: string; receipts: NoticeReceipts | undefined }[] = [];
   let attempts: ReportAttemptListener | undefined;
   const subscribe = (): LaneFinishedNotices => new LaneFinishedNotices({
-    feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer: clock.timer, messageSources, messageWaiting,
+    feed: consumer, now: () => new Date(Date.parse(START) + clock.nowMs), timer: clock.timer, messageSources, messageWaiting, readApiErrorTurn,
     reports: {
       onReportAttempts: (listener) => { attempts = listener; return () => { attempts = undefined; }; },
       submitNotice: (target, text, receipts) => {
@@ -107,6 +108,53 @@ const step = (row: Extract<Row, { status: unknown }>): Step => ({ at: row.at, ag
   ...(row.completion_seq === null ? {} : { completion_seq: row.completion_seq }) });
 const turn = (completion: number, at?: string): Step => ({ agent_status: "done", completion_seq: completion, state_change_seq: completion, ...(at === undefined ? {} : { at }) });
 const busy: Step = { agent_status: "working", state_change_seq: 1 };
+
+void test("a delayed failed turn replaces the normal finish notice within two lists", () => {
+  let reading: "pending" | "stopped" | "fine" = "pending";
+  const lane = world({ readApiErrorTurn: () => reading });
+  try {
+    lane.list(busy);
+    lane.list(turn(2));
+    assert.deepEqual(lane.texts(), []);
+    lane.list(turn(2));
+    reading = "stopped";
+    lane.list(turn(2));
+    assert.deepEqual(lane.texts(), []);
+  } finally {
+    lane.close();
+  }
+});
+
+void test("an unread turn falls back to the normal finish notice after two lists", () => {
+  const lane = world({ readApiErrorTurn: () => "pending" });
+  try {
+    lane.list(busy);
+    lane.list(turn(2));
+    lane.list(turn(2));
+    assert.deepEqual(lane.texts(), []);
+    lane.list(turn(2));
+    assert.match(lane.texts()[0] ?? "", /finished its turn/u);
+    lane.list(turn(2));
+    assert.equal(lane.texts().length, 1);
+  } finally {
+    lane.close();
+  }
+});
+
+void test("a second terminal does not spend a second list of the API error grace period", () => {
+  const live = world({ readApiErrorTurn: () => "pending" });
+  const duplicate = { ...sibling, agent_session: lane.agent_session!, agent_status: "idle" as const, completion_seq: 1 };
+  try {
+    live.list(busy, {}, undefined, [duplicate]);
+    live.list(turn(2), {}, undefined, [duplicate]);
+    live.list(turn(2), {}, undefined, [duplicate]);
+    assert.deepEqual(live.texts(), []);
+    live.list(turn(2), {}, undefined, [duplicate]);
+    assert.equal(live.texts().length, 1);
+  } finally {
+    live.close();
+  }
+});
 
 /** Replays a recorded trace; the harness reopens after each notice, so every finish is its own. */
 function replay(rows: readonly Row[], extra: Partial<RawAgentSnapshot> = {}): string[] {

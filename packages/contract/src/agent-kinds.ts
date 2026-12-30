@@ -84,8 +84,8 @@ export type LaunchModels = Readonly<Partial<Record<SupportedAgentKind, readonly 
  */
 export const BUILT_IN_LAUNCH_MODELS = {
   claude: ["claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5"],
-  codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol"],
-  muse: ["muse-wonder-full-1.0", "muse-spark-1.3"],
+  codex: ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-6.1-terra"],
+  muse: ["muse-ember-1.1", "muse-wonder-full-1.0", "muse-spark-1.3"],
   gemini: [],
 } as const satisfies Record<SupportedAgentKind, readonly string[]>;
 

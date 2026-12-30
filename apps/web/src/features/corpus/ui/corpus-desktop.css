@@ -603,3 +603,44 @@
   -webkit-backdrop-filter: blur(16px) saturate(1.2);
   backdrop-filter: blur(16px) saturate(1.2);
 }
+
+@media (display-mode: window-controls-overlay) {
+  .corpus-desktop:has(> .corpus-titlebar-strip) {
+    padding-top: 0;
+  }
+
+  .corpus-desktop > .corpus-titlebar-strip {
+    min-height: var(--cairn-titlebar-bottom);
+    margin-inline: -1rem;
+    padding-top: calc(var(--cairn-titlebar-top) + 0.375rem);
+    padding-right: calc(var(--cairn-titlebar-inset-right) + 1.25rem);
+    padding-bottom: 0.5rem;
+    padding-left: calc(var(--cairn-titlebar-inset-left) + 1.25rem);
+    align-items: center;
+    background: var(--surface-base);
+    color: var(--muted-foreground);
+    -webkit-app-region: drag;
+    app-region: drag;
+  }
+
+  .corpus-desktop > .corpus-titlebar-strip :is(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    summary,
+    label,
+    [role="button"],
+    [role="link"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="combobox"],
+    [role="textbox"],
+    [tabindex]:not([tabindex="-1"]),
+    [contenteditable]:not([contenteditable="false"])
+  ) {
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
+  }
+}

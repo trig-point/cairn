@@ -334,6 +334,7 @@ export const prStatusFields = zod.object({
 const prStatusSnapshotSchema = prStatusFields.extend({
   repositoryRef: externalRefSchema,
   headOid: commitId,
+  baseBranch: zod.string().min(1).optional(),
   /** Why `checks` was decided without the commit's workflow runs. */
   checksUnread: label(200).optional(),
   archived: zod.literal(true).optional(),
@@ -391,8 +392,10 @@ const approachCheckSchema = zod.object({
   requirements: zod.array(zod.object({ seatId: zod.string().min(1), count: zod.union([sequence, zod.enum(["not-numbered", "not-recorded"])]) }).strict()).optional(),
 }).strict();
 export type ApproachCheck = zod.output<typeof approachCheckSchema>;
+export const noPanelHeadSchema = zod.object({ head: commitId, targetBranch: zod.string().min(1) }).strict();
 const reviewedPullRequest = <Round extends zod.ZodType>(round: Round) =>
-  zod.object({ repository: zod.string().min(1), number: sequence, round: round.nullable() }).strict();
+  zod.object({ repository: zod.string().min(1), number: sequence, round: round.nullable(),
+    noPanel: noPanelHeadSchema.optional() }).strict();
 /** A repository under the names it has had: GitHub's number and name now, and the first linked name, under which the host files. */
 const repositoryLinkSchema = zod.object({ githubId: sequence, present: zod.string().min(1), first: zod.string().min(1), names: zod.array(zod.string().min(1)) }).strict();
 export type RepositoryLink = zod.output<typeof repositoryLinkSchema>;
@@ -612,7 +615,7 @@ export type Observation<Role extends EvidenceRole> =
 /** `lastGood` is null when no read has ever succeeded. */
 type FromLastRead<Known> = Known | Readonly<{ state: "not-read" }>
   | Readonly<{ state: "failed"; failure: string; lastGood: Readonly<{ review: Known; ageMs: number }> | null }>;
-type KnownReview = Readonly<{ state: "none" }> | Readonly<{ state: "round"; round: ReviewRound; judged: "current-commit" | "other-commit" | "current-commit-unknown" }>;
+type KnownReview = Readonly<{ state: "none" }> | Readonly<{ state: "not-needed" }> | Readonly<{ state: "round"; round: ReviewRound; judged: "current-commit" | "other-commit" | "current-commit-unknown" }>;
 export type PullRequestReview = FromLastRead<KnownReview>;
 export type TicketApproach = FromLastRead<Readonly<{ state: "none" }> | Readonly<{ state: "check"; check: ApproachCheck }>>;
 
@@ -631,12 +634,15 @@ function fromLastRead<Known>(evidence: Observation<"reviews">, now: number, find
  * What the stored review read says about one pull request, for every surface that shows or acts on it. `head` is the
  * confirmed head commit, or null when none is known.
  */
-export function pullRequestReview(evidence: Observation<"reviews">, pullRequest: Readonly<{ repository: string; number: number }>, head: string | null, now: number): PullRequestReview {
+export function pullRequestReview(evidence: Observation<"reviews">, pullRequest: Readonly<{ repository: string; number: number }>, head: string | null, now: number, baseBranch?: string): PullRequestReview {
   const repository = pullRequest.repository.toLowerCase();
   return fromLastRead<KnownReview>(evidence, now, ({ pullRequests }) => {
     const entry = pullRequests.find((asked) => asked.number === pullRequest.number && asked.repository.toLowerCase() === repository);
     if (entry === undefined) return undefined;
-    const { round } = entry;
+    const { round, noPanel } = entry;
+    if (noPanel !== undefined && noPanel.head === head && noPanel.targetBranch === baseBranch && round?.commit !== head) {
+      return { state: "not-needed" };
+    }
     return round === null ? { state: "none" }
       : { state: "round", round, judged: head === null ? "current-commit-unknown" : round.commit === head ? "current-commit" : "other-commit" };
   });

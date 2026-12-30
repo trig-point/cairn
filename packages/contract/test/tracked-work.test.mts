@@ -209,3 +209,16 @@ void test("a round says every answer of the review count but a failed read, and 
     assert.equal(sourceSnapshotSchemas.reviews.safeParse({ ...row({ ...counted, missing }), tickets: [] }).success, false);
   }
 });
+
+void test("a HOLD on the current head overrides a no-review decision", () => {
+  const head = "a".repeat(40), targetBranch = "main";
+  const readAt = "2026-12-05T11:00:00.000Z";
+  const round: ReviewRound = { number: 1, result: "HOLD", commit: head, at: readAt, worst: "high", touches: [] };
+  const pull = { repository: "owner/repo", number: 7 };
+  const good = { sequence: 1, startedAt: readAt, readAt, sourceChangedAt: null,
+    snapshot: { pullRequests: [{ ...pull, round, noPanel: { head, targetBranch } }] } };
+  const evidence: Observation<"reviews"> = { scope: { role: "reviews" }, latest: { ...good, outcome: "read", failure: null },
+    confirmed: { ...good, outcome: "read" }, lastGood: good };
+  assert.deepEqual(pullRequestReview(evidence, pull, head, Date.parse(readAt), targetBranch),
+    { state: "round", round, judged: "current-commit" });
+});

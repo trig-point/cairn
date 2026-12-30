@@ -70,6 +70,7 @@ void test("Windows panel defaults to the CLI seats and any direct seat that is n
   assert.deepEqual(parse(), ["codex-gpt-6.2-sol", ...neon, "sonnet", "conventions", "neon-agy"]);
   assert.deepEqual(parse("--exclude", "sonnet"), ["codex-gpt-6.2-sol", ...neon, "conventions", "neon-agy"]);
   assert.deepEqual(parse("--include", "musewonder-1.0"), ["musewonder-1.0"]);
+  assert.deepEqual(parse("--include", "muse-ember-1.1"), ["muse-ember-1.1"]);
 });
 
 void test("Windows seat transport refusal settles only the seat and admission failure aborts the panel", windows, async () => {
@@ -379,9 +380,10 @@ void test("a Windows approach round stores what its reviewer answered and ends n
     during.push(readdirSync(reviewSeatScratchRoot()));
     return reply;
   });
-  const viewed = await run("approach-view", "qwen3.8,muse-wonder", repository);
+  // Test contract corrected because: the Muse approach seat ID is now muse-ember.
+  const viewed = await run("approach-view", "qwen3.8,muse-ember", repository);
   assert.deepEqual([viewed.exitCode, viewed.stored], [0, [{ complete: true,
-    seats: [{ seatId: "muse-wonder", noWord: "unavailable" }, { seatId: "qwen3.8", word: "APPROVE" }] }]], viewed.answers.join("\n"));
+    seats: [{ seatId: "muse-ember", noWord: "unavailable" }, { seatId: "qwen3.8", word: "APPROVE" }] }]], viewed.answers.join("\n"));
   assert.match(viewed.answers[0]!, /^SEAT_STATUS: UNAVAILABLE Muse approach seats are unavailable on Windows$/mu);
   assert.ok(during[0]!.some(name => name.startsWith(`${REVIEW_SEAT_SCRATCH_PREFIX}${process.pid}-`)), during[0]!.join());
   assert.deepEqual(left(), { places: 0, scratch: [] });
@@ -396,7 +398,8 @@ void test("a Windows approach round stores what its reviewer answered and ends n
 void test("a stopped Windows approach round leaves no place and no folder", windows, async context => {
   const stop = new AbortController();
   const { run, left, repository } = await approachSandbox(context, () => { stop.abort(); return undefined; });
-  const stopped = await run("approach-stopped", "qwen3.8,muse-wonder", repository, stop.signal);
+  // Test contract corrected because: the Muse approach seat ID is now muse-ember.
+  const stopped = await run("approach-stopped", "qwen3.8,muse-ember", repository, stop.signal);
   assert.equal(stopped.exitCode, 2);
   assert.equal(stop.signal.aborted, true);
   assert.deepEqual(left(), { places: 0, scratch: [] });

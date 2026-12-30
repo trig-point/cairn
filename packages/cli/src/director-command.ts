@@ -64,7 +64,7 @@ async function postOperation(kind: string, path: string, id: string): Promise<Op
   return { action: "post", id: id.toLowerCase(), body: validated.entry };
 }
 
-async function parseOperation(args: readonly string[]): Promise<Operation> {
+export async function parseOperation(args: readonly string[]): Promise<Operation> {
   const [action, ...rest] = args;
   const { values, positionals } = parseArgs({
     args: rest, strict: true, allowPositionals: true, options: {

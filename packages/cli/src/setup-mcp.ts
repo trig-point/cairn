@@ -1,4 +1,4 @@
-import { runResolvedAgentCli } from "@cairn/host-service";
+import { resolveAgentCliInLoginShell, runResolvedAgentCli, type AgentCliResolver } from "@cairn/host-service";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join, posix, win32 } from "node:path";
 import { readOptionalText } from "./optional-text.ts";
@@ -15,7 +15,7 @@ import { checkInstallReceipt, markInstallReceipt, receiptSite, recordInstallWrit
 import { rootBefore, type PathRules } from "./release-paths.ts";
 import { McpRegistrationFailed, SetupCancelled, SetupStepFailed, publicSetupFailureReason } from "./setup-types.ts";
 import type { SetupAnswers } from "./setup-answer-schema.ts";
-import { SETUP_AGENTS, type SetupAgent } from "./setup-agent-types.ts";
+import { SETUP_AGENTS, setupAgents, type SetupAgent } from "./setup-agent-types.ts";
 import type { SetupContext, SetupStep, SetupCheck } from "./setup-runner.ts";
 import type { ToolProcessResult } from "./setup-tool-process-types.ts";
 import { admissionClock } from "./admission-probe.ts";
@@ -254,7 +254,7 @@ function readBackFailure(agent: Agent, left: Reading, print: (line: string) => v
 
 function userHome(context: ConfigScope): string | undefined {
   const environment: NodeJS.ProcessEnv = context.environment;
-  return context.platform === "win32" ? environment.USERPROFILE : environment.HOME;
+  return context.platform === "win32" ? environment.USERPROFILE ?? environment.HOME : environment.HOME;
 }
 
 /** Reads Gemini's entry from agy's file, since `agy mcp list` shows no arguments. The file can hold keys, so only its path is reported. */
@@ -286,9 +286,9 @@ async function codexMayBeRegistered(context: McpContext): Promise<boolean> {
 
 type ClaudeSaved = Readonly<{ scope: "local" | "project" | "user"; registration: unknown } | { scope: "none" }>;
 /** Reads the saved entry Claude would resolve (local, then user, then project, as Claude Code 2.1.327 reports it) without starting the server. */
-async function claudeRegistration(context: McpContext): Promise<ClaudeSaved> {
+async function claudeRegistration(context: ConfigScope): Promise<ClaudeSaved> {
   const environment: NodeJS.ProcessEnv = context.environment;
-  const home = environment.CLAUDE_CONFIG_DIR ?? (context.platform === "win32" ? environment.USERPROFILE : environment.HOME);
+  const home = environment.CLAUDE_CONFIG_DIR ?? userHome(context);
   const paths = context.platform === "win32" ? win32 : posix;
   if (home === undefined || !paths.isAbsolute(home)) throw new Error("Claude profile missing");
   const text = await readOptionalText(paths.join(home, ".claude.json"));
@@ -302,6 +302,68 @@ async function claudeRegistration(context: McpContext): Promise<ClaudeSaved> {
   const registration = namedServer(user.mcpServers);
   if (registration !== undefined) return { scope: "user", registration };
   return await inProjectFile(process.cwd()) ? { scope: "project", registration: undefined } : { scope: "none" };
+}
+
+export function missingMcpRegistrationWarning(agent: Agent, machine?: string): string {
+  const { name } = SETUP_AGENTS[agent];
+  const where = machine === undefined ? "" : ` on ${machine}`;
+  return `Warning: ${name} lacks ${NAME}${where}. Run cairn setup and select ${name}.`;
+}
+
+async function windowsApplicationExists(path: string): Promise<boolean> {
+  try { return (await stat(path)).isFile(); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw new Error("Cannot check Windows application", { cause: error });
+  }
+}
+
+async function agentCliPresent(context: ConfigScope, command: string, signal: AbortSignal, resolveCli: AgentCliResolver | undefined,
+  applicationExists: typeof windowsApplicationExists): Promise<boolean> {
+  const environment: NodeJS.ProcessEnv = context.environment;
+  if (resolveCli !== undefined || context.platform !== "win32") {
+    const lookup = await (resolveCli === undefined ? resolveAgentCliInLoginShell(command, undefined, environment, signal) : resolveCli(command));
+    if (lookup.found) return true;
+    if (lookup.absent === true) return false;
+    throw new Error("CLI lookup failed", { cause: lookup });
+  }
+  const path = Object.entries(environment).find(([key]) => key.toUpperCase() === "PATH")?.[1];
+  if (path === undefined) throw new Error("PATH is unavailable");
+  for (const directory of path.split(win32.delimiter).filter(entry => win32.isAbsolute(entry))) {
+    for (const suffix of [".com", ".exe", ".bat", ".cmd"]) {
+      signal.throwIfAborted();
+      if (await applicationExists(win32.join(directory, command + suffix))) return true;
+    }
+  }
+  return false;
+}
+
+export async function missingMcpRegistrationWarnings(context: ConfigScope, signal: AbortSignal,
+  agents = setupAgents, resolveCli?: AgentCliResolver, applicationExists = windowsApplicationExists): Promise<string[]> {
+  const home = userHome(context);
+  if (home === undefined) return [];
+  const environment: NodeJS.ProcessEnv = context.environment;
+  const warnings = await Promise.all(agents.map(async agent => {
+    const { name, command } = SETUP_AGENTS[agent];
+    let missing: boolean;
+    try {
+      missing = agent === "claude" ? (await claudeRegistration(context)).scope === "none"
+        : await registeredEntry(agent, configFile(agent, environment, home)) === undefined;
+    } catch (error) {
+      signal.throwIfAborted();
+      return publicSetupFailureReason(error, `Could not check ${name} MCP registration.`);
+    }
+    if (!missing) return undefined;
+    try {
+      return await agentCliPresent(context, command, signal, resolveCli, applicationExists) ? missingMcpRegistrationWarning(agent) : undefined;
+    } catch (error) {
+      signal.throwIfAborted();
+      return publicSetupFailureReason(error, `Warning: Could not check whether ${name} is installed.`);
+    }
+  }));
+  signal.throwIfAborted();
+  return warnings.filter(line => line !== undefined);
 }
 
 function mcpSteps(run: Execute, progress: InstallProgress): SetupStep<SetupAnswers>[] {
@@ -389,14 +451,23 @@ function registrations(run: Execute, keepSpelling = false) {
 }
 
 export function setupMcpSteps(run: Execute = execute, progress = bindInstallProgress()): SetupStep<SetupAnswers>[] { return mcpSteps(run, progress); }
+
+async function warnDuringUpdate(context: ConfigScope, signal: AbortSignal, print: (line: string) => void, codexRead: boolean,
+  resolveCli?: AgentCliResolver): Promise<void> {
+  const warnings = await installWait({ progress: bindInstallProgress(), signal, heartbeat: true }, "checking for missing MCP registrations", admissionClock,
+    () => missingMcpRegistrationWarnings(context, signal, setupAgents.filter(kind => kind !== "codex" || codexRead), resolveCli));
+  for (const warning of warnings) print(warning);
+}
+
 /** Repoints each agent's user registration that names an earlier release, so an upgrade does not leave the old bundle registered (CAI-3743). Returns the agents repointed. */
 export async function repointStaleMcpRegistrations(context: McpContext, signal: AbortSignal, run: Execute = execute,
-  print: (line: string) => void = line => { process.stderr.write(`${line}\n`); }): Promise<Agent[]> {
+  print: (line: string) => void = line => { process.stderr.write(`${line}\n`); }, resolveCli?: AgentCliResolver): Promise<Agent[]> {
   const repointed: Agent[] = [];
   // On a macOS host `cairn mcp install` owns Claude's registration, and install already refreshes it.
   const claudeViaMux = await viaMux(context, "claude");
   const failed: Agent[] = [];
   const reasons: string[] = [];
+  let codexRead = true;
   // Install runs this in its own process, so the receipt run its records open must also end here (CAI-3781).
   // The Windows deploy runner passes an explicit default to this release and to the older one it rolls back to, which compares env exactly.
   for (const { agent, inspect, apply } of registrations(run, context.platform === "win32")) {
@@ -404,7 +475,11 @@ export async function repointStaleMcpRegistrations(context: McpContext, signal: 
     // One agent's failure must not leave the other on the earlier release.
     try {
       const before = await inspect(context, signal);
-      if (before.check.state === "unknown" && (before.uninstalled !== true || await codexMayBeRegistered(context))) print(`${agent} MCP registration skipped, it could not be read: ${before.check.reason}`);
+      if (before.check.state === "unknown" && (before.uninstalled !== true || await codexMayBeRegistered(context))) {
+        const agentName = `${agent}`;
+        print(`${agentName} MCP registration skipped, it could not be read: ${before.check.reason}`);
+        codexRead &&= agentName !== "codex";
+      }
       if (before.stale === undefined) continue;
       await apply(context, signal);
       const after = await inspect(context, signal);
@@ -423,5 +498,6 @@ export async function repointStaleMcpRegistrations(context: McpContext, signal: 
   }
   await markInstallReceipt(mcpSite(context), "end");
   if (failed.length > 0) throw new McpRegistrationFailed(reasons.join("\n"), failed);
+  await warnDuringUpdate({ environment: context.environment, platform: context.platform }, signal, print, codexRead, resolveCli);
   return repointed;
 }

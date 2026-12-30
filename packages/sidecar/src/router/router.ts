@@ -547,7 +547,13 @@ export class MessageRouter {
     }
     try {
       const maxBytes = this.options.maxUsageSnapshotBytes ?? MAX_USAGE_SNAPSHOT_BYTES;
-      const read = canReply() ? this.options.readUsageSnapshot() : undefined;
+      const snapshotRead = canReply() ? this.options.readUsageSnapshot() : undefined;
+      // Older clients reject unknown members in the encoded snapshot.
+      let read = snapshotRead;
+      if (read?.resetNews !== undefined && request.data.resetNews !== true) {
+        read = { ...read };
+        delete read.resetNews;
+      }
       const base = read === undefined ? undefined : encodeUsageSnapshot(read, maxBytes);
       if (read !== undefined && base !== undefined) {
         const gemini = this.geminiUsage(request.data.limits === true);

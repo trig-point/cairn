@@ -136,6 +136,16 @@ void test("a Gemini model mismatch refusal and settlement carry bounded model la
   });
 });
 
+void test("an installed agy model refusal names only a gateway model on start and switch", () => {
+  for (const action of ["agent.start", "agent.switch"]) {
+    const reply = (cause: string) => JSON.stringify({ type: "connector.action.reply", requestId: "request", action,
+      outcome: "refused", reason: { code: "launch-precondition-failed", cause } });
+    const valid = reply("Installed agy does not list gemini-3.1-flash-lite-preview.");
+    assert.deepEqual(parseConnectorFrame(valid), JSON.parse(valid));
+    assert.throws(() => parseConnectorFrame(reply("Installed agy does not list arbitrary-model.")), UplinkWireError);
+  }
+});
+
 void test("only a refused agent.start names the folder of a conversation, within its bounds", () => {
   const frame = (reason: Readonly<Record<string, unknown>>, over: Readonly<Record<string, unknown>> = {}) => JSON.stringify({
     type: "connector.action.reply", requestId: "start-1", action: "agent.start", outcome: "refused",
@@ -444,12 +454,17 @@ void test("history keeps the established review identities and leaves research o
 });
 
 void test("the host's own review read is refused from a connector and from a command, and reaches the data host only from the sidecar", () => {
-  const operation = { name: "host_reviews", arguments: { pullRequests: [{ repository: "owner/repo", number: 7 }] } };
-  const text = JSON.stringify(operation);
-  assert.deepEqual([parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation })), parseReviewRequest(text), parseLocalReviewHistoryOperation(text)],
-    [undefined, undefined, undefined]);
-  const serve = { ...reviewRequest, type: "connector.review-history.serve", callerNodeId: "host", operation };
-  assert.deepEqual(parseReviewHistorySidecarFrame(JSON.stringify(serve)), serve);
+  const pull = { repository: "owner/repo", number: 7 };
+  for (const operation of [
+    { name: "host_reviews", arguments: { pullRequests: [pull] } },
+    { name: "host_merge_reviews", arguments: { pullRequests: [{ ...pull, head: "a".repeat(40), targetBranch: "main" }] } },
+  ]) {
+    const text = JSON.stringify(operation);
+    assert.deepEqual([parseReviewHistoryConnectorFrame(JSON.stringify({ ...reviewRequest, operation })), parseReviewRequest(text), parseLocalReviewHistoryOperation(text)],
+      [undefined, undefined, undefined]);
+    const serve = { ...reviewRequest, type: "connector.review-history.serve", callerNodeId: "host", operation };
+    assert.deepEqual(parseReviewHistorySidecarFrame(JSON.stringify(serve)), serve);
+  }
 });
 
 void test("the host's rename link is refused from a connector and from a command, and reaches the data host only from the sidecar", () => {

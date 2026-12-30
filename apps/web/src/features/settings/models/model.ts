@@ -138,7 +138,7 @@ export function moveNewLaneProvider(settings: LaneModelSettings, provider: Suppo
 /** Collects reported models across machines, falling back to the shared built-in list when none reported. */
 export function providerModelChoices(provider: SupportedAgentKind, feeds: readonly MachineFeed[]): readonly string[] {
   const reporting = feeds.filter((feed) => feed.launchModels?.[provider] !== undefined);
-  const raw = reporting.length > 0 ? reporting.flatMap((feed) => knownModelsForKind(provider, feed)) : knownModelsForKind(provider);
+  const raw = knownModelsForKind(provider, reporting);
   return [...new Set(provider === "gemini" ? raw.map((name) => {
     const base = GEMINI_MODEL_EFFORT_SUFFIX.exec(name)?.[1];
     return base !== undefined && geminiEffortsInModelName(base) !== undefined ? base : name;

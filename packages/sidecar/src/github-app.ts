@@ -219,8 +219,8 @@ export class GitHubAppRoutes {
     context.signal.throwIfAborted();
     if (!context.live()) return SIGN_IN;
     if (change.operation === "begin") return this.#begin(change, context);
-    if (change.operation === "finish") return this.#finish(change.state, change.code, context.request.headers.origin ?? "");
-    return this.#remove(change.appId);
+    if (change.operation === "finish") return this.#finish(change.state, change.code, context.request.headers.origin ?? "", context.live);
+    return this.#remove(change.appId, context.live);
   }
 
   #rows(kind: Kind): Promise<Row[]> {
@@ -243,14 +243,16 @@ export class GitHubAppRoutes {
     return { rows: rows.sort((first, second) => first.owner.localeCompare(second.owner)), unreadable };
   }
 
-  async #remove(appId: number): Promise<Reply> {
+  async #remove(appId: number, live: () => boolean): Promise<Reply> {
     const saved = await this.#saved();
     const found = saved.rows.find(row => row.appId === appId);
     if (found === undefined) {
       return saved.unreadable.length === 0 ? refusal(409, "Reload GitHub apps") : refusal(503, "GitHub app credential store unavailable");
     }
     const next = (await this.#rows(found.kind)).filter(row => row.appId !== appId);
-    if (!await this.#save(found.kind, next)) return refusal(503, "GitHub app not removed");
+    const savedOutcome = await this.#save(found.kind, next, live);
+    if (savedOutcome === "signed-out") return SIGN_IN;
+    if (savedOutcome === "failed") return refusal(503, "GitHub app not removed");
     return { code: 200, body: listed({ rows: saved.rows.filter(row => row !== found), unreadable: saved.unreadable }) };
   }
 
@@ -313,7 +315,7 @@ export class GitHubAppRoutes {
     }
   }
 
-  async #finish(state: string, code: string, origin: string): Promise<Reply> {
+  async #finish(state: string, code: string, origin: string, live: () => boolean): Promise<Reply> {
     const pending = this.#pending.get(state);
     if (pending === undefined || pending.origin !== origin || pending.expiresAt <= this.#dependencies.now()) return START_AGAIN;
     // Read first: an unreadable vault must not use up GitHub's code.
@@ -329,7 +331,9 @@ export class GitHubAppRoutes {
     }
     const next = [...rows, row].sort((first, second) => first.owner.localeCompare(second.owner));
     for (let attempt = 1; attempt <= SAVE_ATTEMPTS; attempt++) {
-      if (await this.#save(row.kind, next)) {
+      const outcome = await this.#save(row.kind, next, live);
+      if (outcome === "signed-out") return SIGN_IN;
+      if (outcome === "saved") {
         this.#pending.delete(state);
         return { code: 200, body: { app: publicApp(row) } };
       }
@@ -391,14 +395,17 @@ export class GitHubAppRoutes {
     }
   }
 
-  async #save(kind: Kind, rows: readonly Row[]): Promise<boolean> {
+  async #save(kind: Kind, rows: readonly Row[], live: () => boolean): Promise<"saved" | "signed-out" | "failed"> {
     try {
-      await this.#inVault(kind, () => this.#stores[kind].vault.write(JSON.stringify(rows)));
-      return true;
+      return await this.#inVault(kind, async () => {
+        if (!live()) return "signed-out";
+        await this.#stores[kind].vault.write(JSON.stringify(rows));
+        return "saved";
+      });
     } catch (error) {
       const outcome = error instanceof ConfigPublicationError ? error.outcome : error instanceof Error ? error.name : "unknown";
       this.#dependencies.diagnostics(`GitHub app save failed: ${outcome}`);
-      return false;
+      return "failed";
     }
   }
 

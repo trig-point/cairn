@@ -682,18 +682,18 @@ type PageKeel = NonNullable<ProjectDetail["keel"]>;
 
 const reviewsRead = (reviews: Observation<"reviews"> | undefined) => reviews !== undefined && "latest" in reviews && reviews.lastGood !== null;
 
-type RoundField = (prRef: ExternalRef, head: string | null) => Readonly<{ reviewRound?: string }>;
+type RoundField = (prRef: ExternalRef, head: string | null, baseBranch?: string) => Readonly<{ reviewRound?: string }>;
 
 /** The round field of an open pull request's row; nothing for a ref that names no pull request. */
 function reviewRounds(reviews: Observation<"reviews"> = { outcome: "unread" }, now: number, prStatusOf?: PageInput["prStatusOf"]): RoundField {
   const names = namesOfReviews(reviews);
-  return (prRef, head) => {
+  return (prRef, head, baseBranch) => {
     const match = PULL_REQUEST_REF.exec(prRef.externalId);
     // A merge is final, so a status read of any age that saw one outranks an older merge read.
     const status = match === null || prStatusOf === undefined ? null : confirmedPrStatus(prStatusOf(prRef));
     if (match === null || status?.snapshot.state === "merged") return {};
     const pullRequest = { repository: names.first(`${match[1]!}/${match[2]!}`), number: Number(match[3]!) };
-    const review = pullRequestReview(reviews, pullRequest, head, now);
+    const review = pullRequestReview(reviews, pullRequest, head, now, baseBranch);
     // Neither a result nor the commit it was given for: the row has nothing to report.
     const known = review.state === "failed" ? review.lastGood?.review : review;
     if (known?.state === "round" && known.round.result === "not-recorded" && known.judged === "current-commit-unknown") return {};
@@ -721,10 +721,10 @@ function startedPrRows(reads: ReturnType<typeof startedPrReadsFor>, now: number,
   return reads.flatMap(({ prRef, row }): StartedPrRow[] => {
     const confirmed = confirmedPrStatus(row);
     if (confirmed === null) return [];
-    const { state, draft, checks, headOid } = confirmed.snapshot;
+    const { state, draft, checks, headOid, baseBranch } = confirmed.snapshot;
     const old = now - Date.parse(confirmed.readAt) > PR_STATUS_MAX_AGE_MS;
     return [{ prRef, state, draft, checks: old ? "unknown" : checks,
-      name: presentAddress(prRef.externalId, names).slice(0, 200), url: pullRequestUrl(presentAddress(prRef.externalId, names)), ...(state === "open" ? { ...roundOf(prRef, old ? null : headOid), ...shortName(prRef, planRepository, names) } : {}) }];
+      name: presentAddress(prRef.externalId, names).slice(0, 200), url: pullRequestUrl(presentAddress(prRef.externalId, names)), ...(state === "open" ? { ...roundOf(prRef, old ? null : headOid, baseBranch), ...shortName(prRef, planRepository, names) } : {}) }];
   }).sort((left, right) => rank(left) - rank(right) || compareText(left.prRef.externalId, right.prRef.externalId) || compareText(left.prRef.connectionId, right.prRef.connectionId));
 }
 

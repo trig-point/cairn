@@ -6,7 +6,7 @@ import { exactTableExists } from "./judge-owner.ts";
 import { activeReviewRoundClause } from "./query-review.ts";
 import { resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
-import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, type CountRound, type CountRun, type CountSetUp, type DeclinedHold,
+import { companiesNowOf, countReview, gaveReview, sameReviewer, uncounted, unrecordedRunsOf, type CountRound, type CountRun, type CountSetUp,
   type ReviewCount } from "./review-count.ts";
 import type { ReviewRoundInput } from "./round/index.ts";
 import { sentName, type StampedHold } from "./round/payload.ts";
@@ -43,7 +43,10 @@ const ranAt = (seats: readonly { startedAt: string }[]) => new Date(Math.max(...
 /** The names a repository's runs are stored under, as the writer resolves them; a rename leaves runs under the old one. */
 export function runRepositories(database: DatabaseSync, repo: string): string[] {
   const stored = tableExists(database)
-    ? database.prepare(`SELECT DISTINCT repository FROM main.${table}`).all() as { repository: string }[] : [];
+    ? database.prepare(`SELECT DISTINCT repository FROM main.${table}
+        UNION SELECT DISTINCT json_extract(body_json, '$.pullRequest.repository') FROM main.${table}
+          WHERE json_valid(body_json) AND typeof(json_extract(body_json, '$.pullRequest.repository')) = 'text'`)
+      .all() as { repository: string }[] : [];
   const known = [...new Set([...stored.map((row) => row.repository), ...storedRepoCounts(database).keys()])];
   const resolution = resolveRepoSpellings(repo, known, readRepoLinks(database));
   return resolution.ok ? [...resolution.spellings] : [];
@@ -112,9 +115,60 @@ const activeRounds = (database: DatabaseSync, repository: string, commit: string
     AND repo IN (SELECT value FROM json_each(?)) AND ${activeReviewRoundClause("round")}`)
     .all(commit, JSON.stringify(runRepositories(database, repository))) as RoundRow[];
 
-/** The round payloads for this commit that no later record replaced. */
-export const roundPayloads = (database: DatabaseSync, repository: string, commit: string) =>
-  activeRounds(database, repository, commit).map(({ payload_json }) => JSON.parse(payload_json) as Record<string, unknown>);
+/** Target branches of stored runs for these commits, keyed by [machine, runId] and by commit. */
+export function runTargetBranches(database: DatabaseSync, repository: string, commits: readonly string[]) {
+  const byRun = new Map<string, string>();
+  const byCommit = new Map<string, Set<string>>();
+  if (!tableExists(database) || commits.length === 0) return { byRun, byCommit };
+  const rows = database.prepare(`SELECT node_id, run_id, commit_id, json_extract(body_json, '$.targetBranch') AS target_branch
+      FROM main.${table} WHERE repository IN (SELECT value FROM json_each(?)) AND commit_id IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(runRepositories(database, repository)), JSON.stringify(commits)) as
+    { node_id: string; run_id: string; commit_id: string; target_branch: string | null }[];
+  for (const row of rows) {
+    if (typeof row.target_branch !== "string") continue;
+    byRun.set(JSON.stringify([row.node_id, row.run_id]), row.target_branch);
+    const branches = byCommit.get(row.commit_id) ?? new Set<string>();
+    branches.add(row.target_branch);
+    byCommit.set(row.commit_id, branches);
+  }
+  return { byRun, byCommit };
+}
+
+/** Pull request numbers stored directly on runs of this commit for the repository (or its renamed names). */
+export function commitRunPullRequests(database: DatabaseSync, repository: string, commit: string): number[] {
+  const spellings = new Set(runRepositories(database, repository));
+  const numbers = new Set<number>();
+  for (const row of commitRows(database, { repository, commit })) {
+    const body = JSON.parse(row.body_json) as Body;
+    if (body.pullRequest !== undefined && spellings.has(body.pullRequest.repository)) numbers.add(body.pullRequest.number);
+  }
+  return [...numbers];
+}
+
+/** Stored run keys ("[machine,runId]") whose stored pullRequest matches (repository, pr) across renames. */
+export function pullRequestRunKeys(database: DatabaseSync, repository: string, numbers: readonly number[]): ReadonlySet<string> {
+  if (!tableExists(database)) return new Set();
+  const spellings = new Set(runRepositories(database, repository));
+  if (spellings.size === 0) return new Set();
+  const rows = database.prepare(`SELECT node_id, run_id, json_extract(body_json, '$.pullRequest.repository') AS pr_repo
+    FROM main.${table} WHERE json_valid(body_json) AND json_extract(body_json, '$.pullRequest.number') IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(numbers)) as { node_id: string; run_id: string; pr_repo: string | null }[];
+  return new Set(rows.filter((row) => typeof row.pr_repo === "string" && spellings.has(row.pr_repo))
+    .map((row) => JSON.stringify([row.node_id, row.run_id])));
+}
+
+/** Pull request numbers stored on runs of this commit for the repository, keyed by "[machine,runId]". */
+export function commitRunPullRequestsByKey(database: DatabaseSync, repository: string, commit: string): ReadonlyMap<string, number> {
+  const spellings = new Set(runRepositories(database, repository));
+  const byRun = new Map<string, number>();
+  for (const row of commitRows(database, { repository, commit })) {
+    const body = JSON.parse(row.body_json) as Body;
+    if (body.pullRequest !== undefined && spellings.has(body.pullRequest.repository)) {
+      byRun.set(JSON.stringify([row.node_id, row.run_id]), body.pullRequest.number);
+    }
+  }
+  return byRun;
+}
 
 type RecordedRound = Readonly<{ key: string; at: string; payloadJson: string;
   payload: ReviewRoundInput & { readonly declinedHolds?: readonly StampedHold[] } }>;
@@ -147,11 +201,13 @@ function runDecisions(database: DatabaseSync, run: StoredRun) {
 
 function roundsOf(database: DatabaseSync, repository: string, commit: string, instead?: Instead): CountRound[] {
   const stored = activeRounds(database, repository, commit).filter((row) => row.round_key !== instead?.of);
-  return [...stored.map(({ payload_json }) => {
-    const { runs = [], declinedHolds = [], findings } = JSON.parse(payload_json) as
-      { runs?: CountRound["runs"]; declinedHolds?: DeclinedHold[]; findings?: unknown };
-    return { runs, declinedHolds, findings: findings === undefined ? null : storedFindingMarks.parse(findings) };
-  }), ...(instead ? [instead.round] : [])];
+  return [...stored.map(({ payload_json }) => countedRoundPayload(JSON.parse(payload_json) as Record<string, unknown>)), ...(instead ? [instead.round] : [])];
+}
+
+export function countedRoundPayload(payload: Record<string, unknown>): CountRound {
+  const { runs = [], declinedHolds = [], findings } = payload as
+    { runs?: CountRound["runs"]; declinedHolds?: readonly StampedHold[]; findings?: unknown };
+  return { runs, declinedHolds, findings: findings === undefined ? null : storedFindingMarks.parse(findings) };
 }
 
 /** Asked for now, unlike a count, so a company set up since a run shows beside that run too. */
@@ -208,23 +264,54 @@ const commitRows = (database: DatabaseSync, { repository, commit }: Counted): Ro
  * `at` is the newest run's time, and `unjudged` says that a review of the commit is in no recorded round.
  */
 function countCommit(database: DatabaseSync, rows: readonly Row[], asked: Counted, required: readonly ReviewCompany[], instead?: Instead) {
-  const runs = rows.map((row) => {
-    const body = JSON.parse(row.body_json) as Body;
-    return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
-  });
-  const ordered = [...runs].sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt));
-  const rounds = roundsOf(database, asked.repository, asked.commit, instead);
+  return countStoredRuns(rows.map(timedRun), roundsOf(database, asked.repository, asked.commit, instead), asked, required,
+    (at) => setUpReports(database, at));
+}
+
+function timedRun(row: Row) {
+  const body = JSON.parse(row.body_json) as Body;
+  return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
+}
+
+export function readRepositoryRuns(database: DatabaseSync, repository: string, commits: readonly string[], numbers: readonly number[]) {
+  const spellings = runRepositories(database, repository);
+  const rows = tableExists(database) ? database.prepare(`WITH names AS (SELECT value FROM json_each(?)),
+      commits AS (SELECT value FROM json_each(?) UNION SELECT commit_id FROM main.${table}
+        WHERE repository IN names AND json_valid(body_json)
+          AND json_extract(body_json, '$.pullRequest.repository') IN names
+          AND json_extract(body_json, '$.pullRequest.number') IN (SELECT value FROM json_each(?)))
+      SELECT node_id, run_id, received_at, body_json FROM main.${table} WHERE repository IN names AND commit_id IN commits`)
+    .all(JSON.stringify(spellings), JSON.stringify(commits), JSON.stringify(numbers)) as Row[] : [];
+  const times = new Map<string, CountSetUp[]>();
+  return { spellings, runs: rows.map(timedRun), setUp: (at: string) => {
+    const found = times.get(at) ?? setUpReports(database, at);
+    times.set(at, found);
+    return found;
+  } };
+}
+
+export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], rounds: CountRound[], asked: Group,
+  required: readonly ReviewCompany[], setUp: (at: string) => CountSetUp[]) {
+  const ordered = [...runs].sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt)
+    || left.machine.localeCompare(right.machine) || left.runId.localeCompare(right.runId));
   const newest = ordered.filter((run) => (asked.targetBranch === undefined || run.targetBranch === asked.targetBranch)
     && (asked.mergeBase === undefined || run.mergeBase === asked.mergeBase)).at(-1);
-  if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, unjudged: false, rounds };
+  if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, reviewAt: undefined, unjudged: false, rounds };
   // What is set up is asked for the commit's newest run, whichever branch is read.
   const setUpAt = ordered.at(-1)!.at;
   const at = asked.targetBranch === undefined ? setUpAt : newest.at;
-  const group = (run: CountRun) => run.targetBranch === newest.targetBranch && run.mergeBase === newest.mergeBase;
-  const named = new Set(rounds.flatMap((round) => round.runs.map((run) => JSON.stringify([run.machine, run.runId]))));
-  return { at, rounds, unjudged: runs.some((run) => gaveReview(run) && !named.has(JSON.stringify([run.machine, run.runId]))),
-    count: countReview({ runs: runs.filter(group), others: runs.filter((run) => !group(run)), rounds,
-      setUp: setUpReports(database, setUpAt), required, at: setUpAt }) };
+  const runKey = ({ machine, runId }: { machine: string; runId: string }) => JSON.stringify([machine, runId]);
+  const branchByRun = new Map(runs.map((run) => [runKey(run), run.targetBranch]));
+  const branchRuns = runs.filter((run) => run.targetBranch === newest.targetBranch);
+  const branchRounds = rounds.filter((round) =>
+    round.runs.length === 0 || round.runs.some((run) => branchByRun.get(runKey(run)) === newest.targetBranch));
+  const group = (run: CountRun) => run.mergeBase === newest.mergeBase;
+  const counted = branchRuns.filter(group);
+  const reviewAt = ordered.findLast((run) => run.targetBranch === newest.targetBranch && group(run) && gaveReview(run))?.at;
+  const named = new Set(branchRounds.flatMap((round) => round.runs.map(runKey)));
+  return { at, reviewAt, rounds: branchRounds, unjudged: branchRuns.some((run) => gaveReview(run) && !named.has(runKey(run))),
+    count: countReview({ runs: counted, others: branchRuns.filter((run) => !group(run)), rounds: branchRounds,
+      setUp: setUp(setUpAt), required, at: setUpAt }) };
 }
 
 /** The count of one head commit, for the board's read. */
@@ -233,6 +320,51 @@ export function countHead(database: DatabaseSync, { head, ...at }: Group & Reado
   const asked = { ...at, commit: head };
   const rows = commitRows(database, asked);
   return { ...countCommit(database, rows, asked, required), stored: rows.length > 0 };
+}
+
+type UnrecordedPullRequestRun = Readonly<{ machine: string; runId: string; commit: string; at: string }>;
+
+/** Runs of one pull request that gave a review and have no active recorded round. Runs without a stored pull request are never guessed. */
+export function unrecordedPullRequestRuns(
+  database: DatabaseSync, asked: Readonly<{ repository: string; number: number }>,
+  loaded?: Readonly<{ runs: readonly ReturnType<typeof timedRun>[]; rounds: (commit: string) => CountRound[];
+    targetBranch: string; after: string; spellings: ReadonlySet<string> }>,
+): UnrecordedPullRequestRun[] {
+  if (loaded !== undefined) {
+    const { runs, rounds, targetBranch, after, spellings } = loaded;
+    return unrecordedFor(runs.filter((run) => run.pullRequest?.number === asked.number
+      && spellings.has(run.pullRequest.repository) && run.targetBranch === targetBranch && run.at > after), (run) => rounds(run.commit));
+  }
+  if (!tableExists(database)) return [];
+  const rows = database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
+      WHERE json_valid(body_json) AND json_extract(body_json, '$.pullRequest.number') = ?
+      ORDER BY received_at, node_id, run_id`)
+    .all(asked.number) as Row[];
+  if (rows.length === 0) return [];
+  const candidates = rows.map(timedRun);
+  const known = [...new Set([...candidates.flatMap(({ pullRequest }) => pullRequest === undefined ? [] : [pullRequest.repository]), ...storedRepoCounts(database).keys()])];
+  const resolution = resolveRepoSpellings(asked.repository, known, readRepoLinks(database));
+  if (!resolution.ok) return [];
+  const spellings = new Set(resolution.spellings);
+  const matching = candidates.filter(({ pullRequest }) => pullRequest !== undefined && spellings.has(pullRequest.repository));
+  const roundsByCommit = new Map<string, CountRound[]>();
+  const commitRounds = (repository: string, commit: string) => {
+    const key = JSON.stringify([repository, commit]);
+    let rounds = roundsByCommit.get(key);
+    if (rounds === undefined) {
+      rounds = roundsOf(database, repository, commit);
+      roundsByCommit.set(key, rounds);
+    }
+    return rounds;
+  };
+  return unrecordedFor(matching, (run) => commitRounds(run.repository, run.commit));
+}
+
+function unrecordedFor(runs: readonly ReturnType<typeof timedRun>[], rounds: (run: ReturnType<typeof timedRun>) => CountRound[]) {
+  return runs.filter((run) => unrecordedRunsOf([run], rounds(run)).length > 0)
+    .sort((left, right) => left.at.localeCompare(right.at) || left.receivedAt.localeCompare(right.receivedAt)
+      || left.machine.localeCompare(right.machine) || left.runId.localeCompare(right.runId))
+    .map(({ machine, runId, commit, at }) => ({ machine, runId, commit, at }));
 }
 
 /** A count that could not be made is never read as passed. */

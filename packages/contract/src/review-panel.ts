@@ -3,6 +3,11 @@ import { GEMINI_HELIUM_MODEL } from "./agent-effort.ts";
 export const previousReviewEnvelopeVersion = 10;
 export const currentEnvelopeVersion = 11;
 export const museReviewSeatId = "musewonder-1.0";
+export const museEmberReviewSeatId = "muse-ember-1.1";
+export const museReviewSeatIds = [museReviewSeatId, museEmberReviewSeatId] as const;
+export function isMuseReviewSeatId(seatId: string): boolean {
+  return museReviewSeatIds.some(candidate => candidate === seatId);
+}
 /** The gateway's own ID for the GLM reviewer's model: the seat asks for it and the yo adapter lets it through. */
 export const glmReviewModelId = "glm-5.4";
 /** Why yo refused a request, as the adapter passes it on: yo's HTTP status and, when yo names one, its code word. */

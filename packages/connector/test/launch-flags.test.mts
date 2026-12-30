@@ -53,6 +53,8 @@ void test("an effort the harness does not accept is refused, and the reason name
 void test("a muse start carries the model and the reasoning effort flag", () => {
   assert.deepEqual(buildLaunchFlags({ kind: "muse", model: "muse-wonder" }), accepted(["--model", "muse-wonder"]));
   assert.deepEqual(buildLaunchFlags({ kind: "muse", effort: "high" }), accepted(["--reasoning-effort", "high"]));
+  assert.deepEqual(buildLaunchFlags({ kind: "muse", model: "muse-ember-1.1", effort: "max" }),
+    accepted(["--model", "muse-ember-1.1", "--reasoning-effort", "max"]));
 });
 
 void test("a gemini start carries the model and effort flags and refuses unsupported effort", () => {

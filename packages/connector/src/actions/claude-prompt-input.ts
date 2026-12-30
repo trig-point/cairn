@@ -7,6 +7,7 @@ import {
   styledCharacters,
   type PromptDeliveryAgentKind,
 } from "@cairn/contract";
+import { readMusePrompt } from "@cairn/contract/fleet";
 
 /** The image prompt the connector typed: the operator's text and the paths it appended. */
 export type ClaudeImagePrompt = Readonly<{
@@ -307,6 +308,18 @@ export type PromptLineState = "empty" | "held" | "unclear";
  * Reads typed text from Claude, Codex, or Gemini composer boxes, ignoring dim placeholders.
  * Only accepts the lowest active box above the footer so scrollback cannot mask a screen change.
  */
+export function readStrictInputLine(kind: string | undefined, screen: string): InputLineReading {
+  if (kind === "muse") {
+    const rows = screenLines(screen).map(row => stripVTControlCharacters(row).trim());
+    while (rows.at(-1) === "") rows.pop();
+    return readMusePrompt(rows) === "unknown" ? { state: "unclear" } : { state: "empty" };
+  }
+  if (kind !== "claude" && kind !== "codex" && kind !== "gemini") return { state: "unclear" };
+  const reading = readDeliveryScreen(kind, screen);
+  if (reading.state === "draft") return { state: "text", rows: reading.rows };
+  return { state: reading.state === "empty" ? "empty" : "unclear" };
+}
+
 export function readAgentInputLine(kind: string | undefined, screen: string): InputLineReading {
   if (kind === "claude") return readInputLine(screen);
   const reading = readDeliveryScreenForKind(kind, screen);

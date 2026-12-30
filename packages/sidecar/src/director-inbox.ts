@@ -64,7 +64,7 @@ const entrySchema = directorInboxResultSchema.shape.result.options[0].shape.entr
 const snapshotSchema = directorInboxResultSchema.shape.result.options[3].shape.snapshots.element;
 const refKey = (ref: AgentRoleRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
 const refuse = (code: Refusal["code"], detail: string): Refusal => ({ kind: "error", code, detail });
-const entryResult = (entry: Entry): Result => ({ kind: "entry", entry });
+const entryResult = (entry: Entry): Extract<Result, { kind: "entry" }> => ({ kind: "entry", entry });
 const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 const directorRefusals: Readonly<Record<DirectorRefusal, Refusal>> = {
   "not-signed-in-as-lane": refuse("unauthenticated", "Current lane credential required"),
@@ -86,6 +86,9 @@ export function openInbox(path: string): DatabaseSync {
         unread INTEGER GENERATED ALWAYS AS (json_extract(record, '$.acknowledgedAt') IS NULL) VIRTUAL,
         open INTEGER GENERATED ALWAYS AS (unread AND json_extract(record, '$.askId') IS NULL) VIRTUAL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS host_notices (
+        key TEXT PRIMARY KEY
+      ) STRICT, WITHOUT ROWID;
       CREATE INDEX IF NOT EXISTS entries_unread ON entries (director, sequence) WHERE unread = 1;
       CREATE TABLE IF NOT EXISTS snapshots (
         sender TEXT PRIMARY KEY,
@@ -195,7 +198,7 @@ function post(db: DatabaseSync, operation: Extract<Operation, { action: "post" }
 
 /** One entry for each ID: a repeat by the same sender with the same body answers with the saved one. */
 function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: AgentRoleRef, director: AgentRoleRef,
-  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean): Result {
+  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean): Extract<Result, { kind: "entry" | "error" }> {
   const existing = db.prepare("SELECT record FROM entries WHERE id = ?").get(id);
   if (existing !== undefined) {
     const entry = entrySchema.parse(JSON.parse(String(existing.record)));
@@ -274,6 +277,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
    * It does not check the sender's crew or right to write: the caller does.
    */
   postMessage(message: DirectorInboxMessage): Result;
+  postResetNotice(key: string, node: string, text: string): boolean;
   findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean): "same" | "differs" | undefined;
   close(): void;
 } {
@@ -373,6 +377,27 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
           else write.run(problem.slice(0, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS), id);
         }
       });
+    },
+    postResetNotice(key, node, text) {
+      if (closed) return false;
+      const director = options.asks.readDirectorDesignation()?.ref;
+      if (director === undefined) return false;
+      const database = store();
+      const stored = inTransaction(database, () => {
+        if (database.prepare("SELECT 1 FROM host_notices WHERE key = ?").get(key) !== undefined) return "repeat";
+        const sender: AgentRoleRef = { kind: "cairn", node, value: "reset-news" };
+        const body: DirectorMessage = { kind: "message", text, from: { name: "Cairn", machine: node } };
+        const result = storeEntry(database, randomUUID(), body, sender, director, keysOf(database, director),
+          undefined, now(), () => body);
+        if (result.kind !== "entry") {
+          options.onError(result.detail);
+          return "refused";
+        }
+        database.prepare("INSERT INTO host_notices VALUES (?)").run(key);
+        return "stored";
+      });
+      if (stored === "stored") for (const listener of listeners) listener("changed");
+      return stored !== "refused";
     },
     postMessage(message) {
       let result: Result;

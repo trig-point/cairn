@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
-import { APPROACH_WORDS, normalizeTicketKey, REVIEW_TOUCHES } from "./tracked-work.ts";
+import { APPROACH_WORDS, noPanelHeadSchema, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict } from "./review-panel.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
@@ -258,6 +258,7 @@ const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up",
 
 export const panelRunInput = z.strictObject({
   pullRequestAgent: pullRequestAgentRecord.optional(),
+  pullRequest: z.strictObject({ repository: repositoryName, number: z.number().int().positive() }).optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,
   targetBranch: text, targetCommit: commitId, mergeBase: commitId,
   changedFiles: z.array(z.string()), filesNotInPatch: z.array(z.string()),
@@ -328,14 +329,25 @@ export type PanelRunRead = z.output<typeof panelRunReadInput>;
 
 /** A stored round's findings in the form the repair check reads. */
 export const storedRepairFindings = z.array(roundInput.shape.findings.element
-  .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true }).strip());
+  .pick({ id: true, summary: true, severity: true, locations: true, assessment: true, critical: true, touches: true, foundBy: true })
+  .extend({ reason: z.string().optional() }).strip());
+
+/** Holds a merge until somebody answers it: critical, touching something sensitive, or sorted by nobody. */
+export function isOpenAndSerious({ assessment, critical, touches }: Pick<z.output<typeof storedRepairFindings>[number], "assessment" | "critical" | "touches">): boolean {
+  if (assessment === "false_positive" || assessment === "hallucination") return false;
+  return critical !== false || touches === undefined || touches.length > 0;
+}
+
+export const repairMoveGrounds = ["old", "not-live", "low"] as const;
+export type RepairMoveGround = (typeof repairMoveGrounds)[number];
 
 const repairQuestion = {
   repository: z.string().toLowerCase().pipe(repositoryName), pr: z.number().int().positive(), head: z.string().toLowerCase().pipe(commitId),
+  targetBranch: trimmedText,
   /** Every model that wrote part of the repair by its full name, or "person". */
   authors: z.array(trimmedText).min(1).max(20),
-  /** Findings intentionally left out of the repair, each with the ticket tracking it. */
-  moved: z.array(z.strictObject({ finding: trimmedText, ticket: trimmedText })).max(200),
+  /** Findings intentionally left out of the repair, each with the ticket tracking it and ground when required. */
+  moved: z.array(z.strictObject({ finding: trimmedText, ticket: trimmedText, ground: z.enum(repairMoveGrounds).optional() })).max(200),
 };
 export const repairStartInput = z.strictObject({ ...repairQuestion, startable: z.array(text).max(20) });
 export type RepairStart = z.output<typeof repairStartInput>;
@@ -343,8 +355,9 @@ export type RepairStart = z.output<typeof repairStartInput>;
 export const repairToolInput = z.strictObject({
   repo: z.string().describe("Absolute path of a checkout of the repository."), repository: z.string().describe("owner/name"),
   pr: z.number().int().positive(), head: z.string().describe("Full commit ID of the pull request's head."),
+  targetBranch: z.string().optional().describe("Target branch of the pull request (default: main)."),
   authors: z.array(z.string()).min(1).describe('Every model that wrote part of the repair by its full name, or "person".'),
-  moved: z.array(z.string()).optional().describe("<finding ID>=<ticket> for each finding a ticket has now."),
+  moved: z.array(z.string()).optional().describe("<finding>=<ticket>[:old|not-live|low] for each finding a ticket has now. Serious findings require a ground."),
   requestId: z.string().describe("8 to 128 lowercase letters or digits. The same ID returns the same run's answer."),
 });
 export type RepairToolInput = z.output<typeof repairToolInput>;
@@ -353,11 +366,15 @@ export const repairRecordInput = z.strictObject({
   text: z.string().min(1).max(256 * 1024),
 });
 export type RepairRecord = z.output<typeof repairRecordInput>;
-export type RepairFinding = Readonly<{ id: string; severity: string; places: readonly string[]; summary: string; state: "open" | "optional" | "closed" }>;
+export type RepairFinding = Readonly<{
+  name: string; commit: string; round: string; id: string; severity: string; places: readonly string[]; summary: string;
+  state: "open" | "optional" | "closed"; serious: boolean; reason?: string;
+}>;
+export type RepairFindingRef = Readonly<{ name: string; commit: string; round: string; id: string }>;
 /** What the host gives a command that may start the check. */
 export type RepairReady = Readonly<{ result: "ready"; reviewed: string; mergeBase: string; targetBranch: string;
   findings: readonly RepairFinding[]; reviewDigest: string; models: readonly string[] }>;
-export type RepairReceipt = RepairRecord & Readonly<{ targetBranch: string; result: "pass" | "fail"; machine: string; receivedAt: string }>;
+export type RepairReceipt = RepairRecord & Readonly<{ findings: readonly RepairFindingRef[]; result: "pass" | "fail"; machine: string; receivedAt: string }>;
 export type RepairAnswer = Readonly<{ result: "pass" | "fail"; receipt: RepairReceipt }> | Readonly<{ result: "not-needed" }>
   | Readonly<{ result: "not-checked"; cause: string; receipt?: RepairReceipt }> | Readonly<{ result: "not-read"; cause: string }>;
 
@@ -380,12 +397,48 @@ const reviewedPullRequest = z.strictObject({ repository: trimmedText, number: z.
 export const reviewsInput = z.strictObject({
   /** With a `head`, the answer is the count of that commit's stored reviews. */
   pullRequests: z.array(reviewedPullRequest.extend({ head: commitId.exactOptional(), targetBranch: trimmedText.exactOptional(),
-    mergeBase: commitId.exactOptional() })),
+    mergeBase: commitId.exactOptional(), noPanel: noPanelHeadSchema.exactOptional() })),
   tickets: z.array(trimmedText),
   /** Also asks for the seat tokens of these pull requests, and for the rounds since then that name no pull request. The host sends these in batches, so a longer list is refused as invalid input. */
   tokens: z.strictObject({ pullRequests: z.array(reviewedPullRequest).max(MAX_REVIEWS_PULL_REQUESTS), since: z.iso.datetime() }).exactOptional(),
 });
 export type ReviewsInput = z.infer<typeof reviewsInput>;
+
+const mergePull = reviewedPullRequest.extend({ head: commitId, targetBranch: trimmedText });
+export const mergeReviewsInput = z.strictObject({ pullRequests: z.array(mergePull).max(MAX_REVIEWS_PULL_REQUESTS) });
+export type MergeReviewsInput = z.infer<typeof mergeReviewsInput>;
+
+const findingRef = z.object({ commit: text, round: text, id: text });
+const mergeFinding = findingRef.extend({
+  ...storedRepairFindings.element.omit({ id: true, locations: true, reason: true }).shape,
+  places: z.array(z.string()), ticket: text.optional(), ground: z.enum(repairMoveGrounds).optional(),
+  declaredWrong: z.object({ by: text.nullable(), reason: text }).optional(),
+});
+const runRef = z.object(storedRun);
+const declinedHold = runRef.extend({ commit: commitId, reviewer: text, reason: text, recordedBy: text.optional() });
+const mergeReceipt = repairRecordInput.extend({
+  result: z.enum(["pass", "fail"]), findings: z.array(findingRef.extend({ name: text })), machine: text, receivedAt: dateTime,
+});
+const mergeRepair = z.discriminatedUnion("result", [
+  z.object({ result: z.enum(["pass", "fail"]), receipt: mergeReceipt }),
+  z.object({ result: z.literal("not-needed") }),
+  z.object({ result: z.literal("not-read"), cause: text }),
+  z.object({ result: z.literal("not-checked"), cause: text, receipt: mergeReceipt.optional() }),
+]);
+export const mergeReviewsReply = z.array(mergePull.extend({
+  round: sourceSnapshotSchemas.reviews.shape.pullRequests.element.shape.round,
+  headCount: z.object({
+    result: z.enum(REVIEW_COUNT_RESULTS), missing: z.array(z.string()),
+    openHolds: z.array(runRef.extend({ reviewer: text })), unrecordedRuns: z.array(runRef),
+    reviewers: z.array(z.object({ reviewer: text, effective: z.enum(["SHIP", "HOLD", "declined"]), reasons: z.array(z.string()) })),
+  }),
+  repair: mergeRepair,
+  basis: z.object({ reviewed: commitId, reviewDigest: text.optional() }).nullable(),
+  newerRuns: z.array(runRef.extend({ commit: commitId, at: dateTime })),
+  findings: z.array(mergeFinding),
+  declinedHolds: z.array(declinedHold),
+}));
+export type MergeReview = z.infer<typeof mergeReviewsReply>[number];
 
 /** A rename the host has checked with GitHub, or a former name to take out again. */
 export const repositoryLinkInput = z.discriminatedUnion("action", [

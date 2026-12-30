@@ -1,10 +1,24 @@
 .fleet-page-heading {
+  position: relative;
+  z-index: 1;
   display: flex;
   min-width: 0;
   align-items: baseline;
   justify-content: space-between;
   gap: var(--spacing-3);
-  padding: var(--spacing-1) var(--spacing-4) 0;
+  padding: var(--spacing-1) var(--spacing-4) var(--spacing-2);
+}
+
+/* Fade cards out in a short strip as the list scrolls under the heading; the board's top padding keeps the first card clear at rest. */
+.fleet-page-heading:not(:has(~ :not(.sr-only)))::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  right: 0;
+  left: 0;
+  height: var(--spacing-4);
+  background: linear-gradient(to bottom, var(--color-bg), transparent);
+  pointer-events: none;
 }
 
 .fleet-page-heading__title {

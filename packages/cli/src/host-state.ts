@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize, parse, relative, resolve } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
-import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { PERSON_CHECK_FILE_NAME } from "@cairn/contract";
+import { CONFIG_FILE_MODE, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { parseRevocationDocument, RevocationStateError } from "@cairn/contract/fleet-revocation";
 import { HOST_STATE, hostStatePath, LEFT_BY_A_RESTORE, unlistedHostState, type HostStateEntry, type HostStateRoot } from "@cairn/contract/host-state-list";
 import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
@@ -344,6 +345,20 @@ async function changesSince(set: SavedSet, folder: string): Promise<Changes> {
   return { files, lines, unclear };
 }
 
+function stripPendingPersonKey(target: string): void {
+  const text = readFileSync(target, "utf8");
+  let state: unknown;
+  try { state = JSON.parse(text); }
+  catch (error) {
+    if (error instanceof SyntaxError) return;
+    throw error;
+  }
+  if (state !== null && typeof state === "object" && !Array.isArray(state) && Object.hasOwn(state, "pending")) {
+    delete (state as { pending?: unknown }).pending;
+    writeFileSync(target, JSON.stringify(state), { flush: true });
+  }
+}
+
 async function stage({ entry, live, saved }: StateFile, folder: string): Promise<void> {
   const target = stagedPath({ livePath: live });
   mkdirSync(dirname(live), { recursive: true, mode: 0o700 });
@@ -352,10 +367,11 @@ async function stage({ entry, live, saved }: StateFile, folder: string): Promise
     // Made private while empty; the bytes then go in as they are.
     await createWindowsConfigWriteOperations().writeNewFile(target, "");
     writeFileSync(target, readFileSync(join(folder, saved)), { flush: true });
-    return;
+  } else {
+    copyFileSync(join(folder, saved), target);
+    if (entry.kind === "sqlite" || entry.keys === true) chmodSync(target, CONFIG_FILE_MODE);
   }
-  copyFileSync(join(folder, saved), target);
-  if (entry.kind === "sqlite") chmodSync(target, 0o600);
+  if (entry.path === PERSON_CHECK_FILE_NAME) stripPendingPersonKey(target);
 }
 
 const schemaOf = (database: DatabaseSync): string =>
@@ -407,7 +423,7 @@ async function filesToRestore(set: SavedSet, folder: string): Promise<Files> {
   const changed: StateFile[] = [];
   for (const file of present) {
     if (file.entry.name === "fleet-registry" && !sameMachines(file.live, join(folder, file.saved))) changed.push(file);
-    else if ((stays(file) || file.entry.inPlace === true) && await formOf(file) !== await formOf({ ...file, live: join(folder, file.saved) })) changed.push(file);
+    else if (file.entry.restoreMissingOnly !== true && (stays(file) || file.entry.inPlace === true) && await formOf(file) !== await formOf({ ...file, live: join(folder, file.saved) })) changed.push(file);
   }
   const reformed = names(changed);
   const back = present.filter((file) => file.entry.inPlace !== true && (stays(file) ? reformed.includes(file.entry.name)
@@ -560,8 +576,9 @@ const savedDigest = (set: SavedSet, live: string, folder: string): string | unde
 
 /** The files that are neither as the stopped restore found them nor as it puts them back: somebody else was here since. */
 function changedSinceStop(set: SavedSet, { back, extra, found }: Pick<Plan, "back" | "extra" | "found">, folder: string): string[] {
-  const moves = new Set([...back, ...extra].map(({ live }) => live));
+  const moves = new Map(planned([...back, ...extra]).map(({ live, entry }) => [live, entry]));
   return Object.entries(found).filter(([live, before]) => {
+    if (moves.get(live)?.restoreMissingOnly === true) return false;
     // Only a file that this restore moves can be missing because of the stop.
     if (!moves.has(live) && before[0] !== null && !existsSync(live)) return true;
     const saved = savedDigest(set, live, folder);
@@ -645,6 +662,7 @@ async function planOver(set: SavedSet, folder: string, host: Host, stopped: Plan
   if (stopped !== undefined && otherRelease(set, stopped, host.system)) lines.push("The current release was changed since. The saved one is back.");
   for (const { live, entry } of [...all.back, ...all.extra]) {
     const there = ["", ...SIDE_SUFFIXES].some((side) => existsSync(live + side));
+    if (entry.restoreMissingOnly === true) continue;
     if (there ? !changed.has(live) : before.has(live) || isHostOnly(entry)) continue;
     if (there) keep(live);
     else {
@@ -701,12 +719,53 @@ async function putSettingsBack(set: SavedSet, system: HostSystem): Promise<void>
   if (set.release !== null && system.readRelease() !== set.release) await system.switchRelease(set.release);
 }
 
-async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<void> {
+function putMissingFile(live: string, output: Output): boolean {
+  const staged = stagedPath({ livePath: live });
+  try {
+    linkSync(staged, live);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "EEXIST") {
+      removeLeftover(staged, output);
+      return false;
+    }
+    if (code !== "EXDEV" && code !== "EPERM" && code !== "ENOTSUP") throw error;
+    // The restore holds the sidecar locks. Use the complete staged file and check for a live entry before renaming.
+    if (lstatSync(live, { throwIfNoEntry: false }) !== undefined) {
+      removeLeftover(staged, output);
+      return false;
+    }
+    renameSync(staged, live);
+    return true;
+  }
+  removeLeftover(staged, output);
+  return true;
+}
+
+function missingOnlyLines(plan: Plan, kept: readonly StateFile[]): readonly string[] {
+  const keptNames = new Set(names(kept));
+  const prefix = "Put back: ";
+  const lines = plan.lines.flatMap(line => {
+    if (line.startsWith(prefix)) {
+      const restored = line.slice(prefix.length, -1).split(", ").filter(name => !keptNames.has(name));
+      return restored.length > 0 ? [`${prefix}${restored.join(", ")}.`] : [];
+    }
+    return kept.some(({ entry }) => line === `${entry.name} was missing. The saved one is used.`) ? [] : [line];
+  });
+  return [...lines, ...kept.map(({ live }) => `Kept existing ${live}.`)];
+}
+
+async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<readonly string[]> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
   picturesSince(set, plan.kept ?? {}).forEach(linkOrCopy);
   for (const file of back) await stage(file, folder);
+  const kept: StateFile[] = [];
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {
+    if (file.entry.restoreMissingOnly === true) {
+      if (back.includes(file) && !putMissingFile(file.live, output)) kept.push(file);
+      continue;
+    }
     await moveAside(file.live, plan.kept?.[file.live], renamer);
     if (back.includes(file)) await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
   }
@@ -719,6 +778,7 @@ async function putBack(set: SavedSet, plan: Plan, folder: string, { system, outp
   }
   if (system !== undefined) await putSettingsBack(set, system);
   for (const { live } of [...back, ...extra]) for (const side of ["", ...SIDE_SUFFIXES]) removeLeftover(`${live}${side}${ORIGINAL_SUFFIX}`, output);
+  return kept.length > 0 ? missingOnlyLines(plan, kept) : plan.lines;
 }
 
 /** Last, and `cairn.mjs` last of all: the old release's command may not know this restore. Each is replaced in one step, so `cairn` always starts. */
@@ -846,8 +906,8 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
       await system?.putTasks({}, plan.tasks.gone, plan.tasks.off);
       tasks = "are off";
       await savePlan(folder, { ...plan, step: "begun" });
-      await putBack(set, plan, folder, host);
-      return finish(await savePlan(folder, { ...plan, step: "files" }), set);
+      const lines = await putBack(set, plan, folder, host);
+      return finish(await savePlan(folder, { ...plan, lines, step: "files" }), set);
     });
   };
   let code = 1;

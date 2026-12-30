@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LOCAL_SIGN_IN_COMMAND } from "./local-sign-in.ts";
 
 /** What the page reads about handed-in workflow changes. Browser-safe. */
 export const WORKFLOW_CHANGES_PAGE_PATH = "/workflow-changes";
@@ -11,6 +12,13 @@ export const WORKFLOW_CHANGE_PRESS_API_PATH = "/cairn/workflow-changes/press";
 export const WORKFLOW_CHANGE_REMOVED_API_PATH = "/cairn/workflow-changes/removed";
 /** Asks GitHub for one more approval that is only used to delete it. */
 export const WORKFLOW_CHANGE_HAND_BACK_API_PATH = "/cairn/workflow-changes/hand-back";
+export const WORKFLOW_CHANGE_RETURN_API_PATH = "/cairn/workflow-changes/return";
+export const WORKFLOW_APPROVAL_SIGN_IN = `Run ${LOCAL_SIGN_IN_COMMAND} to sign in, then start again.`;
+
+export const workflowChangeReturnRequestSchema = z.strictObject({
+  state: z.string().min(1).max(128), code: z.string().min(1).max(512).nullable(),
+});
+export const workflowChangeReturnResponseSchema = z.strictObject({ changeId: z.string().min(1) });
 
 const kindSchema = z.enum(["added", "changed", "deleted"]);
 

@@ -24,16 +24,19 @@ void test("maps every seat and verdict from the pinned adapter", () => {
 
 void test("keeps typed Muse failures out of version ten envelopes", () => {
   for (const status of ["signed_out", "quota_exhausted"] as const) {
-    const changed = structuredClone(envelope);
-    changed.seats[1]!.outcome = { status, reason: "Muse could not review" };
-    assert.equal(adaptReviewEnvelope({ ...changed, version: 11 }, { ...transcripts, glm: "" }).ok, false);
-    changed.seats[1]!.id = changed.selectedSeatIds[1] = "musewonder-1.0";
-    const captures = { "codex-exec-review": transcripts["codex-exec-review"], "musewonder-1.0": "" };
-    assert.equal(adaptReviewEnvelope(changed, captures).ok, false);
-    const parsed = adaptReviewEnvelope({ ...changed, version: 11 }, captures);
-    if (!parsed.ok) assert.fail(parsed.rejection.reason);
-    assert.deepEqual(parsed.value.seats[1]?.state, { kind: status, reason: "Muse could not review" });
-    assert.deepEqual(parsed.value.inventory.unavailable, [{ kind: "unavailable", seat: "musewonder-1.0", reason: "Muse could not review" }]);
+    const nonMuse = structuredClone(envelope);
+    nonMuse.seats[1]!.outcome = { status, reason: "Muse could not review" };
+    assert.equal(adaptReviewEnvelope({ ...nonMuse, version: 11 }, { ...transcripts, glm: "" }).ok, false);
+    for (const seatId of ["musewonder-1.0", "muse-ember-1.1"] as const) {
+      const changed = structuredClone(nonMuse);
+      changed.seats[1]!.id = changed.selectedSeatIds[1] = seatId;
+      const captures = { "codex-exec-review": transcripts["codex-exec-review"], [seatId]: "" };
+      assert.equal(adaptReviewEnvelope(changed, captures).ok, false);
+      const parsed = adaptReviewEnvelope({ ...changed, version: 11 }, captures);
+      if (!parsed.ok) assert.fail(parsed.rejection.reason);
+      assert.deepEqual(parsed.value.seats[1]?.state, { kind: status, reason: "Muse could not review" });
+      assert.deepEqual(parsed.value.inventory.unavailable, [{ kind: "unavailable", seat: seatId, reason: "Muse could not review" }]);
+    }
   }
 });
 

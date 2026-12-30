@@ -10,6 +10,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
+import { withNativeFileHelper } from "@cairn/host-service/native-file";
 import { quote } from "@cairn/host-service/windows-powershell";
 import { writeFixtureLoginShell } from "../../../test-support/agent-cli.mts";
 import { isolatedGitCredentials } from "../../../test-support/isolated-git-credentials.mts";
@@ -237,7 +238,7 @@ void test("a Windows upgrade installs new shims while the old launcher is runnin
   }
 });
 
-void test("a lane's gh says GitHub access timed out once the token deadline passed, and a refusal before then keeps its text", async context => {
+void test("a lane's gh says GitHub access timed out once the token deadline passed, and a refusal before then keeps its text", context => withNativeFileHelper(async () => {
   const root = await makePrivateFixtureDirectory("cai-gh-deadline-", profileScratchParent());
   context.after(() => rm(root, { recursive: true, force: true }));
   const secret = "machine-fixture-secret";
@@ -274,7 +275,7 @@ void test("a lane's gh says GitHub access timed out once the token deadline pass
   assert.equal(await run((_reply, clock) => { clock.now += 2_000; clock.tick?.(); clock.now += limit - 2_000; clock.deadline.abort(); }), progress + "\n" + timedOut);
   assert.equal(await run((reply, clock) => { clock.now += limit; reply({ kind: "missing", browserOrigin: "https://cairn-host" }); }),
     "No GitHub token for first. Add it at https://cairn-host/settings#github-access.");
-});
+}));
 
 // The watching is the same on every system, and each gh run on Windows starts PowerShell several times.
 void test("a lane's gh reports the pull request it created, and keeps its output and exit code", { skip: process.platform === "win32" }, async context => {
@@ -713,3 +714,39 @@ async function writeFakeGh(input: {
   }
   return { tool, carriedCache };
 }
+
+void test("a lane's gh reports the host link is down when the token deadline expires offline", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const root = await makePrivateFixtureDirectory("cai-gh-link-down-", profileScratchParent());
+  const secret = "machine-fixture-secret";
+  const credentialPath = join(root, "key.json");
+  const socketPath = resolveSpawnRelaySocketPath(root);
+  const asked = Promise.withResolvers<void>();
+  const deadline = new AbortController();
+  const clock: StepClock = { now: 0, deadline: new AbortController(), tick: undefined };
+  await writeFile(credentialPath, JSON.stringify({ nodeId: "member", secret }), { mode: 0o600 });
+  await setFixturePrivacy(credentialPath, "file", true);
+  const relay = await startSpawnRelayListener({ socketPath, key: deriveLaneStartKey(secret), privateWindowsPipe: {},
+    deadlineSignal: milliseconds => milliseconds === 10_000 ? deadline.signal : context.signal,
+    relay: () => Promise.reject(new Error("Unexpected spawn")),
+    readGitHubToken: (_owner, signal, reportLinkDown) => {
+      reportLinkDown?.(true);
+      const pending = new Promise<GitHubTokenResult>(resolve => signal.addEventListener("abort",
+        () => resolve({ kind: "unavailable" }), { once: true }));
+      asked.resolve();
+      return pending;
+    },
+  });
+  context.after(async () => { await relay.close(); await rm(root, { recursive: true, force: true }); });
+  let stderr = "";
+  const status = runGitHubCli(["pr", "view"], { executable: process.execPath, stateRoot: root, credentialPath, socketPath },
+    { CAIRN_GITHUB_REPO: "first/repo" },
+    { stdout: new PassThrough(), stderr: new PassThrough().on("data", (chunk: Buffer) => { stderr += chunk.toString(); }) },
+    { signal: () => clock.deadline.signal, now: () => clock.now, every: () => () => undefined });
+  await asked.promise;
+  clock.now += 10_000;
+  deadline.abort();
+  assert.equal(await status, 1);
+  assert.equal(stderr.trim(), "This computer's link to the host is down. Try again.");
+});

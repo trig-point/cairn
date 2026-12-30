@@ -18,6 +18,8 @@ The roles and launches that wait for the trigger of CAI-5156, and what else wait
 - [x] 3.5 CAI-6790: agent-config sends only the Cairn crews' questions to cairn-director; an orchestrator of any other project asks the operator itself (merged: agent-config#720)
 - [x] 3.6 CAI-6891: the operator picks on the asks page which orchestrators the director directs, and a listed name that no orchestrator has is shown as "Not found" (merged: #723)
 - [x] 3.7 CAI-6952: the director's crew list on the asks page shows only orchestrators that are open now, without the director itself (merged: #776)
+- [x] 3.8 CAI-7926: agent-config: the watchdog and the old inbox find the director by role, so a new name doesn't cut off its alerts (merged: agent-config#950)
+- [ ] 3.9 CAI-7946: agent-config: test standalone import of installed Codex hook copies in CI
 
 ## 5. The operator's rulings live in one store on the host
 
@@ -48,6 +50,13 @@ The roles and launches that wait for the trigger of CAI-5156, and what else wait
 - [ ] 7.4 CAI-7610: a role set on a running agent says that a restart is needed, and a resume from the page starts the agent with that role
 - [x] 7.5 CAI-7620: "Restart to apply" is a button: it restarts a Claude or Gemini agent with its new role, in the same permission mode (merged: #1422)
 - [ ] 7.6 CAI-7783: "Restart to apply" works for a Codex agent too: it ends and comes back in the same conversation with its new role (depends on: 7.5)
+- [ ] 7.7 CAI-7934: the director closes a crew leader itself with cairn lane stop, so the operator never has to click "Kill" for an idle orchestrator
+- [ ] 7.8 CAI-7935: the director has an MCP tool that closes an orchestrator of its own crews, the same as cairn lane stop (depends on: 7.7)
+
+## 8. Logbook sweeps and clean macOS shell clears
+
+- [ ] 8.1 CAI-7851: agent-config: a scheduled job starts a sweep of the shift logbooks at least every two weeks
+- [x] 8.2 CAI-7932: on a Mac, clearing a switch pane's input line never sends Ctrl+C into a shell that is already starting a command (merged: #1555)
 
 ## Keel
 
@@ -66,6 +75,8 @@ The roles and launches that wait for the trigger of CAI-5156, and what else wait
     { "task": "3.5", "ticket": "CAI-6790", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "3.6", "ticket": "CAI-6891", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" },
     { "task": "3.7", "ticket": "CAI-6952", "noPr": null, "dependsOn": ["3.6"], "complexity": "standard", "gate": "none" },
+    { "task": "3.8", "ticket": "CAI-7926", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" },
+    { "task": "3.9", "ticket": "CAI-7946", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1a", "ticket": "CAI-6612", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "mutation" },
     { "task": "5.1b", "ticket": "CAI-5649", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-5942", "noPr": null, "dependsOn": ["5.1a", "5.1b"], "complexity": "judgment", "gate": "none" },
@@ -86,7 +97,11 @@ The roles and launches that wait for the trigger of CAI-5156, and what else wait
     { "task": "7.3", "ticket": "CAI-6653", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "7.4", "ticket": "CAI-7610", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" },
     { "task": "7.5", "ticket": "CAI-7620", "noPr": null, "dependsOn": ["7.3"], "complexity": "standard", "gate": "none" },
-    { "task": "7.6", "ticket": "CAI-7783", "noPr": null, "dependsOn": ["7.5"], "complexity": "standard", "gate": "none" }
+    { "task": "7.6", "ticket": "CAI-7783", "noPr": null, "dependsOn": ["7.5"], "complexity": "standard", "gate": "none" },
+    { "task": "7.7", "ticket": "CAI-7934", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
+    { "task": "7.8", "ticket": "CAI-7935", "noPr": null, "dependsOn": ["7.7"], "complexity": "standard", "gate": "none" },
+    { "task": "8.1", "ticket": "CAI-7851", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "8.2", "ticket": "CAI-7932", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```

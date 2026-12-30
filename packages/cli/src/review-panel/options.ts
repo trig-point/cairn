@@ -1,6 +1,6 @@
 import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { apiStageBudgetMs, defaultReviewPanelSeats, pausedSeatIds, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
+import { apiStageBudgetMs, defaultReviewPanelSeats, optInReviewSeatIds, pausedSeatIds, refusePausedSeats, reviewPanelRoster, type ReviewPanelSeat } from "@cairn/critic-harness";
 import type { PanelRunWrite } from "@cairn/contract/review-history-tools";
 import type { PanelEnvelope } from "./panel-envelope.ts";
 
@@ -29,6 +29,8 @@ Run activate once on each computer. The reviewers get a standard brief.
   --repo <path>                     Checkout under review (default: cwd)
   --target-branch <name>            Base branch (default: main)
   --base-remote <name>              Base remote (default: origin)
+  --pr <number>                     Pull request number to store with the run
+  --pr-repo <owner/name>            Pull request repository when different from --base-remote (requires --pr)
   --include <ids>                   Select caller-facing seat IDs
   --exclude <ids>                   Omit caller-facing seat IDs
   --panel auto                      Let the commit's risk level pick no panel, the quick or the full one, where the
@@ -48,7 +50,7 @@ Where one company alone is set up, a second model of it joins and votes:
 Opus for Claude, gpt-6.1-terra for Codex, Gemini 4 Hydrogen (hydrogen-agy) for Gemini.
 
 For a Windows CLI-only round, use --include codex-gpt-6.2-sol,sonnet,conventions,neon-agy with --timeout-ms up to 7200000.
-Muse also runs on Windows when named: --include musewonder-1.0.
+Muse reviewers are opt-in on all platforms (Windows included): pass --include muse-ember-1.1 or --include musewonder-1.0.
 
 Admitted runs print a versioned JSON result. panelStatus is passed when more than half of the voting seats gave a SHIP or HOLD:
 enough reviewers answered, not that they approved. Each reviewer's verdict is in the result.
@@ -66,7 +68,7 @@ The file is the whole list, and an empty one also has to be recorded:
      {"assessment": "false_positive", "summary": "...", "severity": "low", "foundBy": "codex", "reason": "..."}],
    "declinedHolds": [{"reviewer": "codex", "reason": "..."}], "pr": 12}
 assessment is accepted, false_positive or hallucination. foundBy is a reviewer, or me for your own finding. touches: security, keys, money, concurrency, data-migration.
-Record again to correct: what the file leaves out is gone, except pr. --machine names another computer that ran it.
+Record again to correct: what the file leaves out is gone, except pr, and open serious findings must stay or be declared wrong with a reason. --machine names another computer that ran it.
 The answer gives the commit's count and what is still open.
 
 Reviewers that need a key or a gateway:
@@ -105,6 +107,8 @@ interface PanelOptions {
   readonly expectedHead?: string;
   readonly baseRemote: string;
   readonly targetBranch: string;
+  readonly pr?: number;
+  readonly prRepo?: string;
   readonly sidecarDir?: string;
   readonly codexCommand?: string;
   /** Sorted paths kept out of the patch; absent when none were named. */
@@ -178,12 +182,26 @@ function autoPanelOption(value: string | undefined, named: boolean): { panel?: "
   return { panel: value };
 }
 
+function pullRequestOption(pr: string | undefined, prRepo: string | undefined): { pr?: number; prRepo?: string } {
+  if (pr === undefined) {
+    if (prRepo !== undefined) throw new Error("--pr-repo requires --pr");
+    return {};
+  }
+  if (!/^[1-9]\d{0,9}$/u.test(pr)) throw new Error("--pr must be the pull request's number");
+  if (prRepo === undefined) return { pr: Number(pr) };
+  const repository = prRepo.toLowerCase();
+  if (!/^[a-z0-9-]+\/[a-z0-9_.-]+$/u.test(repository)) throw new Error("--pr-repo must be owner/name");
+  return { pr: Number(pr), prRepo: repository };
+}
+
 /** The named seats, for a quick panel, or why this machine can't run them. */
 export function quickPanelSeats(ids: readonly string[]): readonly ReviewPanelSeat[] | string {
   const seats: ReviewPanelSeat[] = [];
   for (const id of ids) {
     const seat = reviewPanelRoster.find(known => known.id === id);
-    if (!seat || !runsByDefaultHere(seat)) return `quick reviewer ${id} does not run here`;
+    if (!seat) return `quick reviewer ${id} does not run here`;
+    if (optInReviewSeatIds.has(seat.id)) return `quick reviewer ${id} is opt-in`;
+    if (!runsByDefaultHere(seat)) return `quick reviewer ${id} does not run here`;
     if (pausedSeatIds.includes(seat.callerId)) return `quick reviewer ${id} is paused`;
     seats.push(seat);
   }
@@ -200,12 +218,14 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     "tool-capability": { type: "string", default: "undetermined" }, disposition: { type: "string" },
     "disposition-reason": { type: "string" }, "surviving-requirements": { type: "string" },
     include: { type: "string", multiple: true }, exclude: { type: "string", multiple: true },
+    pr: { type: "string" }, "pr-repo": { type: "string" },
     "request-id": { type: "string" }, "expected-head": { type: "string" }, help: { type: "boolean" },
   } });
   if (values.help) return "help";
   const leftOutPaths = leftOutOption(values["leave-out"]);
   const promptFile = promptFileOption(values["prompt-file"]);
   const requestId = requestIdOption(values["request-id"]);
+  const pullRequest = pullRequestOption(values.pr, values["pr-repo"]);
   const auto = autoPanelOption(values.panel, values.include !== undefined || values.exclude !== undefined);
   const include = seatFilters(values.include, "include");
   refusePausedSeats(include);
@@ -241,7 +261,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   return {
     ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
     ...secondSeatOptions(include, exclude), ...auto,
-    targetBranch, baseRemote,
+    targetBranch, baseRemote, ...pullRequest,
     ...optionalReviewHead(values["expected-head"]),
     ...(values["sidecar-dir"] !== undefined ? { sidecarDir: resolve(values["sidecar-dir"]) } : {}),
     ...(codexCommand !== undefined ? { codexCommand } : {}),

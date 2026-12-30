@@ -1,4 +1,4 @@
-import { isISO8601DateTime, isMuseRefusal, museRefusalStatuses, museReviewSeatId, previousReviewEnvelopeVersion } from "@cairn/contract/review-panel";
+import { isISO8601DateTime, isMuseRefusal, isMuseReviewSeatId, museRefusalStatuses, previousReviewEnvelopeVersion } from "@cairn/contract/review-panel";
 import { REVIEW_TOUCHES } from "@cairn/contract/tracked-work";
 import { currentEnvelopeVersion, legacyEnvelopeVersion, isObject, isStringArray } from "./format.ts";
 import type { ReviewRoundInput } from "./format.ts";
@@ -64,7 +64,7 @@ function outcomeProblems(entry: Record<string, unknown>, seatId: string, version
     if (typeof reason !== "string" || reason.trim() === "") {
       problems.push(`seat '${seatId}' is '${status}' but carries no reason; a non-review with no explanation is a shrug`);
     }
-    if (isMuseRefusal(status) && outcome && (version !== currentEnvelopeVersion || seatId !== museReviewSeatId ||
+    if (isMuseRefusal(status) && outcome && (version !== currentEnvelopeVersion || !isMuseReviewSeatId(seatId) ||
       "usage" in outcome || entry.costUsd != null || ("verdict" in outcome && outcome.verdict !== null))) {
       problems.push(`'${status}' requires a version ${currentEnvelopeVersion} Muse seat without usage, cost or verdict`);
     }

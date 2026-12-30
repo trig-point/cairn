@@ -2,6 +2,7 @@ import { readdirSync } from "node:fs";
 import { CODEX_PROFILE_FOLDER_NAME, CONFIG_DIRECTORY_NAME, CORPUS_STAGING_FOLDER_PREFIX } from "./cairn-folders.ts";
 import { GITHUB_APPS_VAULT_DIRECTORY, GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY } from "./github-app.ts";
 import { LOCAL_SIGN_IN_FILE_NAME } from "./local-sign-in.ts";
+import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME } from "./person-check.ts";
 import { LANE_MODEL_SETTINGS_CACHE_PREFIX, LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
@@ -15,6 +16,7 @@ type PlaceRoot = HostStateRoot | "home";
 export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
 /** Appended to the host's state path. */
+export const RESET_NEWS_SUFFIX = ".reset-news.sqlite";
 export const PULL_REQUEST_AGENTS_SUFFIX = ".pull-request-agents.sqlite";
 export const REVIEW_ADMISSION_DIRECTORY = "review-admission";
 export const REVIEW_SEAT_CREDENTIALS_PREFIX = "seat-credentials-";
@@ -51,6 +53,8 @@ export type HostStateEntry = Readonly<{
   after: "refuses" | "stays" | "kept" | Readonly<{ goesBack: string; hostOnly?: true }>;
   /** Written into the same file, and only when the update changed its schema: its file identity is pinned. */
   inPlace?: true;
+  /** A file that stays can be restored only if absent. */
+  restoreMissingOnly?: true;
   /** Holds keys: written back for this account only. */
   keys?: true;
   /** Its files never change once written and can reach gigabytes, so a save links them instead of copying. */
@@ -69,6 +73,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "tracked-work", root: "fleet", path: ".tracked-work", kind: "sqlite", after: "refuses" },
   { name: "operator-asks", root: "fleet", path: ".operator-asks", kind: "sqlite", after: "refuses" },
   { name: "operator-rulings", root: "fleet", path: ".operator-rulings", kind: "sqlite", after: "refuses" },
+  { name: "reset-news", root: "fleet", path: RESET_NEWS_SUFFIX, kind: "sqlite", after: "kept" },
   { name: "director-inbox", root: "fleet", path: ".director-inbox.sqlite", kind: "sqlite", after: "refuses" },
   // The agent still has the text and can hand it in again, and a hand-in must not stop a way back.
   { name: "workflow-changes", root: "fleet", path: ".workflow-changes.sqlite", kind: "sqlite", after: "stays" },
@@ -97,6 +102,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "gateway-key-state", root: "fleet", path: ".gateway-keys.json", kind: "file", after: again },
   { name: "glossary", root: "state", path: "glossary-cache.json", kind: "file", after: again },
   { name: "local-sign-ins", root: "state", path: LOCAL_SIGN_IN_FILE_NAME, kind: "file", after: "stays" },
+  { name: "local-person-check", root: "state", path: PERSON_CHECK_FILE_NAME, kind: "file", after: "stays", restoreMissingOnly: true, keys: true },
   { name: "github-access", root: "state", path: GITHUB_ACCESS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-apps", root: "state", path: GITHUB_APPS_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
   { name: "github-workflow-push", root: "state", path: GITHUB_WORKFLOW_PUSH_VAULT_DIRECTORY, kind: "folder", after: "stays", keys: true },
@@ -147,6 +153,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 
 /** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string }>[] = [
+  ...leftAlone("Records that a person-check key has been active on this host.", { state: [PERSON_CHECK_LATCH_FILE_NAME] }),
   // review-round-overrides is owned by packages/connector/src/review-round-destination.ts.
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"], account: ["review-round-overrides"] }),
   ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json"] }),

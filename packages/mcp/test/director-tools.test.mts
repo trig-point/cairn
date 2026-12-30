@@ -54,6 +54,7 @@ const DIRECTOR_TOOLS = [
 	"review_risk_read",
 	"review_risk_wrong",
 	"review_run_read",
+	"role_move_read",
 	"startup_asks_read",
 	"tracked_work_add_project",
 	"tracked_work_board_setting_change",
@@ -151,6 +152,37 @@ const host = async (context: TestContext, reply: Parameters<typeof fakeSidecar>[
 };
 const result = (value: Record<string, unknown>) => ({type: "tracked-work.director.result", result: value});
 const modelSettingsReply = (answer: string) => ({type: "lane-model-settings.result", answer});
+
+void test("role_move_read sends move-status over the plane, marks damaged readings as errors, and maps unavailable", async context => {
+	const journal = {kind: "journal", id: "gateways-2", direction: "forward", end: null, step: "copy", since: "2026-12-29T00:00:00.000Z", next: "start", reason: "Waiting for the new machine"};
+	const damaged = {kind: "damaged", path: "/state/role-move.json", reason: "Unexpected end of JSON input"};
+	const journalWithRecordProblem = {...journal, recordProblem: {path: "/state/host-record.json", reason: "Unexpected token"}};
+	const record = {kind: "record", role: "gateways", number: 1, machine: "new", previousMachine: "old", outcome: "open", since: "2026-12-29T00:00:00.000Z", detail: "The detailed step journal is on the machine running the move."};
+	const none = {kind: "none", detail: "No move journal or active move is recorded on the host."};
+	for (const [reply, expected] of [
+		[result({kind: "move-status", reading: journal}), {text: JSON.stringify(journal), isError: false}],
+		[result({kind: "move-status", reading: record}), {text: JSON.stringify(record), isError: false}],
+		[result({kind: "move-status", reading: none}), {text: JSON.stringify(none), isError: false}],
+		[result({kind: "move-status", reading: damaged}), {text: JSON.stringify(damaged), isError: true}],
+		[result({kind: "move-status", reading: journalWithRecordProblem}), {text: JSON.stringify(journalWithRecordProblem), isError: true}],
+		[result({kind: "error", code: "unavailable"}), {text: "[move-unavailable] The host could not read its move status.", isError: true}],
+		[result({kind: "error", code: "not-the-director"}), {text: "[not-the-director] This session is not the named director.", isError: true}],
+	] as const) {
+		const sidecar = await host(context, () => reply);
+		const {call} = await machine(context, sidecar.port);
+		assert.deepEqual(await call({name: "role_move_read", arguments: {}}), expected);
+		assert.partialDeepStrictEqual(sidecar.connections[0]?.frames.at(-1), {
+			type: "tracked-work.director.request", paneId: PANE, operation: {action: "move-status"},
+		});
+	}
+});
+
+void test("move read reports when the host cannot be reached", async context => {
+	const sidecar = await host(context, () => ({}), {closeOnRequest: 1011});
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call({name: "role_move_read", arguments: {}}),
+		{text: "[no-answer] The host did not answer the request.", isError: true});
+});
 
 void test("lane model settings read uses machine admission before a pane exists and saves the last answer", async context => {
 	const document = DEFAULT_LANE_MODEL_SETTINGS;
@@ -377,15 +409,17 @@ void test("behind the shared process of a Mac host the pane is not checked, and 
 });
 
 void test("the usage read sends no pane ID and returns the summary, then the snapshot whole", async context => {
-	const sidecar = await host(context, () => usageReply(JSON.stringify(SNAPSHOT)));
+	const snapshot: UsageSnapshot = {...SNAPSHOT, resetNews: {si: "read", when: "unread", announced: ["codex"]}};
+	const sidecar = await host(context, () => usageReply(JSON.stringify(snapshot)));
 	const {call} = await machine(context, sidecar.port, {CAIRN_AGENT_KIND: "orchestrator"});
 	const answer = await call(USAGE);
 	assert.equal(answer.isError, false);
 	const lines = answer.text.split("\n");
 	assert.equal(lines[0], "Claude: 0 of 1 accounts can take requests. 1 not known.");
-	assert.deepEqual(JSON.parse(lines.at(-1)!), SNAPSHOT);
+	assert.match(answer.text, /Codex reset announced · WhenAIReset not read · Data from SI Resets: https:\/\/si-resets.com\//u);
+	assert.deepEqual(JSON.parse(lines.at(-1)!), snapshot);
 	const request = sidecar.connections[0]?.frames.at(-1);
-	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true});
+	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true, resetNews: true});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
 });
 
@@ -526,6 +560,8 @@ void test("tracked_work_pull_request_read returns the same fresh reading as pr-r
 		checks: {kind: "read" as const, value: {answer: "passed" as const, checks: [{name: "ci-result", app: null, answer: "passed" as const}]}, readAt: stamp},
 		review: {kind: "read" as const, value: {kind: "round" as const, round: {number: 1, result: "SHIP" as const, commit: head, at: stamp, worst: "none" as const, touches: [], targetBranch: null}}, readAt: stamp},
 		ticket: {kind: "not-read" as const, reason: "Membership of board was not read"},
+		mayMerge: {answer: "may-merge" as const, ruleVersion: 1, factsAt: stamp, watchingOnly: true as const,
+			note: "Watching only. Review need and size were not checked.", reasons: [], declaredWrong: [], declinedHolds: []},
 	};
 	const changed = {kind: "changed" as const, firstCommit: head, lastCommit: other, firstBranch: "main", lastBranch: "main"};
 	const tooSoon = {type: "error", code: "too-soon", message: "detail"};
@@ -545,6 +581,9 @@ void test("tracked_work_pull_request_read returns the same fresh reading as pr-r
 		const {call} = await machine(context, sidecar.port, {});
 		const result = await call(PULL_READ);
 		assert.deepEqual(result, {text: JSON.stringify(expected), isError: false});
+		if ("kind" in expected && expected.kind === "reading") {
+			assert.deepEqual((JSON.parse(result.text) as {mayMerge?: unknown}).mayMerge, reading.mayMerge);
+		}
 		const frames = sidecar.connections.flatMap(connection => connection.frames).filter(({type}) => type === "tracked-work.pull-request.get");
 		assert.deepEqual(frames.map(({version, repository, number}) => [version, repository, number]), Array.from({length: asked}, () => ["1", "acme/app", 42]));
 	}
@@ -875,9 +914,11 @@ void test("only a session started as a lane hides the tools that do not name lan
 		await server.connect(far);
 		await client.connect(near);
 		context.after(() => client.close());
-		const listed = (await client.listTools()).tools.map(tool => tool.name);
+		const {tools} = await client.listTools();
+		const listed = tools.map(tool => tool.name);
 		const director = kind === "lane" ? [] : DIRECTOR_TOOLS;
 		assert.deepEqual(listed.sort(), ["lane_probe", ...EVERY_AGENT_TOOLS, ...director].sort(), String(kind));
+		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /at a decision, not for watching\. The mayMerge answer is watching only/u);
 	}
 });
 
@@ -1092,6 +1133,25 @@ void test("director_role_set sends the caller's pane for the named agent, and a 
 	assert.equal(sidecar.connections.length, connected);
 });
 
+void test("role-writing tools require a known session", async context => {
+	const sidecar = await host(context, () => result({kind: "orchestrator-set", itemId: "item-1", state: "running"}));
+	const known = await machine(context, sidecar.port);
+	assert.equal((await known.call(setTo("lane-one"))).isError, false);
+	assert.partialDeepStrictEqual(sidecar.connections.at(-1)?.frames.at(-1), {type: "tracked-work.director.request", paneId: PANE});
+	const connected = sidecar.connections.length;
+	for (const environment of [{MCPMUX_ENGINE: "1", HERDR_PANE_ID: PANE}, {MCPMUX_ENGINE: "1"}]) {
+		const shared = await machine(context, sidecar.port, environment, () => assert.fail("shared server checked the pane"));
+		// Test contract corrected because: the refusal must direct the caller to the Tracked work page.
+		for (const request of [setTo("lane-one"), setTo(null)]) {
+			assert.deepEqual(await shared.call(request), {
+				text: "[pane-proof-needed] Ask the operator to set or clear the orchestrator on the Tracked work page.",
+				isError: true,
+			});
+			assert.equal(sidecar.connections.length, connected);
+		}
+	}
+});
+
 void test("pull_request_agent reads without a pane, names with one, and a Mac host's shared process names the CLI command", async context => {
 	const sidecar = await host(context, () => ({type: ["pull-request-agent", "result"].join("."), result: {kind: "answer", repository: "Acme/Widgets", state: "nobody", agents: []}}));
 	const {call} = await machine(context, sidecar.port);
@@ -1244,13 +1304,13 @@ void test("review_repair runs the command with the named authors and gives its a
 	await server.connect(far);
 	await client.connect(near);
 	context.after(() => client.close());
-	const asked = {repo: "/work/repo", repository: "owner/repo", pr: 7, head: "a".repeat(40), authors: ["gpt-6.2-sol", "person"], moved: ["F1=ABC-1"], requestId: "repair-one"};
+	const asked = {repo: "/work/repo", repository: "owner/repo", pr: 7, head: "a".repeat(40), targetBranch: "release", authors: ["gpt-6.2-sol", "person"], moved: ["F1=ABC-1:old"], requestId: "repair-one"};
 	const call = (more: object = {}) => client.callTool({name: "review_repair", arguments: {...asked, ...more}});
 	assert.deepEqual((await call()).content, [{type: "text", text: '{"result":"fail"}'}]);
 	answer = '{"result":"not-checked","cause":"\\"REPAIR: PASS\\" was not stored: the host refused"}\n';
 	assert.deepEqual((await call()).content, [{type: "text", text: answer.trim()}]);
 	ran.pop();
-	assert.deepEqual(ran, [["review-repair", "--repo=/work/repo", "--pr-repo=owner/repo", "--pr=7", `--head=${asked.head}`, "--author=gpt-6.2-sol", "--author=person", "--moved=F1=ABC-1", "--request-id=repair-one"]]);
+	assert.deepEqual(ran, [["review-repair", "--repo=/work/repo", "--pr-repo=owner/repo", "--pr=7", `--head=${asked.head}`, "--target-branch=release", "--author=gpt-6.2-sol", "--author=person", "--moved=F1=ABC-1:old", "--request-id=repair-one"]]);
 	assert.equal((await call({authors: []})).isError, true);
 	assert.equal((await call({repo: "repo"})).isError, true);
 	assert.equal(ran.length, 1);

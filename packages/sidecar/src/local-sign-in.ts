@@ -5,6 +5,7 @@ import { LOCAL_OPERATOR_NAME, LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LO
 import type { SecretValue } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import type { AccessAssertionVerifier, VerifiedOperatorAccess } from "./access/index.ts";
+import { openPersonChecks } from "./person-check.ts";
 import type { FenceReadinessTimer } from "./connector-uplink/fence-readiness.ts";
 import { writeOwnerOnlyFile } from "./credential-vault.ts";
 import { directLoopbackRequest } from "./lane-count-http.ts";
@@ -27,7 +28,7 @@ function isStored(value: unknown): value is Stored {
 
 export type LocalSignIn = Readonly<{ ownerId: string; operatorAccess: VerifiedOperatorAccess; revoked: AbortSignal }>;
 
-export type LocalSignInOptions = Readonly<{ path: string; now?: () => number; timer?: FenceReadinessTimer; write?: (path: string, text: string) => Promise<void>; remove?: (path: string) => Promise<void>; onDiagnostic?: (message: string) => void }>;
+export type LocalSignInOptions = Readonly<{ path: string; personCheckPath?: string; now?: () => number; timer?: FenceReadinessTimer; write?: (path: string, text: string) => Promise<void>; remove?: (path: string) => Promise<void>; onDiagnostic?: (message: string) => void }>;
 
 export type LocalSignIns = Readonly<{
   find(token: string): LocalSignIn | undefined;
@@ -401,6 +402,11 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
     },
     verifier: {
       localSignIn: true,
+      ...(options.personCheckPath === undefined ? {} : { personChecks: openPersonChecks(options.personCheckPath, now, report) }),
+      localSignInRow(ownerId) {
+        const entry = [...live.values()].find(({ record }) => record.ownerId === ownerId);
+        return entry === undefined ? undefined : publicRow(entry.record);
+      },
       ownOrigin: options.origin,
       claimOwnOrigin: options.claim,
       ownAddress: options.address,

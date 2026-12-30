@@ -55,9 +55,10 @@ void test("lane model settings survive a host restart and reset a broken file at
   assert.equal(saved.savedBy, "Operator");
   assert.deepEqual(saved.document, manualStep.document);
   await context.test("only a reported provider list can mark a model as not offered", () => {
+    // Test contract corrected because: DEFAULT_LANE_MODEL_SETTINGS now starts Muse on muse-ember-1.1.
     assert.deepEqual(new Set(saved.notOffered), new Set([
       { provider: "gemini", model: "gemini-4-neon" },
-      { provider: "muse", model: "muse-wonder-full-1.0" },
+      { provider: "muse", model: "muse-ember-1.1" },
     ]));
   });
   await closeTestSidecar(host);
@@ -128,4 +129,26 @@ void test("the named director can save and an ordinary lane can only read model 
   assert.equal(saved.status, "fresh");
   assert.equal(saved.savedBy, "Crew director");
   assert.equal((await ask({ op: "read" })).status, "fresh");
+});
+
+void test("a saved Muse line in Settings stays as saved when defaults change", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-saved-muse-settings-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, "settings.json");
+  const savedLine = {
+    steps: [{ model: "muse-wonder-full-1.0", effort: "high" }],
+    starts: { helper: 0, normal: 0, hard: 0, orchestrator: 0 },
+    workerRetryThrough: 0,
+  };
+  const savedDocument = { ...fixture, providers: { ...fixture.providers, muse: savedLine } };
+  await writeFile(path, JSON.stringify({
+    document: savedDocument,
+    savedBy: "Operator",
+    savedAt: "2026-12-28T20:00:00.000Z",
+    saveId: "11111111-1111-4111-8111-111111111111",
+  }), "utf8");
+  const store = createLaneModelSettings(path, () => [], () => undefined);
+  const answer = await store.read();
+  assert.equal(answer.status, "fresh");
+  assert.deepEqual(answer.document.providers.muse, savedLine);
 });

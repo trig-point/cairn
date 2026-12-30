@@ -44,8 +44,8 @@ export function rootIdentity(binding: Pick<PublishPolicyBinding, "root" | "ident
   return createHash("sha256").update(JSON.stringify([binding.root, String(binding.identity.dev), String(binding.identity.ino)])).digest("hex");
 }
 
-function refusal(error: unknown, step = "binding"): CorpusApprovalResult {
-  console.error(`[cairn-connector] corpus approval ${step} failed:`, error);
+function refusal(logPrefix: string, error: unknown, step = "binding"): CorpusApprovalResult {
+  console.error(`${logPrefix} corpus approval ${step} failed:`, error);
   return { outcome: "refused", reason: shownReason(error instanceof Error ? error.message : String(error)) };
 }
 
@@ -104,7 +104,7 @@ function writeAudit(binding: ApprovalBinding, path: string, contents: string, in
 type ApprovalWrite = Readonly<{ written: true }> | Readonly<{ written: false; installed: boolean }>;
 
 async function writeWindowsAudit(binding: ApprovalBinding, path: string, contents: string,
-  operations: WindowsPrivateWriteOperations, check: () => void): Promise<ApprovalWrite> {
+  operations: WindowsPrivateWriteOperations, check: () => void, logPrefix: string): Promise<ApprovalWrite> {
   try {
     await writeConfigFileAtomically(path, contents, { replaceExisting: false }, {
       ...operations,
@@ -116,7 +116,7 @@ async function writeWindowsAudit(binding: ApprovalBinding, path: string, content
     });
     return { written: true };
   } catch (error) {
-    console.error("[cairn-connector] corpus approval audit write failed:", error);
+    console.error(`${logPrefix} corpus approval audit write failed:`, error);
     return { written: false, installed: error instanceof ConfigPublicationError && error.outcome === "unconfirmed" };
   }
 }
@@ -126,6 +126,7 @@ type ApprovalOptions = Readonly<{
   root: () => Promise<string>;
   environment: NodeJS.ProcessEnv;
   managedConfigPath?: string;
+  logPrefix?: string;
   audit?: typeof writeFileDurablyExclusive;
   writes?: ApprovalWrites;
   /** Required on Windows, where the POSIX owner and mode checks do not apply. */
@@ -136,9 +137,11 @@ type ApprovalOptions = Readonly<{
 export class CanonicalCorpusApproval implements CorpusApprovalPort {
   #tail = Promise.resolve();
   readonly #options: ApprovalOptions;
+  readonly #logPrefix: string;
 
   constructor(options: ApprovalOptions) {
     this.#options = options;
+    this.#logPrefix = options.logPrefix ?? "[cairn-connector]";
   }
 
   #unsupported(): boolean {
@@ -169,13 +172,13 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
       check();
       if (!payload.accessIdentity.trim()) return { outcome: "refused" };
       if (this.#unsupported()) return { outcome: "unsupported" };
-      const binding = await this.#bind().catch(refusal);
+      const binding = await this.#bind().catch((error: unknown) => refusal(this.#logPrefix, error));
       if ("outcome" in binding) return binding;
       const policy = await readBoundPublishPolicy(binding);
       check();
       assertBindingCurrent(binding);
       if ("approvalRequired" in policy) return state(binding, policy.approvalRequired);
-      console.error("[cairn-connector] corpus approval read failed:", policy);
+      console.error(`${this.#logPrefix} corpus approval read failed:`, policy);
       // Documents wait, and the box stays usable so that turning approval on can replace the file.
       return { outcome: "state", rootId: rootIdentity(binding), approvalRequired: false,
         unproved: policy.kind === "wrong-root" ? "The setting belongs to another corpus folder" : shownReason(policy.reason ?? "The setting file is damaged") };
@@ -189,7 +192,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
         return { outcome: "refused" };
       }
       if (this.#unsupported()) return { outcome: "unsupported" };
-      const binding = await this.#bind().catch(refusal);
+      const binding = await this.#bind().catch((error: unknown) => refusal(this.#logPrefix, error));
       if ("outcome" in binding) return binding;
       return this.#saveBound(binding, payload, check, onAccepted);
     });
@@ -223,7 +226,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     // The audit records only a proved old value; turning approval on goes ahead whatever the proof says.
     const proved = await readBoundPublishPolicy(binding);
     const policy = requested ? await currentPolicy(binding, true) : proved;
-    const prepared = await this.#prepare(binding, payload, policy).catch((error: unknown) => refusal(error, "check"));
+    const prepared = await this.#prepare(binding, payload, policy).catch((error: unknown) => refusal(this.#logPrefix, error, "check"));
     const intent: AuditIntent = { saveId, time: new Date().toISOString(), accessIdentity, root: binding.root,
       rootId, old: "approvalRequired" in proved ? proved.approvalRequired : null, requested };
     const largestOutcome = JSON.stringify({ outcome: "state", ...intent, approvalRequired: requested, reason: "x".repeat(SHOWN_REASON_LIMIT) });
@@ -232,7 +235,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
     const windows = this.#windowsWrites();
     // The outcome is written even for a cancelled save, because the change may already be in place.
     const write = async (path: string, contents: string, current = () => {}): Promise<ApprovalWrite> => {
-      if (audit === undefined && windows !== undefined) return writeWindowsAudit(binding, path, contents, windows, current);
+      if (audit === undefined && windows !== undefined) return writeWindowsAudit(binding, path, contents, windows, current, this.#logPrefix);
       let installed = false;
       const result = audit === undefined
         ? writeAudit(binding, path, contents, () => { installed = true; }, this.#options.writes?.syncDirectory)
@@ -337,7 +340,7 @@ export class CanonicalCorpusApproval implements CorpusApprovalPort {
         });
       return state(binding, approvalRequired);
     } catch (error) {
-      console.error(`[cairn-connector] corpus approval save failed${removed ? " after the old policy file was removed" : ""}:`, error);
+      console.error(`${this.#logPrefix} corpus approval save failed${removed ? " after the old policy file was removed" : ""}:`, error);
       // With the old file gone, "refused" would claim nothing changed.
       if (removed) return { outcome: "unknown" };
       return { outcome: error instanceof ConfigPublicationError && error.outcome === "unconfirmed" ? "unknown" : "refused" };

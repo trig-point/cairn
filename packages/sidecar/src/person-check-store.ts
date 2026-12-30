@@ -1,0 +1,193 @@
+import { createHash, randomBytes } from "node:crypto";
+import { lstat, open, readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS, type LocalSignInRow } from "@cairn/contract";
+import { confirmConfigFileSurvives, nodeConfigWriteOperations, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
+import { writeOwnerOnlyFile } from "./credential-vault.ts";
+
+const NOTICE_MS = 7 * PERSON_CHECK_WAIT_MS;
+
+type PersonKey = { id: string; rpId: string; publicKey: string; counter: number };
+type Pending = { key: PersonKey; activatesAt: number; signIn?: LocalSignInRow };
+type Event = { kind: "registered" | "recovery" | "cancelled" | "activated"; at: number; signIn?: LocalSignInRow };
+type Setup = { hash: string; expiresAt: number };
+
+export type PersonState = {
+  version: 1;
+  everActive: boolean;
+  keys: PersonKey[];
+  events: Event[];
+  pending?: Pending;
+  recoveryAt?: number;
+  setup?: Setup;
+};
+
+export const personDigest = (value: string): string => createHash("sha256").update(value).digest("base64url");
+const empty = (): PersonState => ({ version: 1, everActive: false, keys: [], events: [] });
+const timestamp = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const encoded = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]+$/u.test(value);
+const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function key(value: unknown): value is PersonKey {
+  return object(value) && encoded(value.id) && typeof value.rpId === "string" && value.rpId.length > 0
+    && encoded(value.publicKey) && timestamp(value.counter);
+}
+
+function signIn(value: unknown): value is LocalSignInRow {
+  return object(value) && typeof value.ownerId === "string" && typeof value.browser === "string"
+    && typeof value.createdAt === "number" && typeof value.usedAt === "number";
+}
+
+function event(value: unknown): value is Event {
+  return object(value) && timestamp(value.at) && (value.signIn === undefined || signIn(value.signIn)) && (value.kind === "registered" || value.kind === "recovery"
+    || value.kind === "cancelled" || value.kind === "activated");
+}
+
+function valid(value: unknown): value is PersonState {
+  return object(value) && value.version === 1 && typeof value.everActive === "boolean" &&
+    Array.isArray(value.keys) && value.keys.every(key) && Array.isArray(value.events) && value.events.every(event) &&
+    (value.everActive || (value.keys.length === 0 && value.recoveryAt === undefined
+      && !value.events.some(row => row.kind === "activated"))) &&
+    (value.recoveryAt === undefined || timestamp(value.recoveryAt)) &&
+    (value.pending === undefined || (object(value.pending) && key(value.pending.key) &&
+      timestamp(value.pending.activatesAt) && (value.pending.signIn === undefined || signIn(value.pending.signIn)) && (value.recoveryAt !== undefined || !value.everActive))) &&
+    (value.setup === undefined || (object(value.setup) && encoded(value.setup.hash)
+      && timestamp(value.setup.expiresAt) && !value.everActive));
+}
+
+export class DamagedPersonCheckFile extends Error {
+  override name = "DamagedPersonCheckFile";
+  readonly repair: string | undefined;
+  constructor(message: string, options?: ErrorOptions & { repair?: string }) {
+    super(message, options);
+    this.repair = options?.repair;
+  }
+}
+
+export class PersonCheckLatchError extends Error {
+  override name = "PersonCheckLatchError";
+}
+
+async function readText(path: string): Promise<string | undefined | Error> {
+  try {
+    return await readFile(path, "utf8");
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    return new Error(`Cannot read ${path}`, { cause });
+  }
+}
+
+async function readLatch(path: string): Promise<true | undefined | Error> {
+  try {
+    if (!(await lstat(path)).isFile()) return new Error(`Latch is not a file: ${path}`);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    return new Error(`Cannot read ${path}`, { cause });
+  }
+  try {
+    await (await open(path, "r")).close();
+    return true;
+  } catch (cause) {
+    return new Error(`Cannot read ${path}`, { cause });
+  }
+}
+
+function parseState(text: string | undefined | Error): PersonState | undefined | Error {
+  if (typeof text !== "string") return text;
+  try {
+    const state: unknown = JSON.parse(text);
+    if (valid(state)) return state;
+  } catch (cause) {
+    return new DamagedPersonCheckFile("Invalid person check file", { cause });
+  }
+  return new DamagedPersonCheckFile("Invalid person check file");
+}
+
+function reconcileState(latch: true | undefined | Error, file: PersonState | undefined | Error): PersonState {
+  if (latch instanceof Error) throw new PersonCheckLatchError(latch.message, { cause: latch });
+  if (file instanceof Error) throw file;
+  if (latch !== undefined && file?.everActive !== true) {
+    const reason = `${PERSON_CHECK_LATCH_FILE_NAME} records an active key.`;
+    throw new DamagedPersonCheckFile(reason, {
+      repair: `${reason} Move aside any existing ${PERSON_CHECK_FILE_NAME}, then run cairn host-state restore <saved folder> with a backup made after key activation.`,
+    });
+  }
+  return file ?? empty();
+}
+
+async function createLatch(path: string): Promise<void> {
+  try {
+    await writeOwnerOnlyFile(path, "", { replaceExisting: false });
+  } catch (cause) {
+    const mayExist = (cause as NodeJS.ErrnoException).code === "EEXIST" || process.platform === "win32";
+    if (!mayExist || await readLatch(path) !== true) throw new PersonCheckLatchError(`Cannot create ${path}`, { cause });
+  }
+  try {
+    await confirmConfigFileSurvives(path);
+  } catch (cause) {
+    throw new PersonCheckLatchError(`Cannot sync ${path}`, { cause });
+  }
+}
+
+export async function savePersonSetupPermit(path: string, now: number, operations: ConfigWriteOperations = nodeConfigWriteOperations): Promise<string> {
+  const permit = randomBytes(32).toString("base64url");
+  const state: PersonState = { ...empty(), setup: { hash: personDigest(permit), expiresAt: now + PERSON_CHECK_SETUP_MS } };
+  await writeConfigFileAtomically(path, JSON.stringify(state), { replaceExisting: false }, operations);
+  await confirmConfigFileSurvives(path);
+  return permit;
+}
+
+export function openPersonCheckStore(path: string, now: () => number, write = writeOwnerOnlyFile) {
+  const latchPath = join(dirname(path), PERSON_CHECK_LATCH_FILE_NAME);
+  let writing = Promise.resolve();
+  return function withState<Result>(run: (state: PersonState, save: () => Promise<void>) => Promise<Result>): Promise<Result> {
+    const previous = writing;
+    let release!: () => void;
+    writing = new Promise<void>(resolve => { release = resolve; });
+    return previous.then(async () => {
+      const latch = await readLatch(latchPath);
+      const state = reconcileState(latch, parseState(await readText(path)));
+      let needsLatch = latch === undefined;
+      const confirmActivation = async (): Promise<void> => {
+        if (state.everActive && needsLatch) {
+          await createLatch(latchPath);
+          needsLatch = false;
+        }
+      };
+      if (state.everActive && needsLatch) {
+        await confirmConfigFileSurvives(path);
+        await confirmActivation();
+      }
+      const save = async (): Promise<void> => {
+        await write(path, JSON.stringify(state));
+        await confirmConfigFileSurvives(path);
+        await confirmActivation();
+      };
+      if (state.pending !== undefined && now() >= state.pending.activatesAt) {
+        const { signIn } = state.pending;
+        state.keys = [state.pending.key];
+        state.everActive = true;
+        state.events.push({ kind: "activated", at: now(), ...(signIn === undefined ? {} : { signIn }) });
+        delete state.pending;
+        delete state.recoveryAt;
+        delete state.setup;
+        await save();
+      }
+      return run(state, save);
+    }).finally(release);
+  };
+}
+
+export function personCheckStatus(state: PersonState, now: number) {
+  return {
+    everActive: state.everActive,
+    keyCount: state.recoveryAt === undefined ? state.keys.length : 0,
+    activatesAt: state.pending?.activatesAt,
+    recoveryAt: state.recoveryAt,
+    notices: state.events.filter(event => now < event.at + NOTICE_MS).map(({ kind, at, signIn }) => ({
+      kind, at, ...(signIn === undefined ? {} : { signIn: {
+        ownerId: signIn.ownerId, browser: signIn.browser, createdAt: signIn.createdAt, usedAt: signIn.usedAt,
+      } }),
+    })),
+  };
+}

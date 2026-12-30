@@ -1,3 +1,4 @@
+import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
@@ -48,6 +49,7 @@ import { LiftedStopStore } from "./lifted-stops.ts";
 import { createMoveRecordRoute } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable } from "./operator-review-round.ts";
 import { operatorRulingDisposition } from "./operator-rulings-handler.ts";
+import { ResetNews } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
 import { receiptCheckDisposition } from "./receipt-check.ts";
@@ -56,7 +58,7 @@ import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
-import { PULL_REQUEST_AGENTS_SUFFIX } from "@cairn/contract/host-state-list";
+import { PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -87,7 +89,7 @@ import type { TrackedWorkAccess } from "./tracked-work-read.ts";
 import { askAnswerDelivery, directorNoticeTarget } from "./operator-ask-delivery.ts";
 import { dailyReviewLine } from "./daily-review-line.ts";
 import { directorInboxWake } from "./director-inbox-wake.ts";
-import { apiErrorRetries, type ApiErrorRetries } from "./api-error-retries.ts";
+import { apiErrorRetries, observeQuestionAnswers, type ApiErrorRetries } from "./api-error-retries.ts";
 import type { HostReviewRead } from "./host-review-reads.ts";
 import { homedir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -106,7 +108,7 @@ import {
   type CairnConfig,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
-import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
+import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
 import { hostJoinDestination } from "@cairn/contract/fleet";
 import {
   ActiveRunReader,
@@ -242,7 +244,7 @@ import { RESTART_WRAP_UP_WAIT_MS } from "@cairn/contract/config-values";
 import { RemoteRestartPort } from "./restart/remote-port.ts";
 import { CorpusWriteHandler } from "./corpus-write/index.ts";
 import { CorpusReadRouter } from "./corpus-read/index.ts";
-import { CorpusApprovalHandler } from "./corpus-approval/index.ts";
+import { CorpusApprovalHandler, type LocalCorpusApproval } from "./corpus-approval/index.ts";
 import { CorpusInboxHandler } from "./corpus-inbox/index.ts";
 import {
   UnavailablePaneSourceProvider,
@@ -1102,6 +1104,10 @@ function createGitHubAppRoutes(config: CairnConfig, stateDirectory: string, diag
   return new GitHubAppRoutes(config.sidecar, stores, { diagnostics });
 }
 
+function workflowPublicOrigin(sidecar: CairnConfig["sidecar"], publicOrigin: string | undefined): string | undefined {
+  return sidecar.access === undefined ? undefined : publicOrigin;
+}
+
 export async function composeSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions = {},
@@ -1546,6 +1552,8 @@ async function composeStartedSidecar(
     }
     return roles;
   };
+  const { corpusApprovalEpochFor, localApproval } = composedCorpusApproval(config, hostNodeId, sidecarIncarnation,
+    uplink, options.stateEnvironment ?? process.env, diagnostics);
   const consumer = new FeedConsumer([source, ...(options.feedSources ?? [])], {
     roleForRef: (ref) => {
       try {
@@ -1560,8 +1568,7 @@ async function composeStartedSidecar(
     launchRecords,
     turnCheckpoint,
     actionCapabilitiesFor: (nodeId: string) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
-    corpusApprovalEpochFor: (nodeId) => nodeId === config.corpus.canonicalNodeId
-      ? uplink?.corpusApprovalEpochFor(nodeId) : undefined,
+    corpusApprovalEpochFor,
     launchModelsFor: (nodeId: string) => uplink?.launchModelsFor(nodeId),
     codexModelEffortsFor: (nodeId: string) => uplink?.codexModelEffortsFor(nodeId),
     promptAttachmentsFor: (nodeId: string) => uplink?.promptAttachmentsFor(nodeId) === true,
@@ -1618,11 +1625,15 @@ async function composeStartedSidecar(
   // across a restart, so the startup reconciliation can compute the removal of a machine that was
   // never live here; tearing down feed state it never built is what the consumer refuses (F5).
   const locallyRegisteredMachines = new Set<string>();
+  const retries: { current?: ApiErrorRetries } = {};
+  const removedBeforeRetries = new Set<string>();
   const startupAsks: { current?: StartupAsks | undefined } = {};
   const fleetReloadEffects: FleetReloadEffects = {
     reconcileLaunches: reconcileRegistryLaunches,
     removeMachine: (nodeId) => {
       startupAsks.current?.removeMachine(nodeId);
+      if (retries.current === undefined) removedBeforeRetries.add(nodeId);
+      else retries.current.removeMachine(nodeId);
       if (!locallyRegisteredMachines.delete(nodeId)) {
         // Revoked before this process registered it: only its saved turn state is left to delete. The local
         // daemon's feed is never registered here and keeps its turns.
@@ -1785,7 +1796,7 @@ async function composeStartedSidecar(
     reader: consumer,
     leases,
     // Answer daemon calls share the kill timeout until answer-specific config exists.
-    port: answerPort,
+    port: observeQuestionAnswers(answerPort, (...args) => retries.current?.onAnswer(...args)),
     identityTracker: questionIdentityTracker,
     readLines: config.question.paneReadLines,
     confirmationTimeoutMs: config.input.deliveryTimeoutMilliseconds,
@@ -1811,8 +1822,6 @@ async function composeStartedSidecar(
       targetSessionId: message.sessionId,
       ...(message.occurrenceId === undefined ? {} : { targetOccurrenceId: message.occurrenceId }),
     }, consumer.getRoster());
-  // Built after the input handler, which the port under it must be able to tell of a write.
-  const retries: { current?: ApiErrorRetries } = {};
   const inputHandler = new SessionInputHandler({
     questionNeedsOpen: (nodeId, sessionId, agentId) => consumer.questionNeedsOpen(nodeId, sessionId, agentId),
     onFollowUpWritten: (nodeId, occurrenceId, startedAfterWrite) => laneAutoClose?.inputWritten(nodeId, occurrenceId, startedAfterWrite),
@@ -1834,7 +1843,7 @@ async function composeStartedSidecar(
       config,
       uplink,
       machineAuthority,
-      onWrite: (write, keys) => retries.current?.onWrite(write, keys),
+      onWrite: (write, keys, at) => retries.current?.onWrite(write, keys, at),
     })),
     observer: composedInputObserver({
       config,
@@ -1951,6 +1960,8 @@ async function composeStartedSidecar(
   });
   const corpusHandlers = composedCorpusHandlers({
     config,
+    corpusApprovalEpochFor,
+    localApproval,
     diagnostics,
     uplink,
     machineAuthority,
@@ -2165,7 +2176,8 @@ async function composeStartedSidecar(
     stopUpdate: id => machineUpdates.current?.stop(id),
   });
   const laneFinishedNotices = new LaneFinishedNotices({ feed: consumer, reports: reportPrompts, messageSources,
-    messageWaiting, timer: options.fenceReadinessTimer });
+    messageWaiting, timer: options.fenceReadinessTimer,
+    readApiErrorTurn: (nodeId, occurrenceId) => retries.current?.finishedTurn(nodeId, occurrenceId) ?? "fine" });
   let acceptingUsage = true;
   const pageOrigin = configuredPageOrigin(config.sidecar, config.tunnel?.browserHostname);
   const publicPageOrigin = configuredPublicBrowserOrigin(config.sidecar.allowedOrigins, config.tunnel?.browserHostname);
@@ -2221,12 +2233,71 @@ async function composeStartedSidecar(
     identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
     attempts: inboxAttempts, onError: error => diagnostics(error),
   });
+  const geminiUsageAction = "balancer.accounts";
+  const dispatchGeminiUsage: Parameters<typeof createGeminiUsage>[0]["dispatch"] = async (request) => {
+    const gatewayNodeId = config.modelRelay!.gatewayNodeId;
+    const outcome = machineAuthority.dispatch(
+      gatewayNodeId,
+      { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
+      geminiUsageAction,
+      request,
+      // No reply waits for this; a slow read lands in the cache.
+      { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
+    );
+    if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
+    const { settlement } = await outcome.settled;
+    if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
+    return settlement.result;
+  };
+  const readGeminiUsage = createGeminiUsage({
+    onDiagnostic: diagnostics,
+    gateway: () => {
+      const relay = config.modelRelay;
+      return relay?.balancers.includes("gemini") === true
+        ? { capabilities: uplink?.actionCapabilitiesFor(relay.gatewayNodeId) ?? [] } : undefined;
+    },
+    dispatch: dispatchGeminiUsage,
+  });
+  const resetNews = new ResetNews({
+    path: `${statePath}${RESET_NEWS_SUFFIX}`,
+    enabled: () => configuredUplink !== undefined && config.sidecar.resetNews !== false,
+    accounts: async () => {
+      const gemini = await readGeminiUsage.readAccountPresence();
+      const { claude, codex } = providerUsage.read().providers;
+      return {
+        presence: {
+          ...(claude.status === "fresh" ? { claude: claude.accounts.length > 0 } : {}),
+          ...(codex.status === "fresh" ? { codex: codex.accounts.length > 0 } : {}),
+          ...(gemini.status === "available" && gemini.accounts.status === "read" && !gemini.accounts.stale
+            ? { gemini: gemini.accounts.rows.length > 0 } : {}),
+          ...(claude.status === "unconfigured" ? { claude: false } : {}),
+          ...(codex.status === "unconfigured" ? { codex: false } : {}),
+          ...(gemini.status === "not-installed" ? { gemini: false } : {}),
+        },
+        codexWeeks: codex.status === "fresh" ? codex.accounts.map(({ displayLabel, weekly }, index) => {
+          const label = displayLabel ?? `Codex ${index + 1}`;
+          return weekly.status === "available" && !weekly.stale
+            ? `${label}: ${100 - Math.round(weekly.percentUsed)}% left` : `${label}: weekly use unread`;
+        }) : [],
+      };
+    },
+    post: (key, text) => inbox.postResetNotice(key, config.daemon.nodeId, text),
+    onError: error => diagnostics(error),
+  });
+  const readUsageSnapshot = (): UsageSnapshot => {
+    const snapshot = providerUsage.read();
+    const news = resetNews.read();
+    return news === undefined ? snapshot : { ...snapshot, resetNews: news };
+  };
   const workflowChanges = workflowChangeDisposition({
     path: `${statePath}.workflow-changes.sqlite`,
     hosted: configuredUplink !== undefined, feed: consumer, identities: senderIdentity,
     onError: error => diagnostics(error),
   });
   readDesignatedDirector = () => asks.readDirectorDesignation();
+  const stopDirectorRoleGuide = asks.onDirectorChange((change) => {
+    roleGuideNotifier.current?.onDirectorChanged(change);
+  });
   startupAsks.current = startupAsksFor(configuredUplink !== undefined, {
     feed: consumer, asks, reports: reportPrompts, timer: options.fenceReadinessTimer,
     readScreen: (nodeId, paneId, lines) => answerPort.readPane(nodeId, paneId, lines),
@@ -2398,6 +2469,7 @@ async function composeStartedSidecar(
       "agent.roles.request": agentRoles.disposition,
       ...createTrackedWorkDispositions(trackedWork.access, {
         starts,
+        stateEnvironment: options.stateEnvironment ?? process.env,
         directedCrews: () => asks.readDirectedCrews(),
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
@@ -2421,31 +2493,9 @@ async function composeStartedSidecar(
       }),
     },
     acceptingUsage: () => acceptingUsage,
-    readUsageSnapshot: () => providerUsage.read(),
+    readUsageSnapshot,
     readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
-    readGeminiUsage: createGeminiUsage({
-      onDiagnostic: diagnostics,
-      gateway: () => {
-        const relay = config.modelRelay;
-        return relay?.balancers.includes("gemini") === true
-          ? { capabilities: uplink?.actionCapabilitiesFor(relay.gatewayNodeId) ?? [] } : undefined;
-      },
-      dispatch: async (request) => {
-        const gatewayNodeId = config.modelRelay!.gatewayNodeId;
-        const outcome = machineAuthority.dispatch(
-          gatewayNodeId,
-          { sessionKey: { nodeId: gatewayNodeId, sessionId: "gemini-usage" }, ownerId: "sidecar-gemini-usage", epoch: 0 },
-          "balancer.accounts",
-          request,
-          // No reply waits for this; a slow read lands in the cache.
-          { deadline: Deadline.after(PROVIDER_ACCOUNTS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false },
-        );
-        if (outcome.kind === "refused") throw new Error("Gemini usage read refused.");
-        const { settlement } = await outcome.settled;
-        if (settlement.outcome !== "ok") throw new Error("Gemini usage read failed.");
-        return settlement.result;
-      },
-    }),
+    readGeminiUsage,
     readFleetHealth: createFleetHealthReader({
       hostNodeId,
       corpusNodeId: config.corpus.canonicalNodeId,
@@ -2538,7 +2588,10 @@ async function composeStartedSidecar(
   let sidecar: SidecarHandle;
   try {
     sidecar = await startSidecar(config.sidecar, {
-      localSignIns: { path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME), onDiagnostic: diagnostics },
+      localSignIns: {
+        path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME),
+        personCheckPath: join(cairnStateDirectory, PERSON_CHECK_FILE_NAME), onDiagnostic: diagnostics,
+      },
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
       hostMove: createHostMoveRoute({ origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
@@ -2546,7 +2599,7 @@ async function composeStartedSidecar(
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons, onDiagnostic: diagnostics,
       }),
       workflowChanges: composeWorkflowChanges({
-        origin: publicPageOrigin,
+        origin: workflowPublicOrigin(config.sidecar, publicPageOrigin),
         changes: workflowChanges, lookUp: createWorkflowChangeLookUp(githubLookups), diagnostics,
         asks, machine: config.daemon.nodeId, stateDirectory: cairnStateDirectory, githubAccess,
       }),
@@ -2601,6 +2654,7 @@ async function composeStartedSidecar(
     askRuns.close();
     updates.close();
     await transportReports.close();
+    stopDirectorRoleGuide();
     asks.close();
     senderIdentity.close();
     terminalRecord.close();
@@ -2670,7 +2724,19 @@ async function composeStartedSidecar(
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
     log: line => diagnostics(line),
+    notices: {
+      reports: reportPrompts, asks, machineName: machineNameFor,
+      parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
+    },
   });
+  let resetNewsTimer: ReturnType<typeof setTimeout> | undefined;
+  const pollResetNews = async (): Promise<void> => {
+    await resetNews.poll();
+    if (!shuttingDown) resetNewsTimer = setTimeout(() => { void pollResetNews(); }, resetNews.nextPollDelay()).unref();
+  };
+  void pollResetNews();
+  removedBeforeRetries.forEach(retries.current.removeMachine);
+  removedBeforeRetries.clear();
   let closePromise: Promise<void> | undefined;
   return {
     address: sidecar.address,
@@ -2680,7 +2746,7 @@ async function composeStartedSidecar(
     reloadFleet,
     invalidateLaneAdmissionConfig,
     readFleetOccupancy: readOccupancy,
-    readUsageSnapshot: () => providerUsage.read(),
+    readUsageSnapshot,
     close(): Promise<void> {
       closePromise ??= (async () => {
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
@@ -2702,6 +2768,8 @@ async function composeStartedSidecar(
         laneFinishedNotices.close();
         reviewLine?.close();
         inboxWake.close();
+        clearTimeout(resetNewsTimer);
+        resetNews.close();
         retries.current?.close();
         compactPresses.close();
         agentMessages?.close();
@@ -2717,6 +2785,7 @@ async function composeStartedSidecar(
         askRuns.close();
         updates.close();
         await transportReports.close();
+        stopDirectorRoleGuide();
         asks.close();
         senderIdentity.close();
         terminalRecord.close();
@@ -2887,9 +2956,34 @@ function composedPaneSizing(options: Readonly<{
   };
 }
 
+function composedCorpusApproval(config: CairnConfig, hostNodeId: string, sidecarIncarnation: string,
+  uplink: ConnectorUplinkServer | undefined, environment: NodeJS.ProcessEnv, diagnostics: (error: unknown) => void) {
+  const hostWritesApproval = config.sidecar.access === undefined && config.corpus.canonicalNodeId === hostNodeId;
+  const corpusApprovalEpochFor = (nodeId: string) => {
+    if (nodeId !== config.corpus.canonicalNodeId) return undefined;
+    if (config.sidecar.access === undefined) return hostWritesApproval ? sidecarIncarnation : undefined;
+    return uplink?.corpusApprovalEpochFor(nodeId);
+  };
+  const localApproval = hostWritesApproval ? {
+    writer: createCorpusApprovalWriter({
+      environment,
+      logPrefix: "[cairn-sidecar]",
+      stillAllowed(current) {
+        if (current.sidecar.access !== undefined || current.corpus.canonicalNodeId !== hostNodeId) {
+          throw new Error("Host is no longer the canonical approval writer");
+        }
+      },
+    }),
+    onDiagnostic: diagnostics,
+  } : undefined;
+  return { corpusApprovalEpochFor, localApproval };
+}
+
 /** Both corpus routes exist only when the config names a canonical machine; otherwise the router answers no-corpus. */
 function composedCorpusHandlers(options: Readonly<{
   config: CairnConfig;
+  corpusApprovalEpochFor: (nodeId: string) => string | undefined;
+  localApproval: LocalCorpusApproval | undefined;
   diagnostics: (error: unknown) => void;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
@@ -2919,16 +3013,30 @@ function composedCorpusHandlers(options: Readonly<{
   return {
     corpusInboxHandler: new CorpusInboxHandler(routing),
     corpusApprovalHandler: new CorpusApprovalHandler({
-      ...routing, epochFor: (nodeId) => options.uplink?.corpusApprovalEpochFor(nodeId), onRefusal: options.diagnostics,
+      ...routing, epochFor: options.corpusApprovalEpochFor, local: options.localApproval, onRefusal: options.diagnostics,
     }),
   };
+}
+
+export function apiErrorNoticeParent(
+  feed: Pick<FeedConsumer, "getRoster" | "absenceProvenFor" | "parentRosterUnread" | "rosterGenerationFor" | "locateSession" | "subscribe">,
+  row: Parameters<NonNullable<Parameters<typeof apiErrorRetries>[0]["notices"]>["parentOf"]>[0],
+  readDirector: () => DirectorDesignation | null,
+): ReturnType<typeof LaneFinishedNotices.parentOf> {
+  if (row.role === "lane" && (row.parentLinksUnavailable === true || feed.parentRosterUnread(row.nodeId, row.agentId))) return { kind: "wait" };
+  if (row.role !== "orchestrator") return LaneFinishedNotices.parentOf(feed, row);
+  const director = readDirector();
+  if (director === null) return { kind: "none" };
+  const target = directorNoticeTarget(feed, director);
+  if (target !== undefined) return { kind: "found", target };
+  return feed.absenceProvenFor(director.ref.node) ? { kind: "none" } : { kind: "wait" };
 }
 
 function composedInputPort(options: Readonly<{
   config: CairnConfig;
   uplink: ConnectorUplinkServer | undefined;
   machineAuthority: MachineAuthorityRegistry;
-  onWrite: (write: InputAdmissionValidator, keys?: readonly string[]) => void;
+  onWrite: (write: InputAdmissionValidator, keys: readonly string[] | undefined, at: number) => void;
 }>): DaemonInputPort {
   return createRemoteInputPort({
     onWrite: options.onWrite,
@@ -2937,6 +3045,7 @@ function composedInputPort(options: Readonly<{
     promptAttachmentsFor: (nodeId) => options.uplink?.promptAttachmentsFor(nodeId) === true,
     guardedStopFor: (nodeId) => options.uplink?.guardedStopFor(nodeId) === true,
     clearLineFor: (nodeId) => options.uplink?.clearLineFor(nodeId) === true,
+    strictInputLineFor: (nodeId) => options.uplink?.strictInputLineFor(nodeId) === true,
     sessionCommandsFor: (nodeId) => options.uplink?.sessionCommandsFor(nodeId) === true,
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),

@@ -29,7 +29,7 @@ import { reportHostFaults, roleFaultSender } from "./role-fault-reporter.ts";
 import { configureReviewHistoryHost } from "./review-history-host.ts";
 import { createWindowsAgentCliResolver, listenForWindowsStop, readWindowsCliVersion, resolveServiceAgentCli, type AgentCliResolution,
   securePrivateDirectory, withSharedPowerShell, withWindowsScriptSignal, type WindowsStopListener } from "@cairn/host-service";
-import { SlashCommandReader } from "./slash-commands.ts";
+import { museSkillsReader, SlashCommandReader } from "./slash-commands.ts";
 import { describeStartupError } from "./startup-error.ts";
 import { ShutdownBudget, type ShutdownStep } from "./shutdown.ts";
 import { ModelSettingsStore } from "./model-settings.ts";
@@ -91,7 +91,7 @@ import { readMachineCredential } from "./uplink/credential.ts";
 import { withoutMuseKeys } from "./child-environment.ts";
 import { McpStdioCorpusPublisher } from "./corpus/publisher.ts";
 import { DispatchRosterReader } from "./dispatch-roster.ts";
-import { codexCatalogRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
+import { codexCatalogRunner, geminiGatewayOffersHelium, museSkillsRunner, LaunchModelProbe, AgentCliPresenceProbe, agentSignedOut, claudePaneKeyAbsent, claudeStopsAtFirstStart, readAgentSignIn, readAgentVersion, type RunCodexCatalog, type CodexCatalogRunnerOptions } from "./launch-models.ts";
 import { laneAuthMode, laneLoginContextMatches, LaneCredentialReadings } from "./lane-credentials.ts";
 import { HarnessProbe, harnessHomes, routeSourcesFrom, startHarnessReport } from "./harness-versions.ts";
 import { paneHarnessAlternatesWritten, paneHarnessCommand, readPaneHarness } from "./pane-harness.ts";
@@ -127,7 +127,6 @@ import { AGY_PATH_KEY } from "@cairn/host-service";
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { agyProblem } from "./gemini-launch-env.ts";
 import { EnvironmentProbe, type EnvironmentProbeOptions } from "./environment-probe.ts";
-import { resolveAidbRoot } from "@cairn/corpus-core/aidb-root";
 import { canonicalCorpusInbox } from "./corpus/canonical-inbox.ts";
 import { collectPublication, systemCollectorDependencies } from "./corpus/publication-collector.ts";
 import { CorpusPublicationReporter } from "./corpus/publication-reporter.ts";
@@ -320,35 +319,30 @@ export async function canonicalApprovalOptions(config: CairnConfig, enabled: boo
   keySet: AccessVerifierOptions["keySet"], onDiagnostic: typeof writeDiagnostic) {
   if (!enabled || config.connector === undefined) return {};
   const access = config.connector.corpusApprovalAccess ?? config.sidecar.access;
-  if (access === undefined) {
-    onDiagnostic("Corpus approval requires Access verification settings");
-    return {};
-  }
+  if (access === undefined) return {};
   const uplink = new URL(config.connector.uplink.url);
   if (uplink.protocol !== "ws:" || !isLoopbackBind(uplink.hostname.replace(/^\[|\]$/gu, ""))) {
     onDiagnostic("Corpus approval requires a direct loopback connector URL");
     return {};
   }
-  const [{ CanonicalCorpusApproval }, { windowsPublishPrivacy }, { createAccessTokenVerifier }] = await Promise.all([
-    import("./corpus/publish-approval.ts"),
-    import("./corpus/windows-publish-privacy.ts"),
+  const [{ createCorpusApprovalWriter }, { createAccessTokenVerifier }] = await Promise.all([
+    import("./corpus/approval-writer.ts"),
     import("@cairn/host-service/access-assertion"),
   ]);
-  return { corpusApprovalVerifier: createAccessTokenVerifier({ ...access, ...(keySet === undefined ? {} : { keySet }) }),
-    corpusApproval: new CanonicalCorpusApproval({
-    environment,
-    managedConfigPath: resolveConfigFilePath(environment),
-    ...(process.platform === "win32" ? { privacy: windowsPublishPrivacy() } : {}),
-    async root() {
-      const current = await loadConfig({ environment });
-      const currentAccess = current.connector?.corpusApprovalAccess ?? current.sidecar.access;
-      if (current.corpus.canonicalNodeId !== nodeId || current.connector?.corpusPublisher === undefined
-        || currentAccess?.teamDomain !== access.teamDomain || currentAccess.audienceTag !== access.audienceTag) {
-        throw new Error("Connector is no longer the canonical publisher");
-      }
-      return resolveAidbRoot(environment, current);
-    },
-  }) };
+  return {
+    corpusApprovalVerifier: createAccessTokenVerifier({ ...access, ...(keySet === undefined ? {} : { keySet }) }),
+    corpusApproval: createCorpusApprovalWriter({
+      environment,
+      logPrefix: "[cairn-connector]",
+      stillAllowed(current) {
+        const currentAccess = current.connector?.corpusApprovalAccess ?? current.sidecar.access;
+        if (current.corpus.canonicalNodeId !== nodeId || current.connector?.corpusPublisher === undefined
+          || currentAccess?.teamDomain !== access.teamDomain || currentAccess.audienceTag !== access.audienceTag) {
+          throw new Error("Connector is no longer the canonical publisher");
+        }
+      },
+    }),
+  };
 }
 
 export function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefined, onDiagnostic: typeof writeDiagnostic) {
@@ -543,6 +537,7 @@ export async function buildConnector(
   const serviceProbeOptions = { ...installedAgentLookup(installed, environment), onDiagnostic };
   const probeOptions = { ...serviceProbeOptions, ...agentCli, onDiagnostic };
   const launchModelProbe = new LaunchModelProbe({ runCodex: runCodex ?? codexCatalogRunner(serviceProbeOptions), agy: probeOptions, onDiagnostic,
+    geminiOffersHelium: () => geminiGatewayOffersHelium(fleetGateway.newGeminiStart(), modelGateway?.route.report("gemini")),
     readMuse: async (waitMs) => {
       const reach = await modelGateway?.probe("muse", waitMs);
       return reach?.reachable === true ? reach.models : undefined;
@@ -679,6 +674,7 @@ export async function buildConnector(
   const slashCommands = new SlashCommandReader({
     claudeHome: resolveClaudeHome(connectorConfig.transcript.claudeHome, process.env, homedir()).path,
     codexHome: resolveCodexHome(connectorConfig.transcript.codexHome, process.env, homedir()).path,
+    readMuseSkills: museSkillsReader(museSkillsRunner({ ...probeOptions, cwd: homedir() })),
     onDiagnostic,
   });
   await slashCommands.refresh();

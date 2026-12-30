@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { EventEmitter, getEventListeners } from "node:events";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import { isLiveOperator } from "../src/access/index.ts";
@@ -12,7 +13,7 @@ import { WebSocket } from "ws";
 import {
   LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, type LocalSignInList, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
   LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
-  PROVIDER_ACCOUNTS_PATH, LOCAL_SIGN_IN_CODE_MS, PROFILE_CONTROL_PATH, PROFILE_REVIEW_API_PATH,
+  PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH, LOCAL_SIGN_IN_CODE_MS, PROFILE_CONTROL_PATH, PROFILE_REVIEW_API_PATH,
   UPDATE_NOTICE_CAPABILITY,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
@@ -28,7 +29,7 @@ import { createOperatorList } from "../src/operator-list.ts";
 import { LOCAL_SIGN_IN_IDLE_MS, LOCAL_SIGN_IN_SAVE_RETRY_MS, LOCAL_SIGN_IN_USE_SAVE_MS } from "../src/local-sign-in.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
 import { FeedLeaseRouterController, MessageRouter } from "../src/router/index.ts";
-import { savesFromPage, serveSettingsRoute } from "../src/settings-http.ts";
+import { savesCredentialsFromPage, savesFromPage, serveSettingsRoute } from "../src/settings-http.ts";
 import { closeWhenEnded, type SidecarConnection, type SidecarHandle, type StartSidecarOptions } from "../src/sidecar.ts";
 import { createWorkflowChangeRoute } from "../src/workflow-change-route.ts";
 import { TEST_OPERATOR_ACCESS, ALLOWED_ORIGIN, closeTestSidecar, rawUpgrade, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, UNTRUSTED_ORIGIN, VALID_TOKEN, waitForTestCondition, withTestDeadline } from "./helpers.mts";
@@ -42,7 +43,7 @@ for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFI
 }
 test.after(() => { rmSync(madeUpHome, { recursive: true, force: true }); });
 
-async function host(context: TestContext, extra: { access?: boolean; port?: number; bindHost?: string; passphrase?: false; storage?: true; listsItself?: true; profileReview?: true } = {}) {
+async function host(context: TestContext, extra: { access?: boolean; port?: number; bindHost?: string; passphrase?: false; storage?: true; listsItself?: true; profileReview?: true; providers?: Pick<StartSidecarOptions, "providerAccounts" | "providerEndpoints" | "providerKeys"> } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-sign-in-"));
   const path = join(directory, "local-sign-ins.json");
   // The host's operator checks read the real clock, so the stepped one starts beside it.
@@ -70,7 +71,7 @@ async function host(context: TestContext, extra: { access?: boolean; port?: numb
         profile as never, () => Promise.resolve("isolated")),
       onConnection: connection => { connections.push(connection); },
       readTeamKeys: () => ({ teams: [], unread: false }),
-      providerAccounts: { dispatch: () => Promise.resolve(undefined), onDiagnostic: () => undefined },
+      ...extra.providers,
       laneTemplatesPath: join(directory, "lane-templates.json"),
       saveRepositoryLayout: () => Promise.resolve("saved"),
       linearTickets: {} as never,
@@ -640,7 +641,10 @@ void test("the host's own page saves with a live sign-in, and only from its exac
   const token = await world.signIn();
   const anotherSignIn = await world.signIn();
   const port = String(world.handle.address.port);
-  const routes = [SETTINGS, LANE_TEMPLATES_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, LINEAR_TICKET_PATH, MOVE_YES_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH];
+  const routes = [
+    SETTINGS, LANE_TEMPLATES_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, LINEAR_TICKET_PATH, MOVE_YES_API_PATH,
+    WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH,
+  ];
   const elsewhere = [UNTRUSTED_ORIGIN, `https://localhost:${port}`, `http://127.0.0.1:${port}`, `http://localhost:${String(world.handle.address.port + 1)}`, "http://localhost", "null"];
   const passphrase = { authorization: `Bearer ${VALID_TOKEN}` };
   for (const path of routes) {
@@ -652,9 +656,7 @@ void test("the host's own page saves with a live sign-in, and only from its exac
     assert.equal(await world.save(path, { origin: world.local, ...passphrase, [LOCAL_SIGN_IN_HEADER]: token }), 403, `${path} with both`);
   }
   for (const path of [WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH]) {
-    for (const signIn of [token, anotherSignIn]) {
-      assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: signIn }), 403, `${path} needs GitHub's way back`);
-    }
+    assert.equal(await world.save(path, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: anotherSignIn }), 400, `${path} with another live sign-in`);
   }
   assert.equal(await world.save(LANE_TEMPLATES_PATH, { origin: world.local, [LOCAL_SIGN_IN_HEADER]: token }, { id: "mine", kind: "claude", folder: "/work" }), 200);
   assert.deepEqual(JSON.parse(await readFile(join(world.directory, "lane-templates.json"), "utf8")), { mine: { kind: "claude", folder: "/work" } });
@@ -719,10 +721,91 @@ void test("a closed page stops listening for the end of its sign-in", context =>
   assert.equal(listening(), whileOpen);
 });
 
-void test("provider accounts stay refused to a local sign-in", async context => {
-  const world = await host(context);
-  const response = await world.call(PROVIDER_ACCOUNTS_PATH, { method: "POST", headers: { [LOCAL_SIGN_IN_HEADER]: await world.signIn() } });
-  assert.deepEqual([response.status, await response.json()], [403, { error: "Operator sign-in required" }]);
+void test("only the host's own signed-in page or a configured HTTPS page may save credentials", async () => {
+  const own = "http://localhost:4319";
+  const configuredHttp = ALLOWED_ORIGIN.replace("https:", "http:");
+  const live = { email: "", expiresAt: Date.now() + LOCAL_SIGN_IN_IDLE_MS };
+  const cases: ReadonlyArray<{ name: string; origin?: string; local?: boolean; held?: boolean; ended?: boolean; absent?: boolean; allowed?: boolean }> = [
+    { name: "another port", origin: "http://localhost:4320", local: true },
+    { name: "foreign origin", origin: UNTRUSTED_ORIGIN },
+    { name: "missing origin" },
+    { name: "own address held by another program", origin: own, local: true, held: false },
+    { name: "configured HTTPS on a local host", origin: ALLOWED_ORIGIN, local: true },
+    { name: "configured HTTP on a public host", origin: configuredHttp },
+    { name: "own address without a sign-in", origin: own, local: true, absent: true },
+    { name: "ended sign-in", origin: own, local: true, ended: true },
+    { name: "own address with a live sign-in", origin: own, local: true, allowed: true },
+    { name: "configured HTTPS on a public host", origin: ALLOWED_ORIGIN, allowed: true },
+  ];
+  const actual = new Map<string, boolean>();
+  const expected = new Map<string, boolean>();
+  for (const { name, origin, local = false, held = true, ended = false, absent = false, allowed = false } of cases) {
+    const verifier = {
+      ...(local ? { localSignIn: true, ownAddress: () => own, ownOrigin: () => held ? own : undefined } : {}),
+      verify: () => Promise.resolve(absent ? { kind: "absent" as const } : { kind: "identity" as const, email: live.email, operatorAccess: ended ? { ...live, expiresAt: 0 } : live }),
+    };
+    actual.set(name, await savesCredentialsFromPage({ headers: { origin } } as never, [own, ALLOWED_ORIGIN, configuredHttp], verifier));
+    expected.set(name, allowed);
+  }
+  assert.deepEqual(actual, expected);
+});
+
+void test("provider saves reach dispatch only from the signed-in localhost page", async context => {
+  const sent: string[] = [];
+  const log: string[] = [];
+  const key = randomUUID();
+  let fail = false;
+  const onDiagnostic = (message: string) => { log.push(message); };
+  const world = await host(context, { providers: {
+    providerAccounts: { dispatch: (_request, live) => {
+      assert.ok(live()); sent.push(PROVIDER_ACCOUNTS_PATH); return Promise.resolve({ status: "done" });
+    }, onDiagnostic },
+    providerEndpoints: { dispatch: (_request, live) => {
+      assert.ok(live()); sent.push(PROVIDER_ENDPOINTS_PATH); return Promise.resolve({ status: "changed" });
+    }, onDiagnostic },
+    providerKeys: { dispatch: (request, live) => {
+      assert.ok(live()); sent.push(PROVIDER_KEYS_PATH);
+      assert.ok(request.op === "add" && request.key === key, "dispatch receives the submitted key");
+      return fail ? Promise.reject(new Error(key)) : Promise.resolve({ status: "unconfirmed" });
+    }, onDiagnostic },
+  } });
+  const signedIn = { [LOCAL_SIGN_IN_HEADER]: await world.signIn() };
+  const authorization = { authorization: `Bearer ${VALID_TOKEN}` };
+  const cases = [
+    { path: PROVIDER_ACCOUNTS_PATH, body: { op: "add", balancer: "claude" }, status: "done" },
+    { path: PROVIDER_ENDPOINTS_PATH, body: { op: "on", balancer: "endpoints", name: "example", revision: "r".repeat(43) }, status: "changed" },
+    { path: PROVIDER_KEYS_PATH, body: { op: "add", balancer: "gemini", key }, status: "unconfirmed" },
+  ];
+  const post = (path: string, body: object, headers: Record<string, string>, address = world.local) => fetch(address + path, {
+    method: "POST", headers: { origin: world.local, "content-type": "application/json", ...headers }, body: JSON.stringify(body),
+  });
+  for (const { path, body, status } of cases) {
+    for (const [headers, address] of [
+      [authorization, world.local],
+      [{ ...signedIn, ...authorization }, world.local],
+      [signedIn, world.local.replace("localhost", "127.0.0.1")],
+      [{ ...signedIn, origin: ALLOWED_ORIGIN }, world.local],
+    ] as const) {
+      const refused = await post(path, body, headers, address);
+      assert.equal(refused.status, 403, path);
+      await refused.arrayBuffer();
+    }
+    const saved = await post(path, body, signedIn);
+    const answer = await saved.text();
+    assert.equal(saved.status, 200, path);
+    assert.equal(answer.includes(key), false, "the successful answer contains no key");
+    assert.deepEqual(JSON.parse(answer), { status });
+  }
+  assert.deepEqual(sent, cases.map(({ path }) => path));
+  assert.equal(log.some(message => message.includes(key)), false, "the successful saves log no key");
+
+  fail = true;
+  log.length = 0;
+  const failed = await post(PROVIDER_KEYS_PATH, cases[2]!.body, signedIn);
+  assert.equal(failed.status, 503);
+  assert.equal((await failed.text()).includes(key), false, "the failed answer contains no key");
+  assert.ok(log.some(message => message.endsWith("answered: failed")), "the failure reaches diagnostics");
+  assert.equal(log.some(message => message.includes(key)), false, "the failed save logs no key");
 });
 
 void test("the profile program can request a local review link", async () => {

@@ -4,6 +4,8 @@ import {vitestFileReport} from "../../scripts/test-file-telemetry.mts";
 
 // @cairn/core is framework-free; its modules use relative imports only, so no
 // `@/` alias is needed (unlike the app's vitest config).
+const shard = vitestShard(["src/**/*.test.ts"]);
+
 export default defineConfig({
 	test: {
 		environment: "node",
@@ -11,8 +13,8 @@ export default defineConfig({
 		globalSetup: "../../test-support/test-run-temp.mts",
 		maxWorkers: readTestConcurrency(),
 		testTimeout: readTestTimeout(),
-		...vitestShard(["src/**/*.test.ts"]),
+		...shard,
 		coverage: vitestCoverage("unit"),
-		...vitestFileReport("unit"),
+		...vitestFileReport("unit", shard),
 	},
 });
