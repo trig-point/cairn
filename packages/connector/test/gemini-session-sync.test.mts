@@ -4,42 +4,50 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { herdrSessionSourceFor } from "@cairn/contract";
 
 import { StartAttempts } from "../src/actions/start-attempts.ts";
+import { geminiSessionOf } from "../src/actions/unrouted-gemini.ts";
+import { readAgentIdentities, recordAgentIdentity, recordSessionRotations, type ProviderTuple } from "../src/agent-identities.ts";
 import { geminiChildEnvironment } from "../src/gemini-launch-env.ts";
 import type { HeldConversation } from "../src/gemini-lock.ts";
 import { geminiFolderStamp, GeminiSessionSync, recordGeminiRoute, savedGeminiConversations, windowsGeminiRoute,
   type GeminiForeground, type GeminiRouteProcess } from "../src/gemini-session-sync.ts";
 import { argvDigest } from "../src/managed-pane-launch.ts";
+import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS } from "./support/await-with-deadline.mts";
 
 const FIRST = "02c4728f-ed12-48d3-a594-12a7e4beaf48";
 const SECOND = "7d3f1a20-0c9e-4b7a-9d51-3f2a8c6e1b04";
 
 /** One agy pane as Herdr, the system and agy's database would show it. */
-function pane(windows = false) {
+const geminiTuple = (value: string): ProviderTuple => ({ agent: "agy", source: herdrSessionSourceFor("gemini"), kind: "id", value });
+
+function pane(windows = false, parseSession = false) {
   const state = {
     listed: FIRST as string | undefined, held: { conversation: FIRST } as HeldConversation, saved: true, routed: true,
     takes: true, startedAtMs: 1, terminalId: "term-1", pid: 11, folder: 1, restartAfterRead: false, summaries: 1, lockReadThrows: false,
     busy: false, inFront: true, looks: 0, diagnoses: 0, dbReads: 0, pending: false,
-    beforeRead: undefined as (() => void) | undefined, afterRecord: undefined as (() => void) | undefined,
-    afterReport: undefined as (() => void) | undefined,
+    beforeRead: undefined as (() => void | Promise<void>) | undefined, afterRecord: undefined as (() => void) | undefined,
+    afterReport: undefined as (() => void) | undefined, savedId: SECOND,
   };
   const calls: string[] = [];
+  const session = () => parseSession && state.listed !== undefined ? geminiSessionOf(geminiTuple(state.listed)) : state.listed;
   const herdr = { name: undefined as string | undefined, refusesRename: false, swaps: "" as "" | "start" | "terminal" | "pid" | "conversation", setByPerson: false, reportThrows: false, renamesTo: undefined as string | undefined };
   const sync = new GeminiSessionSync({
     foreground: (): Promise<GeminiForeground | undefined> => {
       state.looks += 1;
-      return Promise.resolve(state.inFront ? { terminalId: state.terminalId, workspaceId: "w1", session: state.listed,
+      return Promise.resolve(state.inFront ? { terminalId: state.terminalId, workspaceId: "w1", session: session(),
         pid: state.pid, startedAtMs: state.startedAtMs, info: {} } : undefined);
     },
-    readHeld: () => {
+    readHeld: async () => {
       calls.push("read");
       if (state.restartAfterRead) state.startedAtMs += 1;
-      state.beforeRead?.();
+      await state.beforeRead?.();
       const held = windows && typeof state.held === "object" ? { ...state.held, startedAtMs: state.startedAtMs } : state.held;
-      return state.lockReadThrows ? Promise.reject(new Error("presence unreadable")) : Promise.resolve(new Map([[state.pid, held]]));
+      if (state.lockReadThrows) throw new Error("presence unreadable");
+      return new Map([[state.pid, held]]);
     },
-    saved: () => { state.dbReads += 1; return state.busy ? undefined : new Set(state.saved ? [FIRST, SECOND] : []); },
+    saved: () => { state.dbReads += 1; return state.busy ? undefined : new Set(state.saved ? [FIRST, state.savedId] : []); },
     record: (_pane, conversation) => {
       calls.push(`record ${conversation}`);
       return Promise.resolve(state.routed);
@@ -75,7 +83,7 @@ function pane(windows = false) {
   });
   const list = async () => {
     calls.length = 0;
-    await sync.observe([{ paneId: "w1:p1", terminalId: windows ? state.terminalId : "term-1", session: state.listed }]);
+    await sync.observe([{ paneId: "w1:p1", terminalId: windows ? state.terminalId : "term-1", session: session() }]);
     return [...calls];
   };
   const cleared = () => { state.held = { conversation: SECOND }; state.folder += 1; };
@@ -122,13 +130,78 @@ void test("a queued Windows session rotation keeps its proof after agy quits", a
   cleared();
   await list();
   const launch = { pid: state.pid, startedAtMs: state.startedAtMs };
-  const queued = sync.holdForRotation(state.terminalId, launch);
-  assert.equal(sync.holdForRotation(state.terminalId, { ...launch, startedAtMs: launch.startedAtMs + 1 })(), undefined);
+  const queued = sync.holdForRotation(state.terminalId, launch, FIRST);
+  assert.equal(sync.holdForRotation(state.terminalId, { ...launch, startedAtMs: launch.startedAtMs + 1 }, FIRST)(), undefined);
   await sync.observe([]);
   assert.equal(sync.readingFor(state.terminalId, launch.pid), "unknown");
   assert.equal(queued(), SECOND);
   sync.reset();
   assert.equal(queued(), undefined);
+});
+
+void test("a Windows rotation queued before the new list never marks the new conversation away from the old lock", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MILLISECONDS,
+}, async context => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-gemini-rotation-"));
+  context.after(() => rm(folder, { recursive: true, force: true }));
+  for (const when of ["before the new read", "quit before the read", "quit after the read"]) {
+    const { sync, state, list, cleared } = pane(true);
+    await list();
+    const path = join(folder, when + ".json");
+    const launchProcess = { pid: state.pid, startedAtMs: state.startedAtMs };
+    const fromTuple = geminiTuple(FIRST);
+    const tuple = geminiTuple(SECOND);
+    const cairnAgentId = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
+    const launchTerminalId = state.terminalId;
+    const marked = when === "quit after the read";
+    assert.deepEqual(await recordAgentIdentity(path, {
+      cairnAgentId, herdrSession: "test", agentKind: "gemini", tuple: fromTuple, launchPaneId: "w1:p1", launchTerminalId, launchProcess,
+      attached: { cwd: folder, ...(marked && { otherSession: true as const }) },
+    }, []), { kind: "recorded" });
+    const heldNow = sync.holdForRotation(launchTerminalId, launchProcess, fromTuple.value);
+    state.listed = tuple.value;
+    const readStarted = Promise.withResolvers<void>();
+    const finishRead = Promise.withResolvers<void>();
+    let reading: ReturnType<typeof list> | undefined;
+    if (when === "before the new read") {
+      cleared();
+      state.beforeRead = () => { readStarted.resolve(); return finishRead.promise; };
+      reading = list();
+      await readStarted.promise;
+    }
+    if (when === "quit before the read") {
+      state.inFront = false;
+      await list();
+      await sync.observe([]);
+    }
+    if (marked) {
+      cleared();
+      await list();
+      await sync.observe([]);
+    }
+    try {
+      await recordSessionRotations(path, [{ cairnAgentId, fromTuple, tuple, launchTerminalId, launchProcess,
+        launchId: undefined, judgedSwitch: null, heldNow }]);
+      const store = await readAgentIdentities(path);
+      assert.ok(store.kind === "ok", when);
+      assert.deepEqual(store.records.map(record => [record.tuple.value, record.attached?.otherSession]), [[SECOND, undefined]], when);
+    } finally {
+      finishRead.resolve();
+      await reading;
+    }
+  }
+});
+
+void test("Windows session sync recognizes an uppercase Herdr echo and restores the agent name", async () => {
+  const { state, list, herdr } = pane(true, true);
+  const conversation = SECOND.toUpperCase();
+  herdr.name = "gem";
+  state.savedId = conversation;
+  state.held = { conversation };
+  assert.ok((await list()).includes(`report ${conversation}`));
+  assert.equal(state.listed, conversation);
+  assert.equal(herdr.name, "gem");
+  assert.ok(!(await list()).includes(`report ${conversation}`));
 });
 
 void test("Windows session sync shares five lists across failures until a change refills them", async () => {

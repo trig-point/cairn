@@ -857,7 +857,7 @@ public static class CairnPresenceFiles {
   const uint ReadAttributes = 0x80, ShareReadWriteDelete = 7, OpenExisting = 3, OpenReparsePoint = 0x00200000;
   const uint GenericRead = 0x80000000, FileTypeDisk = 1, QueryLimitedInformation = 0x1000;
   const int FileProcessIdsUsingFileInformation = 47, LockViolation = 33, HandleEof = 38;
-  const int FileNotFound = 2, PathNotFound = 3;
+  const int FileNotFound = 2, PathNotFound = 3, AccessDenied = 5, SharingViolation = 32;
 
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
@@ -885,7 +885,7 @@ public static class CairnPresenceFiles {
     if (file.IsInvalid) {
       int error = Marshal.GetLastWin32Error();
       file.Dispose();
-      if (error == FileNotFound || error == PathNotFound) return null;
+      if (error == FileNotFound || error == PathNotFound || error == AccessDenied || error == SharingViolation) return null;
       throw new Win32Exception(error);
     }
     return file;

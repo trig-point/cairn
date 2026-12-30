@@ -152,6 +152,7 @@ export class GeminiSessionSync {
   private readonly unread = new Set<string>();
   /** Outlasts its agy, for a write that comes after the quit. */
   private readonly last = new Map<string, string | null>();
+  private readonly lastWindows = new Map<string, Readonly<{ conversation: string; startedAtMs: number; pid: number }>>();
   private folder: string | undefined;
   private summaries: string | undefined;
   private running: Promise<void> | undefined;
@@ -200,11 +201,13 @@ export class GeminiSessionSync {
   }
 
   /** A queued rotation can outlive the process whose conversation it records. */
-  public holdForRotation(terminalId: string, launch: Pick<GeminiForeground, "pid" | "startedAtMs">): () => string | undefined {
+  public holdForRotation(terminalId: string, launch: Pick<GeminiForeground, "pid" | "startedAtMs">, fromConversation: string): () => string | undefined {
     const epoch = this.epoch;
+    const from = fromConversation.toLowerCase();
     const current = () => {
-      const reading = this.readingFor(terminalId, launch.pid);
-      return typeof reading === "object" && reading.startedAtMs === launch.startedAtMs ? reading.conversation : undefined;
+      const reading = this.lastWindows.get(terminalId);
+      if (reading?.pid !== launch.pid || reading.startedAtMs !== launch.startedAtMs) return undefined;
+      return reading.conversation.toLowerCase() === from ? undefined : reading.conversation;
     };
     const confirmed = current();
     return () => epoch === this.epoch ? current() ?? confirmed : undefined;
@@ -248,6 +251,7 @@ export class GeminiSessionSync {
     this.held.clear();
     this.unread.clear();
     this.last.clear();
+    this.lastWindows.clear();
     this.started.clear();
     this.diagnosed.clear();
     this.remembered.clear();
@@ -426,6 +430,7 @@ export class GeminiSessionSync {
     }
     const { conversation, startedAtMs } = lock;
     const pane = { ...read, startedAtMs };
+    this.lastWindows.set(terminalId, { conversation, startedAtMs, pid });
     this.hold(terminalId, conversation);
     this.started.set(terminalId, { conversation, atMs: startedAtMs, pid });
     try { return await this.writeWindowsConversation(pane, conversation, state, epoch); }

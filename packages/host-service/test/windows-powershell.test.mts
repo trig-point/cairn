@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -96,24 +96,28 @@ void test("a boot probe that runs out of time is run once more and the answer is
 
 const windowsOnly = { skip: process.platform !== "win32", timeout: ceiling };
 
-void test("Windows presence returns one row and one lock path for a real byte-zero locker", windowsOnly, async context => {
-  const folder = mkdtempSync(join(tmpdir(), "cairn-presence-"));
-  const lock = join(folder, "conversation.lock");
-  writeFileSync(lock, "");
-  const script = `
+function presenceFileSession(lock: string) {
+  return powershell.openScriptSession("test-presence-file", `
 $handle = $null
 try {
   while ($null -ne ($line = [Console]::ReadLine())) {
     $request = ConvertFrom-Json $line
     $requestId = $request.id
-    $handle = [IO.File]::Open(${powershell.quote(lock)}, 'Open', 'ReadWrite', 'ReadWrite, Delete')
+    $sharing = if ($request.denySharing) { 'None' } else { 'ReadWrite, Delete' }
+    $handle = [IO.File]::Open(${powershell.quote(lock)}, 'Open', 'ReadWrite', $sharing)
     if ($request.exclusive) { $handle.Lock(0, 1) }
     Emit @{ pid = $PID; started = (Get-Process -Id $PID).StartTime.ToUniversalTime().ToString('o'); nativeBits = [IntPtr]::Size * 8 }
   }
 } finally { if ($null -ne $handle) { $handle.Dispose() } }
-`;
-  const holder = powershell.openScriptSession("test-presence-locker", script);
-  const opener = powershell.openScriptSession("test-presence-opener", script);
+`);
+}
+
+void test("Windows presence returns one row and one lock path for a real byte-zero locker", windowsOnly, async context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-presence-"));
+  const lock = join(folder, "conversation.lock");
+  writeFileSync(lock, "");
+  const holder = presenceFileSession(lock);
+  const opener = presenceFileSession(lock);
   try {
     const locked = await holder.request({ exclusive: true }, context.signal);
     assert.ok("answer" in locked && !("failure" in locked), JSON.stringify(locked));
@@ -131,6 +135,30 @@ try {
     assert.deepEqual(await read(), { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
   } finally {
     await Promise.all([holder.close(), opener.close()]);
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+void test("Windows presence keeps readable locks when another file refuses sharing", windowsOnly, async context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-presence-"));
+  const lock = join(folder, "conversation.lock");
+  const blocked = join(folder, "blocked.lock");
+  writeFileSync(lock, "");
+  writeFileSync(blocked, "");
+  const holder = presenceFileSession(lock);
+  const blocker = presenceFileSession(blocked);
+  try {
+    const locked = await holder.request({ exclusive: true }, context.signal);
+    assert.ok("answer" in locked && !("failure" in locked), JSON.stringify(locked));
+    const denied = await blocker.request({ denySharing: true }, context.signal);
+    assert.ok("answer" in denied && !("failure" in denied), JSON.stringify(denied));
+    const { pid, started } = locked.answer;
+    assert.ok(typeof pid === "number");
+    assert.throws(() => readFileSync(blocked), { code: "EBUSY" });
+    assert.deepEqual(await powershell.readWindowsPresence([pid], folder, ".lock", ceiling, context.signal),
+      { answer: { rows: [{ Pid: pid, Started: started, Paths: [lock] }] } });
+  } finally {
+    await Promise.all([holder.close(), blocker.close()]);
     rmSync(folder, { recursive: true, force: true });
   }
 });

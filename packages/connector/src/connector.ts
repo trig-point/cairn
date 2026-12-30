@@ -2710,7 +2710,7 @@ export class FleetConnector {
     if (stamped.sessionRotations.length > 0) {
       processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
         heldNow: process.platform === "win32"
-          ? this.geminiSessions?.holdForRotation(rotation.launchTerminalId, rotation.launchProcess) ?? (() => undefined)
+          ? this.geminiSessions?.holdForRotation(rotation.launchTerminalId, rotation.launchProcess, rotation.fromTuple.value) ?? (() => undefined)
           : () => this.geminiSessions?.lastHeld(rotation.launchTerminalId),
       })));
     }
