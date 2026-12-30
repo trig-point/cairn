@@ -24,6 +24,10 @@
       "types": "./dist/corpus/windows-publish-privacy.d.ts",
       "import": "./dist/corpus/windows-publish-privacy.js"
     },
+    "./corpus-approval": {
+      "types": "./dist/corpus/approval-writer.d.ts",
+      "import": "./dist/corpus/approval-writer.js"
+    },
     "./yo-adapter": {
       "types": "./dist/yo-adapter/setup.d.ts",
       "import": "./dist/yo-adapter/setup.js"

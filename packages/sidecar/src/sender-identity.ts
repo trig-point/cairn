@@ -17,7 +17,7 @@ import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 import { isLiveOperator } from "./access/index.ts";
 import { occurrenceLeaseKey } from "./lease/index.ts";
 import type { AttributedAgentStateMessage } from "./feed/types.ts";
-import type { DirectorDesignation } from "./operator-asks.ts";
+import type { DirectorChange, DirectorDesignation } from "./operator-asks.ts";
 import type { ReportPrompts } from "./router/report-prompts.ts";
 import type { RouterDispositionTable, RouterHandlerContext } from "./router/router.ts";
 import { medianOf } from "./tracked-work-review-tokens.ts";
@@ -349,6 +349,13 @@ export class SenderIdentityStore {
     return undefined;
   }
 
+  public isDesignatedDirector(refs: readonly AgentRoleRef[]): boolean {
+    const designated = this.#readDesignatedDirector?.();
+    if (designated === null || designated === undefined) return false;
+    const designatedKey = refKeyOf(designated.ref);
+    return refs.some(ref => refKeyOf(ref) === designatedKey);
+  }
+
   /** The operator's write. A director's role under the agent's other ref goes with it. */
   public setRole(ref: AgentRoleRef, role: AgentRole, otherRef?: AgentRoleRef): AgentRoleEntry {
     return this.setRoleWithPrevious(ref, role, otherRef).entry;
@@ -360,19 +367,22 @@ export class SenderIdentityStore {
     refs: readonly [AgentRoleRef, ...AgentRoleRef[]];
     previousRole: AgentRole | undefined;
     effectiveRole: AgentRole | undefined;
+    wasDesignatedDirector: boolean;
   }> {
     const updatedAt = new Date(this.#nowMs()).toISOString();
     const refs = fleetOrderRefs(ref, otherRef);
     const db = this.#store();
     let previousRole: AgentRole | undefined;
     let effectiveRole: AgentRole | undefined;
+    let wasDesignatedDirector = false;
     inTransaction(db, () => {
       previousRole = this.effectiveStoredRole(refs);
+      wasDesignatedDirector = this.isDesignatedDirector(refs);
       this.#upsertRole(ref, role, updatedAt, null);
       if (otherRef !== undefined) this.#dropDirectorRole(otherRef);
       effectiveRole = this.effectiveStoredRole(refs);
     });
-    return { entry: { ref, role, updatedAt }, refs, previousRole, effectiveRole };
+    return { entry: { ref, role, updatedAt }, refs, previousRole, effectiveRole, wasDesignatedDirector };
   }
 
   public clearRole(ref: AgentRoleRef, otherRef?: AgentRoleRef): boolean {
@@ -942,11 +952,13 @@ export type RoleChangeEvent = Readonly<{
   previousRole: AgentRole | undefined;
   effectiveRole: AgentRole | undefined;
   explicitChoice: boolean;
+  wasDesignatedDirector?: boolean | undefined;
   agent?: AttributedAgentStateMessage | undefined;
 }>;
 
 export type RoleGuideNotifier = Readonly<{
   onRoleChanged(event: RoleChangeEvent): void;
+  onDirectorChanged(change: DirectorChange): void;
   recordBriefGuideDelivered(nodeId: string, occurrenceId: string, role: AgentRole): void;
 }>;
 
@@ -960,6 +972,20 @@ function addCappedKey(entries: Set<string>, key: string): void {
     if (oldest === undefined) break;
     entries.delete(oldest);
   }
+}
+
+function setCappedEntry<Value>(entries: Map<string, Value>, key: string, value: Value): void {
+  entries.delete(key);
+  entries.set(key, value);
+  while (entries.size > MAX_UNDELIVERED_NOTICES) {
+    const oldest = entries.keys().next().value;
+    if (oldest === undefined) break;
+    entries.delete(oldest);
+  }
+}
+
+function undeliveredKey(ref: AgentRoleRef, role: AgentRole): string {
+  return JSON.stringify([refKeyOf(ref), role]);
 }
 
 function briefGuideKey(nodeId: string, occurrenceId: string, role: AgentRole): string {
@@ -977,100 +1003,185 @@ function resolveRunningAgent(
   return undefined;
 }
 
+function explicitSavedRole(
+  identities: Pick<SenderIdentityStore, "roleForRef">,
+  refs: readonly AgentRoleRef[],
+): AgentRole | undefined {
+  for (const ref of refs) {
+    const role = identities.roleForRef(ref, { explicitOnly: true });
+    if (role !== undefined) return role;
+  }
+  return undefined;
+}
+
+function resolveLiveRefs(
+  identities: Pick<SenderIdentityStore, "alternateRef">,
+  roster: readonly AttributedAgentStateMessage[],
+  refs: readonly [AgentRoleRef, ...AgentRoleRef[]],
+): readonly [AgentRoleRef, ...AgentRoleRef[]] {
+  const alternate = identities.alternateRef(refs[0], roster);
+  if (alternate === undefined || refs.some(ref => refKeyOf(ref) === refKeyOf(alternate))) return refs;
+  return fleetOrderRefs(refs[0], alternate);
+}
+
 /**
- * Sends one role-guide notice when a saved role moves to a guided role, and retries on a later
- * explicit pick of that role if the previous notice did not arrive.
+ * Sends one role-guide notice when a saved role or director naming moves to a guided role,
+ * avoids queueing a duplicate while one waits, and retries on an explicit pick after failure.
  */
 export function createRoleGuideNotifier(options: Readonly<{
-  identities: Pick<SenderIdentityStore, "effectiveStoredRole">;
+  identities: Pick<SenderIdentityStore, "effectiveStoredRole" | "alternateRef" | "roleForRef" | "isDesignatedDirector">;
   roster: () => readonly AttributedAgentStateMessage[];
   reports: Pick<ReportPrompts, "submitNotice">;
   diagnostics: (message: string) => void;
 }>): RoleGuideNotifier {
   const undelivered = new Set<string>();
+  const pending = new Set<string>();
   const briefGuides = new Set<string>();
+  const lastWrittenRole = new Map<string, AgentRole>();
   const markUndelivered = (keys: readonly string[]): void => {
     for (const key of keys) addCappedKey(undelivered, key);
   };
   const clearUndelivered = (keys: readonly string[]): void => {
     for (const key of keys) undelivered.delete(key);
   };
+  const recordWrittenRole = (refs: readonly [AgentRoleRef, ...AgentRoleRef[]], role: AgentRole): void => {
+    for (const ref of resolveLiveRefs(options.identities, options.roster(), refs)) {
+      setCappedEntry(lastWrittenRole, refKeyOf(ref), role);
+    }
+  };
+  const roleStillMatches = (refs: readonly [AgentRoleRef, ...AgentRoleRef[]], targetRole: AgentRole): boolean => {
+    const liveRefs = resolveLiveRefs(options.identities, options.roster(), refs);
+    // A director line stays valid whenever the agent is either named director or has role Director saved.
+    if (targetRole === "director") {
+      return options.identities.isDesignatedDirector(liveRefs) || options.identities.effectiveStoredRole(liveRefs) === "director";
+    }
+    return options.identities.effectiveStoredRole(liveRefs) === targetRole;
+  };
+  const queueNotice = (
+    resolved: AttributedAgentStateMessage,
+    sessionId: string,
+    targetRole: AgentRole,
+    refs: readonly [AgentRoleRef, ...AgentRoleRef[]],
+    keys: readonly string[],
+    occurrenceKey: string,
+  ): void => {
+    const { agentName, name, paneId } = resolved.message;
+    const resolvedName = realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId });
+    const text = roleGuideLine(targetRole, { name: resolvedName, nodeId: resolved.nodeId });
+    if (text === undefined) return;
+    const agentLabel = resolvedName ?? paneId;
+    const stillHasRole = (): boolean => {
+      try {
+        return roleStillMatches(refs, targetRole);
+      } catch (error: unknown) {
+        const detail = error instanceof Error ? error.message : String(error);
+        options.diagnostics(`Role guide notice could not re-read role for ${agentLabel} on ${resolved.nodeId}: ${detail}`);
+        return true;
+      }
+    };
+    if (targetRole === "director" && !stillHasRole()) {
+      clearUndelivered(keys);
+      options.diagnostics(`Role guide notice for ${targetRole} (${agentLabel} on ${resolved.nodeId}) not sent: director role or naming moved on.`);
+      return;
+    }
+    pending.add(occurrenceKey);
+    let delivered = false;
+    options.reports.submitNotice(
+      { nodeId: resolved.nodeId, sessionId, occurrenceId: resolved.message.occurrenceId },
+      text,
+      {
+        wanted: stillHasRole,
+        written: () => {
+          delivered = true;
+          pending.delete(occurrenceKey);
+          clearUndelivered(keys);
+          recordWrittenRole(refs, targetRole);
+        },
+        settled: (outcome) => {
+          pending.delete(occurrenceKey);
+          if (outcome === "written" || delivered) {
+            clearUndelivered(keys);
+            recordWrittenRole(refs, targetRole);
+            return;
+          }
+          if (!stillHasRole()) {
+            clearUndelivered(keys);
+            if (targetRole === "director") {
+              options.diagnostics(`Role guide notice for ${targetRole} (${agentLabel} on ${resolved.nodeId}) not sent: director role or naming moved on.`);
+            }
+            return;
+          }
+          // A retired occurrence's late failure must not arm a retry while a replacement occurrence already waits.
+          const live = resolveRunningAgent(options.roster(), refs);
+          if (live !== undefined && live.message.occurrenceId !== resolved.message.occurrenceId
+            && pending.has(briefGuideKey(live.nodeId, live.message.occurrenceId, targetRole))) {
+            return;
+          }
+          markUndelivered(keys);
+          const detail = outcome === "possibly-written" ? "delivery could not be confirmed" : "notice was not written";
+          options.diagnostics(`Role guide notice for ${targetRole} (${agentLabel} on ${resolved.nodeId}) did not arrive: ${detail}.`);
+        },
+      },
+    );
+  };
+  const onRoleChanged: RoleGuideNotifier["onRoleChanged"] = (event) => {
+    let retryKeys: readonly string[] | undefined;
+    let activePendingKey: string | undefined;
+    try {
+      const guide = roleGuide(event.effectiveRole);
+      if (guide === undefined || event.effectiveRole === undefined) return;
+      const targetRole = event.effectiveRole;
+      const keys = event.refs.map(ref => undeliveredKey(ref, targetRole));
+      const lastRole = event.refs.map(ref => lastWrittenRole.get(refKeyOf(ref))).find(role => role !== undefined);
+      // Suppress a duplicate Director line for an already-named director unless Orchestrator was the last guide written.
+      const alreadyDesignatedDirector = targetRole === "director" && event.wasDesignatedDirector === true && lastRole !== "orchestrator";
+      const changed = !alreadyDesignatedDirector && event.previousRole !== targetRole;
+      const retryAfterFailure = event.explicitChoice && keys.some(key => undelivered.has(key));
+      if (!changed && !retryAfterFailure) return;
+      retryKeys = keys;
+      const resolved = event.agent ?? resolveRunningAgent(options.roster(), event.refs);
+      if (resolved === undefined) {
+        clearUndelivered(keys);
+        markUndelivered(keys);
+        options.diagnostics(`Role guide notice for ${targetRole} on ${event.refs[0].node} not sent: agent is not running.`);
+        return;
+      }
+      const occurrenceKey = briefGuideKey(resolved.nodeId, resolved.message.occurrenceId, targetRole);
+      if (pending.has(occurrenceKey)) return;
+      clearUndelivered(keys);
+      // Silent only when this host saw a brief with this role's guide line arrive at this running agent.
+      if (!retryAfterFailure && event.previousRole === undefined && briefGuides.has(occurrenceKey)) return;
+      if (resolved.message.sessionId === null) {
+        markUndelivered(keys);
+        options.diagnostics(`Role guide notice for ${targetRole} on ${resolved.nodeId} not sent: agent has no session yet.`);
+        return;
+      }
+      activePendingKey = occurrenceKey;
+      queueNotice(resolved, resolved.message.sessionId, targetRole, event.refs, keys, occurrenceKey);
+    } catch (error: unknown) {
+      if (activePendingKey !== undefined) pending.delete(activePendingKey);
+      if (retryKeys !== undefined) markUndelivered(retryKeys);
+      const detail = error instanceof Error ? error.message : String(error);
+      options.diagnostics(`Role guide notice failed: ${detail}`);
+    }
+  };
   return {
     recordBriefGuideDelivered(nodeId, occurrenceId, role) {
       addCappedKey(briefGuides, briefGuideKey(nodeId, occurrenceId, role));
     },
-    onRoleChanged(event) {
-      let retryKeys: readonly string[] | undefined;
+    onRoleChanged,
+    onDirectorChanged({ previous, current }) {
       try {
-        const keys = event.refs.map(refKeyOf);
-        const guide = roleGuide(event.effectiveRole);
-        if (guide === undefined || event.effectiveRole === undefined) {
-          clearUndelivered(keys);
-          return;
-        }
-        const targetRole = event.effectiveRole;
-        const changed = event.previousRole !== targetRole;
-        const retryAfterFailure = event.explicitChoice && keys.some(key => undelivered.has(key));
-        if (!changed && !retryAfterFailure) return;
-        clearUndelivered(keys);
-        retryKeys = keys;
-        const resolved = event.agent ?? resolveRunningAgent(options.roster(), event.refs);
-        if (resolved === undefined) {
-          markUndelivered(keys);
-          options.diagnostics(`Role guide notice for ${targetRole} on ${event.refs[0].node} not sent: agent is not running.`);
-          return;
-        }
-        // Silent only when this host saw a brief with this role's guide line arrive at this running agent.
-        if (!retryAfterFailure && event.previousRole === undefined
-          && briefGuides.has(briefGuideKey(resolved.nodeId, resolved.message.occurrenceId, targetRole))) {
-          return;
-        }
-        if (resolved.message.sessionId === null) {
-          markUndelivered(keys);
-          options.diagnostics(`Role guide notice for ${targetRole} on ${resolved.nodeId} not sent: agent has no session yet.`);
-          return;
-        }
-        const { agentName, name, paneId } = resolved.message;
-        const resolvedName = realAgentName(agentName === undefined ? { name, paneId } : { agentName, name, paneId });
-        const text = roleGuideLine(targetRole, { name: resolvedName, nodeId: resolved.nodeId });
-        if (text === undefined) return;
-        const agentLabel = resolvedName ?? paneId;
-        const stillHasRole = (): boolean => {
-          try {
-            return options.identities.effectiveStoredRole(event.refs) === targetRole;
-          } catch (error: unknown) {
-            const detail = error instanceof Error ? error.message : String(error);
-            options.diagnostics(`Role guide notice could not re-read role for ${agentLabel} on ${resolved.nodeId}: ${detail}`);
-            return true;
-          }
-        };
-        let delivered = false;
-        options.reports.submitNotice(
-          { nodeId: resolved.nodeId, sessionId: resolved.message.sessionId, occurrenceId: resolved.message.occurrenceId },
-          text,
-          {
-            wanted: stillHasRole,
-            written: () => {
-              delivered = true;
-              clearUndelivered(keys);
-            },
-            settled: (outcome) => {
-              if (outcome === "written" || delivered) {
-                clearUndelivered(keys);
-                return;
-              }
-              if (!stillHasRole()) {
-                clearUndelivered(keys);
-                return;
-              }
-              markUndelivered(keys);
-              const detail = outcome === "possibly-written" ? "delivery could not be confirmed" : "notice was not written";
-              options.diagnostics(`Role guide notice for ${targetRole} (${agentLabel} on ${resolved.nodeId}) did not arrive: ${detail}.`);
-            },
-          },
-        );
+        const otherRef = options.identities.alternateRef(current.ref, options.roster());
+        const refs = fleetOrderRefs(current.ref, otherRef);
+        const previousKey = previous === null ? undefined : refKeyOf(previous.ref);
+        const wasNamedDirector = previousKey !== undefined && refs.some(ref => refKeyOf(ref) === previousKey);
+        // Never use effectiveStoredRole here: the new designation is already written and would hide the transition.
+        const savedRole = explicitSavedRole(options.identities, refs);
+        const previousRole: AgentRole | undefined = wasNamedDirector || savedRole === "director" ? "director" : savedRole;
+        onRoleChanged({ refs, previousRole, effectiveRole: "director", explicitChoice: true });
       } catch (error: unknown) {
-        if (retryKeys !== undefined) markUndelivered(retryKeys);
+        markUndelivered([undeliveredKey(current.ref, "director")]);
         const detail = error instanceof Error ? error.message : String(error);
         options.diagnostics(`Role guide notice failed: ${detail}`);
       }
@@ -1101,7 +1212,13 @@ export function createAgentRolesDisposition(store: SenderIdentityStore,
         if (operation.action === "set") {
           const otherRef = store.alternateRef(operation.ref, roster());
           const saved = store.setRoleWithPrevious(operation.ref, operation.role, otherRef);
-          roleChange = { refs: saved.refs, previousRole: saved.previousRole, effectiveRole: saved.effectiveRole, explicitChoice: true };
+          roleChange = {
+            refs: saved.refs,
+            previousRole: saved.previousRole,
+            effectiveRole: saved.effectiveRole,
+            explicitChoice: true,
+            wasDesignatedDirector: saved.wasDesignatedDirector,
+          };
         } else if (operation.action === "clear") {
           const otherRef = store.alternateRef(operation.ref, roster());
           store.clearRole(operation.ref, otherRef);

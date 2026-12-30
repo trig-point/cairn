@@ -151,7 +151,7 @@
       "kind": "program",
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
-      "description": "The host server serves the page, routes actions, holds leases and stores lane model settings.",
+      "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
       "details": "It starts only on the host the operator's record names. One port serves the web build, /healthz and the browser WebSocket, checking origin and Access or a token; another takes uplinks. It keeps machines and revocations, routes spawns, prompts and keys, hands out the typing lease, relays the corpus. It reads Linear and GitHub for Tracked Work, repository maps, the host's herdr for agents, and agent-config master to judge each machine's copy, but never changes a pane itself. On the operator's Run or Update, a connector runs the command in a new terminal and closes it, never mid-update.",
       "parent": "cairn",
       "libraries": [
@@ -749,7 +749,7 @@
       "kind": "part",
       "name": "Corpus routes",
       "technology": "TypeScript",
-      "description": "Reads the corpus for the browser and routes member reads and writes to the host.",
+      "description": "Reads documents for the page, routes member operations and saves the approval setting on hosts without Access.",
       "details": "The corpus is a folder of documents on the host. This part reads that folder for the browser: it opens a document, reports status, lists folders and pages through listings, and refuses paths that leave the folder. A member machine cannot read the folder itself, so its read requests, knowledge reads included, are sent over the uplink to the host's connector to be answered, with a cap per machine and a deadline. A knowledge read is refused when the host's connector cannot answer it. Member writes go the same way, to the host's connector, stamped with the member's machine name.",
       "parent": "sidecar",
       "pointers": [
@@ -764,6 +764,10 @@
         {
           "path": "packages/sidecar/src/corpus-write/index.ts",
           "symbol": "export class CorpusWriteHandler {"
+        },
+        {
+          "path": "packages/sidecar/src/corpus-approval/index.ts",
+          "symbol": "export class CorpusApprovalHandler {"
         }
       ]
     },
@@ -1318,11 +1322,19 @@
       "from": "sidecar-router",
       "to": "sidecar-input",
       "kind": "call",
-      "label": "session.input, session.prompt",
+      "label": "session.input, session.prompt, role and director notices",
       "pointers": [
         {
           "path": "packages/sidecar/src/compose.ts",
           "symbol": "const inputHandler = new SessionInputHandler("
+        },
+        {
+          "path": "packages/sidecar/src/sender-identity.ts",
+          "symbol": "export function createRoleGuideNotifier("
+        },
+        {
+          "path": "packages/sidecar/src/operator-asks.ts",
+          "symbol": "function handleDirector("
         }
       ]
     },
@@ -1331,7 +1343,7 @@
       "from": "sidecar-router",
       "to": "sidecar-corpus",
       "kind": "call",
-      "label": "Corpus reads for the page",
+      "label": "Corpus reads and approval settings for the page",
       "pointers": [
         {
           "path": "packages/sidecar/src/compose.ts",

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer, IncomingMessage } from "node:http";
 import { text } from "node:stream/consumers";
 import { inspect, isDeepStrictEqual } from "node:util";
@@ -15,7 +15,7 @@ import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APPROVE_REVIEW_ROUND, DEFAULT_LANE_MODEL_SETTINGS, REPORT_QUEUED_CAPABILITY, TRACKED_WORK_SLICES_CAPABILITY, LEASE_RENEW_CAPABILITY, JOIN_ANSWER_CAPABILITY, JOIN_REQUESTS_CAPABILITY, laneModelSettingsAnswerSchema, machineUpdateOutcome, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH, SIDECAR_TOKEN_SUBPROTOCOL_PREFIX, type ClientMessage, type ServerMessage, UPDATE_RUNNING_CLOSE } from "@cairn/contract";
 import { CONNECTOR_CLOSE_REVOKED_CODE, CONNECTOR_PROTOCOL_VERSION, CONNECTOR_PROTOCOL_VERSION_MIN, PROVIDER_USAGE_VERSION, PROVIDER_USAGE_FRAME, decodeSocketText, decodeUsageSnapshot, LANE_MESSAGE_TYPES, LANE_PROFILE_SUBPROTOCOL, machineSubprotocols, serializeFrame, type ConnectorActionReplyFrame, type ConnectorActionRequestFrame, type HarnessReport, type RawAgentSnapshot } from "@cairn/contract/fleet";
-import { configSchema, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
+import { configSchema, resolveConfigFilePath, resolveFleetStatePath, SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { roleGuideLine } from "@cairn/contract/guides";
 import { shortHostname } from "@cairn/corpus-core/corpus-write-guard";
 import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
@@ -405,6 +405,74 @@ async function openBrowser(world: World, accessAssertion?: string, programProtoc
   });
   return { socket, messages, hello };
 }
+
+void test("the composed host writes approval only while it is canonical and Access is absent",
+  { skip: process.platform === "win32", timeout: TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-approval-compose-")));
+    context.after(() => rm(root, { recursive: true, force: true }));
+    const socketPath = daemonSocketPath(root);
+    const daemon = new CompositionFeedServer(socketPath, { agents: [] });
+    await daemon.ready();
+    context.after(() => daemon.close());
+    const corpus = join(root, "corpus");
+    const environment = { HOME: root, XDG_STATE_HOME: join(root, "state"), AIDB_CORPUS_CONFIG: join(root, "publisher.json") };
+    const managed = resolveConfigFilePath(environment);
+    await mkdir(dirname(managed), { recursive: true });
+    await mkdir(corpus);
+    await writeFile(environment.AIDB_CORPUS_CONFIG, JSON.stringify({
+      corpusHome: join(root, "snapshots"), canonical: { host: shortHostname(), authoringRoot: corpus },
+      fetchIntervalMinutes: 5, freshnessWindowMinutes: 15,
+    }), { mode: 0o600 });
+    const base = laneConfig(socketPath, join(root, "fleet.json"), join(root, "lane.json"), join(root, "other.json"));
+    const nodeId = base.daemon.nodeId;
+    const token = randomUUID();
+    const configFor = (canonicalNodeId: string) => ({
+      ...base, corpus: { ...base.corpus, canonicalNodeId, authoringRoot: corpus },
+      sidecar: { ...base.sidecar, fleet: undefined, authToken: token },
+    });
+    const start = async (canonicalNodeId: string) => {
+      const input = configFor(canonicalNodeId);
+      await writeFile(managed, JSON.stringify(input), { mode: 0o600 });
+      const sidecar = await composeSidecar(configSchema.parse(input), { stateEnvironment: environment, onDiagnostic: () => undefined });
+      context.after(() => sidecar.close());
+      const socket = await openLocalPage(sidecar.address.port, token);
+      context.after(() => socket.terminate());
+      const messages: ServerMessage[] = [];
+      socket.on("message", (data: RawData) => messages.push(JSON.parse(decodeSocketText(data)) as ServerMessage));
+      await runClientHello(socket, { requestId: "approval-hello", protocolVersions: { min: PROTOCOL_VERSION_MIN, max: PROTOCOL_VERSION_MAX },
+        capabilities: [], timeoutMilliseconds: TEST_HANG_CEILING_MILLISECONDS });
+      socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "approval-feed" }));
+      return { socket, messages };
+    };
+    const request = async (browser: Awaited<ReturnType<typeof start>>, message: Extract<ClientMessage, { type: "corpus.approval" }>) => {
+      const reply = () => browser.messages.find((frame) => frame.type === "corpus.approval.result" && frame.requestId === message.requestId);
+      browser.socket.send(JSON.stringify(message));
+      await waitFor(() => reply() !== undefined, message.requestId);
+      const received = reply();
+      assert.ok(received?.type === "corpus.approval.result");
+      return received.result;
+    };
+    const remote = await start(OTHER_NODE_ID);
+    assert.deepEqual(await request(remote, { type: "corpus.approval", requestId: "remote-approval",
+      nodeId: OTHER_NODE_ID, controlEpoch: randomUUID(), request: { op: "read" } }), { outcome: "operator-session-required" });
+    const local = await start(nodeId);
+    const status = () => local.messages.find((frame) => frame.type === "agent.feed.status" && frame.nodeId === nodeId && frame.status === "feed-available");
+    await waitFor(() => status() !== undefined, "host feed");
+    const hostStatus = status();
+    assert.ok(hostStatus !== undefined && "corpusApprovalEpoch" in hostStatus);
+    const controlEpoch = hostStatus.corpusApprovalEpoch;
+    assert.ok(typeof controlEpoch === "string" && controlEpoch.length > 0);
+    const read = await request(local, { type: "corpus.approval", requestId: "local-approval", nodeId, controlEpoch, request: { op: "read" } });
+    assert.equal(read.outcome, "state");
+    const input = configFor(nodeId);
+    const withAccess = { ...input, sidecar: { ...input.sidecar, access: { teamDomain: ACCESS_TEAM_DOMAIN, audienceTag: ACCESS_AUDIENCE_TAG } } };
+    for (const [requestId, changed] of [["access-added", withAccess], ["canonical-moved", configFor(OTHER_NODE_ID)]] as const) {
+      await writeFile(managed, JSON.stringify(changed), { mode: 0o600 });
+      assert.deepEqual(await request(local, { type: "corpus.approval", requestId, nodeId, controlEpoch,
+        request: { op: "save", saveId: randomUUID(), rootId: read.rootId, approvalRequired: false } }),
+        { outcome: "refused", reason: "Host is no longer the canonical approval writer" });
+    }
+  });
 
 void test("a host naming a gateway machine secures the model-gateway folder under its injected state home, not the process one", async (context) => {
   const processStateHome = await mkdtemp(join(tmpdir(), "cairn-compose-process-state-"));
@@ -1117,7 +1185,11 @@ void test("the operator answer to an inbox escalation is sent to the director's 
   const escalated = await exchange(lane, { type: "director.inbox.request", requestId: "escalate", paneId: PANE_ID,
     operation: { action: "escalate", id } });
   assert.ok(escalated?.type === "director.inbox.result" && escalated.result.kind === "entry" && escalated.result.entry.askId);
-  assert.equal(world.actionRequests.filter(frame => frame.action === "agent.prompt").length, 0);
+  const directorGuide = roleGuideLine("director", { name: "lane-target", nodeId: LANE_NODE_ID })!;
+  const answerPrompts = () => world.actionRequests
+    .filter(frame => frame.action === "agent.prompt")
+    .filter(frame => !frame.payload.text.includes(directorGuide));
+  assert.equal(answerPrompts().length, 0);
   const opened = await exchange(browser, { type: "operator.ask.request", requestId: "open-ask", operation: { action: "get", id: escalated.result.entry.askId } });
   assert.ok(opened?.type === "operator.ask.result" && opened.result.kind === "detail");
   const { ask } = opened.result;
@@ -1125,7 +1197,7 @@ void test("the operator answer to an inbox escalation is sent to the director's 
     operation: { action: "answer", id: ask.id, updatedAt: ask.updatedAt, answer: "Ship" } });
   assert.ok(answered?.type === "operator.ask.result" && answered.result.kind === "detail");
   assert.equal(answered.result.ask.delivery, "sending");
-  const prompt = () => world.actionRequests.find(frame => frame.action === "agent.prompt");
+  const prompt = () => answerPrompts()[0];
   await waitFor(() => prompt() !== undefined, "the director receives the answer prompt");
   assert.partialDeepStrictEqual(prompt(), { payload: {
     paneId: PANE_ID, expectedAgent: { sessionId: SESSION_ID, terminalId: "lane-target-terminal" },
@@ -2944,8 +3016,9 @@ void test("CAI-7412: a host that can't read who belongs to the fleet says so ins
     { type: "gateway.move.agents.result", requestId: "unread", result: { kind: "fleet-not-read" } });
 });
 
-void test("composed host delivers one orchestrator guide notice through ReportPrompts when a running agent becomes orchestrator", async (context) => {
-  const world = await startWorld(context, {}, { boundPrompt: true, trackedItem: true });
+void test("composed host delivers role guide notices through ReportPrompts for orchestrator changes and director naming", async (context) => {
+  const diagnostics: string[] = [];
+  const world = await startWorld(context, {}, { boundPrompt: true, trackedItem: true, diagnostics });
   const lane = await openLane(world);
   const browser = await openBrowser(world, await world.assertion(OPERATOR_EMAIL));
   lane.socket.send(serializeFrame({ type: "agent.feed.subscribe", requestId: "role-notice-feed" }));
@@ -2967,19 +3040,23 @@ void test("composed host delivers one orchestrator guide notice through ReportPr
   const dirTargetRow = rowOf("session-dir")!;
   assert.ok(directorRow.type === "agent.state" && dirTargetRow.type === "agent.state");
 
-  // Designate lane-target as director so it can invoke director.role.request.
-  const directorRef = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
-  assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-dir-role", operation: { action: "set", ref: directorRef, role: "director" } }))?.type, "agent.roles.snapshot");
-  const designated = await exchange(browser, { type: "operator.ask.request", requestId: "set-dir", operation: { action: "set-director", ref: directorRef, occurrenceId: directorRow.occurrenceId, expected: null } });
-  assert.ok(designated?.type === "operator.ask.result" && designated.result.kind === "director");
-
   const prompts = () => world.actionRequests.filter(frame => frame.action === "agent.prompt");
   const promptBody = (frame: ConnectorActionRequestFrame) => String(frame.payload.text).split("\n").slice(1).join("\n");
+
+  // 0. Designate lane-target as director without saving a role first: delivers the director guide line.
+  const directorRef = { kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) } as const;
+  const designated = await exchange(browser, { type: "operator.ask.request", requestId: "set-dir", operation: { action: "set-director", ref: directorRef, occurrenceId: directorRow.occurrenceId, expected: null } });
+  assert.ok(designated?.type === "operator.ask.result" && designated.result.kind === "director");
+  await waitFor(() => prompts().some(frame => frame.payload.paneId === PANE_ID), "director naming guide notice");
 
   // 1. Web menu promotes web-agent, repeats the same role, then cycles Lane -> Orchestrator on the same session queue.
   const webRef = { kind: "cairn", node: LANE_NODE_ID, value: webCairn } as const;
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
-  await waitFor(() => prompts().filter(frame => frame.payload.paneId === "pane-web").length === 1, "web menu orchestrator guide notice");
+  await waitFor(
+    () => prompts().filter(frame => frame.payload.paneId === "pane-web").length === 1
+      && diagnostics.some(line => line.startsWith("report delivered:") && line.includes("session session-web")),
+    "web menu orchestrator guide notice write receipt",
+  );
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-repeat", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-lane", operation: { action: "set", ref: webRef, role: "lane" } }))?.type, "agent.roles.snapshot");
   assert.equal((await exchange(browser, { type: "agent.roles.request", requestId: "set-web-again", operation: { action: "set", ref: webRef, role: "orchestrator" } }))?.type, "agent.roles.snapshot");
@@ -2997,10 +3074,15 @@ void test("composed host delivers one orchestrator guide notice through ReportPr
   assert.deepEqual(boardReply, { type: "tracked-work.orchestrator.saved", requestId: "board-set", itemId: "item-1" });
   await waitFor(() => prompts().some(frame => frame.payload.paneId === "pane-board"), "board orchestrator guide notice");
 
-  // Count after all notices settled: two at pane-web (proving the repeat emitted nothing), one at pane-dir, one at pane-board.
+  // Count after all notices settled: one director naming at PANE_ID, two at pane-web, one at pane-dir, one at pane-board.
   const sent = prompts();
+  assert.equal(sent.filter(frame => frame.payload.paneId === PANE_ID).length, 1);
   assert.equal(sent.filter(frame => frame.payload.paneId === "pane-web").length, 2);
-  assert.equal(sent.length, 4);
+  assert.equal(sent.length, 5);
+  const directorPrompt = sent.find(frame => frame.payload.paneId === PANE_ID);
+  assert.ok(directorPrompt !== undefined);
+  assert.equal(directorPrompt.nodeId, LANE_NODE_ID);
+  assert.equal(promptBody(directorPrompt), roleGuideLine("director", { name: "lane-target", nodeId: LANE_NODE_ID })!);
   for (const [paneId, agentName] of [["pane-web", "web-agent"], ["pane-dir", "dir-agent"], ["pane-board", "board-agent"]] as const) {
     const match = sent.find(frame => frame.payload.paneId === paneId);
     assert.ok(match !== undefined, paneId);
