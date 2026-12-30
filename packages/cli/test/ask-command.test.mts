@@ -124,7 +124,7 @@ void test("ask and answer posts return links and get finds the posted records", 
     output.mock.resetCalls();
     assert.equal(await runAskCommand(["--help"], undefined), 0);
     const help = String(output.mock.calls.at(-1)?.arguments[0]);
-    assert.deepEqual({ accepted, refused, help: /\[--pane <name-or-id>\][^\n]*\n {2}Answers go to --pane, or to HERDR_PANE_ID once Cairn confirms it\. With neither, the ask is alert-only\./u.test(help) },
+    assert.deepEqual({ accepted, refused, help: /\[--pane <name-or-id>\][^\n]*\n {2}Answers go to --pane, or to HERDR_PANE_ID once Cairn confirms it \(unconfirmed HERDR_PANE_ID fails\)\. With neither, the ask is alert-only\./u.test(help) },
       { accepted: [0, false, `https://host/operator-asks/${ask!.id}`], refused: [1, ["cairn ask: Upgrade the plane host to post alert-only asks"], 0], help: true });
   });
   await context.test("ask get prints decisionOutcome when the host returns one", async () => {

@@ -19,22 +19,32 @@ export type PaneCheck = (paneId: string) => Promise<PaneRefusal | undefined>;
 type Parents = Readonly<{
   pids: ReadonlySet<number>;
   cut?: unknown;
-  /** True on Windows when walking parents ended at a non-root PID that is no longer running. */
+  /** True on Windows when walking parents ended at an exited or PID-reused intermediate parent. */
   exitedParent?: boolean;
-  /** Live Windows processes from the same read, for proving console-tree ancestry. */
+  /** Live Windows processes from the same read, for proving shell start-time ordering. */
   rows?: readonly WindowsProcess[];
-  /** PIDs attached to this process's Windows console, when read alongside the process table. */
+  /** PIDs attached to this process's Windows console, read lazily when parent walking stops early. */
   consolePids?: ReadonlySet<number>;
-  /** Set when the Windows console query itself failed; only consulted if the parent walk needs fallback. */
+  /** Set when the Windows console query or parser failed; causes `pane-unchecked`. */
   consoleCut?: unknown;
 }>;
 type WindowsProcess = Readonly<{ pid: number; parent: number; started: string }>;
 
-function parentsScript(selfPid: number): string {
-  // The using line is spaced so the config guard does not read the namespace as a hostname.
-  return `try {
+const PARENTS_SCRIPT = `try {
   $rows = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate -ErrorAction Stop | ForEach-Object {
     @{ pid = [long]$_.ProcessId; parent = [long]$_.ParentProcessId; started = $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } })
+  Emit @{ status = 'read'; rows = $rows }
+} catch {
+  Emit @{ status = 'failed'; step = 'read-parents'; message = $_.Exception.Message }
+  exit 1
+}
+`;
+
+function consoleParentsScript(selfPid: number): string {
+  // The using line is spaced so the config guard does not read the namespace as a hostname.
+  // Reads console membership before Win32_Process so both come from the same fresh snapshot.
+  // Attaching resets control handlers, so Ctrl+C is ignored after attach and FreeConsole always runs in finally.
+  return `try {
   $consolePids = @()
   $consoleError = ''
   try {
@@ -42,30 +52,64 @@ function parentsScript(selfPid: number): string {
 using System;
 using System .Runtime .InteropServices;
 public static class CairnConsoleProcesses {
-  [DllImport("kernel32.dll", SetLastError = true)]
-  public static extern bool FreeConsole();
-  [DllImport("kernel32.dll", SetLastError = true)]
-  public static extern bool AttachConsole(uint dwProcessId);
-  [DllImport("kernel32.dll", SetLastError = true)]
-  public static extern uint GetConsoleProcessList(uint[] lpdwProcessList, uint dwProcessCount);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool FreeConsole();
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool AttachConsole(uint dwProcessId);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetConsoleCtrlHandler(IntPtr handler, bool add);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern uint GetConsoleProcessList(uint[] lpdwProcessList, uint dwProcessCount);
+  public static uint[] Read(uint selfPid, out int errorCode, out string errorStep) {
+    errorCode = 0;
+    errorStep = "";
+    FreeConsole();
+    if (!AttachConsole(selfPid)) {
+      errorCode = Marshal.GetLastWin32Error();
+      errorStep = "attach-console";
+      return new uint[0];
+    }
+    try {
+      SetConsoleCtrlHandler(IntPtr.Zero, true);
+      int size = 256;
+      for (int attempt = 0; attempt < 4; attempt++) {
+        uint[] buffer = new uint[size];
+        uint count = GetConsoleProcessList(buffer, (uint)size);
+        if (count == 0) {
+          errorCode = Marshal.GetLastWin32Error();
+          errorStep = "get-console-process-list";
+          return new uint[0];
+        }
+        if (count <= (uint)buffer.Length) {
+          uint[] result = new uint[count];
+          Array.Copy(buffer, result, (int)count);
+          return result;
+        }
+        if (count > 65536) {
+          errorCode = (int)count;
+          errorStep = "console-process-list-overflow";
+          return new uint[0];
+        }
+        size = (int)count + 64;
+      }
+      errorCode = 0;
+      errorStep = "console-process-list-overflow";
+      return new uint[0];
+    } finally {
+      FreeConsole();
+    }
+  }
 }
 '@
-    [void][CairnConsoleProcesses]::FreeConsole()
-    if ([CairnConsoleProcesses]::AttachConsole([uint32]${String(selfPid)})) {
-      $size = 256
-      $buffer = New-Object uint32[] $size
-      $count = [CairnConsoleProcesses]::GetConsoleProcessList($buffer, $size)
-      if ($count -gt $size) {
-        $buffer = New-Object uint32[] $count
-        $count = [CairnConsoleProcesses]::GetConsoleProcessList($buffer, $count)
-      }
-      if ($count -gt 0) {
-        $consolePids = @($buffer[0..([Math]::Min([int]$count, $buffer.Length) - 1)] | ForEach-Object { [long]$_ })
-      }
+    $errCode = 0
+    $errStep = ''
+    $list = [CairnConsoleProcesses]::Read([uint32]${String(selfPid)}, [ref]$errCode, [ref]$errStep)
+    if ($errStep -ne '') {
+      $consoleError = "$errStep ($errCode)"
+    } else {
+      $consolePids = @($list | ForEach-Object { [long]$_ })
     }
   } catch {
     $consoleError = $_.Exception.Message
   }
+  $rows = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate -ErrorAction Stop | ForEach-Object {
+    @{ pid = [long]$_.ProcessId; parent = [long]$_.ParentProcessId; started = $(if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().ToString('o') } else { '' }) } })
   Emit @{ status = 'read'; rows = $rows; consolePids = $consolePids; consoleError = $consoleError }
 } catch {
   Emit @{ status = 'failed'; step = 'read-parents'; message = $_.Exception.Message }
@@ -85,7 +129,7 @@ function windowsParentWalk(rows: readonly WindowsProcess[], self: number): Reado
     if (parent === undefined) return { pids, exitedParent: true };
     if (pids.has(parent.pid)) return { pids, exitedParent: false };
     if (child.started === "" || parent.started === "") return { pids, cut: new Error("a start time is missing"), exitedParent: false };
-    if (parent.started > child.started) return { pids, exitedParent: false };
+    if (parent.started > child.started) return { pids, exitedParent: true };
     pids.add(parent.pid);
     child = parent;
   }
@@ -97,18 +141,54 @@ export function windowsParents(rows: readonly WindowsProcess[], self: number): P
   return cut === undefined ? { pids } : { pids, cut };
 }
 
-/**
- * Proves that `self` shares its Windows console with `shellPid` or a live descendant of `shellPid`.
- * Requires `self` itself to be in `consolePids` so a detached or unattached process never matches.
- */
-function windowsSharedConsole(consolePids: ReadonlySet<number>, self: number, shellPid: number, rows?: readonly WindowsProcess[]): boolean {
-  if (!consolePids.has(self)) return false;
-  if (consolePids.has(shellPid)) return true;
-  if (rows === undefined) return false;
-  for (const pid of consolePids) {
-    if (pid !== self && windowsParentWalk(rows, pid).pids.has(shellPid)) return true;
+function parseWindowsRow(item: unknown): WindowsProcess | undefined {
+  if (typeof item !== "object" || item === null) return undefined;
+  const { pid, parent, started } = item as Record<string, unknown>;
+  const validPid = typeof pid === "number" && Number.isInteger(pid) && pid >= 0;
+  const validParent = typeof parent === "number" && Number.isInteger(parent) && parent >= 0;
+  return validPid && validParent && typeof started === "string" ? { pid, parent, started } : undefined;
+}
+
+function parseConsoleAttachment(answer: Readonly<Record<string, unknown>>): Readonly<{ consolePids?: ReadonlySet<number>; consoleCut?: Error }> {
+  if (typeof answer.consoleError === "string" && answer.consoleError !== "") return { consoleCut: new Error(answer.consoleError) };
+  if (!Array.isArray(answer.consolePids)) return { consoleCut: new Error("console process list was not an array") };
+  const consolePids = new Set<number>();
+  for (const pid of answer.consolePids) {
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return { consoleCut: new Error("console process list contained an invalid PID") };
+    consolePids.add(pid);
   }
-  return false;
+  return consolePids.size === 0 ? { consoleCut: new Error("console process list was empty") } : { consolePids };
+}
+
+/** Parses the JSON frame from `read-parents` (and optional lazy console attachment) into `Parents`. */
+export function parseWindowsParents(answer: Readonly<Record<string, unknown>>, selfPid: number, expectConsole = false): Parents {
+  if (!Array.isArray(answer.rows)) return { pids: new Set([selfPid]), cut: new Error("process list was not an array") };
+  const rows: WindowsProcess[] = [];
+  for (const item of answer.rows) {
+    const parsed = parseWindowsRow(item);
+    if (parsed === undefined) return { pids: new Set([selfPid]), cut: new Error("process entry was malformed") };
+    rows.push(parsed);
+  }
+  const { pids, cut, exitedParent } = windowsParentWalk(rows, selfPid);
+  const base: Parents = { pids, ...(cut === undefined ? {} : { cut }), ...(exitedParent ? { exitedParent: true } : {}) };
+  return expectConsole ? { ...base, rows, ...parseConsoleAttachment(answer) } : base;
+}
+
+type ConsoleMatch = "matched" | "not-matched" | "start-time-missing";
+
+/**
+ * Proves that `self` shares its Windows console directly with `shellPid` and that `shellPid` started at or before `self`.
+ * Requiring `shellPid` itself in `consolePids` prevents a descendant in a separate `CREATE_NEW_CONSOLE` from spoofing.
+ */
+function windowsSharedConsole(consolePids: ReadonlySet<number>, self: number, shellPid: number, rows?: readonly WindowsProcess[]): ConsoleMatch {
+  if (!consolePids.has(self) || !consolePids.has(shellPid)) return "not-matched";
+  if (rows === undefined) return "not-matched";
+  const byPid = new Map(rows.map(row => [row.pid, row]));
+  const selfRow = byPid.get(self);
+  const shellRow = byPid.get(shellPid);
+  if (selfRow === undefined || shellRow === undefined) return "not-matched";
+  if (selfRow.started === "" || shellRow.started === "") return "start-time-missing";
+  return shellRow.started <= selfRow.started ? "matched" : "not-matched";
 }
 
 async function posixParent(pid: number, signal: AbortSignal): Promise<number> {
@@ -125,31 +205,18 @@ async function posixParent(pid: number, signal: AbortSignal): Promise<number> {
   return Number(parent);
 }
 
-async function readWindowsParents(): Promise<Parents> {
+async function readWindowsParents(includeConsole = false): Promise<Parents> {
   // Standalone, so no PowerShell helper stays running as long as the server does.
-  const outcome = await runScript(undefined, "read-parents", parentsScript(process.pid), undefined, [], undefined, true);
+  const script = includeConsole ? consoleParentsScript(process.pid) : PARENTS_SCRIPT;
+  const outcome = await runScript(undefined, "read-parents", script, undefined, [], undefined, true);
   if ("failure" in outcome) throw new Error(outcome.failure.message);
-  const rows = outcome.answer.rows as readonly WindowsProcess[];
-  const { pids, cut, exitedParent } = windowsParentWalk(rows, process.pid);
-  const rawConsole = outcome.answer.consolePids;
-  const consolePids = Array.isArray(rawConsole)
-    ? new Set(rawConsole.filter((pid): pid is number => typeof pid === "number" && Number.isInteger(pid) && pid > 0))
-    : undefined;
-  const consoleError = typeof outcome.answer.consoleError === "string" && outcome.answer.consoleError !== ""
-    ? new Error(outcome.answer.consoleError) : undefined;
-  return {
-    pids,
-    ...(cut === undefined ? {} : { cut }),
-    ...(exitedParent ? { exitedParent: true, rows } : {}),
-    ...(consolePids === undefined ? {} : { consolePids }),
-    ...(consoleError === undefined ? {} : { consoleCut: consoleError }),
-  };
+  return parseWindowsParents(outcome.answer, process.pid, includeConsole);
 }
 
-async function readParents(signal: AbortSignal): Promise<Parents> {
+async function readParents(signal: AbortSignal, includeConsole = false): Promise<Parents> {
   const pids = new Set([process.pid]);
   try {
-    if (process.platform === "win32") return await withWindowsScriptSignal(signal, readWindowsParents);
+    if (process.platform === "win32") return await withWindowsScriptSignal(signal, () => readWindowsParents(includeConsole));
     for (let pid = process.ppid; pid > 1; pid = await posixParent(pid, signal)) pids.add(pid);
     return { pids };
   } catch (cut) { return { pids, cut }; }
@@ -171,6 +238,19 @@ async function askHerdr(paneId: string, environment: NodeJS.ProcessEnv, signal: 
 const unchecked = (error: unknown): PaneRefusal => ({ refusal: "pane-unchecked",
   cause: error instanceof HerdrDaemonClientError ? error.kind : error instanceof Error ? error.name : typeof error });
 
+function evaluateConsoleFallback(fresh: Parents, selfPid: number, shellPid: number, signal: AbortSignal): PaneRefusal | undefined {
+  if (fresh.pids.has(shellPid)) return undefined;
+  if (fresh.cut !== undefined || fresh.consoleCut !== undefined) {
+    return { refusal: "pane-unchecked", cause: signal.aborted ? "parents-timed-out" : "parents-unread" };
+  }
+  if (fresh.consolePids !== undefined) {
+    const match = windowsSharedConsole(fresh.consolePids, selfPid, shellPid, fresh.rows);
+    if (match === "matched") return undefined;
+    if (match === "start-time-missing") return { refusal: "pane-unchecked", cause: "parents-unread" };
+  }
+  return { refusal: "not-in-pane" };
+}
+
 /**
  * Proves with Herdr that this process runs in a pane: the pane's shell must be among its parents,
  * or on Windows (when an intermediate parent exited, such as MSYS2 timeout.exe) share its ConPTY console.
@@ -182,14 +262,15 @@ export function createPaneCheck(environment: NodeJS.ProcessEnv, {
   selfPid = process.pid,
 }: Readonly<{
   limit?: () => AbortSignal;
-  read?: (signal: AbortSignal) => Promise<Parents>;
+  read?: (signal: AbortSignal, includeConsole?: boolean) => Promise<Parents>;
   selfPid?: number;
 }> = {}): PaneCheck {
   let kept: Promise<Parents> | undefined;
   return async paneId => {
     const signal = limit();
-    const parents = kept ??= read(signal).then(answer => {
-      if (answer.cut !== undefined || answer.consoleCut !== undefined) kept = undefined;
+    // Only the lightweight parent-table read is cached; console evidence is read lazily and never cached across checks.
+    const parents = kept ??= read(signal, false).then(answer => {
+      if (answer.cut !== undefined) kept = undefined;
       return answer;
     });
     try {
@@ -197,14 +278,10 @@ export function createPaneCheck(environment: NodeJS.ProcessEnv, {
       // Until a handoff, Herdr answers a moved pane's old ID with the pane's new one.
       if (pane.pane_id !== paneId) return { refusal: "not-in-pane" };
       if (typeof pane.shell_pid !== "number") return { refusal: "pane-unchecked", cause: "no-shell" };
-      const { pids, cut, exitedParent, rows, consolePids, consoleCut } = await parents;
+      const { pids, cut, exitedParent } = await parents;
       if (pids.has(pane.shell_pid)) return undefined;
       if (cut !== undefined) return { refusal: "pane-unchecked", cause: signal.aborted ? "parents-timed-out" : "parents-unread" };
-      if (exitedParent === true) {
-        if (consolePids !== undefined && windowsSharedConsole(consolePids, selfPid, pane.shell_pid, rows)) return undefined;
-        if (consoleCut !== undefined) return { refusal: "pane-unchecked", cause: "parents-unread" };
-      }
-      return { refusal: "not-in-pane" };
+      return exitedParent === true ? evaluateConsoleFallback(await read(signal, true), selfPid, pane.shell_pid, signal) : { refusal: "not-in-pane" };
     } catch (error) {
       return error instanceof HerdrDaemonResponseError && error.daemonError.code === "pane_not_found" ? { refusal: "not-in-pane" } : unchecked(error);
     }
