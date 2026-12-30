@@ -127,7 +127,6 @@ import { AGY_PATH_KEY } from "@cairn/host-service";
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { agyProblem } from "./gemini-launch-env.ts";
 import { EnvironmentProbe, type EnvironmentProbeOptions } from "./environment-probe.ts";
-import { resolveAidbRoot } from "@cairn/corpus-core/aidb-root";
 import { canonicalCorpusInbox } from "./corpus/canonical-inbox.ts";
 import { collectPublication, systemCollectorDependencies } from "./corpus/publication-collector.ts";
 import { CorpusPublicationReporter } from "./corpus/publication-reporter.ts";
@@ -320,35 +319,30 @@ export async function canonicalApprovalOptions(config: CairnConfig, enabled: boo
   keySet: AccessVerifierOptions["keySet"], onDiagnostic: typeof writeDiagnostic) {
   if (!enabled || config.connector === undefined) return {};
   const access = config.connector.corpusApprovalAccess ?? config.sidecar.access;
-  if (access === undefined) {
-    onDiagnostic("Corpus approval requires Access verification settings");
-    return {};
-  }
+  if (access === undefined) return {};
   const uplink = new URL(config.connector.uplink.url);
   if (uplink.protocol !== "ws:" || !isLoopbackBind(uplink.hostname.replace(/^\[|\]$/gu, ""))) {
     onDiagnostic("Corpus approval requires a direct loopback connector URL");
     return {};
   }
-  const [{ CanonicalCorpusApproval }, { windowsPublishPrivacy }, { createAccessTokenVerifier }] = await Promise.all([
-    import("./corpus/publish-approval.ts"),
-    import("./corpus/windows-publish-privacy.ts"),
+  const [{ createCorpusApprovalWriter }, { createAccessTokenVerifier }] = await Promise.all([
+    import("./corpus/approval-writer.ts"),
     import("@cairn/host-service/access-assertion"),
   ]);
-  return { corpusApprovalVerifier: createAccessTokenVerifier({ ...access, ...(keySet === undefined ? {} : { keySet }) }),
-    corpusApproval: new CanonicalCorpusApproval({
-    environment,
-    managedConfigPath: resolveConfigFilePath(environment),
-    ...(process.platform === "win32" ? { privacy: windowsPublishPrivacy() } : {}),
-    async root() {
-      const current = await loadConfig({ environment });
-      const currentAccess = current.connector?.corpusApprovalAccess ?? current.sidecar.access;
-      if (current.corpus.canonicalNodeId !== nodeId || current.connector?.corpusPublisher === undefined
-        || currentAccess?.teamDomain !== access.teamDomain || currentAccess.audienceTag !== access.audienceTag) {
-        throw new Error("Connector is no longer the canonical publisher");
-      }
-      return resolveAidbRoot(environment, current);
-    },
-  }) };
+  return {
+    corpusApprovalVerifier: createAccessTokenVerifier({ ...access, ...(keySet === undefined ? {} : { keySet }) }),
+    corpusApproval: createCorpusApprovalWriter({
+      environment,
+      logPrefix: "[cairn-connector]",
+      stillAllowed(current) {
+        const currentAccess = current.connector?.corpusApprovalAccess ?? current.sidecar.access;
+        if (current.corpus.canonicalNodeId !== nodeId || current.connector?.corpusPublisher === undefined
+          || currentAccess?.teamDomain !== access.teamDomain || currentAccess.audienceTag !== access.audienceTag) {
+          throw new Error("Connector is no longer the canonical publisher");
+        }
+      },
+    }),
+  };
 }
 
 export function windowsGitHubSetupFailure(windowsGitHubReady: (() => boolean) | undefined, onDiagnostic: typeof writeDiagnostic) {

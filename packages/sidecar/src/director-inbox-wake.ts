@@ -7,7 +7,7 @@ import type { DirectorInboxEntry, DirectorInboxWaiting } from "./director-inbox.
 import type { FeedConsumer } from "./feed/index.ts";
 import type { SessionInputHandler } from "./input/index.ts";
 import type { LeaseRegistry } from "./lease/index.ts";
-import type { operatorAskDisposition } from "./operator-asks.ts";
+import type { DirectorDesignation } from "./operator-asks.ts";
 import type { directorNoticeTarget } from "./operator-ask-delivery.ts";
 
 /** New entries wait this long after the first of them, so a burst costs the director one prompt. */
@@ -25,7 +25,10 @@ type Target = NonNullable<ReturnType<typeof directorNoticeTarget>>;
 export type DirectorInboxWakeOptions = Readonly<{
   inbox: DirectorInboxWaiting;
   feed: Pick<FeedConsumer, "getRoster" | "locateOccurrence" | "rosterGenerationFor" | "subscribe" | "onRosterComplete">;
-  asks: Pick<ReturnType<typeof operatorAskDisposition>, "readDirectorDesignation" | "onDirectorChange">;
+  asks: Readonly<{
+    readDirectorDesignation: () => DirectorDesignation | null;
+    onDirectorChange: (listener: () => void) => () => void;
+  }>;
   /** The designated director's live pane, or undefined when there is none. */
   director: () => Target | undefined;
   authority: Pick<MachineAuthorityRegistry, "holderOf" | "controlReadiness" | "onFenceAcknowledged">;

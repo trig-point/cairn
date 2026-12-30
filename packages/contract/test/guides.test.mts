@@ -16,7 +16,7 @@ import {
 /** Shapes a public text must not hold; no list of real names. */
 function privateShapes(text: string): string[] {
   const paths = text.match(/(?:\/Users\/|\/home\/|[A-Z]:\\Users\\|~\/)\S*|\b[A-Z]{2,}-\d+\b|agent-config/gu) ?? [];
-  const names = (text.match(/[\w-]+/gu) ?? []).filter(word => (/orch/iu.test(word) && !/^(?:orch|orchestrat(?:e|es|or|ors|ion|ing))$/iu.test(word)) || /-director$/iu.test(word));
+  const names = (text.match(/[\w-]+/gu) ?? []).filter(word => (/orch/iu.test(word) && !/^(?:orch|orchestrat(?:e|es|or|ors|ion|ing)|--orchestrator)$/iu.test(word)) || /-director$/iu.test(word));
   return [...paths, ...names];
 }
 
@@ -49,6 +49,7 @@ void test("the list holds the exact set of guides in order", () => {
     ["plan", "When the person wants something new built, before you write tickets or code"],
     ["review", "Before you review a change or a pull request"],
     ["orchestrator", "When you are an orchestrator, or before you start agents with Cairn"],
+    ["director", "When you are the director, coordinating orchestrators for the person"],
   ]);
 });
 
@@ -57,34 +58,44 @@ void test("the review guide sends a repair after a passed review to its own chec
   const lines = repair.split("\n");
   assert.match(lines.find(line => line.includes("held"))!, /review the repaired commit once more/u);
   const passed = lines.find(line => line.startsWith("If it passed"))!;
-  for (const part of ["cairn review-repair", "in the background", "--head <repaired commit>", "--author for every model", "full name", "pass, fail, not-needed (the repaired commit already has a passed review) or not-checked"]) assert.ok(passed.includes(part), part);
+  for (const part of ["cairn review-repair", "in the background", "--head <repaired commit>", "--author for every model", "full name", "pass, fail, not-needed (the repaired commit has a passed review and no open serious findings) or not-checked"]) assert.ok(passed.includes(part), part);
   assert.match(repair, /Without a pull request, review the repaired commit instead\. Do the same if the count was no-result\.$/mu);
 });
 
-void test("the role guide map holds only orchestrator and builds one line for named and unnamed agents", () => {
-  const expectedEntries = [["orchestrator", "orchestrator"]] as const;
+void test("the role guide map holds orchestrator and director and builds one line for named and unnamed agents", () => {
+  const expectedEntries = [
+    ["orchestrator", "orchestrator"],
+    ["director", "director"],
+  ] as const;
   assert.deepEqual(Object.entries(ROLE_GUIDES), expectedEntries);
   assert.equal(roleGuide("orchestrator"), "orchestrator");
+  assert.equal(roleGuide("director"), "director");
   assert.equal(roleGuide("lane"), undefined);
-  assert.equal(roleGuide("director"), undefined);
   assert.equal(roleGuide(undefined), undefined);
 
-  const named = roleGuideLine("orchestrator", { name: "crew-lead", nodeId: "box-1" });
-  assert.ok(named !== undefined);
-  for (const required of ["crew-lead", "box-1", "`guide_read`", "`orchestrator`", "`cairn guide orchestrator`"]) {
-    assert.ok(named.includes(required), required);
-  }
-  assert.doesNotMatch(named, /Ask the person to name/u);
+  for (const [role, guide] of expectedEntries) {
+    const named = roleGuideLine(role, { name: "crew-lead", nodeId: "box-1" });
+    assert.ok(named !== undefined, role);
+    for (const required of ["crew-lead", "box-1", "`guide_read`", `\`${guide}\``, `\`cairn guide ${guide}\``]) {
+      assert.ok(named.includes(required), `${role}: ${required}`);
+    }
+    assert.doesNotMatch(named, /Ask the person to give this agent a name/u);
 
-  for (const blank of [undefined, null, "", "   "]) {
-    const unnamed = roleGuideLine("orchestrator", { name: blank, nodeId: "box-1" });
-    assert.ok(unnamed !== undefined);
-    for (const required of ["box-1", "Ask the person to name this agent first", "`guide_read`", "`orchestrator`", "`cairn guide orchestrator`"]) {
-      assert.ok(unnamed.includes(required), `${String(blank)}: ${required}`);
+    for (const blank of [undefined, null, "", "   "]) {
+      const unnamed = roleGuideLine(role, { name: blank, nodeId: "box-1" });
+      assert.ok(unnamed !== undefined, `${role} ${String(blank)}`);
+      for (const required of [
+        "box-1",
+        "Ask the person to give this agent a name first",
+        "`guide_read`",
+        `\`${guide}\``,
+        `\`cairn guide ${guide}\``,
+      ]) {
+        assert.ok(unnamed.includes(required), `${role} ${String(blank)}: ${required}`);
+      }
     }
   }
   assert.equal(roleGuideLine("lane", { name: "worker", nodeId: "box-1" }), undefined);
-  assert.equal(roleGuideLine("director", { name: "director", nodeId: "box-1" }), undefined);
 });
 
 void test("guide version formatting maps unknown and unreadable to Cairn version unknown", () => {
@@ -114,6 +125,8 @@ void test("every guide that a guide names exists", () => {
   }
   assert.ok(found.includes("plan->plan"));
   assert.ok(found.includes("orchestrator->review"));
+  assert.ok(found.includes("director->director"));
+  assert.ok(found.includes("director->ask"));
 });
 
 void test("each guide is under 40 lines", () => {
@@ -124,7 +137,7 @@ void test("no guide or start text holds a private name", () => {
   // Joined here, because the config guard refuses a home path written out.
   const shapes = [["", "Users", "someone", "x"].join("/"), ["C:", "Users", "someone"].join("\\"), ["~", "notes"].join("/"), "ABC-123", "agent-config", "abc-orch", "neworch", "abc-director"];
   assert.deepEqual(privateShapes(shapes.join(" ")), shapes);
-  assert.deepEqual(privateShapes("the orchestrator and the director"), []);
+  assert.deepEqual(privateShapes("the orchestrator, --orchestrator and the director"), []);
   for (const text of [agentInstructions(), ...GUIDES.map(guide => `${guide.name} ${guide.when} ${guide.text}`)]) {
     assert.deepEqual(privateShapes(text), []);
   }

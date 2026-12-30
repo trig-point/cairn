@@ -14,7 +14,9 @@ import { discoverAntigravity } from "./install-antigravity.ts";
 import { definitionRoot, withReleaseLink } from "./definition-root.ts";
 import { recordInstalledAgentKinds, withInstalledAgentCommands } from "./installed-agent-commands.ts";
 
-export async function requiredHostServices(config: CairnConfig, configText: string, tunnelText: string | undefined, paths: HostPaths, context: HostInstallContext, cloudflared: string, herdr: string, problems: string[], record: InstallRecord): Promise<readonly Readonly<{ spec: ServiceSpec; digest: string }>[]> {
+export type HostTunnelService = Readonly<{ text: string; program: string }>;
+
+export async function requiredHostServices(config: CairnConfig, configText: string, tunnel: HostTunnelService | undefined, paths: HostPaths, context: HostInstallContext, herdr: string, problems: string[], record: InstallRecord): Promise<readonly Readonly<{ spec: ServiceSpec; digest: string }>[]> {
   const { uncertain } = await recordInstalledAgentKinds(record, problems, context.resolveCli);
   if (uncertain || record.agentKinds?.length === 0) return [];
   const previousProblems = problems.length;
@@ -25,13 +27,15 @@ export async function requiredHostServices(config: CairnConfig, configText: stri
   const pathsFor = context.platform === "win32" ? win32 : { join, dirname };
   const common = serviceCommon(context, paths);
   const link = definitionRoot(context).link;
-  const plane = planeServiceSpecs({
-    ...common, targets: {
-      sidecar: target("sidecar"), tunnel: target("tunnel"),
-      ...(config.modelRelay === undefined ? {} : { relay: target("relay") }),
-    }, logDirectory: paths.logDirectory,
-    tunnel: { program: cloudflared, configPath: paths.tunnelConfigPath, name: config.tunnel.id ?? config.tunnel.name },
-  });
+  const relayTarget = config.modelRelay === undefined ? {} : { relay: target("relay") };
+  const plane = tunnel !== undefined
+    ? planeServiceSpecs({
+        ...common, targets: { sidecar: target("sidecar"), tunnel: target("tunnel"), ...relayTarget }, logDirectory: paths.logDirectory,
+        tunnel: { program: tunnel.program, configPath: paths.tunnelConfigPath, name: config.tunnel.id ?? config.tunnel.name },
+      })
+    : planeServiceSpecs({
+        ...common, targets: { sidecar: target("sidecar"), ...relayTarget }, logDirectory: paths.logDirectory,
+      });
   const herdrSpec = withInstalledAgentCommands(headlessHerdrServiceSpec({ ...pairing, target: target("herdr"), daemon: config.daemon, herdrProgram: herdr, nodeDirectory: pathsFor.dirname(common.nodeProgram),
     homeDirectory: common.homeDirectory, configHome: common.configHome, stateHome: common.stateHome, logPath: pathsFor.join(paths.logDirectory, "herdr.log") }), record);
   const connector = withInstalledAgentCommands(connectorServiceSpec({ ...common, ...pairing, target: target("connector"), logPath: pathsFor.join(paths.logDirectory, "connector.log"), installedAgentKinds: record.agentKinds, modelGatewayMode: config.connector?.modelGateway?.mode }), record);
@@ -40,7 +44,7 @@ export async function requiredHostServices(config: CairnConfig, configText: stri
     { spec: herdrSpec, digest: digest(JSON.stringify(herdrSpec)) },
     { spec: withReleaseLink(connector, link), digest: digest(JSON.stringify({ config: planeConfigDigest(configText), agentKinds: record.agentKinds, antigravityPaths, release: connectorReleaseDigest(context, problems) })) },
   ];
-  if (tunnelText !== undefined) services.push({ spec: plane.tunnel, digest: digest(tunnelText) });
+  if (tunnel !== undefined && plane.tunnel !== undefined) services.push({ spec: plane.tunnel, digest: digest(tunnel.text) });
   if (plane.relay !== undefined) services.push({ spec: withReleaseLink(plane.relay, link), digest: modelRelayDigest(configText, context) });
   return services;
 }
@@ -78,8 +82,7 @@ function serviceCommon(context: DefinitionContext, paths: HostPaths) {
  */
 export function sidecarServiceSpec(context: DefinitionContext, paths: HostPaths, target: ServiceTarget): ServiceSpec {
   return withReleaseLink(planeServiceSpecs({
-    ...serviceCommon(context, paths), targets: { sidecar: target, tunnel: target }, logDirectory: paths.logDirectory,
-    tunnel: { program: "cloudflared", configPath: paths.tunnelConfigPath, name: "" },
+    ...serviceCommon(context, paths), targets: { sidecar: target }, logDirectory: paths.logDirectory,
   }).sidecar, definitionRoot(context).link);
 }
 
@@ -97,8 +100,7 @@ export function notificationHostService(config: CairnConfig, configText: string,
   if (config.notifications?.kind !== "configured" || config.notifications.config.hostNodeId !== config.daemon.nodeId) return undefined;
   const plane = planeServiceSpecs({
     ...serviceCommon(context, paths),
-    targets: { sidecar: hostServiceTarget(context, "sidecar"), tunnel: hostServiceTarget(context, "tunnel"), notify: hostServiceTarget(context, "notify") }, logDirectory: paths.logDirectory,
-    tunnel: { program: "cloudflared", configPath: paths.tunnelConfigPath, name: config.tunnel.id ?? config.tunnel.name },
+    targets: { sidecar: hostServiceTarget(context, "sidecar"), notify: hostServiceTarget(context, "notify") }, logDirectory: paths.logDirectory,
   });
   const raw = JSON.parse(configText) as { notifications?: unknown; daemon: { nodeId: string } };
   return { spec: withReleaseLink(plane.notify!, definitionRoot(context).link), digest: digest(JSON.stringify({ notifications: raw.notifications, nodeId: raw.daemon.nodeId, release: (context.release?.notification ?? readNotificationRuntimeDigest)(context.repositoryRoot) })) };

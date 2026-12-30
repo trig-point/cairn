@@ -146,7 +146,7 @@ async function waitForReadinessStep<TResult>(
   return { kind: "complete", result: options.runReady() };
 }
 
-function waitUntilBeforeDeadline<TValue>(
+export function waitUntilBeforeDeadline<TValue>(
   promise: Promise<TValue>,
   deadline: Deadline,
   timer: FenceReadinessTimer,

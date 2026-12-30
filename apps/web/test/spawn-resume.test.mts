@@ -7,6 +7,7 @@ import type { AgentSessionsListedMessage, AgentSpawnManagedMessage } from "@cair
 import { chromium } from "playwright";
 import { offeredLaunchRoute } from "../src/features/spawn/launchRoute.ts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
+import type { AuthContext } from "../src/app/auth.ts";
 import type { SpawnFormProps } from "../src/features/spawn/components/SpawnForm.tsx";
 import { pastConversationsView, savedChoiceReading, SESSION_LIST_ACTION_CAPABILITY, type PastConversationsState, type PastConversationsStore } from "../src/features/spawn/pastConversations.ts";
 import {
@@ -372,10 +373,41 @@ void test("a resume waits for the list that holds its saved key", () => {
 
 type PageHarness = FormHarness & Readonly<{
   useEffect: (effect: () => void, inputs: readonly unknown[]) => void;
-  usePaidKeys: (operator: boolean) => { paidKeys: readonly string[] | undefined; paidKeysKind: string | undefined; readPaidKeys: (kind: string) => void };
+  usePaidKeys: (auth: AuthContext | null) => { paidKeys: readonly string[] | undefined; paidKeysKind: string | undefined; paidKeysUnread: string | null; readPaidKeys: (kind: string) => void };
   QueryClient: new () => unknown;
   QueryClientProvider: unknown;
 }>;
+
+void test("paid keys show the sign-in hint or the host's refusal", async (context) => {
+  const browser = await chromium.launch({ headless: true });
+  context.after(() => browser.close());
+  for (const person of [false, true]) {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
+    let requests = 0;
+    await page.route("**/src/main.tsx", route => route.fulfill({ contentType: "text/javascript", body: "" }));
+    await page.route("**/settings/provider-keys", route => {
+      requests += 1;
+      return route.fulfill({ status: 403, json: { error: "Operator sign-in required" } });
+    });
+    const origin = sharedWebTestServerUrl();
+    await page.goto(origin);
+    await page.evaluate(async ({ origin, person }) => {
+      const harness = await import(`${origin}/spawn-name-browser-harness.js`) as unknown as PageHarness;
+      const container = document.body.appendChild(document.createElement("div"));
+      function Keys() {
+        const read = harness.usePaidKeys({ signInMode: "local", ...(person ? { localSignIn: "fixture" } : { token: "passphrase" }) });
+        harness.useEffect(() => read.readPaidKeys("codex"), [read.readPaidKeys]);
+        return harness.createElement("p", { children: read.paidKeysKind === undefined ? "" : read.paidKeysUnread });
+      }
+      harness.act(() => harness.createRoot(container).render(harness.createElement(harness.QueryClientProvider,
+        { client: new harness.QueryClient(), children: harness.createElement(Keys, {}) })));
+    }, { origin, person });
+    await page.getByText(person ? "request refused" : "Run cairn open to sign in", { exact: true }).waitFor();
+    assert.equal(requests, person ? 1 : 0);
+    await page.close();
+  }
+});
 
 void test("the chosen kind's paid keys come from its own list in Settings, and another kind's are never offered", async () => {
   const browser = await chromium.launch({ headless: true });
@@ -394,7 +426,7 @@ void test("the chosen kind's paid keys come from its own list in Settings, and a
         const container = document.createElement("div");
         document.body.append(container);
         function Keys() {
-          const { paidKeys, paidKeysKind, readPaidKeys } = harness.usePaidKeys(true);
+          const { paidKeys, paidKeysKind, readPaidKeys } = harness.usePaidKeys({ signInMode: "local", localSignIn: "fixture" });
           harness.useEffect(() => readPaidKeys(kind), [readPaidKeys]);
           if (paidKeys !== undefined) document.title = `${String(paidKeysKind)}: ${paidKeys.join()}`;
           return null;

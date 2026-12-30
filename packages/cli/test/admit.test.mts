@@ -628,3 +628,19 @@ for (const control of retainedCredentialControls) void test(`CAI-3247 control: a
   assert.deepEqual(state.counts(), counts);
   assert.equal(JSON.stringify(outcome).includes(retained), false);
 }));
+
+void test("admit refuses a local-only host because it accepts no other machines", async () => sandbox(async (state) => {
+  const local = buildHostInstallConfig({
+    hostMode: "local",
+    nodeId: "host",
+    reviewResearchHostNodeId: "research",
+    environment: state.environment,
+    repositoryRoot: state.repositoryRoot,
+    nodeProgram: process.execPath,
+    connectorLabel: "fixture-connector",
+  });
+  local.sidecar.authToken = randomBytes(32).toString("base64url");
+  await writeFile(state.paths.configPath, serializeConfig(local, state.paths.configPath), { mode: 0o600 });
+  const outcome = await runAdmit(state.request, state.context, { includeRefusal: true });
+  assert.deepEqual(outcome, { status: "refused", reason: "a local-only host accepts no other machines" });
+}));

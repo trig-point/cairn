@@ -71,8 +71,8 @@ that right the board keeps **CI failed** and lists the pull request under
 
 ## Add it to Cairn
 
-Open the Cairn web app over HTTPS. Use the organization name or GitHub username
-for the owner.
+Sign in to Cairn at its localhost or public address. Use the organization name
+or GitHub username for the owner.
 
 ```mermaid
 flowchart LR
