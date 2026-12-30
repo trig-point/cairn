@@ -258,7 +258,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; connector passes it to Codex lanes. Agents forward corpus reads via connector (except aidb_conventions); only the host reader and publisher read locally. Writes pass a secret scan, then await approval or go live; topicless ones ask the host reader for topics. Agents read guides, record decisions, find PR owners, submit workflow changes (off Mac hosts), read lane model settings (director saves). Non-lanes get Tracked Work, usage with Google limits (up to 20s), role/crew/endpoint changes (pane checked off Mac hosts), repo renames, CLI repairs, ready tickets, fresh PR reads.",
+      "details": "Setup registers it; connector passes it to Codex lanes. Agents forward corpus reads via connector (except aidb_conventions); only the host reader and publisher read locally. Writes pass a secret scan, then await approval or go live; topicless ones ask the host reader for topics. Agents read guides, record decisions, find PR owners, submit workflow changes (off Mac hosts), read lane model settings (director saves). Non-lanes get Tracked Work, usage with Google limits (up to 20s), role/crew/endpoint changes (pane checked off Mac hosts), repo renames, CLI repairs, ready tickets, fresh PR reads. director_agent_stop checks the local pane, sends the host a crew stop on one subscribed /lane connection, and reads its kill report and roster departure.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",

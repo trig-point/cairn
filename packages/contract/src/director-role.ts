@@ -1,4 +1,14 @@
 import { z } from "zod";
+import { isValidAgentName } from "./agent-name.ts";
+import { isGatewayKeyNodeId } from "./fleet/gateway-keys.ts";
+
+export const directorAgentStopToolInputSchema = z.object({
+  agent: z.string().refine(isValidAgentName, "Give a valid agent name."),
+  machine: z.string().refine(value => isGatewayKeyNodeId(value) && value.trim() === value, "Give a machine ID.").optional(),
+  withLanesLeft: z.boolean().optional(),
+});
+
+export type DirectorAgentStopToolInput = z.infer<typeof directorAgentStopToolInputSchema>;
 
 /** Said wherever a running agent's role changes. */
 export const ROLE_TOOLS_NOTE = "Its rights change now; its hooks and MCP tools wait for a restart.";

@@ -11,6 +11,8 @@ import { decodeUsageSnapshot, isGeminiLimitsReading, LANE_UPLINK_PATH, machineSu
 export { CALLER_PANE_REFUSALS, callerPane } from "./caller-pane.ts";
 export { createPaneCheck, PANE_CHECK_MILLISECONDS, type PaneCheck } from "./pane-check.ts";
 
+export { closeLaneAndReport, findLane, laneKill, LaneLookupError, LANE_STOP_MILLISECONDS, OFFLINE_CODES, readLaneSnapshot } from "./lane-stop.ts";
+
 export type PlaneEndpoint = Readonly<{
   url: string; origin: string; protocols: readonly string[];
   headers: Readonly<Record<string, string>>; credentialFiles: readonly string[];

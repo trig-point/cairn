@@ -187,6 +187,14 @@ so in **Set role**, with the time, and you change it there.
   and the director cannot add it again until you tick it.
 - `cairn director crew remove <name>` takes off only a crew the director added.
 
+### The director closes a crew agent
+
+`director_agent_stop` closes a lane or orchestrator in the named director's crews. It reports
+whether the agent left the roster and which processes, if any, survived. The tool checks its own
+pane locally. The host authenticates the machine and checks the supplied pane against the named
+director and the target's crew. On a shared MCP server, use the command it shows from the director's
+own pane. [Stopping an agent](session-lease.md#when-a-lease-ends)
+
 ### The director keeps an agent's terminal at one size
 
 With the MCP tool `director_pane_size` the director can have an agent's terminal stay at 120 columns by

@@ -1,13 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { roleForAgentName, type AgentRole } from "@cairn/contract";
 import { fleetParentRefFromWire, resolveFleetParentRef } from "@cairn/contract/fleet";
-import type { PlaneConnection } from "@cairn/host-service/plane-client";
+import { findLane, LaneLookupError, readLaneSnapshot, type PlaneConnection } from "@cairn/host-service/plane-client";
+export { OFFLINE_CODES } from "@cairn/host-service/plane-client";
 import type { ProgressContext } from "./install-progress.ts";
-import { readFleetRoster, type FleetAgent, type FleetRoster } from "./managed-lane-start.ts";
-import { awaitFeedSnapshot } from "./plane-feed-snapshot.ts";
+import type { FleetAgent, FleetRoster } from "./managed-lane-start.ts";
 
 export const LANE_EXIT = { done: 0, refused: 1, usage: 2, unconfirmed: 4, offline: 5 } as const;
-export const OFFLINE_CODES: ReadonlySet<string> = new Set(["machine-not-connected", "feed-unavailable"]);
 
 export type LaneCommandRuntime = ProgressContext & Readonly<{
   print(line: string): void;
@@ -65,12 +64,10 @@ export async function runOnLane(command: LaneCommand, request: LaneRequest, runt
   catch (error) { runtime.warn(`cairn: plane unavailable: ${messageOf(error)}`); return LANE_EXIT.refused; }
   const { plane, nodeId } = opened;
   try {
-    await awaitFeedSnapshot(plane, { feedId: `lane-${command.name}-feed-${randomUUID()}`, fenceId: `lane-${command.name}-fence-${randomUUID()}`, nodeId, signal,
-      onFeedError: message => new LaneRefusal(`refused (${message.code})`) });
-    const roster = readFleetRoster(plane.history(), nodeId);
-    // A machine whose feed recovered before the fence is up; only its latest status counts, as in the roster.
-    const reported = plane.history().flatMap(message => message.type === "agent.feed.status" && message.nodeId !== undefined ? [message.nodeId] : []);
-    const lane = findLane(command, roster, request, [...new Set(reported)].sort());
+    const snapshot = await readLaneSnapshot(plane, { feedId: `lane-${command.name}-feed-${randomUUID()}`,
+      fenceId: `lane-${command.name}-fence-${randomUUID()}`, nodeId, signal });
+    const { roster } = snapshot;
+    const lane = findLane(snapshot, request.lane, request.machine, "--machine", command.action);
     const role = command.includeOrchestrators ? stopRole(lane, roster.agents, command) : liveRole(lane);
     if (role !== "lane" && command.includeOrchestrators && lane.nodeId === nodeId && lane.paneId === runtime.environment.HERDR_PANE_ID) {
       throw new LaneRefusal(`${command.name} refused: cannot stop yourself`);
@@ -84,31 +81,13 @@ export async function runOnLane(command: LaneCommand, request: LaneRequest, runt
       : roster.agents.find(agent => agent.nodeId === nodeId && agent.paneId === pane);
     return await act({ plane, lane, caller, role }, signal);
   } catch (error) {
+    if (error instanceof LaneLookupError) {
+      runtime.warn(`cairn: ${error.message}`);
+      return error.offline ? LANE_EXIT.offline : LANE_EXIT.refused;
+    }
     runtime.warn(error instanceof LaneRefusal ? `cairn: ${error.message}` : `cairn: ${command.name} failed: ${messageOf(error)}`);
     return error instanceof LaneRefusal ? error.exitCode : LANE_EXIT.refused;
   } finally { plane.close(); }
-}
-
-/** A down or pending machine may hide rows, so without --machine, any such machine could hold the lane. */
-function findLane(command: LaneCommand, roster: FleetRoster, request: LaneRequest, reported: readonly string[]): FleetAgent {
-  const searched = request.machine === undefined ? reported : [request.machine];
-  const down = searched.filter(node => roster.feed(node) === "down");
-  if (down.length > 0) {
-    throw new LaneRefusal(request.machine !== undefined ? `${request.machine} is offline`
-      : `${down.join(", ")} ${down.length === 1 ? "is" : "are"} offline; add --machine to ${command.action} elsewhere`, LANE_EXIT.offline);
-  }
-  const pending = searched.filter(node => roster.feed(node) === "pending");
-  if (pending.length > 0) {
-    throw new LaneRefusal(`${pending.join(", ")}'s agent list has not arrived; retry`, LANE_EXIT.offline);
-  }
-  const named = roster.agents.filter(agent => agent.name === request.lane && (request.machine === undefined || agent.nodeId === request.machine));
-  const [lane] = named;
-  if (lane === undefined) throw new LaneRefusal(`unknown agent ${request.lane}${request.machine === undefined ? "" : ` on ${request.machine}`}`);
-  if (named.length > 1) {
-    throw new LaneRefusal(new Set(named.map(agent => agent.nodeId)).size > 1
-      ? `${request.lane} is on several machines; add --machine` : `${request.lane} is ambiguous on ${lane.nodeId}`);
-  }
-  return lane;
 }
 
 /**

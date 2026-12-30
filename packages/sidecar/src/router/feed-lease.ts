@@ -2020,18 +2020,21 @@ export class FeedLeaseRouterController {
     }
     const killHandler = this.killHandler;
     const fromAgent = !isLiveOperator(context) && context.setupHostCurrent === undefined;
-    let actor: string | null | undefined = fromAgent && message.callerPaneId !== undefined
-      ? this.killCallerName(context.laneNodeId, message.callerPaneId) : undefined;
+    const crewStop = message.callerScope === "crew";
+    let actor: string | null | undefined = (fromAgent || crewStop) && message.callerPaneId !== undefined
+      ? this.killCallerName(context.laneNodeId, message.callerPaneId) : crewStop ? null : undefined;
+    let action = crewStop ? "lane-stop" : "orchestrator-stop";
     let unconfirmedCause: string | undefined;
     const audit = (outcome: object) => {
       if (actor === undefined) return;
-      this.diagnostics(JSON.stringify({ action: "orchestrator-stop", requestId: message.requestId, actor, callerNodeId: context.laneNodeId,
+      this.diagnostics(JSON.stringify({ action, requestId: message.requestId, actor, callerNodeId: context.laneNodeId,
         nodeId: message.nodeId, occurrenceId: message.occurrenceId, withLanesLeft: message.withLanesLeft === true, ...outcome }));
     };
-    const refusal = fromAgent ? () => {
+    const refusal = fromAgent || crewStop ? () => {
       const protectedPane = this.#terminals?.requestRefusal(message, context);
       if (protectedPane !== undefined) return protectedPane.message;
       const result = agentStopPermission(message, context, this.feedConsumer, this.orchestratorStop, this.diagnostics);
+      action = result.action ?? action;
       if ("refused" in result) {
         actor ??= null;
         return result.refused;

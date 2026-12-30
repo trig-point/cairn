@@ -208,7 +208,8 @@ export type {
 export * from "./generated/index.ts";
 export { MODEL_SWITCH_DEADLINE_MILLISECONDS, MODEL_SWITCH_NOTICES, type ModelSwitchNotice, MODEL_SWITCH_WAYS, modelMenuName, modelSwitchCommand, modelSwitchTarget, type ModelMenuName } from "./agent-model-switch.ts";
 export { AGENT_COMMANDS, AGENT_COMMAND_NOT_LISTED, AGENT_COMMAND_REQUEST_MILLISECONDS, CLAUDE_MCP_START_TIMEOUT_MILLISECONDS, agentCommandToolInputSchema, type AgentCommandName } from "./agent-command.ts";
-export { directorCrewToolInputSchema, directorPaneSizeToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE } from "./director-role.ts";
+export { directorAgentStopToolInputSchema, directorCrewToolInputSchema, directorPaneSizeToolInputSchema, directorRoleToolInputSchema, ROLE_TOOLS_NOTE, type DirectorAgentStopToolInput } from "./director-role.ts";
+export { occurrenceLeaseKey, occurrenceIdFromLeaseKey, OCCURRENCE_LEASE_KEY_PREFIX, type LeaseKey } from "./occurrence-lease-key.ts";
 export { PINNED_PANE_SIZE, PINNED_SIZE_STATES, type PinnedSizeState } from "./pane-geometry.ts";
 export { CANCEL_CALL_DEADLINE_MILLISECONDS, MAX_INPUT_LINE_JSON_BYTES, MAX_INPUT_LINE_ROWS, fitsInputLine, inputLineRows, type InputLineRows } from "./input-line.ts";
 export { dimSuggestionGlyph, styledCharacters, type StyledCharacter } from "./terminal-paint.ts";

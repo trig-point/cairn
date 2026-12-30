@@ -8,8 +8,10 @@ import type {AnySchema} from "@modelcontextprotocol/sdk/server/zod-compat.js";
 import type {ToolAnnotations} from "@modelcontextprotocol/sdk/types.js";
 
 interface ToolConfig<InputArgs> {
-	/** Who the tool is for. A lane lists only the tools that name it; every other session lists all of them. */
+	/** Who the tool is for. Lanes list only their tools. Other named roles also respect hideFromOtherRoles. */
 	readonly roles: readonly [AgentRole, ...AgentRole[]];
+	/** Limit visibility for every defined, nonempty role. The host checks authorization on each call. */
+	readonly hideFromOtherRoles?: boolean;
 	readonly title: string;
 	/** Without the roles: the registrar puts them in front. */
 	readonly description: string;
@@ -44,9 +46,10 @@ export function createToolRegistrar(server: McpServer, environment: NodeJS.Proce
 	};
 
 	return {
-		registerTool(name, {roles, description, ...config}, callback) {
+		registerTool(name, {roles, hideFromOtherRoles, description, ...config}, callback) {
 			if (publishes) return;
-			if (role === "lane" && !roles.includes(role)) {
+			if (role !== undefined && role !== "" && (role === "lane" || hideFromOtherRoles === true)
+				&& !(roles as readonly string[]).includes(role)) {
 				hidden.push(name);
 				return;
 			}
