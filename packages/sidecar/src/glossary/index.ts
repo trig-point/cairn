@@ -137,10 +137,10 @@ function entryFrom(text: string, term: string): Entry | "declined" | undefined {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
   const fields = parsed as Record<string, unknown>;
   if (typeof fields.definition !== "string") return undefined;
+  if (fields.definition.trim() === "") return "declined";
   const definition = fields.definition.replace(/\p{Cc}/gu, " ").replace(/\s+/gu, " ").trim();
   const length = [...definition].length;
-  if (length === 0) return "declined";
-  if (length > DEFINITION_MAX_CHARS) return undefined;
+  if (length === 0 || length > DEFINITION_MAX_CHARS) return undefined;
   return { definition, ...linkFor(fields.learnMoreUrl, term) };
 }
 

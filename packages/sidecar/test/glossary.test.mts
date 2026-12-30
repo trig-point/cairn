@@ -99,7 +99,7 @@ void test("the model can decline an ordinary word without caching a definition",
       assert.equal(reply.learnMoreLabel, "Search the web");
     }
     assert.match(model.requests[0]!.instructions, /ordinary.*(?:identifier|jargon)/iu);
-    assert.match(model.requests[0]!.instructions, /empty string/iu);
+    assert.match(model.requests[0]!.instructions, /return an empty string as the definition/iu);
     assert.equal(model.requests.length, 2);
     assert.deepEqual(lines, ["Glossary model declined"]);
     await glossary.written();
@@ -149,6 +149,10 @@ void test("the definition is plain text with control characters stripped and whi
       assert.equal(reply.definition, undefined);
       assert.equal(reply.learnMoreLabel, "Search the web");
     }
+    const lines: string[] = [];
+    const invalid = make({ model: answering({ definition: " \u0007 " }), cachePath, diagnostics: (line) => lines.push(line) });
+    assert.equal((await invalid.define(request("invalid", ""))).definition, undefined);
+    assert.deepEqual(lines, ["Glossary model unavailable: invalid-reply"]);
   });
 });
 
@@ -288,7 +292,7 @@ void test("a program whose name only begins with cairn still goes to the model",
 
 void test("a saved guess about a Cairn command is not shown again", async () => {
   await withCacheFolder(async (cachePath) => {
-    const key = createHash("sha256").update(JSON.stringify(["cairn usage", ""])).digest("hex");
+    const key = `v2:${createHash("sha256").update(JSON.stringify(["cairn usage", ""])).digest("hex")}`;
     await writeFile(cachePath, JSON.stringify({ [key]: { definition: "Probably shows help.", learnMoreUrl: SEARCH_EBUSY, learnMoreLabel: "Search the web" } }));
     const reply = await make({ model: answering({ definition: "never asked" }), cachePath, diagnostics: () => undefined })
       .define(request("cairn usage", ""));
