@@ -616,6 +616,21 @@ void test("muse models are listed once the gateway serves them, and absent while
   assert.equal(timer.countDelay(agyIntervalMs), 0);
 });
 
+void test("the Muse skills runner runs muse skills list and returns its output", async () => {
+  const { museSkillsRunner } = await import("../src/launch-models.ts");
+  const calls: { command: string; args: readonly string[]; shell: boolean }[] = [];
+  const run = museSkillsRunner({
+    platform: "linux",
+    run: (command, args, shell) => {
+      calls.push({ command, args, shell });
+      return Promise.resolve({ kind: "exited" as const, code: 0, stdout: "{\"skills\":[]}" });
+    },
+    onDiagnostic: () => undefined,
+  });
+  assert.deepEqual(await run(), { kind: "output", stdout: "{\"skills\":[]}" });
+  assert.deepEqual(calls, [{ command: "muse", args: ["skills", "list", "--source", "all", "--json"], shell: false }]);
+});
+
 void test("gemini-helium leads the reported Gemini catalog only when the gateway offers it and agy is present", async () => {
   const timer = new ManualTimer();
   const capture = readFileSync(new URL("./fixtures/agy-models.tsv", import.meta.url), "utf8");

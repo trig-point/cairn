@@ -291,6 +291,7 @@ function hostArguments(values: Readonly<Record<string, string | boolean | undefi
     ports[field] = Number(value);
   }
   return { role: "host", nodeId, overwrite, ...options, ...ports,
+    ...(values.local === true ? { local: true } : {}),
     ...(values.check === true ? { check: true } : {}),
     ...(typeof values["write-host-state"] === "string" ? { writeHostStateFile: values["write-host-state"] } : {}),
     ...(typeof values["expect-host-state"] === "string" ? { expectHostStateFile: values["expect-host-state"] } : {}),

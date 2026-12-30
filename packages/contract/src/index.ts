@@ -246,6 +246,7 @@ export * from "./fleet/provider-account-usage.ts";
 export * from "./fleet/usage-summary.ts";
 export * from "./launchd-missing.ts";
 export * from "./local-sign-in.ts";
+export * from "./person-check.ts";
 export { askMayStart, MAY_START_DEADLINE_MS, MAY_START_LIMIT_MS, MAY_START_MAX_BLOCKERS, MAY_START_UNREACHABLE, mayStartNotRead, type MayStartAnswer } from "./tracked-work-may-start.ts";
 export {
   askPullRequestRead,

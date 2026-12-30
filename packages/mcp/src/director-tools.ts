@@ -224,14 +224,16 @@ async function connectHost({environment, clock, timeoutSignal}: DirectorToolOpti
 	catch (error) { return connectFailure(error); }
 }
 
+// A shared mcp-mux process on a Mac host cannot prove which session called.
+const isSharedToolServer = (environment: NodeJS.ProcessEnv): boolean => environment.MCPMUX_ENGINE === "1";
+
 /** Every call that names its session's pane goes through here, and says whether what it does can be undone. */
 async function askAsSession(request: (paneId: string) => ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>,
 	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS,
 	isReply?: (reply: ServerMessage) => boolean) {
 	const caller = callerPane(options.environment);
 	if ("refusal" in caller) return failure(caller.refusal);
-	// Claude's servers on a Mac host run behind one shared mcp-mux process, so their parents say nothing about the session.
-	const shared = options.environment.MCPMUX_ENGINE === "1";
+	const shared = isSharedToolServer(options.environment);
 	if (shared && !undoable) return failure("pane-proof-needed");
 	const link = await connectHost(options, MAX_REPLY_BYTES, PANE_CHECK_MILLISECONDS + replyMilliseconds);
 	if (typeof link === "string") return failure(link);
@@ -340,7 +342,7 @@ async function findTarget(options: DirectorToolOptions, {agent, machine, sendId}
 async function commandAgent(options: SessionToolOptions, input: AgentCommandInput) {
 	const {agent, command, machine, sendId} = input;
 	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		const named = (machine === undefined ? "" : ` --machine ${machine}`) + (sendId === undefined ? "" : ` --send-id ${sendId}`);
 		return {...line(`[pane-proof-needed] Run \`cairn agent command ${agent} ${command}${named}\` instead.`), isError: true as const};
 	}
@@ -402,7 +404,7 @@ async function sendAgentMessage(options: SessionToolOptions, input: AgentSendToo
 	const {agent, machine} = input;
 	const toParent = input.parent === true;
 	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		const command = formatAgentSendCommand({
 			agent: toParent ? undefined : agent,
 			machine,
@@ -481,7 +483,7 @@ function paneSizeAnswer(reply: ServerMessage) {
 
 async function paneSize(options: SessionToolOptions, {agent, action, machine}: ReturnType<typeof directorPaneSizeToolInputSchema.parse>) {
 	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") return {...line("[pane-proof-needed] A shared server cannot change this setting."), isError: true as const};
+	if (isSharedToolServer(options.environment)) return {...line("[pane-proof-needed] A shared server cannot change this setting."), isError: true as const};
 	const target = await findTarget(options, {agent, machine});
 	return "content" in target ? target : await askAsSession(
 		paneId => ({type: "director.pane-size.request", requestId: randomUUID(), paneId, operation: {action, ...target}}),
@@ -489,8 +491,8 @@ async function paneSize(options: SessionToolOptions, {agent, action, machine}: R
 }
 
 async function setRole(options: SessionToolOptions, {agent, action, machine}: ReturnType<typeof directorRoleToolInputSchema.parse>) {
-	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	// Refuse before looking up the target so an unknown session opens no connection.
+	if (isSharedToolServer(options.environment)) {
 		const named = machine === undefined ? "" : ` --machine ${machine}`;
 		return {...line(`[pane-proof-needed] Run \`cairn director role ${action} ${agent}${named}\` instead.`), isError: true as const};
 	}
@@ -513,7 +515,7 @@ function crewAnswer(reply: ServerMessage, action: "add" | "remove") {
 
 async function changeCrew(options: SessionToolOptions, {crew, action}: ReturnType<typeof directorCrewToolInputSchema.parse>) {
 	// The shared server of a Mac host cannot prove which session asks.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		return {...line(`[pane-proof-needed] Run \`cairn director crew ${action} ${crew}\` instead.`), isError: true as const};
 	}
 	return askAsSession(paneId => ({type: "director.crew.request", requestId: randomUUID(), paneId, operation: {action, crew}}),
@@ -951,7 +953,7 @@ const refusedInput = (text: string) => ({...line(`[invalid] ${text}`), isError: 
 
 async function workflowChange(options: SessionToolOptions, {action, checkout, branch, title, ticket, reason, id}: WorkflowChangeToolInput) {
 	// The shared server of a Mac host cannot prove whose changes these are, list included.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		return {...line(`[pane-proof-needed] Run \`cairn workflow-change ${action}\` instead.`), isError: true as const};
 	}
 	const lost = action === "list" ? "no-answer" : "unconfirmed";
@@ -1005,7 +1007,7 @@ const receiptCheck = (options: DirectorToolOptions, fields: ReceiptCheckToolInpu
 function designDecision(options: SessionToolOptions, {action, offset, ...fields}: DesignDecisionToolInput) {
 	if (action === "list") return listDesignDecisions(options, {...fields, action, offset: offset ?? 0});
 	// The shared server of a Mac host cannot prove which agent heard the decision.
-	if (options.environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(options.environment)) {
 		return {...line(`[pane-proof-needed] Run \`cairn decision ${action}\` instead.`), isError: true as const};
 	}
 	// A repeat with different would store a second entry that nobody can remove.
@@ -1025,7 +1027,7 @@ async function askedPullRequest(environment: NodeJS.ProcessEnv, {number, reposit
 function namingPane(environment: NodeJS.ProcessEnv, {number, agent, machine}: PullRequestAgentToolInput, repository: string):
 	{paneId: string} | {answer: ReturnType<typeof refusedInput> | ReturnType<typeof failure>} {
 	// The shared server of a Mac host cannot prove who asks.
-	if (environment.MCPMUX_ENGINE === "1") {
+	if (isSharedToolServer(environment)) {
 		const named = `${agent ?? "--self"}${machine === undefined ? "" : ` --machine ${machine}`} --repository ${repository}`;
 		return {answer: {...line(`[pane-proof-needed] Run \`cairn lane pull-request ${number} ${named}\` instead.`), isError: true as const}};
 	}
@@ -1138,7 +1140,12 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: `Stores which orchestrator leads a project on the Tracked work board. ${FOR_WHOM} ` +
 			"itemId is the ID that tracked_work_add_project answers. name is the agent's exact name, or null to clear it.",
 		inputSchema: setOrchestrator.omit({action: true}),
-	}, ({itemId, name}) => askHost({action: "set-orchestrator", itemId, name}, {undoable: true}, options));
+	}, ({itemId, name}) => {
+		if (isSharedToolServer(options.environment)) {
+			return {...line("[pane-proof-needed] Ask the operator to set or clear the orchestrator on the Tracked work page."), isError: true as const};
+		}
+		return askHost({action: "set-orchestrator", itemId, name}, {undoable: true}, options);
+	});
 	registrar.registerTool("tracked_work_ready_read", {
 		roles: ROLES,
 		title: "Read the ready tickets that nobody works on",

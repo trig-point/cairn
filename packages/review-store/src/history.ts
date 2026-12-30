@@ -15,6 +15,7 @@ import { queryPanelRuns } from "./panel-runs.ts";
 import { readMergeReviews, readRepair, startRepair } from "./repair-checks.ts";
 import type { MergeReview, MergeReviewsInput, PanelRunRead, RepairAnswer, RepairReady, RepairStart } from "@cairn/contract/review-history-tools";
 import { earliestRoundTime, readRiskAnswers, readRiskAnswerWithin, type RiskAnswerKey, type StoredRiskAnswer } from "./risk/answers.ts";
+import { noPanelReader } from "./risk/no-panel.ts";
 import { queryLastRounds, queryReviewTokens } from "./report-rounds.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { queryReviewReport } from "./review-report-markdown.ts";
@@ -280,9 +281,18 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
         ...("commit" in asked && { repair: readRepair(opened, asked, options.requiredCompanies) }) })),
       startRepair: (asked) => readWithin(opened, () => startRepair(opened, asked, options.requiredCompanies)),
       queryMergeReviews: (asked) => readWithin(opened, () => readMergeReviews(opened, asked, options.requiredCompanies)),
-      queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => ({
-        pullRequests: queryLastRounds(opened, pullRequests, options.requiredCompanies), tickets: queryLastApproachChecks(opened, tickets), links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
-        ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) } })),
+      queryLastReviews: ({ pullRequests, tickets, tokens }) => readWithin(opened, () => {
+        const readNoPanel = noPanelReader(opened, pullRequests);
+        return {
+          pullRequests: queryLastRounds(opened, pullRequests, options.requiredCompanies).map((round, index) => {
+            const noPanel = readNoPanel(pullRequests[index]!);
+            return noPanel === undefined ? round : { ...round, noPanel };
+          }),
+          tickets: queryLastApproachChecks(opened, tickets),
+          links: readRepoLinks(opened).map((link) => ({ ...link, names: [...link.names] })),
+          ...tokens === undefined ? {} : { tokens: queryReviewTokens(opened, tokens) },
+        };
+      }),
       readTransaction,
       readRiskAnswer: (key) => readWithin(opened, () => readRiskAnswerWithin(opened, key)),
       readRiskAnswers: () => readWithin(opened, () => readRiskAnswers(opened)),

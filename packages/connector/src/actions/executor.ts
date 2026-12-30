@@ -814,6 +814,7 @@ const LAUNCH_ROUTE_REPLY_RESERVE_MS = 250;
 export const GITHUB_LANE_SHELL_CEILING_MS = 10_000;
 // What a resume keeps of its budget for the launch, its proof and the answer once the shell has confirmed.
 const RESUME_AFTER_SHELL_RESERVE_MS = 20_000;
+const POSIX_CLEAR_PROBE_WINDOW_MS = 500;
 const TYPED_SHELL_SETTLE_CEILING_MS = 5_000;
 // Prompt hooks run one after another with gaps of milliseconds, so two readings this far apart see past a gap.
 const TYPED_SHELL_QUIET_WINDOW_MS = 250;
@@ -7426,38 +7427,83 @@ export class ActionExecutor {
   }
 
   /**
-   * A saved switch types only into a shell proved to stand at its prompt, looked at right before each line. What
-   * stands in the input line is dropped, and the prompt the shell draws for that is waited for. Any other resume
-   * is left as it was.
+   * A saved switch checks the prompt immediately before clearing the input line and again before typing.
    */
-  private async readyPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
-    if (local.readyLine === undefined || await this.awaitReadyLine(entry, local.readyLine) === "unproved") return;
-    await this.clearPaneLine(entry, local);
-    await this.awaitReadyLine(entry, local.readyLine);
+  private async readyPaneLine(entry: PendingAction, local: PlacedResume, callerDeadline?: Deadline): Promise<void> {
+    if (local.readyLine === undefined) return;
+    const shellDeadline = this.resumeShellDeadline(entry);
+    const deadline = callerDeadline === undefined ? shellDeadline : shellDeadline.earliest(callerDeadline);
+    if (await this.awaitReadyLine(entry, local.readyLine, deadline) === "unproved") return;
+    await this.clearPaneLine(entry, local, deadline);
+    if (this.platform === "win32") {
+      await this.awaitReadyLine(entry, local.readyLine, deadline);
+      return;
+    }
+    await this.confirmPosixPromptClear(entry, local.paneId, local.readyLine, deadline);
   }
 
-  private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>): Promise<"ready" | "unproved"> {
-    // A slow prompt hook runs again after each Ctrl+C, so the wait has all of the start's time but the agent's own.
-    const deadline = Deadline.after(Math.max(0, entry.deadline.remainingMs() - RESUME_AFTER_SHELL_RESERVE_MS), this.clock);
-    let state = await readyLine();
-    while (state === "busy" && !deadline.expired()) {
+  private resumeShellDeadline(entry: PendingAction): Deadline {
+    // A slow prompt hook can run during this wait. Leave the agent its own share of the start budget.
+    return Deadline.at(entry.deadline.atMs - RESUME_AFTER_SHELL_RESERVE_MS, this.clock);
+  }
+
+  private async awaitReadyLine(entry: PendingAction, readyLine: NonNullable<PlacedResume["readyLine"]>,
+    deadline: Deadline): Promise<"ready" | "unproved"> {
+    for (;;) {
+      this.requireShellTime(entry, deadline);
+      const state = await readyLine();
+      this.requireShellTime(entry, deadline);
+      if (state === "ready" || state === "unproved") return state;
+      if (state !== "busy") throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
       await this.waitForLaunchPoll(deadline);
-      state = await readyLine();
     }
-    if (state !== "ready" && state !== "unproved") throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
-    return state;
   }
 
-  /**
-   * Enter must run our own line alone: an open paste is ended, then Ctrl+C drops the line in every shell. Sent twice,
-   * because PowerShell's first one only copies where text is selected.
-   */
-  private async clearPaneLine(entry: PendingAction, local: PlacedResume): Promise<void> {
-    const params = { pane_id: local.paneId };
-    await this.requestDaemon(entry, "pane.send_text", { ...params, text: "\u001b[201~" }, "ok", undefined, { readOnly: true });
-    for (let press = 0; press < 2; press += 1) {
-      await this.requestDaemon(entry, "pane.send_keys", { ...params, keys: ["ctrl+c"] }, "ok", undefined, { readOnly: true });
+  private requireShellTime(entry: PendingAction, deadline: Deadline): void {
+    if (deadline.expired() || entry.abort.signal.aborted) {
+      throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
     }
+  }
+
+  private async clearPaneLine(entry: PendingAction, local: PlacedResume, deadline: Deadline): Promise<void> {
+    const params = { pane_id: local.paneId };
+    this.requireShellTime(entry, deadline);
+    await this.requestDaemon(entry, "pane.send_text", { ...params, text: "\u001b[201~" }, "ok", deadline, { readOnly: true });
+    // PowerShell's first Ctrl+C only copies when text is selected.
+    const presses = this.platform === "win32" ? 2 : 1;
+    for (let press = 0; press < presses; press += 1) {
+      this.requireShellTime(entry, deadline);
+      await this.requestDaemon(entry, "pane.send_keys", { ...params, keys: ["ctrl+c"] }, "ok", deadline, { readOnly: true });
+    }
+  }
+
+  private async confirmPosixPromptClear(entry: PendingAction, paneId: string,
+    readyLine: NonNullable<PlacedResume["readyLine"]>, deadline: Deadline): Promise<void> {
+    const params = { pane_id: paneId };
+    const sent = new Set<string>();
+    while (!deadline.expired() && !entry.abort.signal.aborted) {
+      if (await this.awaitReadyLine(entry, readyLine, deadline) !== "ready") break;
+      const nonce = randomUUID().replaceAll("-", "");
+      sent.add(`cairn-ready:${nonce}`);
+      // The screen can echo the probe before it runs, so print the marker from separate arguments.
+      const text = ` printf \\\\n%s:%s\\\\n cairn-ready ${nonce}`;
+      this.requireShellTime(entry, deadline);
+      await this.requestDaemon(entry, "pane.send_input", { ...params, text, keys: ["Enter"] },
+        "ok", deadline, { readOnly: true, onWritten: () => { entry.shellTyped = true; } });
+      const attempt = deadline.earliest(Deadline.after(POSIX_CLEAR_PROBE_WINDOW_MS, this.clock));
+      while (!attempt.expired()) {
+        this.requireShellTime(entry, deadline);
+        const result = await this.requestDaemon(entry, "pane.read", { ...params, source: "recent_unwrapped", lines: 20, format: "text" },
+          "pane_read", deadline, { readOnly: true });
+        const screen = requireText(requireRecord(result.read, "Clear prompt probe"), "text", "Clear prompt probe");
+        if (screen.split(/\r?\n/u).some(line => sent.has(line.trim()))) {
+          if (await this.awaitReadyLine(entry, readyLine, deadline) === "ready") return;
+          throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
+        }
+        if (!attempt.expired()) await this.waitForLaunchPoll(attempt);
+      }
+    }
+    throw new ActionRefusalError("source-held", "The shell is not ready for the line.");
   }
 
   private agentPermissionFlags(request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>): readonly string[] {
@@ -8221,8 +8267,11 @@ export class ActionExecutor {
     const beforeWrite = local === undefined ? verifyWindowsShell : async () => {
       await verifyWindowsShell?.();
       await this.checkLocalResumePane(entry, local);
-      await this.readyPaneLine(entry, local);
     };
+    if (local?.readyLine !== undefined) {
+      await beforeWrite?.();
+      await this.readyPaneLine(entry, local, deadline);
+    }
     if (local === undefined && shell === undefined && expectedTerminal !== undefined) await this.readBoundLaunchPane(entry, paneId, expectedTerminal);
     await this.requestDaemon(entry, "pane.send_input", { ...params, text, keys: ["Enter"] }, "ok", deadline, {
       readOnly: true, ...(beforeWrite === undefined ? {} : { beforeWrite, requireGitHubLane: entry.githubLaneNotNeeded !== true }),
@@ -8361,6 +8410,11 @@ export class ActionExecutor {
   private async resolvePaneExecutable(entry: PendingAction, paneId: string, kind: "codex" | "claude",
     { gateway, onUnread }: Readonly<{ gateway?: true | undefined; onUnread?: () => void }> = {}) {
     const params = { pane_id: paneId };
+    const local = this.localResumes.get(entry.request.requestId)?.target;
+    if (local?.readyLine !== undefined) {
+      await this.checkLocalResumePane(entry, local);
+      await this.readyPaneLine(entry, local);
+    }
     const deadline = Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock);
     let directory: string | undefined;
     try {
@@ -8378,14 +8432,10 @@ export class ActionExecutor {
       directory = await mkdtemp(join(tmpdir(), "cairn-command-"));
       const output = join(directory, "path");
       const probe = buildPaneCliProbe(family, kind, output)!;
-      const local = this.localResumes.get(entry.request.requestId)?.target;
       await this.requestDaemon(entry, "pane.send_input", {
         ...params, text: probe.text, keys: ["Enter"],
       }, "ok", deadline, { readOnly: true, onWritten: () => { entry.shellTyped = true; },
-        ...(local === undefined ? {} : { beforeWrite: async () => {
-          await this.checkLocalResumePane(entry, local);
-          await this.readyPaneLine(entry, local);
-        } }) });
+        ...(local === undefined ? {} : { beforeWrite: () => this.checkLocalResumePane(entry, local) }) });
       while (!deadline.expired()) {
         const reading = readPaneCliProbe(family, kind, await readPaneProbeFile(output, "utf8"));
         if (reading !== undefined) {
@@ -8939,7 +8989,7 @@ export class ActionExecutor {
           ...(!readiness || runtime === undefined || current.baseline === undefined ? {} : { ready: { name, baseline: current.baseline } }) } },
         admitProfile, beforeWrite,
         // The Windows check before the write reads the process table, which gets the time the lane setup gives that read.
-        deadline: this.windowsGemini(launcher) ? this.laneShellDeadline(entry, this.localResumes.has(request.requestId))
+        writeDeadline: () => this.windowsGemini(launcher) ? this.laneShellDeadline(entry, this.localResumes.has(request.requestId))
           : Deadline.after(Math.min(2_000, entry.deadline.remainingMs()), this.clock),
         onWritten: () => {
           sent = true;
@@ -8975,7 +9025,7 @@ export class ActionExecutor {
   private async writeManagedStart(entry: PendingAction, request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }>,
     method: "agent.start" | "pane.send_input", write: Readonly<{ params: Readonly<Record<string, unknown>>;
       terminalId?: string | undefined; receipt?: Parameters<StartAttempts["consumeStart"]>[4] | undefined;
-      deadline?: Deadline; admitProfile?: (() => boolean) | undefined; beforeWrite?: (() => Promise<void>) | undefined;
+      deadline?: Deadline; writeDeadline?: () => Deadline; admitProfile?: (() => boolean) | undefined; beforeWrite?: (() => Promise<void>) | undefined;
       retry?: Readonly<{ fallback: FallbackStartWrite; expired(): boolean }> | undefined; onWritten(): void }>) {
     const { name, paneId, attempt } = request.payload;
     const { requestId, daemonGeneration } = request;
@@ -8989,9 +9039,16 @@ export class ActionExecutor {
     let terminal: string | undefined;
     const expected = method === "agent.start" ? "agent_started" : "ok";
     try {
-      const result = await this.requestDaemon(entry, method, write.params, expected, write.deadline, {
+      const local = this.localResumes.get(requestId)?.target;
+      const beforeWrite = this.managedWriteCheck(entry, write.beforeWrite);
+      if (local?.readyLine !== undefined) {
+        await this.checkLocalResumePane(entry, local);
+        await this.requireConversationFree(local);
+        await this.readyPaneLine(entry, local, write.deadline);
+      }
+      const result = await this.requestDaemon(entry, method, write.params, expected, write.deadline ?? write.writeDeadline?.(), {
         admitProfile: write.admitProfile,
-        ...this.managedWriteCheck(entry, write.beforeWrite),
+        ...beforeWrite,
         requireGitHubLane: true,
         admitLaunch: store === undefined ? undefined : () => {
           const verdict = write.retry === undefined
@@ -9032,11 +9089,14 @@ export class ActionExecutor {
     return { beforeWrite: async () => {
       await this.checkLocalResumePane(entry, local);
       await verifyRoute?.();
-      if (local.stillFree !== undefined && !await local.stillFree()) {
-        throw new ActionRefusalError("source-held", "The conversation is open in another agy.");
-      }
-      await this.readyPaneLine(entry, local);
+      await this.requireConversationFree(local);
     } };
+  }
+
+  private async requireConversationFree(local: PlacedResume): Promise<void> {
+    if (local.stillFree !== undefined && !await local.stillFree()) {
+      throw new ActionRefusalError("source-held", "The conversation is open in another agy.");
+    }
   }
 
   /** A resume that names no ticket keeps the one its gateway conversation has now. */

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { githubRepositoryNameSchema } from "./github-pull-request.ts";
-import { APPROACH_WORDS, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
+import { APPROACH_WORDS, noPanelHeadSchema, normalizeTicketKey, REVIEW_COUNT_RESULTS, REVIEW_TOUCHES, sourceSnapshotSchemas } from "./tracked-work.ts";
 import { currentEnvelopeVersion, extractMachineVerdict, isISO8601DateTime, museRefusalStatuses, panelSeatVerdict } from "./review-panel.ts";
 
 export const dispositionActions = ["campaign", "elimination", "education_or_lint", "dismiss"] as const;
@@ -397,7 +397,7 @@ const reviewedPullRequest = z.strictObject({ repository: trimmedText, number: z.
 export const reviewsInput = z.strictObject({
   /** With a `head`, the answer is the count of that commit's stored reviews. */
   pullRequests: z.array(reviewedPullRequest.extend({ head: commitId.exactOptional(), targetBranch: trimmedText.exactOptional(),
-    mergeBase: commitId.exactOptional() })),
+    mergeBase: commitId.exactOptional(), noPanel: noPanelHeadSchema.exactOptional() })),
   tickets: z.array(trimmedText),
   /** Also asks for the seat tokens of these pull requests, and for the rounds since then that name no pull request. The host sends these in batches, so a longer list is refused as invalid input. */
   tokens: z.strictObject({ pullRequests: z.array(reviewedPullRequest).max(MAX_REVIEWS_PULL_REQUESTS), since: z.iso.datetime() }).exactOptional(),

@@ -75,7 +75,7 @@ export const BOARD_STOPS = {
 } as const satisfies Readonly<Record<keyof typeof BOARD_STOP_WORDS, Readonly<{ group: string; action: keyof typeof BOARD_ACTION_WORDS; unread: boolean }>>>;
 
 /** Raise it with every change that can give another answer for the same facts: a stop of an older version is never taken as cleared. */
-export const BOARD_RULES_VERSION = 5;
+export const BOARD_RULES_VERSION = 6;
 
 type StepKind = keyof typeof BOARD_STEPS;
 type StopType = keyof typeof BOARD_STOPS;
@@ -95,7 +95,7 @@ export type BoardAnswer = Judged & Readonly<{ oldestReadMs: number | null; agent
 /** A value with the time it was read, null for a live list, or why it could not be read. */
 export type Read<Value, Doubt = string> = Readonly<{ value: Value; readAt: string | null }> | Readonly<{ doubt: Doubt }>;
 export type PlanTask = Readonly<{ task: string; ticketClass: TicketClass | null; noPr: boolean; hold: Readonly<{ task: string; ticket: string | null }> | Readonly<{ event: string }> | "not-read" | null }>;
-type PullRequest = Readonly<{ id: string; head: string; draft: boolean; checks: StoredSnapshot<"pr-status">["checks"]; readAt: string; review: Read<ReviewRound | null, "not-read" | "failed" | "too-old" | "older-than-work"> }>;
+type PullRequest = Readonly<{ id: string; head: string; draft: boolean; checks: StoredSnapshot<"pr-status">["checks"]; readAt: string; review: Read<ReviewRound | "not-needed" | null, "not-read" | "failed" | "too-old" | "older-than-work"> }>;
 
 /** One ticket's facts. "not-recorded" is no answer: an open start may lack its ticket, and nobody looked for the requirements. */
 export type BoardInput = Readonly<{
@@ -250,6 +250,7 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     used(pullRequest.readAt);
     if ("doubt" in review) return stop(review.doubt === "not-read" || review.doubt === "failed" ? "review-not-read" : "review-too-old", { pullRequest: id }, review);
     used(review.readAt);
+    if (review.value === "not-needed") return draft ? stop("draft", { pullRequest: id }, { head }) : checked(pullRequest, lane);
     const round = review.value;
     const sendBack = (): Judged => sendToLane("findings-without-lane", pullRequest, lane, { round: round!.number });
     if (draft) {
@@ -286,14 +287,14 @@ export function boardStep(input: BoardInput, settings: BoardSettings): BoardAnsw
     return stop(without, { pullRequest: id, ...what }, { head });
   }
 
-  function checked(pullRequest: PullRequest, lane: Lane | undefined, round: number, more: readonly NotJudged[] = []): Judged {
+  function checked(pullRequest: PullRequest, lane: Lane | undefined, round?: number, more: readonly NotJudged[] = []): Judged {
     const { id, head, checks } = pullRequest;
     switch (checks) {
       case "pending": return stop("checks-pending", { pullRequest: id }, { head });
       case "failed": return sendToLane("failed-checks-without-lane", pullRequest, lane, { checks });
       case "unknown": return stop("checks-not-read", { pullRequest: id }, { head });
       case "none": return stop("no-checks", { pullRequest: id, missing: "all" }, { head });
-      case "passed": return step("clear-to-merge", { pullRequest: id, commit: head, round }, more);
+      case "passed": return step("clear-to-merge", { pullRequest: id, commit: head, ...(round === undefined ? {} : { round }) }, more);
     }
   }
 
@@ -385,7 +386,7 @@ const ofPullRequest = (says: (pullRequest: PullRequest, round: ReviewRound | nul
   if (open === undefined) return false;
   if (!open.includes(named.pullRequest!) || ofWorkers(workersOf(input, named.pullRequest!))) return true;
   const found = input.pullRequests.doubt === null ? input.pullRequests.open.find(({ id }) => id === named.pullRequest) : undefined;
-  return found !== undefined && says(found, "value" in found.review ? found.review.value : null, named);
+  return found !== undefined && says(found, "value" in found.review && found.review.value !== "not-needed" ? found.review.value : null, named);
 };
 const checksAre = (...wanted: readonly PullRequest["checks"][]): Question => ofPullRequest(({ checks }) => wanted.includes(checks));
 const reviewIsRead = ofPullRequest(({ review }) => "value" in review);

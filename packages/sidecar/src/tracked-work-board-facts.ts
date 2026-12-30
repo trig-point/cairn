@@ -314,10 +314,11 @@ export function loadBoardFacts(item: TrackedItem, sources: BoardSources): BoardF
     return { pullRequests: { open, closed, doubt, readAt }, mergedMs, delivery: doubt === null ? { value: { open: open.map(({ id }) => id), merged: null }, readAt } : { doubt: "no-longer-read" } };
   }
 
-  function openPullRequest(id: string, { snapshot: { headOid: head, draft, checks }, readAt }: NonNullable<ReturnType<typeof confirmedPrStatus>>, isOlder: (readAt: string) => boolean): BoardInput["pullRequests"]["open"][number] {
+  function openPullRequest(id: string, { snapshot: { headOid: head, baseBranch, draft, checks }, readAt }: NonNullable<ReturnType<typeof confirmedPrStatus>>, isOlder: (readAt: string) => boolean): BoardInput["pullRequests"]["open"][number] {
     const match = PULL_REQUEST_REF.exec(id);
     const read = match === null ? { doubt: "not-read" } as const
-      : fromReviews(reviews, now, pullRequestReview(reviews, { repository: (renamed ??= namesOfReviews(reviews)).first(`${match[1]!}/${match[2]!}`), number: Number(match[3]) }, head, now), (answer) => answer.state === "round" ? answer.round : null);
+      : fromReviews(reviews, now, pullRequestReview(reviews, { repository: (renamed ??= namesOfReviews(reviews)).first(`${match[1]!}/${match[2]!}`), number: Number(match[3]) }, head, now, baseBranch),
+        (answer) => answer.state === "round" ? answer.round : answer.state === "not-needed" ? answer.state : null);
     const review = "value" in read && read.readAt !== null && isOlder(read.readAt) ? { doubt: "older-than-work" } as const : read;
     return { id, head, draft, checks: now - Date.parse(readAt) > PR_STATUS_MAX_AGE_MS || isOlder(readAt) ? "unknown" : checks, readAt, review };
   }

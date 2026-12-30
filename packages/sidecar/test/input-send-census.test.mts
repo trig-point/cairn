@@ -18,6 +18,25 @@ const UPLINK_WRITE_ACTIONS = new Set(["pane.input", "pane.keys", "agent.prompt"]
 const DAEMON_WRITE_METHODS = new Set(["pane.send_text", "pane.send_keys", "pane.send_input", "agent.prompt"]);
 
 type SiteRole =
+  | "operator Stop under the session lease, through a connector that checks the pane"
+  | "operator's Cancel under the session lease, in the agent's order, on the Up key only"
+  | "/model into the named idle agent with an empty input line"
+  | "a key into the model menu the last reading showed, on the checked terminal"
+  | "the menu's own letter or number, on the checked terminal"
+  | "one Escape into the checked session after a working screen with no dialog"
+  | "operator's Cancel under the session lease, one Up into an empty input line while only his own messages wait"
+  | "one Down that leaves the typed history Up opens when nothing was waiting any more"
+  | "a saved switch (Codex, or agy on Windows) or ending a Gemini start that ran another model: /exit into the checked input box"
+  | "a saved switch (Codex, or agy on Windows) or ending a Gemini start that ran another model: Enter only once the box is read holding exactly /exit"
+  | "a saved switch's end on Windows: Ctrl+C into the checked idle Claude with an empty input line, so that it leaves"
+  | "a saved switch's end on Windows: Enter only while the checked Claude lives and a screen just read has the first option marked"
+  | "nonce check into the new managed workspace's verified shell before the agent starts"
+  | "executable lookup into the reserved launch shell"
+  | "Codex version read into the bound launch shell once it is idle"
+  | "interrupt of a Codex version read still running at its deadline"
+  | "GitHub command setup in the verified launch shell"
+  | "terminal reset typed into an idle Windows launch shell that an ended agent left"
+  | "marked launch into the reserved and checked empty shell"
   | "automatic answer, vetoed unless the feed shows a parsed question"
   | "automatic first-prompt Enter, sessionless only"
   | "operator input under the session lease"
@@ -34,6 +53,7 @@ type SiteRole =
   | "approved command into a plain terminal, guarded right before the write by an idle-shell read and the terminal ID check"
   | "operator's permission switch under the session lease, typed only at an empty input box"
   | "operator's permission switch under the session lease, one Escape per question"
+  | "nonce probe after the checked shell's interrupt, before the next resume command"
   | "the checked empty shell's input line dropped before a resume's first text, no Enter"
   | "operator's Clear line under the session lease, Ctrl+U only, through a connector that reads the line before each key"
   | "mid-turn prompt paste into the checked empty, unblocked input line of a proven delivery agent"
@@ -161,6 +181,9 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "the checked empty shell's input line dropped before a resume's first text, no Enter",
   "packages/connector/src/actions/executor.ts :: clearPaneLine :: this.requestDaemon :: pane.send_keys":
     "the checked empty shell's input line dropped before a resume's first text, no Enter",
+  // Test contract corrected because: CAI-7932 confirms the POSIX shell has accepted a probe before resuming.
+  "packages/connector/src/actions/executor.ts :: confirmPosixPromptClear :: this.requestDaemon :: pane.send_input":
+    "nonce probe after the checked shell's interrupt, before the next resume command",
   "packages/connector/src/environment-probe.ts :: observe :: this.call :: pane.send_input":
     "environment probe into the throwaway workspace it created, never an agent's pane",
   "packages/connector/src/environment-probe.ts :: observeWindows :: this.call :: pane.send_input": "environment probe into the throwaway workspace it created, never an agent's pane",

@@ -55,7 +55,7 @@
       "name": "Cloudflare",
       "technology": "cloudflared tunnel, Access",
       "description": "Carries browser, connector, relay and webhook traffic to the host, and proves the operator's identity.",
-      "details": "Cloudflare runs as a cloudflared tunnel service on the host, and the install writes its config. Each hostname maps to a local port: the browser name to the sidecar, the connector name to the uplink listener, plus optional names for the model relay and the Linear webhook listener. Access sits in front of the browser name, and the sidecar checks the signed assertion against keys it fetches from Cloudflare, then the audience and operator email. Uplink and relay names use machine credentials with no Access login.",
+      "details": "When the host uses a web address, Cloudflare runs as a cloudflared tunnel service on the host, and the install writes its config. Each hostname maps to a local port: the browser name to the sidecar, the connector name to the uplink listener, plus optional names for the model relay and the Linear webhook listener. Access sits in front of the browser name, and the sidecar checks the signed assertion against keys it fetches from Cloudflare, then the audience and operator email. Uplink and relay names use machine credentials with no Access login.",
       "parent": null,
       "pointers": [
         {
@@ -435,12 +435,16 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Who hosts and what stops a host, move journals, the machine registry and revocations, tracked work, lanes and roster agents, asks and their output, design decisions, readiness open pull requests, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and their maps, builds and machine reports, chat and answer images, and credential vaults (in the Keychain on Mac). In JSON, SQLite and folders. host-state-list.ts lists them.",
+      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open readiness PRs, lifted stops, rulings and receipt checks, director inbox, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. host-state-list.ts lists these files and folders.",
       "parent": "cairn",
       "pointers": [
         {
           "path": "packages/sidecar/src/design-decision-store.ts",
           "symbol": "CREATE TABLE IF NOT EXISTS design_decisions "
+        },
+        {
+          "path": "packages/sidecar/src/person-check-store.ts",
+          "symbol": "export function openPersonCheckStore("
         },
         {
           "path": "packages/sidecar/src/compose.ts",
@@ -552,7 +556,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness. It returns 503 when the host is unready or Access has no operator email. HTTP serves the page, settings, repository and ticket reads, images, profiles, moves, lifted stops and workflow changes. Without Access, HTTP and WebSocket require direct loopback. Browser navigation from the numeric loopback addresses goes to localhost, where a local sign-in grants operator access. Leases and confirmations use the sign-in ID. Starts belong to the operator. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTTP serves the page, settings, repository and ticket reads, images, profiles, moves, lifted stops and workflow changes. Without Access both require direct loopback. Numeric loopback navigation redirects to localhost for operator sign-in. Leases and confirmations use the sign-in ID. The host can verify user verification by WebAuthn for one guarded write. The operator authorizes starts. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -777,7 +781,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, outside plan tickets, approach requirements, initiatives; follows renamed repos; stores PRs, review rounds, approach checks, review tokens, merges, checks, ready waits. Fresh PR reads report merge readiness. Machines give build tokens. Loopback listener checks webhooks; tracked ones trigger reads. Settings manages connections. Director adds projects, initiatives, sets orchestrators and board settings; stores next steps, PR agents, end reasons, ready orders, commits. Naming an orchestrator saves its role if unset and notifies it. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, outside plan tickets, approach requirements and initiatives. Follows renamed repos. Stores PR bases, rounds, no-review decisions, approach checks, review tokens, merges, checks and ready waits. Fresh PR reads report merge readiness. Receives build tokens. Loopback webhooks refresh tracked work. Settings manages connections. Director adds projects and initiatives and sets orchestrators and board settings. Stores next steps, PR agents, end reasons, ready order and commits. Saves unset orchestrator roles and notifies them. Marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {

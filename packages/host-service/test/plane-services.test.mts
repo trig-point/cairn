@@ -258,3 +258,19 @@ void test("CAI-5869: the sidecar, connector and model relay tasks have no restar
     homeDirectory: scratch("profile"), configHome: scratch("config"), stateHome: scratch("state"), logPath: scratch("logs", "connector.log") });
   assert.deepEqual([plane.sidecar.run, plane.relay?.run, connector.run], [{ kind: "always" }, { kind: "always" }, { kind: "always" }]);
 });
+
+void test("planeServiceSpecs without a tunnel builds the sidecar and omits the tunnel spec", async () => {
+  await withScratch((scratch) => {
+    const { targets, nodeProgram, repositoryRoot, homeDirectory, configHome, stateHome, logDirectory } = scratch.options;
+    const specs = planeServiceSpecs({
+      nodeProgram, repositoryRoot, homeDirectory, configHome, stateHome, logDirectory,
+      targets: { sidecar: targets.sidecar },
+    });
+    assert.equal(specs.tunnel, undefined);
+    assert.equal("tunnel" in specs, false);
+    assert.deepEqual([specs.sidecar.program, ...specs.sidecar.arguments], [
+      process.execPath,
+      posix.join(repositoryRoot, "packages", "sidecar", "dist", "bin.js"),
+    ]);
+  });
+});

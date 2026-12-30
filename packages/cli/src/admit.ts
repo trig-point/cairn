@@ -4,7 +4,7 @@ import { dirname, isAbsolute, join, relative, sep, win32 } from "node:path";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { configSchema, namesRetiredAgentCredentials, parseExistingConfig, RETIRED_AGENT_CREDENTIALS_KEY, resolveFleetStatePath, resolveRegistryReloadPaths, readSidecarRuntimeDigest, type CairnConfig, type CairnConfigInput } from "@cairn/contract/config";
 import { ConfigPublicationError, serializeConfig, writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { HOST_INSTALL_BUILT_FILES, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { HOST_INSTALL_BUILT_FILES, hostInstallMode, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { memberAdmissionRefusal, parseMachineCredential, sameFleetAssignment, type MachineCredential } from "@cairn/contract/fleet";
 import { createLaunchdServiceManager, createWindowsTaskServiceManager, withWindowsScriptSignal, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
 import { machineSecretHash, validateMachineRegistry, type RegistrySnapshot } from "@cairn/sidecar/registry-install";
@@ -181,6 +181,7 @@ async function readHostState(request: AdmitRequest, context: AdmitContext, manag
   if (text === undefined) throw new AdmissionRefusal("host config missing", "Host config missing");
   const raw = parseAdmissionJson(text, paths.configPath) as CairnConfigInput;
   const config = parseAdmissionConfig(text, paths.configPath);
+  if (record.member === undefined && hostInstallMode(config) === "local") throw new AdmissionRefusal("a local-only host accepts no other machines");
   if (record.member !== undefined || config.sidecar.webBuildDirectory === undefined || config.tunnel.uplinkHostname === undefined) throw new AdmissionRefusal("installed host role required");
   if (config.daemon.nodeId === request.nodeId) throw new AdmissionRefusal("host node collision", "Node already in use");
   if (config.fleet?.reviewResearchHostNodeId === undefined) throw new AdmissionRefusal("review-research-host-unset");

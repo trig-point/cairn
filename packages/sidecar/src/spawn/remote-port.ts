@@ -721,7 +721,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         }
       },
       live: (identity: string | null) => store.withLaunchStore(false, launches => launches.live(launch, entry.paneId, entry.terminalId, identity)),
-      finish: () => { if (unreserved) store.withLaunchStore(false, launches => launches.finish(launch)); },
+      finish: () => { if (unreserved) store.finishLaunch(launch, launch.management); },
     };
   }
 
