@@ -170,6 +170,12 @@ function seedTrackedItem(config: CairnConfig, statePath: string, enabled?: true)
 }
 
 /** A composed host with the lane machine's connector attached and one idle agent whose input state is known. */
+function configureResetProvider(config: CairnConfig, usage: true | undefined, provider: "codex" | "gemini" | "musecode" | undefined): void {
+  if (provider === "gemini") config.modelRelay!.balancers = ["gemini"];
+  if (provider === "codex") config.sidecar.providerUsage = { codex: { mode: "explicit", nodeId: LANE_NODE_ID } };
+  else if (usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
+}
+
 async function startWorld(context: TestContext, profile?: { separation?: () => Promise<"isolated" | "accepted-gap">; sharedAuthor?: true; usage?: true; gatewayOnLane?: true; movedFromGateway?: string; omitOperatorEmail?: true; allowedOrigins?: string[] },
   report?: {
     resetNewsIO?: NonNullable<Parameters<typeof composeSidecar>[1]>["resetNewsIO"];
@@ -222,7 +228,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   register(() => daemon.close());
   const config = laneConfig(socketPath, join(root, "state", "fleet-revocation.json"), laneCredential, otherCredential, profile?.usage);
   if (profile?.gatewayOnLane) await putGatewayOnLane(config, root);
-  if (report?.resetProvider === "gemini") config.modelRelay!.balancers = ["gemini"];
+  configureResetProvider(config, profile?.usage, report?.resetProvider);
   // A finished move the config has not caught up with: the host record already names the lane machine.
   if (profile?.movedFromGateway !== undefined) config.modelRelay = { ...config.modelRelay!, gatewayNodeId: profile.movedFromGateway };
   if (report?.killTiming !== undefined) Object.assign(config.kill, report.killTiming);
@@ -238,8 +244,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   seedTrackedItem(config, config.sidecar.fleet!.statePath, report?.trackedItem);
   if (report?.reviewCheckpoint) config.input.daemonCallDeadlineMilliseconds = 2_000;
   if (profile?.sharedAuthor) config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
-  if (profile?.usage) config.sidecar.providerUsage = { claude: { mode: "explicit", nodeId: LANE_NODE_ID } };
-  if (report?.resetProvider === "codex") config.sidecar.providerUsage = { codex: { mode: "explicit", nodeId: LANE_NODE_ID } };
+
   if (report?.release !== undefined) {
     // The host is the machine with the live connector.
     config.daemon = { ...config.daemon, nodeId: LANE_NODE_ID };
@@ -264,7 +269,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   const stateHome = join(root, "state-home");
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome },
-    ...(report?.resetNewsIO === undefined ? {} : { resetNewsIO: report.resetNewsIO }),
+    resetNewsIO: report?.resetNewsIO,
     ...(report?.laneModelSettings ? { laneTemplatesPath: join(root, "lane-templates.json") } : {}),
     ...(profile?.movedFromGateway === undefined ? {} : { announcedGateways: { role: "gateways" as const, number: 2, machine: LANE_NODE_ID } }),
     ...(keys === undefined ? {} : {
@@ -299,6 +304,9 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     return { nodeId: LANE_NODE_ID, round: 2, checkpoint: 1, destinationDigest: "ab".repeat(32), scope: { repository, pr },
       ...(matches ? { receiptState: "saved" } : {}) };
   }
+  const geminiReply = (request: ConnectorActionRequestFrame) => request.action === "balancer.accounts"
+    ? report?.geminiResetReading?.() : undefined;
+  const geminiCapabilities = report?.geminiResetReading === undefined ? [] : ["balancer.accounts" as const];
   let paneText = "lane target baseline";
   const openControl = async (legId: string, listless = report?.noFirstList === true): Promise<WebSocket> => {
     const control = await openUplinkSocket(register, uplinkPort, machineSubprotocols(LANE_SECRET));
@@ -322,7 +330,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
         paneText = `${paneText}\n${request.payload.text}`;
       }
       if (report?.holdReply?.(request) === true) return;
-      const result = (request.action === "balancer.accounts" ? report?.geminiResetReading?.() : undefined) ?? steppedReviewReply(request) ?? (request.action === "pane.read"
+      const result = geminiReply(request) ?? steppedReviewReply(request) ?? (request.action === "pane.read"
         ? { text: report?.screenOf?.(request.payload.paneId) ?? paneText + "\n" + composer, truncated: false } : { accepted: true });
       // A refusal, so a read that reaches the connector is told apart from one the sidecar turns away.
       if (request.action === "transcript.read") {
@@ -337,7 +345,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     control.send(serializeFrame({
       type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, forkCommit: "8504e5cf4fd5cc0cbe7558fd730be42f6fab3dc8",
       build: LANE_BUILD, daemonProtocolVersion: 20, capabilities: ["pane.input", "agent.prompt", "pane.keys", "pane.read",
-        ...(report?.geminiResetReading === undefined ? [] : ["balancer.accounts"]),
+        ...geminiCapabilities,
         ...(report?.closesLanes === true ? ["pane.close"] : []),
         ...(report?.terminalPane ? ["transcript.read"] : []),
         ...(report?.reviewCheckpoint ? ["review-round.checkpoint"] : []), ...(report?.resolvesFolders ? ["directory.resolve"] : []), ...(report?.parentSet ? ["agent.parent.set"] : [])],

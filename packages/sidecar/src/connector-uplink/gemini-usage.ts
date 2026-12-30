@@ -35,7 +35,8 @@ function accountWindow(
   return shown;
 }
 
-function accountRow({ limits, resetAccountId: _resetAccountId, ...row }: GeminiAccountReading, withLimits: boolean, readingLimits: boolean, now: number): GeminiAccountUsage {
+function accountRow({ limits, ...row }: GeminiAccountReading, withLimits: boolean, readingLimits: boolean, now: number): GeminiAccountUsage {
+  delete row.resetAccountId;
   if (!withLimits) return row;
   const canAsk = askable(row);
   const fiveHour = accountWindow(limits?.fiveHour, readingLimits, canAsk, now);
