@@ -1,5 +1,10 @@
 export const PERSON_CHECK_FILE_NAME = "local-person-check.json";
 export const PERSON_CHECK_LATCH_FILE_NAME = "local-person-check.active";
+export const PERSON_CHECK_WEB_LATCH_PREFIX = `${PERSON_CHECK_LATCH_FILE_NAME}.`;
+const WEB_LATCH_SUFFIX = /^[0-9a-f]{64}(?:\.tmp(?:\..*)?)?$/u;
+export function isPersonCheckWebLatchFile(name: string): boolean {
+  return name.startsWith(PERSON_CHECK_WEB_LATCH_PREFIX) && WEB_LATCH_SUFFIX.test(name.slice(PERSON_CHECK_WEB_LATCH_PREFIX.length));
+}
 export const PERSON_CHECK_RECOVERY_FILE_NAME = "local-person-check.recovery";
 export const PERSON_CHECK_RECOVERY_LOCK_FILE_NAME = `${PERSON_CHECK_RECOVERY_FILE_NAME}.sqlite`;
 export const PERSON_CHECK_RECOVERY_FLAG = "--recover-key";
@@ -8,21 +13,28 @@ export const PERSON_CHECK_PROOF_HEADER = "x-cairn-person-proof";
 export const PERSON_CHECK_PROOF_MAX = 4_096;
 export const SAVE_PROVIDER_KEY = "save-provider-key";
 export const SWITCH_CORPUS_APPROVAL = "switch-corpus-approval";
+export const LIFT_STOP = "lift-stop";
+export const SWITCH_START_STOPS = "switch-start-stops";
+export const CHANGE_GITHUB_APP = "change-github-app";
+export const END_DESIGN_DECISION = "end-design-decision";
+export const PERSON_CHECK_WEB_KEY_MISSING = "No device key is active for this web address.";
 export const PERSON_CHECK_NO_AUTHENTICATOR = "This computer has no device key, so Cairn uses your sign-in alone.";
 export const PERSON_CHECK_FIRST_KEY_SAVED = "Device key saved. Run cairn open to sign in.";
 export const PERSON_CHECK_REFUSED = "person-check-refused";
-export const PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED = "Device key saved. Settings change cancelled.";
+export const PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED = "Device key saved. Change cancelled.";
 export const PERSON_CHECK_UNCHANGED = "Confirmation stopped. Nothing changed.";
 
 export type PersonCheckAnswer = Readonly<{ id: string; response: object }>;
-type PersonCheckRequest = { action: string; content: string } | { permit: string; proof?: PersonCheckAnswer };
-export type PersonCheckReply = { outcome: string; id?: unknown; options?: unknown; message?: string };
+type PersonCheckRequest = { action: string; content: string } | { action: "register-web-key"; proof?: PersonCheckAnswer } | { permit: string; proof?: PersonCheckAnswer };
+export type PersonCheckReply = { outcome: string; pending?: { activatesAt: number }; id?: unknown; options?: unknown; message?: string };
 
-export async function requestPersonCheck(request: PersonCheckRequest): Promise<PersonCheckReply> {
+export async function requestPersonCheck(request: PersonCheckRequest, signal?: AbortSignal): Promise<PersonCheckReply> {
+  const timeout = AbortSignal.timeout(7_000);
   const response = await fetch(PERSON_CHECK_PATH, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request),
-    mode: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(7_000),
+    mode: "same-origin", cache: "no-store", redirect: "manual", signal: signal === undefined ? timeout : AbortSignal.any([signal, timeout]),
   });
+  if (response.type === "opaqueredirect" || response.status === 401) return { outcome: "refused", message: "Sign in again" };
   if (!response.ok && response.status !== 403 && response.status !== 503) throw new Error(`Person check request failed (${response.status})`);
   return await response.json() as PersonCheckReply;
 }

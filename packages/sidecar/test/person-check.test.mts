@@ -1,71 +1,28 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
-import { isoCBOR } from "@simplewebauthn/server/helpers";
-import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { IncomingMessage } from "node:http";
 import { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_SETUP_MS } from "@cairn/contract";
+import { LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_HEADER, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_SETUP_MS, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
 import type { AccessAssertionVerifier } from "../src/access/index.ts";
 import { openPersonChecks, type LocalCaller } from "../src/person-check.ts";
 import { localPersonCaller, requirePersonFor } from "../src/person-check-http.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
+import { ALLOWED_ORIGIN, UNTRUSTED_ORIGIN } from "./helpers.mts";
+import { softwareKey } from "./support/person-check-key.mts";
 import { readTestTimeout } from "../../../scripts/run-package-tests.mts";
-import { openPersonCheckStore, savePersonRecoveryPermit, savePersonSetupPermit, usePersonRecoveryPermit, type PersonState } from "../src/person-check-store.ts";
+import { openPersonCheckStore, personCheckLatchName, savePersonRecoveryPermit, savePersonSetupPermit, usePersonRecoveryPermit, type PersonState } from "../src/person-check-store.ts";
 
 const HOUR = 60 * 60_000;
 const ORIGIN = "http://localhost:8319";
 const ACTION = "save-key";
-const ASSERTION_TYPE = "webauthn.get";
 const CONTENT = JSON.stringify({ slot: "operator" });
 const hash = (input: string | Buffer) => createHash("sha256").update(input).digest();
-const clientData = (type: string, challenge: string, origin = ORIGIN) => Buffer.from(JSON.stringify({ type, challenge, origin }));
-
-function softwareKey() {
-  const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-  const { x: xCoordinate, y: yCoordinate } = publicKey.export({ format: "jwk" });
-  assert.ok(xCoordinate && yCoordinate);
-  const coseKey = isoCBOR.encode(new Map<number, number | Uint8Array>([
-    [1, 2], [3, -7], [-1, 1], [-2, Buffer.from(xCoordinate, "base64url")], [-3, Buffer.from(yCoordinate, "base64url")],
-  ]));
-  const credentialId = randomBytes(16);
-  const id = credentialId.toString("base64url");
-  const key = { id, rpId: "localhost", publicKey: Buffer.from(coseKey).toString("base64url"), counter: 0 };
-  const headers = { id, rawId: id, type: "public-key", clientExtensionResults: {} } as const;
-  function data(flags: number, counter = 0) {
-    const bytes = Buffer.alloc(4);
-    bytes.writeUInt32BE(counter);
-    return Buffer.concat([hash(key.rpId), Buffer.from([flags]), bytes]);
-  }
-  return {
-    key,
-    assertion(challenge: string, origin = ORIGIN, verified = true, counter = 0): AuthenticationResponseJSON {
-      const client = clientData(ASSERTION_TYPE, challenge, origin);
-      const authenticatorData = data(verified ? 0x05 : 0x01, counter);
-      const signature = sign("sha256", Buffer.concat([authenticatorData, hash(client)]), privateKey);
-      return { ...headers, response: {
-        authenticatorData: authenticatorData.toString("base64url"),
-        clientDataJSON: client.toString("base64url"), signature: signature.toString("base64url"),
-      } };
-    },
-    registration(challenge: string, verified = true): RegistrationResponseJSON {
-      const attested = Buffer.concat([data(verified ? 0x45 : 0x41), Buffer.alloc(16), Buffer.from([0, credentialId.length]), credentialId, coseKey]);
-      const attestation = isoCBOR.encode(new Map<string, string | Uint8Array | Map<string, never>>([
-        ["fmt", "none"], ["authData", attested], ["attStmt", new Map<string, never>()],
-      ]));
-      return { ...headers, response: {
-        attestationObject: Buffer.from(attestation).toString("base64url"),
-        clientDataJSON: clientData("webauthn.create", challenge).toString("base64url"),
-      } };
-    },
-  };
-}
-
-const key = softwareKey().key;
+const key = softwareKey(ORIGIN).key;
 
 async function fixture(context: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "person-check-test-"));
@@ -77,7 +34,7 @@ async function fixture(context: TestContext) {
   request.headers.origin = ORIGIN;
   const access = { email: "local", localOwnerId: "first-browser", expiresAt: Date.now() + 48 * HOUR };
   const verifier = (withoutAuthenticator = false): AccessAssertionVerifier => ({
-    localSignIn: true, ownOrigin: () => ORIGIN, personChecks: open(withoutAuthenticator),
+    localSignIn: true, localPersonCheck: true, ownOrigin: () => ORIGIN, personChecks: open(withoutAuthenticator),
     verify: () => Promise.resolve({ kind: "identity", email: access.email, operatorAccess: access }),
   });
   const caller: LocalCaller = {
@@ -123,7 +80,7 @@ void test("an unreadable check file asks to restore access", async context => {
 void test("a live sign-in can cancel a pending replacement without ending recovery", async context => {
   const host = await fixture(context);
   const recoveryAt = host.time.value;
-  const authenticator = softwareKey();
+  const authenticator = softwareKey(ORIGIN);
   await host.seed({
     everActive: true, keys: [authenticator.key], recoveryAt, pending: { key: { ...key, id: "replacement" }, activatesAt: recoveryAt + 24 * HOUR },
     events: [{ kind: "recovery", at: recoveryAt }, { kind: "registered", at: recoveryAt }],
@@ -167,7 +124,7 @@ void test("a different live sign-in can cancel first enrollment and the notice l
   });
   const other = { ...host.caller, signIn: "other-browser" };
   assert.deepEqual(await host.open().cancel(other, {
-    id: "no-recovery-question", response: softwareKey().assertion("no-recovery-challenge"),
+    id: "no-recovery-question", response: softwareKey(ORIGIN).assertion("no-recovery-challenge"),
   }), { outcome: "refused" });
   const pending = await host.open().status(other);
   assert.ok("activatesAt" in pending);
@@ -210,7 +167,7 @@ void test("first setup writes a private permit hash once and never replaces the 
 
 void test("real assertions authorize one live write for the bound action, content and address", async context => {
   const host = await fixture(context);
-  const authenticator = softwareKey();
+  const authenticator = softwareKey(ORIGIN);
   await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
   const checks = host.open();
   const write = context.mock.fn(() => Promise.resolve());
@@ -249,7 +206,7 @@ void test("a first key waits without a permit and a refused registration preserv
     const question = await checks.registration(caller);
     assert.equal(question.outcome, "challenge");
     return checks.register(caller, {
-      id: question.id, response: softwareKey().registration(question.options.challenge, verified),
+      id: question.id, response: softwareKey(ORIGIN).registration(question.options.challenge, verified),
     }, setupPermit);
   }
   assert.deepEqual(await register(), { outcome: "verified" });
@@ -280,7 +237,7 @@ void test("setup-only registration refuses a wrong or expired permit without sav
     if (submitted === permit) host.time.value += 1;
     const before = await readFile(host.path, "utf8");
     assert.deepEqual(await checks.register(host.caller, {
-      id: question.id, response: softwareKey().registration(question.options.challenge),
+      id: question.id, response: softwareKey(ORIGIN).registration(question.options.challenge),
     }, submitted, undefined, true), { outcome: "refused" });
     assert.equal(await readFile(host.path, "utf8"), before);
   }
@@ -295,7 +252,7 @@ void test("a saved key recreates the latch and missing person state is refused",
     createdAt: host.time.value, usedAt: host.time.value,
   }] }));
   const open = () => openLocalSignIns({
-    path: signInPath, personCheckPath: host.path, authToken: undefined,
+    path: signInPath, personCheckPath: host.path, authToken: undefined, requirePersonAtSignIn: true,
     origin: () => ORIGIN, address: () => ORIGIN, claim: () => Promise.resolve(undefined),
   });
   const signIns = await open();
@@ -337,7 +294,7 @@ void test("an unreadable activation latch asks to restore access to the latch", 
 
 void test("a hanging guarded write leaves the person-check queue free for questions and recovery", { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
   const host = await fixture(context);
-  const authenticator = softwareKey();
+  const authenticator = softwareKey(ORIGIN);
   await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
   const checks = host.open();
   const question = await checks.question(host.caller, ACTION, CONTENT);
@@ -361,7 +318,7 @@ void test("a hanging guarded write leaves the person-check queue free for questi
 void test("queued writes lose authorization on expiry, recovery, or first activation", { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
   for (const transition of ["expiry", "recovery", "first activation", "pending activation deadline"]) {
     const host = await fixture(context);
-    const authenticator = softwareKey();
+    const authenticator = softwareKey(ORIGIN);
     const first = transition === "first activation";
     const pending = transition === "pending activation deadline";
     const activatesAt = host.time.value + HOUR;
@@ -421,7 +378,7 @@ void test("Access requires the configured page and a live signed-in operator", a
 
 void test("an answer is consumed if the sign-in ends or its deadline passes after the counter save", async context => {
   const host = await fixture(context);
-  const authenticator = softwareKey();
+  const authenticator = softwareKey(ORIGIN);
   await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
   const checks = host.open();
   for (const reason of ["ended", "expired"]) {
@@ -456,7 +413,7 @@ void test("a failed first activation save leaves the latch absent and activation
 
 void test("open questions are capped per sign-in and enrollment approval belongs to that sign-in", async context => {
   const host = await fixture(context);
-  const authenticator = softwareKey();
+  const authenticator = softwareKey(ORIGIN);
   await host.seed({ everActive: true, keys: [authenticator.key], events: [] });
   const checks = host.open();
   const other = { ...host.caller, signIn: "other-browser" };
@@ -473,7 +430,7 @@ void test("open questions are capped per sign-in and enrollment approval belongs
     id: approval.id, response: authenticator.assertion(approval.options.challenge),
   }), { outcome: "verified" });
   assert.deepEqual(await checks.register(host.caller, {
-    id: registration.id, response: softwareKey().registration(registration.options.challenge),
+    id: registration.id, response: softwareKey(ORIGIN).registration(registration.options.challenge),
   }), { outcome: "verified" });
   for (let index = 0; index < 16; index += 1) {
     assert.equal((await checks.question(host.caller, ACTION, CONTENT)).outcome, "challenge");
@@ -484,11 +441,11 @@ void test("open questions are capped per sign-in and enrollment approval belongs
 
 void test("replacement cannot change key state after another request claims its code", async context => {
   const host = await fixture(context);
-  await host.seed({ everActive: true, keys: [softwareKey().key], events: [] });
+  await host.seed({ everActive: true, keys: [softwareKey(ORIGIN).key], events: [] });
   const checks = host.open();
   const challenge = await checks.recoveryRegistration(host.caller, true);
   assert.equal(challenge.outcome, "challenge");
-  const proof = { id: challenge.id, response: softwareKey().registration(challenge.options.challenge) };
+  const proof = { id: challenge.id, response: softwareKey(ORIGIN).registration(challenge.options.challenge) };
   assert.deepEqual(await checks.register(host.caller, proof, undefined, () => Promise.resolve(false)), { outcome: "refused" });
   const status = await checks.status(host.caller);
   assert.ok("activatesAt" in status);
@@ -498,7 +455,7 @@ void test("replacement cannot change key state after another request claims its 
 
 void test("replacement rechecks the current permit at commit and removes only the permit it used", async context => {
   const host = await fixture(context);
-  const original = softwareKey();
+  const original = softwareKey(ORIGIN);
   await host.seed({ everActive: true, keys: [original.key], events: [] });
   const checks = host.open();
   const directory = dirname(host.path);
@@ -509,7 +466,7 @@ void test("replacement rechecks the current permit at commit and removes only th
   const replace = async (code: string, beforeCommit?: () => Promise<void>) => {
     const question = await checks.recoveryRegistration(host.caller, true);
     assert.equal(question.outcome, "challenge");
-    const proof = { id: question.id, response: softwareKey().registration(question.options.challenge) };
+    const proof = { id: question.id, response: softwareKey(ORIGIN).registration(question.options.challenge) };
     return checks.register(host.caller, proof, undefined, async (save, isLive) => {
       await beforeCommit?.();
       return usePersonRecoveryPermit(host.path, code, isLive, save, assert.fail);
@@ -536,4 +493,120 @@ void test("replacement rechecks the current permit at commit and removes only th
   assert.deepEqual(await checks.write(host.caller, ACTION, CONTENT, {
     id: asked.id, response: original.assertion(asked.options.challenge),
   }, () => Promise.resolve()), { outcome: "verified" });
+});
+
+
+void test("a first web-address key activates after 24 hours and binds the exact signed-in write", async context => {
+  const host = await fixture(context);
+  await host.seed({ everActive: true, keys: [key], events: [] });
+  assert.equal((await host.open().question(host.caller, ACTION, CONTENT)).outcome, "challenge");
+  const origin = ALLOWED_ORIGIN;
+  const access = { email: "operator", assertion: "first", expiresAt: Date.now() + HOUR };
+  const caller = { origin, signIn: hash(access.assertion).toString("hex"), live: () => true };
+  const authenticator = softwareKey(origin);
+  const checks = openPersonChecks(host.path, () => host.time.value, undefined, false, origin);
+  const verifier: AccessAssertionVerifier = { personChecks: checks, personWebOrigin: origin,
+    verify: () => Promise.resolve({ kind: "identity", email: access.email, operatorAccess: access }) };
+  const write = context.mock.fn(() => Promise.resolve());
+  const save = (proof?: Parameters<typeof checks.write>[3]) => requirePersonFor(host.request, verifier, ACTION, CONTENT, proof, write);
+  assert.deepEqual(await save(), { outcome: "refused" });
+  host.request.headers.origin = origin;
+  assert.equal((await checks.question(caller, ACTION, CONTENT)).outcome, "no-web-key");
+  assert.equal((await save()).outcome, "written-unchecked");
+  const registration = await checks.webRegistration(caller);
+  assert.equal(registration.outcome, "challenge");
+  assert.equal(registration.options.rp.id, new URL(origin).hostname);
+  assert.equal((await checks.register(caller, { id: registration.id, response: authenticator.registration(registration.options.challenge) })).outcome, "verified");
+  host.time.value += PERSON_CHECK_WAIT_MS - 1;
+  assert.equal((await save()).outcome, "written-unchecked");
+  host.time.value += 1;
+  assert.equal((await save()).outcome, "required");
+  for (const changed of [{ action: "different" }, { content: "different" }, { assertion: "second" }, {}]) {
+    const question = await checks.question(caller, ACTION, CONTENT);
+    assert.equal(question.outcome, "challenge");
+    const proof = { id: question.id, response: authenticator.assertion(question.options.challenge, origin) };
+    access.assertion = changed.assertion ?? "first";
+    const result = await requirePersonFor(host.request, verifier, changed.action ?? ACTION, changed.content ?? CONTENT, proof, write);
+    assert.equal(result.outcome, Object.keys(changed).length === 0 ? "verified" : "refused");
+  }
+  assert.equal(write.mock.callCount(), 3);
+  const renamed = new URL(UNTRUSTED_ORIGIN);
+  const moved = openPersonChecks(host.path, () => host.time.value, undefined, false, renamed.origin);
+  const nextCaller = { ...caller, origin: renamed.origin };
+  assert.equal((await moved.question(nextCaller, ACTION, CONTENT)).outcome, "no-web-key");
+  assert.equal((await moved.write(nextCaller, ACTION, CONTENT, undefined, write)).outcome, "written-unchecked");
+  assert.equal((await moved.webRegistration(nextCaller)).outcome, "challenge");
+  assert.equal((await checks.question(caller, ACTION, CONTENT)).outcome, "challenge");
+  await rm(host.path);
+  assert.equal((await checks.question(caller, ACTION, CONTENT)).outcome, "damaged");
+});
+
+
+void test("a web key's latch closes writes when state disappears after the deadline and before promotion", async context => {
+  const { path, time } = await fixture(context);
+  const origin = ALLOWED_ORIGIN;
+  const authenticator = softwareKey(origin);
+  const caller = { origin, signIn: "operator", live: () => true };
+  const checks = openPersonChecks(path, () => time.value, undefined, false, origin);
+  const register = async () => {
+    const question = await checks.webRegistration(caller);
+    assert.equal(question.outcome, "challenge");
+    assert.equal((await checks.register(caller, { id: question.id, response: authenticator.registration(question.options.challenge) })).outcome, "verified");
+  };
+  await register();
+  const latch = personCheckLatchName(new URL(origin).hostname);
+  assert.equal(JSON.parse(await readFile(join(dirname(path), latch), "utf8")), time.value + PERSON_CHECK_WAIT_MS);
+  await rm(path);
+  const write = context.mock.fn(() => Promise.resolve());
+  assert.equal((await checks.write(caller, ACTION, CONTENT, undefined, write)).outcome, "written-unchecked");
+  time.value++;
+  await register();
+  time.value += PERSON_CHECK_WAIT_MS;
+  await rm(path);
+  const blocked = await checks.write(caller, ACTION, CONTENT, undefined, write);
+  assert.equal(blocked.outcome, "damaged");
+  assert.ok("message" in blocked && blocked.message.includes(latch));
+  assert.equal(write.mock.callCount(), 1);
+});
+
+
+void test("web enrollment cannot replace a latch that expires during verification", async context => {
+  const { path, time } = await fixture(context);
+  const origin = ALLOWED_ORIGIN;
+  const authenticator = softwareKey(origin);
+  const latch = join(dirname(path), personCheckLatchName(new URL(origin).hostname));
+  const deadline = time.value + 1;
+  await writeFile(latch, String(deadline));
+  let reads = 0;
+  let registering = false;
+  const caller = { origin, signIn: "operator", live: () => {
+    if (registering && ++reads === 2) time.value = deadline;
+    return true;
+  } };
+  const checks = openPersonChecks(path, () => time.value, undefined, false, origin);
+  const question = await checks.webRegistration(caller);
+  assert.equal(question.outcome, "challenge");
+  registering = true;
+  assert.equal((await checks.register(caller, { id: question.id, response: authenticator.registration(question.options.challenge) })).outcome, "refused");
+  assert.equal(await readFile(latch, "utf8"), String(deadline));
+  await assert.rejects(stat(path), { code: "ENOENT" });
+});
+
+void test("an unpublished web enrollment restores the previous latch or leaves no latch", async context => {
+  const { path, time } = await fixture(context);
+  const rpId = new URL(ALLOWED_ORIGIN).hostname;
+  const latch = join(dirname(path), personCheckLatchName(rpId));
+  const deadline = time.value + 1;
+  const refused = new Error("cannot publish");
+  const store = openPersonCheckStore(path, () => time.value, () => Promise.reject(refused), rpId);
+  const enroll = () => store((state, save) => {
+    state.pending = { key: softwareKey(ALLOWED_ORIGIN).key, activatesAt: time.value + PERSON_CHECK_WAIT_MS };
+    return save();
+  });
+  await assert.rejects(enroll(), error => error === refused);
+  await assert.rejects(stat(latch), { code: "ENOENT" });
+  await writeFile(latch, String(deadline));
+  await assert.rejects(enroll(), error => error === refused);
+  assert.equal(await readFile(latch, "utf8"), String(deadline));
+  await assert.rejects(stat(path), { code: "ENOENT" });
 });

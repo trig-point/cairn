@@ -30,6 +30,8 @@ import { LeaseRegistry } from "../src/lease/index.ts";
 import { createOperatorList } from "../src/operator-list.ts";
 import { LOCAL_SIGN_IN_IDLE_MS, LOCAL_SIGN_IN_SAVE_RETRY_MS, LOCAL_SIGN_IN_USE_SAVE_MS } from "../src/local-sign-in.ts";
 import { savePersonRecoveryPermit } from "../src/person-check-store.ts";
+import { openPersonChecks } from "../src/person-check.ts";
+import { servePersonCheck } from "../src/person-check-http.ts";
 import { openLocalSignIns } from "../src/local-sign-in.ts";
 import { FeedLeaseRouterController, MessageRouter } from "../src/router/index.ts";
 import { savesCredentialsFromPage, savesFromPage, serveSettingsRoute } from "../src/settings-http.ts";
@@ -1106,4 +1108,34 @@ void test("an end that arrives while another write fails keeps the file until it
   assert.equal((await ended).status, 200);
   assert.deepEqual(world.held.stood, [true, true], "the file was removed before the end was tried");
   await assert.rejects(stat(world.path), { code: "ENOENT" });
+});
+
+void test("the web person-check endpoint requires an operator at its configured origin", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "cairn-web-person-"));
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const personChecks = openPersonChecks(join(directory, PERSON_CHECK_FILE_NAME), Date.now, undefined, false, ALLOWED_ORIGIN);
+  const { email, expiresAt } = TEST_OPERATOR_ACCESS;
+  const server = createServer((request, response) => {
+    servePersonCheck(request, response, {
+      personWebOrigin: ALLOWED_ORIGIN, personChecks,
+      verify: headers => Promise.resolve(headers.cookie === "test-session"
+        ? { kind: "identity", email, operatorAccess: { email, expiresAt, assertion: "test-session" } }
+        : { kind: "absent" }),
+    }, false, assert.fail);
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  context.after(() => { server.close(); });
+  const address = server.address() as AddressInfo;
+  const ask = (origin: string, cookie: string) => fetch(`http://127.0.0.1:${address.port}${PERSON_CHECK_PATH}`, {
+    method: "POST", headers: { origin, cookie, "content-type": "application/json" },
+    body: JSON.stringify({ action: SAVE_PROVIDER_KEY, content: "a".repeat(64) }),
+  });
+  for (const [origin, cookie] of [[UNTRUSTED_ORIGIN, "test-session"], [ALLOWED_ORIGIN, ""]] as const) {
+    const response = await ask(origin, cookie);
+    assert.equal(response.status, 403);
+    await response.arrayBuffer();
+  }
+  const signedIn = await ask(ALLOWED_ORIGIN, "test-session");
+  assert.equal(signedIn.status, 200);
+  assert.deepEqual(await signedIn.json(), { outcome: "no-web-key" });
 });
