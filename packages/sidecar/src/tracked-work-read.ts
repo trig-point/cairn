@@ -337,7 +337,7 @@ function wirePullChecks(checks: Extract<FreshPullReading, { kind: "reading" }>["
   if (value.answer === "list-not-read") return { kind: "not-read", reason: value.reason };
   if (value.answer === "conflict") return { kind: "read", readAt: checks.readAt, value: { answer: "conflict" } };
   const inQueue = value.inQueue === true ? { inQueue: true as const } : {};
-  if (value.answer === "nothing-required") return { kind: "read", readAt: checks.readAt, value: { answer: "nothing-required", ...inQueue } };
+  if (value.answer === "nothing-required") return { kind: "read", readAt: checks.readAt, value };
   return {
     kind: "read",
     readAt: checks.readAt,

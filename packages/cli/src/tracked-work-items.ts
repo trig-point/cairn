@@ -351,7 +351,10 @@ function pullCheckLines({ required, checks }: Extract<PullRequestReadAnswer, { k
   const times = `list read ${formatEastern(required.readAt)}, checked ${formatEastern(checks.readAt)}`;
   if (checks.value.answer === "conflict") return [`Required checks: merge conflict (${times})`];
   const queueText = checks.value.inQueue === true ? ", in the merge queue" : "";
-  if (checks.value.answer === "nothing-required") return [`Required checks: none required${queueText} (${times})`];
+  if (checks.value.answer === "nothing-required") {
+    const mergeableText = checks.value.conflictUnknown === true ? ", mergeability unknown" : "";
+    return [`Required checks: none required${queueText}${mergeableText} (${times})`];
+  }
   return [
     `Required checks: ${checkAnswerText(checks.value.answer)}${queueText} (${times})`,
     ...checks.value.checks.map((check) =>

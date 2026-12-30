@@ -273,10 +273,12 @@ function timedRun(row: Row) {
   return { ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats) };
 }
 
-export function readRepositoryRuns(database: DatabaseSync, repository: string) {
+export function readRepositoryRuns(database: DatabaseSync, repository: string, commits?: readonly string[]) {
   const spellings = runRepositories(database, repository);
   const rows = tableExists(database) ? database.prepare(`SELECT node_id, run_id, received_at, body_json FROM main.${table}
-      WHERE repository IN (SELECT value FROM json_each(?))`).all(JSON.stringify(spellings)) as Row[] : [];
+      WHERE repository IN (SELECT value FROM json_each(?))
+      ${commits === undefined ? "" : "AND commit_id IN (SELECT value FROM json_each(?))"}`)
+    .all(JSON.stringify(spellings), ...commits === undefined ? [] : [JSON.stringify(commits)]) as Row[] : [];
   const times = new Map<string, CountSetUp[]>();
   return { spellings, runs: rows.map(timedRun), setUp: (at: string) => {
     const found = times.get(at) ?? setUpReports(database, at);
@@ -291,7 +293,7 @@ export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], ro
     || left.machine.localeCompare(right.machine) || left.runId.localeCompare(right.runId));
   const newest = ordered.filter((run) => (asked.targetBranch === undefined || run.targetBranch === asked.targetBranch)
     && (asked.mergeBase === undefined || run.mergeBase === asked.mergeBase)).at(-1);
-  if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, unjudged: false, rounds };
+  if (!newest) return { count: uncounted("not-recorded", "no stored run"), at: undefined, reviewAt: undefined, unjudged: false, rounds };
   // What is set up is asked for the commit's newest run, whichever branch is read.
   const setUpAt = ordered.at(-1)!.at;
   const at = asked.targetBranch === undefined ? setUpAt : newest.at;
@@ -301,9 +303,11 @@ export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], ro
   const branchRounds = rounds.filter((round) =>
     round.runs.length === 0 || round.runs.some((run) => branchByRun.get(runKey(run)) === newest.targetBranch));
   const group = (run: CountRun) => run.mergeBase === newest.mergeBase;
+  const counted = branchRuns.filter(group);
+  const reviewAt = ordered.findLast((run) => run.targetBranch === newest.targetBranch && group(run) && gaveReview(run))?.at;
   const named = new Set(branchRounds.flatMap((round) => round.runs.map(runKey)));
-  return { at, rounds: branchRounds, unjudged: branchRuns.some((run) => gaveReview(run) && !named.has(runKey(run))),
-    count: countReview({ runs: branchRuns.filter(group), others: branchRuns.filter((run) => !group(run)), rounds: branchRounds,
+  return { at, reviewAt, rounds: branchRounds, unjudged: branchRuns.some((run) => gaveReview(run) && !named.has(runKey(run))),
+    count: countReview({ runs: counted, others: branchRuns.filter((run) => !group(run)), rounds: branchRounds,
       setUp: setUp(setUpAt), required, at: setUpAt }) };
 }
 
@@ -334,17 +338,12 @@ export function unrecordedPullRequestRuns(
       ORDER BY received_at, node_id, run_id`)
     .all(asked.number) as Row[];
   if (rows.length === 0) return [];
-  const candidates = rows.flatMap((row) => {
-    const body = JSON.parse(row.body_json) as Body;
-    return body.pullRequest !== undefined
-      ? [{ ...body, machine: row.node_id, receivedAt: row.received_at, at: ranAt(body.seats), prRepository: body.pullRequest.repository }]
-      : [];
-  });
-  const known = [...new Set([...candidates.map((run) => run.prRepository), ...storedRepoCounts(database).keys()])];
+  const candidates = rows.map(timedRun);
+  const known = [...new Set([...candidates.flatMap(({ pullRequest }) => pullRequest === undefined ? [] : [pullRequest.repository]), ...storedRepoCounts(database).keys()])];
   const resolution = resolveRepoSpellings(asked.repository, known, readRepoLinks(database));
   if (!resolution.ok) return [];
   const spellings = new Set(resolution.spellings);
-  const matching = candidates.filter((run) => spellings.has(run.prRepository));
+  const matching = candidates.filter(({ pullRequest }) => pullRequest !== undefined && spellings.has(pullRequest.repository));
   const roundsByCommit = new Map<string, CountRound[]>();
   const commitRounds = (repository: string, commit: string) => {
     const key = JSON.stringify([repository, commit]);

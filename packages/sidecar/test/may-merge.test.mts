@@ -37,7 +37,7 @@ void test("The merge answer gives one review reason in priority order alongside 
   assert.deepEqual(held.reasons[1]?.openHolds, [{ ...run, reviewer: "codex", commit: head }]);
   assert.deepEqual(held.reasons[1]?.unrecordedRuns, [{ ...run, commit: head }]);
   assert.equal(held.reasons[1]?.findings?.length, 1);
-  assert.match(held.reasons[1]!.missing, /held/u);
+  assert.match(held.reasons[1].missing, /held/u);
   assert.deepEqual(kinds(answer({ newerRuns: [{ ...run, commit: head, at }] })), ["required-check", "review"]);
   assert.deepEqual(kinds(answer({})), ["required-check", "serious-findings"]);
   assert.equal(answer({}).reasons[1]?.findings?.[0]?.ticket, "CAI-7");
@@ -55,15 +55,22 @@ void test("A serious finding needs a refutation or coverage on this pull request
   assert.equal(answer(repaired).answer, "may-merge");
   assert.equal(answer(repaired).factsAt, earlier);
   assert.equal(answer(repaired).watchingOnly, true);
-  for (const wrong of [{ head: reviewed }, { targetBranch: "release" }, { pr: 2 }, { reviewDigest: "old" }, { findings: [] }]) {
+  for (const wrong of [{ head: reviewed }, { targetBranch: "release" }, { pr: 2 }, { reviewed: head }, { reviewDigest: "old" }, { findings: [] }]) {
     assert.deepEqual(kinds(answer({ ...repaired, repair: { result: "pass", receipt: { ...receipt, ...wrong } } })), ["serious-findings"]);
   }
   const declaredWrong = { by: "review-agent", reason: "The response is already verified" };
-  const refuted = answer({ ...passed, findings: [{ ...finding, declaredWrong }], declinedHolds: [{ ...run, reviewer: "codex",
+  const refuted = answer({ ...passed, findings: [{ ...finding, declaredWrong }], declinedHolds: [{ ...run, commit: head, reviewer: "codex",
     reason: "old", recordedBy: "operator" }] });
   assert.equal(refuted.answer, "may-merge");
   assert.deepEqual(refuted.declaredWrong.map(({ by, reason }) => ({ by, reason })), [declaredWrong]);
   assert.equal(refuted.declinedHolds[0]?.recordedBy, "operator");
+});
+
+void test("The merge answer attributes a declined HOLD to the reviewed commit", () => {
+  const hold = { ...run, commit: reviewed, reviewer: "codex", reason: "old", recordedBy: "operator" };
+  const answer = mayMerge({ ...base, review: read({ ...repaired, declinedHolds: [hold] }) });
+  assert.equal(answer.answer, "may-merge");
+  assert.deepEqual(answer.declinedHolds, [hold]);
 });
 
 void test("Merge readiness distinguishes branch rules, every required check result, the queue and conflict", () => {
@@ -88,4 +95,13 @@ void test("Merge readiness distinguishes branch rules, every required check resu
   const input = { ...base, required: read([own]), checks: read<ReadinessChecks>({ answer: "running", checks: [own] }) };
   assert.equal(mayMerge({ ...input, ownCheckAppId: 17 }).answer, "may-merge");
   assert.equal(mayMerge({ ...input, ownCheckAppId: 18 }).answer, "waits");
+  const unknownApp = { ...own, app: null };
+  assert.equal(mayMerge({ ...input, required: read([unknownApp]), ownCheckAppId: 17,
+    checks: read({ answer: "running", checks: [unknownApp] }) }).answer, "waits");
+});
+
+void test("Unknown mergeability waits when GitHub requires no checks", () => {
+  const answer = mayMerge({ ...base, checks: read({ answer: "nothing-required", conflictUnknown: true }) });
+  assert.equal(answer.answer, "waits");
+  assert.deepEqual(answer.reasons, [{ kind: "mergeable-unknown", missing: "GitHub is still determining whether the pull request can merge", owner: "github-ci" }]);
 });

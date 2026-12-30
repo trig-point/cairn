@@ -291,6 +291,7 @@ void test("tracked-work pr-read prints the fresh reading, unread reasons, missin
     ["conflict", { answer: "conflict" }, /Required checks: merge conflict \(/u],
     ["nothing-required", { answer: "nothing-required" }, /Required checks: none required \(/u],
     ["nothing-required in queue", { answer: "nothing-required", inQueue: true }, /Required checks: none required, in the merge queue \(/u],
+    ["nothing-required with unknown mergeability", { answer: "nothing-required", conflictUnknown: true }, /Required checks: none required, mergeability unknown \(/u],
     ["passed in queue", { answer: "passed", inQueue: true, checks: [{ name: "ci-result", app: 15368, answer: "passed", checkRun: 12, workflowRun: 3 }] },
       /Required checks: passed, in the merge queue \(/u, / {2}ci-result: passed \(app 15368\)/u],
     ["from-queue", { answer: "from-queue", checks: [{ name: "ci-result", app: 15368, answer: "from-queue" }] },

@@ -14,9 +14,8 @@ type Input = Readonly<{
 }>;
 
 const ruleVersion = 1;
-const note = "Watching only. Review need and size were not checked.";
 const ownCheck = ({ name, app }: Pick<JudgedCheck, "name" | "app">, ownApp: Input["ownCheckAppId"]) =>
-  ownApp != null && (app === null || app === ownApp) && READINESS_CHECK_NAMES.some((ownName) => ownName === name);
+  ownApp != null && app === ownApp && READINESS_CHECK_NAMES.some((ownName) => ownName === name);
 const includesResult = (result: JudgedCheck, required: Required[number]) =>
   result.name === required.name && (required.app === null || result.app === required.app);
 
@@ -25,9 +24,11 @@ const checkMessage: Readonly<Record<JudgedCheck["answer"], string>> = {
   "from-queue": "comes from the merge queue", skipped: "was skipped", neutral: "reported neutral", passed: "passed",
 };
 
+const mergeableUnknown = "GitHub is still determining whether the pull request can merge";
+
 function checkReason(check: JudgedCheck): Reason {
   const { name, answer, reason } = check;
-  const detail = reason === "mergeable-unknown" ? "GitHub is still determining whether the pull request can merge"
+  const detail = reason === "mergeable-unknown" ? mergeableUnknown
     : `${name} ${checkMessage[answer]}${reason === undefined ? "" : ` (${pullRequestReasonText(reason)})`}`;
   const owner = answer === "failed" || answer === "missing" || answer === "skipped" || answer === "neutral"
     ? "pull-request-agent" : "github-ci";
@@ -46,13 +47,14 @@ function checkReasons({ required, checks, ownCheckAppId }: Input): Reason[] {
   if (checks.value.answer === "list-not-read") return unread(checks.value.reason);
   const reasons: Reason[] = [];
   const value = checks.value;
+  if (value.answer === "nothing-required" && value.conflictUnknown === true) {
+    reasons.push({ kind: "mergeable-unknown", missing: mergeableUnknown, owner: "github-ci" });
+  }
   if ("inQueue" in value && value.inQueue) {
     reasons.push({ kind: "in-merge-queue", missing: "GitHub is processing the pull request in the merge queue", owner: "github-ci" });
   }
-  if ("checks" in value) {
-    reasons.push(...value.checks.filter((check) => check.answer !== "passed" && !ownCheck(check, ownCheckAppId)).map(checkReason));
-  }
   const judged = "checks" in value ? value.checks : [];
+  reasons.push(...judged.filter((check) => check.answer !== "passed" && !ownCheck(check, ownCheckAppId)).map(checkReason));
   for (const check of required.value.filter((check) => !ownCheck(check, ownCheckAppId) && !judged.some((result) => includesResult(result, check)))) {
     reasons.push({ kind: "checks-not-read", missing: `${check.name} has no reading`, owner: "github-ci", check: { ...check, answer: "not-read" } });
   }
@@ -133,6 +135,6 @@ export function mayMerge(input: Input): MayMergeAnswer {
   const stored = input.review.kind === "read" ? input.review.value : undefined;
   const declaredWrong = stored?.findings.flatMap((finding) =>
     finding.declaredWrong === undefined ? [] : [{ ...findingDetails(finding), ...finding.declaredWrong }]) ?? [];
-  const declinedHolds = stored?.declinedHolds.map((hold) => ({ ...hold, commit: stored.head })) ?? [];
-  return { answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion, factsAt, watchingOnly: true, note, declaredWrong, declinedHolds };
+  return { answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion, factsAt, watchingOnly: true,
+    note: "Watching only. Review need and size were not checked.", declaredWrong, declinedHolds: stored?.declinedHolds ?? [] };
 }

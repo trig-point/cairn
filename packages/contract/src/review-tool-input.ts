@@ -408,14 +408,14 @@ const mergePull = reviewedPullRequest.extend({ head: commitId, targetBranch: tri
 export const mergeReviewsInput = z.strictObject({ pullRequests: z.array(mergePull).max(MAX_REVIEWS_PULL_REQUESTS) });
 export type MergeReviewsInput = z.infer<typeof mergeReviewsInput>;
 
-const findingRef = z.object({ commit: commitId, round: text, id: text });
+const findingRef = z.object({ commit: text, round: text, id: text });
 const mergeFinding = findingRef.extend({
   ...storedRepairFindings.element.omit({ id: true, locations: true, reason: true }).shape,
   places: z.array(z.string()), ticket: text.optional(), ground: z.enum(repairMoveGrounds).optional(),
   declaredWrong: z.object({ by: text.nullable(), reason: text }).optional(),
 });
 const runRef = z.object(storedRun);
-const declinedHold = runRef.extend({ reviewer: text, reason: text, recordedBy: text.optional() });
+const declinedHold = runRef.extend({ commit: commitId, reviewer: text, reason: text, recordedBy: text.optional() });
 const mergeReceipt = repairRecordInput.extend({
   result: z.enum(["pass", "fail"]), findings: z.array(findingRef.extend({ name: text })), machine: text, receivedAt: dateTime,
 });

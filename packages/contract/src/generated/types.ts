@@ -1665,6 +1665,7 @@ export type TrackedWorkPullRequestResultMessage = {
       } | {
         answer: "nothing-required";
         inQueue?: true | undefined;
+        conflictUnknown?: true | undefined;
       } | {
         answer: "failed";
         checks: Array<{
@@ -1824,7 +1825,7 @@ export type TrackedWorkPullRequestResultMessage = {
       watchingOnly: true;
       note: string;
       reasons: Array<{
-        kind: "conflict" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check";
+        kind: "conflict" | "mergeable-unknown" | "required-checks-not-read" | "checks-not-read" | "in-merge-queue" | "required-check" | "review" | "serious-findings" | "repair-check";
         missing: string;
         owner: "pull-request-agent" | "orchestrator" | "github-ci";
         check?: {

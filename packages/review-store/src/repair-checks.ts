@@ -6,7 +6,7 @@ import { isOpenAndSerious, repairClosing, storedRepairFindings, type MergeReview
   type RepairMoveGround, type RepairReady, type RepairReceipt, type RepairRecord, type RepairStart } from "@cairn/contract/review-history-tools";
 import { exactTableExists } from "./judge-owner.ts";
 import { commitRunPullRequests, countHead, countedRoundPayload, countStoredRuns, readRepositoryRuns, runRepositories, runTargetBranches, unrecordedPullRequestRuns } from "./panel-runs.ts";
-import { mergeDisplayRound, payloadRunKeys, readCommitRounds, readRepositoryRounds, type PullRequestRound } from "./report-rounds.ts";
+import { mergeDisplayRound, payloadRunKeys, readCommitRounds, readPullRequestRounds, readRepositoryRounds, type PullRequestRound } from "./report-rounds.ts";
 import { GOOGLE_REPAIR_AUTHOR_MODELS, modelName, type ReviewCount } from "./review-count.ts";
 import type { StampedHold } from "./round/payload.ts";
 import { changeOneReviewRow } from "./write-round.ts";
@@ -78,11 +78,10 @@ type Basis = Readonly<{
 }> | Readonly<{ kind: "not-needed" }> | Readonly<{ kind: "not-checked"; cause: string }>;
 
 function roundForTargetBranch(round: PullRequestRound, targetBranch: string, branches: ReturnType<typeof runTargetBranches>): boolean {
-  const rawRuns = round.payload.runs;
-  const runs = Array.isArray(rawRuns) ? rawRuns as readonly { machine: string; runId: string }[] : [];
-  if (runs.length > 0) return runs.some(({ machine, runId }) => branches.byRun.get(JSON.stringify([machine, runId])) === targetBranch);
+  const runs = payloadRunKeys(round.payload);
+  if (runs.length > 0) return runs.every((run) => branches.byRun.get(run) === targetBranch);
   const commitBranches = branches.byCommit.get(round.commit);
-  return commitBranches === undefined || commitBranches.has(targetBranch);
+  return commitBranches === undefined || (commitBranches.size === 1 && commitBranches.has(targetBranch));
 }
 
 function sameFinding(left: ParsedFinding, right: ParsedFinding): boolean {
@@ -90,26 +89,23 @@ function sameFinding(left: ParsedFinding, right: ParsedFinding): boolean {
   return left.id.trim() === right.id.trim() || sameLocations(left.locations, right.locations);
 }
 
+const isRefuted = ({ assessment }: ParsedFinding) => assessment === "false_positive" || assessment === "hallucination";
+
 function answeredByLater(finding: ParsedFinding, laterRounds: readonly (readonly ParsedFinding[])[]) {
-  for (const [offset, laterFindings] of laterRounds.entries()) {
-    const match = laterFindings.find((candidate) =>
-      (candidate.assessment === "false_positive" || candidate.assessment === "hallucination") && sameFinding(finding, candidate));
-    if (match !== undefined) return { finding: match, offset };
-  }
-  return undefined;
+  return finding.critical !== true && laterRounds.some((list) => list.some((candidate) => isRefuted(candidate) && sameFinding(finding, candidate)));
 }
 
 function entryForFinding(commit: string, roundKey: string, finding: ParsedFinding, isBasis: boolean,
   later: readonly (readonly ParsedFinding[])[]): Omit<BasisFinding, "name"> | undefined {
   const answered = answeredByLater(finding, later);
-  const closed = answered !== undefined || finding.assessment === "false_positive" || finding.assessment === "hallucination";
+  const closed = answered || isRefuted(finding);
   const serious = !closed && isOpenAndSerious(finding);
   if (!isBasis) {
     if (!serious) return undefined;
     return { commit, round: roundKey, id: finding.id.trim(), severity: finding.severity, places: finding.locations,
       summary: finding.summary, state: "open", serious: true, critical: finding.critical, touches: finding.touches, assessment: finding.assessment };
   }
-  if (answered !== undefined) return undefined;
+  if (answered) return undefined;
   const state = closed ? "closed" : !serious && finding.severity === "low" ? "optional" : "open";
   const reason = closed ? finding.reason?.trim() || undefined : undefined;
   return { commit, round: roundKey, id: finding.id.trim(), severity: finding.severity, places: finding.locations,
@@ -195,41 +191,41 @@ type SelectedBasis = Readonly<{ kind: "selected"; reviewed: string; mergeBase: s
 
 const runKey = ({ machine, runId }: { machine: string; runId: string }) => JSON.stringify([machine, runId]);
 
-function repositoryReview(database: DatabaseSync, repository: string) {
-  const { runs, spellings: names, setUp } = readRepositoryRuns(database, repository);
+function repositoryReview(database: DatabaseSync, repository: string, scope?: Pick<BasisQuestion, "pr" | "head">) {
+  const commits = scope === undefined ? undefined : [...new Set([scope.head,
+    ...readPullRequestRounds(database, repository, scope.pr).map(({ commit }) => commit)])];
+  const { runs, spellings: names, setUp } = readRepositoryRuns(database, repository, commits);
   const spellings = new Set(names);
-  const rounds = readRepositoryRounds(database, names);
+  const rounds = readRepositoryRounds(database, names, commits);
   const byCommit = Map.groupBy(runs, ({ commit }) => commit);
   const branches = { byRun: new Map(runs.map((run) => [runKey(run), run.targetBranch])),
     byCommit: new Map([...byCommit].map(([commit, group]) => [commit, new Set(group.map(({ targetBranch }) => targetBranch))])) };
-  const numbers = new Map<string, number | null>(rounds.flatMap(({ pr, payload }) => pr === null ? [] : payloadRunKeys(payload).map((key) => [key, pr] as const)));
-  for (const run of runs) {
-    if (run.pullRequest !== undefined) numbers.set(runKey(run), spellings.has(run.pullRequest.repository) ? run.pullRequest.number : null);
-  }
-  return { runs, rounds, byCommit, branches, numbers, spellings, setUp, repository: names[0] ?? repository };
+  const recordedNumbers = new Map(rounds.flatMap(({ pr, payload }) => pr === null ? [] : payloadRunKeys(payload).map((key) => [key, pr] as const)));
+  const pullNumbers = new Map(runs.flatMap((run) => run.pullRequest === undefined ? []
+    : [[runKey(run), spellings.has(run.pullRequest.repository) ? run.pullRequest.number : null] as const]));
+  return { runs, rounds, byCommit, branches, recordedNumbers, pullNumbers, spellings, setUp, repository: names[0] ?? repository };
 }
 type RepositoryReview = ReturnType<typeof repositoryReview>;
 
 function pullReview(stored: RepositoryReview, { number, head, targetBranch }: MergeReviewsInput["pullRequests"][number],
   required: readonly ReviewCompany[]) {
-  const onPull = (key: string) => stored.numbers.get(key) === number;
-  const compatible = (key: string) => onPull(key) || !stored.numbers.has(key);
-  const scoped = stored.rounds.filter(({ pr, payload }) => {
-    const keys = payloadRunKeys(payload);
-    return keys.every(compatible) && (pr === number || pr === null || keys.some(onPull));
-  });
-  const own = scoped.filter(({ pr, payload }) => pr === number || payloadRunKeys(payload).some(onPull));
-  const roundsByCommit = Map.groupBy(scoped, ({ commit }) => commit);
-  const countRounds = new Map([...roundsByCommit].map(([commit, rounds]) => [commit, rounds.map(({ payload }) => countedRoundPayload(payload))]));
+  const onPull = (key: string) => stored.pullNumbers.get(key) === number;
+  const compatible = (key: string) => onPull(key) || (!stored.pullNumbers.has(key) && (stored.recordedNumbers.get(key) ?? number) === number);
+  const owns = ({ pr, payload }: PullRequestRound) => pr === number || (pr === null && payloadRunKeys(payload).some(onPull));
+  const branch = (round: PullRequestRound) => roundForTargetBranch(round, targetBranch, stored.branches);
+  const own = stored.rounds.filter(owns);
+  const ownBranch = own.filter(branch);
+  const scoped = stored.rounds.filter((round) => branch(round) && (owns(round) ||
+    (round.pr === null && payloadRunKeys(round.payload).every(compatible))));
+  const countRounds = new Map([...Map.groupBy(scoped, ({ commit }) => commit)]
+    .map(([commit, rounds]) => [commit, rounds.map(({ payload }) => countedRoundPayload(payload))]));
   const roundsFor = (commit: string) => countRounds.get(commit) ?? [];
   const count = (commit: string) => countStoredRuns((stored.byCommit.get(commit) ?? []).filter((run) => compatible(runKey(run))),
     roundsFor(commit), { targetBranch }, required, stored.setUp);
   const headReading = count(head);
-  const branch = (round: PullRequestRound) => roundForTargetBranch(round, targetBranch, stored.branches);
-  const reviewRounds = (commit: string) => scoped.filter((round) => branch(round) && (round.commit === commit || own.includes(round)));
-  const headHasRun = headReading.at !== undefined;
-  const branchRounds = (headHasRun ? reviewRounds(head) : own.filter(branch));
-  return { headReading, count, own, branchRounds, reviewRounds, roundsFor };
+  const reviewRounds = (commit: string) => scoped.filter((round) => round.commit === commit || owns(round));
+  const branchRounds = headReading.at === undefined ? ownBranch : reviewRounds(head);
+  return { headReading, count, own, ownBranch, branchRounds, reviewRounds, roundsFor };
 }
 
 type PullReview = ReturnType<typeof pullReview>;
@@ -274,7 +270,7 @@ function completeBasis(asked: BasisQuestion, selected: SelectedBasis, repository
 }
 
 function readBasis(database: DatabaseSync, asked: BasisQuestion, required: readonly ReviewCompany[]): Basis {
-  const stored = repositoryReview(database, asked.repository);
+  const stored = repositoryReview(database, asked.repository, asked);
   const reading = pullReview(stored, { ...asked, number: asked.pr }, required);
   return completeBasis(asked, selectBasis(asked, reading), stored.repository);
 }
@@ -293,17 +289,19 @@ const receiptsOf = (database: DatabaseSync, repository: string, head: string) =>
 function mergeFindings(rounds: readonly PullRequestRound[], basis: Basis, receipt: RepairReceipt | undefined): MergeReview["findings"] {
   return [...Map.groupBy(rounds, ({ commit }) => commit)].flatMap(([commit, active]) => {
     const parsed = active.map(({ payload }) => storedRepairFindings.parse(payload.findings ?? []));
-    return active.flatMap(({ key: round, payload }, index) => parsed[index]!.map(({ id: rawId, locations: places, reason, ...finding }) => {
+    return active.flatMap(({ key: round, payload }, index) => parsed[index]!.flatMap((entry) => {
+      if (answeredByLater(entry, parsed.slice(index + 1))) return [];
+      const declaredWrong = isRefuted(entry);
+      if (declaredWrong && parsed.slice(0, index).some((list) => list.some((earlier) =>
+        earlier.critical === true && !isRefuted(earlier) && sameFinding(entry, earlier)))) return [];
+      const { id: rawId, locations: places, reason, ...finding } = entry;
       const id = rawId.trim();
       const named = receipt?.findings?.find((ref) => ref.commit === commit && ref.round === round && ref.id === id);
       const moved = basis.kind === "ready" ? basis.moved.normalized.find((move) => move.commit === commit && move.round === round && move.id === id)
         : named === undefined ? undefined : receipt?.moved.find((move) => move.finding === named.name);
-      const refuted = answeredByLater({ id, locations: places, ...finding }, parsed.slice(index + 1));
-      const laterRound = refuted === undefined ? undefined : active[index + 1 + refuted.offset];
-      const declaredWrong = refuted !== undefined || finding.assessment === "false_positive" || finding.assessment === "hallucination";
-      const by = (laterRound?.payload ?? payload).adjudicator;
-      return { ...finding, commit, round, id, places, ...(moved && { ticket: moved.ticket, ground: moved.ground }),
-        ...(declaredWrong && { declaredWrong: { by: typeof by === "string" ? by : null, reason: (refuted?.finding.reason ?? reason)?.trim() || "No reason recorded" } }) };
+      const by = payload.adjudicator;
+      return [{ ...finding, commit, round, id, places, ...(moved && { ticket: moved.ticket, ground: moved.ground }),
+        ...(declaredWrong && { declaredWrong: { by: typeof by === "string" ? by : null, reason: reason?.trim() || "No reason recorded" } }) }];
     }));
   });
 }
@@ -312,8 +310,8 @@ function repairForMerge(basis: Basis, receipt: RepairReceipt | undefined, failur
   if (failure !== undefined) return { result: "not-read", cause: failure };
   if (basis.kind === "not-needed") return { result: "not-needed" };
   if (receipt === undefined) return { result: "not-checked", cause: basis.kind === "not-checked" ? basis.cause : "no check of this commit is stored" };
-  const { reviewed, reviewDigest, result, findings = [] } = receipt;
-  const saved = { ...receipt, findings: [...findings] };
+  const { reviewed, reviewDigest, result } = receipt;
+  const saved = { ...receipt, findings: [...(receipt.findings ?? [])] };
   if (basis.kind !== "ready" || basis.reviewDigest !== reviewDigest || basis.reviewed !== reviewed) {
     return { result: "not-checked", cause: "the review or its findings changed after the check", receipt: saved };
   }
@@ -330,10 +328,10 @@ function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullReque
   const selected = selectBasis(question, reading);
   const basis = completeBasis(question, selected, stored.repository);
   const reviewed = selected.kind === "selected" ? selected.reviewed : selected.kind === "not-needed" ? head : undefined;
-  const after = reviewed === undefined ? undefined : reviewed === head ? headReading.at : reading.count(reviewed).at;
+  const after = reviewed === undefined ? undefined : reviewed === head ? headReading.reviewAt : reading.count(reviewed).reviewAt;
   const rounds = reviewed === undefined ? reading.branchRounds : reading.reviewRounds(reviewed);
   return { ...asked,
-    round: mergeDisplayRound(reading.own, head, headReading),
+    round: mergeDisplayRound(reading.ownBranch, head, headReading),
     headCount: { ...headReading.count, missing: [...headReading.count.missing], openHolds: [...headReading.count.openHolds],
       unrecordedRuns: [...headReading.count.unrecordedRuns],
       reviewers: headReading.count.reviewers.map((reviewer) => ({ ...reviewer, reasons: [...reviewer.reasons] })) },
@@ -341,15 +339,14 @@ function mergeReview(database: DatabaseSync, asked: MergeReviewsInput["pullReque
     basis: reviewed === undefined ? null : { reviewed, ...(basis.kind === "ready" && { reviewDigest: basis.reviewDigest }) },
     newerRuns: after === undefined ? [] : unrecordedPullRequestRuns(database, { repository, number }, { ...stored, rounds: roundsFor, targetBranch, after }),
     findings: mergeFindings(rounds, basis, receipt),
-    declinedHolds: rounds.filter(({ commit }) => commit === head).flatMap(({ payload }) =>
-      (payload.declinedHolds ?? []) as StampedHold[]),
+    declinedHolds: rounds.filter(({ commit }) => commit === (reviewed ?? head)).flatMap(({ commit, payload }) =>
+      ((payload.declinedHolds ?? []) as StampedHold[]).map((hold) => ({ ...hold, commit }))),
   };
 }
 
 export function readMergeReviews(database: DatabaseSync, { pullRequests }: MergeReviewsInput, required: readonly ReviewCompany[] = []): MergeReview[] {
-  const groups = Map.groupBy(pullRequests, ({ repository }) => repository.toLowerCase());
   const answers = new Map<MergeReviewsInput["pullRequests"][number], MergeReview>();
-  for (const [repository, group] of groups) {
+  for (const [repository, group] of Map.groupBy(pullRequests, ({ repository }) => repository.toLowerCase())) {
     const stored = repositoryReview(database, repository);
     let receipts: RepairReceipt[] = [];
     let failure: string | undefined;

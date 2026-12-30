@@ -187,6 +187,10 @@ void test("CAI-7437: the ledger's own check is left out by name and app together
   assert.deepEqual(await named(other, required(["Harborwall readiness (trial)", 5])), ["failed", "Harborwall readiness (trial): failed"]);
 });
 
+void test("An empty required check list preserves unknown mergeability", async () => {
+  assert.deepEqual(await judge({ mergeable: "UNKNOWN" }, required()), { answer: "nothing-required", conflictUnknown: true });
+});
+
 void test("CAI-7437: a commit that was not read gives each required check the reason", async () => {
   const answer = await judge({ head: "def" }, required(["ci-result", ACTIONS], ["lint", null]));
   assert.deepEqual("checks" in answer ? answer.checks.map(({ name, answer: found, reason }) => [name, found, reason]) : answer,

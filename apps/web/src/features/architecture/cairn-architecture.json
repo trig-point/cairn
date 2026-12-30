@@ -777,7 +777,7 @@
       "name": "Tracked work",
       "technology": "TypeScript, webhook listener",
       "description": "Builds the Tracked Work page from Linear and GitHub reads and webhooks.",
-      "details": "Reads Linear projects, outside plan tickets, approach requirements, initiatives; follows renamed repos; stores PRs, review rounds, approach checks, review tokens, merges, checks, ready waits. Fresh PR reads report merge readiness from GitHub checks and the host's review store. Machines give build tokens. Loopback listener checks webhooks; tracked ones trigger reads. Settings manages connections. Director adds projects, initiatives, sets orchestrators and board settings; stores next steps, PR agents, end reasons, ready orders, commits. Naming an orchestrator saves its role if unset and notifies it. Marks lanes in review or finished.",
+      "details": "Reads Linear projects, outside plan tickets, approach requirements, initiatives; follows renamed repos; stores PRs, review rounds, approach checks, review tokens, merges, checks, ready waits. Fresh PR reads report merge readiness. Machines give build tokens. Loopback listener checks webhooks; tracked ones trigger reads. Settings manages connections. Director adds projects, initiatives, sets orchestrators and board settings; stores next steps, PR agents, end reasons, ready orders, commits. Naming an orchestrator saves its role if unset and notifies it. Marks lanes in review or finished.",
       "parent": "sidecar",
       "pointers": [
         {

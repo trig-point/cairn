@@ -1817,6 +1817,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       }).strict(), zod.object({
         "answer": zod.literal("nothing-required"),
         "inQueue": zod.literal(true).optional(),
+        "conflictUnknown": zod.literal(true).optional(),
       }).strict(), zod.object({
         "answer": zod.literal("failed"),
         "checks": zod.array(zod.object({
@@ -1976,7 +1977,7 @@ export const trackedWorkPullRequestResultSchema = zod.object({
       "watchingOnly": zod.literal(true),
       "note": zod.string().min(1),
       "reasons": zod.array(zod.object({
-        "kind": zod.enum(["conflict", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check"]),
+        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check"]),
         "missing": zod.string().min(1),
         "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
         "check": zod.object({

@@ -2928,8 +2928,10 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
   });
 
   const address = (number: number, head: string, targetBranch = "main") => ({ repository: "owner/repo", number, head, targetBranch });
-  const mergeReads = (...pullRequests: ReturnType<typeof address>[]) =>
-    mergeReviewsReply.parse(call("host_merge_reviews", { pullRequests }));
+  const mergeReads = (...pullRequests: ReturnType<typeof address>[]) => {
+    const parsed = mergeReviewsReply.safeParse(call("host_merge_reviews", { pullRequests }));
+    return parsed.success ? parsed.data : assert.fail(parsed.error.message);
+  };
   const mergeRead = (asked: ReturnType<typeof address>) => mergeReads(asked)[0]!;
 
   // 1. Earlier HOLD with a serious finding, then a passed review of a later commit (own-review head): check is needed, new-fault refused, pass answers it.
@@ -2975,6 +2977,7 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
   assert.deepEqual(sharedHead?.findings, []);
   assert.equal(release?.repair.result, "not-checked");
   assert.deepEqual(release?.findings, []);
+  assert.equal(release?.round, null);
   assert.equal(pushed?.repair.result, "not-checked");
   const typedHead = "f".repeat(40);
   storeRound("typed-after-basis", 10, typedHead, [], [], { roundVerdict: "SHIP" });
@@ -2987,6 +2990,7 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
     call("review_run_record", panelRun({ runId, commit: "e".repeat(40), targetBranch, seats: passing(later),
       pullRequest: { repository: "owner/repo", number } }));
   }
+  storeRun("failed-retry", commit2, [panelSeat(sol, "", { status: "harness_error", startedAt: "2026-12-28T02:45:00.000Z" })]);
   assert.deepEqual(mergeRead(sameHead).newerRuns.map(({ runId }) => runId), ["newer-main"]);
 
 
@@ -3055,11 +3059,39 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
   assert.equal(typed.basis, null);
   assert.equal(typed.headCount.result, "not-recorded");
   const declined = "d".repeat(40);
-  storeRun("r-declined", declined, [panelSeat(sol, "VERDICT: HOLD"), panelSeat("sonnet", "VERDICT: SHIP")]);
+  storeRun("r-declined", declined, [panelSeat(sol, "VERDICT: HOLD"), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet" }),
+    panelSeat("opus", "VERDICT: SHIP", { askedModel: "opus" })]);
   storeRound("round-declined", 16, declined, ["r-declined"], [], { declinedHolds: [{ machine: "one", runId: "r-declined", reviewer: sol, reason: "old" }] });
   const declinedRead = mergeRead(address(16, declined));
   assert.deepEqual(declinedRead.headCount.openHolds, []);
   assert.deepEqual(declinedRead.declinedHolds.map(({ recordedBy, reason }) => [recordedBy, reason]), [["one", "old"]]);
+  const carried = mergeRead(address(16, "d1".repeat(20)));
+  assert.equal(carried.basis?.reviewed, declined);
+  assert.deepEqual(carried.declinedHolds.map(({ commit }) => commit), [declined]);
+
+  const mixed = "12".repeat(20);
+  const runOn = (runId: string, number: number, targetBranch = "main") => call("review_run_record", panelRun({
+    runId, commit: mixed, targetBranch, pullRequest: { repository: "owner/repo", number }, seats: passing(later),
+  }));
+  const sensitive = finding("MIXED", "Sensitive", { critical: false, touches: ["security"] });
+  runOn("ours", 17);
+  runOn("other", 18);
+  runOn("release", 17, "release");
+  storeRound("mixed-pulls", 17, mixed, ["ours", "other"], [sensitive]);
+  storeRound("mixed-branches", 17, mixed, ["ours", "release"], [{ ...sensitive, id: "BRANCH" }]);
+  assert.deepEqual(mergeRead(address(17, mixed)).findings.map(({ id }) => id), ["MIXED"]);
+  assert.deepEqual(mergeRead(address(18, mixed)).findings, []);
+  assert.deepEqual(mergeRead(address(17, mixed, "release")).findings, []);
+  assert.deepEqual(mergeRead(address(17, mixed, "release")).headCount.unrecordedRuns.map(({ runId }) => runId), ["release"]);
+
+  const critical = { ...sensitive, id: "CRIT", summary: "Critical", critical: true };
+  storeRound("critical-active", 17, mixed, ["ours"], [critical]);
+  storeRound("refuted-distinct", 17, mixed, ["ours"], [sensitive, critical].map((item) => ({ ...item, assessment: "false_positive" })));
+  const active = mergeRead(address(17, mixed));
+  assert.equal(active.headCount.result, "held");
+  assert.deepEqual(active.findings.map(({ id, declaredWrong }) => [id, declaredWrong !== undefined]).sort(), [["CRIT", false], ["MIXED", true]]);
+  storeRound("legacy-ref", 17, "refs/heads/older", [], [{ ...sensitive, id: "LEGACY" }]);
+  assert.equal(mergeRead(address(17, mixed)).findings.find(({ id }) => id === "LEGACY")?.commit, "refs/heads/older");
 
   // 6. Non-serious finding moved with a ground still closes as non-serious and refuses not-fixed.
   const nonSeriousMoved = [{ finding: "F2", ticket: "CAI-5", ground: "low" }];
@@ -3081,7 +3113,7 @@ void test("repair checks cover earlier serious and unsorted findings, own-review
 });
 
 void test("repair checks resolve pull requests from stored runs without pr in findings and isolate branches on unbranched reads", (context) => {
-  const { options, open } = fixture(context);
+  const { options, open, read, sql } = fixture(context);
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
@@ -3132,7 +3164,6 @@ void test("repair checks resolve pull requests from stored runs without pr in fi
   });
   assert.equal(recordedOtherRepo.round!.pr, undefined, "different pullRequest.repository is not inherited");
 
-  // Head commit has its own passed review (including a round counted by countHead naming another pr).
   call("review_run_record", panelRun({ runId: "pr20-head", commit: commitHead, pullRequest: { repository: "owner/repo", number: 20 }, seats: passing("2026-12-28T03:00:00.000Z"), setUp: [{ seatId: sol, state: "set-up" }] }));
   call("review_record", {
     correlationId: "head-other-pr", repo: "owner/repo", pr: 99, targetRef: commitHead, changedFiles: ["a.ts"],
@@ -3142,12 +3173,13 @@ void test("repair checks resolve pull requests from stored runs without pr in fi
   });
 
   const start20 = call("review_repair_start", baseAsk(20, commitHead));
-  assert.equal(start20.result, "ready", JSON.stringify(start20));
-  assert.deepEqual(start20.findings!.map(({ commit, serious }) => [commit, serious]), [
-    [commitNew, true],
-    [commitLegacy, true],
-    [commitHead, true],
-  ], "includes new run-pr round, already-stored run-pr round, and head round, while excluding owner/other#20");
+  assert.equal(start20.result, "not-checked");
+  const reader = read();
+  const pullRequests = [20, 99].map((number) => ({ repository: "owner/repo", number, head: commitHead, targetBranch: "main" }));
+  const [first, second] = reader.queryMergeReviews({ pullRequests });
+  assert.deepEqual(first?.findings.map(({ commit }) => commit), [commitNew, commitLegacy]);
+  assert.deepEqual(second?.findings.map(({ commit }) => commit), [commitHead]);
+  assert.equal(second?.headCount.result, "not-recorded");
   assert.equal(call("review_run_read", { repository: "owner/repo", commit: commitHead, targetBranch: "main" }).repair!.result, "not-checked");
 
   // 2. review_run_read without targetBranch ignores a receipt from another branch when the commit's newest run is on release.
@@ -3174,6 +3206,8 @@ void test("repair checks resolve pull requests from stored runs without pr in fi
   });
   assert.equal(call("review_run_read", { repository: "owner/repo", commit: commitDual }).repair!.result, "not-needed", "unbranched read uses release and ignores main pass receipt");
   assert.equal(call("review_run_read", { repository: "owner/repo", commit: commitDual, targetBranch: "main" }).repair!.result, "pass");
+  sql.exec("UPDATE review_panel_run SET body_json = 'broken' WHERE run_id = 'other-repo-run'");
+  assert.equal(call("review_repair_start", baseAsk(21, commitDual)).result, "pass");
 });
 
 void test("linked repo renames resolve pullRequest.repository even when no run uses the new repository", (context) => {

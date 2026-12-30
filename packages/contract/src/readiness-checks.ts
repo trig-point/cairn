@@ -34,7 +34,7 @@ export type JudgedCheck = Readonly<{
 
 export type ReadinessChecks =
   | Readonly<{ answer: "conflict" }>
-  | Readonly<{ answer: "nothing-required"; inQueue?: true }>
+  | Readonly<{ answer: "nothing-required"; inQueue?: true; conflictUnknown?: true }>
   /** What the branch requires is unknown. A commit that was not read gives each required check "not-read" instead. */
   | Readonly<{ answer: "list-not-read"; reason: string }>
   | Readonly<{ answer: RequiredCheckAnswer; checks: readonly JudgedCheck[]; inQueue?: true }>;

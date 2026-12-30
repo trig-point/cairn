@@ -172,7 +172,7 @@ const pullChecksField: FieldDefinition = {
   discriminator: "answer",
   variants: {
     conflict: {},
-    "nothing-required": { inQueue: { kind: "literal", value: true, optional: true } },
+    "nothing-required": { inQueue: { kind: "literal", value: true, optional: true }, conflictUnknown: { kind: "literal", value: true, optional: true } },
     failed: pullJudgedCheckList,
     "not-read": pullJudgedCheckList,
     running: pullJudgedCheckList,
@@ -297,7 +297,7 @@ const pullMayMergeField = {
     watchingOnly: { kind: "literal", value: true },
     note: nonEmptyStringField,
     reasons: { kind: "array", items: { kind: "object", fields: {
-      kind: { kind: "enum", values: ["conflict", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check"] },
+      kind: { kind: "enum", values: ["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check"] },
       missing: nonEmptyStringField,
       owner: { kind: "enum", values: ["pull-request-agent", "orchestrator", "github-ci"] },
       check: { ...pullJudgedCheck, optional: true },
