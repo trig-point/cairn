@@ -348,7 +348,7 @@ export class ResetNews {
     for (const [id, { event, sources, newEvent }] of pending) {
       if (!newEvent || (event.kind === "banked" && (event.at ?? 0) <= now)) continue;
       if (covered.has(id)) continue;
-      const comparable = comparedProviders.some(provider => provider === event.provider);
+      const comparable = database.prepare("SELECT 1 FROM reset_samples WHERE provider = ? LIMIT 1").get(event.provider) !== undefined;
       if (event.kind === "landed" && comparable && (event.at ?? 0) + REPORT_WAIT > now) continue;
       this.postOnce(database, id, this.notice(event, sources, codexWeeks), null);
     }
