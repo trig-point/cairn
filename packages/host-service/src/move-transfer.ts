@@ -4,7 +4,6 @@ import { retryConnect, type RetryClock } from "@cairn/contract/connect-retry";
 import { MOVE_SEAL_CHECKPOINT_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES, MOVE_SEAL_KEY_BYTES } from "@cairn/contract/host-move";
 import { MovePipeCut, type DialMovePipe, type MovePipeEnd } from "./move-pipe-client.ts";
 import { damagedMove, makeMoveReceiver, moveFingerprint, moveSealInfo, moveTransferError, openMoveSender, type ClearChunk, type MoveSealRecord } from "./move-seal.ts";
-import { securePrivateDirectory } from "./windows-private-publication.ts";
 
 export type MoveTransferOptions = Readonly<{
   record: MoveSealRecord;
@@ -160,6 +159,7 @@ export async function createMoveReceiver() {
     async receive<Result>(
       options: MoveTransferOptions,
       names: readonly string[],
+      /** Cairn's existing private state directory. On Windows its ACL must be inherited by child directories. */
       privateRoot: string,
       use: (items: readonly MoveReceivedItem[]) => Promise<Result>,
       progress?: (item: MoveItemProgress) => void,
@@ -171,7 +171,6 @@ export async function createMoveReceiver() {
       const scratch = await mkdtemp(join(privateRoot, ".move-"));
       let output: FileHandle | undefined;
       try {
-        await securePrivateDirectory(scratch);
         const received: MoveReceivedItem[] = [];
         let session: Awaited<ReturnType<typeof receiver.open>> | undefined;
         let next = 0, bytes = 0, started = performance.now();
