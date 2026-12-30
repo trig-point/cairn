@@ -1479,6 +1479,7 @@ void test("agent_send behind a Mac host's shared process names the CLI command w
 });
 
 const STOP = {name: "director_agent_stop", arguments: {agent: "lane-one"}};
+const STOP_REQUEST = ["agent", "kill"].join(".");
 const STOP_FEED = {type: "agent.feed.status", nodeId: "member", status: "feed-available", rosterComplete: true};
 const stopSnapshot = (frame: Record<string, unknown>, target = LANE) =>
 	frame.type === "agent.feed.subscribe" ? [STOP_FEED, target]
@@ -1504,7 +1505,7 @@ void test("director_agent_stop closes orchestrators and sessionless lanes over a
 			{text: "lane-one on member: pane closed (pane-closed-seen); nothing left running; gone from the roster", isError: false});
 		assert.deepEqual(checked, [PANE]);
 		assert.equal(sidecar.connections.length, 1);
-		const frames = sidecar.connections[0]!.frames;
+		const frames = sidecar.connections[0].frames;
 		assert.deepEqual(frames.map(frame => frame.type), ["hello", "agent.feed.subscribe", "lease.release", "agent.kill"]);
 		const kill = frames.at(-1)!;
 		assert.match(String(kill.requestId), /^director-agent-stop-/u);
@@ -1543,10 +1544,23 @@ void test("director_agent_stop validates input and refuses shared servers or mis
 	const {call} = await machine(context, sidecar.port, {MCPMUX_ENGINE: "1"});
 	assert.deepEqual(await call({...STOP, arguments: {...STOP.arguments, machine: "member", withLanesLeft: true}}),
 		{text: "[pane-proof-needed] Run `cairn lane stop lane-one --machine member --with-lanes-left` instead.", isError: true});
-	assert.equal((await call({...STOP, arguments: {...STOP.arguments, machine: "member;other"}})).isError, true);
+	for (const fields of [{machine: "member;other"}, {node: "member"}]) {
+		const invalid = await call({...STOP, arguments: {...STOP.arguments, ...fields}});
+		assert.equal(invalid.isError, true);
+		assert.match(invalid.text, /Input validation error/u);
+		assert.doesNotMatch(invalid.text, /\[pane-proof-needed\]/u);
+	}
 	const missing = await machine(context, sidecar.port, {});
 	assert.match((await missing.call(STOP)).text, /no Herdr pane ID/u);
 	assert.equal(sidecar.connections.length, 0);
+});
+
+void test("director_agent_stop confirms a joined kill from roster departure without claiming process removal", async context => {
+	const sidecar = await host(context, frame => frame.type === STOP_REQUEST
+		? [{...stopTarget(frame), type: "agent.gone", reason: "pane-closed"}, {...stopAck(frame), reportDueMs: undefined}]
+		: stopSnapshot(frame));
+	const {call} = await machine(context, sidecar.port);
+	assert.deepEqual(await call(STOP), {text: "lane-one on member: close accepted, no process report; gone from the roster", isError: false});
 });
 
 void test("director_agent_stop sends no kill if the pane check refuses or the budget ends during it", async context => {
@@ -1567,7 +1581,7 @@ void test("director_agent_stop sends no kill if the pane check refuses or the bu
 		assert.equal(reply.isError, true);
 		assert.match(reply.text, cancel ? /canceled before sending/u : /not-in-pane/u);
 		assert.equal(sidecar.connections.length, 1);
-		assert.equal(sidecar.connections[0]!.frames.some(frame => frame.type === "agent.kill"), false);
+		assert.equal(sidecar.connections[0].frames.some(frame => frame.type === "agent.kill"), false);
 	}
 });
 
@@ -1585,5 +1599,5 @@ void test("canceling director_agent_stop after sending closes the connection wit
 	await assert.rejects(call(STOP, caller.signal), /caller canceled/u);
 	await closed;
 	assert.equal(sidecar.connections.length, 1);
-	assert.equal(sidecar.connections[0]!.frames.filter(frame => frame.type === "agent.kill").length, 1);
+	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "agent.kill").length, 1);
 });

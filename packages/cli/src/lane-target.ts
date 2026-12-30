@@ -45,6 +45,10 @@ export function isUnpanedLane(environment: NodeJS.ProcessEnv): boolean {
 export function callerIsLane(caller: FleetAgent | undefined, environment: NodeJS.ProcessEnv): boolean {
   return caller !== undefined ? liveRole(caller) === "lane" : environment.CAIRN_AGENT_KIND === "lane";
 }
+
+export function directorEnvironment(environment: NodeJS.ProcessEnv): boolean {
+  return environment.CAIRN_AGENT_ROLE?.trim() === "director" || environment.CAIRN_AGENT_KIND === "director";
+}
 /** A refusal the user acts on, shown as its own line, with the exit code it ends in. */
 export class LaneRefusal extends Error {
   public readonly exitCode: number;
@@ -77,7 +81,8 @@ export async function runOnLane(command: LaneCommand, request: LaneRequest, runt
       throw new LaneRefusal(`${command.name} refused: ${lane.name} is ${role === "orchestrator" ? "an" : "a"} ${role}, not a lane`);
     }
     const pane = runtime.environment.HERDR_PANE_ID;
-    const caller = role === "lane" ? checkCaller(command, roster, lane, nodeId, pane)
+    const directorStop = command.includeOrchestrators && directorEnvironment(runtime.environment);
+    const caller = role === "lane" && !directorStop ? checkCaller(command, roster, lane, nodeId, pane)
       : roster.agents.find(agent => agent.nodeId === nodeId && agent.paneId === pane);
     return await act({ plane, lane, caller, role }, signal);
   } catch (error) {

@@ -387,7 +387,7 @@ function stopResult(outcome: Awaited<ReturnType<typeof closeLaneAndReport>>) {
 		lines.push("Close not confirmed. Check whether the agent is still listed before trying again.");
 	}
 	const result = lines.join("\n");
-	return outcome.kind === "closed" ? line(result) : stopRefusal(result);
+	return outcome.kind === "closed" || outcome.kind === "joined" ? line(result) : stopRefusal(result);
 }
 
 async function stopCrewAgent(options: DirectorToolOptions, {agent, machine, withLanesLeft}: DirectorAgentStopToolInput,

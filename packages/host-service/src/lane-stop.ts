@@ -1,6 +1,6 @@
 import { occurrenceLeaseKey, type AgentKillAckMessage, type AgentKillMessage, type AgentKillReportMessage, type AgentKillStalledMessage, type ServerMessage } from "@cairn/contract";
 import { readFleetRoster, type FleetRoster } from "@cairn/contract/fleet";
-import { awaitFeedSnapshot, type PlaneConnection } from "./plane-client.ts";
+import { awaitFeedSnapshot, type PlaneConnection } from "./plane-snapshot.ts";
 
 export const LANE_STOP_MILLISECONDS = 60_000;
 const REPORT_MARGIN_MILLISECONDS = 5_000;
@@ -97,9 +97,12 @@ async function readOutcome(plane: PlaneConnection, kill: AgentKillMessage, where
     outcome = reportOutcome(where, report);
     if (outcome.kind !== "closed") return outcome;
   }
-  const gone = await boundedWait(plane, message => message.type === "agent.gone" && message.nodeId === kill.nodeId
+  const gone = await boundedWait(plane, message => message.type === "agent.gone" && (message.nodeId ?? kill.nodeId) === kill.nodeId
     && message.occurrenceId === kill.occurrenceId ? true : undefined, start, signal, margin);
-  return gone === true ? outcome : { kind: "unconfirmed", text: `${where}: the pane closed but is still listed in the roster` };
+  if (gone === true) return outcome;
+  const listed = answer.reportDueMs === undefined ? "close accepted, no process report; still listed in the roster"
+    : "the pane closed but is still listed in the roster";
+  return { kind: "unconfirmed", text: `${where}: ${listed}` };
 }
 
 function reportOutcome(where: string, report: AgentKillReportMessage): Outcome {

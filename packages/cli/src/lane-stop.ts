@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 import { isValidAgentName, type AgentKillMessage } from "@cairn/contract";
 import { installProgressClock, installWait } from "./install-progress.ts";
-import { callerIsLane, isUnpanedLane, LANE_EXIT, LaneRefusal, runOnLane, type LaneCommandRuntime, type LaneRequest, type LaneTarget } from "./lane-target.ts";
+import { callerIsLane, directorEnvironment, isUnpanedLane, LANE_EXIT, LaneRefusal, runOnLane, type LaneCommandRuntime, type LaneRequest, type LaneTarget } from "./lane-target.ts";
 import { CALLER_PANE_REFUSALS, callerPane, closeLaneAndReport, createPaneCheck, laneKill, LANE_STOP_MILLISECONDS, PANE_CHECK_MILLISECONDS, type PaneCheck } from "@cairn/host-service/plane-client";
 
 export const LANE_STOP_USAGE = "  cairn lane stop <agent> [--machine <node>] [--with-lanes-left]\n"
@@ -42,10 +42,12 @@ export async function runLaneStopCommand(args: readonly string[], runtime: LaneS
 }
 
 async function stop({ plane, lane, caller, role }: LaneTarget, withLanesLeft: boolean, signal: AbortSignal, runtime: LaneStopRuntime): Promise<number> {
-  if (callerIsLane(caller, runtime.environment)) throw new LaneRefusal(role === "lane" ? LANES_REFUSED
+  const crewStop = role !== "orchestrator" && (caller?.role === "director" || directorEnvironment(runtime.environment));
+  if (!crewStop && callerIsLane(caller, runtime.environment)) throw new LaneRefusal(role === "lane" ? LANES_REFUSED
     : "stop refused: only the named director can stop an orchestrator");
-  let directorStop: Pick<AgentKillMessage, "callerPaneId" | "withLanesLeft"> = {};
-  if (role === "orchestrator") {
+  if (role !== "orchestrator" && withLanesLeft) throw new LaneRefusal("stop refused: --with-lanes-left requires an orchestrator");
+  let directorStop: Pick<AgentKillMessage, "callerPaneId" | "callerScope" | "withLanesLeft"> = {};
+  if (role === "orchestrator" || crewStop) {
     const pane = callerPane(runtime.environment);
     if ("refusal" in pane) throw new LaneRefusal(`stop refused: ${CALLER_PANE_REFUSALS[pane.refusal]}`);
     const check = runtime.checkPane ?? createPaneCheck(runtime.environment,
@@ -53,8 +55,9 @@ async function stop({ plane, lane, caller, role }: LaneTarget, withLanesLeft: bo
     const failure = await installWait({ ...runtime, elapsed: true }, "checking the pane", installProgressClock,
       () => check(pane.paneId));
     if (failure !== undefined) throw new LaneRefusal(`stop refused: ${CALLER_PANE_REFUSALS[failure.refusal]}${"cause" in failure ? ` (${failure.cause})` : ""}`);
-    directorStop = { callerPaneId: pane.paneId, ...(withLanesLeft ? { withLanesLeft } : {}) };
-  } else if (withLanesLeft) throw new LaneRefusal("stop refused: --with-lanes-left requires an orchestrator");
+    directorStop = { callerPaneId: pane.paneId, ...(crewStop ? { callerScope: "crew" } : {}),
+      ...(withLanesLeft ? { withLanesLeft } : {}) };
+  }
   signal.throwIfAborted();
   const kill = laneKill(lane, `lane-stop-${randomUUID()}`, directorStop);
   return await installWait({ ...runtime, elapsed: true }, `stopping ${lane.name} on ${lane.nodeId}`, installProgressClock, async () => {

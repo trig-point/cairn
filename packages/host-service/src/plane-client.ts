@@ -8,6 +8,9 @@ import { loadConfig, resolveConfigFilePath } from "@cairn/contract/config";
 import { connectCauseRetryable, describeConnectCause, retryConnect, systemRetryClock, type ConnectCause, type RetryClock } from "@cairn/contract/connect-retry";
 import { decodeUsageSnapshot, isGeminiLimitsReading, LANE_UPLINK_PATH, machineSubprotocols, parseMachineCredential, PROVIDER_USAGE_VERSION, type UsageSnapshot } from "@cairn/contract/fleet";
 
+import type { PlaneConnection } from "./plane-snapshot.ts";
+
+export { awaitFeedSnapshot, type PlaneConnection } from "./plane-snapshot.ts";
 export { CALLER_PANE_REFUSALS, callerPane } from "./caller-pane.ts";
 export { createPaneCheck, PANE_CHECK_MILLISECONDS, type PaneCheck } from "./pane-check.ts";
 
@@ -19,13 +22,6 @@ export type PlaneEndpoint = Readonly<{
   maxPayload?: number;
   /** The machine whose credential this is. */
   nodeId?: string;
-}>;
-export type PlaneConnection = Readonly<{
-  send(message: ClientMessage): void;
-  history(): readonly ServerMessage[];
-  waitFor<Value>(match: (message: ServerMessage) => Value | undefined, signal: AbortSignal, fromIndex?: number): Promise<Value>;
-  closedError(): Error | undefined;
-  close(mode?: "terminate"): void;
 }>;
 export type OpenPlaneConnection = (endpoint: PlaneEndpoint, signal: AbortSignal) => Promise<PlaneConnection>;
 type Waiter = { offer(message: ServerMessage): boolean; fail(error: Error): void };
@@ -228,20 +224,6 @@ function wholeSeconds(milliseconds: number): string {
 
 function asError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error));
-}
-
-/** Subscribes to the agent feed and resolves once the feed's initial replay is in the plane's history. */
-export async function awaitFeedSnapshot(plane: PlaneConnection, { feedId, fenceId, nodeId, signal, fromIndex, onFeedError }: Readonly<{
-  feedId: string; fenceId: string; nodeId: string; signal: AbortSignal; fromIndex?: number;
-  onFeedError?: (message: Extract<ServerMessage, { type: "error" }>) => Error;
-}>): Promise<void> {
-  plane.send({ type: "agent.feed.subscribe", requestId: feedId });
-  // The plane answers this release after the feed's initial replay, so its reply fences the snapshot.
-  plane.send({ type: "lease.release", requestId: fenceId, nodeId, sessionId: fenceId, epoch: 1 });
-  await plane.waitFor(message => {
-    if (onFeedError !== undefined && message.type === "error" && message.requestId === feedId) throw onFeedError(message);
-    return "requestId" in message && message.requestId === fenceId ? true : undefined;
-  }, signal, fromIndex);
 }
 
 export { USAGE_LIMITS_POLL_MS, USAGE_LIMITS_WAIT_MS, USAGE_TOTAL_DEADLINE_MS };

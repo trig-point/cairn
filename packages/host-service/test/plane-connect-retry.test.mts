@@ -3,7 +3,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createNetServer, type AddressInfo } from "node:net";
 import test, { type TestContext } from "node:test";
 import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "@cairn/contract";
-import type { AgentKillReportMessage, AgentStateMessage, ClientMessage, ServerMessage, UsageGetMessage } from "@cairn/contract";
+import type { AgentGoneMessage, AgentKillReportMessage, AgentStateMessage, ClientMessage, ServerMessage, UsageGetMessage } from "@cairn/contract";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { readFleetRoster, type UsageSnapshot } from "@cairn/contract/fleet";
 import { WebSocketServer } from "ws";
@@ -243,6 +243,28 @@ void test("lane lookup requires a reported feed and a single target across the s
   assert.throws(() => lookup([up, lane, {...lane, occurrenceId: "another"}], ["member"]), /ambiguous on member/u);
 });
 
+function stopDepartures(scenario: string, gone: AgentGoneMessage): AgentGoneMessage[] {
+  switch (scenario) {
+    case "wrong-node": return [{...gone, nodeId: "other"}];
+    case "wrong-occurrence": return [{...gone, occurrenceId: "other-launch"}];
+    case "implicit-node": return [{...gone, nodeId: undefined}];
+    case "pre-send":
+    case "joined-listed": return [];
+    default: return [gone];
+  }
+}
+
+function stopReport(scenario: string, report: AgentKillReportMessage): AgentKillReportMessage {
+  switch (scenario) {
+    case "zombie": return {...report, fullyRemoved: false, zombies: [{pid: 23, basename: "node", label: "agent"}]};
+    case "incomplete": return {...report, fullyRemoved: false};
+    case "partial": return {...report, fullyRemoved: false, coverage: "partial", unobservedCount: 2};
+    case "survivors": return {...report, verdict: "survivors", fullyRemoved: false,
+      survivors: [{pid: 24, basename: "node", label: "started-by-agent"}]};
+    default: return report;
+  }
+}
+
 void test("the shared kill runner correlates reports and departure and distinguishes incomplete evidence",
   {timeout: HOST_SERVICE_TEST_HANG_CEILING_MS}, async context => {
   const server = new WebSocketServer({host: "127.0.0.1", port: 0, handleProtocols: () => "cairn-auth-v1"});
@@ -251,8 +273,11 @@ void test("the shared kill runner correlates reports and departure and distingui
   const address = endpointAt((server.address() as AddressInfo).port);
   let scenario = "";
   let abort = new AbortController();
+  const departure = {type: "agent.gone", nodeId: "member", agentId: lane.agentId, paneId: lane.paneId,
+    occurrenceId: lane.occurrenceId, sessionId: null, reason: "pane-closed"} as const;
   server.on("connection", socket => socket.on("message", raw => {
-    const request = JSON.parse(String(raw)) as ClientMessage;
+    const bytes = Array.isArray(raw) ? Buffer.concat(raw) : (raw instanceof ArrayBuffer ? Buffer.from(raw) : raw);
+    const request = JSON.parse(bytes.toString("utf8")) as ClientMessage;
     const send = (message: ServerMessage) => socket.send(JSON.stringify(message));
     if (request.type === "hello") {
       send({type: "hello.ack", requestId: request.requestId, protocolVersion: PROTOCOL_VERSION_MAX,
@@ -260,7 +285,11 @@ void test("the shared kill runner correlates reports and departure and distingui
     }
     if (request.type === "agent.feed.subscribe") {
       if (scenario === "subscription") send({type: "error", requestId: request.requestId, code: "feed-unavailable", message: "no snapshot"});
-      else { send(up); send(lane); }
+      else {
+        send(up);
+        if (scenario === "pre-send") send(departure);
+        send(lane);
+      }
     }
     if (request.type === "lease.release") send({type: "error", requestId: request.requestId, code: "no-lease", message: "no fence lease"});
     if (request.type !== "agent.kill") return;
@@ -273,40 +302,44 @@ void test("the shared kill runner correlates reports and departure and distingui
     if (scenario === "timeout") { abort.abort(new DOMException("stop deadline", "TimeoutError")); return; }
     if (scenario === "internal") { send({type: "error", requestId, code: "internal", message: "host error"}); return; }
     send({...acknowledge, agentId: "other-agent", daemonResult: "unknown"});
-    send({...gone, nodeId: "other"});
-    send(gone);
-    if (scenario === "joined") { send(acknowledge); return; }
+    for (const departed of stopDepartures(scenario, gone)) send(departed);
+    if (scenario === "joined" || scenario === "joined-listed") { send(acknowledge); return; }
     send({...acknowledge, reportDueMs: 1_000});
     send({type: "agent.kill.stalled", ...identity, requestId: "other-request", waitedMs: 99, evidence: "departure-timeout"});
     send({...report, occurrenceId: "other-launch", fullyRemoved: false});
     send({...report, revision: 2, fullyRemoved: false});
-    if (scenario === "zombie") send({...report, fullyRemoved: false, zombies: [{pid: 23, basename: "node", label: "agent"}]});
-    else if (scenario === "incomplete") send({...report, fullyRemoved: false});
-    else if (scenario === "partial") send({...report, fullyRemoved: false, coverage: "partial", unobservedCount: 2});
-    else if (scenario === "survivors") {
+    if (scenario === "survivors") {
       send({type: "agent.kill.stalled", ...identity, waitedMs: 42, evidence: "departure-timeout"});
-      send({...report, verdict: "survivors", fullyRemoved: false, survivors: [{pid: 24, basename: "node", label: "started-by-agent"}]});
-    } else send(report);
+    }
+    send(stopReport(scenario, report));
   }));
   for (const [name, kind, evidence] of [
     ["early-gone", "closed", /nothing left running/u], ["joined", "joined", /no process report; gone from the roster/u],
+    ["implicit-node", "closed", /nothing left running/u],
+    ["wrong-node", "unconfirmed", /still listed in the roster/u],
+    ["wrong-occurrence", "unconfirmed", /still listed in the roster/u],
+    ["pre-send", "unconfirmed", /still listed in the roster/u],
+    ["joined-listed", "unconfirmed", /close accepted, no process report; still listed in the roster/u],
     ["zombie", "uncertain-report", /zombie pid 23/u], ["partial", "uncertain-report", /2 processes unobserved/u],
     ["incomplete", "uncertain-report", /process removal not confirmed/u],
     ["survivors", "survivors", /pid 24/u], ["internal", "unconfirmed", /internal: host error/u], ["timeout", "unconfirmed", /stop deadline/u],
     ["subscription", "refused", /no snapshot/u],
   ] as const) {
-    scenario = name;
-    abort = new AbortController();
-    const plane = await openPlaneConnection(address, abort.signal);
-    const snapshot = readLaneSnapshot(plane, {feedId: "feed", fenceId: "fence", nodeId: "member", signal: abort.signal});
-    try {
-      if (name === "subscription") { await assert.rejects(snapshot, evidence); continue; }
-      const target = findLane(await snapshot, "build", "member", "machine", "stop an agent");
-      const outcome = await closeLaneAndReport(plane, laneKill(target, "stop", {}), target.name, abort.signal);
-      assert.equal(outcome.kind, kind, name);
-      assert.ok("text" in outcome);
-      assert.match(outcome.text, evidence);
-      assert.deepEqual(outcome.evidence, name === "survivors" ? ["build on member: pane departure not seen after 42 ms (departure-timeout)"] : []);
-    } finally { plane.close("terminate"); }
+    await context.test(name, async () => {
+      scenario = name;
+      abort = new AbortController();
+      const plane = await openPlaneConnection(address, abort.signal);
+      const snapshot = readLaneSnapshot(plane, {feedId: "feed", fenceId: "fence", nodeId: "member", signal: abort.signal});
+      try {
+        if (name === "subscription") { await assert.rejects(snapshot, evidence); return; }
+        const target = findLane(await snapshot, "build", "member", "machine", "stop an agent");
+        const outcome = await closeLaneAndReport(plane, laneKill(target, "stop", {}), target.name, abort.signal, 0);
+        assert.equal(outcome.kind, kind, name);
+        assert.ok("text" in outcome);
+        assert.match(outcome.text, evidence);
+        if (name === "joined-listed") assert.doesNotMatch(outcome.text, /the pane closed/u);
+        assert.deepEqual(outcome.evidence, name === "survivors" ? ["build on member: pane departure not seen after 42 ms (departure-timeout)"] : []);
+      } finally { plane.close("terminate"); }
+    });
   }
 });

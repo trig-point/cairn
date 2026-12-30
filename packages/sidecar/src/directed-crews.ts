@@ -47,6 +47,17 @@ function writeListed(db: DatabaseSync, names: readonly string[]): void {
 }
 const without = (names: readonly string[], name: string) => names.filter(other => other !== name);
 
+type CrewIdentity = Readonly<{ name: string | undefined; refs: readonly AgentRoleRef[] }>;
+
+function hasRemoval(marks: ReadonlyMap<string, Mark>, agents: readonly CrewIdentity[]): boolean {
+  return [...marks].some(([other, mark]) => mark.takenOffAt !== undefined
+    && agents.some(({ name, refs }) => other === name || overlaps(mark.refs, refs)));
+}
+
+export function crewTakenOff(db: DatabaseSync, agents: readonly CrewIdentity[]): boolean {
+  return hasRemoval(readMarks(db), agents);
+}
+
 /** The crews that count now: a name the director added stops counting while another agent holds it. */
 export function countingCrews(db: DatabaseSync, configured: readonly string[], holders: CrewHolders): string[] {
   const marks = readMarks(db);
@@ -95,7 +106,7 @@ export function addCrewByDirector(db: DatabaseSync, configured: readonly string[
     if (listed.includes(name) && (held?.added === undefined || overlaps(held.refs, refs))) {
       return { outcome: "done", reason: "already on the list" };
     }
-    if ([...marks].some(([other, mark]) => mark.takenOffAt !== undefined && (other === name || overlaps(mark.refs, refs)))) {
+    if (hasRemoval(marks, [{ name, refs }])) {
       return { outcome: "refused", reason: "the operator took this crew off the list" };
     }
     writeListed(db, [...without(listed, name), name]);

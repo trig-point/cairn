@@ -2150,6 +2150,7 @@ async function composeStartedSidecar(
     orchestratorStop: { identities: senderIdentity, machines: () => agentMessageMachines(), asks: {
       readDirectorDesignation: () => asks.readDirectorDesignation(),
       readDirectedCrews: () => asks.readDirectedCrews(),
+      crewTakenOff: agents => asks.crewTakenOff(agents),
     } },
     startRelease: reservations,
     listStuckStarts: reservations?.listStuckStarts.bind(reservations),

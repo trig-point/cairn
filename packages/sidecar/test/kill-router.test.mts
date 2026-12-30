@@ -1,6 +1,7 @@
 import { TEST_OPERATOR_ACCESS } from "./helpers.mts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -12,6 +13,7 @@ import type { OrchestratorStop } from "../src/kill/agent-permission.ts";
 import { FeedLeaseRouterController } from "../src/router/index.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { SenderIdentityStore } from "../src/sender-identity.ts";
+import { countingCrews, crewTakenOff, DIRECTED_CREWS_SCHEMA, setCrewByOperator } from "../src/directed-crews.ts";
 import {
   acceptClose,
   FakeKillPort,
@@ -32,6 +34,7 @@ type RouterFixture = Readonly<{
   controller: FeedLeaseRouterController;
   clock: ManualClock;
   port: FakeKillPort;
+  source: ScriptedFeedSource;
   killAgent(context: RouterHandlerContext, requestId: string, epoch: number,
     stop?: Pick<AgentKillMessage, "callerPaneId" | "callerScope" | "withLanesLeft" | "takeover">): Promise<void>;
   close(): void;
@@ -83,6 +86,7 @@ function createRouterFixture(behaviours: readonly CloseBehaviour[] = [], agents 
     controller,
     clock,
     port,
+    source,
     killAgent: async (context, requestId, epoch, stop) => {
       const record = consumer.lookupKillTarget(NODE_ID, "terminal-a");
       if (record?.sessionId === undefined) {
@@ -230,9 +234,19 @@ function assertAudit(diagnostics: readonly unknown[], fields: object): void {
   for (const [key, expected] of Object.entries({ actor: namedDirector.label, ...fields })) assert.equal(record[key], expected, key);
 }
 
-function assertCrewStopAudit(diagnostics: readonly unknown[], role: AgentRole | undefined): void {
+function assertCrewStopAudit(diagnostics: readonly unknown[], role: AgentRole | undefined,
+  answer: ServerMessage | undefined, actor: string | null): void {
   const action = role === "orchestrator" ? "orchestrator-stop" : "lane-stop";
-  assert.ok(diagnostics.some(value => typeof value === "string" && value.includes(`"action":"${action}"`)));
+  const entry = diagnostics.find(value => typeof value === "string" && value.includes(`"action":"${action}"`));
+  assert.equal(typeof entry, "string");
+  const audit = JSON.parse(String(entry)) as Record<string, unknown>;
+  assert.equal(audit.actor, actor);
+  if (answer?.type === "error") assert.deepEqual([audit.code, audit.cause], [answer.code, answer.message]);
+  else assert.equal(audit.daemonResult, "accepted");
+}
+
+function expectedCrewStopActor(pane: string | undefined, target: ReturnType<typeof rawAgent>): string | null {
+  return [directorRow, crewRow, target].find(agent => agent.pane_id === pane)?.name ?? null;
 }
 
 function saveCrewRole(identities: SenderIdentityStore, startedId: string | undefined, downgraded: boolean): typeof crewRow {
@@ -345,7 +359,7 @@ void test("the host limits orchestrator stops to the named director and its crew
     { target: rawAgent("a"), lane: true, badRole: true, reason: "the role record could not be read" },
     { target: crewLane, crewStop: true },
     { target: { ...unparented, parent_agent_id: directorRow.terminal_id }, crewStop: true },
-    { target: { ...started, parent_links_unavailable: true }, crewStop: true },
+    { target: { ...started, parent_links_unavailable: true }, crewStop: true, reason: `parent links unavailable: crew-lane on ${NODE_ID}` },
     { target: crewLane, crewStop: true, startedCrew: true, unrelatedCrew: true },
     { target: crewLane, crewStop: true, unrelatedCrew: true, reason: "you do not direct this agent" },
     { target: unparented, crewStop: true, reason: "you do not direct this agent" },
@@ -403,6 +417,7 @@ void test("the host limits orchestrator stops to the named director and its crew
           if (unavailable) throw new Error("crew list unreadable");
           return directed ? ["own-orch"] : [];
         },
+        crewTakenOff: () => false,
       },
     }, value => diagnostics.push(value), other);
     fixture.controller.useTerminalProtection({
@@ -415,9 +430,91 @@ void test("the host limits orchestrator stops to the named director and its crew
     try {
       const result = await routeStop(fixture, options);
       assertStopOutcome(fixture, result, diagnostics, { ...options, lane: options.lane || options.crewStop });
-      if (options.crewStop) assertCrewStopAudit(diagnostics, options.target.role);
+      if (options.crewStop) assertCrewStopAudit(diagnostics, options.target.role, result, expectedCrewStopActor(options.pane, options.target));
     } finally {
       fixture.close();
+    }
+  }
+});
+
+void test("crew lane stops refuse an offline feed or unreadable child at admission and before the write", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-crew-stop-fleet-"));
+  const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
+  context.after(() => { identities.close(); rmSync(directory, { recursive: true, force: true }); });
+  const target = rawAgent("a", { role: "lane", cairn_agent_id: "director-start", cairn_agent_id_status: "bound" });
+  saveTargetRole(identities, target, false);
+  identities.recordDirectorStart(NODE_ID, "director-start", { ref: directorRef, name: namedDirector.label });
+  const stop = { operator: false, lane: false, crewStop: true, pane: directorRow.pane_id, withLanesLeft: false };
+  const ports = { identities, asks: { readDirectorDesignation: () => namedDirector, readDirectedCrews: () => [],
+    crewTakenOff: () => false } };
+  for (const beforeWrite of [false, true]) {
+    for (const offline of [false, true]) {
+      await context.test(`${beforeWrite ? "before write" : "at admission"}: ${offline ? "offline" : "unreadable child"}`, async subtest => {
+        const remote = new ScriptedFeedSource(OTHER_NODE_ID);
+        const roster = [target, directorRow];
+        const unreadable = { ...childRow, parent_links_unavailable: true };
+        const diagnostics: unknown[] = [];
+        const loseEvidence = () => {
+          if (offline) remote.close("fixture offline");
+          else fixture.source.list([...roster, unreadable]);
+        };
+        const fixture = createRouterFixture([close => { loseEvidence(); return acceptClose(close); }], roster, ports, value => diagnostics.push(value), remote);
+        subtest.after(fixture.close);
+        remote.open(1);
+        remote.list([]);
+        if (!beforeWrite) loseEvidence();
+        const answer = await routeStop(fixture, stop);
+        const reason = offline ? `agent list unavailable: ${OTHER_NODE_ID}` : `parent links unavailable: live-lane on ${NODE_ID}`;
+        assert.partialDeepStrictEqual(answer, { type: "error", code: "unauthorized", message: reason });
+        assert.equal(fixture.port.writeCount, 0);
+        assertCrewStopAudit(diagnostics, "lane", answer, namedDirector.label);
+      });
+    }
+  }
+});
+
+void test("a named director gets registration instructions for a listed name-only crew leader", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-crew-stop-role-"));
+  const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
+  context.after(() => { identities.close(); rmSync(directory, { recursive: true, force: true }); });
+  const target = rawAgent("a", { name: crewRow.name });
+  const ports = { identities, asks: { readDirectorDesignation: () => namedDirector,
+    readDirectedCrews: () => [crewRow.name!], crewTakenOff: () => false } };
+  const fixture = createRouterFixture([], [target, directorRow], ports);
+  context.after(fixture.close);
+  const answer = await routeStop(fixture, { operator: false, lane: false, crewStop: true, pane: directorRow.pane_id, withLanesLeft: false });
+  assert.partialDeepStrictEqual(answer, { type: "error", code: "unauthorized", message: "run cairn director role set own-orch first" });
+  assert.equal(fixture.port.writeCount, 0);
+});
+
+void test("operator crew removal overrides start records until the operator restores the crew", async context => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-crew-stop-removed-"));
+  const identities = new SenderIdentityStore({ path: join(directory, "identity.sqlite") });
+  const db = new DatabaseSync(":memory:");
+  db.exec(DIRECTED_CREWS_SCHEMA);
+  context.after(() => { db.close(); identities.close(); rmSync(directory, { recursive: true, force: true }); });
+  const startedId = "crew-start";
+  const crewRef = { kind: "cairn", node: NODE_ID, value: startedId } as const;
+  const holders = () => [[crewRef]];
+  const configured = [crewRow.name!];
+  identities.recordDirectorStart(NODE_ID, startedId, { ref: directorRef, name: namedDirector.label });
+  for (const crewStop of [false, true]) {
+    const target = crewStop ? rawAgent("a", { name: "crew-lane", role: "lane", parent_agent_id: crewRow.terminal_id })
+      : { ...targetRow, name: crewRow.name, cairn_agent_id: startedId, cairn_agent_id_status: "bound" as const };
+    saveTargetRole(identities, target, false);
+    const crew = saveCrewRole(identities, startedId, false);
+    for (const directed of [false, true]) {
+      await context.test(`${crewStop ? "lane" : "orchestrator"}: ${directed ? "restored" : "removed"}`, async subtest => {
+        setCrewByOperator(db, configured, crewRow.name!, directed, holders);
+        const ports = { identities, asks: { readDirectorDesignation: () => namedDirector,
+          readDirectedCrews: () => countingCrews(db, configured, holders),
+          crewTakenOff: (agents: Parameters<typeof crewTakenOff>[1]) => crewTakenOff(db, agents) } };
+        const fixture = createRouterFixture([], [target, directorRow, ...(crewStop ? [crew] : [])], ports);
+        subtest.after(fixture.close);
+        const answer = await routeStop(fixture, { operator: false, lane: false, crewStop, pane: directorRow.pane_id, withLanesLeft: false });
+        assert.equal(answer?.type, directed ? "agent.kill.ack" : "error", JSON.stringify({ crewStop, directed, answer }));
+        assert.equal(fixture.port.writeCount, directed ? 1 : 0);
+      });
     }
   }
 });

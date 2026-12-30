@@ -48,6 +48,10 @@ void test("sessionless agents use the occurrence lease key on their own machine"
   assert.equal(occurrenceIdFromLeaseKey({ ...key, sessionId: "session-a" }), undefined);
 });
 
+void test("the director stop input refuses a misspelled machine field", () => {
+  assert.equal(directorAgentStopToolInputSchema.safeParse({ agent: "crew-a", node: "office-mac" }).success, false);
+});
+
 void test("a director stop carries the caller pane and the optional running-lane override", () => {
   const request = { ...kill, callerPaneId: "director-pane", withLanesLeft: true };
   assert.deepEqual(parseClientMessage(request), request);
