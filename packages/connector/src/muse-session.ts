@@ -53,6 +53,51 @@ export function newMuseSessionId(nowMs: number = Date.now()): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+let museSessionBusy = false;
+const museSessionWaiters: Array<() => void> = [];
+
+function releaseMuseSession(): void {
+  const next = museSessionWaiters.shift();
+  if (next === undefined) museSessionBusy = false;
+  else next();
+}
+
+async function acquireMuseSession(options: MuseSessionOptions): Promise<() => void> {
+  if (options.signal.aborted) throw new MuseSessionError("cancelled", "muse session create was cancelled");
+  const remaining = options.remainingMs();
+  if (remaining <= 0) throw new MuseSessionError("deadline", "muse session create ran out of time");
+  if (!museSessionBusy) {
+    museSessionBusy = true;
+    return releaseMuseSession;
+  }
+  return await new Promise<() => void>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer);
+      options.signal.removeEventListener("abort", onAbort);
+    };
+    const cancel = (reason: "cancelled" | "deadline") => {
+      const index = museSessionWaiters.indexOf(enter);
+      if (index >= 0) museSessionWaiters.splice(index, 1);
+      cleanup();
+      reject(new MuseSessionError(reason, `muse session create ${reason} while waiting`));
+    };
+    const onAbort = () => cancel("cancelled");
+    const enter = () => {
+      cleanup();
+      if (options.signal.aborted || options.remainingMs() <= 0) {
+        reject(new MuseSessionError(options.signal.aborted ? "cancelled" : "deadline", "muse session create expired while waiting"));
+        releaseMuseSession();
+        return;
+      }
+      resolve(releaseMuseSession);
+    };
+    const timer = setTimeout(() => cancel("deadline"), remaining);
+    timer.unref();
+    options.signal.addEventListener("abort", onAbort, { once: true });
+    museSessionWaiters.push(enter);
+  });
+}
+
 /**
  * Creates a muse session on its own serve child: `session/start` with a connector-minted UUIDv7
  * id, in the given directory. The child has exited before this settles, on every path, so the
@@ -60,26 +105,43 @@ export function newMuseSessionId(nowMs: number = Date.now()): string {
  * Never retried: a lost reply may already have minted the session.
  */
 export async function openMuseSession(options: MuseSessionOptions): Promise<OpenMuseSession> {
-  const sessionId = (options.newSessionId ?? newMuseSessionId)();
-  return await openServeSession(options, "muse serve", {
-    method: "session/start",
-    // Left to itself `muse serve` records its sign-in provider, which `muse resume` then refuses on the gateway.
-    params: { commandId: newMuseSessionId(), sessionId, workspaceRoot: options.cwd, providerId: "meta" },
-    extract: (reply) => sessionIdOf(reply, sessionId),
-    afterStart: async (server) => {
-      const commandId = newMuseSessionId();
-      const renamed = await server.call({
-        method: "session/rename",
-        params: { commandId, sessionId, name: sessionId },
-        remainingMs: options.remainingMs,
-        signal: options.signal,
-      });
-      // Muse removes unnamed, unturned sessions when a later session starts.
-      if (!isRecord(renamed) || renamed.commandId !== commandId || renamed.status !== "accepted" || renamed.name !== sessionId) {
-        throw new MuseSessionError("malformed-reply", "session/rename did not accept the session name");
-      }
-    },
-  });
+  const release = await acquireMuseSession(options);
+  try {
+    const sessionId = (options.newSessionId ?? newMuseSessionId)();
+    return await openServeSession(options, "muse serve", {
+      method: "session/start",
+      // Left to itself `muse serve` records its sign-in provider, which `muse resume` then refuses on the gateway.
+      params: { commandId: newMuseSessionId(), sessionId, workspaceRoot: options.cwd, providerId: "meta" },
+      extract: (reply) => sessionIdOf(reply, sessionId),
+      afterStart: async (server) => {
+        const commandId = newMuseSessionId();
+        let renamed: unknown;
+        try {
+          renamed = await server.call({
+            method: "session/rename",
+            params: { commandId, sessionId, name: sessionId },
+            remainingMs: options.remainingMs,
+            signal: options.signal,
+          });
+        } catch (error: unknown) {
+          if (error instanceof MuseServeError && error.reason === "rpc-error" && error.rpcCode === -32601) {
+            options.onDiagnostic("muse serve does not support session/rename", error);
+            return;
+          }
+          throw error;
+        }
+        // Muse removes unnamed, unturned sessions when a later session starts.
+        if (isRecord(renamed) && renamed.commandId === commandId && renamed.status === "rejected") {
+          throw new MuseSessionError("rpc-error", "session/rename rejected the session name");
+        }
+        if (!isRecord(renamed) || renamed.commandId !== commandId || renamed.status !== "accepted" || renamed.name !== sessionId) {
+          throw new MuseSessionError("malformed-reply", "session/rename did not accept the session name");
+        }
+      },
+    });
+  } finally {
+    release();
+  }
 }
 
 /** Creates an Antigravity conversation via `agy acp` (`session/new`) and waits for the child to exit. */
