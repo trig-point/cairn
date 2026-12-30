@@ -36,6 +36,8 @@ export const aheadIn = (error: unknown) => error instanceof MachineAhead ? error
 /** The run that moves the host or the gateways to another machine. */
 export const ROLE_MOVE_RUN = "role-move";
 
+export const roleMoveStarted = (run: ProgramRun): boolean => run.steps.some(({ name, state }) => name === "started" && state === "finished");
+
 /** Whether going on with a role move can still start the old or the new side. */
 export function canStillStartASide({ direction, steps }: Pick<ProgramRun, "direction" | "steps">): boolean {
   const stateOf = (step: string) => steps.find(({ name }) => name === step)?.state;
@@ -140,6 +142,25 @@ function remoteUpdateHold(entry: HostRecordEntry | undefined, environment: Confi
   return heard !== undefined && isSameMove(heard.entry, entry) && now - heard.seenAt >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS
     ? "move-stuck" : "moving";
 }
+
+const roleMoveDecisionSchema = z.strictObject({ id: z.string().min(1), startedAt: z.iso.datetime(), action: z.enum(["go-back", "end-wait"]), recordAt: z.iso.datetime().optional() });
+export type RoleMoveDecision = z.infer<typeof roleMoveDecisionSchema>["action"];
+export const OPERATOR_GO_BACK_REASON = "The operator asked to go back.";
+const decisionPath = (environment: ConfigEnvironment) => join(dirname(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), "role-move-decision.json");
+
+export async function readRoleMoveDecision({ id, startedAt }: Pick<ProgramRun, "id" | "startedAt">, environment: ConfigEnvironment, recordAt?: string): Promise<RoleMoveDecision | undefined> {
+  const saved = await readHostFile(decisionPath(environment), roleMoveDecisionSchema);
+  if (saved?.id !== id || saved.startedAt !== startedAt) return undefined;
+  return saved.action === "go-back" || (recordAt !== undefined && saved.recordAt === recordAt) ? saved.action : undefined;
+}
+
+export async function saveRoleMoveDecision({ id, startedAt }: Pick<ProgramRun, "id" | "startedAt">, action: RoleMoveDecision,
+  environment: ConfigEnvironment, operations?: ConfigWriteOperations, recordAt?: string): Promise<void> {
+  if (action === "end-wait" && recordAt === undefined) throw new Error("An end-wait request needs the host record time.");
+  await writeConfigFileAtomically(decisionPath(environment), `${JSON.stringify({ id, startedAt, action, recordAt })}\n`, { replaceExisting: true, flushFolder: true }, operations);
+}
+
+export const removeRoleMoveDecision = (environment: ConfigEnvironment): Promise<boolean> => removeHostFile(decisionPath(environment));
 
 async function readMoveJournal(path: string): Promise<ProgramRunReading> {
   try {
