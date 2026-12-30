@@ -44,6 +44,30 @@ function boundWords(raw: string): string {
   return singleLine === "" ? DESCRIPTION_WAIT_EMPTY : singleLine;
 }
 
+function afterMetadata(lines: readonly string[]): number {
+  let index = lines.findIndex((line) => line.trim() !== "");
+  while (index !== -1 && /^(?:dedupe_key|searched):/iu.test(lines[index]!.trim())) {
+    const next = lines.slice(index + 1).findIndex((line) => line.trim() !== "");
+    index = next === -1 ? -1 : index + next + 1;
+  }
+  return index;
+}
+
+function waitSectionIndex(lines: readonly string[], start: number): number {
+  let fence: string | null = null;
+  for (let index = start; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (marker !== undefined) {
+      if (fence === null) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      continue;
+    }
+    if (fence === null && /^(?:\*\*(?:waits for|trigger):\*\*|(?:waits for|trigger):)\s*$/iu.test(line)) return index;
+  }
+  return -1;
+}
+
 /**
  * Words after a leading wait or standalone wait label outside a code fence, or null when there is none.
  * Takes the next non-empty line when the label stops at the colon.
@@ -51,29 +75,13 @@ function boundWords(raw: string): string {
 export function parseDescriptionWait(description: string | null): string | null {
   if (description === null) return null;
   const lines = description.split(/\r?\n/u);
-  let firstIndex = lines.findIndex((line) => line.trim() !== "");
-  while (firstIndex !== -1 && /^(?:dedupe_key|searched):/iu.test(lines[firstIndex]!.trim())) {
-    const next = lines.slice(firstIndex + 1).findIndex((line) => line.trim() !== "");
-    firstIndex = next === -1 ? -1 : firstIndex + next + 1;
-  }
+  let firstIndex = afterMetadata(lines);
   if (firstIndex === -1) return null;
   let match = WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
   if (match === null) {
-    let fence: string | null = null;
-    for (let index = firstIndex; index < lines.length; index += 1) {
-      const line = lines[index]!;
-      const marker = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
-      if (marker !== undefined) {
-        if (fence === null) fence = marker;
-        else if (marker[0] === fence[0] && marker.length >= fence.length) fence = null;
-        continue;
-      }
-      if (fence === null && /^(?:\*\*(?:waits for|trigger):\*\*|(?:waits for|trigger):)\s*$/iu.test(line)) {
-        firstIndex = index;
-        match = WAIT_PREFIX.exec(stripLine(line));
-        break;
-      }
-    }
+    firstIndex = waitSectionIndex(lines, firstIndex);
+    if (firstIndex === -1) return null;
+    match = WAIT_PREFIX.exec(stripLine(lines[firstIndex]!));
   }
   if (match === null) return null;
   const sameLine = match[1]!.trim();
