@@ -60,7 +60,15 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
     await (context.emitTelemetry ?? emitCommandRun)("role-move-command.ts", started, code, context.environment);
   };
   try {
-    return exitCode = await runRoleMoveAction(args, context, emitTelemetryOnce);
+    switch (parseRoleMoveAction(args, context.warn)) {
+      case "start": return exitCode = await runStart(args.slice(1), context);
+      case "run": return exitCode = await runWorker(args.slice(1), context, emitTelemetryOnce);
+      case "go-back": return exitCode = await decideMove(context, "go-back");
+      case "end-wait": return exitCode = await decideMove(context, "end-wait", args[1]);
+      case "status": return exitCode = await showMove(context);
+      case "end": return exitCode = await endMove(context, args[2]);
+      default: return exitCode = 64;
+    }
   } catch (error) {
     context.warn(error instanceof Error ? error.message : String(error));
     if (error instanceof UnreadableHostFile && args[0] === "status") context.warn(`See ${recordGuide("gateways")}`);
@@ -69,28 +77,29 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
   } finally { await emitTelemetryOnce(exitCode); }
 }
 
-async function runRoleMoveAction(args: readonly string[], context: Context, emitTelemetryOnce: (code: number) => Promise<void>): Promise<number> {
-  const [action, flag, giveUp] = args;
+function parseRoleMoveAction(args: readonly string[], warn: Context["warn"]) {
+  const [action, flag] = args;
   switch (action) {
-    case "start": return runStart(args.slice(1), context);
-    case "run": return runWorker(args.slice(1), context, emitTelemetryOnce);
+    case "start":
+    case "run":
+      return action;
     case "go-back":
-      if (args.length === 1) return decideMove(context, action);
-      context.warn("Use cairn role-move go-back without arguments.");
-      return 64;
+      if (args.length === 1) return action;
+      warn("Use cairn role-move go-back without arguments.");
+      return undefined;
     case "end-wait":
-      if (args.length === 2 && /^(host|gateways)-[1-9]\d*$/u.test(flag ?? "")) return decideMove(context, action, flag);
-      context.warn(`Use ${ROLE_MOVE_END_WAIT_COMMAND} <move>. Find the move number with ${ROLE_MOVE_STATUS_COMMAND}.`);
-      return 64;
+      if (args.length === 2 && /^(host|gateways)-[1-9]\d*$/u.test(flag ?? "")) return action;
+      warn(`Use ${ROLE_MOVE_END_WAIT_COMMAND} <move>. Find the move number with ${ROLE_MOVE_STATUS_COMMAND}.`);
+      return undefined;
     case "status":
-      if (args.length === 1) return showMove(context);
+      if (args.length === 1) return action;
       break;
     case "end":
-      if (args.length === 1 || (args.length === 3 && flag === "--give-up")) return endMove(context, giveUp);
+      if (args.length === 1 || (args.length === 3 && flag === "--give-up")) return action;
       break;
   }
-  context.warn(ROLE_MOVE_USAGE);
-  return 64;
+  warn(ROLE_MOVE_USAGE);
+  return undefined;
 }
 
 function parseRole(value: string | undefined): MoveReference["role"] | undefined {
