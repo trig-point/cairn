@@ -85,7 +85,7 @@ export const GITHUB_TOKEN_LINK_DOWN = "github-token-link-down";
 export const GITHUB_TOKEN_LINK_UP = "github-token-link-up";
 
 export class GitHubHostLinkDownError extends Error {
-  public constructor() { super("This computer's link to the host is down. Try again."); }
+  public constructor(options?: ErrorOptions) { super("This computer's link to the host is down. Try again.", options); }
 }
 
 export async function readGitHubTokenViaRelay(socketPath: string, key: Buffer, owner: string, signal: AbortSignal, deadlineAt?: number) {
@@ -98,7 +98,7 @@ export async function readGitHubTokenViaRelay(socketPath: string, key: Buffer, o
       return true;
     };
     const line = await readLocalLine(socket, 1024, signal, consumeInterim).catch((error: unknown) => {
-      if (signal.aborted && linkDown) throw new GitHubHostLinkDownError();
+      if (signal.aborted && linkDown) throw new GitHubHostLinkDownError({ cause: error });
       throw error;
     });
     const result = githubTokenResultSchema.parse(JSON.parse(line));

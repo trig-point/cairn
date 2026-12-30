@@ -1468,6 +1468,11 @@ export class FleetConnector {
     return promise;
   }
 
+  private sendQueuedGitHubTokenRequests(link: OwnedSocket): void {
+    if (this.controlLink !== link || this.receiptAdmittedLink !== link || this.feedServingLink !== link) return;
+    for (const request of this.githubTokenRequests.values()) if (request.link === undefined) request.send(link);
+  }
+
   private receiveMergedPullRequestsReply(frame: MergedPullRequestsReplyFrame, link: OwnedSocket): void {
     const request = this.mergedPullRequestsRequests.get(frame.requestId);
     if (request?.link === link && link === this.receiptAdmittedLink) request.resolve(frame.result);
@@ -2883,9 +2888,7 @@ export class FleetConnector {
     this.feedServingLink = link;
     if (this.controlLink === link) {
       this.clearFeedDeadline();
-      if (this.receiptAdmittedLink === link) {
-        for (const request of this.githubTokenRequests.values()) if (request.link === undefined) request.send(link);
-      }
+      this.sendQueuedGitHubTokenRequests(link);
     }
     this.corpusRelay?.readinessChanged();
     this.reconcileAgentProfile(link);
@@ -3052,6 +3055,7 @@ export class FleetConnector {
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
       this.startAdmittedFeed(originatingLink);
+      this.sendQueuedGitHubTokenRequests(originatingLink);
       this.refusedPlaneVersion = undefined;
       this.corpusRelay?.readinessChanged();
       this.reconcileAgentProfile(originatingLink);

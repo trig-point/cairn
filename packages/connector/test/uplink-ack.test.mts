@@ -1,7 +1,7 @@
 import { answerCodexVersionProbe, answerWindowsCodexVersionProbe } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readGatewayWritesPaused, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
@@ -20,6 +20,7 @@ import {
   FleetConnector,
   type FleetConnectorOptions,
 } from "../src/index.ts";
+import { AgentParentLinks } from "../src/agent-parent-links.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 import { waitUntil } from "./support/settle.mts";
 import { fakeObservations } from "./support/fake-observation.mts";
@@ -821,23 +822,20 @@ void test("with neither HOME nor XDG_STATE_HOME a key write goes through, and a 
 
 const fixtureGitHubToken = GITHUB_FINE_GRAINED_TOKEN_PREFIX + "fixture_".repeat(5);
 
-function githubTokenReconnectFixture() {
+function githubTokenReconnectFixture(options: Partial<FleetConnectorOptions> = {}, next = fakeSocket()) {
   const first = fakeSocket();
-  const next = fakeSocket();
   const sockets = [first, next];
   let redial = (): void => assert.fail("no redial was scheduled");
   const connector = connectorOn(first, [], undefined, undefined, undefined, undefined,
-    () => sockets.shift()!, undefined, undefined, undefined, { reconnectDelayTimer: {
+    () => sockets.shift()!, undefined, undefined, undefined, { ...options, reconnectDelayTimer: {
       setTimeout: callback => { redial = callback; return 0; }, clearTimeout: () => undefined,
     } });
-  const admit = (socket: FakeSocket) => {
-    socket.open();
-    socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
-      nodeId: CREDENTIAL.nodeId, fence: 0 }));
-  };
+  const admit = (socket: FakeSocket) => socket.receive(serializeFrame({ type: "connector.hello.ack", protocolVersion: CONNECTOR_PROTOCOL_VERSION,
+    nodeId: CREDENTIAL.nodeId, incarnation: "token-test", fence: 0 }));
   connector.start();
+  first.open();
   admit(first);
-  return { connector, first, next, reconnect: () => { redial(); admit(next); } };
+  return { connector, first, next, admit, redial: () => { redial(); next.open(); }, reconnect: () => { redial(); next.open(); admit(next); } };
 }
 
 function githubTokenRequestOn(socket: FakeSocket) {
@@ -866,6 +864,57 @@ void test("an in-flight GitHub token request is resent when the host link return
   githubTokenRequestOn(first);
   first.remoteClose("disconnected", 1001);
   reconnect();
+  const { requestId } = githubTokenRequestOn(next);
+  const result = { kind: "available", token: fixtureGitHubToken } as const;
+  next.receive(serializeFrame({ type: "connector.github-token.reply", requestId, result }));
+  assert.deepEqual(await pending, result);
+});
+
+void test("a token request drains on hello ack when a parent update already sent a feed frame", {
+  timeout: CONNECTOR_TEST_HANG_CEILING_MS,
+}, async context => {
+  const folder = await mkdtemp(join(tmpdir(), "token-feed-order-"));
+  let committed = false;
+  const publish = Promise.withResolvers<void>();
+  class PausedParentWrite extends AgentParentLinks {
+    public override async set(...args: Parameters<AgentParentLinks["set"]>): Promise<void> {
+      await super.set(...args);
+      committed = true;
+      await publish.promise;
+    }
+  }
+  const { renamed } = JSON.parse(await readFile(new URL("./fixtures/agent-rename-daemon-frames.json", import.meta.url), "utf8")) as {
+    renamed: { reply: { result: { agent: { pane_id: string; terminal_id: string; agent_session: { value: string } } } } };
+  };
+  const agent = renamed.reply.result.agent;
+  const next = fakeSocket();
+  const feedSent = Promise.withResolvers<void>();
+  const { connector, first, admit, redial } = githubTokenReconnectFixture({
+    daemonClient: { request: () => Promise.resolve({ type: "agent_list", agents: [agent] }) },
+    parentLinks: new PausedParentWrite({ path: join(folder, "parents.json"), nodeId: CREDENTIAL.nodeId, onDiagnostic: () => undefined }),
+    feedSource: { nodeId: CREDENTIAL.nodeId, subscribe: (_event, lifecycle) => { lifecycle.open(7); return () => undefined; },
+      refresh: () => undefined },
+  }, { ...next, send: text => {
+    next.send(text);
+    if (parseConnectorFrame(text).type === "connector.feed") feedSent.resolve();
+  } });
+  context.after(async () => { publish.resolve(); await connector.stop(); await rm(folder, { recursive: true, force: true }); });
+  connector.daemonGenerationChanged(7);
+  first.receive(serializeFrame({ type: "connector.fence", nodeId: CREDENTIAL.nodeId, fence: 1 }));
+  assert.ok(await waitUntil(() => first.sent.some(text => parseConnectorFrame(text).type === "connector.fence.ack"), CONNECTOR_TEST_HANG_CEILING_MS));
+  first.receive(serializeFrame({ type: "connector.action.request", requestId: "parent-feed", nodeId: CREDENTIAL.nodeId,
+    action: "agent.parent.set", fence: 1, daemonGeneration: 7, budgetMs: 60_000,
+    payload: { paneId: agent.pane_id, occupant: { terminalId: agent.terminal_id, sessionId: agent.agent_session.value }, parent: null } }));
+  assert.ok(await waitUntil(() => committed || first.sent.some(text => parseConnectorFrame(text).type === "connector.action.reply"),
+    CONNECTOR_TEST_HANG_CEILING_MS));
+  assert.ok(committed, first.sent.at(-1));
+  first.remoteClose("disconnected", 1001);
+  const pending = connector.requestGitHubToken("fixture", context.signal);
+  redial();
+  publish.resolve();
+  await feedSent.promise;
+  assert.equal(next.sent.some(text => parseConnectorFrame(text).type === "connector.github-token.request"), false);
+  admit(next);
   const { requestId } = githubTokenRequestOn(next);
   const result = { kind: "available", token: fixtureGitHubToken } as const;
   next.receive(serializeFrame({ type: "connector.github-token.reply", requestId, result }));
