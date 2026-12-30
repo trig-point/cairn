@@ -66,6 +66,19 @@ export async function openMuseSession(options: MuseSessionOptions): Promise<Open
     // Left to itself `muse serve` records its sign-in provider, which `muse resume` then refuses on the gateway.
     params: { commandId: newMuseSessionId(), sessionId, workspaceRoot: options.cwd, providerId: "meta" },
     extract: (reply) => sessionIdOf(reply, sessionId),
+    afterStart: async (server) => {
+      const commandId = newMuseSessionId();
+      const renamed = await server.call({
+        method: "session/rename",
+        params: { commandId, sessionId, name: sessionId },
+        remainingMs: options.remainingMs,
+        signal: options.signal,
+      });
+      // Muse removes unnamed, unturned sessions when a later session starts.
+      if (!isRecord(renamed) || renamed.commandId !== commandId || renamed.status !== "accepted" || renamed.name !== sessionId) {
+        throw new MuseSessionError("malformed-reply", "session/rename did not accept the session name");
+      }
+    },
   });
 }
 
@@ -87,7 +100,8 @@ export async function openGeminiSession(options: Omit<MuseSessionOptions, "newSe
 async function openServeSession(
   options: Omit<MuseSessionOptions, "newSessionId">,
   label: string,
-  spec: Readonly<{ method: string; params: Record<string, unknown>; extract: (reply: unknown) => string }>,
+  spec: Readonly<{ method: string; params: Record<string, unknown>; extract: (reply: unknown) => string;
+    afterStart?: (server: MuseSessionServer) => Promise<void> }>,
 ): Promise<OpenMuseSession> {
   const server = options.startServer();
   let outcome: Readonly<{ sessionId: string }> | MuseSessionError;
@@ -99,6 +113,7 @@ async function openServeSession(
       signal: options.signal,
     });
     outcome = { sessionId: spec.extract(started) };
+    await spec.afterStart?.(server);
   } catch (error: unknown) {
     const cause = error instanceof MuseServeError
       ? error

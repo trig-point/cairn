@@ -47,6 +47,7 @@ class FakeServeChild extends EventEmitter {
   public exitOnSessionStart = false;
   public splitUtf8 = false;
   public afterInitializeReply: (() => void) | undefined;
+  public renameStatus = "accepted";
   public readonly sessions = new Set<string>();
   readonly #mode: ReplyMode;
   #buffer = "";
@@ -85,6 +86,12 @@ class FakeServeChild extends EventEmitter {
     }
     const params = request.params as Record<string, unknown>;
     if (method === "session/start" && typeof params.sessionId === "string") this.sessions.add(params.sessionId);
+    if (method === "session/rename") {
+      this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result: {
+        commandId: params.commandId, status: this.renameStatus, name: params.name,
+      } })}\n`);
+      return;
+    }
     const reply = `${JSON.stringify({
       jsonrpc: "2.0",
       id: request.id,
@@ -165,6 +172,24 @@ void test("a muse session id the connector mints is a lowercase UUIDv7", () => {
   assert.match(minted, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
 });
 
+void test("a new Muse session receives a durable unique name before its host exits", async () => {
+  const { child, client } = serveHarness();
+  const opened = await openMuseSession(openOptions(client));
+  const rename = child.requests.find((request) => request.method === "session/rename");
+  assert.equal(opened.sessionId, SESSION_ID);
+  assert.equal(rename?.params?.sessionId, SESSION_ID);
+  assert.equal(rename?.params?.name, SESSION_ID);
+  assert.match(String(rename?.params?.commandId), /^[0-9a-f-]{36}$/u);
+});
+
+void test("a Muse session is refused when its durable name is not accepted", async () => {
+  const { child, client } = serveHarness();
+  child.renameStatus = "rejected";
+  await assert.rejects(openMuseSession(openOptions(client)),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "malformed-reply");
+  assert.ok(child.killed.length > 0 || child.stdin.writableEnded);
+});
+
 void test("session create initializes, starts with the minted id, and the child has exited before it returns", async () => {
   const { child, client } = serveHarness();
   child.exitOnKill = false;
@@ -178,7 +203,7 @@ void test("session create initializes, starts with the minted id, and the child 
   });
   await settle();
   assert.equal(returned, false, "the create waits for its serve child to exit");
-  assert.deepEqual(child.requests.map((request) => request.method), ["initialize", "initialized", "session/start"]);
+  assert.deepEqual(child.requests.map((request) => request.method), ["initialize", "initialized", "session/start", "session/rename"]);
   const startParams = child.requests[2]?.params ?? {};
   assert.equal(startParams.sessionId, SESSION_ID);
   assert.equal(startParams.workspaceRoot, "/spawn/project");
@@ -223,7 +248,11 @@ void test("a serve error reply refuses the create and stops the child", async ()
 void test("a created session is not returned when the serve child's exit is never confirmed", async () => {
   const { client } = serveHarness();
   const unexited: MuseSessionServer = {
-    call: () => Promise.resolve({ session: { sessionId: SESSION_ID } }),
+    call: ({ method, params }) => {
+      if (method === "session/start") return Promise.resolve({ session: { sessionId: SESSION_ID } });
+      const rename = params as { commandId: string; name: string };
+      return Promise.resolve({ commandId: rename.commandId, name: rename.name, status: "accepted" });
+    },
     stopAndWaitForExit: () => Promise.resolve(false),
   };
   await assert.rejects(
