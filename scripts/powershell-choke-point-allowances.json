@@ -2973,14 +2973,6 @@
       "arguments": "launch",
       "reason": "runGo: a parameter reaches an expression the rule cannot follow; stores a PowerShell value callers can reach"
     },
-    "scripts/host-deploy-runner.mts#runUpdateChild": {
-      "value": [
-        ""
-      ],
-      "result": [],
-      "arguments": "launch",
-      "reason": "runUpdateChild: a parameter reaches waitForUpdateChild; stores a PowerShell value callers can reach"
-    },
     "scripts/host-deploy-runner.mts#saveStores": {
       "value": [
         ""

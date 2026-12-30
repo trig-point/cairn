@@ -2749,7 +2749,7 @@ const pendingRestore = (paths: Paths): string | undefined =>
   unfinishedRestores(paths).find((digest) => !existsSync(manualRecoveryPath(paths, digest))
     && !existsSync(switchIntentPath(paths, digest)) && !existsSync(rollbackClockPath(paths, digest)));
 
-const childRecordPath = (paths: Pick<Paths, "owned">, digest: string): string => join(runDir(paths, digest), "child.json");
+const childRecordPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "child.json");
 const loadJob = String.raw`Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CAIRN_DEPLOY_JOB_TYPE)))
 function Active {
   try { [CairnRunJob]::Count($env:CAIRN_DEPLOY_JOB) }
@@ -2764,7 +2764,7 @@ const jobKill = String.raw`${loadJob}
 if((Active) -gt 0){ [CairnRunJob]::TerminateUntilEmpty($env:CAIRN_DEPLOY_JOB,1,100) }
 [pscustomobject]@{active=(Active)} | ConvertTo-Json -Compress`;
 
-async function waitForUpdateChild(paths: Pick<Paths, "owned">, digest: string, io: DeployIo): Promise<boolean> {
+async function waitForUpdateChild(paths: Paths, digest: string, io: DeployIo): Promise<boolean> {
   const record = childRecordPath(paths, digest);
   if (!existsSync(record)) return false;
   const firstRead: { firstReadFailed?: string } = {};
@@ -2783,7 +2783,7 @@ async function waitForUpdateChild(paths: Pick<Paths, "owned">, digest: string, i
   }
 }
 
-export async function runUpdateChild(run: { paths: Pick<Paths, "owned">; digest: string }, io: DeployIo = WINDOWS_IO, file: string, args: string[], timeout: number, options: ChildOptions): Promise<ChildResult> {
+async function runUpdateChild(run: Pick<Run, "paths" | "digest">, io: DeployIo, file: string, args: string[], timeout: number, options: ChildOptions): Promise<ChildResult> {
 
   if (await waitForUpdateChild(run.paths, run.digest, io)) throw new UpdateChildBusy("An update child is still running");
   const name = `Global\\cairn-update-${randomBytes(16).toString("hex")}`;

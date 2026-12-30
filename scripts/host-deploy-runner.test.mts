@@ -1,7 +1,7 @@
 // These two imports come first: the first points home and state variables at scratch, the second fails the file if it did not.
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
-import { assertWindowsUpdateChildRelay } from "../test-support/windows-update-child-relay.mts";
+import { assertWindowsUpdateChildRelay } from "./test-support/windows-update-child-relay.mts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
