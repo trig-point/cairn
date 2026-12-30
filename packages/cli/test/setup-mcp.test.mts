@@ -177,17 +177,20 @@ const NEW_WINDOWS = { nodePath: "C:\\tools\\node-v22.23.4\\node.exe", serverPath
 
 let claudeProject = process.cwd();
 while (!existsSync(join(claudeProject, ".git")) && dirname(claudeProject) !== claudeProject) claudeProject = dirname(claudeProject);
-/** A fake agent CLI holding one registration that Claude persists in `.claude.json`, so `remove` and `add` change what `list` and the file report. */
+/** A fake agent CLI with separate storage for Claude and Codex. */
 async function registrationFixture(platform: "linux" | "win32" | "darwin", agent: "claude" | "codex", host: typeof NEW_POSIX) {
   const sample = await fixture();
   await writeFile(sample.paths.configPath, JSON.stringify({ ...sample.raw, connector: { ...sample.raw.connector, corpusMcpHost: host } }));
   const selected = { ...sample.context, platform, answers: { ...sample.context.answers, agents: [agent] } };
   const environment = selected.environment.XDG_CONFIG_HOME === undefined ? {} : { XDG_CONFIG_HOME: selected.environment.XDG_CONFIG_HOME };
   let registered: Launch | undefined;
-  const state = { scope: "user" as "user" | "local", calls: [] as (readonly string[])[], failAdd: false, get registered() { return registered; }, set registered(value: Launch | undefined) {
-    registered = value;
+  const saveClaude = (value: Launch | undefined) => {
     const servers = value === undefined ? {} : { "cairn-corpus": value };
     writeFileSync(join(sample.home, ".claude.json"), JSON.stringify(state.scope === "user" ? { mcpServers: servers } : { projects: { [claudeProject]: { mcpServers: servers } } }));
+  };
+  const state = { scope: "user" as "user" | "local", calls: [] as (readonly string[])[], failAdd: false, get registered() { return registered; }, set registered(value: Launch | undefined) {
+    registered = value;
+    if (agent === "claude") saveClaude(value);
   } };
   const run: Parameters<typeof setupMcpSteps>[0] = (_context, called, args) => Promise.resolve(reply(called, args));
   const reply = (called: string, args: readonly string[]) => {
@@ -205,7 +208,7 @@ async function registrationFixture(platform: "linux" | "win32" | "darwin", agent
     state.registered = { command: args[separator + 1]!, args: args.slice(separator + 2), env: Object.fromEntries(written) };
     return response("");
   };
-  return { sample, selected, environment, state, run, step: setupMcpSteps(run).find(candidate => candidate.id === `setup-mcp-${agent}`)! };
+  return { sample, selected, environment, state, saveClaude, run, step: setupMcpSteps(run).find(candidate => candidate.id === `setup-mcp-${agent}`)! };
 }
 
 void test("a registration naming an earlier release or Node is repointed to the installed ones", options, async context => {
@@ -242,8 +245,6 @@ void test("a registration pins an own XDG_STATE_HOME, adds it to an earlier one 
       assert.deepEqual(state.registered, pinned);
     }
     state.registered = { ...launch, env: environment };
-    // The fake CLI mirrors every registration into `.claude.json`, so Codex's run needs it removed.
-    if (agent === "codex") await rm(join(sample.home, ".claude.json"));
     assert.deepEqual(await repointStaleMcpRegistrations(own, signal, run), [agent]);
     assert.deepEqual(state.registered, pinned);
     state.registered = { ...launch, env: { ...environment, XDG_STATE_HOME: "/elsewhere" } };
@@ -263,6 +264,7 @@ void test("an upgrade repoints only a stale registration and leaves macOS Claude
     const { sample, selected, environment, state, run } = await registrationFixture(platform, agent, host);
     context.after(sample.cleanup);
     state.registered = { ...registered, env: environment };
+    if (agent === "codex") assert.equal(existsSync(join(sample.home, ".claude.json")), false);
     assert.deepEqual(await repointStaleMcpRegistrations(selected, signal, run), repointed);
     assert.deepEqual(state.registered, repointed.length === 0 ? { ...registered, env: environment } : { command: host.nodePath, args: [host.serverPath], env: environment });
     // Install runs the repoint in its own process; the receipt run its record opens ends there too (CAI-3781).
@@ -357,11 +359,11 @@ void test("a failed repoint names each agent, call, exit code and error without 
     [() => { throw new Error("Tool command timed out"); }, `codex MCP remove failed: Tool command timed out\n${earlier}`],
     [() => response(""), "codex MCP read-back does not match. Expected release /new/release, found /old/release. It still names the earlier release."],
   ] as const) {
-    const { sample, selected, environment, state, run } = await registrationFixture("linux", "codex", NEW_POSIX);
+    const { sample, selected, environment, state, saveClaude, run } = await registrationFixture("linux", "codex", NEW_POSIX);
     context.after(sample.cleanup);
     state.registered = { ...old, env: environment };
     const scoped = { ...selected, environment: { ...selected.environment, EXAMPLE_TOKEN: "synthetic-env-value" } };
-    // Claude reads the same saved entry and its remove fails first, so Codex must still be tried.
+    saveClaude({ ...old, env: environment });
     const failing: typeof run = (called, agent, args, cancel) => agent === "claude" ? Promise.resolve(response("", 1, "claude broke"))
       : args[1] === "list" ? run(called, agent, args, cancel) : Promise.resolve().then(fail);
     await assert.rejects(repointStaleMcpRegistrations(scoped, signal, failing), (error: Error & { agents?: readonly string[] }) => {
@@ -373,8 +375,6 @@ void test("a failed repoint names each agent, call, exit code and error without 
   const { sample, selected, environment, state } = await registrationFixture("linux", "codex", NEW_POSIX);
   context.after(sample.cleanup);
   state.registered = { ...old, env: environment };
-  // Without a Claude entry the first call is Codex's first read, so a swallowed cancel would show here.
-  await rm(join(sample.home, ".claude.json"));
   await assert.rejects(repointStaleMcpRegistrations(selected, signal, () => Promise.reject(new SetupCancelled())), SetupCancelled);
 });
 
@@ -391,7 +391,6 @@ void test("a registration that cannot be read is named without failing, and a fa
     const printed: string[] = [];
     const failing: typeof run = (called, agent, args, cancel) => agent === "codex" && args[1] === "list" && ++reads === unreadable
       ? Promise.resolve(response("", 1, "no config")) : agent === "claude" ? Promise.resolve(response("")) : run(called, agent, args, cancel);
-    await rm(join(sample.home, ".claude.json"));
     assert.deepEqual(await repointStaleMcpRegistrations(selected, signal, failing, text => { printed.push(text); }), repointed);
     assert.deepEqual(printed, [line]);
   }
@@ -516,9 +515,7 @@ void test("setup writes no default XDG_CONFIG_HOME, a Windows install repoint ke
     context.after(sample.cleanup);
     const label = JSON.stringify({ platform, agent, configured, registeredEnv, serverPath, via });
     if (via === "setup") assert.equal((await runSetupSteps([step], scoped, { print: () => undefined })).exitCode, written === "conflict" ? 1 : 0, label);
-    // The fake CLI mirrors every registration into `.claude.json`, so it goes to leave Claude with no entry to repoint.
     else {
-      await rm(join(sample.home, ".claude.json"));
       assert.deepEqual(await repointStaleMcpRegistrations(scoped, signal, run), written === "conflict" ? [] : [agent], label);
     }
     const rewritten = written === "omitted" || written === "default";
