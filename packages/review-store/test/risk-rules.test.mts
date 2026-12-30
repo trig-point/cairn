@@ -357,6 +357,29 @@ void test("Cairn's sensitive paths are at least quick at a very low score", () =
   assert.equal(decide("docs/wiki/install/start.md", 0.3, { map: parsed.map }), "none: harmless-text");
 });
 
+void test("Windows PowerShell and pane-check choke points classify as full with a permission hard flag", () => {
+  const parsed = parseRiskMap(readFileSync(join(root, ".cairn/risk-map.json"), "utf8"));
+  assert.ok("map" in parsed, JSON.stringify(parsed));
+  const expected: Record<string, string> = {
+    "packages/host-service/src/windows-powershell.ts": "Runs Windows PowerShell commands at the host execution boundary",
+    "packages/host-service/src/native-file.ts": "Runs Windows PowerShell and native file operations at the host execution boundary",
+    "packages/host-service/src/pane-check.ts": "Verifies caller pane ownership at the agent execution boundary",
+  };
+  for (const [path, reason] of Object.entries(expected)) {
+    assert.ok(existsSync(join(root, path)), path);
+    const decision = decideReview({
+      files: [change(path)],
+      score: 0.01,
+      map: parsed.map,
+      recentRound: true,
+      workflows: onPulls,
+    });
+    assert.equal(decision.level, "full", path);
+    assert.ok(decision.reasons.includes("permission-place"), `${path}: ${decision.reasons.join(" ")}`);
+    assert.deepEqual(decision.places, [{ path, kind: "permission", reason }], path);
+  }
+});
+
 void test("only a test's own file name keeps a change without a review", () => {
   const levels = (paths: readonly string[]) => paths.map((path) => `${path} ${decide(path, 0.01).split(":")[0]}`);
   const helpers = ["apps/web/test/support/raw-color-scan.mts", "packages/mcp/test/support.mts", "test/fixtures/a.json", [".env", "test", "local"].join(".")];
