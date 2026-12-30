@@ -2,7 +2,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, journalMatchesMove, MachineAhead, OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, ROLE_MOVE_RUN, roleMoveStarted, saveProgramRun, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
 import { continueProgramRun, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
-import { readRunningInstall } from "./running-install.ts";
+import { readRunningInstall, withMoveRestartLocks } from "./running-install.ts";
 
 export type { MoveReference } from "@cairn/contract/host-record";
 export type MoveEntry = OpenMove & Required<Pick<OpenMove, "number" | "at">>;
@@ -21,6 +21,8 @@ export type RecordCopy = Readonly<{
   save(target: Entries, move: MoveReference): Promise<void>;
   /** What installs or updates Cairn there now, in words, or undefined. A throw means "can't tell". */
   installing(): Promise<string | undefined>;
+  /** Runs a restart under this machine's setup and install locks. */
+  withRestartLocks?(start: () => Promise<void>): Promise<void>;
   /** The newly started host will receive done with its closed journal. */
   deferHostOutcome?: true;
 }>;
@@ -28,7 +30,7 @@ export type RecordCopy = Readonly<{
 /** The copy on the machine the program runs on. */
 export const localRecordCopy = (machine: string, environment: ConfigEnvironment): RecordCopy =>
   ({ machine, read: () => readRecordEntries(environment), save: (target, move) => saveRecordCopy(target, move, environment),
-    installing: () => readRunningInstall(environment) });
+    installing: () => readRunningInstall(environment), withRestartLocks: start => withMoveRestartLocks(environment, start) });
 
 /** `host` keeps the record that decides; in a move of the host it is the old machine. */
 export type RecordCopies = Readonly<{ host: RecordCopy; old: RecordCopy; new: RecordCopy }>;
@@ -196,8 +198,10 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
       // The way back can begin before anything stopped, and a restart would stop a side that runs.
       undo: async () => {
         if (await ask(copies.old, isOldRunning)) return;
-        await requireNoInstall([copies.old]);
-        await startOldAgain();
+        await ask(copies.old, async () => {
+          if (copies.old.withRestartLocks === undefined) throw new Error("Cannot take the restart locks.");
+          await copies.old.withRestartLocks(startOldAgain);
+        });
       } },
     openEverywhere,
     nothingInstalls("check-installs", [host, copies.old, copies.new]),

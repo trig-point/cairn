@@ -1047,19 +1047,24 @@ function requireReviewHistoryReply(reply: ReviewHistoryChildResult): void {
   throw invalid;
 }
 
-function readInstalledReviewHistory(bin: string, releaseDir: string, profile: string, timeout: number): Promise<ReviewHistoryChildResult> {
+function runCairnCommand(bin: string, args: string[], releaseDir: string, env: NodeJS.ProcessEnv, timeout: number, input?: string): Promise<ReviewHistoryChildResult> {
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [bin, "review-request"], {
-      cwd: releaseDir, env: { ...process.env, XDG_CONFIG_HOME: win32.join(profile, ".config") },
+    const child = execFile(process.execPath, [bin, ...args], {
+      cwd: releaseDir, env,
       timeout: Math.max(timeout, 1), maxBuffer: 8 * 1024 * 1024, windowsHide: true,
     }, (error, stdout, stderr) => {
       const code = error === null ? 0 : typeof error.code === "number" ? error.code : null;
       const timedOut = error?.killed === true && error.signal === "SIGTERM" && typeof error.code !== "string";
       resolve({ code, stdout, stderr: stderr.trim() || error?.message || "", timedOut });
     });
-    child.stdin?.on("error", (error) => reject(new Error("review history request could not be sent", { cause: error })));
-    child.stdin?.end(JSON.stringify({ name: "review_query", arguments: { limit: 1 } }));
+    child.stdin?.on("error", (error) => reject(new Error("Cairn command input could not be sent", { cause: error })));
+    child.stdin?.end(input);
   });
+}
+
+function readInstalledReviewHistory(bin: string, releaseDir: string, profile: string, timeout: number): Promise<ReviewHistoryChildResult> {
+  return runCairnCommand(bin, ["review-request"], releaseDir, { ...process.env, XDG_CONFIG_HOME: win32.join(profile, ".config") },
+    timeout, JSON.stringify({ name: "review_query", arguments: { limit: 1 } }));
 }
 
 export type PowerShell = (script: string, env: Record<string, string>, timeoutMs: number) => Promise<Record<string, unknown>>;
@@ -1295,7 +1300,7 @@ function removeUnpacked(folder: string): string | undefined {
 type ReleasePaths = { releases: string; recordPath: string };
 
 /** The Windows reads and children `deploy` uses, replaceable so a test drives the real deploy off Windows. */
-export type DeployIo = { powershell: PowerShell; runChild: RunChild; loopbackRead: typeof loopbackRead; pause: (ms: number) => Promise<unknown>; now: () => number; releasePaths?: ReleasePaths };
+export type DeployIo = { powershell: PowerShell; runChild: RunChild; loopbackRead: typeof loopbackRead; pause: (ms: number) => Promise<unknown>; now: () => number; releasePaths?: ReleasePaths; restoreAdmission?: typeof readRestoreAdmission };
 const releasePaths = (io: DeployIo, paths: Paths): ReleasePaths => io.releasePaths ?? {
   releases: releasesFolder(process.env.LOCALAPPDATA), recordPath: installRecordFile(paths.profile, process.env.XDG_STATE_HOME),
 };
@@ -1497,6 +1502,7 @@ class HostStateFailure extends Error {
 
 class RollbackUnsafe extends Error {}
 class UpdateChildBusy extends Error {}
+class RestoreAdmissionRefused extends Error {}
 
 /** Saves or restores the host's state with the target's command, which runs no installer. */
 async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: string, args: string[], timeoutMs: number, digest?: string): Promise<string[]> {
@@ -1535,6 +1541,21 @@ export function usualUpdateSeconds(receipts: string, track: Track): number | und
   if (past.length === 0) return undefined;
   const middle = Math.floor(past.length / 2);
   return Math.max(1, Math.round(past.length % 2 === 1 ? past[middle]! : (past[middle - 1]! + past[middle]!) / 2));
+}
+
+function readRestoreAdmission(paths: Paths, bin: string, releaseDir: string, backup: string, timeout: number): Promise<ChildResult> {
+  return runCairnCommand(bin, ["host-state", "check-restore", backup], releaseDir, cairnEnv(paths), timeout);
+}
+
+// Task Scheduler keeps the task visible to the move while the runner stops and restarts services.
+async function checkRestoreAdmission(read: typeof readRestoreAdmission, paths: Paths, bin: string, releaseDir: string, backup: string, timeout: number): Promise<void> {
+  try {
+    const answer = await read(paths, bin, releaseDir, backup, timeout);
+    if (answer.timedOut || answer.code !== 0) throw new Error(answer.stderr?.trim() || "The restore check did not finish.");
+    if (!answer.stdout.split(/\r?\n/u).includes("Host-state restore can begin")) throw new Error("The restore command did not confirm that it can begin.");
+  } catch (error) {
+    throw new RestoreAdmissionRefused(message(error), { cause: error });
+  }
 }
 
 /** Words for open pages only, so a failure is recorded and the update goes on. */
@@ -2999,6 +3020,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     const reason = word?.reason ?? (failure === undefined ? `the update broke off during ${phase}` : message(failure.cause));
     Object.assign(receipt, { reason, track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     if (isRecord(facts.herdrAfter)) receipt.herdrAfter = facts.herdrAfter;
+    await checkRestoreAdmission(io.restoreAdmission ?? readRestoreAdmission, paths, bin, releaseDir, backup, HOST_STATE_MS);
     resumed = await openResumeJournal(paths, digest, receipt);
     const run: Run = { go, paths, digest, receipt, recoverable: true, step, left: () => 0 };
     const checked: Checked = { configPath, archiveBytes: Buffer.alloc(0), managedHerdr: String(facts.managedHerdr), readAgents: () => Promise.resolve([]),
@@ -3009,6 +3031,10 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
   let result: Awaited<ReturnType<typeof recover>>;
   try { result = await recover(); }
   catch (error) {
+    if (error instanceof RestoreAdmissionRefused) {
+      writer.step("resume-stopped", { reason: message(error) });
+      return 1;
+    }
     if (error instanceof UpdateChildBusy) {
       await resumed?.stop();
       if (error.cause !== undefined) throw error;
@@ -3104,14 +3130,15 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, opt
   try {
     const { update, tasks } = await readTwice(receipt, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(FACTS_READ_MS))) as { update: string; tasks: Record<string, string> };
     if (update === "Running" && !options.locked) return 0;
-    resumeJournal = await openResumeJournal(paths, digest, receipt, options.heartbeatMs);
-    step("resume");
     const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
     const { bin, releaseDir, configPath, go: facts } = readJson(join(backup, FACTS_FILE)) as UpdateFacts, list = readStopped(paths, digest);
     const go = { ...facts, expectedTasks: ["cairn.herdr", ...list] };
     Object.assign(receipt, { track: go.track, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
     const run = { go, paths, step, receipt }, byHand = repairedByHand(planPath, releasePaths(io, paths).recordPath, tasks, list);
     if (byHand !== undefined) throw new Error(`${byHand}. Nothing was changed.`);
+    await checkRestoreAdmission(io.restoreAdmission ?? readRestoreAdmission, paths, bin, releaseDir, backup, budget(HOST_STATE_MS));
+    resumeJournal = await openResumeJournal(paths, digest, receipt, options.heartbeatMs);
+    step("resume");
     step("rollback-stop");
     const { stopped } = await stopTasks(io, list, budget(STOP_TASKS_MS), true);
     await startRestored(run, { configPath }, await restoreForRollback(run, { configPath }, bin, releaseDir, backup, stopped, budget, io), go.expectedTasks, budget, io);

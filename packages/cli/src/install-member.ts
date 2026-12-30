@@ -14,7 +14,7 @@ import { checkLaunchdServiceChanges, createCairnLaunchdManager } from "./install
 import { ownershipBefore, type Ownership } from "@cairn/contract/install-receipt";
 import { markInstallReceipt, openInstallReceipt, receiptLocation, receiptSite, recordServicePlan } from "./install-receipt-writes.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
-import { applyServicePlan, ConnectorStartupFailure, digest, isHerdrService, markApplicationPending, PosixReplacementFailure, readInstallRecord, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, writeInstallRecord, HERDR_ADDITION_KEPT } from "./host-install-record.ts";
+import { applyServicePlan, ConnectorStartupFailure, digest, isHerdrService, markApplicationPending, PosixReplacementFailure, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, writeInstallRecord, HERDR_ADDITION_KEPT } from "./host-install-record.ts";
 import { antigravityRecordMatches, plannedAntigravity, recordAntigravityRegistration } from "./install-antigravity.ts";
 import { windowsHostPathProblem } from "./windows-host-config.ts";
 import { checkWindowsInstallerToken } from "./windows-host-principal.ts";
@@ -200,23 +200,6 @@ function serviceRefusal(problems: readonly string[]): InstallOutcome {
   return problems.includes(INTERRUPTED_TAKE_OVER) ? { status: "refused", reason: INTERRUPTED_TAKE_OVER } : conflicts(problems);
 }
 
-/** Restores an interrupted takeover from the installed member's state before setup refuses new writes. */
-export async function recoverSetupHerdr(supplied: MemberInstallContext): Promise<InstallOutcome | undefined> {
-  if (supplied.platform !== "darwin") return undefined;
-  const request: MemberInstallRequest = { role: "member", overwrite: false, takeOverHerdr: true };
-  const paths = resolveMemberInstallPaths(supplied.environment, "pending");
-  const problems: string[] = [];
-  await checkMemberPaths(paths, supplied.platform, problems);
-  if (problems.length > 0) return conflicts(problems);
-  const record = await readInstallRecord(paths.recordPath, problems);
-  if (problems.length > 0) return conflicts(problems);
-  if (record.member?.externalHerdr === undefined) return undefined;
-  const context = resolveMemberContext(withOwnCommandGroup(request, supplied));
-  const planned = await planMemberConfig(request, context, problems);
-  if (planned === undefined || problems.length > 0) return conflicts(problems);
-  return recoverTakeOverUnderLock(request, context, planned);
-}
-
 async function recoverTakeOverUnderLock(request: MemberInstallRequest, context: ResolvedMemberContext, planned: MemberConfigPlan): Promise<InstallOutcome | undefined> {
   const external = planned.record.member?.externalHerdr;
   if (external === undefined) return;
@@ -350,11 +333,11 @@ async function withMemberInstallLock<Result>(context: ResolvedMemberContext, pat
   const ownerships = await Promise.all(folders.map(async (folder) => [folder, await ownershipBefore(folder)] as const));
   const lockRefusal = await installWait(context, "securing install lock", context.clock ?? admissionClock, () => securePrivateDirectories(paths, context, "lock"), result => result === undefined);
   if (lockRefusal !== undefined) return { status: "refused", reason: lockRefusal };
-  const lock = options.settle ? await waitForAdmissionLock(paths.lockPath, context) : await tryTakeRunLock(paths.lockPath, "cairn install --role member");
+  const lock = options.settle ? await waitForAdmissionLock(paths.lockPath, context) : await tryTakeRunLock(paths.lockPath, options.recovery ? "Herdr takeover recovery" : "cairn install --role member");
   if (lock.kind !== "held") return { status: "refused", reason: "install-lock: member installation could not take the shared lock" };
   try {
     await requireNoMemberHandoff(context.environment);
-    const moving = options.recovery ? undefined : await installMoveRefusal(context.environment, lock.lock, paths.lockPath);
+    const moving = await installMoveRefusal(context.environment, lock.lock, paths.lockPath);
     if (moving !== undefined) return { status: "refused", reason: moving };
     if (context.platform === "win32") {
       const folderRefusal = await installWait(context, "checking Cairn folder access", context.clock ?? admissionClock,
