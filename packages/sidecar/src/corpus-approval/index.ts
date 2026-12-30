@@ -3,6 +3,9 @@ import { LOCAL_OPERATOR_NAME, PERSON_CHECK_REFUSED, SWITCH_CORPUS_APPROVAL, type
 import { Deadline, monotonicNowMs, type MonotonicClock } from "@cairn/herdr-client";
 import { waitUntilBeforeDeadline, withCurrentFenceReadiness, type FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import { shownReason } from "@cairn/corpus-core/errors";
+import { PUBLISH_POLICY_FILENAME } from "@cairn/corpus-core";
+import { withWindowsPublicationCheck } from "@cairn/host-service";
+import { basename } from "node:path";
 import type { CorpusApprovalPort } from "@cairn/connector/corpus-approval";
 import type { AuthorityCaller, MachineAuthorityRegistry } from "../connector-uplink/machine-authority.ts";
 import { parsePersonProof, personCheckContentDigest, personCheckCompleted, type PersonWriteCheck } from "../person-check-http.ts";
@@ -68,11 +71,11 @@ export class CorpusApprovalHandler {
     const deadlineReply = (): Reply => request.op === "save" ? { outcome: "unknown" } : refuse("approval-deadline");
     let accepted = false;
     const handleError = (error: unknown): Reply => {
+      if (accepted) { local.onDiagnostic(error); return { outcome: "unknown" }; }
       if (personRefused) return refusePerson();
-      if (error === sessionEnded && !accepted) return requireSession();
+      if (error === sessionEnded) return requireSession();
       local.onDiagnostic(error);
-      return accepted ? { outcome: "unknown" }
-        : refuse(shownReason(error instanceof Error ? error.message : String(error)), "refused", true);
+      return refuse(shownReason(error instanceof Error ? error.message : String(error)), "refused", true);
     };
     const run = async (): Promise<Reply> => {
       try {
@@ -82,8 +85,10 @@ export class CorpusApprovalHandler {
           return isLiveOperator(caller) ? result : requireSession();
         }
         const { saveId, rootId, approvalRequired, personProof } = request;
-        const save = () => local.writer.save({ accessIdentity: LOCAL_OPERATOR_NAME, saveId, rootId, approvalRequired },
-          check, () => { accepted = true; });
+        const save = () => withWindowsPublicationCheck(target => {
+          if (basename(target) === PUBLISH_POLICY_FILENAME) check();
+        }, () => local.writer.save({ accessIdentity: LOCAL_OPERATOR_NAME, saveId, rootId, approvalRequired },
+          check, () => { accepted = true; }));
         let result: Awaited<ReturnType<typeof save>> | undefined;
         if (local.requirePerson) {
           const proof = parsePersonProof(personProof);
@@ -93,6 +98,7 @@ export class CorpusApprovalHandler {
             async live => { personLive = live; result = await save(); });
           if (checked === undefined || !personCheckCompleted(checked)) return refusePerson();
         } else result = await save();
+        if (result?.outcome === "unknown") return result;
         if (result === undefined || personRefused) return refusePerson();
         if (result.outcome === "refused" || result.outcome === "audit-failed") {
           if (!isLiveOperator(caller)) return requireSession();

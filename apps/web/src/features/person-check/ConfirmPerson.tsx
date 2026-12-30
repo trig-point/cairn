@@ -22,7 +22,7 @@ async function credential(prompt: Question, enroll: boolean, signal: AbortSignal
   return result instanceof PublicKeyCredential ? { id: prompt.id, response: result.toJSON() as object } : undefined;
 }
 
-async function enrollKey(permit: string, signal: AbortSignal): Promise<string | undefined> {
+async function enrollKey(permit: string, signal: AbortSignal, pending: (value: boolean) => void): Promise<string | undefined> {
   const reply = await requestPersonCheck({ permit });
   const registration = question(reply);
   if (signal.aborted) return undefined;
@@ -30,7 +30,9 @@ async function enrollKey(permit: string, signal: AbortSignal): Promise<string | 
   const proof = await credential(registration, true, signal);
   if (signal.aborted) return undefined;
   if (proof === undefined) return PERSON_CHECK_UNCHANGED;
+  pending(true);
   const saved = await requestPersonCheck({ permit, proof });
+  if (saved.outcome === "verified" || saved.outcome === "refused") pending(false);
   return saved.outcome === "verified" ? undefined : saved.message ?? "Device key setup refused.";
 }
 
@@ -44,7 +46,13 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
   const [permit, setPermit] = useState("");
   const [error, setError] = useState<string>();
   const enrolled = useRef(false);
-  const cancel = () => finish({ kind: "cancelled", notice: enrolled.current ? PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED : reply.message ?? PERSON_CHECK_UNCHANGED });
+  const setupPending = useRef(false);
+  const cancellationNotice = () => {
+    if (enrolled.current) return PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED;
+    if (setupPending.current) return "Settings change cancelled. Device key setup may have finished.";
+    return reply.message ?? PERSON_CHECK_UNCHANGED;
+  };
+  const cancel = () => finish({ kind: "cancelled", notice: cancellationNotice() });
 
   useEffect(() => {
     const panel = dialog.current;
@@ -63,7 +71,7 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
     setError(undefined);
     try {
       if (enroll) {
-        const refusal = await enrollKey(permit.trim(), abort.signal);
+        const refusal = await enrollKey(permit.trim(), abort.signal, pending => { setupPending.current = pending; });
         if (abort.signal.aborted) return;
         if (refusal !== undefined) { setError(refusal); return; }
         enrolled.current = true;
@@ -89,6 +97,7 @@ function ConfirmPerson({ text, first, start, finish }: Readonly<{
       <p>{text}</p>
       {enroll ? <>
         <p>Run <code>{LOCAL_SIGN_IN_COMMAND} {PERSON_CHECK_RECOVERY_FLAG}</code> on the host.</p>
+        <p>After setup, close this dialog and try again.</p>
         <p>Already have a setup permit? Use it within {PERSON_CHECK_SETUP_MS / 60_000} minutes.</p>
         <label className="grid gap-1">Setup permit <input type="password" autoComplete="off" value={permit}
           className="rounded border border-border-strong bg-surface px-2 py-1" onChange={(event) => setPermit(event.currentTarget.value)} /></label>

@@ -137,14 +137,14 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
     try {
       const check = request.op === "add" ? await confirmPerson("Confirm saving this provider key.", SAVE_PROVIDER_KEY, request) : undefined;
       if (check?.kind === "cancelled") { setTold(check.notice); return; }
-      let result: ProviderKeysResult | undefined;
+      let result: Awaited<ReturnType<typeof requestProviderKeys>> | undefined;
       try {
         result = await requestProviderKeys(request, undefined, check?.proof);
       } catch (error) {
         // A lost or unreadable reply leaves the result unset.
         if (!(error instanceof Error)) throw error;
       }
-      const summary = notice(request, result, view.reasons);
+      const summary = result?.message ?? notice(request, result, view.reasons);
       setTold(check?.notice === undefined ? summary : `${summary}. ${check.notice}`);
       onSent?.();
       // Drops the list from before the send, and any read of it still under way.
@@ -170,11 +170,11 @@ export function GeminiKeys({ operator, balancer = "gemini", onSent, offerKey = t
   };
   const read = live.isError ? undefined : live.data;
   useEffect(() => {
-    if (restoreFocus.current && keyInput.current !== null) {
-      restoreFocus.current = false;
-      keyInput.current.focus();
-    }
-  }, [pending, live.data, offerKey]);
+    if (!restoreFocus.current || pending !== undefined) return;
+    if (keyInput.current === null && live.isFetching && operator && offerKey) return;
+    restoreFocus.current = false;
+    keyInput.current?.focus();
+  }, [pending, live.data, live.isFetching, operator, offerKey]);
   if (!operator || (balancer !== "codex" && read?.status === "unavailable" && read.reason === "not-configured")) return null;
   const available = (read?.status === "available" || read?.status === "paid") && pending === undefined ? read : undefined;
   const reason = read?.status === "unavailable" ? view.reasons[read.reason] : live.isError ? "request refused" : null;

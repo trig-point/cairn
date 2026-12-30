@@ -8,7 +8,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from "@simplewebauthn/server";
-import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_DAMAGED, PERSON_CHECK_PATH, PERSON_CHECK_NO_AUTHENTICATOR, SAVE_PROVIDER_KEY, PERSON_CHECK_UNCHANGED, parseClientMessage, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_MS, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_FILE_NAME, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_FIRST_KEY_SAVED, PERSON_CHECK_KEY_SAVED_SAVE_CANCELLED, PERSON_CHECK_DAMAGED, PROVIDER_KEYS_PATH, PERSON_CHECK_PATH, PERSON_CHECK_NO_AUTHENTICATOR, SAVE_PROVIDER_KEY, PERSON_CHECK_UNCHANGED, parseClientMessage, PERSON_CHECK_RECOVERY_FILE_NAME, PERSON_CHECK_RECOVERY_PENDING, PERSON_CHECK_RECOVERY_SAVED, PERSON_CHECK_SIGN_IN_RECOVERY, PERSON_CHECK_WAIT_MS } from "@cairn/contract";
 import { decodeSocketText } from "@cairn/contract/fleet";
 import { CorpusApprovalHandler } from "../src/corpus-approval/index.ts";
 import { MachineAuthorityRegistry } from "../src/connector-uplink/machine-authority.ts";
@@ -247,6 +247,8 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
   let expireAtDispatch = false;
   let expireAtCommit = false;
   let approvalRequired = true;
+  let approvalReadFails = false;
+  let approvalSaveUnknown = false;
   const corpusNode = "host";
   const controlEpoch = "ready";
   const rootId = "a".repeat(64);
@@ -255,10 +257,11 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
     canonicalNodeId: corpusNode, epochFor: () => controlEpoch, callDeadlineMs: 5_000,
     onRefusal: context.diagnostic.bind(context),
     local: { requirePerson: true, onDiagnostic: error => { throw new Error("Unexpected approval writer failure", { cause: error }); }, writer: {
-      read: () => Promise.resolve({ outcome: "state", rootId, approvalRequired }),
+      read: () => Promise.resolve(approvalReadFails ? { outcome: "refused" } : { outcome: "state", rootId, approvalRequired }),
       save: (input, check) => {
         if (expireAtCommit) now += PERSON_CHECK_CHALLENGE_MS;
         check();
+        if (approvalSaveUnknown) return Promise.resolve({ outcome: "unknown" });
         approvalRequired = input.approvalRequired;
         return Promise.resolve({ outcome: "state", rootId, approvalRequired });
       },
@@ -321,6 +324,29 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
     await open(key);
     await dialog.getByText("Confirm saving this provider key.", { exact: true }).waitFor();
     await dialog.getByText("Run cairn open --recover-key on the host.").waitFor();
+    await dialog.getByText("After setup, close this dialog and try again.").waitFor();
+    const posted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const replied = Promise.withResolvers<void>();
+    await page.route(`**${PERSON_CHECK_PATH}`, async route => {
+      const body = route.request().postDataJSON() as { proof?: object };
+      if (body.proof === undefined) return route.fallback();
+      posted.resolve();
+      await release.promise;
+      await route.fulfill({ json: { outcome: "refused" } });
+      replied.resolve();
+    });
+    try {
+      await dialog.getByLabel("Setup permit").fill(permit);
+      await dialog.getByRole("button", { name: "Set up device key" }).click();
+      await posted.promise;
+      await page.keyboard.press("Escape");
+      await page.getByText("Settings change cancelled. Device key setup may have finished.", { exact: true }).waitFor();
+      assert.deepEqual(saved, []);
+    } finally { release.resolve(); }
+    await replied.promise;
+    await page.unroute(`**${PERSON_CHECK_PATH}`);
+    await open(key);
     await dialog.getByLabel("Setup permit").fill(` ${permit} `);
     await dialog.getByRole("button", { name: "Set up device key" }).click();
     await dialog.getByRole("button", { name: "Verify" }).waitFor();
@@ -376,7 +402,29 @@ void test("Settings explains a provider save before WebAuthn, cancels cleanly, a
     });
     assert.equal(approvalRequired, false);
 
-    await writeFile(personCheckPath, "damaged");
+    approvalSaveUnknown = true;
+    approvalReadFails = true;
+    await toggle.click();
+    await page.getByRole("dialog", { name: "Confirm requiring approval for agent documents." })
+      .getByRole("button", { name: "Verify" }).click();
+    const reload = page.getByRole("button", { name: "Reload setting" });
+    await reload.waitFor();
+    approvalReadFails = false;
+    await reload.click();
+    await page.waitForFunction(() => {
+      const control = document.querySelector<HTMLInputElement>('input[role="switch"]');
+      return control !== null && !control.disabled;
+    });
+    assert.equal(await toggle.evaluate(element => element === document.activeElement), false);
+
+    await page.route(`**${PROVIDER_KEYS_PATH}`, async route => {
+      if ((route.request().postDataJSON() as { op: string }).op === "add") await writeFile(personCheckPath, "damaged");
+      await route.continue();
+    });
+    await open(key);
+    await dialog.getByRole("button", { name: "Verify" }).click();
+    await page.getByText(PERSON_CHECK_DAMAGED, { exact: true }).waitFor();
+    await page.unroute(`**${PROVIDER_KEYS_PATH}`);
     await open(key);
     await dialog.getByText(PERSON_CHECK_DAMAGED, { exact: true }).waitFor();
     await dialog.getByRole("button", { name: "Cancel" }).click();

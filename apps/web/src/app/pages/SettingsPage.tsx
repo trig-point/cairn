@@ -82,10 +82,11 @@ function PublishApprovalSettings({ control, waiting }: {
   const approvalSwitch = useRef<HTMLInputElement>(null);
   const restoreFocus = useRef(false);
   useEffect(() => {
-    if (reading.kind === "ready" && restoreFocus.current) {
-      restoreFocus.current = false;
+    if (reading.kind === "saving" || reading.kind === "loading" || !restoreFocus.current) return;
+    if (reading.kind === "ready") {
       approvalSwitch.current?.focus();
     }
+    restoreFocus.current = false;
   }, [reading]);
   const notice = {
     unavailable: "Corpus approval unavailable",

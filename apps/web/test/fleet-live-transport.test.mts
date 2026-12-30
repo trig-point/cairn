@@ -1775,6 +1775,51 @@ void test("publish approval explains when a confirmed save loses its reading", a
   assert.equal(publishApproval.read().notice, PERSON_CHECK_UNCHANGED);
 });
 
+void test("an older corpus confirmation cannot interrupt a newer save", async context => {
+  const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+  context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+  offer("first");
+  context.after(publishApproval.activate());
+  reply(requests()[0]!, "state");
+  const old = Promise.withResolvers<{ kind: "passed"; proof: string }>();
+  const current = Promise.withResolvers<{ kind: "passed"; proof: string }>();
+  publishApproval.save(false, () => old.promise);
+  offer("second");
+  reply(requests()[1]!, "state");
+  publishApproval.save(false, () => current.promise);
+  old.resolve({ kind: "passed", proof: "old" });
+  await old.promise;
+  current.resolve({ kind: "passed", proof: "current" });
+  await current.promise;
+  assert.equal(requests().length, 3);
+  assert.equal(requests()[2]?.request.op, "save");
+  assert.equal(publishApproval.read().notice, undefined);
+});
+
+void test("stale corpus confirmation notices end on cleanup and disconnect", async context => {
+  for (const leave of ["cleanup", "disconnect"]) {
+    const { harness, publishApproval, offer, requests, reply } = approvalHarness();
+    context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));
+    offer("first");
+    const deactivate = publishApproval.activate();
+    context.after(deactivate);
+    reply(requests()[0]!, "state");
+    const answer = Promise.withResolvers<{ kind: "passed" }>();
+    publishApproval.save(false, () => answer.promise);
+    offer("second");
+    answer.resolve({ kind: "passed" });
+    await answer.promise;
+    reply(requests()[1]!, "state");
+    assert.equal(publishApproval.read().notice, PERSON_CHECK_UNCHANGED);
+    if (leave === "cleanup") deactivate();
+    else offer();
+    if (leave === "disconnect") {
+      harness.bridge.callbacks.onClose({} as CloseEvent);
+    }
+    assert.equal(publishApproval.read().notice, undefined, leave);
+  }
+});
+
 void test("publish approval keeps why a setting could not be proved, and why a save was refused", (context) => {
   const { harness, publishApproval, offer, requests } = approvalHarness();
   context.after(() => harness.bridge.callbacks.onClose({} as CloseEvent));

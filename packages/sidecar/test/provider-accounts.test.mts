@@ -381,7 +381,11 @@ async function movingHost(context: TestContext, settlement: () => object = () =>
   const sent: unknown[] = [];
   const wiring = {
     pause, relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude", "gemini"] } as never, debugEnabled: () => false,
-    authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "sent", settled: Promise.resolve({ settlement: settlement() }) }; } }) as never,
+    authority: () => ({ dispatch: (...args: unknown[]) => {
+      sent.push(args[3]);
+      (args[4] as { onSent?: (id: string) => void }).onSent?.("fixture-send");
+      return { kind: "sent", settled: Promise.resolve({ settlement: settlement() }) };
+    } }) as never,
     uplink: () => ({ takesGoogleSignIn: () => true, actionCapabilitiesFor: () => ["balancer.accounts", "balancer.providerKeys", "balancer.gatewayEndpoints"] as never }),
   };
   const accounts = createProviderAccountsDispatch({ ...wiring, usage: undefined, onAccountsAdded: () => undefined });
@@ -464,6 +468,22 @@ void test("an ok does not end a hold: a write sent before the move is waited for
   await write;
   assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["accounts"] });
   clock.now += 46_000;
+  assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
+});
+
+void test("a provider key refused before send leaves no gateway move hold", async context => {
+  const { clock, pause, move } = await movingHost(context);
+  clock.now = 100_000;
+  const dispatch = createProviderKeysDispatch({
+    pause, relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never,
+    debugEnabled: () => false,
+    authority: () => ({ dispatch: () => ({ kind: "dispatched", settled: Promise.resolve({
+      settlement: { outcome: "refused", cause: "operator-session-required" },
+    }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.providerKeys"] as never }),
+  });
+  assert.equal(await dispatch({ balancer: "codex", op: "remove", name: "work" }, () => true), undefined);
+  await move("this");
   assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
 });
 

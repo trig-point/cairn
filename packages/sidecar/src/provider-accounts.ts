@@ -108,7 +108,7 @@ export function createOperatorPostHandler<
         });
       });
     if (result === undefined && expired) return { refusal: PERSON_CHECK_REFUSED };
-    return personCheckCompleted(checked) ? { result } : { refusal: checked.outcome };
+    return personCheckCompleted(checked) ? { result } : { refusal: checked.outcome, message: "message" in checked ? checked.message : undefined };
   }
 
   async function serve(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -124,8 +124,8 @@ export function createOperatorPostHandler<
     let outcome = "failed";
     let ended = false;
     try {
-      const { result, refusal } = await dispatchGuarded(request, parsed.data, live);
-      if (refusal !== undefined) { outcome = refusal; return replySettings(response, 403, { ...refused, reason: PERSON_CHECK_REFUSED }); }
+      const { result, refusal, message } = await dispatchGuarded(request, parsed.data, live);
+      if (refusal !== undefined) { outcome = refusal; return replySettings(response, 403, { ...refused, reason: PERSON_CHECK_REFUSED, message }); }
       if (result === undefined || !live()) {
         outcome = "operator session ended";
         // 400 and 403 say nothing was sent. After a result it may have been, so the answer is 401.

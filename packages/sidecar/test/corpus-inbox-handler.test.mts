@@ -335,7 +335,7 @@ const localCaller = () => ({
   operatorAccess: { email: "local operator", expiresAt: Number.POSITIVE_INFINITY },
 });
 
-function localRoute(writer: CorpusApprovalPort, authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => assert.fail("unexpected dispatch") })) {
+function localRoute(writer: CorpusApprovalPort, authority = new MachineAuthorityRegistry({ sendOnControlLeg: () => assert.fail("unexpected dispatch") }), requirePerson = false) {
   let now = 0;
   const timers = new Set<() => void>();
   const diagnostics: unknown[] = [];
@@ -343,7 +343,7 @@ function localRoute(writer: CorpusApprovalPort, authority = new MachineAuthority
   const route = new CorpusApprovalHandler({
     authority, canonicalNodeId: CANONICAL_NODE_ID,
     epochFor: (nodeId) => nodeId === CANONICAL_NODE_ID ? localRead.controlEpoch : undefined,
-    callDeadlineMs: 100, local: { writer, onDiagnostic: (error) => diagnostics.push(error) },
+    callDeadlineMs: 100, local: { writer, requirePerson, onDiagnostic: (error) => diagnostics.push(error) },
     clock: () => now,
     timer(callback, delay) {
       assert.equal(delay, 100);
@@ -471,6 +471,34 @@ void test("local approval preserves completed and unknown saves after sign-in ex
       }),
     });
     assert.deepEqual((await route.handle(save(), caller)).result, expected);
+  }
+});
+
+void test("an accepted corpus save keeps its unknown outcome after person authorization expires", async () => {
+  for (const writerThrows of [true, false]) {
+    let live = true;
+    const { route, save } = localRoute({
+      ...readyWriter,
+      save: (_payload, check, accept) => Promise.resolve().then(() => {
+        check();
+        accept();
+        live = false;
+        try { check(); }
+        catch (error) {
+          if (writerThrows) throw error;
+          return { outcome: "unknown" };
+        }
+        return assert.fail("expired answer reached the policy write");
+      }),
+    }, undefined, true);
+    const caller: Parameters<CorpusApprovalHandler["handle"]>[1] = {
+      ...localCaller(),
+      personWriteCheck: async (_action, _content, _proof, write) => {
+        await write(() => live);
+        return { outcome: "verified" };
+      },
+    };
+    assert.deepEqual((await route.handle(save(), caller)).result, { outcome: "unknown" });
   }
 });
 

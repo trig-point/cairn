@@ -47,10 +47,9 @@ export function createProviderKeysDispatch({ relay, authority, uplink, pause, de
       { sessionKey: { nodeId: gatewayNodeId, sessionId: "provider-keys" }, ownerId: "sidecar-provider-keys", epoch: 0 },
       "balancer.providerKeys",
       request,
-      { deadline: Deadline.after(PROVIDER_KEYS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false, restartOperatorCurrent: live },
+      { deadline: Deadline.after(PROVIDER_KEYS_DEADLINE_MILLISECONDS, monotonicNowMs), mutation: false, restartOperatorCurrent: live, onSent: () => held?.left() },
     );
     if (outcome.kind === "refused") return unavailable("unreachable");
-    held?.left();
     const { settlement } = await outcome.settled;
     if (settlement.outcome === "refused" && settlement.cause === "operator-session-required") return undefined;
     if (settlement.outcome === "ok") return withoutKey(request, settlement.result);

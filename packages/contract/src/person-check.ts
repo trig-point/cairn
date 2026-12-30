@@ -39,7 +39,6 @@ export const PERSON_CHECK_REPAIR = `Restore access to ${PERSON_CHECK_FILE_NAME},
 export const PERSON_CHECK_SIGN_IN_RECOVERY = `You can sign in ${String(PERSON_CHECK_WAIT_MS / HOUR_MS)} hours after you register a replacement key.`;
 export const PERSON_CHECK_RECOVERY_PENDING = "A replacement key is waiting to activate.";
 export const PERSON_CHECK_RECOVERY_OPEN = "Key recovery is open.";
-export const PERSON_CHECK_NO_KEY = "No key is set up to replace.";
 export const PERSON_CHECK_RECOVERY_SAVED = "Replacement key saved.";
 
 export const PERSON_CHECK_HELP = {

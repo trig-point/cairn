@@ -82,7 +82,7 @@ export const PROVIDER_KEYS_REASON_TEXT: Readonly<Record<ProviderKeysUnavailable,
 };
 
 /** Sends no Authorization header: the route requires a person's browser sign-in. */
-export async function requestProviderKeys(request: ProviderKeysRequest, signal?: AbortSignal, personProof?: string): Promise<ProviderKeysResult> {
+export async function requestProviderKeys(request: ProviderKeysRequest, signal?: AbortSignal, personProof?: string): Promise<ProviderKeysResult & { message?: string }> {
   const headers = { "content-type": "application/json", ...(personProof === undefined ? {} : { [PERSON_CHECK_PROOF_HEADER]: personProof }) };
   const response = await fetch(PROVIDER_KEYS_PATH, {
     method: "POST", headers, body: JSON.stringify(request),
@@ -92,7 +92,9 @@ export async function requestProviderKeys(request: ProviderKeysRequest, signal?:
   if (request.op === "add" && (response.status === 400 || response.status === 403)) {
     const reply: unknown = await response.json().catch((error: unknown) => ({ error }));
     const refused = reply !== null && typeof reply === "object" && "reason" in reply && reply.reason === PERSON_CHECK_REFUSED;
-    return { status: "unavailable", reason: refused ? PERSON_CHECK_REFUSED : "write-refused" };
+    if (!refused) return { status: "unavailable", reason: "write-refused" };
+    const message = "message" in reply && typeof reply.message === "string" ? reply.message : undefined;
+    return { status: "unavailable", reason: PERSON_CHECK_REFUSED, ...(message === undefined ? {} : { message }) };
   }
   if (!response.ok) throw new Error(`Provider keys request failed (${response.status})`);
   return providerKeysResultSchema.parse(await response.json());

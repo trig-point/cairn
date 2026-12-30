@@ -36,10 +36,13 @@ export function createPublishApproval(send: (payload: string) => boolean) {
   let reading: PublishApprovalReading = unavailablePublishApproval;
   let target: Target | undefined;
   let active = false;
+  let saveToken = 0;
+  let readingVersion = 0;
   let staleNotice: string | undefined;
   let pending: { requestId: string; op: "read" | "save"; next: PublishApprovalReading; timer: ReturnType<typeof setTimeout> } | undefined;
 
   function publish(next: PublishApprovalReading): void {
+    readingVersion += 1;
     reading = staleNotice === undefined ? next : { ...next, notice: staleNotice };
     listeners.forEach(listener => listener());
   }
@@ -81,6 +84,8 @@ export function createPublishApproval(send: (payload: string) => boolean) {
       refresh();
       return () => {
         active = false;
+        saveToken += 1;
+        staleNotice = undefined;
         publish(unavailablePublishApproval);
       };
     },
@@ -92,19 +97,21 @@ export function createPublishApproval(send: (payload: string) => boolean) {
     save(approvalRequired, confirm) {
       if (target === undefined || reading.kind !== "ready" || approvalRequired === reading.approvalRequired) return;
       staleNotice = undefined;
+      const token = ++saveToken;
       const previous = reading;
       const current = target;
       const fields = { rootId: previous.rootId, approvalRequired, saveId: globalThis.crypto.randomUUID() };
       const saving = { kind: "saving", rootId: previous.rootId, approvalRequired: previous.approvalRequired,
         ...(previous.unproved === undefined ? {} : { unproved: previous.unproved }) } as const;
       if (confirm === undefined) { issue({ op: "save", ...fields }, saving); return; }
+      const version = readingVersion + 1;
       publish(saving);
       const text = approvalRequired ? "Confirm requiring approval for agent documents." : "Confirm publishing agent documents without approval.";
       const { nodeId, controlEpoch } = current;
       const { rootId, saveId } = fields;
       void confirm(text, SWITCH_CORPUS_APPROVAL, { nodeId, controlEpoch, rootId, saveId, approvalRequired }).then(result => {
-        if (!active) return;
-        if (target !== current || reading !== saving) {
+        if (!active || token !== saveToken) return;
+        if (readingVersion !== version) {
           staleNotice = result.kind === "cancelled" ? result.notice : PERSON_CHECK_UNCHANGED;
           publish(reading);
           return;
@@ -114,7 +121,7 @@ export function createPublishApproval(send: (payload: string) => boolean) {
           result.notice === undefined ? saving : { ...saving, notice: result.notice });
       }, (error: unknown) => {
         console.warn("Could not confirm corpus approval", error);
-        if (target === current && reading === saving) publish({ ...previous, notice: PERSON_CHECK_UNCHANGED });
+        if (token === saveToken && readingVersion === version) publish({ ...previous, notice: PERSON_CHECK_UNCHANGED });
       });
     },
     refresh,
@@ -156,6 +163,8 @@ export function createPublishApproval(send: (payload: string) => boolean) {
       else refresh();
     },
     disconnect() {
+      saveToken += 1;
+      staleNotice = undefined;
       clearPending();
       target = undefined;
       publish(unavailablePublishApproval);
