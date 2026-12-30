@@ -107,7 +107,7 @@ function directorStopPermission(feed: Roster, context: RouterHandlerContext, mes
   return { actor: herdrName(directorRow) ?? directorRow.message.name };
 }
 
-function identityUnread(status: RosterRows[number]["message"]["cairnAgentIdStatus"]): boolean {
+function identityUnread(status: ReturnType<typeof toGroupable>["cairnAgentIdStatus"]): boolean {
   return status === "unproven" || status === "store-unreadable";
 }
 
