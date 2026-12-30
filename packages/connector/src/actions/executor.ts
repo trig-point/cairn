@@ -5649,7 +5649,7 @@ export class ActionExecutor {
     const listed = gemini ? "agy" : owner.agentKind;
     if (others.some((row) => row.name === name)) throw switchRefusal("nameTaken");
     if (others.some((row) => row.agent_session?.agent === listed && row.agent_session.value === sessionId)) throw switchRefusal("twoPanes");
-    if (gemini) await this.checkGeminiSwitch(entry, saved, cwd, name);
+    if (gemini) await this.checkGeminiSwitch(entry, saved, cwd, name, owner.launchSettings);
     else if (codex) await this.checkCodexSwitch(entry, saved, cwd, name, owner);
     else await this.checkSwitchRoute(entry, saved, cwd);
     // Outside the check below, so a refusal keeps its own reason before the session ends.
@@ -5815,9 +5815,10 @@ export class ActionExecutor {
   }
 
   /** The route the start will take, asked while the agent still runs. */
-  private async checkGeminiSwitch(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
+  private async checkGeminiSwitch(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string,
+    settings: SavedLaunchSettings | undefined): Promise<void> {
     this.checkGeminiSwitchRoute(saved);
-    await this.checkGeminiSwitchStart(entry, saved, cwd, name);
+    await this.checkGeminiSwitchStart(entry, saved, cwd, name, settings);
   }
 
   private checkGeminiSwitchRoute({ home, sessionId, expectedRoute }: SavedSwitch): void {
@@ -5856,7 +5857,8 @@ export class ActionExecutor {
   }
 
   /** Asks what a Gemini start would refuse on, so that nothing ends which could not be started again. */
-  private async checkGeminiSwitchStart(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string): Promise<void> {
+  private async checkGeminiSwitchStart(entry: PendingAction, saved: SavedSwitch, cwd: string, name: string,
+    settings: SavedLaunchSettings | undefined): Promise<void> {
     const { home: { paneId }, sessionId, permissionMode } = saved;
     const payload: AgentStartActionPayload = { kind: "gemini", name, paneId, resumeSessionId: sessionId, workingDirectory: cwd,
       permissionMode, args: [] };
@@ -5869,6 +5871,10 @@ export class ActionExecutor {
     try {
       await this.switchCheck("signIn", async () => await this.checkGeminiProgram(entry, route));
       if (saved.launch !== undefined) await this.checkGeminiSwitchModel(saved.launch.to, route.childEnv !== undefined);
+      else if (route.childEnv !== undefined) {
+        const effective = resumedModelAndEffort("gemini", replayedSettings(settings), settings, { newer: false });
+        if (effective.model !== undefined) await this.checkGeminiSwitchModel({ model: effective.model, effort: effective.effort ?? null }, true);
+      }
       // A separate agy answers this, which takes seconds: the last look at the screen comes after.
       const held = await this.switchCheck("conversationUnreadable", async () => await this.checkResume(entry, { kind: "gemini",
         sessionId, workingDirectory: folder, gatewayRoute: route.childEnv === undefined ? undefined : route }));

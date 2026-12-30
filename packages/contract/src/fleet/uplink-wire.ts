@@ -703,7 +703,7 @@ export const isMayBeOpenCause = (cause: string): boolean => MAY_BE_OPEN_PATTERN.
 
 export const geminiModelUnlistedCause = (model: string) => `Installed agy does not list ${model}.` as const;
 const UNLISTED_GEMINI_MODEL_CAUSES: ReadonlySet<string> = new Set(GEMINI_GATEWAY_MODELS.map(geminiModelUnlistedCause));
-export const isGeminiModelUnlistedCause = (cause: string): boolean => UNLISTED_GEMINI_MODEL_CAUSES.has(cause);
+export const isGeminiModelUnlistedCause = (cause: string): cause is ReturnType<typeof geminiModelUnlistedCause> => UNLISTED_GEMINI_MODEL_CAUSES.has(cause);
 
 export type StartRefusalCause = (typeof START_REFUSAL_CAUSES)[number] | ReturnType<typeof paidConversationCause> | ReturnType<typeof paidModelCause> | ReturnType<typeof mayBeOpenCause> | ReturnType<typeof geminiModelUnlistedCause>;
 

@@ -1340,6 +1340,11 @@ void test("a Gemini resume is not typed once its conversation is held, and its r
   assert.deepEqual(geminiRefusalVerdict(refusal!.code, refusal!.refusalCause), { retry: false, reason: "Gateway conversation was not recorded." });
 });
 
+void test("a restart refused for an unlisted agy model keeps the model name", () => {
+  const cause = "Installed agy does not list gemini-3.1-flash-lite-preview.";
+  assert.deepEqual(geminiRefusalVerdict("launch-precondition-failed", cause), { retry: false, reason: cause });
+});
+
 function recordStart(attempts: StartAttempts | undefined, conversation: string | undefined, gateway = true, paneId = "w1:p1",
   terminalId = `term-${paneId}`, folder?: string): void {
   assert.ok(attempts);
