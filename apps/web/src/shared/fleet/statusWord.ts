@@ -49,7 +49,7 @@ export function statusWord(row: StatusWordRow): StatusWord {
       };
     case "working":
       return row.background === true
-        ? { word: "background", tone: "ok", title: "turn ended, a background shell is still running" }
+        ? { word: "background", tone: "ok", title: "turn ended, a background task is still running" }
         : { word: "working", tone: "ok", title: "working" };
     case "waiting":
       return waitingWord(row);

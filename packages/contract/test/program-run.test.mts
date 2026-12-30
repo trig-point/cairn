@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -11,10 +13,39 @@ import { nodeConfigWriteOperations } from "../src/config-writer.ts";
 import { writeHostMove } from "../src/host-move.ts";
 import type { MovePlan } from "../src/host-move-view.ts";
 import { readEndedMoveSync, readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "../src/host-record.ts";
-import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readRoleMoveDecision, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, saveReceivedMoveEnd, saveRoleMoveDecision, type ProgramRun } from "../src/program-run.ts";
+import { archiveDamagedProgramRun, followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readRoleMoveDecision, readUpdatesHeldSync, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, saveReceivedMoveEnd, saveRoleMoveDecision, type ProgramRun } from "../src/program-run.ts";
 
 const START = "2027-01-15T18:30:00.000Z";
 const LATER = "2027-01-15T18:31:00.000Z";
+
+void test("archiving a damaged journal that disappeared leaves no empty archive", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
+  await mkdir(dirname(path), { recursive: true });
+  assert.equal(await archiveDamagedProgramRun(ROLE_MOVE_RUN, environment), undefined);
+  assert.deepEqual(await readdir(dirname(path)), []);
+});
+
+void test("a failed journal rename preserves the journal and removes the empty archive", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const path = resolveProgramRunPath(ROLE_MOVE_RUN, environment);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, "{");
+  const failure = Object.assign(new Error("rename denied"), { code: "EACCES" });
+  const rename = context.mock.method(fs, "rename", () => Promise.reject(failure));
+  syncBuiltinESMExports();
+  try { await assert.rejects(archiveDamagedProgramRun(ROLE_MOVE_RUN, environment), failure); }
+  finally {
+    rename.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.deepEqual(await readdir(dirname(path)), ["role-move.json"]);
+  assert.equal(await readFile(path, "utf8"), "{");
+});
 
 void test("an end-wait decision applies only to the host entry that was confirmed", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
@@ -239,6 +270,57 @@ void test("the move refuses a journal with the failed end", async context => {
   const path = resolveProgramRunPath(opened.run, environment);
   await saveRunJournal(path, { ...opened, end: "failed" });
   assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path, cause: "Not a journal of a move" });
+});
+
+void test("a move journal keeps the record timestamp and rejects a malformed one", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-record-time-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["wait-for-yes"] }, environment);
+  const ended = { ...opened, end: "completed" as const, recordAt: START };
+  await saveProgramRun(ended, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: ended });
+  await saveProgramRun(opened, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: opened });
+  const path = resolveProgramRunPath(opened.run, environment);
+  await writeFile(path, JSON.stringify({ ...ended, recordAt: "invalid" }));
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path });
+});
+
+void test("a move journal keeps the agents that ended without a handoff", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-agents-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["wait-for-yes"] }, environment);
+  const ended = { ...opened, end: "completed" as const, agentsWithoutHandoff: [{ name: "lane-one", machine: "node-one" }] };
+  await saveProgramRun(ended, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: ended });
+  await saveProgramRun({ ...opened, agentsWithoutHandoff: [] }, environment);
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "run", run: { agentsWithoutHandoff: [] } });
+  await saveProgramRun(opened, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: opened });
+  const path = resolveProgramRunPath(opened.run, environment);
+  await writeFile(path, JSON.stringify({ ...ended, agentsWithoutHandoff: [{ name: "", machine: "node-one" }] }));
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path });
+});
+
+void test("a move journal keeps measured outcome details without inventing missing values", async context => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-summary-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const opened = await openProgramRun({ run: "role-move", id: "host-2", steps: ["wait-for-yes"] }, environment);
+  const ended = { ...opened, end: "completed" as const, summary: { awayMilliseconds: 15_000, connectedMachines: 3, oldCopyKept: true } };
+  await saveProgramRun(ended, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: ended });
+  await saveProgramRun({ ...opened, end: "completed", summary: {} }, environment);
+  assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "run", run: { summary: {} } });
+  await saveProgramRun(opened, environment);
+  assert.deepEqual(await readProgramRun(opened.run, environment), { kind: "run", run: opened });
+  const path = resolveProgramRunPath(opened.run, environment);
+  for (const summary of [{ connectedMachines: -1 }, { awayMilliseconds: 1.5 }, { oldCopyKept: "yes" }, { stoppedAtStep: "" }]) {
+    await writeFile(path, JSON.stringify({ ...ended, summary }));
+    assert.partialDeepStrictEqual(await readProgramRun(opened.run, environment), { kind: "unreadable", path });
+  }
 });
 
 void test("writeRunJournalAtomically retries replacement while the target is held with EPERM or EBUSY", async context => {

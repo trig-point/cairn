@@ -156,6 +156,8 @@ const comparisons: Record<AgentStateField, FieldComparison> = {
   oneShot: { compared: false, why: "added at delivery from the saved start, which is fixed before the lane appears", changed: true },
   // Test contract corrected because: CAI-7802 adds compactPress, which no mapped row holds.
   compactPress: { compared: false, why: "added at delivery from the host's presses, and restateCompactPress re-sends the row", changed: { step: "handoff" } },
+  // Test contract corrected because: the retry status is added at delivery from the host's retry record.
+  apiErrorRetry: { compared: false, why: "added at delivery, like compactPress, and restateApiErrorRetry re-sends the row", changed: { kind: "waiting" } },
   paneSize: { compared: false, why: "added at delivery from the host's kept sizes, which restates the row itself", changed: "kept" },
   state: { compared: true, changed: "waiting" },
 };

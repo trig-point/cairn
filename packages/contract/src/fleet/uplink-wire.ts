@@ -2180,6 +2180,7 @@ export type ConnectorHelloFrame = Readonly<{
   strictInputLine?: true;
   /** Present when this connector reads Muse conversations; absent refuses a Muse bypass start. */
   museRead?: true;
+  museSwitch?: true;
   conditionalPaneClose?: true;
   /** Present when pane.close lists the pane's processes before closing; absent means the sidecar reads them itself. */
   capturesProcessesOnClose?: true;
@@ -6134,9 +6135,10 @@ function managedRouteStatus(record: Record<string, unknown>, dropped?: LaunchMod
   return result.success ? { managedRoutes: result.data } : {};
 }
 
-function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "strictInputLine" | "museRead"> {
+function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "strictInputLine" | "museRead" | "museSwitch"> {
   return {
     ...(record.museRead === true ? { museRead: true as const } : {}),
+    ...(record.museSwitch === true ? { museSwitch: true as const } : {}),
     ...(record.promptAttachments === true ? { promptAttachments: true as const } : {}),
     ...(record.guardedStop === true ? { guardedStop: true as const } : {}),
     ...(record.clearLine === true ? { clearLine: true as const } : {}),

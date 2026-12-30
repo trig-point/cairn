@@ -3,6 +3,16 @@
 Use this when the deploy watchdog alerts, or a host update left Cairn broken. The watchdog only says
 what it sees. It never goes back by itself, and you decide here.
 
+The registered update runner recovers an interrupted update on the next minute tick or at sign-in.
+Before a manual repair, find the update and its backup below, then end automatic recovery:
+
+```powershell
+& $node "$runner\host-deploy-runner.mts" end $digest
+```
+
+If recovery is busy, let it finish before starting a manual repair. If an update has already ended,
+use its receipt to decide what to do.
+
 ## Do you need to go back?
 
 Look at Cairn first, whatever the alert says. Sign in to the host as the user who installed Cairn,
@@ -24,14 +34,24 @@ If a task is not `Running`, or there is no `ok`, first look for a restore that d
 Get-ChildItem "$env:USERPROFILE\.local\cairn-deploy-runner\private\*.stores\restore-plan.json" -ErrorAction SilentlyContinue
 ```
 
-If this prints a file, start no task. Windows tries that restore again when you sign in, so sign in and wait 15 minutes.
-If the file is still there, run the block in [Find the update and its backup](#find-the-update-and-its-backup), then
-the restore steps beginning at step 2. If it prints nothing, start each stopped task with
-`Start-ScheduledTask -TaskPath '\' -TaskName <name>`, wait a minute, and run the three commands
-again. If Cairn works now, and a refusal named an open or damaged update journal, run the block in
-[Find the update and its backup](#find-the-update-and-its-backup) and close that journal with
-`& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed`, then stop here (if
-`close-journal` says the journal is already ended, that is fine; there is nothing left to end).
+If this prints a file, keep the tasks stopped. Let automatic recovery finish, then follow
+[the restore steps](#steps) if the plan is still there.
+
+Even if it prints nothing, verify where the update stopped before starting tasks. Use
+[Find the update and its backup](#find-the-update-and-its-backup) to identify the matching journal.
+For an interrupted update, the journal must be readable, match `$digest`, and show direction
+`forward` with the install step still `waiting`. There must be no `switch-intent.json` for that digest:
+
+```powershell
+Test-Path -LiteralPath "$runner\private\runs\$digest\switch-intent.json"
+```
+
+If either check fails or you cannot read the journal, keep the tasks stopped and follow the recovery
+steps below. If both checks pass, end automatic recovery with `end $digest` as shown above, then
+check the journal and switch intent again. If they still show the install never began, use
+`Enable-ScheduledTask -TaskPath '\' -TaskName <name>` and
+`Start-ScheduledTask -TaskPath '\' -TaskName <name>` for the tasks in the saved stop list.
+Run the three health checks again.
 
 - **All three good: do not go back**, even after an alert that says `FAILED`, `REFUSED` or
   `ROLLED-BACK`. Going back would only lose data. If the alert says `FAILED`, or a later update
@@ -39,9 +59,8 @@ again. If Cairn works now, and a refusal named an open or damaged update journal
   [Find the update and its backup](#find-the-update-and-its-backup) and close it with
   `& $node "$runner\host-deploy-runner.mts" close-journal $digest stayed` (if `close-journal` says
   the journal is already ended, that is fine; there is nothing left to end).
-- **The alert says the update died before it stopped anything: do not go back.** Nothing was stopped
-  or changed. Interrupted updates do not go on by themselves yet; the next update ends that journal
-  and goes on.
+- **The receipt says the update broke off before it stopped Cairn: do not go back.** The old build
+  is still installed.
 - The host cannot be reached: going back does not help. Check that the machine is on and online and
   that its SSH service answers.
 - Only the public address fails: going back does not help. Look at the tunnel task and Cloudflare.
@@ -64,10 +83,9 @@ If you updated by hand after the last update by the update tool, this page does 
 **Restoring puts back Cairn's settings, stores, tasks and release from before the update.** The corpus stays
 as it is.
 
-If Windows restarted during the restore of the way back, sign in and wait for `Cairn-deploy-resume` to
-finish: Cairn goes on with it by itself and ends the update's journal. After any other break, an
-interrupted update does not go on by itself yet: follow this page. The sender and watchdog treat an
-interrupted update as dead once its journal timestamp is at least two minutes old by the host's clock.
+If Windows restarted, sign in and let automatic recovery finish. If the update stopped before
+installation began, the runner starts the old tasks. If it stopped during or after installation, the
+runner restores the saved state and checks the old release. Its receipt says what happened.
 
 No update task may be `Running`. An update can wait up to 62 minutes for a review judge. Let the
 update finish before stopping the tunnel or starting the restore:
@@ -125,7 +143,8 @@ Get-Content "$runner\receipts\$digest.steps.jsonl" | ForEach-Object { ($_ | Conv
   & $node "$runner\host-deploy-runner.mts" close-journal $digest stayed
   ```
 - **No backup folder:** do not restore. The update stopped before it changed the stored data.
-- **The steps have `store-backup` but no `install`:** do not restore. The backup did not finish.
+- **The journal confirms installation had not begun and there is no switch intent:** follow the
+  [task restart checks above](#do-you-need-to-go-back).
 
 ## Steps
 
@@ -185,7 +204,7 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
    Nothing was changed. If the new release works, stay on it and start the stopped tasks:
 
    ```powershell
-   $tasks | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
+   $tasks | ForEach-Object { Enable-ScheduledTask -TaskPath '\' -TaskName $_; Start-ScheduledTask -TaskPath '\' -TaskName $_ }
    & $node "$runner\host-deploy-runner.mts" close-journal $digest stayed
    ```
 
@@ -198,7 +217,7 @@ $before  = @($before | Where-Object { $_ -and $_ -ne 'cairn.herdr' -and $_ -notl
 4. Start only the tasks in the first list from step 2, and start `cairn.herdr` if you stopped it in step 3.
 
    ```powershell
-   $before | ForEach-Object { Start-ScheduledTask -TaskPath '\' -TaskName $_ }
+   $before | ForEach-Object { Enable-ScheduledTask -TaskPath '\' -TaskName $_; Start-ScheduledTask -TaskPath '\' -TaskName $_ }
    ```
 
 5. Check that it worked. Run the three commands in
@@ -227,9 +246,11 @@ If it stopped halfway, Cairn is still stopped. Do not start its tasks: its files
 the restore's last lines say. Usually that is the same command again, and it goes on where it stopped.
 
 If it keeps failing, leave Cairn stopped. Nothing is lost: `$backup` and the host's own files are both there.
-Delete neither. A restore that stopped halfway is tried again each time you sign in, until it is finished or you install
-Cairn again. For help, open an issue
-in Cairn's GitHub repository with the lines that the restore printed, and never attach files from those folders.
+Keep both. Automatic rollback for an interrupted update has at most two restore attempts within its
+saved time budget. Signing in can wake recovery while it still has time. If it runs out of attempts
+or time before restoring the files, follow the manual restore steps. Older restores without an
+update recovery record can still retry when you sign in. For help, open an issue in Cairn's GitHub
+repository with the lines the restore printed. Keep files from those folders private.
 
 While a restore is unfinished, the next update refuses with `an earlier restore is unfinished` and names a
 `restore-plan.json`. If you repaired Cairn by hand and it works, delete that one file.

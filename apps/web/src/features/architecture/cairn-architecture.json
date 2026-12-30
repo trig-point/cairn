@@ -392,12 +392,27 @@
       ]
     },
     {
+      "id": "host-update",
+      "kind": "program",
+      "name": "Host update runner",
+      "technology": "Node.js, Task Scheduler",
+      "description": "Updates the Windows host and rolls back on failure.",
+      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress in the update journal outside the releases and stores. Once the journal ends it disables the minute task.",
+      "parent": "cairn",
+      "pointers": [
+        {
+          "path": "scripts/host-deploy-runner.mts",
+          "symbol": "async function scheduledUpdate("
+        }
+      ]
+    },
+    {
       "id": "role-move",
       "kind": "program",
       "name": "Role move program",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "Runs every 60 seconds under launchd or Windows Task Scheduler and resumes its journal under a SQLite run lock. The CLI saves go-back and end-wait in role-move-decision.json. The worker checks requests and guards the host's open and started writes with role-move-decision-lock.db. After a host switch it sends WebSocket heartbeats to the new sidecar, using the fleet address if the connector points to the old local listener. It waits for the new host to confirm the outcome before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it.",
+      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite journal lock. The CLI and web server request rollback. The CLI ends waits. A decision lock serializes requests and record writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages items in private state with per-item AES-GCM keys held only in memory. It verifies the final receipt.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -411,6 +426,10 @@
         {
           "path": "packages/host-service/src/role-move-service.ts",
           "symbol": "export function roleMoveServiceSpec("
+        },
+        {
+          "path": "packages/host-service/src/move-transfer.ts",
+          "symbol": "export async function sendMoveItems("
         }
       ]
     },
@@ -450,7 +469,7 @@
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
       "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
-      "details": "Host identity and stops, move journals, machine registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and sender identity, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repositories and maps, builds and machine reports, chat and answer images, credential vaults (Mac Keychain), and person-check keys, recovery history and activation latch. See host-state-list.ts for files and folders.",
+      "details": "Host identity and stops, move journals and host-move-view.json, registry and revocations, tracked work, lanes and roster agents, asks and output, design decisions, open PRs and readiness answers, lifted stops, rulings and receipt checks, director inbox, reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns and terminals, repos and maps, builds and reports, chat and answer images, Mac Keychain vaults, and person-check keys, history, latch and recovery permit. host-state-list.ts lists these files and folders.",
       "parent": "cairn",
       "pointers": [
         {
@@ -476,6 +495,10 @@
         {
           "path": "packages/contract/src/host-move.ts",
           "symbol": "export const HOST_MOVE_YES_FILE_NAME"
+        },
+        {
+          "path": "packages/contract/src/host-move.ts",
+          "symbol": "export const HOST_MOVE_VIEW_FILE_NAME"
         },
         {
           "path": "packages/sidecar/src/architecture-store.ts",
@@ -571,7 +594,7 @@
       "name": "Web server",
       "technology": "node:http, ws",
       "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTTP serves the page, settings, repository and ticket reads, images, profiles, moves, lifted stops and workflow changes. Without Access both require direct loopback. Numeric loopback navigation redirects to localhost for operator sign-in. Leases and confirmations use the sign-in ID. The host can verify user verification by WebAuthn for one guarded write. The operator authorizes starts. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTTP serves pages, settings, reads, images, profiles, moves, stops and workflow changes. Without Access, both require direct loopback. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers can see and cancel key recovery. Leases and confirmations use the sign-in ID. The operator authorizes starts. Static HTML has a CSP. /ws checks access and hello before routing.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -678,7 +701,7 @@
       "name": "Input and prompts",
       "technology": "TypeScript",
       "description": "Delivers keystrokes and prompts to a pane and watches that they landed.",
-      "details": "Queues text, keys and prompts per session, checks the input lease, and tracks delivery. It supports Cancel, Compact, and image attachments. When API error retries are enabled, Cairn saves the retry count and whether it told the manager or opened an operator ask. The connector can check the notice receiver's input line again right before typing. Confirmed operator input and submitted question answers end the saved stop.",
+      "details": "Queues text, keys and prompts per session, checks the input lease, and tracks delivery. It supports Cancel, Compact, and image attachments. When API error retries are enabled, Cairn saves the retry count, continuedAt when a retry prompt lands, and whether it told the manager or opened an operator ask. The host derives apiErrorRetry on agent.state from this record and the latest turn. The connector can check the notice receiver's input line again right before typing. Confirmed operator input and submitted question answers end the saved stop.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -750,7 +773,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Connectors use the uplink for actions, feed and move questions. A heartbeat prompts the participant to confirm its record after saving under the move lock. Connectors check for questions while control is down. During a switch the old sidecar can restart with just the move record route. The program reports its presence and sends the result. The new host can acknowledge retries from its finished record. The move pipe passes bytes without storing them. During a gateway move the uplink pauses changes and new starts. A stopped host or a machine left behind gets an ask.",
+      "details": "The uplink carries actions, feed and move questions. A heartbeat asks participants to confirm records saved under the move lock. Connectors check while control is down. The old sidecar can restart with its move record route. The program reports presence and result. The new host confirms retries from its finished record. During a gateway move, changes and starts pause. A stopped host or a machine left behind gets an ask. The pipe stores no bytes. HPKE Base mode protects against passive eavesdropping in transit. The host can inject items or swap receiver keys. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -914,7 +937,7 @@
       "name": "Action executor",
       "technology": "@cairn/herdr-client",
       "description": "Runs workspace, agent start, terminal, prompt and key actions against local herdr.",
-      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks which model a Gemini start really runs and refuses another. Checks delivery by occupant, setting and screen. Runs plain terminals and approved commands; rejects writes if a named terminal changes. Checks resume and records the end before switching Claude or Gemini in place; on Windows types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys (not during a move), lane worktrees, waiting sends, cancels, and Muse bypass preflight.",
+      "details": "Creates workspaces, starts agents, sends prompts and keys, and closes panes. Checks pane identity, input and Gemini model before accepting writes. Verifies resume before switching Claude, Gemini or Muse in place. Offers Muse switching on macOS with foreground process and conversation checks. On Windows, types Gemini's exit and answers Claude's question. Handles corpus writes, transcripts, past Muse and Gemini sessions, gateway keys, lane worktrees, waiting sends and cancels.",
       "parent": "connector",
       "pointers": [
         {
@@ -1219,7 +1242,7 @@
       "from": "web",
       "to": "sidecar-web-server",
       "kind": "http",
-      "label": "Local sign-in, history, sign-out and file recovery",
+      "label": "Local sign-in, Settings confirmation and recovery",
       "pointers": [
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -1232,6 +1255,18 @@
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
           "symbol": "export async function redeemSignInCode("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignInPersonCheck.ts",
+          "symbol": "export async function answerSignInQuestion("
+        },
+        {
+          "path": "apps/web/src/features/person-check/ConfirmPerson.tsx",
+          "symbol": "export async function confirmPerson("
+        },
+        {
+          "path": "packages/sidecar/src/person-check-http.ts",
+          "symbol": "export function servePersonCheck("
         },
         {
           "path": "apps/web/src/features/transport/localSignIn.ts",
@@ -1649,6 +1684,19 @@
         {
           "path": "packages/sidecar/src/sender-identity.ts",
           "symbol": "options.reports.submitNotice("
+        }
+      ]
+    },
+    {
+      "id": "server-move-state",
+      "from": "sidecar-web-server",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Reads move progress and saves approvals and stop requests",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/host-move.ts",
+          "symbol": "export function createHostMoveRoute("
         }
       ]
     },
@@ -2787,7 +2835,7 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Saves state, reads keys, records go-back and end-wait",
+      "label": "Records move decisions and preserves damaged journals",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
@@ -2796,6 +2844,10 @@
         {
           "path": "packages/cli/src/role-move-command.ts",
           "symbol": "async function decideMove("
+        },
+        {
+          "path": "packages/cli/src/role-move-command.ts",
+          "symbol": "async function endMove("
         },
         {
           "path": "packages/cli/src/role-move-start.ts",
@@ -2808,11 +2860,24 @@
       ]
     },
     {
+      "id": "host-update-state",
+      "from": "host-update",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Saves and restores host state across an update.",
+      "pointers": [
+        {
+          "path": "scripts/host-deploy-runner.mts",
+          "symbol": "async function restoreForRollback("
+        }
+      ]
+    },
+    {
       "id": "role-move-fleet-state",
       "from": "role-move",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Journal, plan, approval, record, decision and locks",
+      "label": "Journal, plan, yes, view, record, decision and locks",
       "pointers": [
         {
           "path": "packages/host-service/src/role-move-runner.ts",
@@ -2821,6 +2886,10 @@
         {
           "path": "packages/host-service/src/move-record.ts",
           "symbol": "export async function continueRoleMove("
+        },
+        {
+          "path": "packages/host-service/src/move-yes.ts",
+          "symbol": "export function hostYesPort("
         },
         {
           "path": "packages/contract/src/program-run.ts",
@@ -3125,7 +3194,8 @@
             "model-gateway",
             "yo-adapter",
             "notify",
-            "role-move"
+            "role-move",
+            "host-update"
           ]
         }
       ]

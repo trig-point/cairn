@@ -1,4 +1,5 @@
 import { AGENT_SWITCH_REASONS, AGENT_SWITCH_STATES } from "./agent-switch.ts";
+import { PERSON_CHECK_PROOF_MAX } from "./person-check.ts";
 import { ASK_ID_PATTERN, ASK_TEXT_MAX_CHARS } from "./ask-id.ts";
 import { DESIGN_DECISION_CHECKS, DESIGN_DECISION_TICKET_STATES, RECEIPT_UNREAD_REASONS, RECEIPT_WORDS_FOUND } from "./design-decision.ts";
 import { AGENT_ROLES } from "./agent-role.ts";
@@ -3285,6 +3286,7 @@ export const wireMessageTable = {
             saveId: { kind: "string", pattern: "^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$" },
             rootId: { kind: "string", pattern: "^[a-f0-9]{64}$" },
             approvalRequired: { kind: "boolean" },
+            personProof: { kind: "string", pattern: `^[\\s\\S]{1,${PERSON_CHECK_PROOF_MAX}}$`, optional: true },
           },
         },
       },
@@ -3730,6 +3732,7 @@ export const wireMessageTable = {
       // True when the machine's connector writes images attached to a prompt. Absent means no.
       promptAttachments: { kind: "boolean", optional: true },
       guardedStop: { kind: "boolean", optional: true },
+      museSwitch: { kind: "boolean", optional: true },
       // True when the machine's connector clears a Claude input line. Absent means no.
       clearLine: { kind: "boolean", optional: true },
       sessionCommands: { kind: "boolean", optional: true },
@@ -3890,6 +3893,17 @@ export const wireMessageTable = {
           detail: { ...nonEmptyStringField, optional: true },
         },
       },
+      apiErrorRetry: {
+        kind: "union",
+        optional: true,
+        discriminator: "kind",
+        variants: {
+          waiting: { nextTryAt: { ...utcMillisecondTimestampField, optional: true } },
+          continued: { continuedAt: utcMillisecondTimestampField },
+          "not-curable": { label: nonEmptyStringField },
+          exhausted: { reason: { kind: "enum", values: ["too-old", "tries-used"] } },
+        },
+      },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session
       // only on the first turn, so a ready agent can sit at its prompt in the starting state.
       inputReady: { kind: "boolean", optional: true },
@@ -3964,7 +3978,7 @@ export const wireMessageTable = {
         ],
         optional: true,
       },
-      // Sent only as true on running: the turn ended and Claude Code reports a background shell.
+      // Sent only as true on running: the turn ended and a background task is still running.
       background: { kind: "boolean", optional: true },
       // Sent only on waiting: the pane waits on a live run-and-notify run started at startedAt (CAI-6101).
       activeRun: {

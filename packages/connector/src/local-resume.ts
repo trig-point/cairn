@@ -9,7 +9,7 @@ import { withSpawnRelayConnection } from "./spawn-relay-client.ts";
 
 export type LocalResume = Readonly<{
   type: "session.resume";
-  kind: "claude" | "codex" | "gemini";
+  kind: "claude" | "codex" | "gemini" | "muse";
   name: string;
   paneId: string;
   terminalId: string;
@@ -24,8 +24,8 @@ export type LocalResume = Readonly<{
   priorProcess?: ProcessIdentity;
   /** Start nothing where the CLI would stop to ask. Set in process only; the local socket refuses it. */
   unasked?: true;
-  /** Asked right before the start is typed; false refuses it. */
-  stillFree?: () => Promise<boolean>;
+  /** Asked right before the start is typed; false is held, undefined is unreadable. */
+  stillFree?: () => Promise<boolean | undefined>;
   /**
    * A saved switch's alone, asked before each line is typed: "busy" is asked again, and "unproved" types without
    * dropping what stands in the input line. Set in process only.
@@ -100,7 +100,7 @@ export function parseLocalResume(value: unknown): LocalResume | undefined {
     || (legacySettings !== undefined && priorTerminalId === undefined)
     || (priorTerminalId !== undefined && (duringUpgrade !== true || typeof priorTerminalId !== "string"
       || priorTerminalId.length === 0 || priorTerminalId === terminalId))
-    || (duringUpgrade !== undefined && duringUpgrade !== true) || (kind !== "claude" && kind !== "codex" && kind !== "gemini")
+    || (duringUpgrade !== undefined && duringUpgrade !== true) || (kind !== "claude" && kind !== "codex" && kind !== "gemini" && kind !== "muse")
     || typeof name !== "string" || !isValidAgentName(name)
     || typeof paneId !== "string" || paneId.length === 0 || typeof terminalId !== "string" || terminalId.length === 0
     || (cwd === undefined ? duringUpgrade === true : typeof cwd !== "string" || !isAbsolute(cwd)) || !isResumeSessionId(sessionId)) {

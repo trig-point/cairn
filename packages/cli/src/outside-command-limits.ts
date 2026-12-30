@@ -5,3 +5,4 @@ export const GATEWAY_IMAGE_DOWNLOAD_MILLISECONDS = 20 * 60_000;
 export const SAVED_KEY_READ_MILLISECONDS = 30_000;
 /** Setup has already succeeded, so its notice about reviewers waits only this long. */
 export const REVIEWER_REPORT_MILLISECONDS = 10_000;
+export const WSL_HOLDER_START_MILLISECONDS = 15_000;

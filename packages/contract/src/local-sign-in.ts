@@ -18,7 +18,7 @@ export type LocalSignInRow = Readonly<{
   endedAt?: number;
 }>;
 
-export type LocalSignInList = Readonly<{ currentOwnerId: string; signIns: readonly LocalSignInRow[] }>;
+export type LocalSignInList = Readonly<{ currentOwnerId: string; signIns: readonly LocalSignInRow[]; recoveryAt?: number; replacementAt?: number }>;
 
 export const LOCAL_SIGN_IN_END_PATH = "/cairn/sign-in/end";
 export const LOCAL_SIGN_IN_ENDED_ERROR = "Signed out";

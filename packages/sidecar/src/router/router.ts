@@ -46,6 +46,7 @@ export type RouterHandlerContext = Readonly<{
   ownerId: string;
   connectionId?: string;
   operatorAccess?: VerifiedOperatorAccess;
+  personWriteCheck?: SidecarConnection["personWriteCheck"];
   automationExpiresAt?: number;
   browserSocket?: boolean;
   /** Set from the authenticated upgrade, never from a frame; absent means automation. */
@@ -219,6 +220,7 @@ export class MessageRouter {
       ownerId,
       connectionId: randomUUID(),
       ...(connection.operatorAccess === undefined ? {} : { operatorAccess: connection.operatorAccess }),
+      ...(connection.personWriteCheck === undefined ? {} : { personWriteCheck: connection.personWriteCheck }),
       ...(connection.automationExpiresAt === undefined ? {} : { automationExpiresAt: connection.automationExpiresAt }),
       browserSocket: connection.browserSocket === true,
       inputOrigin: connection.inputOrigin ?? (connection.operatorAccess === undefined ? "automation" : "operator"),

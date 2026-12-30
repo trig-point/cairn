@@ -4,6 +4,8 @@ import type { AuthorityCaller } from "../connector-uplink/machine-authority.ts";
 
 /** What the two switch paths share, kept apart so neither imports the other. */
 
+export type RestartableKind = "claude" | "codex" | "gemini" | "muse";
+
 export type RestartCaller = AuthorityCaller & Readonly<{ operatorCurrent?: () => boolean }>;
 
 /** What one machine write did: done, refused with the machine's code, or sent with no answer. */

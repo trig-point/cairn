@@ -28,7 +28,9 @@ export function signedInAs(host: HostSignIn, tunnelServed: boolean, localSignIn:
       ? { auth: { signInMode: "local-unavailable", signInNotice: "The host can't read its sign-ins" }, discard: false }
       : undefined;
   }
-  if (host.mode === "local") return { auth: { signInMode: "local", ...(localSignIn === undefined ? { signInNotice } : { localSignIn }) }, discard: false };
+  if (host.mode === "local") return { auth: { signInMode: "local",
+    ...(localSignIn === undefined ? { signInNotice } : { localSignIn, ...(signInNotice === undefined ? {} : { signInNotice }) }),
+  }, discard: false };
   return {
     auth: { signInMode: host.mode, ...(host.mode === "access" && (host.person || tunnelServed) ? { accessSession: true } : {}) },
     discard: localSignIn !== undefined,

@@ -264,8 +264,9 @@ export class AgentMessageDelivery {
     if (another !== undefined || agent.sessionId === null) return "wait";
     if (agent.sessionId !== target.sessionId && target.byParent !== true) return { gone: "its conversation was cleared" };
     const terminalId = feed.rosterTargets(nodeId)?.find(listed => listed.occurrenceId === agent.occurrenceId)?.terminalId;
-    return terminalId === undefined ? "wait" : { nodeId, sessionId: agent.sessionId, occurrenceId: agent.occurrenceId, terminalId,
-      working: agent.state === "running", agentKind: agent.agentKind ?? target.agentKind };
+    const agentKind = agent.agentKind ?? target.agentKind;
+    const working = agent.state === "running" && !(agentKind === "gemini" && agent.background === true);
+    return terminalId === undefined ? "wait" : { nodeId, sessionId: agent.sessionId, occurrenceId: agent.occurrenceId, terminalId, working, agentKind };
   }
 
   /** Whether the message was given up here. */
@@ -393,7 +394,7 @@ export class AgentMessageDelivery {
           sender: { kind: sender.role ?? "lane", ...(sender.name === undefined ? {} : { name: sender.name }), ...(message.notice ? {} : { machine: sender.node }),
             ...(sender.relation === undefined ? {} : { relation: sender.relation }) },
           canDispatch: () => (!idleOnly || rests()) && (message.notice || (this.#options.mayWrite?.(message, found) ?? "yes") === "yes"),
-          ...way },
+          atRest: idleOnly && found.agentKind === "gemini", ...way },
       );
       if (this.#closing.signal.aborted) return false;
       return this.#conclude(message, found, idleOnly, answer, nothingTyped);

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import { MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, type MovePlan, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
+import { MOVE_STOP_API_PATH, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, type MovePlan, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
 import type { Page, Route } from "playwright";
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
@@ -22,16 +22,18 @@ const plan: MovePlan = {
 const ready: MoveView = { kind: "ready", plan, digest: "first", validForMilliseconds: 60_000 };
 const given: MoveView = { kind: "given", plan, at: AT, programSilent: false };
 
-const moving = (switchBegun: boolean, end: "moved" | null = null, detail = "38 MB"): MoveView => ({ ...given, progress: { switchBegun, end,
-  steps: [{ label: "Last copy", state: "done", detail }, { label: "Switch", state: end === null ? "now" : "done" }, { label: "Check", state: end === null ? "waiting" : "done" }] } });
+const moving = (switchBegun: boolean, end: "moved" | null = null, detail = "Checked"): MoveView => ({ ...given, progress: { switchBegun, end,
+  steps: [{ label: "Check installs", state: "done", detail }, { label: "Switch", state: end === null ? "now" : "done" }, { label: "Done", state: end === null ? "waiting" : "done" }] } });
 
-type Outage = "no-answer" | "bad-gateway" | "unreadable" | "sign-in" | "redirect";
+type Outage = "no-answer" | "bad-gateway" | "unreadable" | "unreadable-journal" | "missing-details" | "sign-in" | "redirect";
 
 function answer(route: Route, reply: MoveView | MoveYesRefusal | Outage): Promise<void> {
   switch (reply) {
     case "no-answer": return route.abort("connectionrefused");
     case "bad-gateway": return route.fulfill({ status: 502, contentType: "text/html", body: "<h1>Bad gateway</h1>" });
     case "unreadable": return route.fulfill({ status: 503, json: { error: "The move plan can't be read" } });
+    case "unreadable-journal": return route.fulfill({ status: 503, json: { error: "The move journal can't be read" } });
+    case "missing-details": return route.fulfill({ status: 503, json: { error: "The move details can't be read" } });
     case "sign-in": return route.fulfill({ status: 403, json: { error: "Operator sign-in required" } });
     case "redirect": return route.fulfill({ status: 302, headers: { location: "/sign-in-page" } });
     default: return route.fulfill({ status: "refused" in reply ? 409 : 200, json: reply });
@@ -39,8 +41,8 @@ function answer(route: Route, reply: MoveView | MoveYesRefusal | Outage): Promis
 }
 
 /** The screen on a phone-sized page, with the host played by `host.view`, `host.yes` and the digests it was sent. */
-async function open(context: TestContext, view: MoveView | Outage, accessSession = true) {
-  const page = await browser.newPage({ viewport: { width: 360, height: 740 }, hasTouch: true });
+async function open(context: TestContext, view: MoveView | Outage, accessSession = true, desktop = false) {
+  const page = await browser.newPage({ viewport: desktop ? { width: 1280, height: 900 } : { width: 360, height: 740 }, hasTouch: !desktop });
   context.after(() => page.close());
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
   await page.clock.install();
@@ -64,10 +66,122 @@ async function open(context: TestContext, view: MoveView | Outage, accessSession
   return { page, host, next, lever: page.getByRole("slider", { name: "Pull to move the host" }), given: page.locator("dt", { hasText: "Yes given" }) };
 }
 
+const stop = { id: "host-1", startedAt: AT };
+const beforeSwitch: MoveView = { ...given, stop, progress: { switchBegun: false, end: null,
+  steps: [{ label: "Copying state", state: "now" }] } };
+const afterSwitch: MoveView = { ...given, run: stop, progress: { switchBegun: false, started: true, end: null,
+  steps: [{ label: "Starting the new host", state: "now" }] } };
+
+async function buttonFollowsSwitch(context: TestContext, desktop: boolean) {
+  const { page, next } = await open(context, beforeSwitch, true, desktop);
+  const button = page.getByRole("button", { name: "Stop and go back" });
+  await page.getByRole("heading", { name: "Moving the host" }).waitFor();
+  assert.equal(await button.isVisible(), true);
+  await next(afterSwitch);
+  await page.getByText("Starting the new host").waitFor();
+  assert.equal(await button.count(), 0);
+}
+
+void test("the phone move page shows Stop and go back only before the switch", context => buttonFollowsSwitch(context, false));
+void test("the desktop move page shows Stop and go back only before the switch", context => buttonFollowsSwitch(context, true));
+
+void test("the move page tells the operator when the switch wins the stop race", async (context) => {
+  const { page, host } = await open(context, beforeSwitch);
+  await page.route(`**${MOVE_STOP_API_PATH}`, async (route) => {
+    assert.deepEqual(route.request().postDataJSON(), stop);
+    host.view = afterSwitch;
+    await route.fulfill({ status: 409, json: { result: "too-late" } });
+  });
+  const button = page.getByRole("button", { name: "Stop and go back" });
+  await page.getByRole("heading", { name: "Moving the host" }).waitFor();
+  assert.equal(await button.isVisible(), true);
+  await button.tap();
+  await page.getByText("Starting the new host").waitFor();
+  assert.match(await page.getByRole("status").innerText(), /The move already switched and will continue\./u);
+  assert.equal(await button.count(), 0);
+});
+
+void test("the move page clears the stop notice once the move has gone back", async (context) => {
+  const { page, next } = await open(context, beforeSwitch);
+  await page.route(`**${MOVE_STOP_API_PATH}`, route => route.fulfill({ json: { result: "accepted" } }));
+  await page.getByRole("button", { name: "Stop and go back" }).tap();
+  const notice = page.getByRole("status").getByText("Stop requested");
+  await notice.waitFor();
+  await next({ ...given, run: stop, progress: { switchBegun: false, end: "stayed", steps: [] } });
+  await page.getByRole("heading", { name: "Host not moved" }).waitFor();
+  assert.equal(await notice.count(), 0);
+});
+
+void test("the move page clears a stop notice when a different run takes over", async (context) => {
+  const { page, next } = await open(context, beforeSwitch);
+  await page.route(`**${MOVE_STOP_API_PATH}`, route => route.fulfill({ json: { result: "accepted" } }));
+  await page.getByRole("button", { name: "Stop and go back" }).tap();
+  const notice = page.getByRole("status").getByText("Stop requested");
+  await notice.waitFor();
+  await next({ kind: "journal", role: "gateways", run: { ...stop, id: "gateways-1" },
+    progress: { switchBegun: false, end: null, steps: [] } });
+  await page.getByRole("heading", { name: "Preparing the gateways" }).waitFor();
+  assert.equal(await notice.count(), 0);
+});
+
+void test("a changed stop request leaves the approval lever usable", async (context) => {
+  const { page, lever } = await open(context, { ...ready, stop });
+  await page.route(`**${MOVE_STOP_API_PATH}`, route => route.fulfill({ status: 409, json: { result: "changed" } }));
+  await page.getByRole("button", { name: "Stop and go back" }).tap();
+  await page.getByRole("status").getByText("The move changed. Check its progress.").waitFor();
+  assert.equal(await lever.isEnabled(), true);
+});
+
 function readEnded(page: Page): Promise<unknown> {
   const isRead = (request: { url: () => string }) => request.url().endsWith(MOVE_VIEW_API_PATH);
   return Promise.any([page.waitForEvent("requestfinished", isRead), page.waitForEvent("requestfailed", isRead)]);
 }
+
+void test("the interrupted host move page warns about giving up a lost destination", async (context) => {
+  const { page, next } = await open(context, { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true });
+  const hint = page.getByText(/only if the new machine is lost for good/iu);
+  await page.getByText("Finishing the move").waitFor();
+  assert.equal(await hint.count(), 0);
+  await next("no-answer");
+  await hint.waitFor();
+  assert.match(await page.getByRole("main").innerText(), /starts or restarts.*already running.*before reconnecting/us);
+});
+
+void test("the open Move page keeps the lost-machine hint through a handoff outage", async (context) => {
+  const { page, next } = await open(context, { ...given, progress: { started: true, switchBegun: true, end: null,
+    steps: [{ label: "Switch", state: "now" }] } });
+  await page.getByText("Switch").waitFor();
+  await next({ kind: "handoff", from: plan.from.nodeId, to: plan.to.nodeId, at: AT, pending: true,
+    progress: { started: true, switchBegun: true, end: null, steps: [{ label: "Waiting for final record", state: "now" }] } });
+  await page.getByText("Waiting for final record").waitFor();
+  await next("no-answer");
+  await page.getByText("Waiting for the new machine").waitFor();
+  assert.equal(await page.getByText(/only if the new machine is lost for good/iu).count(), 1);
+});
+
+void test("the Move page keeps recovery guidance when a started journal becomes unreadable", async (context) => {
+  const { page, next } = await open(context, { ...given, progress: { started: true, switchBegun: true, end: null,
+    steps: [{ label: "Switch", state: "now" }] } });
+  const hint = page.getByText(/only if the new machine is lost for good/iu);
+  await page.getByText("Switch").waitFor();
+  assert.equal(await hint.count(), 0);
+  await next("unreadable-journal");
+  await page.getByText("The move journal can't be read").waitFor();
+  assert.equal(await hint.count(), 1);
+  assert.match(await hint.innerText(), /After recovery, the newer record/u);
+});
+
+void test("a silent journal offers lost-machine recovery only after the move started", async (context) => {
+  const progress = { end: null, switchBegun: false, steps: [] };
+  const journal: MoveView = { kind: "journal", role: "gateways", progress, programSilent: true };
+  const { page, next } = await open(context, journal);
+  const hint = page.getByText(/only if the new machine is lost for good/iu);
+  await page.getByText("Waiting for the move program").waitFor();
+  assert.equal(await hint.count(), 0);
+  const started: typeof journal.progress = { ...progress, started: true, steps: [{ label: "Started", state: "done" }] };
+  await next({ ...journal, progress: started });
+  await hint.waitFor();
+});
 
 /** Notes every status line and every lever that the page shows from now on, however briefly. */
 async function recordShown(page: Page): Promise<() => Promise<string>> {
@@ -284,7 +398,7 @@ void test("an answer from before the yes doesn't bring the lever back", { timeou
   host.view = moving(false);
   answered.resolve();
   await read;
-  while (!await page.getByText("38 MB").isVisible()) await page.clock.runFor(5_000);
+  while (!await page.getByText("Checked", { exact: true }).isVisible()) await page.clock.runFor(5_000);
   assert.doesNotMatch(await shown(), /lever/u);
 });
 
@@ -316,6 +430,114 @@ void test("the page stays through the switch and finds the new machine by itself
   }
 });
 
+void test("a finished move stays until a new plan arrives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, next } = await open(context, moving(true, "moved"));
+  await page.getByText("Machine two is the host now").waitFor();
+  const firstRead = page.waitForEvent("requestfinished", request => request.url().endsWith(MOVE_VIEW_API_PATH));
+  await next({ kind: "none" });
+  await firstRead;
+  assert.equal(await page.getByText("Machine two is the host now").count(), 1);
+  await next({ kind: "none", recordUnreadable: true });
+  await page.getByText("The host record can't be read").waitFor();
+  assert.equal(await page.getByText("Machine two is the host now").count(), 1);
+  const nextPlan = { ...ready, digest: "next", plan: { ...plan, madeAt: "2027-01-16T03:00:00.000Z" } };
+  const secondRead = page.waitForEvent("requestfinished", request => request.url().endsWith(MOVE_VIEW_API_PATH));
+  await next(nextPlan);
+  await secondRead;
+  await page.getByRole("heading", { name: "Ready to move the host" }).waitFor();
+  const journal = await open(context, { kind: "journal", role: "host", progress: { end: "stayed", switchBegun: false,
+    reason: "The copy failed", steps: [{ label: "Copy data", state: "undone" }] } });
+  await journal.page.getByText("The copy failed").waitFor();
+  const journalRead = readEnded(journal.page);
+  await journal.next({ kind: "none" });
+  await journalRead;
+  assert.equal(await journal.page.getByText("The copy failed").count(), 1);
+});
+
+void test("a fresh page shows the new host's record until its journal arrives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const handoff: MoveView = { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true };
+  const { page, next } = await open(context, handoff);
+  await page.getByRole("heading", { name: "Moving the host" }).waitFor();
+  assert.equal(await page.getByText("Finishing the move").count(), 1);
+  assert.equal(await page.getByText("Waiting for the move program").count(), 0);
+  assert.equal(await page.getByText("No move is ready").count(), 0);
+  await next({ ...handoff, pending: false, progress: { end: "moved", switchBegun: true, steps: [{ label: "Done", state: "done" }],
+    agentsWithoutHandoff: [{ name: "lane-one", machine: "node-one" }], summary: { awayMilliseconds: 15_000, connectedMachines: 3, oldCopyKept: true } } });
+  await page.getByText("node-two is the host now").waitFor();
+  assert.equal(await page.getByText("lane-one, node-one", { exact: true }).count(), 1);
+  for (const text of ["15 s", "3 machines", "kept"]) assert.equal(await page.getByText(text, { exact: true }).count(), 1);
+  const read = readEnded(page);
+  await next("no-answer");
+  await read;
+  assert.equal(await page.getByRole("status").innerText(), "");
+  assert.equal(await page.getByText("node-two is the host now").count(), 1);
+});
+
+void test("a move that went back shows where it stopped and why", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const view: MoveView = { ...given, progress: { end: "stayed", switchBegun: false, reason: "The copy failed",
+    steps: [{ label: "Copy data", state: "undone" }], summary: { stoppedAtStep: "Copy data", awayMilliseconds: 4_000 } } };
+  const { page } = await open(context, view);
+  await page.getByText("Machine one is still the host").waitFor();
+  await page.getByText("The copy failed").waitFor();
+  assert.equal(await page.getByText("4 s", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("Stopped at", { exact: true }).count(), 1);
+  assert.equal(await page.getByText("Connected", { exact: true }).count(), 0);
+});
+
+void test("a rollback without a plan shows its journal and a damaged record", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const view: MoveView = { kind: "journal", role: "host", recordUnreadable: true, progress: { end: "stayed", switchBegun: false,
+    reason: "The host check failed", steps: [{ label: "Check host installs", state: "failed" }] } };
+  const { page, given: yes } = await open(context, view);
+  await page.getByText("The host check failed").waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Host not moved" }).count(), 1);
+  assert.equal(await page.getByText("The host record can't be read").count(), 1);
+  assert.equal(await page.getByText("Check host installs").count(), 1);
+  assert.equal(await yes.count(), 0);
+});
+
+void test("an open journal shows preparation, reports silence and clears when ended", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const view: MoveView = { kind: "journal", role: "host", progress: { end: null, switchBegun: false,
+    steps: [{ label: "Check host installs", state: "now" }] } };
+  const { page, next } = await open(context, view);
+  await page.getByText("Check host installs").waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Preparing the host" }).count(), 1);
+  await next({ ...view, yesAccepted: true });
+  await page.getByRole("heading", { name: "Moving the host" }).waitFor();
+  await next({ ...view, programSilent: true, progress: { ...view.progress, steps: [{ label: "Checking again", state: "now" }] } });
+  await page.getByText("Checking again").waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "Waiting for the move program");
+  await next({ ...view, programSilent: false });
+  await page.getByText("Check host installs").waitFor();
+  await next({ kind: "none" });
+  await page.getByRole("status").getByText(/No move is ready|Waiting for the move program/u).waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "No move is ready");
+  assert.equal(await page.getByText("Check host installs").count(), 0);
+});
+
+void test("a pending host handoff waits for the new machine during an outage", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { page, next } = await open(context, { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true });
+  await page.getByText("Finishing the move").waitFor();
+  const read = readEnded(page);
+  await next("no-answer");
+  await read;
+  await page.getByText("Waiting for the new machine").waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "Waiting for the new machine");
+});
+
+void test("the open page keeps the steps while the new host receives the journal", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
+  const { page, next } = await open(context, moving(true));
+  await page.getByRole("listitem").filter({ hasText: "Switch, now" }).waitFor();
+  const shown = await recordShown(page);
+  const read = page.waitForEvent("requestfinished", request => request.url().endsWith(MOVE_VIEW_API_PATH));
+  await next({ kind: "handoff", from: plan.from.nodeId, to: plan.to.nodeId, at: AT, pending: true });
+  await read;
+  assert.equal(await page.getByRole("listitem").filter({ hasText: "Switch, now" }).count(), 1);
+  assert.equal(await page.getByRole("listitem").count(), 3);
+  await next(moving(true, "moved"));
+  await page.getByText("Machine two is the host now").waitFor();
+  assert.doesNotMatch(await shown(), /Finishing the move|Waiting for the move program/u);
+});
+
 void test("during an outage the page says only what it knows", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { page, next } = await open(context, { kind: "none" });
   await page.getByText("No move is ready").waitFor();
@@ -327,6 +549,9 @@ void test("during an outage the page says only what it knows", { timeout: WEB_TE
     ["a yes, no step yet", given, "Yes given", "no-answer", "Can't reach the host"],
     ["a yes, the host lost the plan", given, "Yes given", { kind: "none" }, "Waiting for the move program"],
     ["before the switch", moving(false), "Moving the host", "no-answer", "Can't reach the host"],
+    ["a damaged journal during the switch", moving(true), "Moving the host", "unreadable-journal", "The move journal can't be read"],
+    ["a damaged journal after the move", moving(true, "moved"), "Host moved", "unreadable-journal", "The move journal can't be read"],
+    ["a missing plan after the move", moving(true, "moved"), "Host moved", "missing-details", "The move details can't be read"],
     ["the gateways' move", gateways, "Moving the gateways", "no-answer", "Can't reach the host"],
   ] as const) {
     await next(view);

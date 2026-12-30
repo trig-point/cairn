@@ -14,7 +14,7 @@ import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoin
 
 export const ASK_USAGE = [
   "  cairn ask post --crew <crew> --title <title> --body-file <path> [--pane <name-or-id>] [--ticket <KEY>] [--option <label>...] [--id <uuid>]",
-  "  Answers go to --pane, or to HERDR_PANE_ID once Cairn confirms it. With neither, the ask is alert-only.",
+  "  Answers go to --pane, or to HERDR_PANE_ID once Cairn confirms it (unconfirmed HERDR_PANE_ID fails). Outside a Claude background session, with neither --pane nor a nonblank HERDR_PANE_ID, the ask only alerts you.",
   "  cairn ask post --file <path> [--pane <name-or-id>] [--ticket <KEY>]",
   "  --file is a JSON file with crew, title, options, body and id. It replaces --crew, --title, --option, --body-file and --id.",
   "  --ticket names the Linear ticket the ask is about, so Tracked work shows it.",
@@ -107,13 +107,12 @@ async function postText({ "body-file": bodyFile, crew, title, option, id, file }
 async function inheritedPane(checkPane: PaneCheck, progress: ProgressContext["progress"]): Promise<string | undefined> {
   const caller = callerPane(process.env);
   if ("refusal" in caller) {
-    if (caller.refusal !== "no-pane-id") console.error(`cairn ask: pane not used. ${CALLER_PANE_REFUSALS[caller.refusal]}`);
-    return undefined;
+    if (caller.refusal === "no-pane-id") return undefined;
+    throw new Error(CALLER_PANE_REFUSALS[caller.refusal]);
   }
   const refused = await installWait({ progress, elapsed: true }, "checking the pane", admissionClock, () => checkPane(caller.paneId));
   if (refused === undefined) return caller.paneId;
-  console.error(`cairn ask: pane not used. ${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
-  return undefined;
+  throw new Error(`${CALLER_PANE_REFUSALS[refused.refusal]}${"cause" in refused ? ` (${refused.cause})` : ""}`);
 }
 
 type UpdateFlags = AskTextFlags & CommandFlags & { "review-round"?: string | undefined; "review-answer"?: string[] | undefined; ticket?: string | undefined; pane?: string | undefined };

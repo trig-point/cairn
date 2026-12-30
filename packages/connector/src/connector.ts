@@ -1,3 +1,4 @@
+import type { SessionRotation } from "./agent-identities.ts";
 import type { LaneCopy } from "./lane-copies/store.ts";
 import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
 import { corpusHostConnectorNeedsRestartMessage, notCorpusHostMessage } from "@cairn/contract";
@@ -120,7 +121,9 @@ import type { ActiveRunReader } from "./active-runs.ts";
 import type { ClaudeSessionStatusReader } from "./claude-session-status.ts";
 import type { LaunchReadback } from "./launch-readback.ts";
 import { stampFeedEvent, type GoneCounts } from "./agent-identity-binder.ts";
-import { createMuseSessionSync, museConversations, type MuseSessions } from "./muse-sessions.ts";
+import { museSessionLaunchReader, resolveMuseHome } from "./muse-session-launch.ts";
+import { SESSION_READ_LIMIT_MS } from "./session-settings.ts";
+import { createMuseSessionSync, museBack, museBackProcess, museConversations, type MuseSessions } from "./muse-sessions.ts";
 import { stampGeminiRoute } from "./gemini-route-stamp.ts";
 import { refuseClaudeProfileResume } from "./claude-profile-launch.ts";
 import { daemonHerdrConfigLocator } from "./herdr-server-config.ts";
@@ -1196,6 +1199,8 @@ export class FleetConnector {
     const nodeId = this.options.credential.nodeId;
     const { updateSwitch, completeSwitch } = identities.port;
     const processReader = identities.processes?.reader;
+    const readMuseMode = museSessionLaunchReader({ museHome: resolveMuseHome(), seeks: "mode",
+      limit: () => AbortSignal.timeout(SESSION_READ_LIMIT_MS) });
     const switches = updateSwitch === undefined || completeSwitch === undefined || processReader === undefined ? undefined : {
       update: async (switchId: string, change: Parameters<typeof updateSwitch>[1]) => await updateSwitch(switchId, change),
       complete: async (switchId: string, launched: Parameters<typeof completeSwitch>[1]) => await completeSwitch(switchId, launched),
@@ -1216,11 +1221,20 @@ export class FleetConnector {
       shellPrompt: async (info: unknown) => await shellPrompt(info, process.platform, undefined, this.onDiagnostic),
       readMode: async (sessionId: string, startedAt: number) => await this.options.livePermissionMode?.claude(sessionId, startedAt),
       readCodexMode: async (sessionId: string) => await this.options.livePermissionMode?.codex(sessionId),
+      readMuseMode: async (sessionId: string, sinceMs: number) => {
+        const reading = await readMuseMode({ sessionId, sinceMs, currentResume: true });
+        return reading.cutOff || reading.missing ? undefined : reading.mode;
+      },
       settingsBypass: async (argv: readonly string[], cwd: string) =>
         await this.options.livePermissionMode?.claudeSettingsBypass(argv, cwd) ?? "unread",
     };
     if (binding === undefined && switches === undefined) return undefined;
+    const muse = this.museProofOptions().museProof;
     return new RestartSweep({
+      ...(muse?.back === undefined ? {} : { muse: {
+        backProcess: (info) => museBackProcess(info, { onDiagnostic: this.onDiagnostic }),
+        held: muse.held,
+      } }),
       ...(binding === undefined ? {} : { gate: new HerdrRestoreGate(() => binding, daemonHerdrConfigLocator(daemonClient, nodeId)) }),
       ...(switches === undefined ? {} : { switches }),
       gatewaysMoving: () => this.gatewaysMoving(),
@@ -2106,11 +2120,12 @@ export class FleetConnector {
   }
 
   private museProofOptions(): Pick<ActionExecutorOptions, "museProof"> {
-    if (process.platform !== "darwin") return {};
-    const held = { conversations: museConversations(), onDiagnostic: this.onDiagnostic };
+    if (this.options.museSessions === undefined) return {};
+    const held = { conversations: museConversations(), includeDescendants: true, onDiagnostic: this.onDiagnostic };
     const running = { onDiagnostic: this.onDiagnostic };
     return { museProof: {
       held: async (conversation) => await readLockHeld(conversation, held),
+      back: (info, endpoint, timeoutMs, signal) => museBack(info, { ...(endpoint === undefined ? {} : { endpoint }), timeoutMs, signal, onDiagnostic: this.onDiagnostic }),
       paneRuns: async (processInfo) => await readPaneRunsMuse(processInfo, async () => this.options.processTable === undefined
         ? { kind: "failed", reason: "spawn", detail: "no process table on this machine", durationMs: 0 }
         : await this.readPosixPaneTable(this.options.processTable), running),
@@ -2436,11 +2451,12 @@ export class FleetConnector {
       ...museReadHello(this.options),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
-    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined
+    const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals, museSwitch } = this.actionExecutor === undefined
       ? {
         reviewRoundWrite: false,
         reviewRoundCheckpoint: false,
         terminals: {},
+        museSwitch: {},
         capabilities: hasConfiguredRoot ? ["directory.list", "directory.resolve"] as const : [],
         supportsManagedStarts: false,
         sourceHold: {},
@@ -2498,6 +2514,7 @@ export class FleetConnector {
       ...this.commandProofHello(),
       ...bypass,
       ...resume,
+      ...museSwitch,
       ...launchModels,
       ...launchStatus,
       ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const, clearLine: true as const } : {}),
@@ -2703,6 +2720,18 @@ export class FleetConnector {
     }
   }
 
+  private heldConversations() {
+    const counts = this.goneCounts;
+    const held = () => new Map([...this.geminiSessions?.heldNow() ?? [], ...this.museSync?.heldNow() ?? []]);
+    return { geminiHeld: held(), geminiHeldNow: () => this.goneCounts === counts ? held() : undefined };
+  }
+
+  private rotationReading({ tuple, launchTerminalId, launchProcess, fromTuple }: SessionRotation) {
+    if (tuple.agent === "muse") return () => this.museSync?.lastHeld(launchTerminalId);
+    if (process.platform === "win32") return this.geminiSessions?.holdForRotation(launchTerminalId, launchProcess, fromTuple.value);
+    return () => this.geminiSessions?.lastHeld(launchTerminalId);
+  }
+
   /** Only a fresh list passes its panes; a republished one changes no attached mark. */
   private stampIdentities(event: RawFeedEvent, panes?: readonly ListedPane[]): RawFeedEvent {
     const identities = this.options.agentIdentities;
@@ -2715,7 +2744,6 @@ export class FleetConnector {
     const generation = this.daemonGeneration;
     const run = this.restartSweep === undefined ? undefined : this.herdrRun;
     const counts = this.goneCounts;
-    const gemini = this.geminiSessions;
     if (panes !== undefined && generation !== undefined && event.event === "agent.list") {
       run?.observe(generation, panes, store.kind !== "ok" ? undefined
         : store.records.filter((record) => record.herdrSession === identities.port.herdrSession), event.agents);
@@ -2726,9 +2754,7 @@ export class FleetConnector {
       identities.port.herdrSession,
       (terminalId) => processes?.reader.readingFor(terminalId),
       panes === undefined ? undefined : { panes, run, counts, nowMs: (this.options.actionClock ?? monotonicNowMs)(),
-        ...(gemini === undefined ? {} : {
-          geminiHeld: gemini.heldNow(), geminiHeldNow: () => this.goneCounts === counts ? gemini.heldNow() : undefined,
-        }) },
+        ...this.heldConversations() },
       (terminalId, session) => this.geminiSessions?.allowsListedSession(terminalId, session) ?? true,
       this.options.museSessions !== undefined,
     );
@@ -2748,9 +2774,7 @@ export class FleetConnector {
     }
     if (stamped.sessionRotations.length > 0) {
       processes?.rotations.write(stamped.sessionRotations.map((rotation) => ({ ...rotation,
-        heldNow: process.platform === "win32"
-          ? this.geminiSessions?.holdForRotation(rotation.launchTerminalId, rotation.launchProcess, rotation.fromTuple.value) ?? (() => undefined)
-          : () => this.geminiSessions?.lastHeld(rotation.launchTerminalId),
+        heldNow: this.rotationReading(rotation) ?? (() => undefined),
       })));
     }
     // A process is called gone only on a fresh list whose own changes are in the store.

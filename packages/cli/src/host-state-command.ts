@@ -18,7 +18,7 @@ import { bootstrapPaths } from "./uninstall-layout.ts";
 import { windowsUserEnvironment } from "./windows-user-environment.ts";
 
 export const HOST_STATE_USAGE = [
-  "  cairn host-state save <new absolute folder>",
+  "  cairn host-state save <new absolute folder> [--for-update]",
   "  cairn host-state restore <saved folder> [--replace-changed]",
   "  --replace-changed: also puts back what was changed since the save, or since a restore stopped, and keeps each changed file beside the saved one.",
 ].join("\n");
@@ -30,7 +30,8 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
   let exitCode = 1;
   try {
     const [action, folder, option] = args, replaceChanged = action === "restore" && option === "--replace-changed";
-    if (args.length !== (replaceChanged ? 3 : 2) || folder === undefined || (action !== "save" && action !== "restore")) {
+    const forUpdate = action === "save" && option === "--for-update";
+    if (args.length !== (replaceChanged || forUpdate ? 3 : 2) || folder === undefined || (action !== "save" && action !== "restore")) {
       context.warn(HOST_STATE_USAGE);
       return exitCode = 64;
     }
@@ -41,7 +42,7 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
       return exitCode = await installWait(context, "putting the host's state back", admissionClock, () => restoreHostState({ ...host, machine }, folder, replaceChanged));
     }
     const config = await loadConfig({ environment: context.environment });
-    const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context) };
+    const saving = { ...host, machine: { nodeId: config.daemon.nodeId, computer }, paths: hostStatePaths(config, context), forUpdate };
     return exitCode = await installWait(context, "saving the host's state", admissionClock, () => saveHostState(saving, folder));
   } catch (error) {
     context.warn(error instanceof Error ? error.message : String(error));

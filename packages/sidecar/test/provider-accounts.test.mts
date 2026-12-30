@@ -240,9 +240,17 @@ void test("the host sends a Gemini key only to a gateway that offers it, with de
   const canary = ["AIzaSy", "Canary-Zq9vKx", "Wm4tRcJd2wXeHs8"].join("");
   const sent: unknown[] = [];
   let settlement: object = { outcome: "unknown" };
+  let liveAtSend = true;
   const dispatch = (capabilities: readonly string[], debug = false, balancers = ["gemini"]) => createProviderKeysDispatch({
     relay: { gatewayNodeId: "gateway-node", balancers } as never, debugEnabled: () => debug,
-    authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "sent", settled: Promise.resolve({ settlement }) }; } }) as never,
+    authority: () => ({ dispatch: (...args: unknown[]) => {
+      const options = args[4] as { restartOperatorCurrent?: () => boolean };
+      if (options.restartOperatorCurrent?.() === false) {
+        return { kind: "sent", settled: Promise.resolve({ settlement: { outcome: "refused", cause: "operator-session-required" } }) };
+      }
+      sent.push(args[3]);
+      return { kind: "sent", settled: Promise.resolve({ settlement }) };
+    } }) as never,
     uplink: () => ({ actionCapabilitiesFor: () => capabilities as never }),
   });
   const add = { balancer: "gemini", op: "add", key: canary } as const;
@@ -253,6 +261,11 @@ void test("the host sends a Gemini key only to a gateway that offers it, with de
   assert.deepEqual(await dispatch(["pane.read"])(add, () => true), reason("unsupported"));
   assert.deepEqual(await dispatch([])(add, () => true), reason("unreachable"));
   assert.equal(await dispatch(offers)(add, () => false), undefined);
+  assert.equal(await dispatch(offers)(add, () => {
+    const live = liveAtSend;
+    liveAtSend = false;
+    return live;
+  }), undefined);
   assert.deepEqual(sent, []);
   assert.deepEqual(await dispatch(offers)(add, () => true), { status: "unconfirmed" });
   settlement = { outcome: "ok", result: { status: "added", fingerprint: canary } };
@@ -368,7 +381,11 @@ async function movingHost(context: TestContext, settlement: () => object = () =>
   const sent: unknown[] = [];
   const wiring = {
     pause, relay: { gatewayNodeId: "gateway-node", balancers: ["codex", "claude", "gemini"] } as never, debugEnabled: () => false,
-    authority: () => ({ dispatch: (...args: unknown[]) => { sent.push(args[3]); return { kind: "sent", settled: Promise.resolve({ settlement: settlement() }) }; } }) as never,
+    authority: () => ({ dispatch: (...args: unknown[]) => {
+      sent.push(args[3]);
+      (args[4] as { onSent?: (id: string) => void }).onSent?.("fixture-send");
+      return { kind: "sent", settled: Promise.resolve({ settlement: settlement() }) };
+    } }) as never,
     uplink: () => ({ takesGoogleSignIn: () => true, actionCapabilitiesFor: () => ["balancer.accounts", "balancer.providerKeys", "balancer.gatewayEndpoints"] as never }),
   };
   const accounts = createProviderAccountsDispatch({ ...wiring, usage: undefined, onAccountsAdded: () => undefined });
@@ -451,6 +468,22 @@ void test("an ok does not end a hold: a write sent before the move is waited for
   await write;
   assert.deepEqual(await pause.state(), { state: "waiting", waitingOn: ["accounts"] });
   clock.now += 46_000;
+  assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
+});
+
+void test("a provider key refused before send leaves no gateway move hold", async context => {
+  const { clock, pause, move } = await movingHost(context);
+  clock.now = 100_000;
+  const dispatch = createProviderKeysDispatch({
+    pause, relay: { gatewayNodeId: "gateway-node", balancers: ["gemini"] } as never,
+    debugEnabled: () => false,
+    authority: () => ({ dispatch: () => ({ kind: "dispatched", settled: Promise.resolve({
+      settlement: { outcome: "refused", cause: "operator-session-required" },
+    }) }) }) as never,
+    uplink: () => ({ actionCapabilitiesFor: () => ["balancer.providerKeys"] as never }),
+  });
+  assert.equal(await dispatch({ balancer: "codex", op: "remove", name: "work" }, () => true), undefined);
+  await move("this");
   assert.deepEqual(await pause.state(), { state: "reached", waitingOn: [] });
 });
 

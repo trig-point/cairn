@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import { readFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -29,6 +29,12 @@ import { settle } from "./support/settle.mts";
 const capturedSessionRead = JSON.parse(
   readFileSync(new URL("./fixtures/muse-session-read.json", import.meta.url), "utf8"),
 ) as Record<string, unknown> & { session: Record<string, unknown> };
+const capturedSessionRename = JSON.parse(
+  readFileSync(new URL("./fixtures/muse-session-rename.json", import.meta.url), "utf8"),
+) as { jsonrpc: string; result: { commandId: string; status: string; name: string } };
+assert.equal(typeof capturedSessionRename.result.commandId, "string");
+assert.equal(capturedSessionRename.result.status, "accepted");
+assert.equal(typeof capturedSessionRename.result.name, "string");
 
 const SESSION_ID = "01a1355c-5afa-70a9-812b-2e226140e871";
 const CAIRN_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -47,6 +53,13 @@ class FakeServeChild extends EventEmitter {
   public exitOnSessionStart = false;
   public splitUtf8 = false;
   public afterInitializeReply: (() => void) | undefined;
+  public renameStatus = "accepted";
+  public renameErrorCode: number | undefined;
+  public renameGate: Promise<void> | undefined;
+  public onRename: (() => void) | undefined;
+  public onStart: (() => void) | undefined;
+  public neverRename = false;
+  public sessionStore: Map<string, boolean> | undefined;
   public readonly sessions = new Set<string>();
   readonly #mode: ReplyMode;
   #buffer = "";
@@ -71,7 +84,7 @@ class FakeServeChild extends EventEmitter {
     this.requests.push({ method, params: request.params as Record<string, unknown> | undefined });
     if (this.#mode === "never" || this.#mode === "spawn-error" || request.id === undefined) return;
     if (method === "initialize") {
-      this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { serverInfo: { name: "muse", version: "1.4.7" } } })}\n`);
+      this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { serverInfo: { name: "muse", version: "1.5.5" } } })}\n`);
       this.afterInitializeReply?.();
       return;
     }
@@ -84,7 +97,20 @@ class FakeServeChild extends EventEmitter {
       return;
     }
     const params = request.params as Record<string, unknown>;
-    if (method === "session/start" && typeof params.sessionId === "string") this.sessions.add(params.sessionId);
+    if (method === "session/start" && typeof params.sessionId === "string") {
+      this.onStart?.();
+      this.sessions.add(params.sessionId);
+      if (this.sessionStore !== undefined) {
+        for (const [sessionId, named] of this.sessionStore) {
+          if (!named) this.sessionStore.delete(sessionId);
+        }
+        this.sessionStore.set(params.sessionId, false);
+      }
+    }
+    if (method === "session/rename") {
+      this.#rename(request, params);
+      return;
+    }
     const reply = `${JSON.stringify({
       jsonrpc: "2.0",
       id: request.id,
@@ -98,6 +124,25 @@ class FakeServeChild extends EventEmitter {
     const splitAt = bytes.indexOf(0xc3) + 1;
     this.stdout.write(bytes.subarray(0, splitAt));
     queueMicrotask(() => this.stdout.write(bytes.subarray(splitAt)));
+  }
+
+  #rename(request: Record<string, unknown>, params: Record<string, unknown>): void {
+    this.onRename?.();
+    if (this.neverRename) return;
+    const answer = () => {
+      const missing = this.sessionStore !== undefined && !this.sessionStore.has(String(params.sessionId));
+      const code = this.renameErrorCode ?? (missing ? -32000 : undefined);
+      if (code !== undefined) {
+        this.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code, message: "rename failed" } })}\n`);
+        return;
+      }
+      if (this.sessionStore !== undefined) this.sessionStore.set(String(params.sessionId), true);
+      this.stdout.write(`${JSON.stringify({ ...capturedSessionRename, id: request.id, result: {
+        ...capturedSessionRename.result, commandId: params.commandId, status: this.renameStatus, name: params.name,
+      } })}\n`);
+    };
+    if (this.renameGate === undefined) answer();
+    else void this.renameGate.then(answer);
   }
 
   public kill(signal?: string): boolean {
@@ -165,6 +210,207 @@ void test("a muse session id the connector mints is a lowercase UUIDv7", () => {
   assert.match(minted, /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
 });
 
+void test("a new Muse session receives a durable unique name before its host exits", async () => {
+  const { child, client } = serveHarness();
+  const opened = await openMuseSession(openOptions(client));
+  const rename = child.requests.find((request) => request.method === "session/rename");
+  assert.equal(opened.sessionId, SESSION_ID);
+  assert.equal(rename?.params?.sessionId, SESSION_ID);
+  assert.equal(rename?.params?.name, SESSION_ID);
+  assert.match(String(rename?.params?.commandId), /^[0-9a-f-]{36}$/u);
+});
+
+void test("a Muse session is refused when its durable name is not accepted", async () => {
+  const { child, client } = serveHarness();
+  child.renameStatus = "rejected";
+  await assert.rejects(openMuseSession(openOptions(client)),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "rpc-error");
+  assert.ok(child.killed.length > 0 || child.stdin.writableEnded);
+});
+
+void test("concurrent Muse creates keep both sessions until each host exits", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const first = serveHarness();
+  const second = serveHarness();
+  const third = serveHarness();
+  const sessions = new Map<string, boolean>();
+  first.child.sessionStore = sessions;
+  second.child.sessionStore = sessions;
+  third.child.sessionStore = sessions;
+  const starts: string[] = [];
+  second.child.onStart = () => starts.push("second");
+  third.child.onStart = () => starts.push("third");
+  const rename = Promise.withResolvers<void>();
+  first.child.renameGate = rename.promise;
+  first.child.exitOnKill = false;
+  const nextId = "01a1355c-5afa-70a9-812b-2e226140e872";
+  const lastId = "01a1355c-5afa-70a9-812b-2e226140e873";
+  const firstOpening = openMuseSession(openOptions(first.client));
+  await settle();
+  assert.ok(first.child.requests.some((request) => request.method === "session/rename"));
+  const secondOpening = openMuseSession(openOptions(second.client, { newSessionId: () => nextId }));
+  const thirdOpening = openMuseSession(openOptions(third.client, { newSessionId: () => lastId }));
+  const outcomes = Promise.allSettled([firstOpening, secondOpening, thirdOpening]);
+  await settle();
+  const startedBeforeRename = second.child.requests.some((request) => request.method === "session/start");
+  rename.resolve();
+  await settle();
+  const startedBeforeExit = second.child.requests.some((request) => request.method === "session/start");
+  first.child.exit();
+  const results = await outcomes;
+  assert.equal(startedBeforeRename, false);
+  assert.equal(startedBeforeExit, false);
+  assert.deepEqual(results.map((result) => result.status), ["fulfilled", "fulfilled", "fulfilled"]);
+  assert.deepEqual(starts, ["second", "third"]);
+  assert.deepEqual([...sessions], [[SESSION_ID, true], [nextId, true], [lastId, true]]);
+});
+
+void test("an older Muse without session rename keeps the created session and records a diagnostic", async () => {
+  const { child, client } = serveHarness();
+  child.renameErrorCode = -32601;
+  const diagnostics: string[] = [];
+  const opened = await openMuseSession(openOptions(client, { onDiagnostic: (message: string) => diagnostics.push(message) }));
+  assert.equal(opened.sessionId, SESSION_ID);
+  assert.ok(diagnostics.some((message) => message.includes("session/rename")));
+  assert.ok(child.killed.length > 0);
+});
+
+void test("a Muse rename RPC error refuses the create and releases the next launch", async () => {
+  const first = serveHarness();
+  first.child.renameErrorCode = -32000;
+  const second = serveHarness();
+  await assert.rejects(openMuseSession(openOptions(first.client)),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "rpc-error" && error.rpcCode === -32000);
+  assert.ok(first.child.killed.length > 0);
+  assert.equal((await openMuseSession(openOptions(second.client))).sessionId, SESSION_ID);
+});
+
+void test("a Muse rename deadline stops the host and releases the next launch", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = serveHarness();
+  first.child.neverRename = true;
+  const opening = openMuseSession(openOptions(first.client, { remainingMs: () => 1_000 }));
+  const refused = assert.rejects(opening, (error: unknown) => error instanceof MuseSessionError && error.reason === "deadline");
+  await settle();
+  assert.ok(first.child.requests.some((request) => request.method === "session/rename"));
+  context.mock.timers.tick(1_000);
+  await refused;
+  assert.ok(first.child.killed.length > 0);
+  const second = serveHarness();
+  assert.equal((await openMuseSession(openOptions(second.client))).sessionId, SESSION_ID);
+});
+
+void test("an abort after Muse session start stops the host and releases the next launch", async () => {
+  const first = serveHarness();
+  const controller = new AbortController();
+  first.child.onRename = () => controller.abort();
+  await assert.rejects(openMuseSession(openOptions(first.client, { signal: controller.signal })),
+    (error: unknown) => error instanceof MuseSessionError && error.reason === "cancelled");
+  assert.ok(first.child.requests.some((request) => request.method === "session/start"));
+  assert.ok(first.child.killed.length > 0);
+  const second = serveHarness();
+  assert.equal((await openMuseSession(openOptions(second.client))).sessionId, SESSION_ID);
+});
+
+void test("an aborted queued Muse create leaves the next waiter able to start", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const first = serveHarness();
+  const held = Promise.withResolvers<void>();
+  first.child.renameGate = held.promise;
+  const opening = openMuseSession(openOptions(first.client));
+  await settle();
+  const second = serveHarness();
+  const controller = new AbortController();
+  const waiting = openMuseSession(openOptions(second.client, { signal: controller.signal }));
+  const refused = assert.rejects(waiting, (error: unknown) => error instanceof MuseSessionError && error.reason === "cancelled");
+  controller.abort();
+  await refused;
+  assert.equal(second.child.requests.length, 0);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  const third = serveHarness();
+  const following = openMuseSession(openOptions(third.client));
+  held.resolve();
+  await opening;
+  assert.equal((await following).sessionId, SESSION_ID);
+});
+
+void test("a queued Muse create expires on its own deadline and leaves the next waiter able to start", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const first = serveHarness();
+  const held = Promise.withResolvers<void>();
+  first.child.renameGate = held.promise;
+  const opening = openMuseSession(openOptions(first.client));
+  await settle();
+  const second = serveHarness();
+  const controller = new AbortController();
+  const waiting = openMuseSession(openOptions(second.client, { signal: controller.signal, remainingMs: () => 1_000 }));
+  const refused = assert.rejects(waiting, (error: unknown) => error instanceof MuseSessionError && error.reason === "deadline");
+  await settle();
+  context.mock.timers.tick(1_000);
+  await refused;
+  assert.equal(second.child.requests.length, 0);
+  assert.equal(getEventListeners(controller.signal, "abort").length, 0);
+  const third = serveHarness();
+  const following = openMuseSession(openOptions(third.client));
+  held.resolve();
+  await opening;
+  assert.equal((await following).sessionId, SESSION_ID);
+});
+
+void test("a Muse create cancelled while its host exits refuses and releases the queue", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const first = serveHarness();
+  first.child.exitOnKill = false;
+  const controller = new AbortController();
+  const opening = openMuseSession(openOptions(first.client, { signal: controller.signal }));
+  const refused = assert.rejects(opening, (error: unknown) => error instanceof MuseSessionError && error.reason === "cancelled");
+  await settle();
+  assert.deepEqual(first.child.killed, ["SIGTERM"]);
+  const next = serveHarness();
+  const following = openMuseSession(openOptions(next.client));
+  controller.abort();
+  first.child.exit();
+  await refused;
+  assert.equal((await following).sessionId, SESSION_ID);
+});
+
+void test("a Muse create whose deadline expires while its host exits refuses and releases the queue", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const first = serveHarness();
+  first.child.exitOnKill = false;
+  let remaining = 5_000;
+  const opening = openMuseSession(openOptions(first.client, { remainingMs: () => remaining }));
+  const refused = assert.rejects(opening, (error: unknown) => error instanceof MuseSessionError && error.reason === "deadline");
+  await settle();
+  assert.deepEqual(first.child.killed, ["SIGTERM"]);
+  const next = serveHarness();
+  const following = openMuseSession(openOptions(next.client));
+  remaining = 0;
+  first.child.exit();
+  await refused;
+  assert.equal((await following).sessionId, SESSION_ID);
+});
+
+void test("a queued Muse deadline read that throws rejects and releases the next waiter", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const first = serveHarness();
+  first.child.exitOnKill = false;
+  const opening = openMuseSession(openOptions(first.client));
+  await settle();
+  assert.deepEqual(first.child.killed, ["SIGTERM"]);
+  const second = serveHarness();
+  const failure = new Error("deadline read failed");
+  let reads = 0;
+  const waiting = openMuseSession(openOptions(second.client, { remainingMs: () => {
+    reads += 1;
+    if (reads > 1) throw failure;
+    return 5_000;
+  } }));
+  const refused = assert.rejects(waiting, (error: unknown) => error === failure);
+  const third = serveHarness();
+  const following = openMuseSession(openOptions(third.client));
+  first.child.exit();
+  await opening;
+  await refused;
+  assert.equal(second.child.requests.length, 0);
+  assert.equal((await following).sessionId, SESSION_ID);
+});
+
 void test("session create initializes, starts with the minted id, and the child has exited before it returns", async () => {
   const { child, client } = serveHarness();
   child.exitOnKill = false;
@@ -178,7 +424,7 @@ void test("session create initializes, starts with the minted id, and the child 
   });
   await settle();
   assert.equal(returned, false, "the create waits for its serve child to exit");
-  assert.deepEqual(child.requests.map((request) => request.method), ["initialize", "initialized", "session/start"]);
+  assert.deepEqual(child.requests.map((request) => request.method), ["initialize", "initialized", "session/start", "session/rename"]);
   const startParams = child.requests[2]?.params ?? {};
   assert.equal(startParams.sessionId, SESSION_ID);
   assert.equal(startParams.workspaceRoot, "/spawn/project");
@@ -223,7 +469,11 @@ void test("a serve error reply refuses the create and stops the child", async ()
 void test("a created session is not returned when the serve child's exit is never confirmed", async () => {
   const { client } = serveHarness();
   const unexited: MuseSessionServer = {
-    call: () => Promise.resolve({ session: { sessionId: SESSION_ID } }),
+    call: ({ method, params }) => {
+      if (method === "session/start") return Promise.resolve({ session: { sessionId: SESSION_ID } });
+      const rename = params as { commandId: string; name: string };
+      return Promise.resolve({ commandId: rename.commandId, name: rename.name, status: "accepted" });
+    },
     stopAndWaitForExit: () => Promise.resolve(false),
   };
   await assert.rejects(

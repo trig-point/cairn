@@ -133,3 +133,14 @@ void test("a hello says whether the connector reads Muse conversations, and abse
   };
   assert.deepEqual([said({ museRead: true }), said({ museRead: false }), said({})], [true, undefined, undefined]);
 });
+
+void test("Muse permission switching and reading are independent hello offers", () => {
+  const offers = (fields: Record<string, unknown>) => {
+    const frame = parseConnectorFrame(helloWith(fields));
+    assert.ok(frame.type === "connector.hello");
+    return [frame.museSwitch, frame.museRead];
+  };
+  assert.deepEqual(offers({ museSwitch: true }), [true, undefined]);
+  assert.deepEqual(offers({ museRead: true }), [undefined, true]);
+  assert.deepEqual(offers({ museSwitch: "true" }), [undefined, undefined]);
+});

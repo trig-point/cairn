@@ -101,7 +101,13 @@ function updateToRead(state: State, remembered: Update | undefined): Update | un
   return remembered ?? (deploy?.goDigest === undefined ? undefined : { digest: deploy.goDigest, release: deploy.release });
 }
 
-function judgeJournalUpdate(installing: Deploy, host: HostReading, seenUnreadable: boolean): Incident | "running" | "waiting" | "continue" | undefined {
+function waitingForJournalRecovery(host: HostReading, updateWindowLeft: boolean): boolean {
+  if (host.recoveryScheduled !== true || !updateWindowLeft) return false;
+  const age = Date.parse(host.hostNow ?? "") - Date.parse(host.journalMtime ?? "");
+  return !Number.isFinite(age) || age < JOURNAL_DEAD_AFTER_MS;
+}
+
+function judgeJournalUpdate(installing: Deploy, host: HostReading, seenUnreadable: boolean, updateWindowLeft: boolean): Incident | "running" | "waiting" | "continue" | undefined {
   const lost = (kind: string, what: string, noWayBack?: true): Incident =>
     ({ key: `${kind}:${String(installing.goDigest)}`, what, release: installing.release, ...(noWayBack ? { noWayBack } : {}) });
   const status = classifyJournal(host, host.taskState, host.resumeTaskState);
@@ -110,15 +116,15 @@ function judgeJournalUpdate(installing: Deploy, host: HostReading, seenUnreadabl
     return result(String(installing.goDigest), status.end, installing.release, status.end === "refused" ? true : undefined);
   }
   if (status.kind === "unreadable") {
-    if (host.taskState === "Running" || host.resumeTaskState === "Running") return "running";
-    return seenUnreadable ? lost("dead", `Cairn update journal is unreadable (${status.cause})`) : "running";
+    if (host.taskState === "Running" || host.resumeTaskState === "Running" || waitingForJournalRecovery(host, updateWindowLeft)) return "running";
+    return seenUnreadable ? lost("dead", `Cairn update journal is unreadable (${status.cause}). Automatic recovery could not verify the run`) : "running";
   }
   if (status.kind === "dead") {
     return status.beforeStop
-      ? lost("dead", "Cairn update died before it stopped anything; interrupted runs do not go on by themselves yet", true)
-      : lost("dead", `Cairn update died at ${status.step ?? "an unknown step"} without a result; interrupted runs do not go on by themselves yet`);
+      ? lost("dead", "Cairn update died before it stopped anything", true)
+      : lost("dead", `Cairn update died at ${status.step ?? "an unknown step"} without a result. Automatic recovery did not finish`);
   }
-  if (status.kind === "none" && host.claimed === true && isStopped(host.taskState) && host.resumeTaskState !== "Running") {
+  if (status.kind === "none" && host.claimed === true && isStopped(host.taskState) && host.resumeTaskState !== "Running" && host.recoveryScheduled !== true) {
     return lost("dead", "Cairn update runner died without a result");
   }
   if (status.kind === "interrupted") return status.beforeStop ? "waiting" : "running";
@@ -136,9 +142,10 @@ function judgeUpdate(installing: Deploy | undefined, updated: Update | undefined
     return updated && !isGood(outcome) ? result(updated.digest, outcome, updated.release, noWayBack) : undefined;
   }
   if (!installing) return undefined;
-  const fromJournal = judgeJournalUpdate(installing, host, seenUnreadable);
+  const updateWindowLeft = now - Date.parse(String(installing.startedAt)) - judgeWaitMs(host.wait, now) < UPDATE_WINDOW_MS;
+  const fromJournal = judgeJournalUpdate(installing, host, seenUnreadable, updateWindowLeft);
   if (fromJournal !== "continue" && fromJournal !== "running" && fromJournal !== "waiting") return fromJournal;
-  if (now - Date.parse(String(installing.startedAt)) - judgeWaitMs(host.wait, now) < UPDATE_WINDOW_MS) {
+  if (updateWindowLeft) {
     return fromJournal === "continue" ? (host.wait?.since === undefined ? "running" : "waiting") : fromJournal;
   }
   return { key: `unfinished:${String(installing.goDigest)}`, what: `Cairn update has not finished after ${String(Math.round(UPDATE_WINDOW_MS / 60_000))} min`, release: installing.release };

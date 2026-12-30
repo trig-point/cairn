@@ -1,7 +1,8 @@
 import { readFileSync, statSync } from "node:fs";
+import { mkdtemp, rename, rmdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import type { UpdateHold } from "./machine-update.ts";
@@ -15,7 +16,9 @@ import { isJournalName, isRunJournal, journalSeenAt, PROGRAM_RUN_SILENT_AFTER_MI
 export { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress,
   type ProgramRunProgress } from "./run-journal.ts";
 
-export type ProgramRun = RunJournal & { direction: "forward" | "back"; end: "completed" | "went-back" | null };
+export type ProgramRun = RunJournal & { direction: "forward" | "back"; end: "completed" | "went-back" | null; recordAt?: string;
+  agentsWithoutHandoff?: readonly { name: string; machine: string }[];
+  summary?: { awayMilliseconds?: number; connectedMachines?: number; oldCopyKept?: boolean; stoppedAtStep?: string } };
 export type ProgramRunReading = JournalReading<ProgramRun>;
 
 function isMoveJournal(run: RunJournal): run is ProgramRun {
@@ -242,6 +245,26 @@ export const showProgramRunAlive = (run: string, environment: ConfigEnvironment 
 export const programRunSeenAt = (run: string, environment: ConfigEnvironment = process.env) => journalSeenAt(resolveProgramRunPath(run, environment));
 
 export const removeProgramRun = (run: string, environment: ConfigEnvironment = process.env): Promise<boolean> => removeHostFile(resolveProgramRunPath(run, environment));
+
+/** The caller holds the run lock and has confirmed the journal is unreadable. */
+export async function archiveDamagedProgramRun(run: string, environment: ConfigEnvironment): Promise<string | undefined> {
+  const path = resolveProgramRunPath(run, environment);
+  let folder: string | undefined;
+  try {
+    folder = await mkdtemp(`${path}.damaged-`);
+    const saved = join(folder, basename(path));
+    await rename(path, saved);
+    return saved;
+  } catch (error) {
+    if (folder !== undefined) await rmdir(folder).catch((cleanupError: unknown) => {
+      if ((cleanupError as NodeJS.ErrnoException).code !== "ENOENT") {
+        throw new AggregateError([error, cleanupError], `Can't remove the empty journal archive at ${folder}.`, { cause: error });
+      }
+    });
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  }
+}
 
 /** Writes the journal of a new run with every step waiting. An open or unreadable run of the same kind refuses it. */
 export async function openProgramRun(request: Readonly<{ run: string; id: string; steps: readonly string[] }>, environment: ConfigEnvironment = process.env,

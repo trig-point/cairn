@@ -112,10 +112,14 @@ export async function readHostFile<Value>(path: string, schema: z.ZodType<Value>
   throw new UnreadableHostFile(path, cause);
 }
 
-async function configuredNodeId(environment: ConfigEnvironment): Promise<string> {
+export async function configuredNodeId(environment: ConfigEnvironment): Promise<string> {
+  return (await readRecordConfig(environment, z.object({ daemon: z.object({ nodeId: machineSchema }) }))).daemon.nodeId;
+}
+
+async function readRecordConfig<Value>(environment: ConfigEnvironment, schema: z.ZodType<Value>): Promise<Value> {
   const path = resolveConfigFilePath(environment);
   try {
-    return z.object({ daemon: z.object({ nodeId: machineSchema }) }).parse(JSON.parse(await readFile(path, "utf8"))).daemon.nodeId;
+    return schema.parse(JSON.parse(await readFile(path, "utf8")));
   } catch (error) { throw new UnreadableHostFile(path, error); }
 }
 
@@ -357,8 +361,12 @@ export async function readKnownRoles(statePath: string) {
  * host's own record means that the host was restored from an old copy. `statePath` is the fleet state file, whose place
  * the Cairn config can set.
  */
-export async function readMoveRefusal(role: RoleNumber["role"], statePath: string, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
+export async function readMoveRefusal(role: RoleNumber["role"], statePath: string | undefined, environment: ConfigEnvironment = process.env): Promise<string | undefined> {
   try {
+    if (statePath === undefined) {
+      const config = await readRecordConfig(environment, z.object({ sidecar: z.object({ fleet: z.object({ statePath: z.string().optional() }).optional() }).optional() }));
+      statePath = resolveFleetStatePath(config.sidecar?.fleet?.statePath, withSystemHome(environment));
+    }
     const own = await readAnnouncedRole(role, environment);
     const known = (await readKnownRoles(statePath)).flatMap(({ nodeId, roles = [] }) => roles.filter((one) => one.role === role).map((one) => ({ ...one, nodeId })));
     const ahead = known.sort((one, other) => other.number - one.number).find((one) => ["newer", "same-number"].includes(compareRoleNumber(own, one)));
@@ -461,12 +469,15 @@ export async function recordOpenMove(move: OpenMove, environment: ConfigEnvironm
 const OUTCOME_BEFORE = { started: "open", done: "started", "went-back": "open" } as const;
 
 /** Changes what became of a move. Repeating an outcome changes nothing. */
-export async function recordMoveOutcome({ role, number }: Pick<HostRecordEntry, "role" | "number">, outcome: keyof typeof OUTCOME_BEFORE,
+export async function recordMoveOutcome({ role, number, expectedAt }: MoveReference & { expectedAt?: string }, outcome: keyof typeof OUTCOME_BEFORE,
   environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<void> {
   const { recordPath } = resolveHostRecordPaths(environment);
   const record = await readHostFile(recordPath, recordSchema);
   const entry = record?.entries.find((candidate) => candidate.role === role && candidate.number === number);
   if (record === undefined || entry === undefined) throw new Error(`No ${role} entry has number ${number}.`);
+  if (expectedAt !== undefined && (entry.at !== expectedAt || record.entries.findLast(candidate => candidate.role === role) !== entry)) {
+    throw new Error(`The host record changed. Check the current ${role} move.`);
+  }
   if (entry.outcome === outcome) return confirmConfigFileSurvives(recordPath, operations);
   if (entry.outcome !== OUTCOME_BEFORE[outcome]) throw new Error(`The ${role} move ${number} is ${entry.outcome}, so it can't become ${outcome}.`);
   await saveEntries(recordPath, record, record.entries.map((candidate) => candidate === entry ? withOutcome(entry, outcome) : candidate), { flushFolder: true }, operations);
@@ -479,6 +490,31 @@ const mayBecome = (from: Outcome, to: Outcome): boolean => from === to || (to !=
 /** After a restore a number can be given twice, so a number alone doesn't name a move. */
 export const isSameMove = (one: Omit<HostRecordEntry, "outcome">, other: Omit<HostRecordEntry, "outcome">) =>
   one.role === other.role && one.number === other.number && one.machine === other.machine && one.previousMachine === other.previousMachine && one.at === other.at;
+
+export function moveRecordHolder(move: HostRecordEntry, entries: readonly HostRecordEntry[]): string | null {
+  if (move.role === "host") return move.previousMachine;
+  const host = entries.findLast(({ role, outcome }) => role === "host" && outcome !== "went-back");
+  return host?.outcome === "done" ? host.machine : null;
+}
+
+/** A confirmed loss requires a higher number because the destination may already hold the started entry. */
+export async function recordLostMove(expected: HostRecordEntry, environment: ConfigEnvironment, operations?: ConfigWriteOperations): Promise<HostRecordEntry> {
+  const nodeId = await configuredNodeId(environment);
+  const { recordPath } = resolveHostRecordPaths(environment);
+  const record = await readHostFile(recordPath, recordSchema);
+  const entry = record?.entries.findLast(({ role }) => role === expected.role);
+  if (record === undefined || entry === undefined || entry.outcome !== "started" || !isSameMove(entry, expected)) {
+    throw new Error("The started move changed. Check cairn role-move status again.");
+  }
+  if (entry.previousMachine === null || entry.previousMachine === entry.machine || moveRecordHolder(entry, record.entries) !== nodeId) {
+    throw new Error("The machine that holds the record must recover this move.");
+  }
+  const restored: HostRecordEntry = { role: entry.role, number: entry.number + 1, machine: entry.previousMachine, previousMachine: entry.machine,
+    at: new Date().toISOString(), by: userInfo().username, how: "terminal", outcome: "done" };
+  const entries = record.entries.map(candidate => candidate === entry ? withOutcome(entry, "done") : candidate);
+  await saveEntries(recordPath, record, [...entries, restored], { flushFolder: true }, operations);
+  return restored;
+}
 
 /** Ends this machine's running move as the host says it ended. Returns whether the record changed: only the same move, and never backwards. */
 export async function endRunningMove({ role, number, machine, at, outcome }: EndedMove, environment: ConfigEnvironment = process.env, operations?: ConfigWriteOperations): Promise<boolean> {

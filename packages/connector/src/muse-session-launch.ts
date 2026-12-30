@@ -9,7 +9,7 @@ import { JsonlFileReaderError, openRegularJsonlFile, readJsonlBackwards, type Js
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DATE_FOLDER_PATTERN = /^\d{2,4}$/u;
 
-export type MuseSessionLaunchTarget = Readonly<{ sessionId: string }>;
+export type MuseSessionLaunchTarget = Readonly<{ sessionId: string; sinceMs?: number; currentResume?: true }>;
 
 /** `effortUnnamed`: the newest change names a tier no launch can carry, so no older effort stands in. */
 export type MuseRecordedLaunch = SettingsLaunch & Readonly<{ effortUnnamed?: true }>;
@@ -83,7 +83,7 @@ export async function readMuseSessionVersion(
 }
 
 /** `cutOff`: the time limit ended this reading with older records still unread. */
-export type MuseSessionReading = MuseRecordedLaunch & Readonly<{ mode?: MuseRecordedMode; cutOff?: true }>;
+export type MuseSessionReading = MuseRecordedLaunch & Readonly<{ mode?: MuseRecordedMode; cutOff?: true; missing?: true }>;
 
 /** `unread`: the newest permission record lacks a field, so no older one stands in. */
 type MuseRecordedMode = "bypass" | "default" | "unread";
@@ -110,7 +110,12 @@ export function museSessionLaunchReader(options: Readonly<{ museHome: string; li
   const sessions = new Map<string, Progress>();
   return async (target) => {
     const filePath = await sessionFilePath(target, options.museHome);
-    if (filePath === undefined) return {};
+    if (filePath === undefined) return options.seeks === "mode" ? { missing: true } : {};
+    if (target.sinceMs !== undefined && options.seeks === "mode") {
+      const scan: Scan = { fold: museLaunchFold(target.sinceMs, "mode", target.currentResume), floor: 0, end: 0 };
+      return await readOlder(scan, filePath, options.museHome, target.sessionId, options.limit())
+        ? scan.fold.launch() : { cutOff: true };
+    }
     const { size } = await stat(filePath);
     let progress = sessions.get(filePath);
     if (progress === undefined || size < progress.end) {
@@ -168,20 +173,28 @@ function newerOver(older: MuseSessionReading, newer: MuseSessionReading): MuseSe
   };
 }
 
+function recordedAtMs(record: Record<string, unknown>): number | undefined {
+  const { recorded_at: micros } = record;
+  return typeof micros === "number" && Number.isFinite(micros) ? micros / 1000 : undefined;
+}
+
 /**
  * Takes a session file's lines newest first; `take` answers true once nothing older matters.
  * A record from before `sinceMs` is already in the launch's own values and is passed over.
+ * Switch confirmation also stops at the latest resume because another process can start in the same second.
  */
-export function museLaunchFold(sinceMs?: number, seeks: MuseSought = "launch"): Readonly<{
+export function museLaunchFold(sinceMs?: number, seeks: MuseSought = "launch", currentResume = false): Readonly<{
   take(line: Record<string, unknown> | undefined): boolean;
   launch(): MuseSessionReading;
 }> {
   let mode: MuseRecordedMode | undefined;
+  let resumed = false;
   let model: string | undefined;
   let effort: AgentEffortLevel | undefined;
   let effortUnnamed = false;
   let modelSettled = false;
   let effortSettled = false;
+  const settled = () => seeks === "mode" ? !currentResume && mode !== undefined : modelSettled && effortSettled;
   return {
     take(line) {
       if (line === undefined) {
@@ -190,8 +203,12 @@ export function museLaunchFold(sinceMs?: number, seeks: MuseSought = "launch"): 
         return true;
       }
       for (const record of recordsIn(line)) {
-        // `recorded_at` is in microseconds.
-        if (sinceMs !== undefined && typeof record.recorded_at === "number" && record.recorded_at / 1000 < sinceMs) continue;
+        const at = recordedAtMs(record) ?? -Infinity;
+        if (currentResume && record.payload_type === "session.resumed") {
+          resumed = at >= (sinceMs ?? Infinity);
+          return true;
+        }
+        if (sinceMs !== undefined && at < sinceMs) continue;
         const facts = recordOf(recordOf(record.payload)?.record);
         if (!modelSettled && record.payload_type === "runtime.session.metadata") {
           model = plausibleModel(facts?.model_id);
@@ -205,13 +222,13 @@ export function museLaunchFold(sinceMs?: number, seeks: MuseSought = "launch"): 
           mode = recordedMode(recordOf(recordOf(record.payload)?.resolved_snapshot));
         }
       }
-      return seeks === "mode" ? mode !== undefined : modelSettled && effortSettled;
+      return settled();
     },
     launch: () => ({
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(effortUnnamed ? { effortUnnamed: true as const } : {}),
-      ...(mode === undefined ? {} : { mode }),
+      ...(mode === undefined || (currentResume && !resumed) ? {} : { mode }),
     }),
   };
 }

@@ -295,6 +295,10 @@
     "count": 8,
     "reason": "measured when this guard was added; not reduced yet"
   },
+  "packages/host-service/test/running-install.test.mts": {
+    "count": 6,
+    "reason": "CAI-7339 Windows update child relay test runs recoverable deploy twice (stdout JSON and stderr diagnostic), three PowerShell calls each (create job, launch child, count active)"
+  },
   "packages/host-service/test/windows-atomic-guardian-cleanup.test.mts": {
     "count": 3,
     "reason": "measured when this guard was added; not reduced yet"

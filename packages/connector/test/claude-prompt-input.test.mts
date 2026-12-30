@@ -412,6 +412,16 @@ void test("promptStandsInLine rejects trailing-suffix matches and embedded Codex
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars] extra", RULE].join("\n"), fiveK), "unclear");
 });
 
+void test("Gemini delivery recognizes a bordered strip through eight tasks and refuses nine", () => {
+  const source = sidecarPromptScreen("agy-task-strip-plain");
+  const task = "  ● [01:16:54] 8m timer running";
+  assert.ok(source.includes(task));
+  const withTasks = (count: number) => source.replace(task, Array<string>(count).fill(task).join("\n"))
+    .replace("1 task(s)", `${count} task(s)`);
+  assert.equal(readDeliveryScreen("gemini", withTasks(8)).state, "empty");
+  assert.equal(readDeliveryScreen("gemini", withTasks(9)).state, "unclear");
+});
+
 void test("agy's turn shows by its spinner, queued row or footer, over a task strip too", () => {
   const rule = "─".repeat(60);
   const screen = (above: string, footer: string, strip: readonly string[] = []) =>
@@ -469,6 +479,9 @@ void test("promptStandsInLine and readDeliveryScreen accept agy +lines and chars
   assert.deepEqual(readDeliveryScreen("gemini", multiLineScreen), { state: "draft", rows: ["[Pasted text #1 +27 lines]"] });
   assert.equal(promptStandsInLine("gemini", multiLineScreen, multiLine28), "held");
   assert.equal(promptStandsInLine("gemini", multiLineScreen, multiLine28Crlf), "held");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +28 lines]"), multiLine28), "held");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +28 lines]"), multiLine28Crlf), "held");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +29 lines]"), `${multiLine28}\n`), "held");
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #2 +1 line]"), "first line\nsecond line"), "held");
 
   const singleLine1105 = "a".repeat(1105);
@@ -484,7 +497,7 @@ void test("promptStandsInLine and readDeliveryScreen accept agy +lines and chars
 
   // Negative controls: wrong line count, wrong char count, or extra text around placeholder stays unclear.
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +26 lines]"), multiLine28), "unclear");
-  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +28 lines]"), multiLine28), "unclear");
+  assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +29 lines]"), multiLine28), "unclear");
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +0 lines]"), singleLine1105), "unclear");
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 +1 line]"), singleLine1105), "unclear");
   assert.equal(promptStandsInLine("gemini", agyBox("[Pasted text #1 1104 chars]"), singleLine1105), "unclear");

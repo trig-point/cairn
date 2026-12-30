@@ -2,12 +2,14 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
+import { resolveConfigFilePath, resolveFleetStatePath, resolveMachineReportsPath } from "@cairn/contract/config";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { readGatewayMoveRefusal, readHostStanding, readRecordEntries, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { endMoveByHand, openProgramRun, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
@@ -22,6 +24,7 @@ import { runRoleMoveCommand } from "../src/role-move-command.ts";
 
 const NOW = Date.parse("2027-01-15T18:30:00.000Z");
 const at = (secondsAgo: number) => new Date(NOW - secondsAgo * 1_000).toISOString();
+const hostRecovery = `host-7@${at(20)}`;
 const PLAN: MovePlan = { role: "gateways", from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The gateways"], away: { minutes: 5, measuredAt: at(60) }, copyCheckedAt: at(60),
   modelCalls: "stop", agents: [], leftovers: [], notReported: [], wayBack: "The old machine starts again.", waitsForWindowsSignIn: false, madeAt: at(60) };
 const MOVE = { role: "gateways", number: 7, machine: "new", previousMachine: "old", by: "operator", how: "button" } as const;
@@ -332,7 +335,7 @@ void test("role-move status names the step, what comes next and the reason, and 
   const [prepare, wait] = run.steps;
   await saveProgramRun({ ...run, steps: [{ ...prepare!, state: "begun", at: at(30), reason: "disk full" }, wait!] }, environment);
   assert.equal(await command("status"), 0);
-  assert.match(lines.join("\n"), /^gateways-7 goes on: prepare since Jan 15, 2027, .+\.\nNext: wait-for-yes\.\nReason: disk full\nTo end it: cairn role-move end$/u);
+  assert.match(lines.join("\n"), /^gateways-7 is open, no program behind it\.\ngateways-7 goes on: prepare since Jan 15, 2027, .+\.\nNext: wait-for-yes\.\nReason: disk full\nTo end it: cairn role-move end$/u);
   lines.length = 0;
   await saveProgramRun({ ...run, direction: "back", reason: "New has not reported.", end: "went-back" }, environment);
   assert.equal(await command("status"), 0);
@@ -345,15 +348,15 @@ void test("role-move status names the step, what comes next and the reason, and 
   await writeFile(journal, "{");
   await programSeen(31);
   assert.equal(await command("status"), 1);
-  assert.match(warnings[0]!, /^Can't read .*role-move\.json: /u);
-  assert.equal(warnings[1], "To remove it: cairn role-move end");
+  assert.match(warnings[0]!, /^Can't read .*role-move\.json since Jan 15, 2027, /u);
+  assert.equal(warnings[1], "To keep it under another name: cairn role-move end");
   await recordOpenMove(MOVE, environment);
   assert.equal(await command("status"), 1);
-  assert.equal(warnings[3], "Can't end it: moving gateways to new (number 7) is open.");
+  assert.match(warnings[3]!, /cairn role-move end --recover-open gateways-7@/u);
   lines.length = 0;
   await rm(journal);
   assert.equal(await command("status"), 0);
-  const alone = ["Moving gateways to new (number 7) is open. No steps are saved here.", endMoveByHand(environment)];
+  const alone = ["Moving gateways to new (number 7) is open. No move program journal here.", endMoveByHand(environment)];
   assert.deepEqual(lines, alone);
   // The journal of an earlier move that is over says nothing about this one.
   await saveProgramRun({ ...run, id: "gateways-6", end: "completed" }, environment);
@@ -365,6 +368,279 @@ void test("role-move status names the step, what comes next and the reason, and 
   warnings.length = 0;
   assert.equal(await command("status"), 1);
   assert.match(warnings[1], /^See https:.*troubleshooting\.md#no-move-can-start$/u);
+});
+
+async function damagedMove(context: TestContext, nodeId = "old") {
+  const made = await machine(context);
+  const { environment, journal } = made;
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId } }), { mode: 0o600 });
+  const move = { ...MOVE, role: "host" as const, at: at(20) };
+  await recordFirstHost("old", environment);
+  await recordOpenMove(move, environment);
+  await writeFile(journal, "{");
+  await made.programSeen(60);
+  return { ...made, move };
+}
+
+void test("end recovers a damaged open move on the record holder after a named confirmation", async (context) => {
+  const { command, environment, lines } = await damagedMove(context);
+  assert.equal(await command("end", "--recover-open", hostRecovery), 0);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "went-back");
+  assert.equal((await readHostStanding(environment)).kind, "host");
+  assert.match(lines.join("\n"), /Check that old is running.*Check new for an incomplete copy/us);
+});
+
+void test("end refuses a damaged open move on a machine that only has a copy", async (context) => {
+  const { command, environment, warnings } = await damagedMove(context, "new");
+  assert.equal(await command("end", "--recover-open", hostRecovery), 1);
+  assert.match(warnings.join("\n"), /Run .* on old/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
+});
+
+void test("end refuses a damaged started move because the destination may already run", async (context) => {
+  const { command, environment, move, warnings, journal } = await damagedMove(context);
+  await recordMoveOutcome(move, "started", environment);
+  assert.equal(await command("end", "--recover-open", hostRecovery), 1);
+  assert.match(warnings.join("\n"), /started.*new may already run/u);
+  assert.equal(await readFile(journal, "utf8"), "{");
+});
+
+for (const outcome of ["done", "went-back"] as const) {
+  void test(`end keeps a damaged journal for a move recorded as ${outcome}`, async (context) => {
+    const { command, environment, journal, move } = await damagedMove(context);
+    if (outcome === "done") await recordMoveOutcome(move, "started", environment);
+    await recordMoveOutcome(move, outcome, environment);
+    assert.equal(await command("end"), 0);
+    assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, outcome);
+    assert.equal(existsSync(journal), false);
+    const [archive] = (await readdir(dirname(journal))).filter(name => name.startsWith(`${basename(journal)}.damaged-`));
+    assert.ok(archive);
+    assert.equal(await readFile(join(dirname(journal), archive, basename(journal)), "utf8"), "{");
+  });
+}
+
+void test("end refuses if the move changes during the single confirmation", async (context) => {
+  const { environment, move, warnings, journal } = await damagedMove(context);
+  const prompts: string[] = [];
+  assert.equal(await runRoleMoveCommand(["end"], {
+    environment, now: () => NOW, print: () => undefined, warn: line => { warnings.push(line); },
+    ask: async question => {
+      prompts.push(question);
+      await recordMoveOutcome(move, "went-back", environment);
+      await recordOpenMove({ ...move, number: 8 }, environment);
+      return true;
+    },
+  }), 1);
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0]!, /old.*host-7/u);
+  assert.match(warnings.join("\n"), /record changed/u);
+  assert.equal(existsSync(journal), true);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
+});
+
+void test("end refuses damaged open recovery without a number off a terminal", async (context) => {
+  const { command, environment, warnings } = await damagedMove(context);
+  assert.equal(await command("end"), 1);
+  assert.match(warnings.join("\n"), /--recover-open host-7@/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
+});
+
+void test("end refuses damaged open recovery when the journal was recently touched", async (context) => {
+  const { command, environment, warnings, programSeen } = await damagedMove(context);
+  await programSeen(1);
+  assert.equal(await command("end", "--recover-open", hostRecovery), 1);
+  assert.match(warnings.join("\n"), /move program was at work/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
+  await programSeen(-60);
+  assert.equal(await command("end", "--recover-open", hostRecovery), 0);
+});
+
+void test("status checks the recent damaged journal even when there is a service manager and no running record", async (context) => {
+  const { environment, journal, programSeen, warnings } = await machine(context);
+  const { manager } = await serviceSetup(context);
+  await writeFile(journal, "{");
+  await programSeen(1);
+  assert.equal(await runRoleMoveCommand(["status"], { environment, now: () => NOW, manager, print: () => undefined,
+    warn: line => { warnings.push(line); } }), 1);
+  assert.match(warnings.join("\n"), /the move program was at work/u);
+});
+
+void test("end refuses a lost destination when a machine reported a newer role and the journal is damaged", async (context) => {
+  const { command, environment, move, warnings, journal } = await damagedMove(context);
+  await recordMoveOutcome(move, "started", environment);
+  const statePath = join(dirname(resolveFleetStatePath(undefined, environment)), "configured-fleet.json");
+  await writeFile(resolveConfigFilePath(environment), JSON.stringify({ daemon: { nodeId: "old" }, sidecar: { fleet: { statePath } } }), { mode: 0o600 });
+  const reportsPath = resolveMachineReportsPath(statePath);
+  await writeFile(reportsPath, JSON.stringify({ machines: [{ nodeId: "peer", credentialGeneration: 1, build: "test",
+    roles: [{ role: "host", number: 8, machine: "third" }] }] }), { mode: 0o600 });
+  assert.equal(await command("end", "--new-lost", hostRecovery), 1);
+  assert.match(warnings.join("\n"), /peer knows third.*number 8/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
+  assert.equal(await readFile(journal, "utf8"), "{");
+});
+
+async function reportNewerHost(environment: { HOME: string }) {
+  const reports = resolveMachineReportsPath(resolveFleetStatePath(undefined, environment));
+  await writeFile(reports, JSON.stringify({ machines: [{ nodeId: "peer", credentialGeneration: 1, build: "test",
+    roles: [{ role: "host", number: 8, machine: "third" }] }] }), { mode: 0o600 });
+}
+
+void test("gateway recovery refuses when peers know a newer host", async (context) => {
+  for (const lost of [false, true]) {
+    const { environment, journal, programSeen, warnings } = await machine(context);
+    const config = resolveConfigFilePath(environment);
+    await mkdir(dirname(config), { recursive: true });
+    await writeFile(config, JSON.stringify({ daemon: { nodeId: "host" } }), { mode: 0o600 });
+    await recordFirstHost("host", environment);
+    const entry = await recordOpenMove(MOVE, environment);
+    if (lost) await recordMoveOutcome(entry, "started", environment);
+    const before = await readRecordEntries(environment);
+    await writeFile(journal, "{");
+    await programSeen(60);
+    await reportNewerHost(environment);
+    assert.equal(await runRoleMoveCommand(lost ? ["end", "--new-lost"] : ["end"], {
+      environment, now: () => NOW, print: () => undefined, warn: line => { warnings.push(line); },
+      ask: () => Promise.resolve(true),
+    }), 1);
+    assert.match(warnings.join("\n"), /peer knows third for host \(number 8\)/u);
+    assert.deepEqual(await readRecordEntries(environment), before);
+    assert.equal(await readFile(journal, "utf8"), "{");
+  }
+});
+
+void test("status shows both recovery routes for a started record without a journal", async (context) => {
+  const { environment, journal, lines, command } = await machine(context);
+  const entry = await recordOpenMove(MOVE, environment);
+  await recordMoveOutcome(entry, "started", environment);
+  await rm(journal);
+  assert.equal(await command("status"), 0);
+  assert.ok(lines.some(line => line.includes(`--new-lost gateways-7@${entry.at}`)));
+  assert.ok(lines.includes(endMoveByHand(environment)));
+});
+
+void test("end checks saved fleet reports before confirming damaged open recovery", async (context) => {
+  const { environment, warnings, journal } = await damagedMove(context);
+  await reportNewerHost(environment);
+  assert.equal(await runRoleMoveCommand(["end"], { environment, now: () => NOW, print: () => undefined, warn: line => { warnings.push(line); },
+    ask: () => Promise.resolve(true) }), 1);
+  assert.match(warnings.join("\n"), /peer knows third.*number 8/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "open");
+  assert.equal(await readFile(journal, "utf8"), "{");
+});
+
+void test("end rechecks fleet reports after removing the job for either recovery", async (context) => {
+  for (const lost of [false, true]) {
+    const { environment, move, warnings, journal } = await damagedMove(context);
+    if (lost) await recordMoveOutcome(move, "started", environment);
+    const before = await readRecordEntries(environment);
+    const { manager, setServicePresent, setOnRemove } = await serviceSetup(context);
+    setServicePresent(true);
+    setOnRemove(async () => {
+      await reportNewerHost(environment);
+      setServicePresent(false);
+      return { outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "test" };
+    });
+    assert.equal(await runRoleMoveCommand(lost ? ["end", "--new-lost"] : ["end"], {
+      environment, now: () => NOW, platform: "darwin", manager, print: () => undefined, warn: line => { warnings.push(line); },
+      ask: () => Promise.resolve(true),
+    }), 1);
+    assert.match(warnings.join("\n"), /peer knows third.*number 8/u);
+    assert.deepEqual(await readRecordEntries(environment), before);
+    assert.equal(await readFile(journal, "utf8"), "{");
+  }
+});
+
+void test("bare and stale recovery references cannot confirm a replacement move", async (context) => {
+  for (const flag of ["--recover-open", "--new-lost"]) {
+    const { command, environment, move, warnings, journal } = await damagedMove(context);
+    if (flag === "--new-lost") await recordMoveOutcome(move, "started", environment);
+    const before = await readRecordEntries(environment);
+    for (const reference of ["host-7", `host-7@${at(60)}`]) {
+      assert.equal(await command("end", flag, reference), 1, reference);
+      assert.match(warnings.at(-1)!, /Copy the current move reference/u);
+      assert.deepEqual(await readRecordEntries(environment), before);
+      assert.equal(await readFile(journal, "utf8"), "{");
+    }
+  }
+});
+
+void test("plain end names lost-machine recovery when a damaged journal has a started move", async (context) => {
+  const { command, environment, move, warnings } = await damagedMove(context);
+  await recordMoveOutcome(move, "started", environment);
+  assert.equal(await command("end"), 1);
+  assert.match(warnings.join("\n"), /says started.*--new-lost host-7@/u);
+});
+
+void test("end reports success when the journal disappears after open recovery writes", async (context) => {
+  const { environment, journal, lines, plan, yes } = await damagedMove(context);
+  await rm(plan);
+  await rm(yes);
+  const writeOperations = { ...nodeConfigWriteOperations, commitReplacing: async (...args: Parameters<typeof nodeConfigWriteOperations.commitReplacing>) => {
+    await nodeConfigWriteOperations.commitReplacing(...args);
+    await rm(journal);
+  } };
+  assert.equal(await runRoleMoveCommand(["end"], { environment, now: () => NOW, print: line => { lines.push(line); }, warn: assert.fail,
+    ask: () => Promise.resolve(true), writeOperations }), 0);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "went-back");
+  assert.equal(lines.at(-1), "Ended.");
+});
+
+void test("end explains how to update the old gateway machine after a lost destination", async (context) => {
+  const { command, environment, lines, journal, programSeen } = await machine(context);
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId: "host" } }), { mode: 0o600 });
+  await recordFirstHost("host", environment);
+  const opened = await recordOpenMove(MOVE, environment);
+  await recordMoveOutcome(MOVE, "started", environment);
+  await writeFile(journal, "{");
+  await programSeen(60);
+  assert.equal(await command("end", "--new-lost", `gateways-7@${opened.at}`), 0);
+  assert.match(lines.join("\n"), /Copy gateway entries 7 and 8 to old/u);
+});
+
+void test("end checks the confirmed move again after removing its job", async (context) => {
+  const { environment, move, journal, warnings } = await damagedMove(context);
+  const { manager, setServicePresent, setOnRemove } = await serviceSetup(context);
+  setServicePresent(true);
+  setOnRemove(async () => {
+    await recordMoveOutcome(move, "started", environment);
+    setServicePresent(false);
+    return { outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "test" };
+  });
+  assert.equal(await runRoleMoveCommand(["end", "--recover-open", hostRecovery], {
+    environment, now: () => NOW, platform: "darwin", manager, print: () => undefined, warn: line => { warnings.push(line); },
+  }), 1);
+  assert.match(warnings.join("\n"), /record changed/u);
+  assert.equal((await readRecordEntries(environment)).at(-1)?.outcome, "started");
+  assert.equal(await readFile(journal, "utf8"), "{");
+});
+
+void test("end replaces a started move to a lost machine with a newer entry for the old host", async (context) => {
+  for (const damaged of [false, true]) {
+    const { command, environment, move, warnings, lines, run, programSeen } = await damagedMove(context);
+    await recordMoveOutcome(move, "started", environment);
+    const before = await readRecordEntries(environment);
+    if (!damaged) {
+      await saveProgramRun({ ...run, id: "host-7", recordAt: before[1]!.at,
+        steps: [step("started", "finished"), step("started-new", "finished"), step("done", "waiting")] }, environment);
+      await programSeen(60);
+    }
+    assert.equal(await command("end", "--new-lost"), 1);
+    assert.match(warnings.join("\n"), /--new-lost host-7@/u);
+    lines.length = 0;
+    assert.equal(await command("end", "--new-lost", "host-6"), 1);
+    assert.doesNotMatch(lines.join("\n"), /lost for good|blocked from the role/u);
+    assert.deepEqual(await readRecordEntries(environment), before);
+    assert.equal(await command("end", "--new-lost", hostRecovery), 0, warnings.join("\n"));
+    const entries = await readRecordEntries(environment);
+    assert.deepEqual(entries.slice(0, -1), [before[0], { ...before[1], outcome: "done" }]);
+    assert.partialDeepStrictEqual(entries.at(-1), { role: "host", number: 8, machine: "old", previousMachine: "new", how: "terminal", outcome: "done" });
+    assert.partialDeepStrictEqual(await readHostStanding(environment), { kind: "host", number: 8 });
+    assert.match(lines.join("\n"), /blocks new.*starts or restarts.*before reconnecting/us);
+  }
 });
 
 void test("role-move end removes the journal, the plan, the yes and a question left behind, also when one is damaged, and can be repeated", async (context) => {
@@ -417,10 +693,19 @@ void test("role-move end removes what is left of an ended or half removed move, 
   }
 });
 
+void test("role-move end removes the retained move view", async context => {
+  const made = await machine(context);
+  const view = join(dirname(made.plan), HOST_MOVE_VIEW_FILE_NAME);
+  await writeFile(view, "{}");
+  await made.programSeen(31);
+  assert.equal(await made.command("end"), 0);
+  assert.equal(existsSync(view), false);
+});
+
 void test("role-move end changes nothing while the record has a running move, can't be read, or the program still runs", async (context) => {
   for (const [name, warning, prepare, secondsAgo] of [
     ["open", /^Can't end it: gateways-7 still waits\.$/mu, (environment: { HOME: string }) => recordOpenMove(MOVE, environment), 31],
-    ["started", /^Can't end it: moving gateways to new \(number 7\) is started\.$/u, async (environment: { HOME: string }) => { await recordOpenMove(MOVE, environment); await recordMoveOutcome(MOVE, "started", environment); }, 31],
+    ["started", /^Can't end it: moving gateways to new \(number 7\) is started\.\nOnly if new is lost for good, run cairn role-move end --new-lost gateways-7@/u, async (environment: { HOME: string }) => { await recordOpenMove(MOVE, environment); await recordMoveOutcome(MOVE, "started", environment); }, 31],
     ["damaged record", /^Can't read .*host-record\.json: /u, (environment: { HOME: string }) => writeFile(resolveHostRecordPaths(environment).recordPath, "{"), 31],
     ["running", /^Can't end it: the move program was at work in the last 30 seconds\.$/u, () => Promise.resolve(), 29],
     ["running, journal damaged", /^Can't end it: the move program was at work in the last 30 seconds\.$/u, (environment: { HOME: string }) => writeFile(resolveProgramRunPath(ROLE_MOVE_RUN, environment), "{"), 29],
@@ -438,7 +723,8 @@ void test("role-move end changes nothing while the record has a running move, ca
     // The other machine of a move has no journal.
     await rm(journal);
     assert.equal(await command("end"), 1, name);
-    assert.match(warnings.at(-1)!, name === "open" ? /^Can't end it: moving gateways to new \(number 7\) is open\.$/u : warning, name);
+    const lastWarnings = name === "started" ? warnings.slice(-2).join("\n") : warnings.at(-1)!;
+    assert.match(lastWarnings, name === "open" ? /^Can't end it: moving gateways to new \(number 7\) is open\.$/u : warning, name);
     assert.deepEqual(left(), [false, true, true], name);
   }
 });
