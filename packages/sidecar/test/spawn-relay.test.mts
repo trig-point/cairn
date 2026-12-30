@@ -700,7 +700,8 @@ void test("managed relay replay keeps the stored profile refusal request ID", as
   assert.deepEqual(await relay.relay("source", { ...launch, placement: { ...placement, confirmation } }, signal),
     { relay: 1, outcome: "placement", status: "consumed", nodeId, message });
   const replay = await relay.relay("source", { ...launch, requestId: "replay" }, signal);
-  assert.deepEqual(parseSpawnRelayReply(JSON.stringify(replay)), { relay: 1, outcome: "placement", status: "replay", nodeId, message });
+  // Test contract corrected because: a persisted no-write refusal allows the CLI to clear its journal.
+  assert.deepEqual(parseSpawnRelayReply(JSON.stringify(replay)), { relay: 1, outcome: "placement", status: "replay", nodeId, message, ended: true });
   assert.deepEqual(world.dispatcher.actions, ["workspace.create"]);
 });
 
