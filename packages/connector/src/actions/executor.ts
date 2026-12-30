@@ -6876,9 +6876,13 @@ export class ActionExecutor {
     if (refusal !== undefined) throw new ActionRefusalError("source-held", refusal, refusal);
   }
 
-  private checkMuseBypass(payload: AgentStartActionPayload): void {
+  private checkMuseStart(payload: AgentStartActionPayload): void {
+    if (payload.kind !== "muse") return;
+    if (this.platform === "win32" && payload.resumeSessionId !== undefined) {
+      throw new ActionRefusalError("unsupported-action", "Muse conversation resume is unavailable on Windows", MUSE_UNCHECKED_REFUSALS.resume);
+    }
     // Ahead of the first Herdr call: a Muse whose conversation is not read here would run with no Bypass mark.
-    if (payload.kind === "muse" && payload.permissionMode === "bypass" && !this.museRead) {
+    if (payload.permissionMode === "bypass" && !this.museRead) {
       throw new ActionRefusalError("bypass-unrecorded", `agent.start ${payload.name} refused: Muse can't run in bypass on this machine yet`);
     }
   }
@@ -6889,7 +6893,7 @@ export class ActionExecutor {
     }
     let request: Extract<ConnectorActionRequestFrame, { action: "agent.start" }> = entry.request;
     this.requireCopyAvailable(request.payload.workingDirectory);
-    this.checkMuseBypass(request.payload);
+    this.checkMuseStart(request.payload);
     await this.checkAgentStartLane(entry, request.payload);
     const { attempt, paneId } = request.payload;
     const newResumePane = this.resumePanes.delete(paneId);

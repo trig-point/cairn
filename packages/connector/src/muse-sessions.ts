@@ -7,10 +7,10 @@ import { isResumeSessionId } from "@cairn/contract";
 import { HerdrDaemonClient } from "@cairn/herdr-client";
 
 import { isProcessAlive } from "./claude-session-status.ts";
-import { processSubtree, readHeldConversations, readProcessParents, type GeminiLockOptions } from "./gemini-lock.ts";
+import { processSubtree, readHeldConversations, readProcessParents, type GeminiLockOptions, type WindowsMuseLock } from "./gemini-lock.ts";
 import { GeminiSessionSync } from "./gemini-session-sync.ts";
 import { resolveMuseHome } from "./muse-session-launch.ts";
-import { withMuseSession } from "./muse-session-stamp.ts";
+import { withMuseSession, type MuseSessionState } from "./muse-session-stamp.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
 import { windowsMuseIdentity, type ProcessTableRow } from "./process-table-rows.ts";
 
@@ -28,6 +28,8 @@ function museHome(dataHome: string | undefined): string {
 }
 
 type MuseProcess = Readonly<{ terminalId: string; pid: number; startedAtMs: number }>;
+type ProvenMuseLock = Extract<WindowsMuseLock, { kind: "bound" | "none" }>;
+type MuseActionReading = { kind: "unreadable" } | { kind: "observed"; at: number };
 
 /**
  * Which conversation each terminal's Muse holds. Herdr ignores a Muse report, so the connector keeps
@@ -35,9 +37,10 @@ type MuseProcess = Readonly<{ terminalId: string; pid: number; startedAtMs: numb
  * host is shown is the last proven one, so a swap is never an agent that left.
  */
 export class MuseSessions {
-  private readonly entries = new Map<string, MuseProcess & Readonly<{ conversation: string; holderPids: readonly number[] }> | null>();
+  private readonly entries = new Map<string,
+    (MuseProcess & Readonly<{ kind: "bound"; conversation: string; holderPids: readonly number[] }>) | { kind: "none" }>();
   private readonly fronts = new Map<string, MuseProcess>();
-  private readonly windows = new Map<string, MuseProcess & { conversation: string | null; readAt?: number }>();
+  private readonly windows = new Map<string, MuseProcess & { lock: ProvenMuseLock; action: MuseActionReading }>();
   private readonly folder: string;
   private readonly isAlive: (pid: number) => boolean;
   public readonly platform: NodeJS.Platform;
@@ -71,14 +74,14 @@ export class MuseSessions {
     else this.fronts.set(paneId, { terminalId, pid, startedAtMs });
     const entry = this.entries.get(terminalId);
     // Another process number is proof enough; a start time that cannot be read ends nothing by itself.
-    if (entry == null || (entry.pid === pid && (startedAtMs === undefined || entry.startedAtMs === startedAtMs))) return false;
-    this.entries.set(terminalId, null);
+    if (entry?.kind !== "bound" || (entry.pid === pid && (startedAtMs === undefined || entry.startedAtMs === startedAtMs))) return false;
+    this.entries.set(terminalId, { kind: "none" });
     return true;
   }
 
   public report(paneId: string, conversation: string, holderPids?: readonly number[]): void {
     const front = this.fronts.get(paneId);
-    if (front !== undefined) this.entries.set(front.terminalId, { ...front, conversation, holderPids: holderPids ?? [front.pid] });
+    if (front !== undefined) this.entries.set(front.terminalId, { ...front, kind: "bound", conversation, holderPids: holderPids ?? [front.pid] });
   }
 
   /** A terminal that lists no Muse has none left in front. */
@@ -88,21 +91,21 @@ export class MuseSessions {
     for (const terminalId of this.windows.keys()) if (!terminals.has(terminalId)) this.windows.delete(terminalId);
   }
 
-  public matchesWindows(pane: MuseProcess, conversation: string | null): boolean {
+  public matchesWindows(pane: MuseProcess, lock: ProvenMuseLock): boolean {
     const last = this.windows.get(pane.terminalId);
-    return last?.readAt !== undefined && last.pid === pane.pid
-      && last.startedAtMs === pane.startedAtMs && last.conversation === conversation;
+    return last?.action.kind === "observed" && last.pid === pane.pid && last.startedAtMs === pane.startedAtMs
+      && (lock.kind === "none" ? last.lock.kind === "none" : last.lock.kind === "bound" && last.lock.conversation === lock.conversation);
   }
 
-  public reportWindows(pane: MuseProcess, conversation: string | null, observedAt: number): boolean {
-    const changed = !this.matchesWindows(pane, conversation);
-    this.windows.set(pane.terminalId, { ...pane, conversation, readAt: observedAt });
+  public reportWindows(pane: MuseProcess, lock: ProvenMuseLock, observedAt: number): boolean {
+    const changed = !this.matchesWindows(pane, lock);
+    this.windows.set(pane.terminalId, { ...pane, lock, action: { kind: "observed", at: observedAt } });
     return changed;
   }
 
   public withdrawWindows(terminalId: string): void {
     const last = this.windows.get(terminalId);
-    if (last !== undefined) delete last.readAt;
+    if (last !== undefined) last.action = { kind: "unreadable" };
   }
 
   public resetWindowsFeed(): void {
@@ -111,36 +114,49 @@ export class MuseSessions {
 
   /** The last proven conversation, for the host. */
   public conversation(terminalId: string): string | undefined {
-    if (this.platform === "win32") return this.shownWindows(terminalId) ?? undefined;
-    const entry = this.entries.get(terminalId);
-    return entry == null || !this.isAlive(entry.pid) ? undefined : entry.conversation;
+    const displayed = this.displayed(terminalId);
+    return displayed.kind === "bound" ? displayed.conversation : undefined;
   }
 
   /** The conversation while Muse's file for it still names this process; a swap removes the file. */
-  private current(terminalId: string): string | null | undefined {
+  private current(terminalId: string): MuseSessionState {
     if (this.platform === "win32") {
       const last = this.windows.get(terminalId);
-      return last?.readAt !== undefined && this.clock() - last.readAt <= WINDOWS_MUSE_ANSWER_AGE_MS
-        ? this.shownWindows(terminalId) : undefined;
+      if (last !== undefined && !this.isAlive(last.pid)) return this.displayed(terminalId);
+      return last?.action.kind === "observed" && this.clock() - last.action.at <= WINDOWS_MUSE_ANSWER_AGE_MS
+        ? last.lock : { kind: "unproven" };
     }
     const entry = this.entries.get(terminalId);
-    if (entry == null || !this.isAlive(entry.pid)) return undefined;
+    if (entry === undefined) return { kind: "unproven" };
+    if (entry.kind === "none" || !this.isAlive(entry.pid)) return { kind: "none" };
     const path = join(this.folder, `${entry.conversation}.json`);
     try {
       // No file is the normal answer after a swap.
-      if (statSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
+      if (statSync(path, { throwIfNoEntry: false }) === undefined) return { kind: "unproven" };
       const file = JSON.parse(readFileSync(path, "utf8")) as { process_generation_hint?: unknown };
       return entry.holderPids.some((pid) => file.process_generation_hint === `pid=${pid}` && this.isAlive(pid))
-        ? entry.conversation : undefined;
+        ? entry : { kind: "unproven" };
     } catch (error: unknown) {
       this.reportUnread(error);
-      return undefined;
+      return { kind: "unproven" };
     }
   }
 
-  private shownWindows(terminalId: string): string | null | undefined {
-    const last = this.windows.get(terminalId);
-    return last !== undefined && this.isAlive(last.pid) ? last.conversation : undefined;
+  private displayed(terminalId: string): MuseSessionState {
+    if (this.platform === "win32") {
+      const last = this.windows.get(terminalId);
+      if (last === undefined) return { kind: "unproven" };
+      if (this.isAlive(last.pid) || last.lock.kind === "none") return last.lock;
+      const lock = { kind: "none", startedAtMs: last.startedAtMs } as const;
+      this.windows.set(terminalId, { ...last, lock, action: { kind: "unreadable" } });
+      return lock;
+    }
+    const entry = this.entries.get(terminalId);
+    if (entry === undefined) return { kind: "unproven" };
+    if (entry.kind === "none" || this.isAlive(entry.pid)) return entry;
+    const none = { kind: "none" } as const;
+    this.entries.set(terminalId, none);
+    return none;
   }
 
   private reportUnread(error: unknown): void {
@@ -160,10 +176,8 @@ export class MuseSessions {
     this.socket = socket;
   }
 
-  private stamp<Row>(row: Row, proven = (terminalId: string): string | null | undefined =>
-    this.platform === "win32" ? this.shownWindows(terminalId)
-      : this.entries.has(terminalId) ? this.conversation(terminalId) ?? null : undefined): Row {
-    return withMuseSession(row as never, proven, true) as Row;
+  private stamp<Row>(row: Row, stateFor = (terminalId: string) => this.displayed(terminalId)): Row {
+    return withMuseSession(row as never, stateFor) as Row;
   }
 
   /** The one place an answer of Herdr's gains the conversation. */
@@ -326,20 +340,24 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
         read: async (agents, signal, onDiagnostic) => {
           const rows = await windows(signal);
           if (signal.aborted) return [];
-          const panes = (await Promise.all(agents.map(async agent => {
+          const observations = await Promise.all(agents.map(async agent => {
             try {
               const pane = await foregroundWindows(agent.paneId, rows);
-              return pane?.terminalId === agent.terminalId ? pane : undefined;
+              return pane?.terminalId === agent.terminalId ? { pane, kind: "ready" as const }
+                : { pane: agent, kind: "unreadable" as const };
             } catch (error: unknown) {
               onDiagnostic(`Muse pane ${agent.paneId}: processes not read.`, error);
-              return undefined;
+              return { pane: agent, kind: "unreadable" as const };
             }
-          }))).filter(pane => pane !== undefined);
-          const locks = await readHeldConversations(panes.map(pane => pane.pid), { platform: "win32",
+          }));
+          const pids = observations.flatMap(observation => observation.kind === "ready" ? [observation.pane.pid] : []);
+          const locks = await readHeldConversations(pids, { platform: "win32",
             windowsMuse: { home: museHome(options.dataHome), rows, refreshRows: () => windows(signal) },
             onDiagnostic, signal,
             ...(options.windowsReader === undefined ? {} : { windowsReader: options.windowsReader }) });
-          return panes.map(pane => ({ pane, lock: locks.get(pane.pid) ?? "unknown" }));
+          const unreadable = { kind: "unreadable", reason: "other" } as const;
+          return observations.map(observation => observation.kind === "unreadable" ? { pane: observation.pane, lock: unreadable }
+            : { pane: observation.pane, lock: locks.get(observation.pane.pid) ?? unreadable });
         },
         matches: (pane, lock) => muse.matchesWindows(pane, lock),
         withdraw: terminalId => muse.withdrawWindows(terminalId),

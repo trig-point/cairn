@@ -226,7 +226,7 @@ export {
   checkRunTrust,
   type RunTrustOptions,
 } from "./trust/muse-trust.ts";
-export { withMuseSession } from "./muse-session-stamp.ts";
+export { museSessionStateOf, withMuseSession, type MuseSessionState } from "./muse-session-stamp.ts";
 export { MuseSessions } from "./muse-sessions.ts";
 export { startCorpusRelayListener } from "./corpus-relay/listener.ts";
 export { gatewayCaFingerprint, readGatewayCaFile, validatedGatewayCa, writeGatewayCaFile, type GatewayCaRefusal, type StoredGatewayCa } from "./gateway-ca.ts";

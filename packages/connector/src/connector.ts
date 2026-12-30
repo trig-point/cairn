@@ -2749,7 +2749,8 @@ export class FleetConnector {
     }
     const store = identities.cache.current();
     const processes = identities.processes;
-    processes?.reader.observe(event, store, identities.port.herdrSession, this.options.museSessions !== undefined);
+    processes?.reader.observe(event, store, identities.port.herdrSession, this.options.museSessions !== undefined,
+      () => this.options.feedSource.refresh?.());
     const generation = this.daemonGeneration;
     const run = this.restartSweep === undefined ? undefined : this.herdrRun;
     const counts = this.goneCounts;

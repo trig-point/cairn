@@ -44,11 +44,13 @@ void test("Windows Muse identifies the root Muse under a shell-only foreground",
   const info = { shellPid, foreground: [{ pid: shellPid, name: "pwsh.exe", argv: ["pwsh.exe"] }] };
   const binary = "MUSE-BIN-1.5.5-R11585.1.EXE";
   const tree = table(valid(shellPid, 500, "pwsh.exe"), valid(101, shellPid, "cmd.exe"),
-    valid(102, 101, binary), valid(103, 102, binary), valid(99, shellPid, binary));
+    valid(102, 101, binary), valid(103, 102, binary));
   const rooted = capture(info, tree, "muse", "windows");
   assert.deepEqual(rooted.status === "observed" ? rooted.agent : undefined, { kind: "identified", pid: 102 });
   const ambiguous = capture(info, [...tree, valid(104, shellPid, binary)], "muse", "windows");
   assert.deepEqual(ambiguous.status === "observed" ? ambiguous.agent : undefined, { kind: "unknown", reason: "several-matches" });
+  const reversed = capture(info, [...tree, valid(99, shellPid, binary)], "muse", "windows");
+  assert.deepEqual(reversed.status === "observed" ? reversed.agent.kind : undefined, "unknown");
 });
 
 function capture(processInfo: PaneProcessInfo, rows: readonly ProcessTableRow[], agentKind: CaptureAgentKind, platform: IdentityPlatform, maxProcesses = 64): ProcessCapture {

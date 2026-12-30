@@ -53,23 +53,23 @@ void test("Windows Muse confirms every pane and classifies main, side-only, and 
   let passes = 0;
   const both = await readHeldConversations([11, 21], { platform: "win32", windowsMuse: { home, rows, refreshRows: () => Promise.resolve(rows) },
     windowsReader: () => Promise.resolve({ answer: { rows: [
-      { Pid: 11, Started: frontBirth, Paths: [join(sessions, FIRST.toUpperCase(), ".session.lock")] },
+      { Pid: 11, Started: frontBirth, Paths: [join(sessions, FIRST.toUpperCase(), ".SESSION.LOCK")] },
       { Pid: 12, Started: childBirth, Paths: [] },
       { Pid: 21, Started: frontBirth, Paths: passes++ === 0 ? [] : [join(sessions, SECOND, ".session.lock")] },
     ] } }),
   });
   const born = { startedAtMs: windowsStartTime(frontBirth) };
-  assert.equal(both.get(21), "unknown", "the second scan must also confirm initially empty panes");
-  assert.deepEqual(both.get(11), { ...born, conversation: FIRST }, "the header can follow a malformed line and use uppercase IDs");
-  assert.deepEqual(await read([FIRST, SIDE]), { calls: 2, lock: { ...born, conversation: FIRST } });
-  assert.deepEqual(await read([SIDE]), { calls: 2, lock: { ...born, conversation: null } });
-  assert.deepEqual(await read([FIRST, SECOND]), { calls: 2, lock: { ...born, kind: "unknown" } });
-  assert.deepEqual(await read([]), { calls: 2, lock: { ...born, conversation: null } });
-  assert.deepEqual(await read([], [FIRST]), { calls: 2, lock: "unknown" });
-  assert.deepEqual(await read([FIRST], [SECOND]), { calls: 2, lock: "unknown" });
-  assert.deepEqual(await read([FIRST], [FIRST], false), { calls: 0, lock: "unknown" });
+  assert.deepEqual(both.get(21), { ...born, kind: "unreadable", reason: "changed" }, "the second scan must also confirm initially empty panes");
+  assert.deepEqual(both.get(11), { ...born, kind: "bound", conversation: FIRST }, "the header can follow a malformed line and use uppercase IDs");
+  assert.deepEqual(await read([FIRST, SIDE]), { calls: 2, lock: { ...born, kind: "bound", conversation: FIRST } });
+  assert.deepEqual(await read([SIDE]), { calls: 2, lock: { ...born, kind: "none" } });
+  assert.deepEqual(await read([FIRST, SECOND]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "ambiguous" } });
+  assert.deepEqual(await read([]), { calls: 2, lock: { ...born, kind: "none" } });
+  assert.deepEqual(await read([], [FIRST]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "changed" } });
+  assert.deepEqual(await read([FIRST], [SECOND]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "changed" } });
+  assert.deepEqual(await read([FIRST], [FIRST], false), { calls: 0, lock: { ...born, kind: "unreadable", reason: "presence" } });
   await writeFile(join(sessions, FIRST, "session.jsonl"), "{}\n");
-  assert.deepEqual(await read([FIRST]), { calls: 2, lock: "unknown" });
+  assert.deepEqual(await read([FIRST]), { calls: 2, lock: { ...born, kind: "unreadable", reason: "header" } });
 });
 
 void test("Windows Muse rechecks descendants before confirming an empty pane", async () => {
@@ -90,8 +90,15 @@ void test("Windows Muse rechecks descendants before confirming an empty pane", a
       return Promise.resolve({ answer: { rows } });
     },
   });
-  assert.equal(result.get(11), "unknown");
+  assert.deepEqual(result.get(11), { kind: "unreadable", reason: "changed", startedAtMs: front.startedAtMs });
   assert.deepEqual(scanned, [[11], [11, 12]]);
+  const backwards = { ...child, startedAtMs: front.startedAtMs - 1 };
+  const reversed = await readHeldConversations([11], { platform: "win32",
+    windowsMuse: { home, rows: [front, backwards], refreshRows: () => Promise.resolve([front, backwards]) },
+    windowsReader: () => Promise.resolve({ answer: { rows: [{ Pid: 11, Started: started, Paths: [] }] } }),
+  });
+  assert.deepEqual(reversed.get(11), { kind: "unreadable", reason: "clock" },
+    "a child with a backwards birth cannot prove an empty pane");
 });
 
 void test("the Windows batch normalizes paths and distinguishes incomplete readings from empty ones", async () => {

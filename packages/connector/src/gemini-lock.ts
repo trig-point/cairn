@@ -15,9 +15,14 @@ const run = promisify(execFile);
 export type HeldConversation = Readonly<{ conversation: string; startedAtMs?: number; holderPids?: readonly number[] }>
   | "none" | "unknown" | "skipped";
 
-export type WindowsMuseLock = Readonly<{ conversation: string | null; startedAtMs: number }>
-  | Readonly<{ kind: "unknown"; startedAtMs: number }>
-  | "unknown" | "skipped";
+export type WindowsMuseLock =
+  | Readonly<{ kind: "bound"; conversation: string; startedAtMs: number }>
+  | Readonly<{ kind: "none"; startedAtMs: number }>
+  | Readonly<{ kind: "unreadable"; reason: "ambiguous" | "changed" | "header" | "presence" | "clock" | "other"; startedAtMs?: number }>
+  | Readonly<{ kind: "skipped" }>;
+
+type MusePaths = Readonly<{ kind: "paths"; paths: readonly string[]; startedAtMs: number }>
+  | Extract<WindowsMuseLock, { kind: "unreadable" | "skipped" }>;
 
 type WindowsMusePresence = Readonly<{
   home: string;
@@ -137,63 +142,72 @@ async function readWindowsLockRows(pids: readonly number[], folder: string, endi
 async function readWindowsMuseLocks(pids: readonly number[], muse: WindowsMusePresence,
   options: GeminiLockOptions): Promise<ReadonlyMap<number, WindowsMuseLock>> {
   const folder = win32.join(muse.home, "sessions");
-  const subtrees = (rows: readonly ProcessTableRow[]) => new Map(pids.map(pid => [pid, windowsProcessSubtree(rows, pid)]));
-  const read = (trees: ReturnType<typeof subtrees>) => {
-    const holders = [...new Set([...trees.values()].flatMap(tree => tree?.map(row => row.pid) ?? []))];
-    return holders.length === 0 ? new Map<number, WindowsLockRow>()
-      : readWindowsLockRows(holders, folder, ".session.lock", options, "muse");
+  const read = async (rows: readonly ProcessTableRow[]) => {
+    const trees = pids.map(pid => [pid, windowsProcessSubtree(rows, pid)] as const);
+    const holders = trees.flatMap(([, tree]) => tree.kind === "verified" ? tree.rows.map(row => row.pid) : []);
+    const readings = holders.length === 0 ? new Map<number, WindowsLockRow>()
+      : await readWindowsLockRows(holders, folder, ".session.lock", options, "muse");
+    return new Map(trees.map(([pid, tree]) => [pid, pathsFor(tree, readings)]));
   };
-  const roots = subtrees(muse.rows);
-  const initial = await read(roots);
-  const paths = new Map([...roots].map(([pid, tree]) => [pid, tree === undefined ? "unknown" as const : pathsFor(tree, initial)]));
-  const unique = new Set([...paths.values()].flatMap(value => typeof value === "string" ? [] : value));
-  const classifications = new Map(await Promise.all([...unique].map(async path => {
-    try {
-      const components = win32.relative(folder, path).split(win32.sep);
-      const [year, month, day, rawId, file] = components;
-      const sessionId = rawId?.toLowerCase();
-      if (components.length !== 5 || !/^\d{4}$/u.test(year ?? "") || !/^\d{2}$/u.test(month ?? "")
-        || !/^\d{2}$/u.test(day ?? "") || !isResumeSessionId(sessionId) || file !== ".session.lock") {
-        throw new Error("Unexpected Muse presence path");
-      }
-      return [path, await museSessionLane(muse.home, sessionId, win32.dirname(path)) === "main" ? sessionId : null] as const;
-    } catch (error: unknown) {
-      options.onDiagnostic?.("Muse session header not read.", error);
-      return [path, undefined] as const;
-    }
-  })));
-  const refreshed = [...paths.values()].some(value => typeof value !== "string")
-    ? subtrees(await muse.refreshRows()) : undefined;
-  const confirmed = refreshed === undefined ? undefined : await read(refreshed);
-  return new Map(pids.map((pid): [number, WindowsMuseLock] => {
-    const tree = roots.get(pid);
-    const before = paths.get(pid);
-    const root = tree?.[0];
-    if (tree === undefined || root === undefined || before === undefined) return [pid, "unknown"];
-    if (typeof before === "string") return [pid, before];
-    const freshTree = refreshed?.get(pid);
-    if (confirmed === undefined || freshTree === undefined || freshTree[0]?.startedAtMs !== root.startedAtMs) return [pid, "unknown"];
-    const after = pathsFor(freshTree, confirmed);
-    if (typeof after === "string") return [pid, after];
-    if (after.length !== before.length || after.some((path, index) => path !== before[index])) return [pid, "unknown"];
-    const sessions = before.map(path => classifications.get(path));
-    if (sessions.includes(undefined)) return [pid, "unknown"];
-    const main = sessions.filter(session => typeof session === "string");
-    if (main.length > 1) return [pid, { kind: "unknown", startedAtMs: root.startedAtMs }];
-    return [pid, { conversation: main.length === 1 ? main[0]! : null, startedAtMs: root.startedAtMs }];
-  }));
+  const initial = await read(muse.rows);
+  const paths = [...initial.values()].flatMap(value => value.kind === "paths" ? value.paths : []);
+  const lanes = new Map(await Promise.all([...new Set(paths)].map(async path =>
+    [path, await classifyMuseLock(muse.home, folder, path, options.onDiagnostic)] as const)));
+  const confirmed = [...initial.values()].some(value => value.kind === "paths") ? await read(await muse.refreshRows()) : undefined;
+  return new Map([...initial].map(([pid, before]) => [pid, confirmedMuseLock(before, confirmed?.get(pid), lanes)]));
 }
 
-function pathsFor(tree: NonNullable<ReturnType<typeof windowsProcessSubtree>>, readings: ReadonlyMap<number, WindowsLockRow>):
-  readonly string[] | "unknown" | "skipped" {
-  const paths = new Set<string>();
-  for (const row of tree) {
-    const reading = readings.get(row.pid);
-    if (reading === "skipped") return reading;
-    if (reading === undefined || reading === "unknown" || row.startedAtMs !== reading.startedAtMs) return "unknown";
-    for (const path of reading.paths) paths.add(path);
+async function classifyMuseLock(home: string, sessions: string, path: string, onDiagnostic: GeminiLockOptions["onDiagnostic"]):
+  Promise<Readonly<{ kind: "main"; conversation: string }> | Readonly<{ kind: "side_lane" | "unreadable" }>> {
+  try {
+    const components = win32.relative(sessions, path).split(win32.sep);
+    const [year, month, day, rawId, file] = components;
+    const sessionId = rawId?.toLowerCase();
+    if (components.length !== 5 || !/^\d{4}$/u.test(year ?? "") || !/^\d{2}$/u.test(month ?? "")
+      || !/^\d{2}$/u.test(day ?? "") || !isResumeSessionId(sessionId) || file?.toLowerCase() !== ".session.lock") {
+      throw new Error("Unexpected Muse presence path");
+    }
+    return await museSessionLane(home, sessionId, win32.dirname(path)) === "main"
+      ? { kind: "main", conversation: sessionId } : { kind: "side_lane" };
+  } catch (error: unknown) {
+    onDiagnostic?.("Muse session header not read.", error);
+    return { kind: "unreadable" };
   }
-  return [...paths].sort();
+}
+
+function confirmedMuseLock(
+  before: MusePaths, after: MusePaths | undefined, lanes: ReadonlyMap<string, Awaited<ReturnType<typeof classifyMuseLock>>>,
+): WindowsMuseLock {
+  if (before.kind !== "paths") return before;
+  const { startedAtMs, paths } = before;
+  if (after === undefined) return { kind: "unreadable", reason: "other", startedAtMs };
+  if (after.kind !== "paths") return after;
+  if (after.startedAtMs !== startedAtMs || after.paths.length !== paths.length
+    || after.paths.some((path, index) => path.toLowerCase() !== paths[index]?.toLowerCase())) {
+    return { kind: "unreadable", reason: "changed", startedAtMs };
+  }
+  const sessions = paths.map(path => lanes.get(path));
+  if (sessions.some(lane => lane === undefined || lane.kind === "unreadable")) {
+    return { kind: "unreadable", reason: "header", startedAtMs };
+  }
+  const main = sessions.filter(lane => lane?.kind === "main");
+  if (main.length > 1) return { kind: "unreadable", reason: "ambiguous", startedAtMs };
+  return main[0] === undefined ? { kind: "none", startedAtMs } : { kind: "bound", conversation: main[0].conversation, startedAtMs };
+}
+
+function pathsFor(tree: ReturnType<typeof windowsProcessSubtree>, readings: ReadonlyMap<number, WindowsLockRow>): MusePaths {
+  if (tree.kind === "unreadable") return tree;
+  const { startedAtMs } = tree.rows[0];
+  const paths = new Map<string, string>();
+  for (const row of tree.rows) {
+    const reading = readings.get(row.pid);
+    if (reading === "skipped") return { kind: "skipped" };
+    if (reading === undefined || reading === "unknown") return { kind: "unreadable", reason: "presence", startedAtMs };
+    if (row.startedAtMs !== reading.startedAtMs) return { kind: "unreadable", reason: "changed", startedAtMs };
+    for (const path of reading.paths) paths.set(path.toLowerCase(), path);
+  }
+  const ordered = [...paths.values()].sort((left, right) => left.toLowerCase().localeCompare(right.toLowerCase()));
+  return { kind: "paths", paths: ordered, startedAtMs };
 }
 
 async function readHeldSubtrees(

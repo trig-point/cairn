@@ -156,6 +156,50 @@ void test("two Windows Muse launch terminals share one CIM read and verify their
   assert.equal(reader.readingFor("term-2"), undefined);
 });
 
+void test("Windows Muse drops cached Bypass proof during rereads and logs failures once", async context => {
+  let now = 0;
+  context.mock.method(performance, "now", () => now);
+  const startedAtMs = LAUNCH_PROCESS.startedAtMs;
+  const row = { ...snapshot("term-1", "w1:p1", SESSION), agent: "muse" };
+  const requests: ReturnType<typeof Promise.withResolvers<unknown>>[] = [];
+  const diagnostics: string[] = [];
+  let refreshes = 0;
+  const reader = new AgentProcessReader({
+    readProcessInfo: () => {
+      const request = Promise.withResolvers<unknown>();
+      requests.push(request);
+      return request.promise;
+    },
+    readStartedAtMs: () => Promise.resolve(startedAtMs),
+    readWindowsMuseTable: () => Promise.resolve([
+      { kind: "valid", pid: 1, parentPid: 0, startedAtMs: startedAtMs - 1, state: undefined, basename: "pwsh.exe" },
+      { kind: "valid", pid: LAUNCH_PROCESS.pid, parentPid: 1, startedAtMs, state: undefined,
+        basename: "muse-bin-fixture.exe", commandLine: "muse-bin-fixture.exe --yolo" },
+    ]),
+    onDiagnostic: message => { diagnostics.push(message); },
+  });
+  const store = { kind: "ok" as const, records: [{ ...bypassRecord(), agentKind: "muse" as const }] };
+  const observe = () => reader.observe(list(row), store, "default", true, () => { refreshes += 1; });
+  observe();
+  requests[0]!.resolve({ shell_pid: 1 });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reader.readingFor("term-1")?.bypassLaunch, true);
+  assert.equal(refreshes, 1);
+  observe();
+  assert.equal(requests.length, 1, "the publication list does not start another read");
+  now += 2_000;
+  observe();
+  assert.equal(reader.readingFor("term-1"), undefined, "a pending read cannot carry the previous process's Bypass proof");
+  requests[1]!.reject(new Error("pane unavailable"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  now += 2_000;
+  observe();
+  requests[2]!.reject(new Error("pane still unavailable"));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(diagnostics.length, 1);
+  assert.equal(refreshes, 1, "failed reads do not cause a list refresh");
+});
+
 void test("the reader reads only bypass launch terminals, once at a time, and keeps the session it read under", async () => {
   const world = readerWorld();
   const event = list(snapshot("term-1", "w1:p1", SESSION), snapshot("term-2", "w2:p1", "other"));

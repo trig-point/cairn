@@ -131,7 +131,9 @@ import {
   resolveAgentParentLinksPath,
   resolveClaudeHome,
   stampFeedEvent,
+  museSessionStateOf,
   withMuseSession,
+  type MuseSessionState,
   stampLaneTickets,
   stampGeminiRoute,
   AgentProcessReader,
@@ -179,7 +181,6 @@ import {
   type FeedEventListener,
   type FeedSourceLifecycle,
   type FeedUnsubscribe,
-  type RawAgentSnapshot,
   type RawFeedEvent,
 } from "./feed/index.ts";
 import { countLiveLanes, laneLoadAllowsStart, readFleetOccupancy, type FleetOccupancyReport } from "./feed/lane-counts.ts";
@@ -341,14 +342,12 @@ export type ComposeSidecarOptions = Readonly<{
   drainTimer?: ShutdownTimer;
 }>;
 
-type MuseConversation = NonNullable<RawAgentSnapshot["agent_session"]>;
-
 /**
  * The conversations the host's own connector proved for this machine's Muse panes, by terminal. The
  * host reads Herdr itself, which lists none for a Muse.
  */
 class HostMuseConversations {
-  readonly #known = new Map<string, MuseConversation>();
+  readonly #known = new Map<string, string>();
   /** Terminals the current connection has named a conversation for. */
   readonly #carried = new Set<string>();
 
@@ -365,18 +364,22 @@ class HostMuseConversations {
   public heard(event: RawFeedEvent): boolean {
     if (event.event !== "agent.list") return false;
     const muses = new Map(event.agents.filter((agent) => agent.agent === herdrAgentKindFor("muse"))
-      .map((agent) => [agent.terminal_id, agent.agent_session]));
+      .map((agent) => [agent.terminal_id, museSessionStateOf(agent.agent_session)]));
     let changed = false;
-    for (const [terminalId, session] of muses) {
-      if (session === null) {
-        this.#carried.delete(terminalId);
-        changed = this.#known.delete(terminalId) || changed;
-        continue;
+    for (const [terminalId, state] of muses) {
+      switch (state.kind) {
+        case "unproven":
+          break;
+        case "none":
+          this.#carried.delete(terminalId);
+          changed = this.#known.delete(terminalId) || changed;
+          break;
+        case "bound":
+          this.#carried.add(terminalId);
+          changed ||= this.#known.get(terminalId) !== state.conversation;
+          this.#known.set(terminalId, state.conversation);
+          break;
       }
-      if (session === undefined) continue;
-      this.#carried.add(terminalId);
-      changed ||= this.#known.get(terminalId)?.value !== session.value;
-      this.#known.set(terminalId, session);
     }
     for (const terminalId of this.#carried) {
       if (muses.has(terminalId)) continue;
@@ -391,8 +394,11 @@ class HostMuseConversations {
     if (event.event !== "agent.list") return event;
     const muses = new Set(event.agents.filter((agent) => agent.agent === herdrAgentKindFor("muse")).map((agent) => agent.terminal_id));
     for (const terminalId of this.#known.keys()) if (!muses.has(terminalId)) this.#known.delete(terminalId);
-    const proven = (terminalId: string) => this.#known.get(terminalId)?.value;
-    return { ...event, agents: event.agents.map((agent) => withMuseSession(agent, proven)) };
+    const stateFor = (terminalId: string): MuseSessionState => {
+      const session = this.#known.get(terminalId);
+      return session === undefined ? { kind: "unproven" } : { kind: "bound", conversation: session };
+    };
+    return { ...event, agents: event.agents.map((agent) => withMuseSession(agent, stateFor)) };
   }
 }
 
@@ -562,7 +568,7 @@ export class LocalMetadataFeedSource implements DaemonFeedSource {
     if (processes !== undefined && event.event === "agent.list") {
       processes.observe({ ...event, agents: event.agents.filter((agent) => agent.agent === herdrAgentKindFor("muse")) },
         store.kind === "ok" ? { ...store, records: store.records.filter((record) => record.agentKind === "muse") } : store,
-        herdrSession, this.#museRead);
+        herdrSession, this.#museRead, () => this.#source.refresh?.());
     }
     return stampFeedEvent(event, store, herdrSession, (terminalId) => processes?.readingFor(terminalId), undefined, undefined,
       this.#museRead, this.#windowsMuse).event;

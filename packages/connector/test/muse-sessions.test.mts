@@ -36,9 +36,10 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   let active: readonly string[] = [FIRST];
   let foregroundDelay = 0;
   const diagnostics: string[] = [];
-  let fail = false;
+  let scanOutcome: "success" | "skipped" | "failed" = "success";
   let replacement = false;
   const gate: { pending?: Promise<void> } = {};
+  let scanDelay = 0;
   for (const id of [FIRST, SECOND]) {
     const folder = join(dataHome, "muse", "sessions", "2026", "12", "30", id);
     await mkdir(folder, { recursive: true });
@@ -63,8 +64,12 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
         { kind: "valid", pid: 11, parentPid: 10, basename: "muse-bin-1.5.5-R11585.1.exe", startedAtMs, state: undefined },
       ];
     },
-    windowsReader: (_pids, folder) => Promise.resolve(fail ? { failure: { step: "presence", message: "expired" } }
-      : { answer: { rows: [{ Pid: 11, Started: birth, Paths: active.map(id => join(folder, "2026", "12", "30", id, ".session.lock")) }] } }),
+    windowsReader: (_pids, folder) => {
+      now += scanDelay;
+      if (scanOutcome === "skipped") return Promise.resolve("skipped");
+      return Promise.resolve(scanOutcome === "failed" ? { failure: { step: "presence", message: "expired" } }
+        : { answer: { rows: [{ Pid: 11, Started: birth, Paths: active.map(id => join(folder, "2026", "12", "30", id, ".session.lock")) }] } });
+    },
   });
   const event = { event: "agent.list" as const, agents: [raw] };
   const shown = () => (muse.shown(event) as typeof event & { agents: Array<{ agent_session?: unknown }> }).agents[0]?.agent_session;
@@ -74,13 +79,18 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   await observe();
   assert.deepEqual(shown(), museTuple(FIRST));
   assert.deepEqual(answer(), museTuple(FIRST));
-  fail = true;
+  scanOutcome = "skipped";
+  await recheck();
+  assert.deepEqual(answer(), museTuple(FIRST), "a skipped scan does not withdraw a fresh answer");
+  scanOutcome = "failed";
   await recheck();
   assert.deepEqual(shown(), museTuple(FIRST));
-  assert.deepEqual(answer(), museTuple(FIRST), "a failed scan leaves the last fresh answer available");
+  assert.equal(answer(), undefined, "an unreadable scan withdraws the last fresh answer");
   await recheck();
   assert.equal(diagnostics.filter(message => message === "Muse presence files not read.").length, 1);
-  fail = false;
+  scanOutcome = "success";
+  await recheck();
+  assert.deepEqual(answer(), museTuple(FIRST));
   active = [FIRST, SECOND];
   await recheck();
   assert.deepEqual(shown(), museTuple(FIRST), "two main locks leave the proven binding intact");
@@ -99,7 +109,9 @@ void test("Windows Muse preserves a timed-out binding, clears a completed empty 
   assert.deepEqual(shown(), museTuple(SECOND));
   assert.equal(answer(), undefined, "a scan can age out before the foreground recheck lets it publish");
   active = [];
+  scanDelay = 2_001;
   await recheck();
+  scanDelay = 0;
   assert.equal(shown(), null);
   assert.equal(answer(), null);
   const idle = { reads, refreshes };
@@ -166,7 +178,7 @@ void test("Windows Muse publishes healthy panes when another pane read or rechec
   assert.equal(shown("first"), undefined);
 
   brokenPhase = "recheck";
-  muse.reportWindows({ terminalId: "second", pid: 21, startedAtMs: birth }, FIRST, now);
+  muse.reportWindows({ terminalId: "second", pid: 21, startedAtMs: birth }, { kind: "bound", conversation: FIRST, startedAtMs: birth }, now);
   now += 2_000;
   await observe();
   assert.equal(shown("second"), null, "a failed foreground recheck also leaves the healthy clear publishable");

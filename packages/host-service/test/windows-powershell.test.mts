@@ -306,6 +306,39 @@ void test("Windows presence keeps readable locks when another file refuses shari
         unlinkSync(linkedLock);
       }
       writeFileSync(datedBlocked, "");
+      await nested.test("Windows Muse verifies the opened lock path and tolerates a vanished file", async probe => {
+        const scanRoot = join(folder, "scan-root");
+        mkdirSync(scanRoot);
+        const link = join(scanRoot, "redirected");
+        const redirected = join(link, ".session.lock");
+        const expected = powershell.quote("\\\\?\\" + redirected);
+        const missing = powershell.quote(join(sessionFolder, "vanished.lock"));
+        symlinkSync(sessionFolder, link, "junction");
+        try {
+          const outcome = await runScript(undefined, "presence-open-test", `
+$type = 'CairnPresenceFiles' -as [type]
+$open = $type.GetMethod('ReadFileOwners', [Reflection.BindingFlags]'NonPublic,Static')
+$rows = [System.Collections.Generic.Dictionary[int,CairnPresenceFiles+Reading]]::new()
+$buffer = [byte[]]::new(65536)
+$pathBuffer = [Text.StringBuilder]::new(32768)
+$vanished = $false
+$redirected = $false
+try {
+  $open.Invoke($null, [object[]]@(${missing}, [int]$PID, $rows, $buffer, ${expected}, $pathBuffer))
+  $vanished = $true
+} catch { throw }
+try {
+  $open.Invoke($null, [object[]]@(${powershell.quote(redirected)}, [int]$PID, $rows, $buffer, ${expected}, $pathBuffer))
+} catch {
+  if ($_.Exception.GetBaseException().Message -ne 'Muse presence lock resolved to a different path') { throw }
+  $redirected = $true
+}
+Emit @{ vanished = $vanished; redirected = $redirected }`, undefined, [], probe.signal);
+          assert.deepEqual(outcome, { answer: { vanished: true, redirected: true } });
+        } finally {
+          unlinkSync(link);
+        }
+      });
       const datedDenied = await blocker.request({ denySharing: true, path: datedBlocked }, nested.signal);
       assert.ok("answer" in datedDenied && !("failure" in datedDenied), JSON.stringify(datedDenied));
       const incomplete = await read();

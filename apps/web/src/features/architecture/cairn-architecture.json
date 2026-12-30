@@ -1092,7 +1092,7 @@
       "name": "Transcript reader",
       "technology": "Session file readers, codex app-server",
       "description": "Reads each agent's conversation for the chat view and masks the keys in it.",
-      "details": "The connector transcript reader reads Claude Code, Gemini and Muse session files and asks Codex through codex app-server. Each page fits one reply frame and a cursor continues. Known key shapes, the connector's credential and the gateway key are masked before any cut. It reads Gemini's waiting messages in history.jsonl and its conversation from agy's lock. It identifies Muse conversations from registry files on macOS and session file locks on Windows. On macOS it also checks for a running Muse before a resume or a Forget.",
+      "details": "The connector transcript reader reads Claude Code, Gemini and Muse session files and asks Codex through codex app-server. Each page fits one reply frame and a cursor continues. Known key shapes, the connector's credential and the gateway key are masked before any cut. It reads Gemini's waiting messages in history.jsonl and its conversation from agy's lock. It identifies Muse conversations from registry files on macOS and session file locks on Windows. On macOS it checks for a running Muse before resume or Forget. Windows turn tracking leaves Muse resume unavailable.",
       "parent": "connector",
       "pointers": [
         {

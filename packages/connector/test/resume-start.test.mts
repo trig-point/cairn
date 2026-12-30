@@ -4363,6 +4363,17 @@ void test("Windows Muse local resume ignores an injected macOS proof reader", as
   assert.deepEqual(harness.daemon.starts, []);
 });
 
+void test("Windows Muse agent.start refuses a saved resume before reading or writing the launch", async context => {
+  const { harness } = await museRestartWorld(context, { platform: "win32" });
+  const before = await harness.records();
+  harness.receive(startPayload("muse", { name: "resume-muse", workingDirectory: harness.directory, resumeSessionId: SESSION }));
+  await until(() => harness.frames.length > 0 || harness.finds.length > 0, "a refusal or a conversation lookup");
+  assert.deepEqual(harness.finds, []);
+  assert.deepEqual(harness.reply().reason, { code: "unsupported-action", cause: "Could not check whether that Muse conversation is running" });
+  assert.deepEqual(harness.daemon.starts, []);
+  assert.deepEqual(await harness.records(), before);
+});
+
 void test("Muse pane resume records the committed permission mode and sends yolo only for explicit bypass", async context => {
   for (const [mode, allowBypass, permissionMode, duringUpgrade, yolo] of [
     ["default", false, undefined, true, false],

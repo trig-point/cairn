@@ -33,7 +33,7 @@ export class AgentProcessReader {
     this.#options = options;
   }
 
-  public observe(event: RawFeedEvent, store: AgentIdentityStoreRead, herdrSession: string, museRead = false): void {
+  public observe(event: RawFeedEvent, store: AgentIdentityStoreRead, herdrSession: string, museRead = false, refresh?: () => void): void {
     if (event.event !== "agent.list") {
       return;
     }
@@ -43,7 +43,7 @@ export class AgentProcessReader {
       ))
       : []);
     const listed = new Set<string>();
-    const read = this.#observePass();
+    const read = this.#observePass(refresh);
     for (const agent of event.agents) {
       if (!terminals.has(agent.terminal_id)) {
         continue;
@@ -59,12 +59,12 @@ export class AgentProcessReader {
     for (const terminalId of this.#feed.museChecks.keys()) if (!listed.has(terminalId)) this.#feed.museChecks.delete(terminalId);
   }
 
-  #observePass(): (agent: RawAgentSnapshot) => void {
+  #observePass(refresh: (() => void) | undefined): (agent: RawAgentSnapshot) => void {
     let windowsTable: Promise<readonly ProcessTableRow[]> | undefined;
     return agent => {
       const readTable = supportedAgentKindFor(agent.agent) === "muse" ? this.#options.readWindowsMuseTable : undefined;
       if (readTable === undefined) this.#read(agent);
-      else if (this.#museDue(agent)) this.#read(agent, () => windowsTable ??= readTable());
+      else if (this.#museDue(agent)) this.#read(agent, () => windowsTable ??= readTable(), refresh);
     };
   }
 
@@ -75,7 +75,7 @@ export class AgentProcessReader {
 
   #newFeed() {
     return { readings: new Map<string, ProcessReading>(), pending: new Set<string>(),
-      museChecks: new Map<string, { session: string | undefined; recheckAt: number }>() };
+      museChecks: new Map<string, { session: string | undefined; recheckAt: number }>(), diagnosedMusePanes: new Set<string>() };
   }
 
   #museDue(agent: RawAgentSnapshot): boolean {
@@ -91,17 +91,20 @@ export class AgentProcessReader {
     return this.#feed.readings.get(terminalId);
   }
 
-  #read(agent: RawAgentSnapshot, museTable?: () => Promise<readonly ProcessTableRow[]>): void {
+  #read(agent: RawAgentSnapshot, museTable?: () => Promise<readonly ProcessTableRow[]>, refresh?: () => void): void {
     const terminalId = agent.terminal_id;
     const listedSession = listedTuple(agent)?.value;
-    const { readings, pending } = this.#feed;
+    const feed = this.#feed;
+    const { readings, pending, diagnosedMusePanes, museChecks } = feed;
+    const check = museTable === undefined ? undefined : museChecks.get(terminalId);
     pending.add(terminalId);
+    if (museTable !== undefined) readings.delete(terminalId);
     const read = museTable === undefined
       ? this.readProcess(agent.pane_id).then(process => process === undefined ? undefined : { process })
       : this.#readWindowsMuse(agent.pane_id, museTable);
     void read.then(
       (reading) => {
-        if (reading === undefined || (museTable !== undefined && !this.#feed.museChecks.has(terminalId))) {
+        if (reading === undefined || (check !== undefined && museChecks.get(terminalId) !== check)) {
           readings.delete(terminalId);
         } else {
           readings.set(terminalId, { ...reading, listedSession });
@@ -109,10 +112,17 @@ export class AgentProcessReader {
       },
       (error: unknown) => {
         readings.delete(terminalId);
+        if (museTable !== undefined) {
+          if (feed !== this.#feed || diagnosedMusePanes.has(agent.pane_id)) return;
+          diagnosedMusePanes.add(agent.pane_id);
+        }
         this.#options.onDiagnostic?.(`pane.process_info ${agent.pane_id} failed; the launch process could not be verified`, error);
       },
     ).finally(() => {
       pending.delete(terminalId);
+      if (check === undefined || feed !== this.#feed || museChecks.get(terminalId) !== check) return;
+      check.recheckAt = performance.now() + WINDOWS_MUSE_RECHECK_MS;
+      if (readings.has(terminalId)) refresh?.();
     });
   }
 

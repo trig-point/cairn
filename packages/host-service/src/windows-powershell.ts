@@ -873,13 +873,23 @@ const PRESENCE_FILES = `using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 public static class CairnPresenceFiles {
-  const uint ReadAttributes = 0x80, ShareReadWriteDelete = 7, OpenExisting = 3, OpenReparsePoint = 0x00200000;
+  const uint ReadAttributes = 0x80, ShareReadWriteDelete = 7, OpenExisting = 3, OpenReparsePoint = 0x00200000, BackupSemantics = 0x02000000;
   const uint GenericRead = 0x80000000, FileTypeDisk = 1, QueryLimitedInformation = 0x1000;
   const int FileProcessIdsUsingFileInformation = 47, LockViolation = 33, HandleEof = 38;
   const int FileNotFound = 2, PathNotFound = 3, AccessDenied = 5, SharingViolation = 32;
+  const int FileAttributeTagInfo = 9, PathBufferSize = 32768;
+  const uint ReparsePoint = 0x400;
+
+  [StructLayout(LayoutKind.Sequential)]
+  struct AttributeTag { public uint Attributes, Tag; }
+  [DllImport("kernel32.dll", SetLastError=true)]
+  static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass, out AttributeTag info, uint size);
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+  static extern uint GetFinalPathNameByHandleW(SafeFileHandle file, StringBuilder path, uint size, uint flags);
 
   [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
   static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint mode, uint flags, IntPtr template);
@@ -902,15 +912,27 @@ public static class CairnPresenceFiles {
     public List<string> Paths = new List<string>();
   }
 
-  static SafeFileHandle Open(string path, uint access, bool strict) {
-    var file = CreateFileW(path, access, ShareReadWriteDelete, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero);
+  static SafeFileHandle Open(string path, uint access, bool strict, bool directory = false) {
+    uint flags = OpenReparsePoint | (directory ? BackupSemantics : 0u);
+    var file = CreateFileW(path, access, ShareReadWriteDelete, IntPtr.Zero, OpenExisting, flags, IntPtr.Zero);
     if (file.IsInvalid) {
       int error = Marshal.GetLastWin32Error();
       file.Dispose();
-      if (!strict && (error == FileNotFound || error == PathNotFound || error == AccessDenied || error == SharingViolation)) return null;
+      if (error == FileNotFound || error == PathNotFound || (!strict && (error == AccessDenied || error == SharingViolation))) return null;
       throw new Win32Exception(error);
     }
     return file;
+  }
+
+  static string CheckedPath(SafeFileHandle file, StringBuilder path) {
+    AttributeTag info;
+    if (!GetFileInformationByHandleEx(file, FileAttributeTagInfo, out info, (uint)Marshal.SizeOf(typeof(AttributeTag))))
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    if ((info.Attributes & ReparsePoint) != 0) throw new System.IO.IOException("Muse presence handle is a reparse point");
+    path.Length = 0;
+    uint length = GetFinalPathNameByHandleW(file, path, (uint)path.Capacity, 0u);
+    if (length == 0 || length >= path.Capacity) throw new Win32Exception(Marshal.GetLastWin32Error());
+    return path.ToString();
   }
 
   static bool Locked(SafeFileHandle file) {
@@ -923,13 +945,18 @@ public static class CairnPresenceFiles {
     throw new Win32Exception(error);
   }
 
-  static void ReadFileOwners(string path, int helper, Dictionary<int, Reading> readings, byte[] buffer, bool strict) {
-    using (var contents = Open(path, GenericRead, strict)) {
-      if (contents == null || !Locked(contents)) return;
-      using (var file = Open(path, ReadAttributes, strict)) {
-        if (file == null) return;
+  static void ReadFileOwners(string path, int helper, Dictionary<int, Reading> readings, byte[] buffer,
+    string expectedPath, StringBuilder pathBuffer) {
+    bool muse = expectedPath != null;
+    using (var contents = Open(path, GenericRead, muse)) {
+      if (contents == null) return;
+      if (muse && !String.Equals(expectedPath, CheckedPath(contents, pathBuffer), StringComparison.OrdinalIgnoreCase))
+        throw new System.IO.IOException("Muse presence lock resolved to a different path");
+      if (!Locked(contents)) return;
+      using (var file = muse ? null : Open(path, ReadAttributes, false)) {
+        if (!muse && file == null) return;
         IoStatus io;
-        int status = NtQueryInformationFile(file, out io, buffer, (uint)buffer.Length, FileProcessIdsUsingFileInformation);
+        int status = NtQueryInformationFile(muse ? contents : file, out io, buffer, (uint)buffer.Length, FileProcessIdsUsingFileInformation);
         if (status != 0) throw new System.IO.IOException("Presence PID query failed: " + status.ToString("X8"));
         uint count = BitConverter.ToUInt32(buffer, 0);
         int firstPid = Marshal.OffsetOf(typeof(FileProcessIds), "FirstPid").ToInt32();
@@ -970,7 +997,12 @@ public static class CairnPresenceFiles {
     if (level == MuseFolders.Length) {
       foreach (string file in System.IO.Directory.EnumerateFileSystemEntries(folder, ending)) {
         if (!String.Equals(System.IO.Path.GetFileName(file), ending, StringComparison.OrdinalIgnoreCase)) continue;
-        if (IsReparsePoint(file)) throw new System.IO.IOException("Muse session lock is a reparse point");
+        System.IO.FileAttributes attributes;
+        try { attributes = System.IO.File.GetAttributes(file); }
+        catch (System.IO.FileNotFoundException) { continue; }
+        catch (System.IO.DirectoryNotFoundException) { continue; }
+        if ((attributes & System.IO.FileAttributes.ReparsePoint) != 0)
+          throw new System.IO.IOException("Muse session lock is a reparse point");
         yield return file;
       }
       yield break;
@@ -981,15 +1013,28 @@ public static class CairnPresenceFiles {
     }
   }
 
-  static IEnumerable<string> PresencePaths(string folder, string ending, bool muse) {
-    if (muse) {
-      try { if (IsReparsePoint(folder)) throw new System.IO.IOException("Muse sessions root is a reparse point"); }
-      catch (System.IO.DirectoryNotFoundException) { return new string[0]; }
-      catch (System.IO.FileNotFoundException) { return new string[0]; }
-      return MuseLocks(folder, ending, 0);
-    }
+  static IEnumerable<string> FlatPaths(string folder) {
     try { return System.IO.Directory.GetFiles(folder); }
     catch (System.IO.DirectoryNotFoundException) { return new string[0]; }
+  }
+
+  static void ReadPaths(string folder, string ending, int helper, Dictionary<int, Reading> readings, bool muse) {
+    var buffer = new byte[65536];
+    if (!muse) {
+      foreach (string path in FlatPaths(folder)) {
+        if (path.EndsWith(ending, StringComparison.OrdinalIgnoreCase))
+          ReadFileOwners(path, helper, readings, buffer, null, null);
+      }
+      return;
+    }
+    folder = System.IO.Path.GetFullPath(folder).TrimEnd(System.IO.Path.DirectorySeparatorChar);
+    using (var root = Open(folder, ReadAttributes, true, true)) {
+      if (root == null) return;
+      var pathBuffer = new StringBuilder(PathBufferSize);
+      string resolvedRoot = CheckedPath(root, pathBuffer).TrimEnd(System.IO.Path.DirectorySeparatorChar);
+      foreach (string path in MuseLocks(folder, ending, 0))
+        ReadFileOwners(path, helper, readings, buffer, resolvedRoot + path.Substring(folder.Length), pathBuffer);
+    }
   }
 
   public static Reading[] Read(string folder, string ending, int helper, int[] pids, bool muse) {
@@ -1001,10 +1046,7 @@ public static class CairnPresenceFiles {
         handles.Add(pid, handle);
         if (!handle.IsInvalid) readings.Add(pid, new Reading { Pid = pid });
       }
-      var buffer = new byte[65536];
-      foreach (string path in PresencePaths(folder, ending, muse)) {
-        if (path.EndsWith(ending, StringComparison.OrdinalIgnoreCase)) ReadFileOwners(path, helper, readings, buffer, muse);
-      }
+      ReadPaths(folder, ending, helper, readings, muse);
       foreach (var item in readings.Values) {
         long start, exited, kernel, user;
         if (item.Started == null && GetProcessTimes(handles[item.Pid], out start, out exited, out kernel, out user) && exited == 0)

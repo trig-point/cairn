@@ -127,13 +127,34 @@ void test("explicit no-session and a Herdr reconnect discard the host Muse conve
   };
   send();
   assert.equal(served()?.sessionId, FIRST, "the first parsed list from a restarted connector has no proof");
-  restarted.reportWindows({ terminalId: row().terminal_id, pid: process.pid, startedAtMs: 1_000 }, null, performance.now());
+  restarted.reportWindows({ terminalId: row().terminal_id, pid: process.pid, startedAtMs: 1_000 }, { kind: "none", startedAtMs: 1_000 }, performance.now());
   send();
   assert.equal(served()?.sessionId, null);
   connector.list(row(SECOND));
   herdr.dropLink();
   herdr.list(row());
   assert.equal(served()?.sessionId, null);
+});
+
+void test("a Windows Muse process exit clears the host conversation", async context => {
+  const { connector, served } = await world(context);
+  let alive = true;
+  const muse = new MuseSessions(() => alive, undefined, "win32");
+  const raw = row();
+  muse.reportWindows({ terminalId: raw.terminal_id, pid: process.pid, startedAtMs: 1_000 }, { kind: "bound", conversation: FIRST, startedAtMs: 1_000 }, performance.now());
+  const send = () => {
+    const event = muse.shown({ event: "agent.list", agents: [raw] });
+    assert.equal(event.event, "agent.list");
+    connector.list(...event.agents);
+  };
+  send();
+  assert.equal(served()?.sessionId, FIRST);
+  alive = false;
+  send();
+  assert.equal(served()?.sessionId, null);
+  alive = true;
+  send();
+  assert.equal(served()?.sessionId, null, "a reused PID cannot restore the old conversation");
 });
 
 void test("a restarted macOS connector preserves a parsed Muse row until it proves the process left", async context => {
@@ -145,7 +166,10 @@ void test("a restarted macOS connector preserves a parsed Muse row until it prov
     assert.equal(event.event, "agent.list");
     connector.list(...event.agents);
   };
-  const restarted = new MuseSessions(() => true, undefined, "darwin");
+  let alive = true;
+  const dataHome = await mkdtemp(join(tmpdir(), "cairn-muse-registry-"));
+  context.after(async () => await rm(dataHome, { recursive: true, force: true }));
+  const restarted = new MuseSessions(() => alive, dataHome, "darwin");
   connector.list(row(FIRST));
   connector.dropLink();
   publish(restarted);
@@ -154,7 +178,17 @@ void test("a restarted macOS connector preserves a parsed Muse row until it prov
   restarted.front(paneId, terminalId, process.pid, 1_000);
   restarted.report(paneId, FIRST);
   publish(restarted);
+  const agent = restarted.answer("agent.get", { agent: parsed[0] }).agent;
+  assert.equal(agent.agent_session, undefined, "an unavailable registry withdraws the action answer");
+  assert.equal(served()?.sessionId, FIRST);
   restarted.front(paneId, terminalId, undefined, undefined);
+  publish(restarted);
+  assert.equal(served()?.sessionId, null);
+  restarted.front(paneId, terminalId, process.pid, 2_000);
+  restarted.report(paneId, SECOND);
+  publish(restarted);
+  assert.equal(served()?.sessionId, SECOND);
+  alive = false;
   publish(restarted);
   assert.equal(served()?.sessionId, null);
 });
