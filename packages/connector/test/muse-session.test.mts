@@ -32,6 +32,9 @@ const capturedSessionRead = JSON.parse(
 const capturedSessionRename = JSON.parse(
   readFileSync(new URL("./fixtures/muse-session-rename.json", import.meta.url), "utf8"),
 ) as { jsonrpc: string; result: { commandId: string; status: string; name: string } };
+assert.equal(typeof capturedSessionRename.result.commandId, "string");
+assert.equal(capturedSessionRename.result.status, "accepted");
+assert.equal(typeof capturedSessionRename.result.name, "string");
 
 const SESSION_ID = "01a1355c-5afa-70a9-812b-2e226140e871";
 const CAIRN_ID = "7b0e3c1a-4d5f-4a6b-8c7d-9e0f1a2b3c4d";
@@ -349,6 +352,62 @@ void test("a queued Muse create expires on its own deadline and leaves the next 
   const following = openMuseSession(openOptions(third.client));
   held.resolve();
   await opening;
+  assert.equal((await following).sessionId, SESSION_ID);
+});
+
+void test("a Muse create cancelled while its host exits refuses and releases the queue", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const first = serveHarness();
+  first.child.exitOnKill = false;
+  const controller = new AbortController();
+  const opening = openMuseSession(openOptions(first.client, { signal: controller.signal }));
+  const refused = assert.rejects(opening, (error: unknown) => error instanceof MuseSessionError && error.reason === "cancelled");
+  await settle();
+  assert.deepEqual(first.child.killed, ["SIGTERM"]);
+  const next = serveHarness();
+  const following = openMuseSession(openOptions(next.client));
+  controller.abort();
+  first.child.exit();
+  await refused;
+  assert.equal((await following).sessionId, SESSION_ID);
+});
+
+void test("a Muse create whose deadline expires while its host exits refuses and releases the queue", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const first = serveHarness();
+  first.child.exitOnKill = false;
+  let remaining = 5_000;
+  const opening = openMuseSession(openOptions(first.client, { remainingMs: () => remaining }));
+  const refused = assert.rejects(opening, (error: unknown) => error instanceof MuseSessionError && error.reason === "deadline");
+  await settle();
+  assert.deepEqual(first.child.killed, ["SIGTERM"]);
+  const next = serveHarness();
+  const following = openMuseSession(openOptions(next.client));
+  remaining = 0;
+  first.child.exit();
+  await refused;
+  assert.equal((await following).sessionId, SESSION_ID);
+});
+
+void test("a queued Muse deadline read that throws rejects and releases the next waiter", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
+  const first = serveHarness();
+  first.child.exitOnKill = false;
+  const opening = openMuseSession(openOptions(first.client));
+  await settle();
+  assert.deepEqual(first.child.killed, ["SIGTERM"]);
+  const second = serveHarness();
+  const failure = new Error("deadline read failed");
+  let reads = 0;
+  const waiting = openMuseSession(openOptions(second.client, { remainingMs: () => {
+    reads += 1;
+    if (reads > 1) throw failure;
+    return 5_000;
+  } }));
+  const refused = assert.rejects(waiting, (error: unknown) => error === failure);
+  const third = serveHarness();
+  const following = openMuseSession(openOptions(third.client));
+  first.child.exit();
+  await opening;
+  await refused;
+  assert.equal(second.child.requests.length, 0);
   assert.equal((await following).sessionId, SESSION_ID);
 });
 

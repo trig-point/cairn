@@ -62,6 +62,7 @@ function releaseMuseSession(): void {
   else next();
 }
 
+// Keep creates apart until exit so a later start cannot prune an unnamed session.
 async function acquireMuseSession(options: MuseSessionOptions): Promise<() => void> {
   if (options.signal.aborted) throw new MuseSessionError("cancelled", "muse session create was cancelled");
   const remaining = options.remainingMs();
@@ -84,7 +85,15 @@ async function acquireMuseSession(options: MuseSessionOptions): Promise<() => vo
     const onAbort = () => cancel("cancelled");
     const enter = () => {
       cleanup();
-      if (options.signal.aborted || options.remainingMs() <= 0) {
+      let expired: boolean;
+      try {
+        expired = options.remainingMs() <= 0;
+      } catch (error: unknown) {
+        reject(error instanceof Error ? error : new Error("muse session deadline read failed", { cause: error }));
+        releaseMuseSession();
+        return;
+      }
+      if (options.signal.aborted || expired) {
         reject(new MuseSessionError(options.signal.aborted ? "cancelled" : "deadline", "muse session create expired while waiting"));
         releaseMuseSession();
         return;
@@ -108,7 +117,7 @@ export async function openMuseSession(options: MuseSessionOptions): Promise<Open
   const release = await acquireMuseSession(options);
   try {
     const sessionId = (options.newSessionId ?? newMuseSessionId)();
-    return await openServeSession(options, "muse serve", {
+    const opened = await openServeSession(options, "muse serve", {
       method: "session/start",
       // Left to itself `muse serve` records its sign-in provider, which `muse resume` then refuses on the gateway.
       params: { commandId: newMuseSessionId(), sessionId, workspaceRoot: options.cwd, providerId: "meta" },
@@ -139,6 +148,9 @@ export async function openMuseSession(options: MuseSessionOptions): Promise<Open
         }
       },
     });
+    if (options.signal.aborted) throw new MuseSessionError("cancelled", "muse session create was cancelled during shutdown");
+    if (options.remainingMs() <= 0) throw new MuseSessionError("deadline", "muse session create timed out during shutdown");
+    return opened;
   } finally {
     release();
   }
