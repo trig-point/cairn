@@ -98,14 +98,62 @@ void test("a boot probe retries on the next call after both attempts time out", 
   const copy = new URL("../src/windows-powershell.ts?boot-timeout-retry", import.meta.url).href;
   const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
   let probes = 0;
+  let time = 0;
+  const now = () => time;
+  const timeout = Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
   const probe = () => {
     probes += 1;
-    if (probes <= 2) throw Object.assign(new Error("spawnSync powershell.exe ETIMEDOUT"), { code: "ETIMEDOUT" });
+    if (probes <= 2) throw timeout;
     return "1/2026-01-01T00:00:00.0000000Z";
   };
-  assert.throws(() => read(probe), /Windows boot identity unavailable/u);
-  assert.equal(read(probe), "1/2026-01-01T00:00:00.0000000Z");
+  assert.throws(() => read(probe, now), error => error instanceof Error && error.cause === timeout);
+  assert.throws(() => read(probe, now), error => error instanceof Error && error.cause === timeout);
+  assert.equal(probes, 2);
+  time += powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  assert.equal(read(probe, now), "1/2026-01-01T00:00:00.0000000Z");
+  assert.equal(read(probe, now), "1/2026-01-01T00:00:00.0000000Z");
   assert.equal(probes, 3);
+});
+
+void test("a boot probe keeps a non-timeout failure", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-other-error", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  let probes = 0;
+  let time = 0;
+  const now = () => time;
+  const failure = new Error("invalid boot identity");
+  const probe = () => { probes += 1; throw failure; };
+  assert.throws(() => read(probe, now), error => error instanceof Error && error.cause === failure);
+  time += powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  assert.throws(() => read(probe, now), error => error instanceof Error && error.cause === failure);
+  assert.equal(probes, 2);
+});
+
+void test("boot probe attempts share the PowerShell time budget", async () => {
+  const copy = new URL("../src/windows-powershell.ts?boot-budget", import.meta.url).href;
+  const { readWindowsBootIdentity: read } = await import(copy) as typeof powershell;
+  const budget = powershell.POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  const limits: number[] = [];
+  let time = 0;
+  const probe = (limit: number) => {
+    limits.push(limit);
+    if (limits.length === 1) {
+      time += budget * 0.75;
+      throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+    }
+    return "1/2026-01-01T00:00:00.0000000Z";
+  };
+  assert.equal(read(probe, () => time), "1/2026-01-01T00:00:00.0000000Z");
+  assert.deepEqual(limits, [budget / 2, budget / 4]);
+  assert.ok(limits.reduce((total, limit) => total + limit, 0) <= budget);
+
+  const exhaustedCopy = new URL("../src/windows-powershell.ts?boot-budget-exhausted", import.meta.url).href;
+  const { readWindowsBootIdentity: readExhausted } = await import(exhaustedCopy) as typeof powershell;
+  let attempts = 0;
+  const timeout = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  const slowProbe = () => { attempts += 1; time += budget; throw timeout; };
+  assert.throws(() => readExhausted(slowProbe, () => time), error => error instanceof Error && error.cause === timeout);
+  assert.equal(attempts, 1);
 });
 
 const windowsOnly = { skip: process.platform !== "win32", timeout: ceiling };

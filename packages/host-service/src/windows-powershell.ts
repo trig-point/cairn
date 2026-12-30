@@ -116,30 +116,39 @@ $bootIdentity = '{0}/{1}' -f $event.RecordId, $timestamp
 const windowsBootIdentityScript = `$ErrorActionPreference = 'Stop'\n${WINDOWS_BOOT_IDENTITY}\n[Console]::Out.WriteLine($bootIdentity)`;
 
 let windowsBootIdentity: string | Error | undefined;
+let windowsBootIdentityRetryAt = 0;
 
-export function readWindowsBootIdentity(probe: () => string = probeWindowsBootIdentity): string {
-  if (windowsBootIdentity instanceof Error) throw windowsBootIdentity;
+export function readWindowsBootIdentity(probe: (timeout: number) => string = probeWindowsBootIdentity, now: () => number = () => performance.now()): string {
+  if (windowsBootIdentity instanceof Error) {
+    if (now() < windowsBootIdentityRetryAt) throw windowsBootIdentity;
+    windowsBootIdentity = undefined;
+  }
   if (windowsBootIdentity !== undefined) return windowsBootIdentity;
+  const budget = POWERSHELL_CALL_CEILING_SECONDS * 1000;
+  const deadline = now() + budget;
   try {
     try {
-      windowsBootIdentity = probe();
-    } catch {
-      windowsBootIdentity = probe();
+      windowsBootIdentity = probe(budget / 2);
+    } catch (error) {
+      const remaining = Math.floor(deadline - now());
+      if (remaining <= 0) throw error;
+      windowsBootIdentity = probe(Math.min(budget / 2, remaining));
     }
     return windowsBootIdentity;
   } catch (cause) {
     const error = new Error("Windows boot identity unavailable", { cause });
-    if (!(cause instanceof Error && "code" in cause && cause.code === "ETIMEDOUT")) windowsBootIdentity = error;
+    windowsBootIdentity = error;
+    windowsBootIdentityRetryAt = cause instanceof Error && "code" in cause && cause.code === "ETIMEDOUT" ? now() + budget : Infinity;
     throw error;
   }
 }
 
-function probeWindowsBootIdentity(): string {
+function probeWindowsBootIdentity(timeout: number): string {
   if (process.platform !== "win32") throw new Error("Windows boot identity unavailable");
   const prepared = preparePowerShellScript(windowsBootIdentityScript);
   try {
     const output = execFileSync(windowsScriptExecutable(POWERSHELL), [...prepared.argumentList], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: POWERSHELL_CALL_CEILING_SECONDS * 1000, maxBuffer: 1024, windowsHide: true,
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, maxBuffer: 1024, windowsHide: true,
     }).trim();
     if (!/^[1-9]\d*\/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{7}Z$/u.test(output)) {
       throw new Error("Windows boot identity unavailable");
