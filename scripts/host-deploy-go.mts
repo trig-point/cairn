@@ -311,10 +311,10 @@ const later = (left: Step, right: Step): Step => (STEPS.indexOf(left) >= STEPS.i
  * stopped, on a host that shows no runner after an unacknowledged publish or after a start, on a no-start past the
  * start window, and at the deadline, which waits for a review judge push back. A reading that never came decides nothing.
  */
-function pollDoneFromClaim(status: JournalStatus, taskState: unknown, resumeTaskState: unknown, unreadableCount: number): boolean {
+function pollDoneFromClaim(status: JournalStatus, taskState: unknown, resumeTaskState: unknown, unreadableCount: number, recoveryScheduled: unknown): boolean {
   const taskRunning = taskState === "Running" || resumeTaskState === "Running";
   if (status.kind === "dead") return true;
-  if (status.kind === "unreadable") return !taskRunning && unreadableCount >= 2;
+  if (status.kind === "unreadable") return !taskRunning && recoveryScheduled !== true && unreadableCount >= 2;
   if (status.kind === "ended" || status.kind === "none") return !taskRunning && isStopped(taskState);
   return false;
 }
@@ -336,7 +336,7 @@ export function pollNext(progress: Progress, poll: Poll | undefined, sinceStartM
     unreadableCount = status.kind === "unreadable" ? unreadableCount + 1 : 0;
     journalStatus = status.kind === "none" ? journalStatus : status;
     const claimed = poll.claimed || status.kind !== "none";
-    const step = claimed ? { reached: later(reached, "claimed"), done: pollDoneFromClaim(status, poll.taskState, poll.resumeTaskState, unreadableCount) } : pollUnclaimed(reached, poll.taskState, sinceStartMs);
+    const step = claimed ? { reached: later(reached, "claimed"), done: pollDoneFromClaim(status, poll.taskState, poll.resumeTaskState, unreadableCount, poll.recoveryScheduled) } : pollUnclaimed(reached, poll.taskState, sinceStartMs);
     reached = step.reached;
     if (step.done) return { progress: { reached, ...(journalStatus === undefined ? {} : { journalStatus }), ...(unreadableCount > 0 ? { unreadableCount } : {}) }, done: true };
   }
@@ -353,7 +353,7 @@ export function classifyReading(step: Step, retired: Retired): Reading {
   if (step === "claimed" || step === "receipt") {
     const status = classifyJournal(retired, retired.taskState, retired.resumeTaskState);
     if (status.kind !== "none") {
-      if (status.kind === "unreadable") return taskRunning ? "contradicted" : "confirmed";
+      if (status.kind === "unreadable") return taskRunning || retired.recoveryScheduled === true ? "contradicted" : "confirmed";
       return status.kind === "ended" || status.kind === "dead" ? "confirmed" : "contradicted";
     }
     return !taskRunning && isStopped(retired.taskState) ? "confirmed" : "contradicted";
@@ -760,7 +760,7 @@ $agents=(& (Pick @(${LAUNCHER_HERDR.map(literal).join(",")})) agent list | Out-S
     : "$agents=''";
   return String.raw`${RUNNER_ROOT}
 $runner=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(TASK_NAME)}
-$resume=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)}
+$resume=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue
 $registered=(@($runner.Triggers | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' }).Count -eq 1 -and @($resume.Triggers | Where-Object { $_.Enabled -and $_.Repetition.Interval -and [Xml.XmlConvert]::ToTimeSpan($_.Repetition.Interval).TotalMilliseconds -eq ${String(RECOVERY_INTERVAL_MS)} }).Count -eq 1)
 $tasks=@{}; Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | ForEach-Object { $tasks[$_.TaskName]=$_.State.ToString() }
 $launcher=[string](Get-Content -LiteralPath ((Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.herdr').Actions[0].Arguments.Trim('"')) -Raw)

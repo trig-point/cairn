@@ -47,7 +47,7 @@ type SavedSet = Readonly<{
   paths: HostStatePaths;
   machine: HostMachine;
   /** `sha256` is null for a linked file: it is the live file itself, and there can be gigabytes of them. */
-  files: readonly Readonly<{ live: string; saved: string; sha256: string | null }>[];
+  files: readonly Readonly<{ live: string; saved: string; sha256: string | null; liveDigests?: readonly (string | null)[] }>[];
   tasks: Readonly<Record<string, string>>;
   variables: Readonly<Record<string, string | null>>;
   release: string | null;
@@ -203,18 +203,24 @@ export async function saveHostState(host: SaveHost, folder: string): Promise<num
       const absent = HOST_STATE.filter((entry) => (entry.root === "fleet" || paths.roots[entry.root] !== undefined) && !listed.some((file) => file.entry === entry));
       const files = listed.filter(({ entry, live }) =>
         entry.name !== "review-history" || historyChangedFrom.length > 0 && historyChangedFrom.includes(historyRevision(live)));
+      const liveDigests = new Map<string, (string | null)[]>();
       for (const file of files) {
         const target = join(folder, file.saved);
         mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-        if (file.entry.kind === "sqlite") await saveDatabase(file, target);
-        else if (file.entry.linked === true) linkSync(file.live, target);
+        if (file.entry.kind === "sqlite") {
+          await saveDatabase(file, target);
+          if (host.forUpdate === true) liveDigests.set(file.live, storeDigests(file.live));
+        } else if (file.entry.linked === true) linkSync(file.live, target);
         else copyFileSync(file.live, target);
       }
       const registered = await system?.registeredAgents() ?? { found: [], unread: [] };
       unreadLines(registered.unread).forEach(output.warn);
       const { tasks, retiredAbsent } = system === undefined ? { tasks: {}, retiredAbsent: [] } : await readRecordedTasks(system, paths);
       const set: SavedSet = {
-        version: 1, paths, machine, files: files.map(({ entry, live, saved }) => ({ live, saved, sha256: entry.linked === true ? null : sha256(join(folder, saved)) })),
+        version: 1, paths, machine, files: files.map(({ entry, live, saved }) => {
+          const original = liveDigests.get(live);
+          return { live, saved, sha256: entry.linked === true ? null : sha256(join(folder, saved)), ...(original === undefined ? {} : { liveDigests: original }) };
+        }),
         ...(host.forUpdate === true ? { forUpdate: true } : {}),
         tasks, variables: system === undefined ? {} : await readVariables(system),
         release: system?.readRelease() ?? null, absent: absent.map(({ name }) => name), registered: registered.found, unlisted: unlistedNow(paths),
@@ -531,8 +537,9 @@ function planFor(set: SavedSet, system: HostSystem | undefined, { back, extra, i
 
 async function planRestore(set: SavedSet, folder: string, host: Host, earlier: Plan | undefined): Promise<Plan> {
   const { files, tasks, settings, notes } = await lookAround(set, folder, host, earlier);
+  const originals = new Map(set.files.map(({ live, liveDigests }) => [live, liveDigests]));
   const kept = set.forUpdate !== true ? {} : Object.fromEntries([...files.back, ...files.extra, ...files.inPlace]
-    .filter(({ entry, live }) => entry.kind === "sqlite" && existsSync(live))
+    .filter(({ entry, live }) => entry.kind === "sqlite" && existsSync(live) && JSON.stringify(originals.get(live)) !== JSON.stringify(storeDigests(live)))
     .map(({ live }) => [live, nextKeptPath(live)]));
   return { ...planFor(set, host.system, files, tasks, settings, [
     ...files.missing.map((name) => `${name} was missing. The saved one is used.`),
@@ -542,6 +549,9 @@ async function planRestore(set: SavedSet, folder: string, host: Host, earlier: P
 
 /** A file and its side files, null for one that is not there. */
 const digests = (live: string): (string | null)[] => ["", ...SIDE_SUFFIXES].map((side) => existsSync(live + side) ? sha256(live + side) : null);
+
+const storeDigests = (live: string): (string | null)[] => ["", ...SIDE_SUFFIXES.filter((side) => side !== "-shm")]
+  .map((side) => existsSync(live + side) ? sha256(live + side) : null);
 
 const savedDigest = (set: SavedSet, live: string, folder: string): string | undefined => {
   const file = set.files.find((each) => each.live === live);
@@ -624,7 +634,7 @@ async function planOver(set: SavedSet, folder: string, host: Host, stopped: Plan
   // A file that the first run did not know came since.
   const found = { ...Object.fromEntries([...all.back, ...all.extra].filter(({ entry }) => !isHostOnly(entry)).map(({ live }) => [live, [null, null, null, null]])), ...earlier.found };
   const kept = new Map(Object.entries(earlier.kept ?? {})), lines = [...earlier.lines];
-  const changed = new Set([...stopped === undefined ? since : changedSinceStop(set, { ...stopped, found }, folder),
+  const changed = new Set([...stopped?.step === undefined ? since : changedSinceStop(set, { ...stopped, found }, folder),
     ...[...all.back, ...all.extra].filter((file) => !kept.has(file.live) && goesUnread(set, folder, file)).map(({ live }) => live)]);
   const keep = (live: string): void => {
     named.add(live);
@@ -742,7 +752,7 @@ type InTheWay = Readonly<{ since: ReadonlySet<string>; refusal?: Readonly<{ code
 
 /** What was changed since the save, or since the earlier run stopped. Only the option goes over it, and never over what cannot be compared. */
 async function inTheWay(set: SavedSet, folder: string, system: HostSystem | undefined, earlier: Plan | undefined, replaceChanged: boolean): Promise<InTheWay> {
-  if (earlier === undefined || earlier.step === undefined && !replaceChanged) {
+  if (earlier?.step === undefined) {
     const { files, lines, unclear } = await changesSince(set, folder);
     if (unclear.length === 0 && (lines.length === 0 || replaceChanged)) return { since: files };
     const says = [...lines, ...missingFiles(set).map(({ live }) => `${live} was deleted since. The saved one would come back.`), ...unclear];
@@ -757,14 +767,17 @@ async function inTheWay(set: SavedSet, folder: string, system: HostSystem | unde
 
 function completedRestore(donePath: string, output: Output): number | undefined {
   if (!existsSync(donePath)) return undefined;
+  let lines: readonly string[];
   try {
     const done = JSON.parse(readFileSync(donePath, "utf8")) as Partial<Plan> | null;
     if (done?.step !== "files" || !Array.isArray(done.completedLines) || done.completedLines.some((line: unknown) => typeof line !== "string")) throw new Error("invalid result");
+    lines = done.completedLines;
   } catch (error) {
     output.warn(`The restore result cannot be read (${(error as Error).name}): ${donePath}`);
     return RESTORE_REFUSED_EXIT_CODE;
   }
   output.print("This restore is already done.");
+  lines.forEach(output.print);
   return 0;
 }
 

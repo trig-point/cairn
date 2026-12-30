@@ -857,12 +857,13 @@ const TASK_STATES_SCRIPT = String.raw`$tasks=@{}; foreach($name in ($env:CAIRN_R
 
 // The task's state can say Ready while its process still owns the job.
 const TASKS_STOP_SCRIPT = String.raw`Add-Type -TypeDefinition 'using System;using System.Runtime.InteropServices;public static class CairnRunnerTaskJob{[DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode)]static extern IntPtr OpenJobObject(uint access,bool inherit,string name);[DllImport("kernel32.dll")]static extern bool CloseHandle(IntPtr handle);public static bool Exists(string name){IntPtr job=OpenJobObject(4,false,name);if(job==IntPtr.Zero){return Marshal.GetLastWin32Error()!=2;}CloseHandle(job);return true;}}'
-$names=$env:CAIRN_RUNNER_STOP -split ','
+$saved=$env:CAIRN_RUNNER_STOP -split ','
+$names=$saved
 $all=@{}; Get-ScheduledTask -TaskPath '\' | ForEach-Object { $all[$_.TaskName]=$_.State.ToString() }
 $present=@($all.Keys)
-if($env:CAIRN_RUNNER_STOP_RUNNING){ $names=@($names)+@($present | Where-Object { $_ -like 'cairn.*' -and $_ -ne 'cairn.herdr' -and $names -notcontains $_ -and $all[$_] -eq 'Running' }) }
+if($env:CAIRN_RUNNER_STOP_RUNNING){ $names=@($names)+@($present | Where-Object { $_ -like 'cairn.*' -and $_ -notlike '${BACKUP_TASK_PREFIX}*' -and $_ -ne 'cairn.herdr' -and $names -notcontains $_ -and $all[$_] -eq 'Running' }) }
 $stoppingAt=[DateTime]::UtcNow.ToString('o')
-if($env:CAIRN_RUNNER_DISABLE){ foreach($name in $names){ if($present -contains $name -and $name -ne 'cairn.herdr'){ Disable-ScheduledTask -TaskPath '\' -TaskName $name | Out-Null } } }
+if($env:CAIRN_RUNNER_DISABLE){ foreach($name in $saved){ if($present -contains $name -and $name -ne 'cairn.herdr'){ Disable-ScheduledTask -TaskPath '\' -TaskName $name | Out-Null } } }
 foreach($name in $names){ if($present -contains $name -and ($all[$name] -ne 'Disabled' -or [CairnRunnerTaskJob]::Exists("Global\cairn-task-$name"))){ Stop-ScheduledTask -TaskPath '\' -TaskName $name } }
 $clock=[Diagnostics.Stopwatch]::StartNew()
 do { Start-Sleep -Milliseconds 500; $tasks=@{}; foreach($name in $names){ $state=$(if($present -contains $name){ (Get-ScheduledTask -TaskPath '\' -TaskName $name).State.ToString() }else{'Gone'}); $tasks[$name]=$(if([CairnRunnerTaskJob]::Exists("Global\cairn-task-$name")){'Exiting'}else{$state}) } } while(@($tasks.Values | Where-Object { $_ -notin 'Ready','Disabled','Gone' }).Count -and $clock.ElapsedMilliseconds -lt 60000)
@@ -926,11 +927,11 @@ type Run = {
   keepRunning?: readonly string[] | undefined; hostStateFile?: string | undefined;
 };
 type Checked = {
-  managedHerdr: string; configPath: string; archiveBytes: Buffer; readAgents: () => Promise<string[]>;
-  readHerdr?: (left?: Run["left"], includePanes?: boolean) => Promise<HerdrSnapshot>;
+  managedHerdr: string; configPath: string; archiveBytes: Buffer; readAgents: (left: Run["left"]) => Promise<string[]>;
+  readHerdr?: (left: Run["left"], includePanes?: boolean) => Promise<HerdrSnapshot>;
   pauseForResume?: (milliseconds: number) => Promise<unknown>;
   readJudges?: () => LiveJudges | undefined;
-  readReviewHistory?: (bin: string, releaseDir: string) => Promise<ReviewHistoryChildResult>;
+  readReviewHistory?: (bin: string, releaseDir: string, left: Run["left"]) => Promise<ReviewHistoryChildResult>;
 };
 const stageOf = (release: Release): string => win32.join(STAGE_ROOT, release.stage);
 const archiveOf = (release: Release): string => win32.join(stageOf(release), `cairn-${release.sha}.tar.gz`);
@@ -1123,20 +1124,20 @@ async function trackReads(go: Go, launcherPath: string, receipt: Record<string, 
   left: (ceiling: number) => number): Promise<Pick<Checked, "readAgents" | "readHerdr">> {
   const readLauncher = () => herdrFromLauncher(readFileSync(launcherPath, "utf8"));
   const initial = readLauncher();
-  const listing = ({ herdr, socket }: ReturnType<typeof herdrFromLauncher>, budget = left) => herdrListing(runChild, herdr, socket, budget);
-  const readHerdr = async (budget = left, includePanes = go.track === "herdr") => {
+  const listing = ({ herdr, socket }: ReturnType<typeof herdrFromLauncher>, budget: Run["left"]) => herdrListing(runChild, herdr, socket, budget);
+  const readHerdr = async (budget: Run["left"], includePanes = go.track === "herdr") => {
     const current = readLauncher();
     const list = listing(current, budget);
     return herdrReader(powershell, async () => parseAgents(await list("agent")), { program: current.herdr, arguments: current.programArguments },
       budget, includePanes ? () => list("pane") : undefined)();
   };
   if (trackPlan(go).agentGate) {
-    const readAgents = async (): Promise<string[]> => agentProblems(go.allow, parseAgents(await listing(initial)("agent")));
-    problems.push(...(await readAgents()));
+    const readAgents = async (budget: Run["left"]): Promise<string[]> => agentProblems(go.allow, parseAgents(await listing(initial, budget)("agent")));
+    problems.push(...(await readAgents(left)));
     return { readAgents, readHerdr };
   }
   const readAgents = (): Promise<string[]> => Promise.resolve([]);
-  try { receipt.herdrPreflight = await readHerdr(); } catch (error) { problems.push(error instanceof Error ? error.message : String(error)); }
+  try { receipt.herdrPreflight = await readHerdr(left); } catch (error) { problems.push(error instanceof Error ? error.message : String(error)); }
   return { readAgents, readHerdr };
 }
 
@@ -1194,7 +1195,7 @@ async function preflight({ go, paths, receipt, left, updateFacts, recoverable }:
       },
     }),
     ...(reviewDataHost ? {
-      readReviewHistory: (bin: string, releaseDir: string) => readInstalledReviewHistory(bin, releaseDir, paths.profile, left(REVIEW_HISTORY_MS)),
+      readReviewHistory: (bin, releaseDir, budget) => readInstalledReviewHistory(bin, releaseDir, paths.profile, budget(REVIEW_HISTORY_MS)),
     } : {}),
   };
 }
@@ -1346,7 +1347,7 @@ export async function deploy({ go, paths, digest, receipt, left, step, updateFac
     return coded === null ? [] : [{ status: coded[1], paneId: coded[2], name: coded[3], reason: coded[4] }];
   });
   if (resumeIssues.length > 0 || install.code === 5) receipt.herdrResumeIssues = resumeIssues;
-  if (go.track === "herdr") receipt.herdrAfter = await readSnapshot(checked.readHerdr);
+  if (go.track === "herdr") receipt.herdrAfter = await readSnapshot(checked.readHerdr, left);
   updateFacts?.({ ...(go.track === "herdr" ? { herdrAfter: receipt.herdrAfter } : {}), ...(resumeIssues.length > 0 ? { resumeIssues } : {}) });
   if (install.timedOut) {
     const residual = await io.powershell(String.raw`[pscustomobject]@{count=@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:CAIRN_RUNNER_BIN) }).Count} | ConvertTo-Json -Compress`, { CAIRN_RUNNER_BIN: bin }, left(RESIDUAL_CHECK_MS));
@@ -1397,7 +1398,7 @@ async function stopTasks(io: DeployIo, names: string[], timeoutMs: number, wayBa
   const { tasks, stoppingAt } = await io.powershell(TASKS_STOP_SCRIPT, { CAIRN_RUNNER_STOP: names.join(","), ...wayBack ? { CAIRN_RUNNER_STOP_RUNNING: "1" } : {}, ...disable ? { CAIRN_RUNNER_DISABLE: "1" } : {} }, timeoutMs);
   const states = tasks as Record<string, string>, stopped = [...new Set([...names, ...Object.keys(states)])];
   const accepted = disable ? ["Disabled", ...wayBack ? ["Gone"] : []] : STOPPED[wayBack ? "wayBack" : "before"];
-  const running = stopped.filter((name) => !accepted.includes(states[name] ?? ""));
+  const running = stopped.filter((name) => !(names.includes(name) ? accepted : STOPPED.wayBack).includes(states[name] ?? ""));
   if (running.length > 0) throw new Error(`tasks did not stop: ${running.join(",")}`);
   return { stopped, stoppingAt: String(stoppingAt) };
 }
@@ -1415,9 +1416,8 @@ function readStopped(paths: Paths, digest: string): string[] {
   return cairnTasks({ expectedTasks: readExpectedTasks((JSON.parse(bytes.toString("utf8")) as Record<string, unknown>).expectedTasks) });
 }
 
-function writeStopped({ go, paths, digest, keepRunning, recoverable }: Run, now: number, definitions?: Record<string, string>): void {
-  const stopped = { digest, at: new Date(now).toISOString(), target: go.target.sha, rollback: go.rollback.sha, tasks: cairnTasks(go),
-    ...(recoverable ? { changed: tasksToStop(go, keepRunning), definitions } : {}) };
+function writeStopped({ go, paths, digest }: Run, now: number): void {
+  const stopped = { digest, at: new Date(now).toISOString(), target: go.target.sha, rollback: go.rollback.sha, tasks: cairnTasks(go) };
   replaceFile(stoppedFile(paths, digest), JSON.stringify(stopped));
 }
 
@@ -1500,7 +1500,7 @@ class UpdateChildBusy extends Error {}
 /** Saves or restores the host's state with the target's command, which runs no installer. */
 async function hostState(io: DeployIo, paths: Paths, bin: string, releaseDir: string, args: string[], timeoutMs: number, digest?: string): Promise<string[]> {
   const argv = ["--disable-warning=ExperimentalWarning", bin, "host-state", ...args], options = { cwd: releaseDir, env: cairnEnv(paths) };
-  const result = await (digest === undefined ? io.runChild(process.execPath, argv, timeoutMs, options)
+  const result = await (digest === undefined || io !== WINDOWS_IO ? io.runChild(process.execPath, argv, timeoutMs, options)
     : runUpdateChild({ paths, digest }, io, process.execPath, argv, timeoutMs, options));
   const lines = (result.stderr ?? "").split(/\r?\n/u).map((line) => line.trim()).filter((line) => line !== "");
   // Its progress lines frame the cause. An error outside the command carries the same prefix.
@@ -1579,7 +1579,8 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
         const encoded = isRecord(definitions) ? definitions[name] : undefined;
         const xml = typeof encoded === "string" ? Buffer.from(encoded, "base64") : Buffer.alloc(0);
         if (xml.length === 0 || xml.toString("base64") !== encoded) throw new Error(`task definition unavailable: ${name}`);
-        return [name, sha256(xml)];
+        const task = xml.toString("utf8").replace(/(<Settings>(?:(?!<\/Settings>)[\s\S])*?<Enabled>)false(<\/Enabled>)/u, "$1true$2");
+        return [name, sha256(Buffer.from(task))];
       }));
       return { config, record: sha256(record), intended: intended == null ? null : sha256(Buffer.from(intended)), current, tasks: taskDigests };
     } catch (error) { return { error: message(error) }; }
@@ -1601,11 +1602,6 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
   try { running = (await io.powershell(RUNNING_TASKS_SCRIPT, {}, left(RUNNING_TASKS_READ_MS))).running as string[]; }
   catch (error) { throw new Refused(`running tasks are unreadable: ${message(error)}`, { cause: error }); }
   const expectedTasks = [...new Set([...go.expectedTasks, ...running])];
-  const definitions = run.recoverable ? (await readTwice(receipt, () => io.powershell(EXPORT_TASKS_SCRIPT,
-    { CAIRN_RUNNER_EXPORT: expectedTasks.join(",") }, left(TASK_EXPORT_MS)))).definitions : undefined;
-  if (run.recoverable && (!isRecord(definitions) || expectedTasks.some((name) => typeof definitions[name] !== "string" || definitions[name] === ""))) {
-    throw new Refused("Task definitions could not be saved");
-  }
   // The reads may take their whole time. Outside the try, because no task has stopped yet.
   requireTimeToSwitch({ left, receipt });
   await announceUpdate({ go, paths, receipt }, io);
@@ -1616,7 +1612,7 @@ export async function saveStores(run: Run, checked: Checked, bin: string, releas
     if (liveJudges(checked) !== undefined) { clearUpdateNotice(receipt); return undefined; }
     run.go = { ...go, expectedTasks };
     run.updateFacts?.({ tasks: run.go.expectedTasks });
-    try { writeStopped(run, lookedAt, definitions as Record<string, string> | undefined); } catch (error) { throw new Refused(`the list of what to stop cannot be written: ${message(error)}`, { cause: error }); }
+    try { writeStopped(run, lookedAt); } catch (error) { throw new Refused(`the list of what to stop cannot be written: ${message(error)}`, { cause: error }); }
     try { step("stop-tasks"); await run.flushJournal?.(); } catch (error) { throw new Refused(`the run journal or step log cannot be written: ${message(error)}`, { cause: error }); }
     run.markPastStop?.();
   } catch (error) {
@@ -1687,15 +1683,14 @@ function finishedRestoreLines(backup: string): string[] | undefined {
 }
 
 function recordRestoreRefusal(error: unknown, receipt: Record<string, unknown>): void {
-  if (!(error instanceof HostStateFailure) || ![2, 3, 4].includes(error.exitCode ?? 0)) throw error;
+  if (!(error instanceof HostStateFailure) || ![2, 3, 4].includes(error.exitCode ?? 0)) return;
   receipt.restoreRefusal = error.lines;
   const command = error.lines.find((line) => / --replace-changed$/u.test(line));
   if (command !== undefined) receipt.restoreCommand = command;
-  if (error.exitCode !== 2) throw new RollbackUnsafe(message(error), { cause: error });
 }
 
 async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPath">, bin: string, releaseDir: string, backup: string, stopped: string[],
-  budget: Run["left"], io: DeployIo, recoverable = false): Promise<string[]> {
+  budget: Run["left"], io: DeployIo, recoverable = false, tasksIo = io): Promise<string[]> {
   const { go, paths, step, receipt } = run;
   step("rollback-restore");
   const finished = finishedRestoreLines(backup);
@@ -1703,15 +1698,18 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
   try {
     return await hostState(io, paths, bin, releaseDir, ["restore", backup], budget(HOST_STATE_MS), recoverable ? run.digest : undefined);
   } catch (error) {
+    if (error instanceof UpdateChildBusy) throw error;
     if (recoverable) recordRestoreRefusal(error, receipt);
     if (changedNothing(run, error, releaseDir, backup, io)) {
       step("rollback-refused-restart");
       try {
-        const started = await startAndCheck(io, go, checked, stopped, go.target.sha, budget(START_TASKS_MS));
+        const started = await startAndCheck(tasksIo, go, checked, stopped, go.target.sha, budget(START_TASKS_MS));
         receipt.rollbackRestart = { ...started, healthy: started.problem === undefined };
         // The new release stays, so no sign-in may try that restore again.
         if (started.problem === undefined) rmSync(join(backup, RESTORE_PLAN_FILE), { force: true });
       } catch (failure) { receipt.rollbackRestart = { healthy: false, problem: message(failure) }; }
+    } else if (recoverable && (!(error instanceof HostStateFailure) || ![2, 3, 4].includes(error.exitCode ?? 0))) {
+      throw error;
     }
     throw new RollbackUnsafe(message(error), { cause: error });
   }
@@ -1720,8 +1718,8 @@ async function restoreForRollback(run: WayBack, checked: Pick<Checked, "configPa
 type HerdrBaseline = HerdrSnapshot & { panes: PaneTerminal[] };
 
 /** Herdr and its panes as the rollback finds them; a Herdr that changed again since the install stops the rollback. */
-async function herdrBaseline(receipt: Record<string, unknown>, checked: Checked): Promise<HerdrBaseline> {
-  const entry = await readSnapshot(checked.readHerdr);
+async function herdrBaseline({ receipt, left }: Pick<Run, "receipt" | "left">, checked: Checked): Promise<HerdrBaseline> {
+  const entry = await readSnapshot(checked.readHerdr, left);
   receipt.herdrRollbackEntry = entry;
   if ("error" in entry) throw new Error(`Herdr rollback baseline: ${entry.error}`);
   if (entry.panes === undefined) throw new Error("Herdr rollback panes are unreadable");
@@ -1763,7 +1761,7 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
     return;
   }
   step("rollback-check");
-  const baseline = go.track === "herdr" && (checked.readHerdr !== undefined || !run.recoverable) ? await herdrBaseline(receipt, checked) : undefined;
+  const baseline = go.track === "herdr" && (checked.readHerdr !== undefined || !run.recoverable) ? await herdrBaseline(run, checked) : undefined;
   step("rollback-page-off");
   // The older release lets other machines reach the Gemini page. A gateway without Gemini exits 1 here.
   const page = await io.runChild(process.execPath, [bin, "model-gateway", "close", "gemini"], left(PAGE_OFF_MS), { cwd: releaseDir, env: cairnEnv(paths) })
@@ -1776,11 +1774,11 @@ export async function rollBack(run: Run, checked: Checked, bin: string, releaseD
   }
   step("rollback-stop");
   const { stopped } = await stopTasks(tasksIo, cairnTasks(go), budget(STOP_TASKS_MS), true, run.recoverable);
-  const said = await restoreForRollback(run, checked, bin, releaseDir, backup, stopped, budget, io, run.recoverable);
+  const said = await restoreForRollback(run, checked, bin, releaseDir, backup, stopped, budget, io, run.recoverable, tasksIo);
   const herdrWentBack = await startRestored(run, checked, said, cairnTasks(go), budget, tasksIo);
   if (baseline !== undefined && !herdrWentBack) {
     step("rollback-herdr-check");
-    const after = await readSnapshot(checked.readHerdr);
+    const after = await readSnapshot(checked.readHerdr, left);
     receipt.herdrAfterRollback = after;
     if ("error" in after || after.panes === undefined || !sameHerdr(baseline, after) || !sameTerminals(baseline.panes, after.panes)) {
       throw new Error("Herdr identity or panes changed during rollback");
@@ -1801,7 +1799,7 @@ const sameHerdr = (before: HerdrSnapshot, after: HerdrSnapshot): boolean => befo
 const sameTerminals = (before: PaneTerminal[], after: PaneTerminal[]): boolean =>
   before.length === after.length && before.every(pane => after.some(current => current.pane === pane.pane && current.terminalId === pane.terminalId));
 
-async function readSnapshot(read: Checked["readHerdr"], left?: Run["left"], includePanes?: boolean): Promise<HerdrRead> {
+async function readSnapshot(read: Checked["readHerdr"], left: Run["left"], includePanes?: boolean): Promise<HerdrRead> {
   if (read === undefined) return { error: "Herdr snapshot reader is unavailable" };
   try { return await read(left, includePanes); } catch (error) { return { error: message(error) }; }
 }
@@ -1815,11 +1813,11 @@ function requireTimeToSwitch({ left, receipt, recoverable }: Pick<Run, "left" | 
   if (remaining < needed) throw new Refused(`not enough time left to switch: ${String(seconds)} s of ${String(needed / 1000)} s`);
 }
 
-async function lastReadBeforeLine({ go, step, receipt, updateFacts }: Run, checked: Checked): Promise<HerdrSnapshot> {
-  const late = trackPlan(go).agentGate ? await checked.readAgents() : [];
+async function lastReadBeforeLine({ go, step, receipt, updateFacts, left }: Run, checked: Checked): Promise<HerdrSnapshot> {
+  const late = trackPlan(go).agentGate ? await checked.readAgents(left) : [];
   if (late.length > 0) throw new Refused(late.join("; "));
   step("herdr-snapshot");
-  const before = await readSnapshot(checked.readHerdr);
+  const before = await readSnapshot(checked.readHerdr, left);
   receipt.herdrBefore = before;
   updateFacts?.({ herdrBefore: before });
   if ("error" in before) throw new Refused(before.error);
@@ -2505,7 +2503,7 @@ function receiptWriter(paths: Paths, digest: string, mode: "dry" | "run" | undef
 type ClaimOutcome = { exit: number } | { error: unknown } | { go?: Go; journal?: UpdateJournalHandle };
 
 async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: number, mode: "dry" | "run" | undefined,
-  receipt: Record<string, unknown>, heartbeatMs = JOURNAL_HEARTBEAT_MS, locked = false): Promise<ClaimOutcome> {
+  receipt: Record<string, unknown>, heartbeatMs = JOURNAL_HEARTBEAT_MS, locked = false, io: DeployIo = WINDOWS_IO): Promise<ClaimOutcome> {
   if (mode !== "run") return writeOnce(join(paths.claims, digest), `${new Date(started).toISOString()}\n`) ? {} : { exit: 3 };
   const claim = async (): Promise<ClaimOutcome> => {
     const resultFile = runResultPath(paths, digest);
@@ -2523,7 +2521,7 @@ async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: nu
     try {
       const go = parseGo(bytes, started);
       await reconcileOpenJournals(paths, digest, receipt);
-      if (locked) await setRecoveryTask(true);
+      if (locked) await setRecoveryTask(true, io);
       return { go, journal: await openUpdateJournal(paths, digest, started, go, receipt, heartbeatMs) };
     } catch (error) { return { error }; }
   };
@@ -2566,16 +2564,34 @@ function startUpdatePhase(run: Run, clock: Clock, limit: number): void {
   run.left = (ceiling) => Math.min(ceiling, started + limit - clock.now());
 }
 
-async function recordSwitchIntent(run: Run, folder: string, clock: Clock): Promise<void> {
+async function recordSwitchIntent(run: Run, folder: string, clock: Clock, io: DeployIo): Promise<void> {
   if (!run.recoverable) return;
   const { paths, digest, go } = run;
   run.updateFacts?.({ backupFolder: folder });
-  savedRestore(paths, digest, go.target.sha, readJson(runFactsPath(paths, digest)), WINDOWS_IO);
+  savedRestore(paths, digest, go.target.sha, readJson(runFactsPath(paths, digest)), io);
   await writeRunJournalAtomically(join(runDir(paths, digest), "switch-intent.json"), JSON.stringify({ digest }));
   run.checkStarts = () => {
     startUpdatePhase(run, clock, CHECK_RUN_MS);
     run.updateFacts?.({ checkStartedAt: new Date(clock.now()).toISOString() });
   };
+}
+
+async function checkUpdatedHost(run: Run, checked: Checked, bin: string, releaseDir: string, steps: Steps,
+  before: HerdrSnapshot, readHerdr: (() => Promise<HerdrSnapshot>) | undefined): Promise<string | undefined> {
+  const { go, step, receipt } = run;
+  if (checked.readReviewHistory !== undefined) {
+    step("review-history-read");
+    requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir, run.left));
+  }
+  await steps.canary(run, checked, bin, releaseDir);
+  if (trackPlan(go).driftCheck) {
+    await requireHerdrUnchanged(receipt, before, readHerdr, step);
+    run.updateFacts?.({ herdrAfter: receipt.herdrAfter });
+    return undefined;
+  }
+  const problems = await checkResumes(run, checked, before);
+  receipt.herdrResumeProblems = problems;
+  return problems.length > 0 ? problems.join("; ") : undefined;
 }
 
 /**
@@ -2584,39 +2600,41 @@ async function recordSwitchIntent(run: Run, folder: string, clock: Clock): Promi
  * `join` is `win32.join` on the host; it also lets tests use folders on any platform.
  */
 export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: Clock = WINDOWS_IO,
-  options: { heartbeatMs?: number; locked?: boolean } = {}): Promise<number> {
+  options: { heartbeatMs?: number; locked?: boolean; io?: DeployIo } = {}): Promise<number> {
   const started = clock.now(), waits = { waitedMs: 0 }, bytes = readFileSync(paths.go), digest = sha256(bytes);
   const { mode, track } = declared(bytes);
   for (const folder of [paths.claims, paths.receipts.run, paths.receipts.dry, paths.owned]) mkdirSync(folder, { recursive: true });
   const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: runnerBundleHash(), node: process.version },
     ...(track === undefined ? {} : { track }) };
-  const claim = await claimRun(paths, bytes, digest, started, mode, receipt, options.heartbeatMs, options.locked);
+  const runIo = options.io ?? WINDOWS_IO;
+  const claim = await claimRun(paths, bytes, digest, started, mode, receipt, options.heartbeatMs, options.locked, runIo);
   if ("exit" in claim) return claim.exit;
   if ("error" in claim) return receiptWriter(paths, digest, mode, receipt).finish("REFUSED", message(claim.error));
   const { go: parsedGo, journal: activeJournal } = claim;
-  let crossed = false, unpacked: string | undefined, checked: Checked | undefined, before: HerdrSnapshot | undefined;
+  let crossed = false, unpacked: string | undefined, before: HerdrSnapshot | undefined;
   let rollBack: (() => Promise<void>) | undefined, recoverRefusal: StoreBackup["recoverRefusal"];
   const { step, finish } = receiptWriter(paths, digest, mode, receipt, () => activeJournal);
+  let readHerdr: (() => Promise<HerdrSnapshot>) | undefined;
   const settle = async (outcome: "DONE" | "RESUME-UNCONFIRMED" | "EXTERNAL-OUTAGE", reason?: string): Promise<number> => {
     if (options.locked) {
       const word = decideUpdate(paths, digest, { word: "open", outcome, receipt, ...(reason === undefined ? {} : { reason }) });
-      if (word.word === "go back") { activeJournal?.stopHeartbeat(); return recoverUpdate(paths, digest); }
+      if (word.word === "go back") { activeJournal?.stopHeartbeat(); return recoverUpdate(paths, digest, runIo); }
       return finish(word.outcome, word.reason);
     }
     return finish(outcome, reason);
   };
   const finishFailure = async (error: unknown): Promise<number> => {
-    if (options.locked && await waitForUpdateChild(paths, digest, WINDOWS_IO)) return 0;
+    if (options.locked && await waitForUpdateChild(paths, digest, runIo)) return 0;
     if (options.locked && crossed && rollBack === undefined) {
       activeJournal?.stopHeartbeat();
-      return recoverUpdate(paths, digest);
+      return recoverUpdate(paths, digest, runIo, { cause: error });
     }
     const held = canaryHoldOutcome(error);
     if (held !== undefined) return settle(held, message(error));
     const parts = [message(error)];
     if (!crossed && unpacked !== undefined) parts.push(removeUnpacked(unpacked) ?? "");
     // The first failure stays first; what Herdr looks like afterwards is appended to it.
-    if (crossed && track === "cairn") parts.push(...await driftAfterFailure(receipt, before, checked?.readHerdr));
+    if (crossed && track === "cairn") parts.push(...await driftAfterFailure(receipt, before, readHerdr));
     const refused = await finishUnchangedInstallRefusal(error, recoverRefusal, parts, finish);
     if (refused !== undefined) return refused;
     let outcome: ReceiptOutcome = crossed ? "FAILED" : "REFUSED";
@@ -2647,7 +2665,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       };
       requireNoUnfinishedRestores(paths);
       step("preflight");
-      checked = await steps.preflight(run);
+      let checked = await steps.preflight(run);
       if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
       step("unpack");
       const { releaseDir, bin, staging, keepRunning, hostStateFile } = await steps.unpack(run, checked);
@@ -2657,6 +2675,8 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       if (go.mode === "dry") { unpacked = undefined; removeDryStaging(staging ?? releaseDir); return await finish("DRY"); }
       let backup: StoreBackup | undefined;
       for (;;) {
+        const snapshot = checked.readHerdr;
+        readHerdr = snapshot === undefined ? undefined : () => snapshot(run.left);
         before = await lastReadBeforeLine(run, checked);
         requireTimeToSwitch(run);
         startUpdatePhase(run, clock, FORWARD_RUN_MS);
@@ -2677,19 +2697,12 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
         run.hostStateFile = refreshed.hostStateFile;
       }
       const saving = checked, { folder } = backup;
-      await recordSwitchIntent(run, folder, clock);
+      await recordSwitchIntent(run, folder, clock, runIo);
       rollBack = () => run.recoverable ? updateRollback(run, saving, bin, releaseDir, folder, steps.rollBack) : steps.rollBack(run, saving, bin, releaseDir, folder);
       recoverRefusal = backup.recoverRefusal;
       const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
-      if (checked.readReviewHistory !== undefined) { step("review-history-read"); requireReviewHistoryReply(await checked.readReviewHistory(bin, releaseDir)); }
-      await steps.canary(run, checked, bin, releaseDir);
-      if (trackPlan(go).driftCheck) { await requireHerdrUnchanged(receipt, before, checked.readHerdr, step); activeJournal?.updateFacts({ herdrAfter: receipt.herdrAfter }); }
-      else {
-        const problems = await checkResumes(run, checked, before);
-        receipt.herdrResumeProblems = problems;
-        if (problems.length > 0) settled = { outcome: "RESUME-UNCONFIRMED", reason: problems.join("; ") };
-      }
-      settled ??= resumeWarning === undefined ? { outcome: "DONE" } : { outcome: "RESUME-UNCONFIRMED", reason: resumeWarning };
+      const warning = await checkUpdatedHost(run, checked, bin, releaseDir, steps, before, readHerdr) ?? resumeWarning;
+      settled = warning === undefined ? { outcome: "DONE" } : { outcome: "RESUME-UNCONFIRMED", reason: warning };
     } catch (error) {
       return await finishFailure(error);
     }
@@ -2700,6 +2713,10 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
 }
 
 
+
+const manualRecoveryPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "manual-recovery");
+const pendingRestore = (paths: Paths): string | undefined =>
+  unfinishedRestores(paths).find((digest) => !existsSync(manualRecoveryPath(paths, digest)));
 
 const childRecordPath = (paths: Paths, digest: string): string => join(runDir(paths, digest), "child.json");
 const loadJob = String.raw`Add-Type -TypeDefinition ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:CAIRN_DEPLOY_JOB_TYPE)))
@@ -2719,16 +2736,24 @@ if((Active) -gt 0){ [CairnRunJob]::TerminateUntilEmpty($env:CAIRN_DEPLOY_JOB,1,1
 async function waitForUpdateChild(paths: Paths, digest: string, io: DeployIo): Promise<boolean> {
   const record = childRecordPath(paths, digest);
   if (!existsSync(record)) return false;
-  const { name, deadline } = readJson(record);
-  if (typeof name !== "string" || !/^Global\\cairn-update-[a-f0-9]{32}$/u.test(name) || typeof deadline !== "number" || !Number.isFinite(deadline)) {
-    throw new Error("The update's child record is damaged");
+  const firstRead: Record<string, unknown> = {};
+  try {
+    const { name, deadline } = readJson(record);
+    if (typeof name !== "string" || !/^Global\\cairn-update-[a-f0-9]{32}$/u.test(name) || typeof deadline !== "number" || !Number.isFinite(deadline)) {
+      throw new Error("The update's child record is damaged");
+    }
+    return await readTwice(firstRead, async () => {
+      const reading = await io.powershell(io.now() >= deadline ? jobKill : jobRead, childJobEnv(name), RESIDUAL_CHECK_MS);
+      if (!Number.isSafeInteger(reading.active) || Number(reading.active) < 0) throw new Error("The update child count is unverified");
+      return reading.active !== 0;
+    });
+  } catch (error) {
+    throw new UpdateChildBusy(`The update child could not be checked: ${firstRead.firstReadFailed === undefined ? "" : `${String(firstRead.firstReadFailed)}; `}${message(error)}`, { cause: error });
   }
-  const reading = await io.powershell(io.now() >= deadline ? jobKill : jobRead, childJobEnv(name), RESIDUAL_CHECK_MS);
-  if (!Number.isSafeInteger(reading.active) || Number(reading.active) < 0) throw new Error("The update child count is unverified");
-  return reading.active !== 0;
 }
 
 async function runUpdateChild(run: Pick<Run, "paths" | "digest">, io: DeployIo, file: string, args: string[], timeout: number, options: ChildOptions): Promise<ChildResult> {
+
   if (await waitForUpdateChild(run.paths, run.digest, io)) throw new UpdateChildBusy("An update child is still running");
   const name = `Global\\cairn-update-${randomBytes(16).toString("hex")}`;
   const env = childJobEnv(name), deadline = io.now() + timeout;
@@ -2744,12 +2769,18 @@ ${loadJob}
 $start=[Diagnostics.ProcessStartInfo]::new($env:CAIRN_DEPLOY_FILE,$env:CAIRN_DEPLOY_ARGV)
 $start.UseShellExecute=$false
 $start.CreateNoWindow=$true
+$start.RedirectStandardOutput=$true
+$start.RedirectStandardError=$true
 $process=[Diagnostics.Process]::Start($start)
 if($null -eq $process){ throw 'The update child did not start.' }
+$stdout=$process.StandardOutput.BaseStream.CopyToAsync([Console]::OpenStandardOutput())
+$stderr=$process.StandardError.BaseStream.CopyToAsync([Console]::OpenStandardError())
 $body=[Text.Encoding]::UTF8.GetBytes((@{pid=$process.Id;startedAt=$process.StartTime.ToUniversalTime().ToString('o')} | ConvertTo-Json -Compress))
 $identity=[IO.File]::Open($env:CAIRN_DEPLOY_CHILD,'CreateNew','Write','None')
 try { $identity.Write($body,0,$body.Length); $identity.Flush($true) } finally { $identity.Dispose() }
 $process.WaitForExit()
+$stdout.GetAwaiter().GetResult()
+$stderr.GetAwaiter().GetResult()
 exit $process.ExitCode`;
   const result = await launchPowerShell(launch, {
     ...options.env, ...env, CAIRN_DEPLOY_FILE: file, CAIRN_DEPLOY_ARGV: args.map(childArgument).join(" "),
@@ -2775,6 +2806,11 @@ export async function updateRollback(run: Run, checked: Checked, bin: string, re
   const { paths, digest } = run;
   const word = decideUpdate(paths, digest, { word: "go back", reason: typeof run.receipt.reason === "string" ? run.receipt.reason : "The update failed" });
   if (word.word !== "go back") throw new Error("The update already opened");
+  if (existsSync(join(backup, RESTORE_DONE_FILE))) {
+    const started = performance.now();
+    await restore({ ...run, left: (ceiling) => Math.min(ceiling, STOP_TASKS_MS + START_TASKS_MS - (performance.now() - started)) }, checked, bin, releaseDir, backup);
+    return;
+  }
   const clockFile = join(runDir(paths, digest), "rollback-time.json");
   const prior = existsSync(clockFile) ? readJson(clockFile) : { attempts: 0, used: 0 };
   let { attempts, used } = prior as { attempts: number; used: number };
@@ -2786,9 +2822,10 @@ export async function updateRollback(run: Run, checked: Checked, bin: string, re
     const elapsed = () => used + performance.now() - started;
     const checkpoint = () => replaceFile(clockFile, JSON.stringify({ attempts, used: elapsed() }));
     checkpoint();
-    const heartbeat = setInterval(() => {
+    const saveProgress = () => {
       try { checkpoint(); } catch (error) { run.receipt.rollbackClockError = message(error); }
-    }, JOURNAL_HEARTBEAT_MS);
+    };
+    const heartbeat = setInterval(saveProgress, JOURNAL_HEARTBEAT_MS);
     heartbeat.unref();
     try {
       await restore({ ...run, left: (ceiling) => Math.min(ceiling, ROLLBACK_RUN_MS - elapsed()) }, checked, bin, releaseDir, backup);
@@ -2799,7 +2836,7 @@ export async function updateRollback(run: Run, checked: Checked, bin: string, re
       run.receipt.rollbackRetry = message(error);
     } finally {
       clearInterval(heartbeat);
-      checkpoint();
+      saveProgress();
       used = elapsed();
     }
   }
@@ -2807,23 +2844,32 @@ export async function updateRollback(run: Run, checked: Checked, bin: string, re
 }
 
 const recoveryTaskScript = String.raw`
-$task=Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RECOVERY_TASK
+$task=Get-ScheduledTask -TaskPath '\' | Where-Object TaskName -EQ $env:CAIRN_RECOVERY_TASK
+if(-not $task){
+  if($env:CAIRN_RECOVERY_ENABLE -eq '1'){ throw 'The minute recovery task is missing.' }
+  '{"enabled":false}'; return
+}
 if($env:CAIRN_RECOVERY_ENABLE -eq '1' -and -not $task.Settings.Enabled){ $task | Enable-ScheduledTask | Out-Null }
 if($env:CAIRN_RECOVERY_ENABLE -eq '0' -and $task.Settings.Enabled){ $task | Disable-ScheduledTask | Out-Null }
 [pscustomobject]@{enabled=[bool](Get-ScheduledTask -TaskPath '\' -TaskName $env:CAIRN_RECOVERY_TASK).Settings.Enabled} | ConvertTo-Json -Compress`;
-async function setRecoveryTask(enabled: boolean): Promise<void> {
-  const reading = await powershell(recoveryTaskScript, { CAIRN_RECOVERY_TASK: RESUME_TASK_NAME, CAIRN_RECOVERY_ENABLE: enabled ? "1" : "0" }, FACTS_READ_MS);
+async function setRecoveryTask(enabled: boolean, io: DeployIo): Promise<void> {
+  const reading = await io.powershell(recoveryTaskScript, { CAIRN_RECOVERY_TASK: RESUME_TASK_NAME, CAIRN_RECOVERY_ENABLE: enabled ? "1" : "0" }, FACTS_READ_MS);
   if (reading.enabled !== enabled) throw new Error("Could not verify the minute task state");
 }
 
-async function interruptedDigest(paths: Paths): Promise<string | undefined> {
+async function interruptedDigests(paths: Paths): Promise<string[]> {
   const folder = join(paths.owned, RUNS_DIR);
   const open: string[] = [];
   for (const digest of existsSync(folder) ? readdirSync(folder).filter((name) => DIGEST.test(name)) : []) {
     const reading = await readRunJournal(runJournalPath(paths, digest));
-    if (reading.kind === "unreadable" || reading.kind === "run" && (reading.run.end === null ||
-        existsSync(runResultPath(paths, digest)) && !existsSync(join(paths.receipts.run, `${digest}.json`)))) open.push(digest);
+    if (reading.kind === "unreadable" || reading.kind === "run" && (reading.run.end === null || !existsSync(manualRecoveryPath(paths, digest)) &&
+        existsSync(runResultPath(paths, digest)) && statSync(join(paths.receipts.run, `${digest}.json`), { throwIfNoEntry: false })?.isFile() !== true)) open.push(digest);
   }
+  return open;
+}
+
+async function interruptedDigest(paths: Paths): Promise<string | undefined> {
+  const open = await interruptedDigests(paths);
   if (open.length > 1) throw new Error("More than one update has an unfinished journal");
   return open[0];
 }
@@ -2866,11 +2912,12 @@ function interruptedResult(word: UpdateDecision | undefined, saved: Record<strin
   throw new Error("The ended update has no readable result");
 }
 
-export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo = WINDOWS_IO): Promise<number> {
+export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo = WINDOWS_IO, failure?: { cause: unknown }): Promise<number> {
   const journalPath = runJournalPath(paths, digest);
   const reading = await readRunJournal(journalPath);
   const journal = reading.kind === "run" ? reading.run : undefined;
-  const receipt: Record<string, unknown> = { digest, startedAt: journal?.startedAt, mode: "run" };
+  const receipt: Record<string, unknown> = { digest, startedAt: journal?.startedAt, mode: "run",
+    ...(failure === undefined ? {} : { interruptedBy: message(failure.cause) }) };
   mkdirSync(paths.receipts.run, { recursive: true });
   let resumed: Awaited<ReturnType<typeof openResumeJournal>>;
   const writer = receiptWriter(paths, digest, "run", receipt);
@@ -2879,29 +2926,28 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     await resumed?.stop();
     replaceFile(runResultPath(paths, digest), JSON.stringify({ ...receipt, outcome, reason }));
     await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], reason, { replaceEnded: true });
-    const code = await writer.finish(outcome, reason, true);
     retireGoFile(paths, digest);
-    return code;
+    return writer.finish(outcome, reason, true);
   };
-  try {
-    const word = readDecision(paths, digest), resultPath = runResultPath(paths, digest);
-    const saved = existsSync(resultPath) ? readJson(resultPath) : undefined;
-    const stopped = existsSync(stoppedFile(paths, digest)) || journal !== undefined && journalHasStopped(journal, paths, digest);
-    const ended = journal?.end != null || saved !== undefined;
+  const word = readDecision(paths, digest), resultPath = runResultPath(paths, digest);
+  const saved = existsSync(resultPath) ? readJson(resultPath) : undefined;
+  const earlierOutcome = settledReceiptOutcome(paths, digest);
+  if (saved !== undefined || word?.word === "open" || earlierOutcome !== undefined || journal?.end != null) {
+    const settled = earlierOutcome === undefined ? interruptedResult(word, saved) : interruptedResult(word, readJson(join(paths.receipts.run, `${digest}.json`)));
+    Object.assign(receipt, settled.receipt);
+    return finish(settled.outcome, settled.reason);
+  }
+  if (journal === undefined) throw new Error("The update journal cannot be verified");
+  const recover = async (): Promise<{ outcome: ReceiptOutcome; reason: string } | undefined> => {
+    const stopped = journalHasStopped(journal, paths, digest);
     const intent = join(runDir(paths, digest), "switch-intent.json");
-    const switched = existsSync(intent) || journal?.steps.some((entry) => entry.name === "install" && entry.state !== "waiting") === true;
-    const settling = ended || word?.word === "open";
-    const validIntent = !settling && existsSync(intent) && readJson(intent).digest === digest;
-    const childAlive = !settling && await waitForUpdateChild(paths, digest, io);
-    const action = interruptedUpdateAction({ ended, word: word?.word, childAlive, usable: journal !== undefined && validIntent, switched, stopped });
-    if (action === "wait") return 0;
-    if (action === "fail" || action === "refuse" && journal === undefined) throw new Error("The update journal or switch intent cannot be verified");
-    if (action === "settle") {
-      const outcome = interruptedResult(word, saved);
-      Object.assign(receipt, outcome.receipt);
-      return finish(outcome.outcome, outcome.reason);
-    }
-    if (action === "refuse") return finish("REFUSED", "The update broke off before it stopped Cairn");
+    const switched = existsSync(intent) || journal.steps.some((entry) => entry.name === "install" && entry.state !== "waiting");
+    const validIntent = existsSync(intent) && readJson(intent).digest === digest;
+    const childAlive = await waitForUpdateChild(paths, digest, io);
+    const action = interruptedUpdateAction({ ended: false, word: word?.word, childAlive, usable: validIntent, switched, stopped });
+    if (action === "wait") return undefined;
+    if (action === "fail") throw new Error("The update journal or switch intent cannot be verified");
+    if (action === "refuse") return { outcome: "REFUSED", reason: "The update broke off before it stopped Cairn" };
     const configPath = win32.join(paths.profile, ".config", "cairn", "config.json");
     const stopList = readJson(stoppedFile(paths, digest));
     if (stopList.digest !== digest || typeof stopList.rollback !== "string" || !SHA.test(stopList.rollback)) throw new Error("The saved stop list cannot be verified");
@@ -2911,41 +2957,52 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
       const started = await startAndCheck(updateTaskIo({ paths, digest, recoverable: true }, io), { expectedTasks: tasks }, { configPath }, tasks.filter((name) => name !== "cairn.herdr"), stopList.rollback, START_TASKS_MS, true);
       Object.assign(receipt, started);
       if (started.problem !== undefined) throw new Error(started.problem);
-      return finish("REFUSED", "The interrupted update restarted the old version");
+      return { outcome: "REFUSED", reason: "The interrupted update restarted the old version" };
     }
     const { go, bin, releaseDir, backup, facts } = await interruptedRestoreInputs(paths, digest, journal, stopList, tasks, io);
-    const phase = programRunProgress(journal!).step?.replaceAll("-", " ") ?? "installation";
-    const reason = word?.reason ?? `the update broke off during ${phase}`;
+    const phase = programRunProgress(journal).step?.replaceAll("-", " ") ?? "installation";
+    const reason = word?.reason ?? (failure === undefined ? `the update broke off during ${phase}` : message(failure.cause));
     receipt.reason = reason;
     resumed = await openResumeJournal(paths, digest, receipt);
     const run: Run = { go, paths, digest, receipt, recoverable: true, step, left: () => 0 };
     const checked: Checked = { configPath, archiveBytes: Buffer.alloc(0), managedHerdr: String(facts.managedHerdr), readAgents: () => Promise.resolve([]) };
     await updateRollback(run, checked, bin, releaseDir, backup, (run, checked, bin, releaseDir, backup) => rollBack(run, checked, bin, releaseDir, backup, io));
-    return finish("ROLLED-BACK", `Went back: ${reason}`);
-  } catch (error) {
-    if (error instanceof UpdateChildBusy) { await resumed?.stop(); return 0; }
+    return { outcome: "ROLLED-BACK", reason: `Went back: ${reason}` };
+  };
+  let result: Awaited<ReturnType<typeof recover>>;
+  try { result = await recover(); }
+  catch (error) {
+    if (error instanceof UpdateChildBusy) {
+      await resumed?.stop();
+      if (error.cause !== undefined) throw error;
+      return 0;
+    }
     receipt.recoveryError = message(error);
     receipt.manualRecovery = `& "${process.execPath}" "${paths.runner}" end ${digest}`;
-    const failed = recordRollbackFailure(receipt, error);
-    return finish(failed.outcome, failed.reason);
+    result = recordRollbackFailure(receipt, error);
   }
+  return result === undefined ? 0 : finish(result.outcome, result.reason);
 }
 
-async function scheduledUpdate(paths: Paths, wake: boolean): Promise<number> {
+/** Handles the sign-in task, a published go file, or a minute recovery wake. */
+export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo = WINDOWS_IO, steps: Steps = WINDOWS_STEPS): Promise<number> {
   return await withRunLock(paths, async () => {
     const active = await interruptedDigest(paths);
     if (active !== undefined) {
-      if (!wake && existsSync(paths.go) && sha256(readFileSync(paths.go)) !== active) throw new Refused("Another update is open");
-      const code = await recoverUpdate(paths, active);
-      if (await interruptedDigest(paths) === undefined) await setRecoveryTask(false);
-      return code;
+      const code = await recoverUpdate(paths, active, io);
+      if (await interruptedDigest(paths) !== undefined) return code;
+      if (wake || !existsSync(paths.go) || settledReceiptOutcome(paths, active) === undefined) {
+        await setRecoveryTask(false, io);
+        if (!wake && !existsSync(paths.go) && pendingRestore(paths) !== undefined) return resumeRestore(paths, io, { locked: true });
+        return code;
+      }
     }
     if (wake || !existsSync(paths.go)) {
-      await setRecoveryTask(false);
-      return resumeRestore(paths, WINDOWS_IO, { legacyOnly: true });
+      await setRecoveryTask(false, io);
+      return wake ? 0 : resumeRestore(paths, io, { locked: true });
     }
-    const code = await runGo(paths, WINDOWS_STEPS, WINDOWS_IO, { locked: true });
-    if (await interruptedDigest(paths) === undefined) await setRecoveryTask(false);
+    const code = await runGo(paths, steps, io, { locked: true, io });
+    if (await interruptedDigest(paths) === undefined) await setRecoveryTask(false, io);
     return code;
   }, true) ?? 0;
 }
@@ -2957,7 +3014,7 @@ function repairedByHand(planPath: string, recordPath: string, tasks: Record<stri
   // Before its first change the restore has put no install record back, so a newer one is from an install.
   if (step === undefined && record !== undefined && record.mtimeMs > statSync(planPath).mtimeMs) return "Cairn was installed after the restore stopped";
   // Once begun, the restore has switched the tasks off, so only a person can have started one.
-  const running = step === "begun" ? expected.filter((name) => tasks[name] === "Running") : [];
+  const running = step === "begun" ? expected.filter((name) => name !== "cairn.herdr" && tasks[name] === "Running") : [];
   return running.length > 0 ? `Cairn was started after the restore stopped: ${running.join(", ")}` : undefined;
 }
 
@@ -2993,8 +3050,8 @@ async function openResumeJournal(paths: Pick<Paths, "owned">, digest: string, re
  * Ends the restore that a restart of Windows cut off, and starts the old release. Without one it does nothing at all.
  * Exits 0 when there is nothing to do or the host is back, and 1 when the restore stays unfinished.
  */
-export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, options: { heartbeatMs?: number; legacyOnly?: boolean } = {}): Promise<number> {
-  const digest = unfinishedRestores(paths).find((name) => !options.legacyOnly || !existsSync(runJournalPath(paths, name)));
+export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, options: { heartbeatMs?: number; locked?: boolean } = {}): Promise<number> {
+  const digest = pendingRestore(paths);
   if (digest === undefined) return 0;
   const started = Date.now();
   const left = (ceiling: number): number => Math.min(ceiling, started + RUN_DEADLINE_MS - Date.now());
@@ -3009,7 +3066,7 @@ export async function resumeRestore(paths: Paths, io: DeployIo = WINDOWS_IO, opt
   const step = (name: string, fields?: Record<string, unknown>): void => { writer.step(name, fields); resumeJournal?.step(name); };
   try {
     const { update, tasks } = await readTwice(receipt, () => io.powershell(RESUME_FACTS_SCRIPT, { CAIRN_RUNNER_TASK: TASK_NAME }, budget(FACTS_READ_MS))) as { update: string; tasks: Record<string, string> };
-    if (update === "Running") return 0;
+    if (update === "Running" && !options.locked) return 0;
     resumeJournal = await openResumeJournal(paths, digest, receipt, options.heartbeatMs);
     step("resume");
     const backup = join(paths.owned, `${digest}.stores`), planPath = join(backup, RESTORE_PLAN_FILE);
@@ -3162,6 +3219,32 @@ async function register(paths: Paths): Promise<void> {
 }
 
 /** register() installs the runner outside the checkout, so it repeats scripts/main-module.mts inline instead of importing it. */
+/** Hands a single digest to the operator or records the result of their manual recovery. */
+export async function endUpdate(paths: Paths, digest: string, end: ManualJournalEnd | undefined, reason: string, io: DeployIo = WINDOWS_IO): Promise<string> {
+  if (!DIGEST.test(digest) || end !== undefined && !MANUAL_JOURNAL_ENDS.includes(end)) throw new Error("Invalid journal or end");
+  const closed = await withRunLock(paths, async () => {
+    if (await waitForUpdateChild(paths, digest, io)) throw new Refused("An update child is still running");
+    const prior = await readRunJournal(runJournalPath(paths, digest));
+    if (end === undefined && prior.kind === "run" && prior.run.end !== null) {
+      if (prior.run.end === "failed") writeOnce(manualRecoveryPath(paths, digest), new Date().toISOString());
+      if ((await interruptedDigests(paths)).length === 0) await setRecoveryTask(false, io);
+      return `Journal already ended (${prior.run.end})`;
+    }
+    if (end === undefined && readDecision(paths, digest)?.word === "open") {
+      await recoverUpdate(paths, digest, io);
+      if ((await interruptedDigests(paths)).length === 0) await setRecoveryTask(false, io);
+      return "The update already passed its checks";
+    }
+    const result = await closeRunJournalUnlocked(paths, digest, end ?? "failed",
+      end === undefined ? "Manual recovery started" : reason || "Ended by hand", { allowReplaceFailed: true });
+    writeOnce(manualRecoveryPath(paths, digest), new Date().toISOString());
+    if ((await interruptedDigests(paths)).length === 0) await setRecoveryTask(false, io);
+    return result;
+  });
+  if (closed === undefined) throw new Refused("An update is running");
+  return closed;
+}
+
 function isEntryPoint(): boolean {
   const entry = process.argv[1];
   if (entry === undefined || entry === "") return false;
@@ -3193,23 +3276,7 @@ if (isEntryPoint()) {
     if (digest === undefined || !DIGEST.test(digest) || (handoff ? end !== undefined : !MANUAL_JOURNAL_ENDS.includes(end as ManualJournalEnd))) {
       throw new Error("Use end <digest> before manual recovery, then close-journal <digest> <went-back|stayed> after verification.");
     }
-    const closed = await withRunLock(paths, async () => {
-      const active = await interruptedDigest(paths);
-      if (active !== undefined && active !== digest) throw new Refused("Another update is open");
-      if (await waitForUpdateChild(paths, digest, WINDOWS_IO)) throw new Refused("An update child is still running");
-      const prior = await readRunJournal(runJournalPath(paths, digest));
-      if (handoff && active === digest && readDecision(paths, digest)?.word === "open") {
-        await recoverUpdate(paths, digest);
-        await setRecoveryTask(false);
-        return "The update already passed its checks";
-      }
-      const result = handoff && prior.kind === "run" && prior.run.end === "failed" ? "Automatic recovery ended" :
-        await closeRunJournalUnlocked(paths, digest, handoff ? "failed" : end as ManualJournalEnd,
-          handoff ? "Manual recovery started" : rest.join(" ") || "Ended by hand", { allowReplaceFailed: true });
-      await setRecoveryTask(false);
-      return result;
-    });
-    if (closed === undefined) throw new Refused("An update is running");
+    const closed = await endUpdate(paths, digest, handoff ? undefined : end as ManualJournalEnd, rest.join(" "));
     console.log(closed);
   }
   else if (process.argv.length === 2) process.exitCode = await scheduledUpdate(paths, false);

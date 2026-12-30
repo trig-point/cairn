@@ -1153,3 +1153,17 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     assert.ok(script.includes("-TaskPath '\\' -TaskName 'Cairn-deploy-resume'"), `${label} must name -TaskPath and -TaskName for resume task`);
   }
 });
+
+void test("facts can report that the minute recovery task is missing", () => {
+  const script = factsScript("cairn", "stage", target, watchdog.deploy!);
+  assert.match(script, /^\$resume=Get-ScheduledTask .*'Cairn-deploy-resume' -ErrorAction SilentlyContinue$/mu);
+});
+
+void test("unreadable journals keep polling while minute recovery is armed", () => {
+  const poll = { claimed: true, taskState: "Ready", resumeTaskState: "Ready", recoveryScheduled: true, receipt: null,
+    journal: { unreadable: true as const, cause: "file held" } };
+  const first = pollNext({ reached: "claimed" }, poll, 0, 0);
+  assert.equal(pollNext(first.progress, poll, 0, 0).done, false);
+  assert.equal(classifyReading("claimed", poll), "contradicted");
+  assert.equal(pollNext(first.progress, { ...poll, recoveryScheduled: false }, 0, 0).done, true);
+});

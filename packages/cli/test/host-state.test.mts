@@ -654,11 +654,34 @@ cases.push(suite.test("a finished restore leaves the kept store and its result f
   lines.length = 0;
   writeFileSync(live("config"), "edited after the restore");
   assert.equal(await restoreHostState(saved, folder), 0);
-  assert.deepEqual(lines, ["This restore is already done."]);
+  assert.deepEqual(lines, ["This restore is already done.", ...done.completedLines]);
   assert.equal(readFileSync(live("config"), "utf8"), "edited after the restore");
   writeFileSync(join(folder, "restore-done.json"), "{}");
   assert.equal(await restoreHostState(saved, folder), 4);
   assert.equal(readFileSync(live("config"), "utf8"), "edited after the restore");
+}));
+
+cases.push(suite.test("an update restore keeps changed SQLite stores beside the restored files", async (context) => {
+  const { live, lines, folder, host } = smallHost(context, ["terminals", "operator-asks"]);
+  assert.equal(await saveHostState({ ...host, forUpdate: true }, folder), 0);
+  reshape(live("terminals"));
+  assert.equal(await restoreHostState(host, folder), 0, lines.join("\n"));
+  assert.equal(existsSync(live("terminals") + ".changed-1"), true);
+  assert.equal(existsSync(live("operator-asks") + ".changed-1"), false);
+}));
+
+cases.push(suite.test("replace changed still refuses an unreadable store when the earlier restore only wrote its plan", async (context) => {
+  const each = smallHost(context, ["operator-asks"]), { live, lines, folder, host } = each;
+  assert.equal(await saveHostState(host, folder), 0);
+  assert.equal(await restoreHostState(stopping(each, 1, false).host, folder), 1);
+  const plan = JSON.parse(readFileSync(join(folder, "restore-plan.json"), "utf8")) as { step?: string };
+  assert.equal(plan.step, undefined);
+  const asks = live("operator-asks");
+  run(asks, "PRAGMA user_version = 99");
+  lines.length = 0;
+  assert.equal(await restoreHostState(host, folder, true), 4);
+  assert.ok(lines.some((line) => line.includes("Cannot compare the operator-asks store")), lines.join("\n"));
+  assert.equal(existsSync(asks + ".changed-1"), false);
 }));
 
 cases.push(suite.test("restore retries one task-list read before making any changes", async (context) => {
