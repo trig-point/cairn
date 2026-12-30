@@ -50,6 +50,7 @@ type Finish = {
   readonly at: Date;
   readonly number: number;
   readonly terminalId: string;
+  readonly occurrenceId: string;
   /** The finished row's own lane: every row of the session overwrites the state's lane. */
   readonly name: string;
   readonly reports: readonly Report[];
@@ -138,10 +139,10 @@ export class LaneFinishedNotices {
     });
     this.unsubscribe = [
       options.feed.onAuthoritativeList(list => this.listed(list)),
-      options.feed.onGeminiRead((nodeId, terminalId, outcome) => {
+      options.feed.onGeminiRead((nodeId, terminalId, occurrenceId, outcome) => {
         for (const state of this.lanes.values()) {
           const finish = state.finish;
-          if (state.nodeId === nodeId && finish?.terminalId === terminalId && finish.gemini && finish.shell === "running" && !finish.done) {
+          if (state.nodeId === nodeId && finish?.terminalId === terminalId && finish.occurrenceId === occurrenceId && finish.gemini && finish.shell === "running" && !finish.done) {
             this.observeGemini(state, finish, outcome, false);
           }
         }
@@ -190,7 +191,7 @@ export class LaneFinishedNotices {
     const status = located?.agentStatus;
     const state = this.lanes.get(key(nodeId, agentKey({ sessionId: located?.sessionId, occurrenceId })));
     const finish = state?.finish;
-    if (finish?.gemini && finish.terminalId === located?.agentId && (status === "working" || status === "blocked")) this.end(finish);
+    if (finish?.gemini && finish.shell === "running" && !finish.done && finish.terminalId === located?.agentId && (status === "working" || status === "blocked")) this.end(finish);
     if (status !== "working" && status !== "idle" && status !== "done") return;
     if (state !== undefined) state.blocked = undefined;
   }
@@ -213,7 +214,7 @@ export class LaneFinishedNotices {
 
   private completed(state: LaneState, listed: ListedTurn, at: Date): void {
     if (state.finish !== undefined) this.end(state.finish);
-    state.finish = { at, number: ++this.events, terminalId: listed.terminalId, name: nameOf(listed.lane), reports: state.open, marks: state.marks, recovered: listed.recovered,
+    state.finish = { at, number: ++this.events, terminalId: listed.terminalId, occurrenceId: listed.lane.occurrenceId, name: nameOf(listed.lane), reports: state.open, marks: state.marks, recovered: listed.recovered,
       shell: listed.sessionStatus === "shell" || listed.geminiScreen !== undefined ? "running" : "ended",
       gemini: listed.geminiScreen !== undefined, undecided: 0, apiLists: 0, done: false,
       cancelParentWait: undefined, cancelShellWait: undefined };
@@ -290,9 +291,8 @@ export class LaneFinishedNotices {
   }
 
   private observeGemini(state: LaneState, finish: Finish, outcome: NonNullable<ListedTurn["geminiScreen"]>, listed: boolean): void {
-    if (outcome === "turn-running") { this.end(finish); return; }
-    if (outcome === "background-running") { finish.undecided = 0; return; }
-    if (outcome !== "empty-prompt" && (!listed || ++finish.undecided < UNDECIDED_LISTS)) return;
+    if (outcome === "turn-running" || outcome === "background-running") { finish.undecided = 0; return; }
+    if (outcome !== "empty-prompt" && (!listed || (outcome !== "read-failed" && outcome !== "unrecognized") || ++finish.undecided < UNDECIDED_LISTS)) return;
     finish.cancelShellWait?.();
     finish.shell = "ended";
     this.decide(state);

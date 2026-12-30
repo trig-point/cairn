@@ -253,7 +253,7 @@ void test("a Gemini read that never settles reaches the hold limit", () => {
   } finally { live.close(); }
 });
 
-void test("a Gemini screen showing a new turn cancels the held notice", async () => {
+void test("a Gemini screen showing a turn keeps the held notice until the prompt returns", async () => {
   await withFakeClock(async clock => {
     const reader = new ScriptedPaneReader(); reader.manual = true;
     const live = world({ reader });
@@ -262,8 +262,10 @@ void test("a Gemini screen showing a new turn cancels the held notice", async ()
       reader.settleOldest(geminiCommand); await clock.flush();
       await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
       reader.settleOldest(readPromptFixture("agy-queued-turn-plain.txt")); await clock.flush();
-      live.clock.advance(SHELL_HOLD_MS);
       assert.equal(live.texts().length, 0);
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS[2]! - QUESTION_DISCOVERY_SCHEDULE_MS[1]!);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 1);
     } finally { live.close(); }
   });
 });
@@ -281,6 +283,114 @@ void test("a screen read started before a Gemini finish cannot release its notic
       reader.settleOldest(geminiCommand); await clock.flush();
       live.list(turn(2), gemini); live.list(turn(2), gemini); live.list(turn(2), gemini);
       assert.equal(live.texts().length, 0);
+    } finally { live.close(); }
+  });
+});
+
+void test("pending Gemini reads survive three lists and release only after the fresh read", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      live.list(turn(2), gemini); live.list(turn(2), gemini); live.list(turn(2), gemini);
+      assert.equal(live.texts().length, 0);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 1);
+    } finally { live.close(); }
+  });
+});
+
+void test("a non-waiting Gemini completion sends without a screen hold", () => {
+  const reader = new ScriptedPaneReader(); reader.manual = true;
+  const live = world({ reader });
+  try {
+    live.list({ ...busy, completion_seq: 1 }, gemini);
+    live.list({ agent_status: "working", completion_seq: 2, state_change_seq: 2 }, gemini);
+    assert.equal(reader.pendingCount, 0);
+    assert.equal(live.texts().length, 1);
+  } finally { live.close(); }
+});
+
+void test("a Gemini finish awaiting message delivery survives a later working status", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    let waiting = true;
+    const live = world({ reader, messageWaiting: () => waiting });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 0);
+      live.statusEvent("working");
+      waiting = false;
+      live.list({ agent_status: "working", completion_seq: 2, state_change_seq: 3 }, gemini);
+      assert.equal(live.texts().length, 1);
+    } finally { live.close(); }
+  });
+});
+
+void test("a blocked status cancels an actively held Gemini finish", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      live.statusEvent("blocked");
+      live.clock.advance(SHELL_HOLD_MS);
+      assert.equal(live.texts().length, 0);
+    } finally { live.close(); }
+  });
+});
+
+void test("a second Gemini completion preserves idle while waiting for a fresh read", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    try {
+      live.list(turn(1), gemini); reader.settleOldest(geminiEmpty); await clock.flush();
+      live.list(turn(2), gemini);
+      assert.equal(live.consumer.getRoster({ screenOnly: true }).find(row => row.nodeId === LANE_NODE)?.message.state, "waiting");
+      assert.equal(live.texts().length, 0);
+      reader.failOldest(); await clock.flush();
+      assert.equal(live.consumer.getRoster({ screenOnly: true }).find(row => row.nodeId === LANE_NODE)?.message.state, "waiting");
+      assert.equal(live.texts().length, 0);
+    } finally { live.close(); }
+  });
+});
+
+void test("a replacement Gemini session cannot settle the previous session's hold", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader(); reader.manual = true;
+    const live = world({ reader });
+    const replacement = { ...gemini, agent_session: { ...gemini.agent_session, value: "session-replacement" } };
+    try {
+      live.list(busy, gemini, undefined, [sibling]); live.list(turn(2), gemini, undefined, [sibling]);
+      reader.settleOldest(geminiCommand); await clock.flush();
+      live.consumer.evictSessionlessRecords(LANE_NODE);
+      live.list(turn(1), replacement);
+      reader.settleOldest(geminiEmpty); await clock.flush();
+      assert.equal(live.texts().length, 0);
+      live.clock.advance(SHELL_HOLD_MS);
+      assert.equal(live.texts().length, 1);
+      assert.match(live.texts()[0]!, /A background task may still be running\.$/u);
+    } finally { live.close(); }
+  });
+});
+
+void test("a Gemini background hold releases on a post-discovery reread", async () => {
+  await withFakeClock(async clock => {
+    const reader = new ScriptedPaneReader();
+    reader.screens.set(lane.pane_id, geminiCommand);
+    const live = world({ reader });
+    try {
+      live.list(busy, gemini); live.list(turn(2), gemini); await clock.flush();
+      await clock.advance(QUESTION_DISCOVERY_SCHEDULE_MS.at(-1)!);
+      assert.equal(live.texts().length, 0);
+      reader.screens.set(lane.pane_id, geminiEmpty);
+      live.list({ ...turn(2), at: "2026-12-10T12:22:00.000Z" }, gemini);
+      await clock.flush();
+      assert.equal(live.texts().length, 1);
     } finally { live.close(); }
   });
 });

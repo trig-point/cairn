@@ -280,6 +280,8 @@ type PaneQuestionState = {
   knownStartupScreen: boolean;
   lastReadAtMs: number | undefined;
   hadBadIdleRead: boolean;
+  finishReadGeneration: number | undefined;
+  finishReadOutcome: ScreenReadOutcome["kind"] | undefined;
 };
 
 const NOT_OBSERVED: ScreenReadOutcome = { kind: "not-observed" };
@@ -381,7 +383,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly paneEndedListeners = new Map<number, PaneEndedListener>();
   private readonly rosterCompleteListeners = new Map<number, RosterCompleteListener>();
   private readonly listListeners = new Map<number, AuthoritativeListListener>();
-  private readonly geminiReadListeners = new Map<number, (nodeId: string, terminalId: string, outcome: ScreenReadOutcome["kind"]) => void>();
+  private readonly geminiReadListeners = new Map<number, (nodeId: string, terminalId: string, occurrenceId: string, outcome: ScreenReadOutcome["kind"]) => void>();
   private readonly turns: TurnCompletions;
   private readonly clientSubscriptions = new Map<string, FeedSubscription>();
   private nextListenerId = 1;
@@ -632,7 +634,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     };
   }
 
-  public onGeminiRead(listener: (nodeId: string, terminalId: string, outcome: ScreenReadOutcome["kind"]) => void): FeedSubscription {
+  public onGeminiRead(listener: (nodeId: string, terminalId: string, occurrenceId: string, outcome: ScreenReadOutcome["kind"]) => void): FeedSubscription {
     const listenerId = this.nextListenerId++;
     this.geminiReadListeners.set(listenerId, listener);
     return () => { this.geminiReadListeners.delete(listenerId); };
@@ -1642,19 +1644,19 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       if (!completed.has(key) || agentKindForSnapshot(snapshot) !== "gemini" || this.questionState === undefined) continue;
       const pane = machine.questionPanes.get(snapshot.pane_id);
       if (pane === undefined || !pane.waiting) continue;
-      pane.readOutcome = NOT_READ;
-      pane.hadBadIdleRead = false;
+      pane.finishReadOutcome = "not-read";
       if (pane.issueGeneration === previousReads.get(snapshot.pane_id)) {
-        pane.statusSequence += 1;
+        pane.finishReadGeneration = pane.issueGeneration + 1;
         this.issueQuestionRead(machine, pane);
-      }
+      } else pane.finishReadGeneration = pane.issueGeneration;
     }
     const turns = listed.flatMap(({ record: { message }, snapshot, key }) => message === undefined ? [] : [{
       lane: { occurrenceId: message.occurrenceId, sessionId: message.sessionId, name: message.name, agentName: message.agentName,
         role: message.role, parentRef: message.parentRef },
       terminalId: snapshot.terminal_id, status: snapshot.agent_status, sessionStatus: snapshot.claude_session_status, completed: completed.has(key), recovered: recovered.has(key),
       geminiScreen: agentKindForSnapshot(snapshot) === "gemini" && this.questionState !== undefined
-        ? machine.questionPanes.get(snapshot.pane_id)?.readOutcome.kind ?? "not-read" : undefined,
+        && machine.questionPanes.get(snapshot.pane_id)?.waiting === true
+        ? machine.questionPanes.get(snapshot.pane_id)?.finishReadOutcome ?? "not-read" : undefined,
     }]);
     const away = [...machine.agents.values()].filter((record) => record.away === true);
     const keys = new Set([...listed.map(({ record }) => record), ...away].map(agentKey));
@@ -2111,6 +2113,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       knownStartupScreen: false,
       lastReadAtMs: undefined,
       hadBadIdleRead: false,
+      finishReadGeneration: undefined,
+      finishReadOutcome: undefined,
     };
     machine.questionPanes.set(snapshot.pane_id, state);
     return state;
@@ -2234,12 +2238,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (state.inFlightGeneration === tag.issueGeneration) {
       state.inFlightGeneration = undefined;
       if (this.questionReadStillCurrent(machine, state, tag)) {
+        const outcome = paneText === undefined ? READ_FAILED : readPromptOutcome(paneText, state.agentKind, state.readMode);
         if (paneText === undefined) {
           this.handleFailedQuestionRead(machine, state);
         } else {
           this.handleReadQuestionScreen(machine, state, paneText);
         }
-        this.publishGeminiRead(machine, state);
+        this.publishGeminiRead(machine, state, tag, outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome);
       }
     }
     if (state.readAgain) {
@@ -2248,11 +2253,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
   }
 
-  private publishGeminiRead(machine: MachineState, state: PaneQuestionState): void {
-    if (state.agentKind !== "gemini") return;
+  private publishGeminiRead(machine: MachineState, state: PaneQuestionState, tag: QuestionReadTag, outcome: ScreenReadOutcome): void {
+    if (state.agentKind !== "gemini" || state.finishReadGeneration === undefined || tag.issueGeneration < state.finishReadGeneration) return;
     const record = machine.agents.get(state.agentId);
     if (record === undefined || record.occurrenceId !== state.occurrenceId) return;
-    for (const listener of this.geminiReadListeners.values()) listener(machine.source.nodeId, record.snapshot.terminal_id, state.readOutcome.kind);
+    state.finishReadOutcome = outcome.kind;
+    for (const listener of this.geminiReadListeners.values()) listener(machine.source.nodeId, record.snapshot.terminal_id, state.occurrenceId, outcome.kind);
   }
 
   private questionReadStillCurrent(
