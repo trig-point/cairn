@@ -805,7 +805,7 @@ function buildAccessVerifier(
   if (personWebOrigin === undefined) return verifier;
   const path = localSignIns?.personCheckPath;
   return { ...verifier, personWebOrigin, ...(path === undefined ? {} : {
-    personChecks: openPersonChecks(path, localSignIns.now, localSignIns.onDiagnostic, false, personWebOrigin),
+    personChecks: openPersonChecks(path, localSignIns?.now, localSignIns?.onDiagnostic, false, personWebOrigin),
   }) };
 }
 
