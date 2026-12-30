@@ -11,7 +11,7 @@ import { stampFeedEvent } from "../src/agent-identity-binder.ts";
 import type { AgentIdentityStoreRead } from "../src/agent-identities.ts";
 import { readHeldConversations, readLockHeld } from "../src/gemini-lock.ts";
 import { museTuple } from "../src/muse-session-stamp.ts";
-import { createMuseSessionSync, museBack, museConversations, MuseSessions } from "../src/muse-sessions.ts";
+import { createMuseSessionSync, museBack, museConversations, museInFront, MuseSessions } from "../src/muse-sessions.ts";
 import { CONNECTOR_TEST_HANG_CEILING_MILLISECONDS as timeoutMs } from "./support/await-with-deadline.mts";
 
 const FIRST = "01a2b7ab-ba3f-7e12-a717-10302d75fe46";
@@ -357,9 +357,12 @@ void test("a Muse scan refreshes the holding PID when the conversation stays the
 
 void test("Muse pane proof requires a routed foreground tree and the registry's actual child holder", posix, async context => {
   const foreground = 80;
-  const { conversations, procRoot } = await foregroundFixture(context, foreground);
+  const { conversations, procRoot, state } = await foregroundFixture(context, foreground);
   const options = { platform: "linux" as const, procRoot, dataHome: join(procRoot, "..") };
   const endpoint = "http://127.0.0.1:18317/v1";
+  const front = { pid: foreground, argv: ["/opt/muse/muse-bin-1.5.5-R11585.1", "--base-url", endpoint] };
+  const child = { pid: state.otherPid, argv: ["/opt/muse/muse-bin-1.5.5-R11585.1"] };
+  assert.equal(await museInFront({ foreground_processes: [child, front] }, options), foreground);
   const proof = (argv: readonly string[]) => museBack({ foreground_processes: [{ pid: foreground,
     argv: ["/opt/muse/muse-bin-1.5.5-R11585.1", ...argv] }] }, options);
   assert.equal(await proof(["--base-url", endpoint]), FIRST);
