@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -37,7 +36,7 @@ import type { ProcessTableRead } from "../src/process-table.ts";
 import { shellPrompt, type PromptState } from "../src/shell-prompt.ts";
 import { HerdrRestoreGate } from "../src/model-gateway/herdr-restore-gate.ts";
 import { parseWindowsCommandLines, readWindowsCommandLines } from "../src/windows-command-lines.ts";
-import { geminiElsewhereOnWindows, geminiIsBack, geminiRunningHerdr } from "../src/gemini-restart.ts";
+import { geminiElsewhereOnWindows, geminiIsBack } from "../src/gemini-restart.ts";
 import { runAgentSwitch } from "../src/agent-switch-action.ts";
 import { canEnterFolder, RestartSweep, type RestartSweepOptions } from "../src/restart-sweep.ts";
 import { herdrUpgradeLockPath, takeHerdrUpgradeLock } from "../src/herdr-upgrade-lock.ts";
@@ -442,27 +441,69 @@ void test("a Windows Gemini waits while an agy of unknown conversation runs, and
   }
 });
 
-void test("on Windows a Gemini is back when the pane's agy names its conversation", async () => {
+void test("on Windows a Gemini is back when the pane's agy holds its conversation", async () => {
   const running = (session: string) => ({ shell_pid: 10, foreground_process_group_id: 20,
     foreground_processes: [{ pid: 20, name: "agy.exe", argv: ["C:\\agy\\agy.exe", "--conversation", session] }] });
-  const back = async (info: unknown) => await geminiIsBack({ attempts: undefined, daemonIdentity: () => undefined,
+  const back = async (info: unknown, held: string | undefined) => await geminiIsBack({ attempts: undefined, daemonIdentity: () => undefined,
+    windowsReading: () => held === undefined ? "unknown" : { conversation: held, startedAtMs: 30 },
     lock: { platform: "win32" } }, { paneId: "w1:p1", terminalId: "new-1" }, info, sessionOf(1));
-  assert.deepEqual([await back(running(sessionOf(1))), await back(running(sessionOf(9))), await back(SHELL)], [true, false, false]);
+  assert.deepEqual([await back(running(sessionOf(9)), sessionOf(1)), await back(running(sessionOf(1)), undefined),
+    await back(running(sessionOf(1)), sessionOf(9)), await back(SHELL, sessionOf(1))], [true, false, false, false]);
 });
 
-void test("on Windows a gateway Gemini is back by the identity its start recorded, not a socket's", async () => {
+void test("on Windows mixed-case Gemini locks still require gateway proof", async () => {
+  const conversation = sessionOf(1);
+  const info = { shell_pid: 10, foreground_process_group_id: 20,
+    foreground_processes: [{ pid: 20, name: "agy.exe", argv: ["C:\\agy\\agy.exe", "--conversation", sessionOf(9)] }] };
+  const checked: string[] = [];
+  const back = await geminiIsBack({
+    attempts: { geminiConversationRoute: (id) => id === conversation ? "gateway" : "own-login", geminiTerminalLane: () => undefined },
+    daemonIdentity: () => undefined, lock: { platform: "win32" },
+    windowsReading: () => ({ conversation, startedAtMs: 30 }),
+    windowsGatewayBack: (_pane, id) => { checked.push(id); return Promise.resolve(true); },
+  }, { paneId: "w1:p1", terminalId: "new-1" }, info, conversation.toUpperCase());
+  assert.deepEqual([back, checked], [true, [conversation]]);
+});
+
+void test("the Windows restart sweep resumes the recorded conversation after a Gemini session change", async context => {
+  const latest = { ...geminiTuple, value: sessionOf(2) };
+  const restored = pane(1, { session: geminiTuple });
+  const running = { ...agent(1), agent: "agy", agent_session: latest };
+  const process = { held: undefined as string | undefined, info: front(10) as unknown };
+  const made = await rig(context, [record(1, { agentKind: "gemini", tuple: latest })], {
+    ...windows, agyProcesses: () => Promise.resolve([]), processInfo: () => Promise.resolve(process.info),
+    geminiBack: (candidate, info, session) => geminiIsBack({
+      attempts: undefined, daemonIdentity: () => undefined, lock: { platform: "win32" },
+      windowsReading: () => process.held === undefined ? "unknown" : { conversation: process.held, startedAtMs: 42 },
+    }, candidate, info, session),
+  });
+  await made.list([restored]);
+  assert.deepEqual(made.state.started.map(target => target.sessionId), [latest.value]);
+  process.info = {
+    shell_pid: 10, foreground_process_group_id: 20,
+    foreground_processes: [{ pid: 20, name: "agy.exe", argv: ["C:\\agy\\agy.exe", "--conversation", geminiTuple.value] }],
+  };
+  await made.list([restored], [running]);
+  assert.deepEqual(made.reasons(), ["started but not seen"]);
+  process.held = latest.value;
+  await made.list([restored], [running]);
+  assert.deepEqual(made.reasons(), []);
+  assert.equal(made.state.started.length, 1);
+});
+
+void test("on Windows a gateway Gemini back requires its starter proof for the held lock", async () => {
   const argv = ["C:\\agy\\agy.exe", "--conversation", sessionOf(1)];
   const info = { shell_pid: 10, foreground_process_group_id: 20, foreground_processes: [{ pid: 20, name: "agy.exe", argv }] };
-  const marker = { link: argv[0]!, argvDigest: createHash("sha256").update(JSON.stringify(argv)).digest("hex") };
-  let read: number | undefined;
-  const reader = { readGeminiDaemonIdentity: (generation: number) => { read = generation; return Promise.resolve(); },
-    geminiDaemonIdentity: (generation: number) => read === generation ? "herdr-1" : undefined };
-  const attempts = { geminiConversationRoute: () => "gateway",
-    geminiTerminalLane: (_terminal: string, identity: string) => identity === "herdr-1" ? { id: "lane", marker } : undefined,
-  } as unknown as NonNullable<Parameters<typeof geminiIsBack>[0]["attempts"]>;
-  const daemonIdentity = geminiRunningHerdr("win32", () => undefined, () => reader, () => 3);
-  assert.equal(await geminiIsBack({ attempts, daemonIdentity, lock: { platform: "win32" } },
-    { paneId: "w1:p1", terminalId: "new-1" }, info, sessionOf(1)), true);
+  const attempts = { geminiConversationRoute: () => "gateway" as const, geminiTerminalLane: () => undefined };
+  let proved = false;
+  const back = () => geminiIsBack({
+    attempts, daemonIdentity: () => undefined, lock: { platform: "win32" },
+    windowsReading: () => ({ conversation: sessionOf(2), startedAtMs: 30 }),
+    windowsGatewayBack: (pane, conversation) => Promise.resolve(proved && pane.startedAtMs === 30 && conversation === sessionOf(2)),
+  }, { paneId: "w1:p1", terminalId: "new-1" }, info, sessionOf(2));
+  assert.equal(await back(), false);
+  proved = true;
+  assert.equal(await back(), true);
 });
 
 void test("the read right before a Windows Gemini is typed joins no other one", async (context) => {
