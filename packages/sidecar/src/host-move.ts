@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { movePlanDigest, MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS, readHostMove, readMoveYes, readSavedMoveView, saveMoveYes } from "@cairn/contract/host-move";
-import { HOST_MOVE_SWITCH_STEP, MOVE_JOURNAL_UNREADABLE, MOVE_LINE_MAX_LENGTH, MOVE_PLAN_UNREADABLE, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveYesSchema, type MovePlan, type MoveProgress, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
+import { HOST_MOVE_SWITCH_STEP, MOVE_DETAILS_UNREADABLE, MOVE_JOURNAL_UNREADABLE, MOVE_LINE_MAX_LENGTH, MOVE_PLAN_UNREADABLE, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveYesSchema, type MovePlan, type MoveProgress, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
 import { readRecordEntries, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
 import { programRunSeenAt, readProgramRun, ROLE_MOVE_RUN, type ProgramRun, type ProgramRunReading } from "@cairn/contract/program-run";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
@@ -22,6 +22,7 @@ type HostMoveOptions = Readonly<{
 const isWithin = (age: number, limit: number) => age >= 0 && age < limit;
 
 class UnreadableMoveJournal extends Error {}
+class UnreadableMoveDetails extends Error {}
 const stepLabel = (name: string) => name.replaceAll("-", " ").replace(/^./u, letter => letter.toUpperCase());
 
 function moveProgress(run: ProgramRun, role: "host" | "gateways"): MoveProgress {
@@ -42,7 +43,7 @@ function moveProgress(run: ProgramRun, role: "host" | "gateways"): MoveProgress 
 
 function hostHandoff(entry: HostRecordEntry | undefined, journal: ProgramRunReading): Extract<MoveView, { kind: "handoff" }> | undefined {
   if (entry === undefined || entry.previousMachine === null || entry.how === "setup" || entry.outcome === "open") return undefined;
-  if (journal.kind === "run" && journal.run.id.startsWith("gateways-") && Date.parse(journal.run.startedAt) > Date.parse(entry.at)) return undefined;
+  if (journal.kind === "run" && Date.parse(journal.run.startedAt) > Date.parse(entry.at)) return undefined;
   const matchesAt = (run: ProgramRun): boolean => {
     const { recordAt } = run;
     if (recordAt !== undefined) return typeof recordAt === "string" && Date.parse(recordAt) === Date.parse(entry.at);
@@ -68,25 +69,29 @@ async function givenView(plan: MovePlan, agreedAt: string, journal: ProgramRunRe
 }
 
 async function viewWithoutPlan(journal: ProgramRunReading, handoff: Extract<MoveView, { kind: "handoff" }> | undefined,
-  environment: ConfigEnvironment, clock: () => number): Promise<MoveView> {
-  const saved = await readSavedMoveView(environment);
+  entry: HostRecordEntry | undefined, environment: ConfigEnvironment, clock: () => number, onDiagnostic: (message: string) => void): Promise<MoveView> {
+  const saved = await readSavedMoveView(environment).catch((error: unknown) => {
+    if (!(error instanceof UnreadableHostFile)) throw error;
+    if (journal.kind !== "run" && handoff === undefined) throw new UnreadableMoveDetails("Can't read the retained move view", { cause: error });
+    onDiagnostic(`move view failed: ${describeFailure(error)}`);
+    return undefined;
+  });
+  const savedHostNumber = saved?.plan.role === "host" ? /^host-(\d+)$/u.exec(saved.runId)?.[1] : undefined;
+  if (handoff !== undefined && (saved === undefined || Date.parse(handoff.at) > Date.parse(saved.at)
+    || (savedHostNumber !== undefined && entry !== undefined && Number(savedHostNumber) < entry.number))) return handoff;
   if (saved !== undefined && journal.kind === "run" && journal.run.id === saved.runId
     && Date.parse(journal.run.startedAt) <= Date.parse(saved.plan.madeAt)) {
     const sameRecord = journal.run.recordAt === undefined || journal.run.recordAt === saved.at;
     const accepted = sameRecord && saved.accepted === true;
     if (accepted) return givenView(saved.plan, saved.at, journal, environment, clock, saved.runId);
-    if (journal.run.end === null) {
-      const yes = await readMoveYes(environment);
-      if (yes?.digest === movePlanDigest(saved.plan) && yes.at === saved.at) return givenView(saved.plan, saved.at, journal, environment, clock, saved.runId);
-      const seen = await programRunSeenAt(ROLE_MOVE_RUN, environment);
-      return { kind: "waiting", plan: saved.plan, reason: seen !== undefined && isWithin(clock() - seen, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS)
-        ? "checking-yes" : "program-silent" };
-    }
   }
   if (handoff !== undefined) return handoff;
   if (journal.kind === "run") {
     const role = journal.run.id.startsWith("gateways-") ? "gateways" : "host";
-    return { kind: "journal", role, progress: moveProgress(journal.run, role) };
+    const seen = journal.run.end === null ? await programRunSeenAt(ROLE_MOVE_RUN, environment) : undefined;
+    return { kind: "journal", role, progress: moveProgress(journal.run, role),
+      ...(journal.run.end === null ? { programSilent: seen === undefined || !isWithin(clock() - seen, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS),
+        yesAccepted: journal.run.steps.some(({ name, state, reason }) => name === "wait-for-yes" && state === "finished" && reason === null) } : {}) };
   }
   return { kind: "none" };
 }
@@ -119,7 +124,7 @@ async function readMoveView(environment: ConfigEnvironment, clock: () => number,
   const { entry, recordUnreadable } = await hostEntry(environment, onDiagnostic);
   const handoff = hostHandoff(entry, journal);
   if (move === undefined) {
-    const view = await viewWithoutPlan(journal, handoff, environment, clock);
+    const view = await viewWithoutPlan(journal, handoff, entry, environment, clock, onDiagnostic);
     return recordUnreadable ? { ...view, recordUnreadable: true } : view;
   }
   const { plan, seenAt, lastRefusal, checkFailed } = move;
@@ -207,7 +212,7 @@ export function createHostMoveRoute({ origin, environment, now = Date.now, onDia
     void handle(request, response, verifier).catch((error: unknown) => {
       onDiagnostic(`move request failed: ${describeFailure(error)}`);
       if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: error instanceof UnreadableMoveJournal
-        ? MOVE_JOURNAL_UNREADABLE : MOVE_PLAN_UNREADABLE });
+        ? MOVE_JOURNAL_UNREADABLE : error instanceof UnreadableMoveDetails ? MOVE_DETAILS_UNREADABLE : MOVE_PLAN_UNREADABLE });
     });
     return true;
   };

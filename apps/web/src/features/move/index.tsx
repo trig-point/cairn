@@ -13,9 +13,9 @@ const WHILE_MOVING_MILLISECONDS = 2_000;
 type Agent = MovePlan["agents"][number];
 
 const words = {
-  host: { ready: "Ready to move the host", moving: "Moving the host", moved: "Host moved", stayed: "Host not moved", pull: "Pull to move the host", risk: "May already be the host",
+  host: { ready: "Ready to move the host", preparing: "Preparing the host", moving: "Moving the host", moved: "Host moved", stayed: "Host not moved", pull: "Pull to move the host", risk: "May already be the host",
     now: (name: string) => `${name} is the host now`, still: (name: string) => `${name} is still the host` },
-  gateways: { ready: "Ready to move the gateways", moving: "Moving the gateways", moved: "Gateways moved", stayed: "Gateways not moved", pull: "Pull to move the gateways", risk: "May already run the gateways",
+  gateways: { ready: "Ready to move the gateways", preparing: "Preparing the gateways", moving: "Moving the gateways", moved: "Gateways moved", stayed: "Gateways not moved", pull: "Pull to move the gateways", risk: "May already run the gateways",
     now: (name: string) => `The gateways run on ${name} now`, still: (name: string) => `The gateways still run on ${name}` },
 };
 const stepMarks = {
@@ -135,6 +135,7 @@ const refusals = {
 
 function describeOutage(view: MoveView | undefined, error: Error): string {
   if (error instanceof MoveSignInError || error instanceof MoveJournalError) return error.message;
+  if (view?.kind === "handoff" && view.pending) return "Waiting for the new machine";
   if (view?.kind === "given" && view.plan.role === "host" && view.progress?.switchBegun === true) return "Waiting for the new machine";
   if (view?.kind === "journal" && view.role === "host" && view.progress.switchBegun) return "Waiting for the new machine";
   return error instanceof MoveProblem ? error.message : "Can't reach the host";
@@ -148,7 +149,7 @@ function statusLine(view: MoveView | undefined, error: Error | null): string | u
   if (view === undefined) return "Loading";
   if (view.kind === "none") return "No move is ready";
   if (view.kind === "handoff") return view.pending ? "Finishing the move" : undefined;
-  if (view.kind === "journal") return undefined;
+  if (view.kind === "journal") return view.programSilent === true ? refusals["program-silent"] : undefined;
   if (view.kind === "waiting") return view.reason === "check-failed" ? `Not ready: ${view.because ?? "the plan can't be checked"}` : refusals[view.reason];
   if (view.kind === "ready") return undefined;
   return view.programSilent || view.progress === undefined ? refusals["program-silent"] : undefined;
@@ -194,7 +195,7 @@ function usePlanReplaced(digest: string | undefined): boolean {
 function screenTitle(view: MoveView | undefined): string {
   if (view === undefined || view.kind === "none") return "Move";
   if (view.kind === "handoff") return words.host[view.progress?.end ?? "moving"];
-  if (view.kind === "journal") return words[view.role][view.progress.end ?? "moving"];
+  if (view.kind === "journal") return words[view.role][view.progress.end ?? (view.yesAccepted === true || view.progress.switchBegun ? "moving" : "preparing")];
   if (view.kind !== "given") return words[view.plan.role].ready;
   const begun = view.progress?.steps.some(({ state }) => state !== "waiting") === true;
   return view.progress?.end == null && !begun ? "Yes given" : words[view.plan.role][view.progress?.end ?? "moving"];
@@ -211,6 +212,7 @@ export function MoveScreen(): React.JSX.Element {
     queryFn: async ({ signal }) => {
       const next = await readMove(signal);
       const seen = queryClient.getQueryData<MoveView>(moveKeys.view());
+      if (next.kind === "none" && seen?.kind === "journal" && seen.progress.end === null) return next;
       if (next.kind === "handoff" && next.pending && seen?.kind === "given" && seen.progress !== undefined
         && seen.plan.role === "host" && seen.plan.from.nodeId === next.from && seen.plan.to.nodeId === next.to && seen.at === next.at) {
         return { ...seen, programSilent: false, progress: next.progress ?? seen.progress };

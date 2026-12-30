@@ -58,7 +58,8 @@ export type MoveProgress = z.infer<typeof moveProgressSchema>;
 
 export const moveViewSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("none"), recordUnreadable: z.boolean().optional() }),
-  z.strictObject({ kind: z.literal("journal"), role: z.enum(["host", "gateways"]), progress: moveProgressSchema, recordUnreadable: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("journal"), role: z.enum(["host", "gateways"]), progress: moveProgressSchema,
+    programSilent: z.boolean().optional(), yesAccepted: z.boolean().optional(), recordUnreadable: z.boolean().optional() }),
   z.strictObject({ kind: z.literal("handoff"), from: z.string().min(1), to: z.string().min(1), at: z.iso.datetime(), pending: z.boolean(), progress: moveProgressSchema.optional(), recordUnreadable: z.boolean().optional() }),
   z.strictObject({ kind: z.literal("waiting"), plan: movePlanSchema, reason: z.enum(["program-silent", "time-over", "check-failed", "checking-yes"]),
     /** What the move program said when its check failed. */

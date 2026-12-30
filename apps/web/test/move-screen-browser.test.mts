@@ -332,6 +332,13 @@ void test("a finished move stays until a new plan arrives", { timeout: WEB_TEST_
   await next(nextPlan);
   await secondRead;
   await page.getByRole("heading", { name: "Ready to move the host" }).waitFor();
+  const journal = await open(context, { kind: "journal", role: "host", progress: { end: "stayed", switchBegun: false,
+    reason: "The copy failed", steps: [{ label: "Copy data", state: "undone" }] } });
+  await journal.page.getByText("The copy failed").waitFor();
+  const journalRead = readEnded(journal.page);
+  await journal.next({ kind: "none" });
+  await journalRead;
+  assert.equal(await journal.page.getByText("The copy failed").count(), 1);
 });
 
 void test("a fresh page shows the new host's record until its journal arrives", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
@@ -373,6 +380,35 @@ void test("a rollback without a plan shows its journal and a damaged record", { 
   assert.equal(await page.getByText("The host record can't be read").count(), 1);
   assert.equal(await page.getByText("Check host installs").count(), 1);
   assert.equal(await yes.count(), 0);
+});
+
+void test("an open journal shows preparation, reports silence and clears when ended", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const view: MoveView = { kind: "journal", role: "host", progress: { end: null, switchBegun: false,
+    steps: [{ label: "Check host installs", state: "now" }] } };
+  const { page, next } = await open(context, view);
+  await page.getByText("Check host installs").waitFor();
+  assert.equal(await page.getByRole("heading", { name: "Preparing the host" }).count(), 1);
+  await next({ ...view, yesAccepted: true });
+  await page.getByRole("heading", { name: "Moving the host" }).waitFor();
+  await next({ ...view, programSilent: true, progress: { ...view.progress, steps: [{ label: "Checking again", state: "now" }] } });
+  await page.getByText("Checking again").waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "Waiting for the move program");
+  await next({ ...view, programSilent: false });
+  await page.getByText("Check host installs").waitFor();
+  await next({ kind: "none" });
+  await page.getByRole("status").getByText(/No move is ready|Waiting for the move program/u).waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "No move is ready");
+  assert.equal(await page.getByText("Check host installs").count(), 0);
+});
+
+void test("a pending host handoff waits for the new machine during an outage", { timeout: WEB_TEST_HANG_CEILING_MS }, async context => {
+  const { page, next } = await open(context, { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true });
+  await page.getByText("Finishing the move").waitFor();
+  const read = readEnded(page);
+  await next("no-answer");
+  await read;
+  await page.getByText("Waiting for the new machine").waitFor();
+  assert.equal(await page.getByRole("status").innerText(), "Waiting for the new machine");
 });
 
 void test("the open page keeps the steps while the new host receives the journal", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {

@@ -157,7 +157,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
   ...leftAlone("Records that a person-check key has been active on this host.", { state: [PERSON_CHECK_LATCH_FILE_NAME] }),
   // review-round-overrides is owned by packages/connector/src/review-round-destination.ts.
   ...leftAlone("It holds the operator's yes.", { state: ["host-record.json", "host-move-yes.json"], account: ["review-round-overrides"] }),
-  ...leftAlone("The move program's plan, good for ten minutes.", { state: ["host-move.json", HOST_MOVE_VIEW_FILE_NAME] }),
+  ...leftAlone("The move program's plan and retained result.", { state: ["host-move.json", HOST_MOVE_VIEW_FILE_NAME] }),
   ...leftAlone("One question of a move and its answer, gone once it is read.", { state: ["move-question.json", "move-answer.json"] }),
   ...leftAlone("It tells open pages that an update begins, and is gone when the update ends.", { state: [UPDATE_NOTICE_FILE_NAME] }),
   ...leftAlone("It tells the operator why this host does not start.", { state: ["host-fault.json", "host-fault-reported.json"] }),

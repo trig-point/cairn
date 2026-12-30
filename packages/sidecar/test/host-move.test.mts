@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, realpath, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -306,18 +306,18 @@ void test("a move that went back before its record stays visible until another p
   await rm(join(machine.folder, HOST_MOVE_FILE_NAME));
   const journalPath = resolveProgramRunPath(ROLE_MOVE_RUN, machine.environment);
   await utimes(journalPath, new Date(at(-5)), new Date(at(-5)));
-  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "given", programSilent: false });
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", programSilent: false });
   await rm(join(machine.folder, HOST_MOVE_YES_FILE_NAME));
-  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "waiting", plan, reason: "checking-yes" });
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", programSilent: false });
   await utimes(journalPath, new Date(at(-60)), new Date(at(-60)));
-  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "waiting", plan, reason: "program-silent" });
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", programSilent: true });
   await saveMoveView({ plan, at: at(0), runId: "host-1", accepted: true }, machine.environment);
   await saveProgramRun({ ...run, direction: "back", end: "went-back", reason: "The check failed", steps: [
     { name: "wait-for-yes", state: "undone", at: at(1), reason: null }, { name: "open", state: "waiting", at: null, reason: null },
   ] }, machine.environment);
   assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "given", plan, progress: { end: "stayed", reason: "The check failed" } });
   await writeFile(join(machine.folder, HOST_MOVE_VIEW_FILE_NAME), "{");
-  assert.deepEqual(await machine.look(), { status: 503, body: { error: "The move plan can't be read" } });
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", progress: { end: "stayed", reason: "The check failed" } });
   const next = { ...plan, madeAt: at(-1) };
   await machine.offer({ plan: next, seenAt: at(0) });
   assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "ready", plan: next });
@@ -339,6 +339,58 @@ void test("a later gateway journal is not hidden by an older host record", async
   await saveProgramRun({ version: 1, run: ROLE_MOVE_RUN, id: "gateways-1", startedAt: at(-60), direction: "back", reason: "The check failed", end: "went-back",
     steps: [{ name: "check-host-installs", state: "undone", at: at(-59), reason: "The check failed" }] }, machine.environment);
   assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", role: "gateways", progress: { end: "stayed", reason: "The check failed" } });
+});
+
+void test("a newer host journal is not hidden by an older host record", async context => {
+  const machine = await host(context);
+  await writeFile(machine.recordPath, JSON.stringify({ version: 1, entries: [{ role: "host", number: 1, previousMachine: "node-one", machine: "node-two",
+    at: at(-120), by: OPERATOR, how: "button", outcome: "done" }] }), { mode: 0o600 });
+  await saveProgramRun({ version: 1, run: ROLE_MOVE_RUN, id: "host-2", startedAt: at(-60), direction: "back", reason: "Preparation failed", end: "went-back",
+    steps: [{ name: "check-host-installs", state: "undone", at: at(-59), reason: "Preparation failed" }] }, machine.environment);
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", role: "host", progress: { end: "stayed", reason: "Preparation failed" } });
+});
+
+void test("a newer host record wins over a retained view after a move back", async context => {
+  const machine = await host(context);
+  await saveMoveView({ plan: { ...plan, madeAt: at(-100) }, at: at(-90), runId: "host-1", accepted: true }, machine.environment);
+  await saveProgramRun({ version: 1, run: ROLE_MOVE_RUN, id: "host-1", startedAt: at(-120), recordAt: at(-90), direction: "forward", reason: null, end: "completed",
+    steps: [{ name: "switch", state: "finished", at: at(-80), reason: null }] }, machine.environment);
+  for (const returnedAt of [at(-10), at(-90)]) {
+    await writeFile(machine.recordPath, JSON.stringify({ version: 1, entries: [
+      { role: "host", number: 1, previousMachine: "node-one", machine: "node-two", at: at(-90), by: OPERATOR, how: "button", outcome: "done" },
+      { role: "host", number: 2, previousMachine: "node-two", machine: "node-one", at: returnedAt, by: OPERATOR, how: "button", outcome: "done" },
+    ] }), { mode: 0o600 });
+    assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "handoff", from: "node-two", to: "node-one", progress: { end: "moved" } });
+  }
+});
+
+void test("an unreadable retained view does not hide a readable journal or host record", async context => {
+  const diagnostics: string[] = [];
+  const machine = await host(context, { report: line => diagnostics.push(line) });
+  await saveProgramRun({ version: 1, run: ROLE_MOVE_RUN, id: "host-1", startedAt: at(-120), direction: "back", reason: "Stopped", end: "went-back",
+    steps: [{ name: "check-host-installs", state: "undone", at: at(-59), reason: "Stopped" }] }, machine.environment);
+  await writeFile(join(machine.folder, HOST_MOVE_VIEW_FILE_NAME), "{", { mode: 0o600 });
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", progress: { end: "stayed", reason: "Stopped" } });
+  assert.ok(diagnostics.length > 0);
+  await rm(resolveProgramRunPath(ROLE_MOVE_RUN, machine.environment));
+  assert.deepEqual(await machine.look(), { status: 503, body: { error: "The move details can't be read" } });
+  await writeFile(machine.recordPath, JSON.stringify({ version: 1, entries: [{ role: "host", number: 1, previousMachine: "node-one", machine: "node-two",
+    at: at(-60), by: OPERATOR, how: "button", outcome: "done" }] }), { mode: 0o600 });
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "handoff", progress: { end: "moved" } });
+});
+
+void test("a journal without a plan reports its own heartbeat", async context => {
+  const machine = await host(context);
+  await saveProgramRun({ version: 1, run: ROLE_MOVE_RUN, id: "host-1", startedAt: at(-120), direction: "forward", reason: null, end: null,
+    steps: [{ name: "check-host-installs", state: "begun", at: at(-119), reason: null }] }, machine.environment);
+  const path = resolveProgramRunPath(ROLE_MOVE_RUN, machine.environment);
+  await utimes(path, new Date(at(-5)), new Date(at(-5)));
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", programSilent: false, yesAccepted: false });
+  await saveProgramRun({ version: 1, run: ROLE_MOVE_RUN, id: "host-1", startedAt: at(-120), direction: "forward", reason: null, end: null,
+    steps: [{ name: "wait-for-yes", state: "finished", at: at(-5), reason: null }] }, machine.environment);
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", yesAccepted: true });
+  await utimes(path, new Date(at(-60)), new Date(at(-60)));
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", programSilent: true });
 });
 
 void test("a move that goes back before the yes shows its reason without a plan", async context => {
@@ -372,16 +424,6 @@ void test("move progress bounds step labels and details", async context => {
   assert.equal(view.kind === "given" ? view.progress?.steps[0]?.detail?.length : undefined, 200);
   assert.equal(moveViewSchema.safeParse({ kind: "given", plan, at: at(0), programSilent: false, progress: { switchBegun: false, end: null,
     steps: [{ label: longName, state: "now", detail: longReason }] } }).success, false);
-});
-
-void test("a failed yes save removes its retained plan", async context => {
-  let calls = 0;
-  const machine = await host(context, { onTime: folder => { if (++calls === 1) mkdirSync(join(folder, HOST_MOVE_YES_FILE_NAME)); } });
-  await machine.offer(waiting);
-  await saveProgramRun({ version: 1, run: ROLE_MOVE_RUN, id: "host-1", startedAt: at(-120), direction: "forward", reason: null, end: null,
-    steps: [{ name: "wait-for-yes", state: "begun", at: at(-61), reason: null }] }, machine.environment);
-  assert.equal((await machine.pull(movePlanDigest(plan))).status, 503);
-  assert.equal(await readSavedMoveView(machine.environment), undefined);
 });
 
 void test("a yes from the page leaves the retained view to the move program", async context => {
