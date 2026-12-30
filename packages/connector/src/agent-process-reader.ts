@@ -4,10 +4,9 @@ import { supportedAgentKindFor } from "@cairn/contract";
 import type { AgentIdentityStoreRead, ProcessIdentity } from "./agent-identities.ts";
 import { hasReadableLaunch, listedTuple, type ProcessReading } from "./agent-identity-binder.ts";
 import { agentProcessId } from "./launch-readback.ts";
-import { WINDOWS_MUSE_RECHECK_MS } from "./gemini-session-sync.ts";
 import { bypassLaunchFlags } from "./actions/bypass-launch-flags.ts";
 import { paneProcessInfoFrom } from "./process-capture.ts";
-import { windowsMuseIdentity, type ProcessTableRow } from "./process-table-rows.ts";
+import { WINDOWS_MUSE_RECHECK_MS, windowsMuseIdentity, type ProcessTableRow } from "./process-table-rows.ts";
 
 export type ProcessReadBounds = Readonly<{ timeoutMs: number; signal?: AbortSignal | undefined }>;
 

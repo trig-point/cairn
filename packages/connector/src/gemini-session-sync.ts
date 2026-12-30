@@ -5,6 +5,7 @@ import type { StartAttempts } from "./actions/start-attempts.ts";
 import { geminiPresenceFolder, sameGeminiConversation, type HeldConversation, type WindowsMuseLock } from "./gemini-lock.ts";
 import { harnessArgv } from "./launch-readback.ts";
 import { argvDigest, markedProcess, type LaunchMarker } from "./managed-pane-launch.ts";
+import { WINDOWS_MUSE_RECHECK_MS } from "./process-table-rows.ts";
 
 /** An agent the list shows as agy. */
 export interface GeminiListedAgent {
@@ -64,7 +65,6 @@ export interface GeminiSessionSyncOptions {
 
 /** A starting agy can hold no lock for a moment. */
 const EMPTY_READINGS = 5;
-export const WINDOWS_MUSE_RECHECK_MS = 2_000;
 
 interface PaneState {
   readonly terminalId: string;

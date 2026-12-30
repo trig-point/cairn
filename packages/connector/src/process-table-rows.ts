@@ -1,3 +1,5 @@
+export const WINDOWS_MUSE_RECHECK_MS = 2_000;
+
 export type ProcessTableRow =
   | Readonly<{
       kind: "valid";
