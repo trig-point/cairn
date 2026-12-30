@@ -63,6 +63,7 @@ type RoleMoveControl = Readonly<{
   environment: ConfigEnvironment;
   decision(recordAt?: string): Promise<RoleMoveDecision | undefined>;
   writeUnlessGoingBack(write: () => Promise<void>): Promise<void>;
+  withDecision?<Result>(work: (decision: RoleMoveDecision | undefined) => Promise<Result>): Promise<Result>;
 }>;
 
 const text = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -288,8 +289,17 @@ export async function continueRoleMove(parts: RoleMoveParts, options: Pick<Progr
     }
   }
   return continueProgramRun({ ...options, run: ROLE_MOVE_RUN, steps: roleMoveSteps(parts, control), report: parts.report,
-    beforeTurnBack: async (run) => {
-      if (await control?.decision() === "go-back") await checkJournal({ ...run, direction: "back" }, parts, true);
+    turnBack: async (run, saveDirection) => {
+      const saveUnlessStopped = async (decision: RoleMoveDecision | undefined) => {
+        if (decision === "go-back") return false;
+        await saveDirection();
+        return true;
+      };
+      const saved = control?.withDecision === undefined ? await saveUnlessStopped(await control?.decision())
+        : await control.withDecision(saveUnlessStopped);
+      if (saved) return;
+      await checkJournal({ ...run, direction: "back" }, parts, true);
+      await saveDirection(OPERATOR_GO_BACK_REASON);
     },
   });
 }

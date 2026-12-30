@@ -209,35 +209,42 @@ const stopMessages = {
   accepted: "Stop requested",
   "too-late": "The move already switched and will continue.",
   changed: "The move changed. Check its progress.",
+  busy: "The move is updating. Try again.",
+  unavailable: "Can't save the stop request",
 };
 
 function moveHasSwitched(view: MoveView | undefined): boolean {
-  if (view?.kind === "handoff") return true;
+  if (view?.kind === "handoff") return view.progress?.end !== "stayed";
   if (view?.kind !== "given" && view?.kind !== "journal") return false;
   return view.progress?.started === true || view.progress?.end === "moved";
 }
 
 const stopFor = (view: MoveView | undefined, error: Error | null) => error === null && view !== undefined && "stop" in view ? view.stop : undefined;
 
-function useMoveStop(stop: MoveStop | undefined, switched: boolean) {
+function useMoveStop(view: MoveView | undefined) {
   const queryClient = useQueryClient();
   const [state, setState] = useState<Readonly<{ move: MoveStop; sending: boolean; result?: keyof typeof stopMessages; failure?: unknown }>>();
-  const sameMove = stop?.id === state?.move.id && stop?.startedAt === state?.move.startedAt;
+  const reference = (view !== undefined && "run" in view ? view.run : undefined) ?? stopFor(view, null);
+  const ended = view !== undefined && "progress" in view && view.progress?.end != null;
+  const sameMove = reference !== undefined && reference.id === state?.move.id && reference.startedAt === state?.move.startedAt;
+  if (state !== undefined && (ended || view?.kind === "none" || (reference !== undefined && !sameMove))) setState(undefined);
   async function sendStop(move: MoveStop): Promise<void> {
     if (state?.sending === true) return;
     setState({ move, sending: true });
     const outcome = await requestMoveStop(move);
-    setState({ move, sending: false, ...outcome });
+    setState(current => current?.move === move ? { move, sending: false, ...outcome } : current);
     await queryClient.cancelQueries({ queryKey: moveKeys.view() });
     await queryClient.invalidateQueries({ queryKey: moveKeys.view() });
   }
   let message: string | undefined;
-  if (stop === undefined || sameMove) {
+  if (sameMove) {
     if (state?.result !== undefined) message = stopMessages[state.result];
     else if (state?.failure instanceof MoveSignInError) message = "Sign in again to stop the move";
-    else if (state?.failure !== undefined) message = switched ? stopMessages["too-late"] : "Stop request unconfirmed";
+    else if (state?.failure !== undefined) message = moveHasSwitched(view) ? stopMessages["too-late"] : "Stop request unconfirmed";
   }
-  return { sendStop, sending: state?.sending === true, answered: sameMove && state?.result !== undefined, message };
+  const accepted = sameMove && state?.result === "accepted";
+  const answered = accepted || (sameMove && state?.result === "too-late");
+  return { sendStop, sending: sameMove && state?.sending === true, accepted, answered, message };
 }
 
 function StopButton({ move, stopping, approving }: {
@@ -258,7 +265,7 @@ export function MoveScreen(): React.JSX.Element {
       if (next.kind === "none" && seen?.kind === "journal" && seen.progress.end === null) return next;
       if (next.kind === "handoff" && next.pending && seen?.kind === "given" && seen.progress !== undefined
         && seen.plan.role === "host" && seen.plan.from.nodeId === next.from && seen.plan.to.nodeId === next.to && seen.at === next.at) {
-        return { ...seen, programSilent: false, progress: next.progress ?? seen.progress, stop: undefined };
+        return { ...seen, programSilent: false, progress: next.progress ?? seen.progress, run: next.run ?? seen.run, stop: undefined };
       }
       if (next.kind !== "none" || (seen?.kind !== "given" && seen?.kind !== "handoff" && seen?.kind !== "journal")) return next;
       // The new machine doesn't know the move at first, and later it may have forgotten it; the screen keeps what it saw.
@@ -271,7 +278,7 @@ export function MoveScreen(): React.JSX.Element {
   });
   const { sending, attempt, result, give } = useMoveYes(view);
   const stop = stopFor(view, error);
-  const stopping = useMoveStop(stop, moveHasSwitched(view));
+  const stopping = useMoveStop(view);
   const replaced = usePlanReplaced(view?.kind === "ready" ? view.digest : undefined);
   const plan = planOf(view);
   const lines = new Set([statusLine(view, error), stopping.message, view?.kind === "given" ? undefined : result,
@@ -299,7 +306,7 @@ export function MoveScreen(): React.JSX.Element {
           : plan === undefined ? null : <Plan plan={plan} />}
       {view?.kind !== "ready" || error !== null ? null : (
         <div className="grid gap-3 pt-2">
-          <Lever key={`${view.digest}-${String(attempt)}`} label={words[view.plan.role].pull} sending={sending || stopping.sending || stopping.answered} onPulled={() => { void give(view.digest); }} />
+          <Lever key={`${view.digest}-${String(attempt)}`} label={words[view.plan.role].pull} sending={sending || stopping.sending || stopping.accepted} onPulled={() => { void give(view.digest); }} />
           <a href="/" className="grid min-h-11 place-items-center text-ink-2">Not now</a>
         </div>
       )}

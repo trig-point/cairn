@@ -69,7 +69,7 @@ async function open(context: TestContext, view: MoveView | Outage, accessSession
 const stop = { id: "host-1", startedAt: AT };
 const beforeSwitch: MoveView = { ...given, stop, progress: { switchBegun: false, end: null,
   steps: [{ label: "Copying state", state: "now" }] } };
-const afterSwitch: MoveView = { ...given, progress: { switchBegun: false, started: true, end: null,
+const afterSwitch: MoveView = { ...given, run: stop, progress: { switchBegun: false, started: true, end: null,
   steps: [{ label: "Starting the new host", state: "now" }] } };
 
 async function buttonFollowsSwitch(context: TestContext, desktop: boolean) {
@@ -99,6 +99,37 @@ void test("the move page tells the operator when the switch wins the stop race",
   await page.getByText("Starting the new host").waitFor();
   assert.match(await page.getByRole("status").innerText(), /The move already switched and will continue\./u);
   assert.equal(await button.count(), 0);
+});
+
+void test("the move page clears the stop notice once the move has gone back", async (context) => {
+  const { page, next } = await open(context, beforeSwitch);
+  await page.route(`**${MOVE_STOP_API_PATH}`, route => route.fulfill({ json: { result: "accepted" } }));
+  await page.getByRole("button", { name: "Stop and go back" }).tap();
+  const notice = page.getByRole("status").getByText("Stop requested");
+  await notice.waitFor();
+  await next({ ...given, run: stop, progress: { switchBegun: false, end: "stayed", steps: [] } });
+  await page.getByRole("heading", { name: "Host not moved" }).waitFor();
+  assert.equal(await notice.count(), 0);
+});
+
+void test("the move page clears a stop notice when a different run takes over", async (context) => {
+  const { page, next } = await open(context, beforeSwitch);
+  await page.route(`**${MOVE_STOP_API_PATH}`, route => route.fulfill({ json: { result: "accepted" } }));
+  await page.getByRole("button", { name: "Stop and go back" }).tap();
+  const notice = page.getByRole("status").getByText("Stop requested");
+  await notice.waitFor();
+  await next({ kind: "journal", role: "gateways", run: { ...stop, id: "gateways-1" },
+    progress: { switchBegun: false, end: null, steps: [] } });
+  await page.getByRole("heading", { name: "Preparing the gateways" }).waitFor();
+  assert.equal(await notice.count(), 0);
+});
+
+void test("a changed stop request leaves the approval lever usable", async (context) => {
+  const { page, lever } = await open(context, { ...ready, stop });
+  await page.route(`**${MOVE_STOP_API_PATH}`, route => route.fulfill({ status: 409, json: { result: "changed" } }));
+  await page.getByRole("button", { name: "Stop and go back" }).tap();
+  await page.getByRole("status").getByText("The move changed. Check its progress.").waitFor();
+  assert.equal(await lever.isEnabled(), true);
 });
 
 function readEnded(page: Page): Promise<unknown> {

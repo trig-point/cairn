@@ -3,7 +3,7 @@ import { basename } from "node:path";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { retryConnect } from "@cairn/contract/connect-retry";
 import { isMoveReplaced, movePlanDigest, MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS, readHostMove, readMoveYes, readSavedMoveView, saveMoveYes } from "@cairn/contract/host-move";
-import { HOST_MOVE_SWITCH_STEP, MOVE_DETAILS_UNREADABLE, MOVE_JOURNAL_UNREADABLE, MOVE_LINE_MAX_LENGTH, MOVE_PLAN_UNREADABLE, MOVE_STOP_API_PATH, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveStopSchema, moveYesSchema, type MovePlan, type MoveProgress, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
+import { HOST_MOVE_SWITCH_STEP, MOVE_DETAILS_UNREADABLE, MOVE_JOURNAL_UNREADABLE, MOVE_LINE_MAX_LENGTH, MOVE_PLAN_UNREADABLE, MOVE_REQUEST_TIMEOUT_MILLISECONDS, MOVE_STOP_API_PATH, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveStopSchema, moveYesSchema, type MovePlan, type MoveProgress, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
 import { readRecordEntries, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
 import { programRunSeenAt, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, roleMoveStarted, saveRoleMoveDecision, type ProgramRun, type ProgramRunReading } from "@cairn/contract/program-run";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
@@ -26,6 +26,7 @@ const isWithin = (age: number, limit: number) => age >= 0 && age < limit;
 class UnreadableMoveJournal extends Error {}
 class UnreadableMoveDetails extends Error {}
 const stepLabel = (name: string) => name.replaceAll("-", " ").replace(/^./u, letter => letter.toUpperCase());
+const moveReference = ({ id, startedAt }: ProgramRun) => ({ id, startedAt });
 
 function moveProgress(run: ProgramRun, role: "host" | "gateways"): MoveProgress {
   return {
@@ -58,7 +59,7 @@ function hostHandoff(entry: HostRecordEntry | undefined, journal: ProgramRunRead
     ? { steps: [], switchBegun: entry.outcome === "done", end: entry.outcome === "done" ? "moved" as const : "stayed" as const } : undefined)
     : moveProgress(run, "host");
   return { kind: "handoff", from: entry.previousMachine, to: entry.machine, at: entry.at, pending: progress?.end == null,
-    ...(progress === undefined ? {} : { progress }) };
+    ...(progress === undefined ? {} : { progress }), ...(run === undefined ? {} : { run: moveReference(run) }) };
 }
 
 async function givenView(plan: MovePlan, agreedAt: string, journal: ProgramRunReading, environment: ConfigEnvironment, clock: () => number,
@@ -68,7 +69,7 @@ async function givenView(plan: MovePlan, agreedAt: string, journal: ProgramRunRe
   const seen = run === undefined ? undefined : await programRunSeenAt(ROLE_MOVE_RUN, environment);
   return { kind: "given", plan, at: agreedAt, programSilent: run?.end != null ? false
     : seen === undefined || !isWithin(clock() - seen, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS),
-    ...(run === undefined ? {} : { progress: moveProgress(run, plan.role) }) };
+    ...(run === undefined ? {} : { progress: moveProgress(run, plan.role), run: moveReference(run) }) };
 }
 
 async function viewWithoutPlan(journal: ProgramRunReading, handoff: Extract<MoveView, { kind: "handoff" }> | undefined,
@@ -92,7 +93,7 @@ async function viewWithoutPlan(journal: ProgramRunReading, handoff: Extract<Move
   if (journal.kind === "run") {
     const role = journal.run.id.startsWith("gateways-") ? "gateways" : "host";
     const seen = journal.run.end === null ? await programRunSeenAt(ROLE_MOVE_RUN, environment) : undefined;
-    return { kind: "journal", role, progress: moveProgress(journal.run, role),
+    return { kind: "journal", role, progress: moveProgress(journal.run, role), run: moveReference(journal.run),
       ...(journal.run.end === null ? { programSilent: seen === undefined || !isWithin(clock() - seen, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS),
         yesAccepted: journal.run.steps.some(({ name, state, reason }) => name === "wait-for-yes" && state === "finished" && reason === null) } : {}) };
   }
@@ -125,18 +126,21 @@ async function readMoveView(environment: ConfigEnvironment, clock: () => number,
   if (journal.kind === "unreadable") throw new UnreadableMoveJournal(`Can't read ${journal.path}: ${journal.cause}`);
   const entries = await hostEntries(environment, onDiagnostic);
   const view = await describeMove(journal, entries, environment, clock, onDiagnostic);
-  if (view.kind === "none" || view.kind === "handoff" || journal.kind !== "run" || entries === undefined) return view;
+  if (view.kind === "none" || view.kind === "handoff" || journal.kind !== "run") return view;
   const { run } = journal;
-  if (stopRefusal(run, entries) !== undefined) return view;
-  if (await readRoleMoveDecision(run, environment) === "go-back") {
-    return view.kind === "ready" || view.kind === "waiting"
-      ? viewWithoutPlan(journal, undefined, undefined, environment, clock, onDiagnostic) : view;
+  const reference = moveReference(run);
+  const goingBack = run.direction !== "forward" || await readRoleMoveDecision(run, environment) === "go-back";
+  if (goingBack && (view.kind === "ready" || view.kind === "waiting")) {
+    const progressView = await viewWithoutPlan(journal, undefined, undefined, environment, clock, onDiagnostic);
+    return entries === undefined ? { ...progressView, recordUnreadable: true } : progressView;
   }
-  return { ...view, stop: { id: run.id, startedAt: run.startedAt } };
+  if (view.kind === "given" && view.run === undefined) return view;
+  const stop = !goingBack && entries !== undefined && stopRefusal(run, entries) === undefined ? reference : undefined;
+  return { ...view, run: reference, stop };
 }
 
 function stopRefusal(run: ProgramRun, entries: readonly HostRecordEntry[]): "too-late" | "changed" | undefined {
-  const entry = entries.find(({ role, number }) => `${role}-${String(number)}` === run.id);
+  const entry = entries.findLast(({ role, number }) => `${role}-${String(number)}` === run.id);
   if (isMoveReplaced(run.id, entries)) return "changed";
   if (roleMoveStarted(run) || entry?.outcome === "started" || entry?.outcome === "done") return "too-late";
   if (run.end !== null || run.direction !== "forward" || run.steps.some(({ ahead }) => ahead !== undefined)) return "changed";
@@ -209,7 +213,7 @@ export function createHostMoveRoute({ origin, environment, now = Date.now, onDia
     const at = new Date(now()).toISOString();
     await saveMoveYes({ digest, by: operatorAccess.email, how: "button", at }, environment);
     // Not read again: the yes counts from here on, whatever happens to the plan's file.
-    replySettings(response, 200, { kind: "given", plan: view.plan, at, programSilent: false, stop: view.stop } satisfies MoveView);
+    replySettings(response, 200, { kind: "given", plan: view.plan, at, programSilent: false, run: view.run, stop: view.stop } satisfies MoveView);
   }
 
   async function stopMove(request: IncomingMessage, response: ServerResponse, operatorAccess: VerifiedOperatorAccess): Promise<void> {
@@ -219,8 +223,12 @@ export function createHostMoveRoute({ origin, environment, now = Date.now, onDia
     response.once("close", () => disconnected.abort());
     const path = resolveRoleMoveLockPath(environment, "decision");
     const held = await retryConnect(() => tryTakeRunLock(path, "Stop move"), result => result.kind === "busy" ? "busy" : undefined,
-      { signal: disconnected.signal });
-    if (held.kind !== "held") throw new Error(describeLockRefusal(held));
+      { signal: disconnected.signal, budgetMilliseconds: MOVE_REQUEST_TIMEOUT_MILLISECONDS / 2 });
+    if (held.kind === "busy") return replySettings(response, 409, { result: "busy" });
+    if (held.kind !== "held") {
+      onDiagnostic(`move decision lock failed: ${describeLockRefusal(held)}`);
+      return replySettings(response, 503, { result: "unavailable" });
+    }
     try {
       if (disconnected.signal.aborted) return;
       await protectInstallLock(path);

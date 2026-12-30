@@ -11,7 +11,7 @@ import { LOCAL_SIGN_IN_PATH } from "@cairn/contract";
 import { MOVE_STOP_API_PATH, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveViewSchema, moveYesRefusalSchema, type MovePlan, type MoveStop } from "@cairn/contract/host-move-view";
 import { recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { openProgramRun, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
-import { localRecordCopy, roleMoveServiceTarget, roleMoveSteps, runRoleMove, type RoleMoveParts } from "@cairn/host-service";
+import { localRecordCopy, resolveRoleMoveLockPath, roleMoveServiceTarget, roleMoveSteps, runRoleMove, tryTakeRunLock, type RoleMoveParts } from "@cairn/host-service";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT, type JWTVerifyGetKey } from "jose";
 import { createHostMoveRoute } from "../src/host-move.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, UNTRUSTED_ORIGIN, VALID_TOKEN } from "./helpers.mts";
@@ -78,6 +78,8 @@ void test("the local token cannot stop a move, even alongside the operator sign-
   const local = { authorization: `Bearer ${VALID_TOKEN}` };
   assert.equal((await machine.stop(move, local)).status, 403);
   assert.equal((await machine.stop(move, { ...local, "cf-access-jwt-assertion": await signIn(OPERATOR) })).status, 403);
+  assert.equal((await machine.stop(move, { origin: UNTRUSTED_ORIGIN, "cf-access-jwt-assertion": await signIn(OPERATOR) })).status, 403);
+  assert.equal((await machine.stop(move, { "cf-access-jwt-assertion": await signIn(OPERATOR, -60) })).status, 403);
   assert.equal(await readRoleMoveDecision(run, machine.environment), undefined);
 });
 
@@ -86,9 +88,44 @@ void test("a signed-in operator can save the go-back decision for the move shown
   const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-1", steps: ["open", "started"] }, machine.environment);
   const move = { id: run.id, startedAt: run.startedAt };
   assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { stop: move });
+  for (const stale of [{ ...move, id: "host-2" }, { ...move, startedAt: at(-10) }]) {
+    assert.deepEqual(await machine.stop(stale), { status: 409, body: { result: "changed" } });
+    assert.equal(await readRoleMoveDecision(run, machine.environment), undefined);
+  }
   assert.deepEqual(await machine.stop(move), { status: 200, body: { result: "accepted" } });
   assert.equal(await readRoleMoveDecision(run, machine.environment), "go-back");
   assert.equal("stop" in moveViewSchema.parse((await machine.look()).body), false);
+});
+
+void test("a plan left on disk during rollback cannot receive a fresh yes", async (context) => {
+  const machine = await host(context);
+  await machine.offer(waiting);
+  const opened = await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-1", steps: ["wait-for-yes", "started"] }, machine.environment);
+  const run = { ...opened, startedAt: at(-120) };
+  await saveProgramRun(run, machine.environment);
+  const move = { id: run.id, startedAt: run.startedAt };
+  assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "ready", stop: move });
+  for (const reason of ["The operator asked to go back.", "The copy failed."]) {
+    await saveProgramRun({ ...run, direction: "back", directionAt: at(-2), reason }, machine.environment);
+    assert.equal(moveViewSchema.parse((await machine.look()).body).kind, "journal", reason);
+    assert.equal((await machine.pull(movePlanDigest(plan))).status, 409, reason);
+    assert.equal(await readMoveYes(machine.environment), undefined, reason);
+  }
+});
+
+void test("a held move decision lock returns busy and lets the operator retry", async (context) => {
+  const machine = await host(context);
+  const run = await openProgramRun({ run: ROLE_MOVE_RUN, id: "host-1", steps: ["open", "started"] }, machine.environment);
+  const move = { id: run.id, startedAt: run.startedAt };
+  const held = await tryTakeRunLock(resolveRoleMoveLockPath(machine.environment, "decision"));
+  assert.equal(held.kind, "held");
+  try {
+    assert.deepEqual(await machine.stop(move), { status: 409, body: { result: "busy" } });
+    assert.equal(await readRoleMoveDecision(run, machine.environment), undefined);
+  } finally {
+    held.lock.release();
+  }
+  assert.deepEqual(await machine.stop(move), { status: 200, body: { result: "accepted" } });
 });
 
 void test("the recorded switch wins while the journal still shows the step in progress", async (context) => {
@@ -107,7 +144,7 @@ void test("the recorded switch wins while the journal still shows the step in pr
 });
 
 void test("browser stops before, during and after reversible work use the runner's normal undo", async (context) => {
-  for (const phase of ["before", "during", "after"] as const) {
+  for (const phase of ["before", "during", "after", "failure"] as const) {
     const machine = await host(context);
     const entry = { role: "gateways", number: 1, machine: "node-two", previousMachine: "node-one", at: at(-60), by: OPERATOR, how: "button" } as const;
     const copy = localRecordCopy("node-one", machine.environment);
@@ -129,7 +166,8 @@ void test("browser stops before, during and after reversible work use the runner
         },
         async run() {
           actions.push("copy began");
-          if (phase === "during") await stop();
+          if (phase === "during" || phase === "failure") await stop();
+          if (phase === "failure") throw new Error("Copy failed after the stop was saved");
           copied = true;
           actions.push("copy finished");
         },
@@ -150,6 +188,7 @@ void test("browser stops before, during and after reversible work use the runner
     const expected = {
       before: ["stop requested"], during: ["copy began", "stop requested", "copy finished", "copy undone"],
       after: ["copy began", "copy finished", "stop requested", "copy undone"],
+      failure: ["copy began", "stop requested", "copy undone"],
     };
     assert.deepEqual(actions, expected[phase], phase);
   }
@@ -406,6 +445,7 @@ void test("a move that went back before its record stays visible until another p
   await writeFile(join(machine.folder, HOST_MOVE_VIEW_FILE_NAME), "{");
   assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "journal", progress: { end: "stayed", reason: "The check failed" } });
   const next = { ...plan, madeAt: at(-1) };
+  await saveProgramRun({ ...run, id: "host-2", startedAt: at(-2) }, machine.environment);
   await machine.offer({ plan: next, seenAt: at(0) });
   assert.partialDeepStrictEqual(moveViewSchema.parse((await machine.look()).body), { kind: "ready", plan: next });
 });

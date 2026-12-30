@@ -17,7 +17,7 @@ import {
   UPDATE_NOTICE_CAPABILITY, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_NO_KEY, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_REPAIR,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
-import { MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
+import { MOVE_STOP_API_PATH, MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
 import { WORKFLOW_CHANGE_HAND_BACK_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_VIEW_API_PATH } from "@cairn/contract/workflow-change-view";
 import { AgentProfileRoutes } from "../src/agent-profile.ts";
 import { credentialSubprotocol } from "../src/auth.ts";
@@ -770,7 +770,7 @@ void test("the host's own page saves with a live sign-in, and only from its exac
   const anotherSignIn = await world.signIn();
   const port = String(world.handle.address.port);
   const routes = [
-    SETTINGS, LANE_TEMPLATES_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, LINEAR_TICKET_PATH, MOVE_YES_API_PATH,
+    SETTINGS, LANE_TEMPLATES_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, LINEAR_TICKET_PATH, MOVE_YES_API_PATH, MOVE_STOP_API_PATH,
     WORKFLOW_CHANGE_VIEW_API_PATH, WORKFLOW_CHANGE_PRESS_API_PATH, WORKFLOW_CHANGE_HAND_BACK_API_PATH,
   ];
   const elsewhere = [UNTRUSTED_ORIGIN, `https://localhost:${port}`, `http://127.0.0.1:${port}`, `http://localhost:${String(world.handle.address.port + 1)}`, "http://localhost", "null"];
