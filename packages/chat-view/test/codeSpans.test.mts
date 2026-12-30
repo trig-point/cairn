@@ -4,10 +4,10 @@ import { CAIRN_GUIDE_TERMS } from "@cairn/contract";
 import { cairnCommandTerm, isGlossaryTerm } from "../src/codeSpans.ts";
 
 void test("glossary candidates include technical terms but leave ordinary words and identifiers plain", () => {
-  for (const term of ["EBUSY", "HTTP", "TypeScript", "WebSocket", "worktree", "idempotent", "race condition", "sha256", "git rebase", "npm ci", "useEffect", "--strict", "waits-for-task"]) {
+  for (const term of ["EBUSY", "HTTP", "Go", "React", "go test", "go build", "TypeScript", "WebSocket", "worktree", "idempotent", "race condition", "sha256", "git rebase", "npm ci", "useEffect", "--strict", "waits-for-task"]) {
     assert.equal(isGlossaryTerm(term), true, term);
   }
-  for (const term of ["Stalled", "worked", "In Review", "No lane or PR", "reviewer", "result", "randomVariable", "", "foo-bar"]) {
+  for (const term of ["A", "I", "go", "go ahead", "react", "react now", "Stalled", "worked", "In Review", "No lane or PR", "reviewer", "result", "randomVariable", "", "foo-bar"]) {
     assert.equal(isGlossaryTerm(term), false, term);
   }
   for (const term of CAIRN_GUIDE_TERMS.keys()) assert.equal(isGlossaryTerm(term), true, term);
