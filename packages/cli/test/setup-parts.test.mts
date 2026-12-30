@@ -151,7 +151,8 @@ async function expectGeminiWarning(context: TestContext, args: string[], saved =
     assert.equal(await setup.run(args, undefined, undefined, { resolveAgentCli: resolved, finalCheck: probe(true).finalCheck, isTTY: true }), 0, setup.lines.join("\n"));
     assert.equal(setup.lines.some(line => line.includes("Gemini") && line.includes("cairn-corpus") && line.includes("cairn setup")), missing, setup.lines.join("\n"));
     assert.equal(await readFile(file, "utf8"), content);
-    assert.deepEqual(JSON.parse(await readFile(resolveSetupAnswersPath(setup.environment), "utf8")).agents, answers.agents);
+    const savedAnswers = JSON.parse(await readFile(resolveSetupAnswersPath(setup.environment), "utf8")) as SetupAnswers;
+    assert.deepEqual(savedAnswers.agents, answers.agents);
   }
 }
 
@@ -166,9 +167,30 @@ await test("setup check warns about installed Gemini without the corpus registra
 
 await test("a named check gives the remote machine and repair command when Gemini reports no registration", options, async context => withWindowsFixturePowerShell(async () => {
   const setup = await machine(context, host, seeded("install", "agents"), true);
-  const fake = probe(true, "member", "gemini", "none-reported-yet");
+  const fake = probe(true, "member", "gemini", "not-registered");
   assert.equal(await setup.run(["check", "--machine", "member"], undefined, undefined, { finalCheck: fake.finalCheck }), 0);
   assert.ok(setup.lines.some(line => line.includes("member") && line.includes("Gemini") && line.includes("cairn-corpus") && line.includes("cairn setup")), setup.lines.join("\n"));
+}));
+
+await test("a named check says Gemini has not reported its registration yet", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, undefined, true);
+  const fake = probe(true, "member", "gemini", "none-reported-yet");
+  assert.equal(await setup.run(["check", "--machine", "member"], undefined, undefined, { finalCheck: fake.finalCheck }), 0);
+  const output = setup.lines.join("\n");
+  assert.match(output, /Gemini on member has not reported its cairn-corpus registration yet/u);
+  assert.doesNotMatch(output, /lacks cairn-corpus/u);
+}));
+
+await test("a failed check still prints confirmed missing registrations from earlier probe results", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, undefined, true);
+  const failed: SetupPlaneReport = { version: 1, ok: false, machines: [{ nodeId: "member", kinds: ["gemini", "codex"] }],
+    results: [{ machine: "member", kind: "gemini", ok: true, stage: "gone", cleanup: "gone", evidence: [{}], tools: "not-registered" }],
+    failure: { machine: "member", kind: "codex", stage: "start", reason: REFUSAL } };
+  assert.equal(await setup.run(["check", "--machine", "member"], undefined, undefined, {
+    finalCheck: { runtime: () => ({ plane: () => Promise.resolve(failed), save: () => Promise.resolve("/evidence.json") }) },
+  }), 1);
+  assert.match(setup.lines.join("\n"), /Gemini lacks cairn-corpus on member/u);
+  assert.doesNotMatch(setup.lines.join("\n"), /member passed/u);
 }));
 
 async function legacyCheckFixture(context: TestContext, canonical: boolean, snapshot?: "store" | "marker") {

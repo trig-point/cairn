@@ -31,7 +31,9 @@ mock.module("../src/setup-tool-process.ts", { namedExports: { ...toolProcess, ca
 } } });
 const { readClaudeCorpusDefinition } = await import("../src/mcp-install.ts");
 const { claudeTarget, readRegistrationRecord, saveRegistrationRecord } = await import("../src/mcp-registration-record.ts");
-const { cairnShaped, setupMcpSteps, repointStaleMcpRegistrations } = await import("../src/setup-mcp.ts");
+const { cairnShaped, missingMcpRegistrationWarnings, setupMcpSteps, repointStaleMcpRegistrations: repointRegistrations } = await import("../src/setup-mcp.ts");
+const repointStaleMcpRegistrations = (...args: Parameters<typeof repointRegistrations>) =>
+  repointRegistrations(args[0], args[1], args[2], args[3], command => Promise.resolve({ found: false, command, absent: true, detail: "fixture CLI absent" }));
 const { withLoggedServiceCommands } = await import("../src/setup-command-runner.ts");
 const signal = new AbortController().signal;
 const options = { timeout: ceiling };
@@ -414,7 +416,9 @@ void test("an upgrade says nothing about an agent CLI that is not installed, and
     ["registered but its CLI is not found", undefined, true, undefined, []],
     ["Gemini's earlier entry without agy", undefined, false, undefined, [/^gemini MCP registration skipped: gemini MCP add failed: .*did not find agy\nIt still names the earlier release\./u]],
     ["installed and unreadable", "process.exit(1);", false, undefined, [new RegExp(`^${unread}codex MCP read-back failed \\(exit 1\\)`, "u")]],
-    ["lookup failed", undefined, false, undefined, [new RegExp(`^${unread}.*lookup failed \\(exit 3\\)`, "u")]],
+    // Test contract corrected because: CAI-7936 reports CLI lookup failures for all installed-agent checks.
+    ["lookup failed", undefined, false, undefined, [new RegExp(`^${unread}.*lookup failed \\(exit 3\\)`, "u"),
+      /^Warning: Could not check whether Claude Code is installed\.$/u, /^Warning: Could not check whether Gemini is installed\.$/u]],
   ] as const) {
     const { sample, selected, environment, state } = await registrationFixture("linux", "claude", NEW_POSIX);
     context.after(sample.cleanup);
@@ -435,7 +439,7 @@ void test("an upgrade says nothing about an agent CLI that is not installed, and
     }
     const scoped = { ...selected, environment: { ...selected.environment, ...agent.environment, CODEX_HOME: codexHome && join(sample.home, codexHome) } };
     const printed: string[] = [];
-    const work = repointStaleMcpRegistrations(scoped, signal, undefined, line => { printed.push(line); });
+    const work = repointRegistrations(scoped, signal, undefined, line => { printed.push(line); });
     if (claudeEntry) await assert.rejects(work, { agents: ["claude"], message: /^claude MCP remove failed: .*did not find claude\nIt still names the earlier release\./u });
     else assert.deepEqual(await work, [], label);
     assert.equal(printed.length, printedLines.length, label);
@@ -562,7 +566,10 @@ async function geminiFixture(content?: string) {
   const calls: (readonly string[])[] = [], lines: string[] = [];
   const run: Parameters<typeof setupMcpSteps>[0] = (_context, agent, args) => {
     // An upgrade also asks Codex.
-    if (agent === "codex") return Promise.resolve(response("[]"));
+    if (agent === "codex") {
+      assert.deepEqual(args, ["mcp", "list", "--json"], "Codex config should only be read");
+      return Promise.resolve(response("[]"));
+    }
     assert.equal(agent, "gemini");
     calls.push(args);
     const text = existsSync(file) ? readFileSync(file, "utf8") : "", saved = JSON.parse(text || "{}") as { mcpServers?: Record<string, unknown> };
@@ -577,6 +584,28 @@ async function geminiFixture(content?: string) {
   return { sample, context, file, launch, calls, lines, run, setup, add };
 }
 const OTHER_SERVER = { command: "/usr/bin/true", env: { MADE_UP_KEY: "made-up-value" }, unknownField: 1 };
+
+void test("registration warnings distinguish an absent CLI from an unsuccessful lookup", options, async context => {
+  const world = await geminiFixture("");
+  context.after(world.sample.cleanup);
+  const warnings = (absent: boolean) => missingMcpRegistrationWarnings(world.context, signal, ["gemini"],
+    command => Promise.resolve({ found: false, command, ...(absent ? { absent: true as const } : { timedOut: true as const }), detail: "lookup timed out" }));
+  assert.deepEqual(await warnings(true), []);
+  assert.deepEqual(await warnings(false), ["Warning: Could not check whether Gemini is installed."]);
+});
+
+void test("Windows drive paths can produce a missing Gemini registration warning", options, async context => {
+  const world = await geminiFixture("");
+  context.after(world.sample.cleanup);
+  const windows = { platform: "win32" as const, environment: { HOME: world.sample.home, Path: "C:\\Fixture\\bin" } };
+  const paths: string[] = [];
+  const warnings = await missingMcpRegistrationWarnings(windows, signal, ["gemini"], undefined, path => {
+    paths.push(path);
+    return Promise.resolve(path === "C:\\Fixture\\bin\\agy.cmd");
+  });
+  assert.ok(paths.includes("C:\\Fixture\\bin\\agy.cmd"));
+  assert.match(warnings.join("\n"), /Gemini lacks cairn-corpus/u);
+});
 
 void test("update warns about installed Gemini without the corpus registration and leaves agent configs alone", options, async context => {
   const world = await geminiFixture();
@@ -597,7 +626,7 @@ void test("update warns about installed Gemini without the corpus registration a
   for (const content of ["", JSON.stringify({ mcpServers: { "aws-mcp": OTHER_SERVER } })]) {
     await writeFile(world.file, content);
     world.lines.length = 0;
-    assert.deepEqual(await repointStaleMcpRegistrations(selected, signal, world.run, line => world.lines.push(line)), []);
+    assert.deepEqual(await repointRegistrations(selected, signal, world.run, line => world.lines.push(line)), []);
     assert.ok(world.lines.some(line => line.includes("Gemini") && line.includes("cairn-corpus") && line.includes("cairn setup")), world.lines.join("\n"));
     assert.deepEqual(await Promise.all([world.file, claude, codex].map(file => readFile(file, "utf8"))), [content, "{}", "[mcp_servers]\n"]);
     assert.deepEqual(world.calls, []);

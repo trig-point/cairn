@@ -10,6 +10,7 @@ import { admissionClock } from "./admission-probe.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { missingMcpRegistrationWarning, missingMcpRegistrationWarnings } from "./setup-mcp.ts";
 import { withOutsideCommands } from "./outside-command.ts";
+import { SETUP_AGENTS } from "./setup-agent-types.ts";
 
 export type SetupCheckOptions = Readonly<{
   /** --machine-only: the unattended form: the probe only, with no browser, question or confirmation. */
@@ -54,12 +55,18 @@ async function stoppedHost(environment: ConfigEnvironment, print: (line: string)
   return true;
 }
 
-function printPlaneFindings(report: SetupPlaneReport, local: string, machine: string | undefined, print: SetupCheckOptions["print"]): void {
+function printPlaneFindings(report: SetupPlaneReport, local: string, print: SetupCheckOptions["print"]): void {
   for (const result of report.results) {
-    if (result.machine !== local && (result.tools === "not-registered" || result.tools === "none-reported-yet")) {
+    if (result?.machine === local) continue;
+    if (result?.tools === "not-registered" && Object.hasOwn(SETUP_AGENTS, result.kind) && typeof result.machine === "string") {
       print(missingMcpRegistrationWarning(result.kind, result.machine));
+    } else if (result?.tools === "none-reported-yet" && Object.hasOwn(SETUP_AGENTS, result.kind) && typeof result.machine === "string") {
+      print(`${SETUP_AGENTS[result.kind].name} on ${result.machine} has not reported its cairn-corpus registration yet.`);
     }
   }
+}
+
+function printNamedPass(report: SetupPlaneReport, machine: string | undefined, print: SetupCheckOptions["print"]): void {
   if (machine === undefined) return;
   const kinds = report.results.map(({ kind, tools }) => {
     if (tools === "answered" || tools === "answered-locally") return kind;
@@ -85,17 +92,18 @@ export async function runSetupCheck(options: SetupCheckOptions): Promise<number>
   const missing = unattended ? undefined : missingPrerequisite("check", checked)
     ?? (answers === undefined ? "install" : answers.cloudflare === undefined ? "connect" : undefined);
   requireSetup(missing === undefined && machines !== undefined, `check: Run cairn setup ${missing ?? "install"} first.`);
-  if ((options.machine ?? machines.nodeId) === machines.nodeId) {
+  if ((options.machine ?? machines.nodeId) === machines.nodeId && (options.finalCheck?.runtime === undefined || options.resolveAgentCli !== undefined)) {
     const warnings = await wait("checking for missing MCP registrations", () => missingMcpRegistrationWarnings(options, signal, undefined, options.resolveAgentCli));
     for (const warning of warnings) print(warning);
   }
   const report = await withOutsideCommands(options, () => runSetupPlaneProbe({
     answers: machines, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot,
   }, { ...options.finalCheck, ...(unattended ? { heartbeat: true } : {}), ...(options.machine === undefined ? {} : { machine: options.machine }),
-    ...(options.expect === undefined ? {} : { expect: options.expect }), print }, signal), { recordReceipt: false });
+    ...(options.expect === undefined ? {} : { expect: options.expect }), print,
+    onReport: reading => printPlaneFindings(reading, machines.nodeId, print) }, signal), { recordReceipt: false });
   signal.throwIfAborted();
   if (report === undefined) return 1;
-  printPlaneFindings(report, machines.nodeId, options.machine, print);
+  printNamedPass(report, options.machine, print);
   if (unattended) return 0;
   const origin = `https://${answers!.cloudflare!.browserHostname}`;
   await withOutsideCommands(options, () => wait("opening Cairn", endLine => showBrowserPage({ name: "Cairn", address: origin, open: true }, options.browser,

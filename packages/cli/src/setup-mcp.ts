@@ -1,4 +1,4 @@
-import { resolveAgentCliInLoginShell, resolveServiceAgentCli, runResolvedAgentCli, type AgentCliResolver } from "@cairn/host-service";
+import { resolveAgentCliInLoginShell, runResolvedAgentCli, type AgentCliResolver } from "@cairn/host-service";
 import { readFile, stat } from "node:fs/promises";
 import { dirname, join, posix, win32 } from "node:path";
 import { readOptionalText } from "./optional-text.ts";
@@ -310,35 +310,56 @@ export function missingMcpRegistrationWarning(agent: Agent, machine?: string): s
   return `Warning: ${name} lacks ${NAME}${where}. Run cairn setup and select ${name}.`;
 }
 
-async function agentCliPresent(context: ConfigScope, command: string, signal: AbortSignal): Promise<boolean> {
+async function windowsApplicationExists(path: string): Promise<boolean> {
+  try { return (await stat(path)).isFile(); }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw new Error("Cannot check Windows application", { cause: error });
+  }
+}
+
+async function agentCliPresent(context: ConfigScope, command: string, signal: AbortSignal, resolveCli: AgentCliResolver | undefined,
+  applicationExists: typeof windowsApplicationExists): Promise<boolean> {
   const environment: NodeJS.ProcessEnv = context.environment;
-  if (context.platform !== "win32") return (await resolveAgentCliInLoginShell(command, undefined, environment, signal)).found;
-  const variable = (name: string) => Object.entries(environment).find(([key]) => key.toUpperCase() === name)?.[1];
-  const windowsApplicationSuffixes = [".com", ".exe", ".bat", ".cmd"];
-  return (variable("PATH") ?? "").split(win32.delimiter).filter(win32.isAbsolute).some(directory =>
-    windowsApplicationSuffixes.some(suffix => resolveServiceAgentCli(command, environment, {
-      searchPath: [directory], executable: win32.join(directory, command + suffix),
-    }).found));
+  if (resolveCli !== undefined || context.platform !== "win32") {
+    const lookup = await (resolveCli === undefined ? resolveAgentCliInLoginShell(command, undefined, environment, signal) : resolveCli(command));
+    if (lookup.found) return true;
+    if (lookup.absent === true) return false;
+    throw new Error("CLI lookup failed", { cause: lookup });
+  }
+  const path = Object.entries(environment).find(([key]) => key.toUpperCase() === "PATH")?.[1];
+  if (path === undefined) throw new Error("PATH is unavailable");
+  for (const directory of path.split(win32.delimiter).filter(entry => win32.isAbsolute(entry))) {
+    for (const suffix of [".com", ".exe", ".bat", ".cmd"]) {
+      signal.throwIfAborted();
+      if (await applicationExists(win32.join(directory, command + suffix))) return true;
+    }
+  }
+  return false;
 }
 
 export async function missingMcpRegistrationWarnings(context: ConfigScope, signal: AbortSignal,
-  agents = setupAgents, resolveCli?: AgentCliResolver, reportUnreadable = true): Promise<string[]> {
+  agents = setupAgents, resolveCli?: AgentCliResolver, applicationExists = windowsApplicationExists): Promise<string[]> {
   const home = userHome(context);
   if (home === undefined) return [];
   const environment: NodeJS.ProcessEnv = context.environment;
   const warnings = await Promise.all(agents.map(async agent => {
     const { name, command } = SETUP_AGENTS[agent];
+    let missing: boolean;
     try {
-      const missing = agent === "claude" ? (await claudeRegistration(context)).scope === "none"
+      missing = agent === "claude" ? (await claudeRegistration(context)).scope === "none"
         : await registeredEntry(agent, configFile(agent, environment, home)) === undefined;
-      const present = () => resolveCli === undefined ? agentCliPresent(context, command, signal) : resolveCli(command).then(result => result.found);
-      if (missing && await present()) {
-        return missingMcpRegistrationWarning(agent);
-      }
-      return undefined;
     } catch (error) {
       signal.throwIfAborted();
-      return reportUnreadable ? publicSetupFailureReason(error, `Could not check ${name} MCP registration.`) : undefined;
+      return publicSetupFailureReason(error, `Could not check ${name} MCP registration.`);
+    }
+    if (!missing) return undefined;
+    try {
+      return await agentCliPresent(context, command, signal, resolveCli, applicationExists) ? missingMcpRegistrationWarning(agent) : undefined;
+    } catch (error) {
+      signal.throwIfAborted();
+      return publicSetupFailureReason(error, `Warning: Could not check whether ${name} is installed.`);
     }
   }));
   signal.throwIfAborted();
@@ -431,15 +452,16 @@ function registrations(run: Execute, keepSpelling = false) {
 
 export function setupMcpSteps(run: Execute = execute, progress = bindInstallProgress()): SetupStep<SetupAnswers>[] { return mcpSteps(run, progress); }
 
-async function warnDuringUpdate(context: ConfigScope, signal: AbortSignal, print: (line: string) => void, codexRead: boolean): Promise<void> {
+async function warnDuringUpdate(context: ConfigScope, signal: AbortSignal, print: (line: string) => void, codexRead: boolean,
+  resolveCli?: AgentCliResolver): Promise<void> {
   const warnings = await installWait({ progress: bindInstallProgress(), signal, heartbeat: true }, "checking for missing MCP registrations", admissionClock,
-    () => missingMcpRegistrationWarnings(context, signal, setupAgents.filter(kind => kind !== "codex" || codexRead), undefined, false));
+    () => missingMcpRegistrationWarnings(context, signal, setupAgents.filter(kind => kind !== "codex" || codexRead), resolveCli));
   for (const warning of warnings) print(warning);
 }
 
 /** Repoints each agent's user registration that names an earlier release, so an upgrade does not leave the old bundle registered (CAI-3743). Returns the agents repointed. */
 export async function repointStaleMcpRegistrations(context: McpContext, signal: AbortSignal, run: Execute = execute,
-  print: (line: string) => void = line => { process.stderr.write(`${line}\n`); }): Promise<Agent[]> {
+  print: (line: string) => void = line => { process.stderr.write(`${line}\n`); }, resolveCli?: AgentCliResolver): Promise<Agent[]> {
   const repointed: Agent[] = [];
   // On a macOS host `cairn mcp install` owns Claude's registration, and install already refreshes it.
   const claudeViaMux = await viaMux(context, "claude");
@@ -476,6 +498,6 @@ export async function repointStaleMcpRegistrations(context: McpContext, signal: 
   }
   await markInstallReceipt(mcpSite(context), "end");
   if (failed.length > 0) throw new McpRegistrationFailed(reasons.join("\n"), failed);
-  await warnDuringUpdate({ environment: context.environment, platform: context.platform }, signal, print, codexRead);
+  await warnDuringUpdate({ environment: context.environment, platform: context.platform }, signal, print, codexRead, resolveCli);
   return repointed;
 }

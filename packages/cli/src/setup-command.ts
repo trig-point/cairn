@@ -716,7 +716,8 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     // Nothing may wait or fail after "Setup complete.".
     closingLines = succeeded ? [...await missingKeyLines(part, answers, options, signal), ...gatewayClosingLines(part, answers, previous, options.environment)] : [];
     const omitted = setupAgents.filter(agent => !answers.agents.includes(agent));
-    if (succeeded && omitted.length > 0 && (part === undefined || part === "agents")) {
+    const checkAgentCli = options.resolveAgentCli !== undefined || (options.steps ?? options.partSteps) === undefined;
+    if (succeeded && checkAgentCli && omitted.length > 0 && (part === undefined || part === "agents")) {
       closingLines.push(...await installWait({ progress: bindInstallProgress(), signal, heartbeat: true }, "checking for missing MCP registrations", admissionClock,
         () => missingMcpRegistrationWarnings(options, signal, omitted, options.resolveAgentCli)));
     }
