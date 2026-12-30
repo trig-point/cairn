@@ -94,6 +94,40 @@ void test("a move writes open on host, old and new before anything stops, and st
   assert.deepEqual(own.log, ["prepare", "old: open", "new: open", "stop", "copy", "old: started", "new: started", "start-new", "new: done", "old: done", "forget plan"]);
 });
 
+void test("a go-back during record checks prevents the next open or stop operation", async (context) => {
+  for (const when of ["before-open", "before-stop"] as const) {
+    const { environment, log, parts, state } = await move(await machines(context), THREE);
+    let requested = false;
+    const next = parts.copies.new;
+    const copies = { ...parts.copies, new: {
+      ...next,
+      read: () => { if (when === "before-open") requested = true; return next.read(); },
+      installing: () => { if (when === "before-stop") requested = true; return next.installing(); },
+    } };
+    const guardWrite = (write: () => Promise<void>) => requested ? Promise.reject(new Error("The operator asked to go back.")) : write();
+    const control = { environment, decision: () => Promise.resolve(requested ? "go-back" as const : undefined), writeUnlessGoingBack: guardWrite };
+    assert.equal(await continueRoleMove({ ...parts, copies }, { environment, clock: quietClock }, control), "went-back", when);
+    assert.equal(log.includes("host: open"), when === "before-stop", when);
+    assert.equal(log.includes("stop"), false, when);
+    assert.equal(state.isOldRunning, true, when);
+  }
+});
+
+void test("a resumed go-back before open checks the peers before restarting the old side", async (context) => {
+  const { environment, log, parts, state, home } = await move(await machines(context), THREE);
+  const reading = await readProgramRun("role-move", environment);
+  assert.equal(reading.kind, "run");
+  const finished = new Set(["check-host-installs", "prepare", "start-old-again"]);
+  await saveProgramRun({ ...reading.run, steps: reading.run.steps.map((item) => finished.has(item.name)
+    ? { ...item, state: "finished", at: reading.run.startedAt } : item) }, environment);
+  await put(home("new"), [said("started")]);
+  state.isOldRunning = false;
+  const control = { environment, decision: () => Promise.resolve("go-back" as const), writeUnlessGoingBack: (write: () => Promise<void>) => write() };
+  assert.equal(await continueRoleMove(parts, { environment, clock: quietClock }, control), "again");
+  assert.equal(state.isOldRunning, false);
+  assert.equal(log.includes("start old again"), false);
+});
+
 void test("a post-open legacy journal binds before resuming and refuses a reused move number", async (context) => {
   const home = await machines(context);
   const made = await move(home, THREE);

@@ -32,8 +32,8 @@ export function roleMoveServiceTarget(platform: NodeJS.Platform, name = ROLE_MOV
 }
 
 /** Lives inside `program-runs`, which host-state leaves alone and uninstall removes after stopping services. */
-export function resolveRoleMoveLockPath(environment: ConfigEnvironment = process.env): string {
-  return join(dirname(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), "role-move-lock.db");
+export function resolveRoleMoveLockPath(environment: ConfigEnvironment = process.env, kind: "run" | "decision" = "run"): string {
+  return join(dirname(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), kind === "run" ? "role-move-lock.db" : "role-move-decision-lock.db");
 }
 
 /**

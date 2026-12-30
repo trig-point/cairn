@@ -1,6 +1,6 @@
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
-import { aheadIn, canStillStartASide, journalMatchesMove, MachineAhead, programRunProgress, readProgramRun, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
+import { aheadIn, canStillStartASide, journalMatchesMove, MachineAhead, OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, ROLE_MOVE_RUN, roleMoveStarted, saveProgramRun, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
 import { continueProgramRun, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 import { readRunningInstall } from "./running-install.ts";
 
@@ -39,7 +39,7 @@ export type RoleMoveParts = Readonly<{
   /** The entry of this move, from its plan and the yes; the same at every call. */
   entry(): Promise<MoveEntry>;
   /** Everything up to the yes, the wait for it included. Nothing stops here. */
-  prepare: readonly ProgramStep[];
+  prepare: readonly MovePreparationStep[];
   /** Whether all of the old side runs. A throw means "can't tell", and the way back then waits. */
   isOldRunning(): Promise<boolean>;
   /** Lets the old side start again. Called on the way back only, after every record says "went back", and only if it doesn't run. */
@@ -53,6 +53,16 @@ export type RoleMoveParts = Readonly<{
   /** Removes the plan and the yes. */
   forgetPlan(): Promise<void>;
   report: (line: string) => void;
+}>;
+
+export type MovePreparationStep = Omit<ProgramStep, "run"> & Readonly<{
+  run(checkGoingBack?: () => Promise<void>): Promise<void>;
+}>;
+
+type RoleMoveControl = Readonly<{
+  environment: ConfigEnvironment;
+  decision(recordAt?: string): Promise<RoleMoveDecision | undefined>;
+  writeUnlessGoingBack(write: () => Promise<void>): Promise<void>;
 }>;
 
 const text = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -116,10 +126,13 @@ export async function recordReceiverKey({ copies: { host, old }, reference, entr
 }
 
 /** The steps of one move in the order the record needs; the parts say what is moved. */
-export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
+export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): ProgramStep[] {
   const { copies, reference, entry, isOldGivenUp, prepare, isOldRunning, startOldAgain, move, start, forgetPlan } = parts;
   const { host } = copies;
   const deferHostOutcome = reference.role === "host" && copies.new.deferHostOutcome;
+  const checkGoingBack = async () => {
+    if (await control?.decision() === "go-back") throw new Error(OPERATOR_GO_BACK_REASON);
+  };
 
   /** The host's entries of both roles, with this move's own word as it is to be. */
   async function target(outcome: Outcome): Promise<Entries> {
@@ -141,17 +154,28 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
   let isAnyAhead = false;
   const openEverywhere: ProgramStep = {
     ...repeatable("open", async (bindRecord) => {
+      await checkGoingBack();
       const open = await target("open");
       const opening = findMove(open, reference);
       if (opening === undefined) throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
       await bindRecord?.(opening.at);
-      try { for (const copy of await askAll(parts, open)) await follow(copy, open); } catch (error) {
+      try {
+        for (const copy of await askAll(parts, open)) {
+          if (copy === host && control !== undefined) await control.writeUnlessGoingBack(() => follow(copy, open));
+          else await follow(copy, open);
+        }
+      } catch (error) {
         isAnyAhead = aheadIn(error) !== undefined;
         throw error;
       }
     }),
     async undo() {
       const back = await target("went-back");
+      if (await control?.decision() === "go-back") {
+        await askAll(parts, back);
+        for (const copy of once([copies.new, host, copies.old])) await follow(copy, back);
+        return;
+      }
       for (const copy of await askAll(parts, back, isAnyAhead ? undefined : copies.new)) await follow(copy, back);
     },
   };
@@ -162,7 +186,10 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
   return [
     // Only the host: another machine is asked through the plan or the entry, and there is neither yet.
     nothingInstalls("check-host-installs", [host]),
-    ...prepare,
+    ...prepare.map((step) => ({ ...step, run: async () => {
+      await checkGoingBack();
+      await step.run(checkGoingBack);
+    } })),
     // Before "open", so that on the way back its undo comes after every record says "went back".
     { name: "start-old-again", isDone: () => Promise.resolve(true), run: nothingToUndo,
       // The way back can begin before anything stopped, and a restart would stop a side that runs.
@@ -173,17 +200,25 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
       } },
     openEverywhere,
     nothingInstalls("check-installs", [host, copies.old, copies.new]),
-    ...move,
+    ...move.map<ProgramStep>((step) => ({ ...step, run: async (bindRecord) => {
+      // The decision lock is released before invoking the step. A request arriving after that check may let one step finish.
+      await checkGoingBack();
+      await step.run(bindRecord);
+    } })),
     {
       name: "started",
       async isDone() {
         const own = findMove(await ask(host, host.read), reference);
         if (own?.outcome === "started" || own?.outcome === "done") return true;
+        if (await control?.decision() === "go-back") return false;
         // Asked here and not in "run": an error here makes the move wait, one in "run" would turn it back.
         await askAll(parts, await target("open"));
         return false;
       },
-      run: async () => { await follow(host, await target("started")); },
+      run: async () => {
+        const write = async () => { await follow(host, await target("started")); };
+        await (control === undefined ? write() : control.writeUnlessGoingBack(write));
+      },
       undo: nothingToUndo,
       noWayBack: true,
     },
@@ -194,7 +229,14 @@ export function roleMoveSteps(parts: RoleMoveParts): ProgramStep[] {
       const isOldHost = copies.old.machine === host.machine;
       for (const copy of once(isOldHost ? [copies.new, host] : [host, copies.new, copies.old])) {
         if (deferHostOutcome && copy === copies.new) continue;
-        if (copy.machine !== copies.old.machine || isOldHost || !await isOldGivenUp()) await follow(copy, done);
+        const remoteOld = !isOldHost && copy.machine === copies.old.machine;
+        if (remoteOld && await isOldGivenUp()) continue;
+        try { await follow(copy, done); } catch (error) {
+          if (!remoteOld || !(error instanceof MachineNotReached) || control === undefined || await control.decision(findMove(done, reference)?.at) !== "end-wait") throw error;
+          const reading = await readProgramRun(ROLE_MOVE_RUN, control.environment);
+          if (reading.kind !== "run" || reading.run.steps.some(({ ahead }) => ahead?.machine === copy.machine)) throw error;
+          parts.report(`Going on without ${copy.machine}. ${error.message}`);
+        }
       }
     }),
     repeatable("forget-plan", () => deferHostOutcome ? Promise.resolve() : forgetPlan()),
@@ -210,7 +252,7 @@ function repeatable(name: string, work: ProgramStep["run"]): ProgramStep {
 }
 
 /** Goes on with the open move, unless its journal doesn't fit the records: then it stops, and a person ends it. */
-export async function continueRoleMove(parts: RoleMoveParts, options: Pick<ProgramRunOptions, "environment" | "operations" | "clock" | "reportAlive">): Promise<ProgramRunResult> {
+export async function continueRoleMove(parts: RoleMoveParts, options: Pick<ProgramRunOptions, "environment" | "operations" | "clock" | "reportAlive">, control?: RoleMoveControl): Promise<ProgramRunResult> {
   const reading = await readProgramRun(ROLE_MOVE_RUN, options.environment);
   if (reading.kind === "run" && reading.run.end === null) {
     const { run } = reading;
@@ -223,8 +265,13 @@ export async function continueRoleMove(parts: RoleMoveParts, options: Pick<Progr
       return true;
     };
     let checked: Awaited<ReturnType<typeof checkJournal>>;
+    let turnBack = false;
     try {
-      checked = await whileShowingAlive({ ...options, run: ROLE_MOVE_RUN, report: parts.report }, () => checkJournal(run, parts));
+      checked = await whileShowingAlive({ ...options, run: ROLE_MOVE_RUN, report: parts.report }, async () => {
+        const operatorBack = await control?.decision() === "go-back";
+        turnBack = operatorBack && run.direction === "forward" && !roleMoveStarted(run);
+        return checkJournal(turnBack ? { ...run, direction: "back" } : run, parts, operatorBack);
+      });
     } catch (error) {
       const reason = text(error);
       parts.report(`${run.id} waits: ${reason}`);
@@ -234,41 +281,53 @@ export async function continueRoleMove(parts: RoleMoveParts, options: Pick<Progr
       return "again";
     }
     const clearAhead = checked.wereAsked && run.steps.some(({ ahead }) => ahead !== undefined);
-    if (checked.recordAt !== run.recordAt || clearAhead) {
+    if (turnBack || checked.recordAt !== run.recordAt || clearAhead) {
       const steps = clearAhead ? run.steps.map(one => ({ ...one, ahead: undefined })) : run.steps;
-      if (!await saveIfStillThere({ ...run, steps, ...(checked.recordAt === undefined ? {} : { recordAt: checked.recordAt }) })) return "again";
+      const direction = turnBack ? { direction: "back" as const, directionAt: new Date().toISOString(), reason: OPERATOR_GO_BACK_REASON } : {};
+      if (!await saveIfStillThere({ ...run, ...direction, steps, ...(checked.recordAt === undefined ? {} : { recordAt: checked.recordAt }) })) return "again";
     }
   }
-  return continueProgramRun({ ...options, run: ROLE_MOVE_RUN, steps: roleMoveSteps(parts), report: parts.report });
+  return continueProgramRun({ ...options, run: ROLE_MOVE_RUN, steps: roleMoveSteps(parts, control), report: parts.report,
+    beforeTurnBack: async (run) => {
+      if (await control?.decision() === "go-back") await checkJournal({ ...run, direction: "back" }, parts, true);
+    },
+  });
 }
 
-/**
- * A disk that was put back, or a person, can leave a journal older than the records. So every machine is asked at each
- * start while a side can still be started. Returns whether that was so.
- */
-async function checkJournal(run: ProgramRun, parts: RoleMoveParts): Promise<{ wereAsked: boolean; recordAt: string | undefined }> {
+const journalStepState = (run: ProgramRun, step: string) => run.steps.find(({ name }) => name === step)?.state;
+
+function checkHostProgress(run: ProgramRun, host: RecordCopy, reference: MoveReference, own: HostRecordEntry | undefined, operatorBack: boolean): boolean {
+  const isPastStarted = own?.outcome === "started" || own?.outcome === "done";
+  if (own === undefined) {
+    if (journalStepState(run, "open") === "finished") throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
+    return false;
+  }
+  const reason = `The host's record says ${own.outcome}, but this journal hasn't come that far.`;
+  if (roleMoveStarted(run) && !isPastStarted) throw new Error(`The journal says ${nameOf(reference)} started, but the host record says ${own.outcome}. Check the host record before continuing.`);
+  if (isPastStarted && (journalStepState(run, "started") === "waiting" || (operatorBack && run.direction === "back"))) {
+    throw new MachineAhead(reason, { machine: host.machine, role: own.role, number: own.number, runsOn: own.machine });
+  }
+  if (own.outcome === "went-back" ? run.direction === "forward" : journalStepState(run, own.outcome) === "waiting") throw new Error(reason);
+  return isPastStarted;
+}
+
+async function checkJournal(run: ProgramRun, parts: RoleMoveParts, operatorBack: boolean): Promise<{ wereAsked: boolean; recordAt: string | undefined }> {
   const { copies, reference } = parts;
   const { host } = copies;
-  const stateOf = (step: string) => run.steps.find(({ name }) => name === step)?.state;
   const entries = await ask(host, host.read);
   const newest = entries.findLast(({ role }) => role === reference.role);
   if (newest !== undefined && newest.number > reference.number) throw new Error(`The host's record has a newer ${reference.role} entry (number ${String(newest.number)}).`);
   const own = findMove(entries, reference);
+  const isPastStarted = checkHostProgress(run, host, reference, own, operatorBack);
   const recordAt = own === undefined ? run.recordAt : await checkedRecordAt(run, own, parts.entry);
-  const isPastStarted = own?.outcome === "started" || own?.outcome === "done";
-  if (own === undefined) {
-    if (stateOf("open") === "finished") throw new Error(`The host's record has no entry for ${nameOf(reference)}.`);
-  } else {
-    const reason = `The host's record says ${own.outcome}, but this journal hasn't come that far.`;
-    if (isPastStarted && stateOf("started") === "waiting") throw new MachineAhead(reason, { machine: host.machine, role: own.role, number: own.number, runsOn: own.machine });
-    if (own.outcome === "went-back" ? run.direction === "forward" : stateOf(own.outcome) === "waiting") throw new Error(reason);
-  }
-  // Until "open" begins, no other machine may be admitted yet. "open" itself asks them all before it writes.
-  if (stateOf("open") === "waiting" || !canStillStartASide(run)) return { wereAsked: false, recordAt };
-  const staysOff = run.direction === "back" ? copies.new : isPastStarted ? copies.old : undefined;
+  const strictBack = run.direction === "back" && operatorBack;
+  // A strict rollback checks the peers whenever it could restart the old side, even before open.
+  if (!canStillStartASide(run) || (!strictBack && journalStepState(run, "open") === "waiting")) return { wereAsked: false, recordAt };
+  const staysOff = run.direction === "back" && !strictBack ? copies.new : isPastStarted ? copies.old : undefined;
   // One that is known to be ahead may run by now, so its silence is no yes.
   const isKnownAhead = run.steps.some(({ ahead }) => ahead !== undefined && ahead.machine === staysOff?.machine);
-  await askAll(parts, entries, isKnownAhead ? undefined : staysOff);
+  const target = strictBack && own?.outcome === "open" ? entries.map((entry) => entry === own ? withOutcome(entry, "went-back") : entry) : entries;
+  await askAll(parts, target, isKnownAhead ? undefined : staysOff);
   return { wereAsked: true, recordAt };
 }
 

@@ -11,10 +11,21 @@ import { nodeConfigWriteOperations } from "../src/config-writer.ts";
 import { writeHostMove } from "../src/host-move.ts";
 import type { MovePlan } from "../src/host-move-view.ts";
 import { readEndedMoveSync, readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "../src/host-record.ts";
-import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, saveReceivedMoveEnd, type ProgramRun } from "../src/program-run.ts";
+import { followEndedMove, openProgramRun, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, readInstallMoveRefusal, readProgramRun, readRoleMoveDecision, readUpdatesHeldSync, resolveProgramRunPath, saveProgramRun, saveReceivedMoveEnd, saveRoleMoveDecision, type ProgramRun } from "../src/program-run.ts";
 
 const START = "2027-01-15T18:30:00.000Z";
 const LATER = "2027-01-15T18:31:00.000Z";
+
+void test("an end-wait decision applies only to the host entry that was confirmed", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const run = { id: "gateways-7", startedAt: START };
+  await saveRoleMoveDecision(run, "end-wait", environment, undefined, START);
+  assert.equal(await readRoleMoveDecision(run, environment, LATER), undefined);
+  assert.equal(await readRoleMoveDecision(run, environment), undefined);
+  assert.equal(await readRoleMoveDecision(run, environment, START), "end-wait");
+});
 
 void test("the new host keeps its Update hold until the final journal reads back", async (context) => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-program-run-")));
