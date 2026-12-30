@@ -712,7 +712,7 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "Only an open move's two machines get its record question and pipe. Sealing protects items in transit and if bytes are left on the host. A host that substitutes the receiver fingerprint can defeat that protection. Connectors need a machine credential. Revocation closes their connections. Actions have deadlines. Pane states, spawn requests and replies come back. Registry and revocations are saved. While gateways move, changes and new starts wait, and each machine is told. A stopped host or a machine left behind gets an ask.",
+      "details": "Connectors use machine credentials. Revocation closes their connections. Pane states and action replies return over the uplink. Only the two machines in an open move get its pipe. The relay does not store transferred bytes. HPKE Base mode protects against passive eavesdropping and exposure of leftover bytes. A dishonest host can inject items or substitute the receiver fingerprint. HPKE Auth mode is deferred to move-path PR #5. The receiver stages ciphertext in private state and waits for the authenticated final receipt before handoff. Gateway changes and starts wait during a move.",
       "parent": "sidecar",
       "pointers": [
         {

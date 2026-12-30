@@ -1,16 +1,18 @@
-import { mkdtemp, open, rm, type FileHandle } from "node:fs/promises";
+import { open, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 import { CONNECT_RETRY_BUDGET_MILLISECONDS, retryConnect, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { MOVE_SEAL_CHECKPOINT_BYTES, MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_FRAME_BYTES, MOVE_SEAL_KEY_BYTES } from "@cairn/contract/host-move";
 import { MovePipeCut, type DialMovePipe, type MovePipeEnd } from "./move-pipe-client.ts";
 import { damagedMove, makeMoveReceiver, moveFingerprint, moveSealInfo, moveTransferError, openMoveSender, type ClearChunk, type MoveSealRecord } from "./move-seal.ts";
-import { stageMoveItem, type MoveReceivedItem } from "./move-stage.ts";
+import { openMoveStaging, stageMoveItem, type MoveReceivedItem } from "./move-stage.ts";
 
 export type MoveTransferOptions = Readonly<{
   record: MoveSealRecord;
   dial: DialMovePipe;
   signal: AbortSignal;
   clock?: RetryClock;
+  /** Optional lower limit for encrypted staging, in bytes across the whole move. */
+  maxStagingBytes?: number;
 }>;
 export type MoveSendItem = Readonly<{ name: string; chunks: AsyncIterable<Uint8Array> }>;
 export type MoveItemProgress = Readonly<{ name: string; bytes: number; milliseconds: number }>;
@@ -172,74 +174,70 @@ export async function createMoveReceiver() {
       if (receiver.fingerprint !== fingerprint) throw new Error("The receiver fingerprint does not match the open move.");
       if (used) throw new Error("The move receiver was already used.");
       used = true;
-      const scratch = await mkdtemp(join(privateRoot, ".move-"));
+      const scratch = await openMoveStaging(privateRoot, options.maxStagingBytes);
       let output: FileHandle | undefined;
       let staging: ReturnType<typeof stageMoveItem> | undefined;
       const receiptDeadline = new AbortController();
       const stopWaiting = new AbortController();
       const signal = AbortSignal.any([options.signal, receiptDeadline.signal]);
-      let handoff: Promise<{ result: Result } | { error: unknown }> | undefined;
+      let waitingForReceipt = false;
       try {
         const received: MoveReceivedItem[] = [];
         let session: Awaited<ReturnType<typeof receiver.open>> | undefined;
         let next = 0, bytes = 0, started = performance.now();
-        const deliver = () => {
-          options.signal.throwIfAborted();
-          return handoff ??= Promise.resolve().then(() => use(received)).then(result => ({ result }), (error: unknown) => ({ error }));
-        };
-        const transfer = acrossPipe({ ...options, signal }, fingerprint, () => next, async (pipe, reader) => {
+        await acrossPipe({ ...options, signal }, fingerprint, () => next, async (pipe, reader) => {
           await pipe.send(receiver.publicKey);
           const enc = await reader.read(MOVE_SEAL_KEY_BYTES);
           session ??= await receiver.open(enc, info);
           if (!session.enc.equals(enc)) throw damagedMove();
           await pipe.send(session.checkpoint.make("saved", next));
           for (const name of names.slice(received.length)) {
-            const path = join(scratch, String(received.length));
+            const path = join(scratch.path, String(received.length));
             const file = output ??= await open(path, "wx", 0o600);
             const item = staging ??= stageMoveItem(name, path, file);
             for (;;) {
               const frame = await reader.read(MOVE_SEAL_FRAME_BYTES);
               const chunk = await session.read(frame, name, next);
+              let completed: MoveItemProgress | undefined;
               if (chunk.end) {
                 await file.sync();
                 await file.close();
                 output = undefined;
                 received.push(item.complete());
                 staging = undefined;
-                progress?.({ name, bytes, milliseconds: performance.now() - started });
+                completed = { name, bytes, milliseconds: performance.now() - started };
                 bytes = 0;
                 started = performance.now();
               } else {
+                await scratch.reserve(chunk.bytes.length);
                 await item.write(chunk.bytes);
                 await file.sync();
                 bytes += chunk.bytes.length;
               }
               next += 1;
               await pipe.send(session.checkpoint.make("saved", next));
-              if (chunk.end) break;
+              if (completed !== undefined) {
+                try { progress?.(completed); }
+                catch (error) { process.emitWarning(moveTransferError("Could not report move progress.", error).message); }
+                break;
+              }
             }
           }
           if (!session.checkpoint.matches(await reader.read(MOVE_SEAL_CHECKPOINT_BYTES), "received", next)) throw damagedMove();
         }, () => {
-          if (received.length !== names.length || handoff !== undefined || options.signal.aborted) return;
-          // The verified item is ready even if the sender needs another copy of its last acknowledgement.
-          void deliver();
+          if (received.length !== names.length || waitingForReceipt) return;
+          waitingForReceipt = true;
           void (options.clock ?? systemRetryClock).wait(CONNECT_RETRY_BUDGET_MILLISECONDS, stopWaiting.signal).then(
             () => { if (!stopWaiting.signal.aborted) receiptDeadline.abort(new MovePipeCut()); },
             (error: unknown) => receiptDeadline.abort(error),
           );
         });
-        await transfer.catch((error: unknown) => {
-          // The sender may already have its last acknowledgement if the final receipt is lost.
-          if (!(error instanceof MovePipeCut) || handoff === undefined) throw error;
-        });
-        const outcome = await (handoff ?? deliver());
-        if ("error" in outcome) throw outcome.error;
-        return outcome.result;
+        stopWaiting.abort();
+        options.signal.throwIfAborted();
+        return await use(received);
       } finally {
         stopWaiting.abort();
-        await handoff;
-        try { await output?.close(); } finally { await rm(scratch, { recursive: true, force: true, maxRetries: 3 }); }
+        try { await output?.close(); } finally { await scratch.close(); }
       }
     },
   };

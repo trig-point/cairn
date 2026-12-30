@@ -1,3 +1,5 @@
+import { constants as osConstants } from "node:os";
+import { connectCauseRetryable, describeConnectCause } from "@cairn/contract/connect-retry";
 import { MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH } from "@cairn/contract/host-move";
 import WebSocket, { createWebSocketStream } from "ws";
 import { loadLanePlaneEndpoint, type PlaneEndpoint } from "./plane-client.ts";
@@ -36,22 +38,34 @@ export async function openMovePipe({ url, protocols, headers, maxPayload }: Plan
   signal.throwIfAborted();
   if (transportDebugEnabled()) throw new Error("Disable NODE_DEBUG for the pipe.");
   const socket = new WebSocket(url, [...protocols], { headers: { ...headers }, followRedirects: false, perMessageDeflate: false, ...maxPayload !== undefined && { maxPayload } });
+  // The relay can forward a waiting peer's first frame in the same read as the upgrade.
+  const stream = createWebSocketStream(socket, { readableHighWaterMark: 4 * MOVE_PIPE_MESSAGE_BYTES });
+  stream.on("error", () => undefined);
   const stop = () => { socket.terminate(); };
   signal.addEventListener("abort", stop, { once: true });
   socket.once("close", () => { signal.removeEventListener("abort", stop); });
   await new Promise<void>((resolve, reject) => {
     socket.once("open", resolve);
     // The library's own message can quote the request, and with it the credential.
-    socket.on("error", () => { reject(signal.aborted ? new Error("The move stopped.") : new MovePipeCut()); });
+    socket.on("error", error => {
+      const code = "code" in error ? error.code : undefined;
+      const errno = typeof code === "string" && (Object.hasOwn(osConstants.errno, code) || code === "ENOTFOUND") ? code : undefined;
+      const cause = errno === undefined ? undefined : { errno };
+      const message = cause === undefined ? "Could not connect to the move pipe." : `Could not connect to the move pipe (${describeConnectCause(cause)}).`;
+      if (signal.aborted) reject(new Error("The move stopped."));
+      else if (cause !== undefined && connectCauseRetryable(cause)) reject(new MovePipeCut(message));
+      else reject(new Error(message));
+    });
     socket.once("unexpected-response", (_request, { statusCode }) => {
       socket.terminate();
+      if (statusCode === undefined) { reject(new Error("The host did not return an HTTP status.")); return; }
+      const cause = { status: statusCode };
+      const message = `The host answered with ${describeConnectCause(cause)}.`;
       if (statusCode === 403) reject(new MovePipeRefused("The host refused the pipe. Its log says why."));
-      else if (statusCode === 502 || statusCode === 503) reject(new MovePipeCut(`The host answered with HTTP ${String(statusCode)}.`));
-      else reject(new Error(`The host answered with HTTP ${String(statusCode)}.`));
+      else if (connectCauseRetryable(cause)) reject(new MovePipeCut(message));
+      else reject(new Error(message));
     });
   });
-  const stream = createWebSocketStream(socket, { readableHighWaterMark: 4 * MOVE_PIPE_MESSAGE_BYTES });
-  stream.on("error", () => undefined);
   return {
     async send(bytes) {
       for (let at = 0; at < bytes.length; at += MOVE_PIPE_MESSAGE_BYTES) {

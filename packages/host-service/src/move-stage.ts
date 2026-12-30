@@ -1,13 +1,70 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { open, type FileHandle } from "node:fs/promises";
+import { lstat, mkdtemp, open, readdir, rm, statfs, type FileHandle } from "node:fs/promises";
+import { join } from "node:path";
 import { Readable } from "node:stream";
 import { MOVE_SEAL_CHUNK_BYTES, MOVE_SEAL_KEY_BYTES, MOVE_SEAL_TAG_BYTES } from "@cairn/contract/host-move";
 import { moveTransferError } from "./move-seal.ts";
+import { tryTakeRunLock } from "./run-lock.ts";
 
 export type MoveReceivedItem = Readonly<{ name: string; open(): Readable }>;
 
 const STAGING_CIPHER = "aes-256-gcm";
 const STAGING_SIZE_BYTES = 4;
+const STAGING_HEADROOM_BYTES = 1024n ** 3n;
+const STAGING_PREFIX = ".move-";
+const stagingName = new RegExp(`^\\${STAGING_PREFIX}[a-zA-Z0-9]{6}$`, "u");
+
+async function removeStaging(path: string): Promise<void> {
+  try { await rm(path, { recursive: true, force: true, maxRetries: 3 }); }
+  catch (error) {
+    if (!(error instanceof Error) || !("code" in error) || (error.code !== "EBUSY" && error.code !== "EPERM")) throw error;
+    process.emitWarning(`Move staging could not be removed (${error.code}). The next move will retry cleanup.`);
+  }
+}
+
+async function stagingFree(path: string): Promise<bigint> {
+  const { bavail, bsize } = await statfs(path, { bigint: true });
+  return bavail * bsize;
+}
+
+/** The setup-owned root is private. The lock keeps a second receiver from sweeping a live attempt. */
+export async function openMoveStaging(root: string, maxBytes?: number) {
+  const directory = await lstat(root);
+  const uid = process.getuid?.();
+  if (!directory.isDirectory() || (uid !== undefined && (directory.uid !== uid || (directory.mode & 0o077) !== 0))) {
+    throw new Error("The move staging root must be a private Cairn state directory.");
+  }
+  if (maxBytes !== undefined && (!Number.isSafeInteger(maxBytes) || maxBytes < 0)) throw new Error("Invalid move staging limit.");
+  const attempt = await tryTakeRunLock(join(root, ".move-staging.db"));
+  if (attempt.kind !== "held") throw new Error("Could not lock the move staging directory.", { cause: attempt.kind });
+  try {
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (entry.isDirectory() && stagingName.test(entry.name)) await removeStaging(join(root, entry.name));
+    }
+    const free = await stagingFree(root);
+    const budget = maxBytes === undefined || BigInt(maxBytes) > free - STAGING_HEADROOM_BYTES
+      ? free - STAGING_HEADROOM_BYTES : BigInt(maxBytes);
+    const path = await mkdtemp(join(root, STAGING_PREFIX));
+    let written = 0n;
+    return {
+      path,
+      async reserve(payloadBytes: number): Promise<void> {
+        const storedBytes = BigInt(payloadBytes + STAGING_SIZE_BYTES + MOVE_SEAL_TAG_BYTES);
+        if (written + storedBytes > budget || storedBytes + STAGING_HEADROOM_BYTES > await stagingFree(path)) {
+          throw new Error("The move exceeds the staging space limit.");
+        }
+        written += storedBytes;
+      },
+      async close(): Promise<void> {
+        try { await removeStaging(path); } finally { attempt.lock.release(); }
+      },
+    };
+  } catch (error) {
+    attempt.lock.release();
+    throw error;
+  }
+}
+
 const nonceFor = (chunk: number) => {
   const nonce = Buffer.alloc(12);
   nonce.writeBigUInt64BE(BigInt(chunk), 4);
