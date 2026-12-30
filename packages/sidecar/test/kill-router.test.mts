@@ -33,7 +33,7 @@ type RouterFixture = Readonly<{
   clock: ManualClock;
   port: FakeKillPort;
   killAgent(context: RouterHandlerContext, requestId: string, epoch: number,
-    stop?: Pick<AgentKillMessage, "callerPaneId" | "withLanesLeft" | "takeover">): Promise<void>;
+    stop?: Pick<AgentKillMessage, "callerPaneId" | "callerScope" | "withLanesLeft" | "takeover">): Promise<void>;
   close(): void;
 }>;
 
@@ -270,6 +270,10 @@ void test("the host limits orchestrator stops to the named director and its crew
   context.after(() => { identities.close(); rmSync(directory, { recursive: true, force: true }); });
   const fromDirector = { ...targetRow, cairn_agent_id: "cairn-start", cairn_agent_id_status: "bound" as const };
   const unproven = { ...rawAgent("a"), cairn_agent_id_status: "unproven" as const };
+  const crewLane = rawAgent("a", { role: "lane", name: "crew-lane", parent_agent_id: crewRow.terminal_id });
+  const unparented = { ...crewLane, parent_agent_id: null };
+  const unread = { ...crewLane, parent_links_unavailable: true };
+  const started = { ...unparented, cairn_agent_id: fromDirector.cairn_agent_id, cairn_agent_id_status: "bound" as const };
   identities.recordDirectorStart(NODE_ID, fromDirector.cairn_agent_id, { ref: directorRef, name: namedDirector.label });
 
   const cases = [
@@ -313,24 +317,50 @@ void test("the host limits orchestrator stops to the named director and its crew
     { target: rawAgent("a", { name: "old-orch" }), lane: true, reason: "run cairn director role set old-orch first" },
     { target: rawAgent("a"), lane: true, child: true, reason: "run cairn director role set agent-a first" },
     { target: rawAgent("a"), lane: true, badRole: true, reason: "the role record could not be read" },
+    { target: crewLane, crewStop: true },
+    { target: { ...unparented, parent_agent_id: directorRow.terminal_id }, crewStop: true },
+    { target: { ...started, parent_links_unavailable: true }, crewStop: true },
+    { target: crewLane, crewStop: true, startedCrew: true, unrelatedCrew: true },
+    { target: crewLane, crewStop: true, unrelatedCrew: true, reason: "you do not direct this agent" },
+    { target: unparented, crewStop: true, reason: "you do not direct this agent" },
+    { target: unread, crewStop: true, reason: `parent links unavailable: crew-lane on ${NODE_ID}` },
+    { target: unread, crewStop: true, offline: true, reason: `agent list unavailable: ${OTHER_NODE_ID}` },
+    { target: crewLane, crewStop: true, crewDowngraded: true, reason: "you do not direct this agent" },
+    { target: crewLane, crewStop: true, pane: crewRow.pane_id, reason: "only the director named on the Operator asks page can do this" },
+    { target: crewLane, crewStop: true, pane: undefined, reason: "only the named director can stop a crew agent" },
+    { target: crewLane, crewStop: true, pane: crewLane.pane_id, reason: "cannot stop yourself" },
+    { target: { ...crewLane, role: "director" as const }, crewStop: true, reason: "cannot stop a director" },
+    { target: crewLane, crewStop: true, isDesignatedDirector: true, reason: "cannot stop a director" },
+    { target: { ...crewLane, name: "another-director" }, crewStop: true, reason: "cannot stop a director" },
+    { target: crewLane, crewStop: true, child: true, reason: "run cairn director role set crew-lane first" },
+    { target: { ...crewLane, name: "old-orch", role: undefined }, crewStop: true, reason: "run cairn director role set old-orch first" },
+    { target: crewLane, crewStop: true, withLanesLeft: true, reason: "--with-lanes-left requires an orchestrator" },
+    { target: crewLane, crewStop: true, losesCrewBeforeWrite: true, reason: "you do not direct this agent" },
+    { target: fromDirector, crewStop: true, child: true, reason: `running lanes: live-lane on ${NODE_ID}` },
   ] as const;
   for (const entry of cases) {
     const options = { ownCrew: false, operator: false, pane: directorRow.pane_id, lane: false, badDirector: false,
+      crewStop: false, startedCrew: false, unrelatedCrew: false, losesCrewBeforeWrite: false,
       badCrews: false, losesCrews: false, child: false, withLanesLeft: false, unreadableParent: false, offline: false,
       pending: false, unknown: false, badRole: false, callerBecomesTerminal: false, reason: undefined,
       dispatchUnread: false, missingStatus: false, isDesignatedDirector: false, clearRole: false,
       daemonError: undefined, crewDowngraded: false, rosterThrows: false, auditRefusal: false, cairnRegistration: undefined, ...entry };
     const targetRef = saveTargetRole(identities, options.target, options.clearRole, options.cairnRegistration);
-    identities.setRole({ ...directorRef, value: JSON.stringify(["claude", "session-crew"]) }, options.crewDowngraded ? "lane" : "orchestrator");
+    const crew = options.startedCrew ? { ...crewRow, cairn_agent_id: fromDirector.cairn_agent_id, cairn_agent_id_status: "bound" as const } : crewRow;
+    const crewRef = options.startedCrew ? { kind: "cairn" as const, node: NODE_ID, value: fromDirector.cairn_agent_id }
+      : { ...directorRef, value: JSON.stringify(["claude", "session-crew"]) };
+    identities.setRole(crewRef, options.crewDowngraded ? "lane" : "orchestrator");
     let unavailable = options.badCrews;
+    let directed = !options.unrelatedCrew;
     let protectedCaller = false;
     const diagnostics: unknown[] = [];
     const other = options.offline || options.pending ? new ScriptedFeedSource(OTHER_NODE_ID) : undefined;
     const fixture = createRouterFixture([close => {
       if (options.losesCrews) unavailable = true;
+      if (options.losesCrewBeforeWrite) directed = false;
       if (options.callerBecomesTerminal) protectedCaller = true;
       return closeForTest(close, options.unknown ? "unknown" : options.daemonError);
-    }], [options.target, directorRow, ...(options.ownCrew ? [] : [crewRow]),
+    }], [options.target, directorRow, ...(options.ownCrew ? [] : [crew]),
       ...(options.child || options.unreadableParent || options.dispatchUnread ? [{ ...childRow,
         parent_agent_id: options.dispatchUnread ? null : childRow.parent_agent_id,
         dispatch_roster_unavailable: options.dispatchUnread, parent_links_unavailable: options.unreadableParent }] : [])], {
@@ -348,7 +378,7 @@ void test("the host limits orchestrator stops to the named director and its crew
           options.isDesignatedDirector || options.cairnRegistration === "director", targetRef),
         readDirectedCrews: () => {
           if (unavailable) throw new Error("crew list unreadable");
-          return ["own-orch"];
+          return directed ? ["own-orch"] : [];
         },
       },
     }, value => diagnostics.push(value), other);
@@ -366,8 +396,13 @@ void test("the host limits orchestrator stops to the named director and its crew
         laneAskOwner: OWNER, revoked: new AbortController().signal, laneCredentialCurrent: () => true };
       fixture.controller.openConnection(connection);
       await fixture.killAgent(connection, "orchestrator-stop", claim(fixture), options.operator || options.lane ? undefined
-        : { callerPaneId: options.pane, withLanesLeft: options.withLanesLeft, takeover: true });
-      assertStopOutcome(fixture, messages.at(-1), diagnostics, options);
+        : { ...(options.pane === undefined ? {} : { callerPaneId: options.pane }),
+          ...(options.crewStop ? { callerScope: "crew" } : {}), withLanesLeft: options.withLanesLeft, takeover: true });
+      assertStopOutcome(fixture, messages.at(-1), diagnostics, { ...options, lane: options.lane || options.crewStop });
+      if (options.crewStop) {
+        const action = options.target.role === "orchestrator" ? "orchestrator-stop" : "lane-stop";
+        assert.ok(diagnostics.some(value => typeof value === "string" && value.includes(`"action":"${action}"`)), JSON.stringify(entry));
+      }
     } finally {
       fixture.close();
     }

@@ -189,6 +189,8 @@ void test("an offline machine exits 5 and is named, from its feed or from the pl
   }
   const held = await run(["build-1"], { kill: kill => [{ type: "error", requestId: kill.requestId, code: "no-lease", message: "Session held by an operator" }] });
   assert.deepEqual([held.code, held.warned], [1, ["cairn: stop refused (no-lease): Session held by an operator"]]);
+  const internal = await run(["build-1"], { kill: kill => [{ type: "error", requestId: kill.requestId, code: "internal", message: "reply lost" }] });
+  assert.deepEqual([internal.code, internal.warned], [4, ["cairn: build-1 on machine-a: the close is not confirmed (internal: reply lost)"]]);
 });
 
 void test("a machine's latest feed status decides whether it is offline", async () => {
