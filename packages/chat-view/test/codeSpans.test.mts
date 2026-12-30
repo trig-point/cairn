@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { cairnCommandTerm } from "../src/codeSpans.ts";
+import { cairnCommandTerm, isGlossaryTerm } from "../src/codeSpans.ts";
+
+void test("glossary candidates include technical terms but leave ordinary words and identifiers plain", () => {
+  for (const term of ["EBUSY", "HTTP", "TypeScript", "WebSocket", "worktree", "idempotent", "race condition", "sha256", "git rebase", "npm ci", "useEffect", "--strict", "waits-for-task"]) {
+    assert.equal(isGlossaryTerm(term), true, term);
+  }
+  for (const term of ["Stalled", "worked", "In Review", "No lane or PR", "reviewer", "result", "randomVariable", "", "foo-bar"]) {
+    assert.equal(isGlossaryTerm(term), false, term);
+  }
+});
 
 void test("only a Cairn command's words are looked up, cut at a word, and nothing else counts as one", () => {
   assert.equal(cairnCommandTerm("cairn lane start x --machine y"), "cairn lane start x");

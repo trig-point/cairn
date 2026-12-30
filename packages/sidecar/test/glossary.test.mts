@@ -88,6 +88,43 @@ void test("a defined term is answered by the model once, then from the cache, in
   });
 });
 
+void test("the model can decline an ordinary word without caching a definition", async () => {
+  await withCacheFolder(async (cachePath) => {
+    const model = answering({ definition: "", learnMoreUrl: "" });
+    const lines: string[] = [];
+    const glossary = make({ model, cachePath, diagnostics: (line) => lines.push(line) });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const reply = await glossary.define(request("worked", "const worked = true"));
+      assert.equal(reply.definition, undefined);
+      assert.equal(reply.learnMoreLabel, "Search the web");
+    }
+    assert.match(model.requests[0]!.instructions, /ordinary.*(?:identifier|jargon)/iu);
+    assert.match(model.requests[0]!.instructions, /empty string/iu);
+    assert.equal(model.requests.length, 2);
+    assert.deepEqual(lines, ["Glossary model declined"]);
+    await glossary.written();
+    await assert.rejects(readFile(cachePath, "utf8"), { code: "ENOENT" });
+  });
+});
+
+void test("a saved answer from before the decline policy is not reused", async () => {
+  await withCacheFolder(async (cachePath) => {
+    const message = request("worked", "const worked = true");
+    const oldKey = createHash("sha256").update(JSON.stringify([message.term, message.context])).digest("hex");
+    await writeFile(cachePath, JSON.stringify({ [oldKey]: { definition: "Functioned successfully.", learnMoreUrl: SEARCH_EBUSY, learnMoreLabel: "Search the web" } }));
+    const model = answering({ definition: "", learnMoreUrl: "" });
+    const glossary = make({ model, cachePath, diagnostics: () => undefined });
+    assert.equal((await glossary.define(message)).definition, undefined);
+    assert.equal(model.requests.length, 1);
+    const next = make({ model: answering({ definition: "A resource is busy." }), cachePath, diagnostics: () => undefined });
+    await next.define(request());
+    await next.written();
+    const saved = JSON.parse(await readFile(cachePath, "utf8")) as Record<string, unknown>;
+    assert.equal(Object.hasOwn(saved, oldKey), false);
+    assert.equal(Object.keys(saved).length, 1);
+  });
+});
+
 void test("a corrupt cache file starts empty and is replaced on the next definition", async () => {
   await withCacheFolder(async (cachePath) => {
     await writeFile(cachePath, "{ torn");
