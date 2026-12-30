@@ -244,12 +244,7 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
   if (kind === "codex") requireRestartableCodex(payload, deps, records);
   const muse = kind === "muse" ? requireRestartableMuse(payload, deps) : undefined;
   const info = await deps.processInfo(paneId);
-  const pid = kind === "muse" ? await museInFront(info, {}).catch((error: unknown) => {
-    deps.onError?.("Could not identify the foreground Muse", error);
-    throw refuse("launch-precondition-failed", WORDS.process);
-  }) : agentProcessId(info);
-  const process = pid === undefined ? undefined : await deps.readBirth(pid);
-  if (process === undefined) throw refuse("launch-precondition-failed", WORDS.process);
+  const process = await switchProcess(deps, kind, info);
   const known = records.find((record) => sameConversation(record, sessionId));
   const { cwd, agentFolder } = markFolders(kind, agent, known?.attached);
   if (!cwd) throw refuse("launch-precondition-failed", WORDS.folder);
@@ -279,6 +274,16 @@ async function switchCandidate(payload: Extract<AgentSwitchActionPayload, { step
       ...(payload.forRole === true ? { forRole: true as const } : {}),
       ...(keptMode === undefined ? {} : { keptMode }) },
   };
+}
+
+async function switchProcess(deps: AgentSwitchDependencies, kind: SwitchKind, info: unknown): Promise<ProcessIdentity> {
+  const pid = kind === "muse" ? await museInFront(info, {}).catch((error: unknown) => {
+    deps.onError?.("Could not identify the foreground Muse", error);
+    throw deps.refuse("launch-precondition-failed", WORDS.process);
+  }) : agentProcessId(info);
+  const process = pid === undefined ? undefined : await deps.readBirth(pid);
+  if (process === undefined) throw deps.refuse("launch-precondition-failed", WORDS.process);
+  return process;
 }
 
 function claudeRoute(kind: SwitchKind, route: ManagedRoute | undefined): ManagedRoute | undefined {

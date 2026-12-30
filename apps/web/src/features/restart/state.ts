@@ -177,6 +177,14 @@ export type RestartStateListener = () => void;
 
 type SwitchReading = Readonly<Pick<RestartSubject, "sessionId" | "agentSwitch" | "away" | "bypass" | "startedRole" | "livePermissionMode">>;
 
+function waitingForRole(record: RestartRecord): boolean {
+  return record.forRole !== undefined && record.shown !== true;
+}
+
+function waitingForMode(record: RestartRecord, row: SwitchReading): boolean {
+  return record.agentKind === "muse" && row.livePermissionMode === undefined;
+}
+
 function tookEffect({ agentKind, forRole, permissionMode }: RestartRecord, { bypass, startedRole, livePermissionMode }: SwitchReading): boolean {
   if (agentKind === "muse") return livePermissionMode === permissionMode;
   return forRole === undefined ? bypass === (permissionMode === "bypass") : startedRole === forRole;
@@ -309,12 +317,11 @@ export class RestartStateStore {
       return { nodeId: record.nodeId, sessionId: record.sessionId };
     }
     const same = row.sessionId === record.sessionId;
-    if (same && !mine && record.agentKind === "muse" && row.livePermissionMode === undefined) return undefined;
-    // A permission switch is not done while its closed switch stands; a role shows for itself.
-    const done = same && (record.forRole !== undefined || !mine) && tookEffect(record, row);
+    if (same && !mine && waitingForMode(record, row)) return undefined;
+    const done = same && tookEffect(record, row) && (record.forRole !== undefined || !mine);
     if (!done) {
       // Before the list has shown a restart for the role, the row still reads as before the click.
-      if (same && !mine && record.forRole !== undefined && record.shown !== true) return undefined;
+      if (same && !mine && waitingForRole(record)) return undefined;
       this.set({ ...record, status: "ended" });
       return undefined;
     }
@@ -331,7 +338,7 @@ export class RestartStateStore {
       return found;
     }
     if (saved !== undefined || row.away === true || row.sessionId !== sessionId) return record;
-    if (record.agentKind === "muse" && row.livePermissionMode === undefined) {
+    if (waitingForMode(record, row)) {
       const waiting: RestartRecord = { ...withoutError(record), status: "switching", sessionId };
       this.set(waiting);
       return waiting;

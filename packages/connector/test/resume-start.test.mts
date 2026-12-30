@@ -265,6 +265,14 @@ function givenMachine({ platform, museProof }: Readonly<{ platform?: NodeJS.Plat
   return { ...(platform === undefined ? {} : { platform }), ...(museProof === undefined ? {} : { museProof }) };
 }
 
+function switchIdentityPort(path: string, reader: AgentProcessReader | undefined): Partial<AgentIdentityPort> {
+  return reader === undefined ? {} : {
+    saveSwitch: (candidate, checks) => saveAgentSwitch(path, candidate, checks),
+    cancelSwitch: (key, assertWanted, unmark, keepClosed) => cancelAgentSwitch(path, key, assertWanted, unmark, keepClosed),
+    updateSwitch: (key, change) => updateAgentSwitch(path, key, change),
+  };
+}
+
 async function world(t: test.TestContext, options: Readonly<{
   find?: FindAnswer;
   lister?: "absent";
@@ -326,11 +334,7 @@ async function world(t: test.TestContext, options: Readonly<{
   const identities: AgentIdentityPort = {
     herdrSession: "default",
     ...hookTrustPort(options.codexHookTrust),
-    ...(options.switchReader === undefined ? {} : {
-      saveSwitch: (candidate, checks) => saveAgentSwitch(path, candidate, checks),
-      cancelSwitch: (key, assertWanted, unmark, keepClosed) => cancelAgentSwitch(path, key, assertWanted, unmark, keepClosed),
-      updateSwitch: (key, change) => updateAgentSwitch(path, key, change),
-    }),
+    ...switchIdentityPort(path, options.switchReader),
     read: async () => await readAgentIdentities(path),
     record: async (record, listed) => {
       log.push("record");

@@ -6075,20 +6075,39 @@ export class ActionExecutor {
   }
 
   private async sendSwitchEnd(entry: PendingAction, saved: SavedSwitch, dispatch: (deadlineAtMs?: number) => void): Promise<boolean | "endLate"> {
-    const { home, process: target, sessionId } = saved;
-    const { paneId, terminalId } = home;
+    const { home, process: target } = saved;
+    const { paneId } = home;
+    const kind = await this.switchedKind(saved);
     const windows = this.platform === "win32";
-    if (!windows && this.platform !== "darwin" && this.platform !== "linux") throw switchRefusal("unsupported");
+    if (kind === "muse" ? this.platform !== "darwin" : !windows && this.platform !== "darwin" && this.platform !== "linux") {
+      throw switchRefusal("unsupported");
+    }
     const readInfo = async () => (await this.requestDaemon(entry, "pane.process_info", { pane_id: paneId },
       "pane_process_info", undefined, { readOnly: true })).process_info;
     const tree = windows ? await this.switchWindowsTree(entry, target, await this.switchCheck("tree", readInfo)) : undefined;
+    await this.checkSwitchEndTarget(entry, saved, kind, readInfo, tree);
+    const lastLookAtMs = await this.requireSwitchIdleAndEmpty(entry, saved, kind);
+    if (this.admit(entry).kind !== "ok") throw switchRefusal("waiting");
+    const deadlineAtMs = Math.min(lastLookAtMs + SWITCH_END_MAX_SCREEN_AGE_MS,
+      this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
+    const latestWriteAtMs = Math.min(this.wallClock().getTime() + entry.deadline.remainingMs() + SWITCH_END_MAX_SCREEN_AGE_MS,
+      saved.deadlineAtMs);
+    dispatch(tree === undefined && kind !== "codex" ? undefined : latestWriteAtMs);
+    entry.sent = true;
+    if (tree !== undefined && kind !== "muse") return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs, kind, latestWriteAtMs);
+    return kind === "codex" ? this.endSwitchByExit(entry, saved, kind, latestWriteAtMs)
+      : this.signalSwitchProcess(entry, target.pid, kind === "muse" ? "Muse" : "Claude");
+  }
+
+  private async checkSwitchEndTarget(entry: PendingAction, saved: SavedSwitch, kind: SwitchedKind,
+    readInfo: () => Promise<unknown>, tree: Awaited<ReturnType<ActionExecutor["switchWindowsTree"]>> | undefined): Promise<void> {
+    const { home, process: target, sessionId } = saved;
+    const { paneId, terminalId } = home;
     await this.resizesSettled(entry, paneId);
     const pane = asOptionalRecord((await this.switchCheck("paneUnread", () => this.requestDaemon(entry, "pane.get", { pane_id: paneId },
       "pane_info", undefined, { readOnly: true }))).pane);
     if (pane?.terminal_id !== terminalId) throw this.switchChanged(saved, "pane terminal other");
     if (pane.cwd !== home.cwd) throw this.switchChanged(saved, "pane folder other");
-    const kind = await this.switchedKind(saved);
-    if (kind === "muse" && this.platform !== "darwin") throw switchRefusal("unsupported");
     const museInfo = kind === "muse" ? await this.switchCheck("process", readInfo) : undefined;
     const sessions = await this.switchCheck("process", () => this.switchSessions(entry, kind, saved, pane, museInfo));
     const running = sessions?.get(target.pid);
@@ -6111,18 +6130,6 @@ export class ActionExecutor {
       throw switchRefusal("processChanged");
     }
     if (kind === "muse" && await this.committedMuseSwitchMode(sessionId) === saved.permissionMode) throw switchRefusal("sameMode");
-    const lastLookAtMs = await this.requireSwitchIdleAndEmpty(entry, saved, kind);
-    if (this.admit(entry).kind !== "ok") throw switchRefusal("waiting");
-    const deadlineAtMs = Math.min(lastLookAtMs + SWITCH_END_MAX_SCREEN_AGE_MS,
-      this.wallClock().getTime() + entry.deadline.remainingMs(), saved.deadlineAtMs);
-    // Until then nobody else may call the end over. A key needs the action's time, and a hard end begun within it has its own limit.
-    const latestWriteAtMs = Math.min(this.wallClock().getTime() + entry.deadline.remainingMs() + SWITCH_END_MAX_SCREEN_AGE_MS,
-      saved.deadlineAtMs);
-    // Codex is asked to leave by typing on every machine, so its end has a last time to act too.
-    dispatch(tree === undefined && kind !== "codex" ? undefined : latestWriteAtMs);
-    entry.sent = true;
-    if (tree !== undefined && kind !== "muse") return this.endSwitchTreeOnWindows(entry, saved, tree.targets, deadlineAtMs, kind, latestWriteAtMs);
-    return kind === "codex" ? this.endSwitchByExit(entry, saved, kind, latestWriteAtMs) : this.signalSwitchProcess(entry, target.pid, kind === "muse" ? "Muse" : "Claude");
   }
 
   private async checkSwitchPaidProcess(saved: SavedSwitch, kind: SwitchedKind, info: unknown): Promise<void> {

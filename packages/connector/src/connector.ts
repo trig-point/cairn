@@ -566,8 +566,11 @@ function livePermissionOptions({ livePermissionMode: reader }: FleetConnectorOpt
     codexPermissionMode: async (sessionId: string) => await reader.codex(sessionId) };
 }
 
-function museReadHello(options: FleetConnectorOptions): { museRead?: true } {
-  return options.livePermissionMode?.readsMuse === true ? { museRead: true } : {};
+function museHello(options: FleetConnectorOptions, executor: ActionExecutor | undefined): { museRead?: true; museSwitch?: true } {
+  return {
+    ...(options.livePermissionMode?.readsMuse === true ? { museRead: true as const } : {}),
+    ...(executor?.servesMuseSwitch() === true ? { museSwitch: true as const } : {}),
+  };
 }
 
 function bypassOptions(options: FleetConnectorOptions): Pick<ActionExecutorOptions, "allowBypass" | "museRead" | "laneHiddenSkills"> {
@@ -2448,7 +2451,7 @@ export class FleetConnector {
       build: this.releaseBuild(),
       ...reportedOs(process.platform),
       ...this.updateNeedsPasswordHello(),
-      ...museReadHello(this.options),
+      ...museHello(this.options, this.actionExecutor),
     } as const;
     const hasConfiguredRoot = this.configuredDirectoryListing?.hasConfiguredRoot() === true;
     const { capabilities, supportsManagedStarts, sourceHold, observeManagedStarts, reviewRoundWrite, reviewRoundCheckpoint, terminals } = this.actionExecutor === undefined
@@ -2513,7 +2516,6 @@ export class FleetConnector {
       ...this.commandProofHello(),
       ...bypass,
       ...resume,
-      ...(this.actionExecutor?.servesMuseSwitch() === true ? { museSwitch: true as const } : {}),
       ...launchModels,
       ...launchStatus,
       ...(capabilities.some((action) => action === "pane.keys") ? { guardedStop: true as const, clearLine: true as const } : {}),

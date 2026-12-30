@@ -269,14 +269,7 @@ export class SwitchStarts {
       progress.look = waited;
       return;
     }
-    if (!here) {
-      if (record.agentKind === "muse" && !lists.agents.some(agent => agent.pane_id !== pane.paneId
-        && listedTuple(agent)?.value === saved.sessionId)) {
-        progress.look = { reason: "other-process" };
-        return;
-      }
-      return await this.seenNotHere(saved, progress);
-    }
+    if (!here) return await this.heldOutsidePane(record, saved, pane, lists, progress);
     const info = await this.sweep.processInfo(pane.paneId);
     const pid = record.agentKind === "muse" ? await museInFront(info, {}) : agentProcessId(info);
     const birth = pid === undefined ? undefined : await this.sweep.switches.readBirth(pid);
@@ -286,12 +279,7 @@ export class SwitchStarts {
       return;
     }
     const argv = harnessArgv(info);
-    if (record.agentKind !== "muse" && argv === undefined) return await this.stop(saved, "mode-unread");
-    if (argv !== undefined && otherArgvMode(record.agentKind, argv, saved.permissionMode)) return await this.close(saved, "other-mode");
-    if (saved.launch !== undefined) {
-      const runs = argv === undefined ? undefined : geminiPair(geminiLaunch(argv));
-      if (runs === undefined || !sameGeminiPair(runs, saved.launch.to)) return await this.close(saved, "other-model");
-    }
+    if (!await this.acceptsArgv(record.agentKind, saved, argv)) return;
     // Ready once Herdr lists it in the pane.
     const listed = lists.agents.find((agent) => agent.pane_id === pane.paneId && listedTuple(agent)?.value === saved.sessionId);
     if (listed === undefined) {
@@ -302,6 +290,32 @@ export class SwitchStarts {
     await this.sweep.switches.complete(saved.id, { paneId: pane.paneId, terminalId: pane.terminalId, process: birth });
     this.sweep.log(`switch ${saved.id}: switched`);
     await this.nameAgain(saved, pane.paneId, listed.name, record.lastName);
+  }
+
+  private async heldOutsidePane(record: AgentIdentityRecord, saved: SavedSwitch, pane: ListedPane,
+    lists: RestartLists, progress: Progress): Promise<void> {
+    if (record.agentKind === "muse" && !lists.agents.some(agent => agent.pane_id !== pane.paneId
+      && listedTuple(agent)?.value === saved.sessionId)) {
+      progress.look = { reason: "other-process" };
+      return;
+    }
+    await this.seenNotHere(saved, progress);
+  }
+
+  private async acceptsArgv(kind: AgentIdentityRecord["agentKind"], saved: SavedSwitch, argv: readonly string[] | undefined): Promise<boolean> {
+    if (kind !== "muse" && argv === undefined) {
+      await this.stop(saved, "mode-unread");
+      return false;
+    }
+    if (argv !== undefined && otherArgvMode(kind, argv, saved.permissionMode)) {
+      await this.close(saved, "other-mode");
+      return false;
+    }
+    if (saved.launch === undefined) return true;
+    const runs = argv === undefined ? undefined : geminiPair(geminiLaunch(argv));
+    if (runs !== undefined && sameGeminiPair(runs, saved.launch.to)) return true;
+    await this.close(saved, "other-model");
+    return false;
   }
 
   /** A start names its agent only once it confirms it, so one cut short by a connector restart has no name. */

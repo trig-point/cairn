@@ -617,8 +617,9 @@ function terminalFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "ter
   };
 }
 
-function guardedStopField(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop" | "clearLine"> {
-  return { ...(message.guardedStop === true ? { guardedStop: true } : {}), ...(message.clearLine === true ? { clearLine: true } : {}) };
+function inputOfferFields(message: AgentFeedStatusMessage): Pick<MachineFeed, "guardedStop" | "clearLine" | "museSwitch"> {
+  return { ...(message.guardedStop === true ? { guardedStop: true } : {}), ...(message.clearLine === true ? { clearLine: true } : {}),
+    ...(message.status === "feed-available" && message.museSwitch === true ? { museSwitch: true } : {}) };
 }
 
 function reduceFeedStatus(
@@ -654,8 +655,7 @@ function reduceFeedStatus(
     ...(message.actionCapabilities === undefined
       ? {}
       : { actionCapabilities: [...message.actionCapabilities] }),
-    ...guardedStopField(message),
-    ...(feed === "live" && message.museSwitch === true ? { museSwitch: true } : {}),
+    ...inputOfferFields(message),
     ...(message.promptAttachments === true ? { promptAttachments: true } : {}),
     ...terminalFields(message),
     ...(message.bypass === undefined ? {} : { bypass: message.bypass }),
