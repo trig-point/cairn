@@ -68,7 +68,7 @@ export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
 ];
 
 /** Seats that run only when a caller names them; adding an ID here takes it out of the full panel. */
-export const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw", museReviewSeatId, museEmberReviewSeatId]);
+export const optInReviewSeatIds: ReadonlySet<string> = new Set(["ember1-gw", "minimax-m3.1-flash-gw", museReviewSeatId, museEmberReviewSeatId]);
 
 /** Review and approach seats the operator has paused: out of the defaults and refused by name. Empty the list to bring them back. */
 export const pausedSeatIds: readonly string[] = ["gemini-4-neon"];

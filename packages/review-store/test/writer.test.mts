@@ -2210,13 +2210,13 @@ void test("a commit's result is counted from its stored verdicts by companies, m
 
 void test("countReview counts Muse Ember as a Meta reviewer distinct from Wonder", () => {
   const emberOnly = counted([countRun("r1", [["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(emberOnly.version, 4);
+  assert.equal(emberOnly.version, 5);
   assert.equal(emberOnly.result, "passed", emberOnly.missing.join("; "));
   assert.deepEqual(emberOnly.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
     ["muse-ember", "meta"], ["sonnet", "anthropic"],
   ]);
   const bothMuse = counted([countRun("r1", [["musewonder-1.0", "SHIP"], ["muse-ember-1.1", "SHIP"], ["sonnet", "SHIP"]])]);
-  assert.equal(bothMuse.version, 4);
+  assert.equal(bothMuse.version, 5);
   assert.equal(bothMuse.result, "passed", bothMuse.missing.join("; "));
   assert.deepEqual([bothMuse.own, bothMuse.counted], [{ ship: 3, hold: 0 }, { ship: 3, hold: 0 }]);
   assert.deepEqual(bothMuse.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
@@ -2236,6 +2236,27 @@ void test("opt-in Muse setup reports do not raise the two-company bar for later 
   }];
   assert.equal(companiesNowOf(withOptInMuse).state, "one");
   const codexOnly = counted([countRun("r1", [[sol, "SHIP"], ["codex-gpt-6.1-terra", "SHIP"]])], { setUp: withOptInMuse });
+  assert.equal(codexOnly.result, "passed", codexOnly.missing.join("; "));
+  assert.equal(codexOnly.oneCompany, true);
+});
+
+void test("historical minimax-m3.1-flash-gw verdicts still count while its setup reports stay opt-in", () => {
+  const historical = counted([countRun("r1", [["minimax-m3.1-flash-gw", "SHIP"], ["sonnet", "SHIP"]])]);
+  assert.equal(historical.version, 5);
+  assert.equal(historical.result, "passed", historical.missing.join("; "));
+  assert.deepEqual([historical.own, historical.counted], [{ ship: 2, hold: 0 }, { ship: 2, hold: 0 }]);
+  assert.deepEqual(historical.reviewers.map(({ reviewer, company }) => [reviewer, company]), [
+    ["minimax", "minimax"], ["sonnet", "anthropic"],
+  ]);
+  const withOptInMinimax = [{
+    machine: "one", at: "2026-12-28T00:00:00.000Z", receivedAt: "2026-12-28T00:00:00.000Z",
+    reviewers: [
+      { seatId: sol, state: "set-up" as const },
+      { seatId: "minimax-m3.1-flash-gw", state: "set-up" as const },
+    ],
+  }];
+  assert.equal(companiesNowOf(withOptInMinimax).state, "one");
+  const codexOnly = counted([countRun("r1", [[sol, "SHIP"], ["codex-gpt-6.1-terra", "SHIP"]])], { setUp: withOptInMinimax });
   assert.equal(codexOnly.result, "passed", codexOnly.missing.join("; "));
   assert.equal(codexOnly.oneCompany, true);
 });
