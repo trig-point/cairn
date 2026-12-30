@@ -162,6 +162,84 @@ void test("an inbox backup restores without bringing expired mail or closed noti
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.deepEqual(query(path, "SELECT id FROM inbox_entries"), []);
   assert.deepEqual(query(path, "SELECT id FROM inbox_receipts"), []);
+  database = openInbox(path);
+  try { assert.equal(current.upsertNotice(owner, notice).kind, "replayed"); }
+  finally { database.close(); }
+});
+
+void test("a restore resumes after it installed an inbox prepared by retention", async context => {
+  const { root, live, lines, folder, variables, host: saved } = host(context);
+  const path = live("director-inbox");
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const writer = { ...ref, value: randomUUID() };
+  const old = () => new Date(Date.now() - MESSAGE_KEPT_MS - 24 * 60 * 60_000);
+  const owner = { ref };
+  const finishNotice = (sequence: number) => {
+    const database = openInbox(path);
+    try {
+      const inbox = hostInboxStorage(() => database, error => assert.fail(String(error)), old);
+      const notice = inbox.upsertNotice(owner, { subjectLaneRef: writer, noticeKind: "turn", completionIdentity: { generation: 1, sequence }, text: "Expired" });
+      assert.equal(notice.kind, "stored");
+      inbox.ack(owner, [{ store: "orchestrator", id: notice.id }]);
+    } finally { database.close(); }
+  };
+  finishNotice(1);
+  assert.equal(await saveHostState(saved, folder), 0);
+  finishNotice(2);
+  const before = createHash("sha256").update(readFileSync(path)).digest("hex");
+  const backupHash = createHash("sha256").update(readFileSync(join(folder, "director-inbox"))).digest("hex");
+  variables.set("HERDR_SOCKET_PATH", "new");
+  const system = { ...saved.system, variable: (...args: Parameters<HostSystem["variable"]>) => {
+    if (args[1].action !== "read") throw new Error("Restore stopped at settings");
+    return saved.system.variable(...args);
+  } };
+  assert.equal(await restoreHostState({ ...saved, system }, folder), 1);
+  assert.ok(lines.some(line => line.includes("Restore stopped at settings")));
+  const prepared = readFileSync(path);
+  const installed = createHash("sha256").update(prepared).digest("hex");
+  assert.notEqual(installed, before);
+  assert.notEqual(installed, backupHash);
+  run(path, "INSERT INTO host_notices VALUES ('arrived during interruption')");
+  assert.equal(await restoreHostState(saved, folder), 1);
+  assert.ok(lines.some(line => line.includes("Changed since this restore stopped") && line.includes(path)));
+  writeFileSync(path, prepared);
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(query(path, "SELECT id FROM inbox_entries"), []);
+  assert.equal(variables.get("HERDR_SOCKET_PATH"), "old");
+  assert.deepEqual(leftovers(root), []);
+});
+
+void test("guarded restore carries the completion of a notice posted and purged after the save", async context => {
+  const { live, lines, folder, host: saved } = host(context);
+  const path = live("director-inbox");
+  rmSync(path);
+  const versionZero = new DatabaseSync(path);
+  try { versionZero.exec(readFileSync(new URL("../../sidecar/test/stores/director-inbox-v0.sql", import.meta.url), "utf8")); }
+  finally { versionZero.close(); }
+  assert.equal(await saveHostState(saved, folder), 0);
+  const ref = { kind: "cairn", node: "host-a", value: randomUUID() } as const;
+  const owner = { ref };
+  const sessionOwner = { ref: { kind: "session", node: ref.node, value: randomUUID() } } as const;
+  const notice = { subjectLaneRef: { ...ref, value: randomUUID() }, noticeKind: "turn", completionIdentity: { generation: 1, sequence: 1 }, text: "New turn" };
+  let at = new Date(Date.now() - MESSAGE_KEPT_MS - 24 * 60 * 60_000);
+  let database = openInbox(path);
+  const inbox = hostInboxStorage(() => database, error => assert.fail(String(error)), () => at);
+  try {
+    const posted = inbox.upsertNotice(sessionOwner, notice);
+    assert.equal(posted.kind, "stored");
+    assert.equal(inbox.bindAlias({ ...owner, provenAlias: sessionOwner.ref }).kind, "bound");
+    inbox.ack(owner, [{ store: "orchestrator", id: posted.id }]);
+    at = new Date();
+    assert.equal(inbox.purge().kind, "purged");
+    assert.deepEqual(database.prepare("SELECT id FROM inbox_entries").all(), []);
+  } finally { database.close(); }
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  database = openInbox(path);
+  try {
+    assert.equal(inbox.upsertNotice(owner, notice).kind, "replayed");
+    assert.equal(inbox.upsertNotice(sessionOwner, notice).kind, "replayed");
+    assert.equal(inbox.upsertNotice(owner, { ...notice, completionIdentity: { generation: 1, sequence: 2 } }).kind, "stored");
+  } finally { database.close(); }
 });
 
 // Each case has its own folder, so they overlap; one PowerShell session serves them all.

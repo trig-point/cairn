@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { DIRECTOR_RESET_NOTICE_SENDER } from "@cairn/contract";
 import { parseRevocationDocument } from "@cairn/contract/fleet-revocation";
-import { existingDatabaseUri, hasHostInboxTables, purgeExpiredInboxRows } from "@cairn/sidecar";
+import { existingDatabaseUri, hasHostInboxTables, mergeRestoredInboxNotices, openInbox, purgeExpiredInboxRows } from "@cairn/sidecar";
 
 type Json = Record<string, unknown>;
 const SIDES = ["main", "saved"] as const;
@@ -48,7 +48,9 @@ function leaveOutOfAsks(database: DatabaseSync): void {
 }
 
 function leaveOutOfInbox(database: DatabaseSync): void {
-  purgeExpiredInboxRows(database, new Date(), "saved");
+  const now = new Date();
+  purgeExpiredInboxRows(database, now);
+  purgeExpiredInboxRows(database, now, "saved");
   for (const side of SIDES) {
     // Pending host notices are automatic. An acknowledgement is an agent write and stays in the comparison.
     database.exec(`DELETE FROM ${side}.inbox_entries WHERE json_extract(record, '$.source') = 'host' AND acked_at IS NULL`);
@@ -65,16 +67,23 @@ function leaveOutOfInbox(database: DatabaseSync): void {
 
 /** Install the saved mail, keeping retention and removing saved pending notices already gone from the live inbox. */
 export function prepareRestoredInbox(stagedPath: string, live: DatabaseSync | undefined): void {
-  const staged = new DatabaseSync(existingDatabaseUri(stagedPath, "rw"));
+  const liveNotices = live !== undefined && hasHostInboxTables(live);
+  let staged = new DatabaseSync(existingDatabaseUri(stagedPath, "rw"));
   try {
-    if (!hasHostInboxTables(staged)) return;
+    if (!hasHostInboxTables(staged)) {
+      if (!liveNotices || live.prepare("SELECT 1 FROM inbox_notices LIMIT 1").get() === undefined) return;
+      const upgraded = openInbox(stagedPath);
+      staged.close();
+      staged = upgraded;
+    }
     staged.exec("BEGIN IMMEDIATE");
-    if (live !== undefined && hasHostInboxTables(live)) {
+    if (liveNotices) {
       const pending = live.prepare("SELECT 1 FROM inbox_entries WHERE id = ? AND acked_at IS NULL");
       const remove = staged.prepare("DELETE FROM inbox_entries WHERE id = ?");
       for (const { id } of staged.prepare("SELECT id FROM inbox_entries WHERE acked_at IS NULL AND json_extract(record, '$.source') = 'host'").all()) {
         if (typeof id === "string" && pending.get(id) === undefined) remove.run(id);
       }
+      mergeRestoredInboxNotices(staged, live);
     }
     purgeExpiredInboxRows(staged, new Date());
     staged.exec("COMMIT");

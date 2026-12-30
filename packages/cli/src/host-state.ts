@@ -388,6 +388,8 @@ type Plan = Readonly<Record<"back" | "extra" | "inPlace", readonly Omit<StateFil
   /** The release and the digests of all that goes back, as the restore found them. */
   from: string | null;
   found: Readonly<Record<string, readonly (string | null)[]>>;
+  /** The staged inbox can differ from the backup after retention and notice reconciliation. */
+  preparedInbox?: Readonly<{ live: string; sha256: string }>;
   /** The tasks and variables that go back. */
   settings: readonly string[];
   lines: readonly string[];
@@ -548,14 +550,15 @@ const savedDigest = (set: SavedSet, live: string, folder: string): string | unde
 };
 
 /** The files that are neither as the stopped restore found them nor as it puts them back: somebody else was here since. */
-function changedSinceStop(set: SavedSet, { back, extra, found }: Pick<Plan, "back" | "extra" | "found">, folder: string): string[] {
+function changedSinceStop(set: SavedSet, { back, extra, found, preparedInbox }: Pick<Plan, "back" | "extra" | "found" | "preparedInbox">, folder: string): string[] {
   const moves = new Map(planned([...back, ...extra]).map(({ live, entry }) => [live, entry]));
   return Object.entries(found).filter(([live, before]) => {
     if (moves.get(live)?.restoreMissingOnly === true) return false;
     // Only a file that this restore moves can be missing because of the stop.
     if (!moves.has(live) && before[0] !== null && !existsSync(live)) return true;
     const saved = savedDigest(set, live, folder);
-    return digests(live).some((now, part) => now !== null && now !== before[part] && !(part === 0 && now === saved));
+    const prepared = preparedInbox?.live === live ? preparedInbox.sha256 : undefined;
+    return digests(live).some((now, part) => now !== null && now !== before[part] && !(part === 0 && (now === saved || now === prepared)));
   }).map(([live]) => live);
 }
 
@@ -643,7 +646,10 @@ async function planOver(set: SavedSet, folder: string, host: Host, stopped: Plan
   lines.push(...[...since].filter((live) => !moved.has(live)).map((live) => `${live} came after the save. It stays.`));
   const fresh = (files: readonly StateFile[]): StateFile[] => files.filter(({ live }) => !before.has(live) && !named.has(live));
   lines.push(...movedLines({ back: fresh(all.back), extra: fresh(all.extra), inPlace: fresh(all.inPlace) }, now.settings.filter((name) => !earlier.settings.includes(name))), ...now.notes);
-  return { ...planFor(set, host.system, all, now.tasks, both(earlier.settings, now.settings), lines), kept: Object.fromEntries(kept), step: "begun" };
+  const preparedInbox = earlier.preparedInbox;
+  return { ...planFor(set, host.system, all, now.tasks, both(earlier.settings, now.settings), lines),
+    ...(preparedInbox !== undefined && !changed.has(preparedInbox.live) ? { preparedInbox } : {}),
+    kept: Object.fromEntries(kept), step: "begun" };
 }
 
 /** Names every program of Cairn's tasks that still runs and could write what goes back. Agents live in Herdr's. */
@@ -729,15 +735,56 @@ async function prepareInboxRestore(inbox: StateFile, kept: string | undefined): 
   else await withLiveStore(prior, "", database => prepareRestoredInbox(staged, database));
 }
 
-async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<readonly string[]> {
+function matchesPreparedInbox(path: string, expected: string | undefined): boolean {
+  return expected !== undefined && existsSync(path) && sha256(path) === expected
+    && SIDE_SUFFIXES.every(side => !existsSync(path + side));
+}
+
+function installedPreparedInbox(live: string, expected: string | undefined): boolean {
+  return matchesPreparedInbox(live, expected) && !existsSync(stagedPath({ livePath: live }));
+}
+
+async function recordPreparedInbox(inbox: StateFile, plan: Plan, folder: string): Promise<Plan> {
+  const target = stagedPath({ livePath: inbox.live });
+  await prepareInboxRestore(inbox, plan.kept?.[inbox.live]);
+  return savePlan(folder, { ...plan, preparedInbox: { live: inbox.live, sha256: sha256(target) } });
+}
+
+function inboxAlreadyPrepared(live: string, plan: Plan): boolean {
+  if (plan.preparedInbox?.live !== live) return false;
+  const { sha256: expected } = plan.preparedInbox;
+  return matchesPreparedInbox(stagedPath({ livePath: live }), expected) || installedPreparedInbox(live, expected);
+}
+
+function clearStagedInboxSideFiles(inbox: StateFile | undefined): void {
+  if (inbox === undefined) return;
+  const target = stagedPath({ livePath: inbox.live });
+  for (const side of SIDE_SUFFIXES) rmSync(target + side, { force: true });
+}
+
+async function restoreInPlace(files: readonly StateFile[], folder: string, kept: Plan["kept"]): Promise<void> {
+  for (const file of files) {
+    const { live, saved } = file, own = kept?.[live];
+    if (own !== undefined) await copyBeside(file, own);
+    // The same file, whose identity its users have pinned.
+    const source = new DatabaseSync(join(folder, saved), { readOnly: true });
+    try { await backup(source, live); } finally { source.close(); }
+  }
+}
+
+async function putBack(set: SavedSet, plan: Plan, folder: string, { system, output, renamer = nodeRevocationStateFilesystem }: Host): Promise<Plan> {
   const back = planned(plan.back).filter((file) => !isCommand(file)), extra = planned(plan.extra).filter((file) => !isCommand(file));
   picturesSince(set, plan.kept ?? {}).forEach(linkOrCopy);
-  for (const file of back) await stage(file, folder);
-  const inbox = back.find(file => file.entry.name === "director-inbox");
-  if (inbox !== undefined) await prepareInboxRestore(inbox, plan.kept?.[inbox.live]);
+  const needsStaging = back.filter(file => !inboxAlreadyPrepared(file.live, plan));
+  const inbox = needsStaging.find(file => file.entry.name === "director-inbox");
+  clearStagedInboxSideFiles(inbox);
+  for (const file of needsStaging) await stage(file, folder);
+  const staged = inbox === undefined ? plan : await recordPreparedInbox(inbox, plan, folder);
+  const prepared = staged.preparedInbox;
   const kept: StateFile[] = [];
   // Aside first, because a program that runs can be moved but not replaced. Nothing is undone after a stop: the next run goes on.
   for (const file of [...back, ...extra]) {
+    if (file.live === prepared?.live && installedPreparedInbox(file.live, prepared.sha256)) continue;
     if (file.entry.restoreMissingOnly === true) {
       if (back.includes(file) && !putMissingFile(file.live, output)) kept.push(file);
       continue;
@@ -745,16 +792,10 @@ async function putBack(set: SavedSet, plan: Plan, folder: string, { system, outp
     await moveAside(file.live, plan.kept?.[file.live], renamer);
     if (back.includes(file)) await renamer.renameTemporaryDocument(stagedPath({ livePath: file.live }), file.live);
   }
-  for (const file of planned(plan.inPlace)) {
-    const { live, saved } = file, own = plan.kept?.[live];
-    if (own !== undefined) await copyBeside(file, own);
-    // The same file, whose identity its users have pinned.
-    const source = new DatabaseSync(join(folder, saved), { readOnly: true });
-    try { await backup(source, live); } finally { source.close(); }
-  }
+  await restoreInPlace(planned(plan.inPlace), folder, plan.kept);
   if (system !== undefined) await putSettingsBack(set, system);
   for (const { live } of [...back, ...extra]) for (const side of ["", ...SIDE_SUFFIXES]) removeLeftover(`${live}${side}${ORIGINAL_SUFFIX}`, output);
-  return kept.length > 0 ? missingOnlyLines(plan, kept) : plan.lines;
+  return { ...staged, lines: kept.length > 0 ? missingOnlyLines(plan, kept) : plan.lines };
 }
 
 /** Last, and `cairn.mjs` last of all: the old release's command may not know this restore. Each is replaced in one step, so `cairn` always starts. */
@@ -849,9 +890,9 @@ export async function restoreHostState(host: Host, folder: string, replaceChange
       tasks = "may be off";
       await system?.putTasks({}, plan.tasks.gone, plan.tasks.off);
       tasks = "are off";
-      await savePlan(folder, { ...plan, step: "begun" });
-      const lines = await putBack(set, plan, folder, host);
-      return finish(await savePlan(folder, { ...plan, lines, step: "files" }), set);
+      const begun = await savePlan(folder, { ...plan, step: "begun" });
+      const restored = await putBack(set, begun, folder, host);
+      return finish(await savePlan(folder, { ...restored, step: "files" }), set);
     });
   };
   let code = 1;

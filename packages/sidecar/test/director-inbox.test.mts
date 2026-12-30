@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFileSync, writeFileSync } from "node:fs";
+import fs, { readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -408,12 +409,11 @@ void test("open and unread caps refuse new posts while leaving existing entries 
   const first = posts[0]!;
   assert.equal((await request(first, "entry")).entry.id, first.id);
   for (const { id } of posts) await request({ action: "escalate", id }, "entry", member);
-  for (let index = 0; index < 128; index++) await request(report(), "entry");
-  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Too many unread entries" });
+  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Inbox box is full" });
   const open = await request({ action: "read" }, "unread", member);
   assert.equal(open.entries[0]?.id, first.id);
   await request({ action: "ack", id: first.id }, "entry", member);
-  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Too many open entries" });
+  await request(report(), "entry");
 });
 
 const boundDirector = (cairnId: string, session = "session-director") =>
@@ -957,12 +957,71 @@ void test("alias bindings cannot join distinct Cairn IDs across old sessions", a
   const first = cairnDirector(randomUUID()), second = cairnDirector(randomUUID());
   assert.deepEqual(inbox.bindAlias({ ref: first, provenAlias: director }), { kind: "bound" });
   database().exec("CREATE TRIGGER reject_alias BEFORE INSERT ON aliases BEGIN SELECT raise(ABORT, 'attempted alias write'); END");
-  assert.deepEqual(inbox.bindAlias({ ref: second, provenAlias: director }), { kind: "error", code: "unavailable",
+  assert.deepEqual(inbox.bindAlias({ ref: second, provenAlias: director }), { kind: "error", code: "conflict",
     detail: "Inbox aliases join distinct Cairn IDs" });
   database().exec("DROP TRIGGER reject_alias");
   assert.deepEqual(inbox.holds(first, second), { kind: "ownership", same: false });
   database().prepare("INSERT INTO aliases VALUES (?, ?)").run(fleetParentRefKey(fleetParentRefFromWire(second)), fleetParentRefKey(fleetParentRefFromWire(director)));
-  assert.equal(inbox.read({ ref: first }, "lanes").kind, "error");
+  assert.deepEqual(inbox.holds(first, director), { kind: "ownership", same: false });
+});
+
+void test("a resumed director can read and post under a new Cairn ID on a previously bound session", { timeout }, async context => {
+  const { request, memberFeed, failures, postResetNotice, hostInbox } = await fixture(context);
+  const previous = cairnDirector(randomUUID());
+  const resumed = cairnDirector(randomUUID());
+  memberFeed.emit(agentList([boundDirector(previous.value), rawAgent("other")]));
+  const oldPost = report();
+  await request(oldPost, "entry");
+  memberFeed.emit(agentList([boundDirector(resumed.value), rawAgent("other")]));
+  const ownPost = report();
+  await request(ownPost, "entry");
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [ownPost.id]);
+  assert.equal((await request({ action: "ack", id: oldPost.id }, "error", member)).code, "not-found");
+  assert.equal((await request({ action: "ack", id: ownPost.id }, "entry", member)).entry.acknowledgedAt, now);
+  assert.equal(postResetNotice("new-director-reset", "Reset seen"), true);
+  assert.deepEqual(hostInbox().holds(previous, resumed), { kind: "ownership", same: false });
+  assert.match(String(failures.at(-1)), /distinct Cairn IDs/u);
+});
+
+void test("a version zero double binding leaves each Cairn inbox readable without crossing the shared session", { timeout }, async context => {
+  const oldRef = cairnDirector(randomUUID()), newRef = cairnDirector(randomUUID());
+  const safeSession = { ...director, value: JSON.stringify(["claude", "earlier-safe-session"]) };
+  const oldPost = report(), newPost = report(), sharedPost = report(), safePost = report();
+  const key = (ref: typeof director | typeof oldRef) => fleetParentRefKey(fleetParentRefFromWire(ref));
+  const { request, memberFeed, failures } = await fixture(context, path => {
+    const database = new DatabaseSync(path);
+    try {
+      database.exec(readFileSync(new URL("./stores/director-inbox-v0.sql", import.meta.url), "utf8"));
+      for (const [ref, alias] of [[oldRef, director], [director, newRef], [newRef, safeSession]] as const) {
+        database.prepare("INSERT INTO aliases VALUES (?, ?)").run(key(ref), key(alias));
+      }
+      for (const [ref, post] of [[oldRef, oldPost], [newRef, newPost], [director, sharedPost], [safeSession, safePost]] as const) {
+        database.prepare("INSERT INTO entries (id, director, ask_key, record) VALUES (?, ?, ?, ?)")
+          .run(post.id, key(ref), randomUUID(), JSON.stringify({ id: post.id, director: ref, sender, body: post.body, postedAt: now, acknowledgedAt: null, askId: null }));
+      }
+    } finally { database.close(); }
+  });
+  memberFeed.emit(agentList([boundDirector(newRef.value), rawAgent("other")]));
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [newPost.id, safePost.id]);
+  const after = report();
+  await request(after, "entry");
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [after.id, newPost.id, safePost.id]);
+  memberFeed.emit(agentList([boundDirector(oldRef.value), rawAgent("other")]));
+  assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [oldPost.id]);
+  assert.match(String(failures.at(-1)), /distinct Cairn IDs/u);
+});
+
+void test("inbox creation publishes the staged database when hard links are unavailable", async context => {
+  const { path } = await hostFixture(context);
+  const link = context.mock.method(fs, "linkSync", () => {
+    throw Object.assign(new Error("Hard links unavailable"), { code: "ENOTSUP" });
+  });
+  syncBuiltinESMExports();
+  try { openInbox(path).close(); }
+  finally { link.mock.restore(); syncBuiltinESMExports(); }
+  const db = openInbox(path);
+  try { assert.equal(db.prepare("PRAGMA quick_check").get()?.quick_check, "ok"); }
+  finally { db.close(); }
 });
 
 void test("equal turn completions keep the earliest pending notice and stay closed after acknowledgement", async context => {
@@ -993,6 +1052,7 @@ void test("unread legacy entries count toward the orchestrators box limit", { ti
   for (let index = 1; index < HOST_INBOX_LIMITS.boxEntries; index++) storedId(inbox.send(owner, sendRequest(), peerMail));
   const overflow = sendRequest();
   assert.deepEqual(inbox.send(owner, overflow, peerMail), { kind: "error", code: "inbox-full", detail: "Inbox box is full" });
+  assert.deepEqual(await request(report(), "error"), { kind: "error", code: "inbox-full", detail: "Inbox box is full" });
   await request({ action: "ack", id: legacy.id }, "entry", member);
   assert.equal(inbox.send(owner, overflow, peerMail).kind, "committed");
 });
@@ -1013,8 +1073,8 @@ void test("retention keeps legacy post IDs and a cleanup failure leaves reads av
     assert.deepEqual((await request({ action: "read" }, "unread", member)).entries.map(entry => entry.id), [waiting.id]);
     assert.match(String(failures.at(-1)), /cleanup failed/u);
     control.exec("DROP TRIGGER fail_purge");
-    assert.equal(hostInbox().purge().kind, "purged");
     assert.deepEqual(await request(post, "entry"), acknowledged);
+    assert.equal(control.prepare("SELECT id FROM inbox_entries WHERE id = ?").get(stored), undefined);
   } finally { control.close(); }
 });
 
