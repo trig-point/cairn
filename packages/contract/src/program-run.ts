@@ -54,6 +54,23 @@ export async function readProgramRun(run: string, environment: ConfigEnvironment
 
 const moveJournalSchema = z.custom<ProgramRun>(value => isRunJournal(value) && isMoveJournal(value), "Not a journal of a move");
 
+const roleMoveDecisionSchema = z.strictObject({ id: z.string().min(1), startedAt: z.iso.datetime(), action: z.enum(["go-back", "end-wait"]) });
+export type RoleMoveDecision = z.infer<typeof roleMoveDecisionSchema>["action"];
+export const OPERATOR_GO_BACK_REASON = "The operator asked to go back.";
+const decisionPath = (environment: ConfigEnvironment) => join(dirname(resolveProgramRunPath(ROLE_MOVE_RUN, environment)), "role-move-decision.json");
+
+export async function readRoleMoveDecision({ id, startedAt }: Pick<ProgramRun, "id" | "startedAt">, environment: ConfigEnvironment): Promise<RoleMoveDecision | undefined> {
+  const saved = await readHostFile(decisionPath(environment), roleMoveDecisionSchema);
+  return saved?.id === id && saved.startedAt === startedAt ? saved.action : undefined;
+}
+
+export async function saveRoleMoveDecision({ id, startedAt }: Pick<ProgramRun, "id" | "startedAt">, action: RoleMoveDecision,
+  environment: ConfigEnvironment, operations?: ConfigWriteOperations): Promise<void> {
+  await writeConfigFileAtomically(decisionPath(environment), `${JSON.stringify({ id, startedAt, action })}\n`, { replaceExisting: true, flushFolder: true }, operations);
+}
+
+export const removeRoleMoveDecision = (environment: ConfigEnvironment): Promise<boolean> => removeHostFile(decisionPath(environment));
+
 async function readMoveJournal(path: string): Promise<ProgramRunReading> {
   try {
     const run = await readHostFile(path, moveJournalSchema);

@@ -7,14 +7,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
-import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
+import { HOST_MOVE_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
-import { readRecordEntries, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
+import { readGatewayMoveRefusal, readHostStanding, readRecordEntries, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { endMoveByHand, openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import {
-  continueRoleMove, createLaunchdServiceManager, localRecordCopy, resolveRoleMoveLockPath,
+  continueRoleMove, createLaunchdServiceManager, localRecordCopy, MachineNotReached, resolveRoleMoveLockPath,
   ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps,
-  runRoleMove, tryTakeRunLock, type MoveEntry, type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry,
+  runRoleMove, tryTakeRunLock, waitForYesStep, type MoveEntry, type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry,
   type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceResult,
   type ServiceTarget,
 } from "@cairn/host-service";
@@ -52,6 +52,199 @@ async function machine(context: TestContext) {
   const programSeen = (secondsAgo: number) => utimes(journal, new Date(at(secondsAgo)), new Date(at(secondsAgo)));
   return { environment, run, lines, warnings, command, journal, plan, yes, exchange, left, programSeen };
 }
+
+void test("go-back accepts a request while the move program owns the run lock", async (context) => {
+  const { command, environment, lines, warnings, left, run } = await machine(context);
+  const { promise: waiting, resolve: checked } = Promise.withResolvers<void>();
+  const { promise: goOn, resolve: resume } = Promise.withResolvers<void>();
+  let waited = false;
+  await removeMoveYes(environment);
+  const copy = localRecordCopy("host", environment);
+  const parts: RoleMoveParts = {
+    copies: { host: copy, old: copy, new: copy }, reference: MOVE,
+    entry: async () => { assert.fail("approval never arrived"); },
+    prepare: [waitForYesStep({
+      draft: async () => PLAN, keep: () => PLAN, digest: movePlanDigest, readShown: () => readHostMove(environment),
+      saveShown: (shown) => writeHostMove(shown, environment), readYes: () => readMoveYes(environment),
+      removeYes: () => removeMoveYes(environment), removeShown: () => removeHostMove(environment),
+    }, () => undefined, { now: () => NOW, wait: () => {
+      if (waited) return Promise.reject(new Error("The worker waited again after go-back."));
+      waited = true;
+      checked();
+      return goOn;
+    } })],
+    isOldRunning: async () => true, startOldAgain: async () => { assert.fail("old is already running"); }, move: [], start: [],
+    isOldGivenUp: async () => false, forgetPlan: async () => undefined, report: (line) => { lines.push(line); },
+  };
+  await saveProgramRun({ ...run, steps: roleMoveSteps(parts).map(({ name }) => step(name, "waiting")) }, environment);
+  const worker = runRoleMove({ request: { role: MOVE.role, number: MOVE.number, targetMachine: MOVE.machine }, target: roleMoveServiceTarget("darwin"),
+    manager: { removeSelf: async () => ({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) }, steps: { gateways: () => parts }, environment });
+  try {
+    await Promise.race([waiting, worker.then((result) => assert.fail(`Worker exited before waiting: ${result.outcome}`))]);
+    const exit = await command("go-back");
+    assert.equal(exit, 0, warnings.join("\n"));
+    assert.match(lines.at(-1)!, /gateways-7.*cairn role-move status/u);
+    assert.deepEqual(left(), [true, true, false]);
+  } finally {
+    resume();
+    await worker;
+  }
+  assert.deepEqual(await worker, { outcome: "went-back", removed: true });
+  assert.deepEqual(left(), [true, false, false]);
+  const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(reading.kind, "run");
+  assert.equal(reading.run.reason, "The operator asked to go back.");
+});
+
+void test("go-back refuses once the host record says started and tells the operator to continue", async (context) => {
+  const { command, environment, run, warnings } = await machine(context);
+  await recordOpenMove(MOVE, environment);
+  await recordMoveOutcome(MOVE, "started", environment);
+  assert.equal(await command("go-back"), 1);
+  assert.match(warnings.at(-1)!, /started.*continue.*cairn role-move status/iu);
+  assert.deepEqual(await readProgramRun(ROLE_MOVE_RUN, environment), { kind: "run", run });
+});
+
+void test("end-wait requires the current move number and the final record step", async (context) => {
+  const { command, environment, run, warnings } = await machine(context);
+  assert.equal(await command("end-wait"), 64);
+  assert.match(warnings.at(-1)!, /cairn role-move end-wait <move>.*cairn role-move status/u);
+  assert.equal(await command("end-wait", "gateways-0"), 64);
+  assert.equal(await command("end-wait", "gateways-6"), 1);
+  assert.match(warnings.at(-1)!, /gateways-6.*gateways-7.*cairn role-move status/u);
+  assert.equal(await command("end-wait", "gateways-7"), 1);
+  assert.match(warnings.at(-1)!, /final records.*cairn role-move status/u);
+  assert.deepEqual(await readProgramRun(ROLE_MOVE_RUN, environment), { kind: "run", run });
+});
+
+async function operatorMove(context: TestContext, role: MoveReference["role"], beforeNewRead?: (environment: { HOME: string }) => Promise<void>) {
+  const { environment, command, warnings, lines, run } = await machine(context);
+  const oldHome = role === "host" ? environment : { HOME: join(environment.HOME, "old") };
+  const newHome = { HOME: join(environment.HOME, "new") };
+  const entry: MoveEntry = { ...MOVE, role, at: at(50) };
+  const id = `${role}-${String(entry.number)}`;
+  const writes: string[] = [];
+  const running = new Set<string>();
+  const state = { offline: "", failHostBack: false };
+  const start = (side: string) => {
+    assert.equal(running.size, 0);
+    running.add(side);
+    writes.push(`start ${side}`);
+  };
+  const copy = (name: string, home: { HOME: string }) => {
+    const record = localRecordCopy(name, home);
+    return {
+      ...record,
+      read: async () => {
+        if (name === "new") await beforeNewRead?.(environment);
+        if (state.offline === name) throw new MachineNotReached("no answer");
+        return record.read();
+      },
+      async save(entries: readonly HostRecordEntry[], reference: MoveReference) {
+        const outcome = entries.find((one) => one.number === entry.number && one.role === role)?.outcome;
+        if (state.failHostBack && name === "host" && outcome === "went-back") throw new Error("host write failed");
+        const before = (await record.read()).at(-1)?.outcome;
+        await record.save(entries, reference);
+        if (before !== outcome) writes.push(`${name} ${outcome}`);
+      },
+    };
+  };
+  const host = copy(role === "host" ? "old" : "host", environment);
+  const old = role === "host" ? host : copy("old", oldHome);
+  const next = copy("new", newHome);
+  for (const home of new Set([environment, oldHome, newHome])) await recordOpenMove(entry, home);
+  const parts: RoleMoveParts = {
+    copies: { host, old, new: next }, reference: entry, entry: () => Promise.resolve(entry), prepare: [], move: [],
+    isOldRunning: () => Promise.resolve(running.has("old")), startOldAgain: async () => { start("old"); },
+    start: [{ name: "start-new", isDone: () => Promise.resolve(running.has("new")), run: async () => { start("new"); }, undo: async () => { assert.fail("new start must not be undone"); } }],
+    isOldGivenUp: () => Promise.resolve(false), forgetPlan: () => Promise.resolve(), report: (line) => { lines.push(line); },
+  };
+  await saveProgramRun({ ...run, id, steps: roleMoveSteps(parts).map(({ name }) => step(name, ["check-host-installs", "start-old-again", "open", "check-installs"].includes(name) ? "finished" : "waiting")) }, environment);
+  const tick = () => runRoleMove({ request: { role, number: entry.number, targetMachine: entry.machine }, target: roleMoveServiceTarget("darwin"),
+    manager: { removeSelf: async () => ({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) }, steps: { [role]: () => parts }, environment });
+  return { command, warnings, lines, tick, state, writes, running, environment, oldHome, newHome };
+}
+
+void test("go-back confirms new, host and old in order before restarting old, even after an interrupted write", async (context) => {
+  const { command, warnings, tick, state, writes, running, oldHome, newHome } = await operatorMove(context, "gateways");
+  assert.equal(await command("go-back"), 0, warnings.join("\n"));
+  state.offline = "new";
+  assert.equal((await tick()).outcome, "again");
+  assert.deepEqual(writes, []);
+  state.offline = "";
+  state.failHostBack = true;
+  assert.equal((await tick()).outcome, "again");
+  assert.deepEqual(writes, ["new went-back"]);
+  assert.deepEqual([...running], []);
+  state.failHostBack = false;
+  assert.equal((await tick()).outcome, "went-back");
+  assert.deepEqual(writes, ["new went-back", "host went-back", "old went-back", "start old"]);
+  assert.equal(await readGatewayMoveRefusal(oldHome, "old"), undefined);
+  assert.match((await readGatewayMoveRefusal(newHome, "new"))!, /old runs/u);
+});
+
+void test("a go-back accepted during the switch checks prevents the host from writing started", async (context) => {
+  const { promise: checking, resolve: checked } = Promise.withResolvers<void>();
+  const { promise: proceed, resolve: resume } = Promise.withResolvers<void>();
+  const { command, warnings, tick, writes } = await operatorMove(context, "gateways", async (environment) => {
+    const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+    if (reading.kind === "run" && reading.run.direction === "forward" && reading.run.steps.some(({ name, state }) => name === "started" && state === "begun")) {
+      checked();
+      await proceed;
+    }
+  });
+  const worker = tick();
+  try {
+    await Promise.race([checking, worker.then((result) => assert.fail(`Worker exited before checking the switch: ${result.outcome}`))]);
+    assert.equal(await command("go-back"), 0, warnings.join("\n"));
+  } finally {
+    resume();
+    await worker;
+  }
+  assert.equal((await worker).outcome, "went-back");
+  assert.deepEqual(writes, ["new went-back", "host went-back", "old went-back", "start old"]);
+});
+
+void test("end-wait completes the move and keeps an unreachable gateway machine at open", async (context) => {
+  const { command, warnings, lines, tick, state, writes, running, environment, oldHome, newHome } = await operatorMove(context, "gateways");
+  const worker = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(worker.kind, "run");
+  await recordMoveOutcome(MOVE, "started", environment);
+  await saveProgramRun({ ...worker.run, steps: worker.run.steps.map((item) => item.name === "started" ? { ...item, state: "finished" } : item) }, environment);
+  state.offline = "old";
+  assert.equal((await tick()).outcome, "again");
+  assert.equal(await command("status"), 0);
+  assert.ok(lines.includes("If old is gone, run cairn role-move end-wait gateways-7."), lines.join("\n"));
+  assert.equal(await command("end-wait", "gateways-6"), 1);
+  assert.match(warnings.at(-1)!, /gateways-6.*gateways-7.*cairn role-move status/u);
+  assert.equal((await tick()).outcome, "again");
+  assert.equal(await command("end-wait", "gateways-7"), 0, warnings.join("\n"));
+  assert.equal((await tick()).outcome, "completed");
+  assert.deepEqual([...running], ["new"]);
+  assert.equal((await readRecordEntries(oldHome)).at(-1)?.outcome, "open");
+  assert.match((await readGatewayMoveRefusal(oldHome, "old"))!, /moving/u);
+  assert.equal(await readGatewayMoveRefusal(newHome, "new"), undefined);
+  assert.deepEqual(writes, ["new started", "start new", "host done", "new done"]);
+});
+
+void test("end-wait closes the old host's own record and still finishes the new host's record first", async (context) => {
+  const { command, warnings, tick, writes, running, environment, oldHome, newHome, state } = await operatorMove(context, "host");
+  const reading = await readProgramRun(ROLE_MOVE_RUN, environment);
+  assert.equal(reading.kind, "run");
+  await recordMoveOutcome({ ...MOVE, role: "host" }, "started", oldHome);
+  await recordMoveOutcome({ ...MOVE, role: "host" }, "started", newHome);
+  running.add("new");
+  await saveProgramRun({ ...reading.run, steps: reading.run.steps.map((item) => ({ ...item, state: item.name === "forget-plan" ? "waiting" : item.name === "done" ? "begun" : "finished" })) }, environment);
+  assert.equal(await command("end-wait", "host-7"), 0, warnings.join("\n"));
+  state.offline = "new";
+  assert.equal((await tick()).outcome, "again");
+  assert.equal((await readRecordEntries(oldHome)).at(-1)?.outcome, "started");
+  state.offline = "";
+  assert.equal((await tick()).outcome, "completed");
+  assert.deepEqual(writes, ["new done", "old done"]);
+  assert.equal((await readHostStanding(oldHome, "old")).kind, "other-machine");
+  assert.equal((await readHostStanding(newHome, "new")).kind, "host");
+});
 
 void test("role-move status names the step, what comes next and the reason, and an unreadable journal is no \"none\"", async (context) => {
   const { environment, run, lines, warnings, command, journal, programSeen } = await machine(context);

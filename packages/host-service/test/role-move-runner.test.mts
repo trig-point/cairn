@@ -6,7 +6,7 @@ import test, { type TestContext } from "node:test";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
-import { openProgramRun, programRunProgress, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
+import { openProgramRun, programRunProgress, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, saveRoleMoveDecision } from "@cairn/contract/program-run";
 import {
   DEFAULT_ROLE_MOVE_STEPS, localRecordCopy, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME,
   ROLE_MOVE_START_COMMAND, roleMoveId, roleMoveServiceTarget, roleMoveSteps, runRoleMove, tryTakeRunLock,
@@ -57,6 +57,19 @@ function fakeParts(request: RoleMoveRequest, environment: { HOME: string }, opti
     report: () => undefined,
   };
 }
+
+void test("a decision saved for an earlier journal cannot turn back a later run with the same number", async (context) => {
+  const { environment, report } = await fixture(context);
+  const request: RoleMoveRequest = { role: "gateways", targetMachine: "next", number: 1 };
+  const parts = fakeParts(request, environment);
+  const opened = await openProgramRun({ run: ROLE_MOVE_RUN, id: roleMoveId(request), steps: roleMoveSteps(parts).map(({ name }) => name) }, environment);
+  await saveRoleMoveDecision({ ...opened, startedAt: "2026-12-28T12:00:00.000Z" }, "go-back", environment);
+  const result = await runRoleMove({
+    request, target, environment, report, clock: fastClock, steps: { gateways: () => parts },
+    manager: { removeSelf: async () => ({ outcome: "removed", name: ROLE_MOVE_SERVICE_NAME, definitionPath: "unused" }) },
+  });
+  assert.deepEqual(result, { outcome: "completed", removed: true });
+});
 
 void test("runRoleMove holds the run lock across self-removal so a concurrent start gets busy", async (context) => {
   const { environment, report } = await fixture(context);

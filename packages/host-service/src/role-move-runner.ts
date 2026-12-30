@@ -2,7 +2,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import type { MoveReference } from "@cairn/contract/host-record";
-import { programRunProgress, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun } from "@cairn/contract/program-run";
+import { OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, turnProgramRunBack } from "@cairn/contract/program-run";
 import { continueRoleMove, type RoleMoveParts } from "./move-record.ts";
 import { resolveRoleMoveLockPath } from "./role-move-service.ts";
 import { describeLockRefusal, protectInstallLock, tryTakeRunLock, type LockAttempt } from "./run-lock.ts";
@@ -13,7 +13,7 @@ export const ROLE_MOVE_RUN_COMMAND = "cairn role-move run";
 
 /** How long a tick waits if `cairn role-move start` still holds the lock right after registration. */
 const START_HANDOFF_WAIT_MILLISECONDS = 5_000;
-const START_HANDOFF_POLL_MILLISECONDS = 100;
+const MOVE_LOCK_POLL_MILLISECONDS = 100;
 
 export type RoleMoveRequest = Readonly<{
   role: MoveReference["role"];
@@ -59,12 +59,31 @@ export type RoleMoveRunOptions = Readonly<{
 
 async function takeRunnerLock(lockPath: string, clock: RetryClock): Promise<LockAttempt> {
   const signal = new AbortController().signal;
-  for (let waited = 0; ; waited += START_HANDOFF_POLL_MILLISECONDS) {
+  for (let waited = 0; ; waited += MOVE_LOCK_POLL_MILLISECONDS) {
     const attempt = await tryTakeRunLock(lockPath, ROLE_MOVE_RUN_COMMAND);
     if (attempt.kind !== "busy" || attempt.holder?.command !== ROLE_MOVE_START_COMMAND || waited >= START_HANDOFF_WAIT_MILLISECONDS) {
       return attempt;
     }
-    await clock.wait(START_HANDOFF_POLL_MILLISECONDS, signal);
+    await clock.wait(MOVE_LOCK_POLL_MILLISECONDS, signal);
+  }
+}
+
+async function underDecisionLock<Value>(environment: ConfigEnvironment, clock: RetryClock, work: () => Promise<Value>): Promise<Value> {
+  const path = resolveRoleMoveLockPath(environment, "decision");
+  const signal = new AbortController().signal;
+  for (;;) {
+    const held = await tryTakeRunLock(path, ROLE_MOVE_RUN_COMMAND);
+    if (held.kind === "busy") {
+      await clock.wait(MOVE_LOCK_POLL_MILLISECONDS, signal);
+      continue;
+    }
+    if (held.kind !== "held") throw new Error(`Can't lock the move decision: ${held.message}.`);
+    try {
+      await protectInstallLock(path);
+      return await work();
+    } finally {
+      held.lock.release();
+    }
   }
 }
 
@@ -182,7 +201,19 @@ export async function runRoleMove(options: RoleMoveRunOptions): Promise<RoleMove
     let result: Awaited<ReturnType<typeof continueRoleMove>>;
     try {
       const parts = await factory(request, { environment, report });
-      result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock });
+      const readDecision = () => readRoleMoveDecision(reading.run, environment);
+      const decision = () => underDecisionLock(environment, clock, readDecision);
+      if (reading.run.direction === "forward" && await decision() === "go-back") {
+        const current = (await parts.copies.host.read()).find((entry) => roleMoveId(entry) === expectedId);
+        if (current?.outcome !== "started" && current?.outcome !== "done") {
+          await turnProgramRunBack(ROLE_MOVE_RUN, OPERATOR_GO_BACK_REASON, reading.run.steps, environment, operations);
+        }
+      }
+      const commitSwitch = (write: () => Promise<void>) => underDecisionLock(environment, clock, async () => {
+        if (await readDecision() === "go-back") throw new Error(OPERATOR_GO_BACK_REASON);
+        await write();
+      });
+      result = await continueRoleMove(parts, { environment, ...(operations === undefined ? {} : { operations }), clock }, { environment, decision, commitSwitch });
     } catch (error) {
       const message = (error instanceof Error ? error.message : String(error)) || "unknown error";
       await recordRunnerFailure(expectedId, message, environment, operations, report);
