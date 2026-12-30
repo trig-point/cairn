@@ -422,7 +422,7 @@ void test("Windows host service specs reuse the plane, default herdr and connect
     await writeFile(join(root, "codex.exe"), "fake native executable");
     const resolveCli = (command: string) => Promise.resolve({ found: true as const, command, directory: root });
     const context = { docker: ABSENT_DOCKER, resolveCli, environment, platform: "win32" as const, repositoryRoot: "C:\\release", runningNodeVersion: "v22.23.4", nodeProgram: "C:\\node\\node.exe", servicePrefix: "cairn.", releaseDigest: () => "a".repeat(64), connectorDigest: () => "b".repeat(64) };
-    const services = await requiredHostServices(config, configText, undefined, resolveHostInstallPaths(environment, "host"), context, "C:\\tools\\cloudflared.exe", "C:\\tools\\herdr.exe", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
+    const services = await requiredHostServices(config, configText, undefined, resolveHostInstallPaths(environment, "host"), context, "C:\\tools\\herdr.exe", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
     assert.deepEqual(problems, []);
     assert.deepEqual(services.map((entry) => entry.spec.target), ["sidecar", "herdr", "connector"].map((name) => ({ kind: "windows-task", taskName: `cairn.${name}` })));
     assert.equal(services[0]!.spec.arguments[0], "C:\\release\\packages\\sidecar\\dist\\bin.js");
@@ -442,7 +442,7 @@ void test("Windows host service specs reuse the plane, default herdr and connect
     assert.equal(await planHostConfig(request, context, paths, problems), undefined);
     assert.match(problems.at(-1)!, /remove daemon.session/u);
     assert.deepEqual(await treeBytes(root), before);
-    const tunneled = await requiredHostServices(config, configText, "tunnel bytes", resolveHostInstallPaths(environment, "host"), context, "C:\\tools\\cloudflared.exe", "C:\\tools\\herdr.exe", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
+    const tunneled = await requiredHostServices(config, configText, { text: "tunnel bytes", program: "C:\\tools\\cloudflared.exe" }, resolveHostInstallPaths(environment, "host"), context, "C:\\tools\\herdr.exe", problems, { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null });
     assert.deepEqual(tunneled.at(-1)!.spec.target, { kind: "windows-task", taskName: "cairn.tunnel" });
     assert.equal(tunneled.at(-1)!.spec.program, "C:\\tools\\cloudflared.exe");
   } finally { await rm(root, { recursive: true, force: true }); }

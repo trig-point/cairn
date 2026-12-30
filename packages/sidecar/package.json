@@ -38,6 +38,7 @@
     "@cairn/corpus-core": "workspace:*",
     "@cairn/herdr-client": "workspace:*",
     "@cairn/host-service": "workspace:*",
+    "@simplewebauthn/server": "14.2.1",
     "jose": "6.2.12",
     "ws": "8.21.3",
     "@cairn/fleet-settings": "workspace:*"
@@ -45,6 +46,7 @@
   "devDependencies": {
     "@cairn/review-store": "workspace:*",
     "@types/ws": "8.18.1",
-    "fast-check": "4.8.0"
+    "fast-check": "4.8.0",
+    "playwright": "1.61.0"
   }
 }

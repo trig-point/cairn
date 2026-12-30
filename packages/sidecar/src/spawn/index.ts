@@ -1,7 +1,7 @@
 import { paidCodexModelAnswer, PAID_MODELS_UNREAD } from "../paid-codex-model.ts";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
 import { Deadline } from "@cairn/herdr-client";
-import { GEMINI_GATEWAY_REFUSALS, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
 import type { ReadinessStartStore, RecordedStart, StartFacts, StartJudgmentAnswer, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
@@ -2629,6 +2629,7 @@ export class SpawnHandler {
     const reply = this.errorMessage(message, "spawn-failed", closeOutcome.kind === "closed"
       ? sentence : `${sentence.replace(/\.?$/u, ".")} ${describeCloseFailure(createdPane.paneId, closeOutcome, this.#daemonCallTimeoutMs)}`,
       dispatch, undefined, { action: "agent.start", close: closeOutcome });
+    if (closeOutcome.kind === "closed" && isGeminiModelUnlistedCause(sentence)) requester.onStartRefused?.(GEMINI_REFUSED_FAILURE);
     // Setup checks need the code to tell a clean gateway refusal from an open pane.
     return closeOutcome.kind === "closed" ? { ...reply, daemonCode: GEMINI_REFUSED_FAILURE } : reply;
   }

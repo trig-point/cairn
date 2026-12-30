@@ -1,6 +1,6 @@
 import { planDeletion, type DeletionInputs, keyMaterial } from "./uninstall-legacy-corpus.ts";
 import { join } from "node:path";
-import { MEMBER_TUNNEL_NAME_PLACEHOLDER } from "@cairn/contract/install-config";
+import { expectedHostCompletion, hostInstallMode, MEMBER_TUNNEL_NAME_PLACEHOLDER } from "@cairn/contract/install-config";
 import { BACKUP_GITHUB_SSH_HOST, type CairnConfig } from "@cairn/contract/config";
 import { parseGithubRepository } from "./backup/git.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -83,7 +83,8 @@ export async function offMachineNotices(inputs: OffMachineInputs): Promise<{ lin
   const lines = await snapshotKeyLine(inputs);
   const cloudflare: string[] = [];
   const { tunnels, fromSetup } = await recordedTunnels(inputs.cairnState);
-  const tunnel = inputs.config?.tunnel;
+  const needsCloudflareCleanup = inputs.config === undefined || expectedHostCompletion(hostInstallMode(inputs.config)).requiresCloudflareCleanup;
+  const tunnel = needsCloudflareCleanup ? inputs.config?.tunnel : undefined;
   if (tunnel !== undefined && tunnel.name !== MEMBER_TUNNEL_NAME_PLACEHOLDER && (tunnel.id !== undefined || !tunnels.has(tunnel.name))) tunnels.set(tunnel.name, { id: tunnel.id });
   for (const [name, { id, unavailableFrom }] of tunnels) {
     const detail = id ?? (unavailableFrom === undefined ? undefined : `ID unavailable from ${unavailableFrom}`);

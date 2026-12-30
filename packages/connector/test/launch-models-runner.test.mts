@@ -10,9 +10,11 @@ import { fatalShellHoldingStdout, writeFixtureLoginShell } from "../../../test-s
 
 import {
   CODEX_CATALOG_DEADLINE_MS,
+  CODEX_CATALOG_TIMEOUT_REASON,
   AgentCliPresenceProbe,
   CODEX_CATALOG_KILL_GRACE_MS,
   codexCatalogRunner,
+  museSkillsRunner,
   readAgentSignIn,
   readAgentVersion,
   type CodexCatalogRunnerOptions,
@@ -99,6 +101,100 @@ function windowsProbe(stopWindowsTree: NonNullable<CodexCatalogRunnerOptions["st
   });
   return { timer, diagnostics, child, spawned: spawned.promise, result };
 }
+
+void test("Windows Muse runs the resolved executable without a shell", async () => {
+  const calls: { command: string; args: readonly string[]; shell: boolean }[] = [];
+  const run = museSkillsRunner({ platform: "win32", env: { SystemRoot: "C:\\Windows", PATH: "C:\\Program Files\\Muse" },
+    run: (command, args, shell) => {
+      calls.push({ command, args, shell });
+      return Promise.resolve({ kind: "exited", code: 0, stdout: calls.length === 1 ? "C:\\Program Files\\Muse\\muse.exe\r\n" : '{"skills":[]}' });
+    } });
+  assert.deepEqual(await run(), { kind: "output", stdout: '{"skills":[]}' });
+  assert.deepEqual(calls, [
+    { command: "where.exe", args: ["muse"], shell: false },
+    { command: "C:\\Program Files\\Muse\\muse.exe", args: ["skills", "list", "--source", "all", "--json"], shell: false },
+  ]);
+});
+
+void test("Windows Muse command shims receive quoted arguments", async () => {
+  let script = "";
+  const calls: { command: string; shell: boolean }[] = [];
+  const run = museSkillsRunner({ platform: "win32", env: { SystemRoot: "C:\\Windows", PATH: "C:\\Program Files\\Muse" },
+    run: (command, args, shell) => {
+      calls.push({ command, shell });
+      if (command !== "where.exe") script = readFileSync(args[args.indexOf("-File") + 1]!, "utf8");
+      return Promise.resolve({ kind: "exited", code: 0, stdout: calls.length === 1 ? "C:\\Program Files\\Muse\\muse.cmd\r\n" : '{"skills":[]}' });
+    } });
+  assert.deepEqual(await run(), { kind: "output", stdout: '{"skills":[]}' });
+  assert.equal(calls.length, 2);
+  assert.match(calls[1]!.command, /powershell\.exe$/iu);
+  assert.equal(calls[1]!.shell, false);
+  assert.match(script, /& 'C:\\Program Files\\Muse\\muse\.cmd' 'skills' 'list' '--source' 'all' '--json'/u);
+});
+
+void test("the Muse skills process disables automatic updates", { skip: process.platform === "win32" }, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "cairn-fake-muse-"));
+  const executable = join(directory, "muse");
+  writeFileSync(executable, '#!/bin/sh\nprintf "%s" "$MUSE_NO_AUTO_UPDATE"\n');
+  chmodSync(executable, 0o755);
+  try {
+    const run = museSkillsRunner({ env: { PATH: directory } });
+    assert.deepEqual(await awaitWithDeadline(run(), "Muse environment"), { kind: "output", stdout: "1" });
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+void test("Windows Muse rejects output beyond the catalog limit", async () => {
+  const timer = new ManualTimer();
+  const spawned = Promise.withResolvers<ReturnType<typeof fakeProbeChild>>();
+  const run = museSkillsRunner({ platform: "win32", env: { SystemRoot: "C:\\Windows", PATH: "C:\\Muse" }, timer, now: () => 0,
+    stopWindowsTree: () => Promise.resolve("failed"),
+    spawnProbe: (command) => {
+      const child = fakeProbeChild(FAKE_CODEX_PID);
+      if (command === "where.exe") {
+        queueMicrotask(() => { child.stdout.end("C:\\Muse\\muse.exe\r\n"); child.stdout.once("end", () => child.emit("close", 0)); child.stdout.resume(); });
+      } else spawned.resolve(child);
+      return child;
+    } });
+  const result = run();
+  const child = await awaitWithDeadline(spawned.promise, "Muse spawned");
+  child.stdout.write(Buffer.alloc(16 * 1024 * 1024 + 1));
+  assert.deepEqual(await awaitWithDeadline(result, "Muse output limit"), { kind: "failed", reason: "printed more than 16777216 bytes" });
+  child.emit("exit", 1, null);
+});
+
+void test("failed Windows Muse cleanup blocks another probe until the child exits", async () => {
+  const timer = new ManualTimer();
+  const diagnostics: string[] = [];
+  const spawned = Promise.withResolvers<void>();
+  const museChild = fakeProbeChild(FAKE_CODEX_PID);
+  let museStarts = 0;
+  const run = museSkillsRunner({ platform: "win32", env: { SystemRoot: "C:\\Windows", PATH: "C:\\Muse" }, timer, now: () => 0,
+    stopWindowsTree: () => Promise.resolve("failed"), onDiagnostic: (message) => diagnostics.push(message),
+    spawnProbe: (command) => {
+      if (command === "where.exe") {
+        const lookup = fakeProbeChild(undefined);
+        queueMicrotask(() => { lookup.stdout.end("C:\\Muse\\muse.exe\r\n"); lookup.stdout.once("end", () => lookup.emit("close", 0)); lookup.stdout.resume(); });
+        return lookup;
+      }
+      museStarts += 1;
+      if (museStarts > 1) queueMicrotask(() => museChild.emit("close", 0));
+      spawned.resolve();
+      return museChild;
+    } });
+  const first = run();
+  await awaitWithDeadline(spawned.promise, "Muse spawned");
+  timer.runDelay(CODEX_CATALOG_DEADLINE_MS);
+  assert.deepEqual(await awaitWithDeadline(first, "Muse timeout"), { kind: "failed", reason: CODEX_CATALOG_TIMEOUT_REASON });
+  assert.deepEqual(diagnostics, [`could not stop muse process tree ${String(FAKE_CODEX_PID)}: taskkill failed`]);
+  assert.deepEqual(await run(), { kind: "failed", reason: "previous Muse skills process has not exited" });
+  assert.equal(museStarts, 1);
+  museChild.emit("exit", 1, null);
+  const next = run();
+  await setImmediate();
+  assert.equal(museStarts, 2);
+  museChild.emit("close", 0);
+  await awaitWithDeadline(next, "Muse retry");
+});
 
 void test("Windows Codex timeout survives a rejected tree stop", async () => {
   const probe = windowsProbe(() => Promise.reject(new Error("taskkill fixture failed")));

@@ -5,7 +5,7 @@ import type { DaemonFeedSource, RawFeedEvent } from "@cairn/contract/fleet";
 import { HerdrDaemonClient } from "@cairn/herdr-client";
 
 import { isProcessAlive } from "./claude-session-status.ts";
-import { readHeldConversations, type GeminiLockOptions } from "./gemini-lock.ts";
+import { processSubtree, readHeldConversations, readProcessParents, type GeminiLockOptions } from "./gemini-lock.ts";
 import { GeminiSessionSync } from "./gemini-session-sync.ts";
 import { withMuseSession } from "./muse-session-stamp.ts";
 
@@ -25,7 +25,7 @@ type MuseProcess = Readonly<{ terminalId: string; pid: number; startedAtMs: numb
  * host is shown is the last proven one, so a swap is never an agent that left.
  */
 export class MuseSessions {
-  private readonly entries = new Map<string, MuseProcess & Readonly<{ conversation: string }>>();
+  private readonly entries = new Map<string, MuseProcess & Readonly<{ conversation: string; holderPids: readonly number[] }>>();
   private readonly fronts = new Map<string, MuseProcess>();
   private readonly folder: string;
   private readonly isAlive: (pid: number) => boolean;
@@ -60,9 +60,9 @@ export class MuseSessions {
     return true;
   }
 
-  public report(paneId: string, conversation: string): void {
+  public report(paneId: string, conversation: string, holderPids?: readonly number[]): void {
     const front = this.fronts.get(paneId);
-    if (front !== undefined) this.entries.set(front.terminalId, { ...front, conversation });
+    if (front !== undefined) this.entries.set(front.terminalId, { ...front, conversation, holderPids: holderPids ?? [front.pid] });
   }
 
   /** A terminal that lists no Muse has none left in front. */
@@ -86,7 +86,8 @@ export class MuseSessions {
       // No file is the normal answer after a swap.
       if (statSync(path, { throwIfNoEntry: false }) === undefined) return undefined;
       const file = JSON.parse(readFileSync(path, "utf8")) as { process_generation_hint?: unknown };
-      return file.process_generation_hint === `pid=${entry.pid}` ? entry.conversation : undefined;
+      return entry.holderPids.some((pid) => file.process_generation_hint === `pid=${pid}` && this.isAlive(pid))
+        ? entry.conversation : undefined;
     } catch (error: unknown) {
       this.reportUnread(error);
       return undefined;
@@ -140,16 +141,21 @@ export class MuseSessions {
 }
 
 /** The muse-bin in front of the pane, which is not always its group's leader. */
-function museInFront(processInfo: unknown): number | undefined {
+async function museInFront(processInfo: unknown, options: GeminiLockOptions): Promise<number | undefined> {
   const processes = (processInfo as { foreground_processes?: unknown } | undefined)?.foreground_processes;
   if (!Array.isArray(processes)) throw new Error("Unreadable pane processes");
-  const [pid, second] = processes.flatMap((entry: { pid?: unknown; argv?: unknown }) => {
+  const pids = new Set<number>(processes.flatMap((entry: { pid?: unknown; argv?: unknown }) => {
     const program: unknown = Array.isArray(entry?.argv) ? entry.argv[0] : undefined;
     return typeof program === "string" && MUSE_PROGRAM.test(basename(program)) && typeof entry.pid === "number"
       ? [entry.pid] : [];
-  });
-  if (second !== undefined) throw new Error("Two Muse processes are in front");
-  return pid;
+  }));
+  if (pids.size <= 1) return pids.values().next().value;
+  const parents = await readProcessParents(options);
+  for (const pid of pids) {
+    const subtree = new Set(processSubtree(pid, parents));
+    if ([...pids].every((foreground) => subtree.has(foreground))) return pid;
+  }
+  throw new Error("Two Muse processes are in front");
 }
 
 export interface MuseSessionSyncOptions {
@@ -160,18 +166,24 @@ export interface MuseSessionSyncOptions {
   readonly onDiagnostic: (message: string, error?: unknown) => void;
   readonly dataHome?: string;
   readonly lsofPath?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly procRoot?: string;
 }
 
 /** Gemini's sync for Muse: the same readings, with the report going to the connector's own map. */
 export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSyncOptions): GeminiSessionSync {
   const conversations = museConversations(options.dataHome);
+  const lockOptions = { conversations, includeDescendants: true,
+    ...(options.platform === undefined ? {} : { platform: options.platform }),
+    ...(options.procRoot === undefined ? {} : { procRoot: options.procRoot }),
+  };
   muse.diagnose = options.onDiagnostic;
   const sync = new GeminiSessionSync({
     label: "Muse",
     foreground: async (paneId) => {
       const pane = (await options.read("pane.get", { pane_id: paneId }, "pane_info")).pane as Record<string, unknown> | undefined;
       const info = (await options.read("pane.process_info", { pane_id: paneId }, "pane_process_info")).process_info;
-      const pid = museInFront(info);
+      const pid = await museInFront(info, lockOptions);
       if (typeof pane?.terminal_id !== "string" || typeof pane.workspace_id !== "string") {
         if (pid === undefined) return undefined;
         throw new Error("Unreadable pane");
@@ -183,14 +195,14 @@ export function createMuseSessionSync(muse: MuseSessions, options: MuseSessionSy
       return { terminalId: pane.terminal_id, workspaceId: pane.workspace_id, session: muse.conversation(pane.terminal_id),
         pid, startedAtMs, info };
     },
-    readHeld: (pids, onDiagnostic) => readHeldConversations(pids, { conversations, onDiagnostic,
+    readHeld: (pids, onDiagnostic) => readHeldConversations(pids, { ...lockOptions, onDiagnostic,
       ...(options.lsofPath === undefined ? {} : { lsofPath: options.lsofPath }) }),
     readAgain: (agent) => agent.session === undefined,
     // Muse has no list of saved conversations, no route to record and no name that a report drops.
     saved: () => ({ has: () => true }),
     record: () => Promise.resolve(true),
-    report: (paneId, conversation) => {
-      muse.report(paneId, conversation);
+    report: (paneId, conversation, holderPids) => {
+      muse.report(paneId, conversation, holderPids);
       return Promise.resolve();
     },
     listedName: () => Promise.resolve(undefined),

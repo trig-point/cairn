@@ -173,6 +173,35 @@ void test("a legacy connector refuses managed workspace admission without dispat
   assert.deepEqual(harness.dispatcher.payloads, [{ workingDirectory: WORKING_DIRECTORY, label: "cairn-spawn test-marker" }]);
 });
 
+void test("busy cleanup of an unreserved management launch leaves room for the next create", async context => {
+  const directory = await mkdtemp(join(tmpdir(), "busy-management-launch-"));
+  const path = join(directory, "attempts.sqlite");
+  const reservations = LaneReservations.open(path, undefined, () => readFleetOccupancy([], [], 0, 0, 0));
+  const locker = new DatabaseSync(path);
+  context.after(async () => {
+    locker.close();
+    reservations.close();
+    await rm(directory, { recursive: true, force: true });
+  });
+  const { port, dispatcher } = spawnHarness(SPAWN_NODE_ID, {
+    useDefaultMarker: true,
+    launchTracking: { reservations, target: nodeId => ({ nodeId, generation: 1, management: true }) },
+  });
+  const requester = { ...SPAWN_REQUESTER, launchRecord: { agentName: "lane", harness: "codex" } };
+  const pane = await port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  const [launch] = reservations.launches.held(SPAWN_NODE_ID);
+  assert.ok(launch && pane.finishLaunch);
+  locker.exec("BEGIN IMMEDIATE");
+  pane.finishLaunch();
+  assert.equal(reservations.launches.read(launch.id)?.held, 1);
+  locker.exec("ROLLBACK");
+  dispatcher.queue("workspace.create", { outcome: "ok", result: { workspaceId: "workspace-2", paneId: "pane-2", terminalId: "terminal-2" } });
+  const next = await port.createPane(SPAWN_NODE_ID, WORKING_DIRECTORY, requester);
+  assert.equal(reservations.launches.read(launch.id)?.phase, "ended");
+  assert.ok(next.finishLaunch);
+  next.finishLaunch();
+});
+
 void test("legacy Claude resumes recover from a lost reply while pinned resumes require verification", async context => {
   const sessionId = "11111111-1111-4111-8111-111111111111";
   const keptId = "22222222-2222-4222-8222-222222222222";

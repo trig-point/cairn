@@ -1887,10 +1887,11 @@ async function nonCanonicalConnector(context: TestContext, startupFailure: "time
       agentCli: {
         platform: "darwin",
         ...(process.platform === "win32" ? { resolveCli: fixtureAgentResolution } : {}),
-        run: (program) => {
+        run: (program, args) => {
           const command = basename(program);
           if (command === "claude" && process.platform !== "win32") assert.equal(program, claude);
-          commands.push(command);
+          // The count stands for presence checks; the skills list start is not one.
+          if (!(command === "muse" && args[0] === "skills" && args[1] === "list")) commands.push(command);
           return Promise.resolve(command === "claude"
             ? commands.filter((item) => item === "claude").length === 1
               ? startupFailure === "timeout" ? { kind: "expired" } : { kind: "spawn-error", code: "EACCES", message: "permission denied" }

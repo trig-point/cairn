@@ -6,6 +6,7 @@ export const INSTALL_OPTIONS = {
   "register-claude-corpus": { type: "boolean" },
   "claude-executable": { type: "string" },
   role: { type: "string" },
+  local: { type: "boolean" },
   "node-id": { type: "string" },
   "browser-origin": { type: "string" },
   "tunnel-name": { type: "string" },
