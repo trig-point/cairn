@@ -1,4 +1,4 @@
-import { GEMINI_GATEWAY_REFUSALS } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause } from "@cairn/contract/fleet";
 import { GATEWAY_UNREACHABLE_REASON, type GeminiWaitingReason } from "@cairn/contract";
 
 import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
@@ -28,7 +28,9 @@ export type GeminiRefusalVerdict =
 /** Undefined for a refusal that is not Gemini's own, which is judged as every other kind's is. */
 export function geminiRefusalVerdict(code: string, cause: string | undefined): GeminiRefusalVerdict | undefined {
   if (code === "reader-unavailable") return { retry: true, reason: "agy reader unavailable" };
-  if (cause === undefined || !SENTENCES.has(cause)) return undefined;
+  if (cause === undefined) return undefined;
+  if (isGeminiModelUnlistedCause(cause)) return { retry: false, reason: cause };
+  if (!SENTENCES.has(cause)) return undefined;
   const waiting = PASSING.get(cause);
   return waiting === undefined ? { retry: false, reason: cause as GeminiSentence } : { retry: true, reason: waiting };
 }

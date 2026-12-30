@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { lstat, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKUP_GITHUB_SSH_HOST } from "@cairn/contract/config";
-import { MEMBER_TUNNEL_NAME_PLACEHOLDER, resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
+import { LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER, MEMBER_TUNNEL_NAME_PLACEHOLDER, resolveSnapshotProducerPaths } from "@cairn/contract/install-config";
 import { PRODUCT_NAMES } from "@cairn/contract/config-values";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import { markSnapshotKey } from "../src/snapshot-key-marker.ts";
@@ -106,6 +106,25 @@ void test("uninstall omits the member tunnel placeholder", async () => sandbox(a
   assert.equal(await runUninstallCommand([], uninstallContext(fixture)), 1, fixture.output.join("\n"));
   assert.ok(fixture.output.some(line => line.includes("Uninstall requires --yes")), fixture.output.join("\n"));
   assert.ok(!fixture.output.some(line => line.startsWith("Delete this yourself: Cloudflare tunnel ")), fixture.output.join("\n"));
+}));
+
+void test("local host uninstall prints no Cloudflare notices and omits absent cloudflared.yml, regardless of tunnel.name", async () => sandbox(async (fixture) => {
+  const config = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { sidecar: { hostMode?: string; access?: unknown }; tunnel: { name: string } };
+  config.sidecar.hostMode = "local";
+  delete config.sidecar.access;
+  config.tunnel = { name: "custom-local-tunnel-name" };
+  await writeFile(fixture.paths.configPath, JSON.stringify(config));
+  assert.equal(await runUninstallCommand([], uninstallContext(fixture)), 1, fixture.output.join("\n"));
+  assert.equal(fixture.output.some(line => line.startsWith("Delete this yourself: Cloudflare ")), false, fixture.output.join("\n"));
+  assert.equal(fixture.output.some(line => line.includes("cloudflared.yml")), false, fixture.output.join("\n"));
+}));
+
+void test("web-address host uninstall still prints Cloudflare notices even when tunnel.name matches the local placeholder", async () => sandbox(async (fixture) => {
+  const config = JSON.parse(await readFile(fixture.paths.configPath, "utf8")) as { tunnel: { name: string } };
+  config.tunnel = { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER };
+  await writeFile(fixture.paths.configPath, JSON.stringify(config));
+  assert.equal(await runUninstallCommand([], uninstallContext(fixture)), 1, fixture.output.join("\n"));
+  assert.ok(fixture.output.includes(`Delete this yourself: Cloudflare tunnel ${LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER}, in Zero Trust > Networks > Tunnels.`), fixture.output.join("\n"));
 }));
 
 void test("CAI-3156: uninstall names the Cloudflare tunnel after completion when its intent is unreadable", async () => sandbox(async (fixture) => {

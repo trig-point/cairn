@@ -10,7 +10,7 @@ import { hostname, tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test, type TestContext } from "node:test";
-import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, PERSON_CHECK_LATCH_FILE_NAME, PROTOCOL_VERSION_MAX, SIDECAR_AUTH_SUBPROTOCOL, type AskOperation } from "@cairn/contract";
 import { CONNECTOR_PROTOCOL_VERSION, LANE_UPLINK_PATH, machineSubprotocols, type RawAgentSnapshot } from "@cairn/contract/fleet";
 import { configSchema } from "@cairn/contract/config";
 import { serializeConfig } from "@cairn/contract/config-writer";
@@ -738,6 +738,74 @@ cases.push(suite.test("a first restore can go on over everything entered after t
   assert.deepEqual([asks, `${asks}.changed-1`].map((path) => query(path, "SELECT id FROM asks")), [[], [{ id: "new" }]]);
   assert.deepEqual([query(live("lane-attempts"), "SELECT request_id FROM lane_attempts"), query(live("director-inbox"), "SELECT id FROM entries"), readFileSync(credential("gone.json"), "utf8"), readFileSync(credential("added.json"), "utf8"), link.release, leftovers(root)],
     [[], [], "old", "new", "cairn-old", []]);
+}));
+
+cases.push(suite.test("restore puts back a missing person check file and keeps a present one", async (context) => {
+  const each = smallHost(context, ["local-person-check"]), { live, folder, host: saved, lines, link: release } = each;
+  const path = live("local-person-check"), latch = join(dirname(path), PERSON_CHECK_LATCH_FILE_NAME);
+  const active = { version: 1, everActive: true, keys: [{ id: "old", publicKey: "test", rpId: "localhost", counter: 0 }], events: [{ kind: "recovery", at: 10 }], recoveryAt: 10 };
+  const backup = { ...active, pending: { key: { ...active.keys[0], id: "new" }, activatesAt: 20 } };
+  writeFileSync(path, JSON.stringify(backup));
+  if (process.platform !== "win32") chmodSync(path, 0o644);
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  writeFileSync(latch, "");
+  writeFileSync(path, "damaged");
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.deepEqual(lines.filter(line => line.includes("local-person-check")), []);
+  assert.equal(readFileSync(path, "utf8"), "damaged");
+
+  rmSync(path);
+  assert.equal(await restoreHostState(stopping(each, 1, false).host, folder), 1);
+  writeFileSync(path, "new live state");
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, true), 0, lines.join("\n"));
+  const keptLines = lines.filter(line => line.includes("local-person-check"));
+  assert.equal(readFileSync(path, "utf8"), "new live state");
+  assert.ok(!existsSync(`${path}.changed-1`));
+
+  rmSync(path);
+  const link = fs.linkSync, copy = fs.copyFileSync;
+  let copiedIntoLive = false;
+  fs.copyFileSync = (from, to, mode) => {
+    copiedIntoLive ||= to === path;
+    copy(from, to, mode);
+  };
+  fs.linkSync = (from, to) => {
+    if (to === path) throw Object.assign(new Error("hard links unavailable"), { code: "ENOTSUP" });
+    link(from, to);
+  };
+  syncBuiltinESMExports();
+  try { assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n")); }
+  finally { fs.linkSync = link; fs.copyFileSync = copy; syncBuiltinESMExports(); }
+  const mode = process.platform === "win32" ? undefined : statSync(path).mode & 0o777;
+  assert.deepEqual({ keptLines, copiedIntoLive, mode }, {
+    keptLines: [`Kept existing ${path}.`], copiedIntoLive: false, mode: process.platform === "win32" ? undefined : 0o600,
+  });
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), active);
+  assert.equal(readFileSync(latch, "utf8"), "");
+
+  rmSync(path);
+  release.release = "cairn-new";
+  const interrupted = { ...saved, system: { ...saved.system, switchRelease: () => Promise.reject(new Error("stopped after restoring files")) } };
+  assert.equal(await restoreHostState(interrupted, folder), 1);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), active);
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.equal(release.release, "cairn-old");
+
+  rmSync(path);
+  assert.equal(await restoreHostState(stopping(each, 1, false).host, folder), 1);
+  const planPath = join(folder, "restore-plan.json");
+  const plan = JSON.parse(readFileSync(planPath, "utf8")) as { back: { live: string }[]; extra: { live: string }[] };
+  const savedPersonCheck = plan.back.find(file => file.live === path);
+  assert.ok(savedPersonCheck);
+  plan.back = plan.back.filter(file => file.live !== path);
+  plan.extra.push(savedPersonCheck);
+  writeFileSync(planPath, JSON.stringify({ ...plan, step: "begun" }));
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.equal(existsSync(path), false);
 }));
 
 cases.push(suite.test("a restore over changes leaves the messages between agents as they are, and never calls them missing", async (context) => {

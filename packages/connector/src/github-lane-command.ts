@@ -11,7 +11,7 @@ import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-envi
 import { githubRepositoryOwner, missingGitHubTokenMessage } from "./github-git-relay.ts";
 import { findRelayGit, GitHubWorktreeRefusal, posixLaneGitScript, readCheckoutRepository } from "./github-lane-environment.ts";
 import { commandRepositories, repoFlag } from "./github-lane-target.ts";
-import { loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
+import { GitHubHostLinkDownError, loadSpawnRelayKey, readGitHubTokenViaRelay } from "./spawn-relay-client.ts";
 import { prepareWindowsChildCommands } from "./windows-gh-launcher.ts";
 import { forwardFiltered } from "./github-lane-output.ts";
 import { reportOpenedPullRequest, watchForPullRequest } from "./github-pull-request-report.ts";
@@ -82,24 +82,25 @@ async function readToken(owner: string, options: CommandOptions, progressOutput:
   }, 2_000);
   try {
     const key = await loadSpawnRelayKey(options.credentialPath, options.stateRoot);
-    return await readTokenBeforeDeadline(owner, signal => readGitHubTokenViaRelay(options.socketPath, key, owner, signal), clock, missingHint);
+    return await readTokenBeforeDeadline(owner, (signal, deadlineAt) => readGitHubTokenViaRelay(options.socketPath, key, owner, signal, deadlineAt), clock, missingHint);
   } finally { stopProgress(); }
 }
 
 /**
- * One relay read under the lane's deadline. A failure or `unavailable` reply after the deadline is a timeout,
- * because the listener's deadline starts later and the listener answers `unavailable` while this signal may still be live.
+ * The lane and the relay share the deadline so reconnecting cannot restart the wait.
  */
-async function readTokenBeforeDeadline(owner: string, read: (signal: AbortSignal) => Promise<GitHubTokenResult>,
+async function readTokenBeforeDeadline(owner: string, read: (signal: AbortSignal, deadlineAt: number) => Promise<GitHubTokenResult>,
   clock: TokenReadClock, missingHint: string): Promise<string> {
+  const deadlineAt = Date.now() + TOKEN_READ_LIMIT_MS;
   const signal = clock.signal(TOKEN_READ_LIMIT_MS);
   const started = clock.now();
   const timeout = () => signal.aborted || clock.now() - started >= TOKEN_READ_LIMIT_MS
     ? new LaneCommandError("GitHub access timed out. Try again.") : undefined;
   let result: GitHubTokenResult;
   try {
-    result = await read(signal);
+    result = await read(signal, deadlineAt);
   } catch (error) {
+    if (error instanceof GitHubHostLinkDownError) throw new LaneCommandError(error.message, { cause: error });
     throw timeout() ?? error;
   }
   if (result.kind === "available") return result.token;

@@ -25,6 +25,11 @@ export const COMMITTED_VIEW_DIRECTORY = "committed-view";
 const metadata = new Set([".git", ".gitmodules", ".gitattributes", ".claude", ".codex", ".muse", ".mcp.json",
   "agents.md", "agents.override.md", "claude.md", "muse.md"]);
 
+/** True when `createApproachView` with `everyFile: false` omits this path from the view. */
+export function isApproachViewMetadataPath(path: string): boolean {
+  return path.split("/").some(part => metadata.has(part.toLowerCase()));
+}
+
 export async function createApproachView(repository: ApproachRepository, scratch: string, signal: AbortSignal,
   gate: SeatProcessGate, unverifiedDrain: (words: string) => void, caller = realpathSync.native(process.cwd()),
   operatorRules?: string, options: { readonly everyFile?: boolean; readonly gitCommand?: string | undefined } = {}): Promise<ApproachView> {
@@ -49,8 +54,7 @@ export async function createApproachView(repository: ApproachRepository, scratch
   const type = (await git(["cat-file", "-t", repository.commit], 128)).toString("utf8").trim();
   if (type !== "commit") throw new Error("Repository pin is not a commit");
   const tree = await git(["ls-tree", "-rlz", "--full-tree", "--end-of-options", repository.commit], 8 * 1024 * 1024);
-  const entries = readCommittedTree(tree).filter(entry => options.everyFile === true ||
-    !entry.path.split("/").some(part => metadata.has(part.toLowerCase())));
+  const entries = readCommittedTree(tree).filter(entry => options.everyFile === true || !isApproachViewMetadataPath(entry.path));
   const contents = await readCommittedBlobs(entries, git);
   const root = join(scratch, COMMITTED_VIEW_DIRECTORY);
   mkdirSync(root, { mode: 0o700 });

@@ -34,6 +34,7 @@
     "ci:timing": "node scripts/ci-timing-report.mts",
     "verify:corpus": "node scripts/verify-corpus-manifest.mts",
     "config:guard": "node scripts/check-config-guard.mts",
+    "check:source-lists": "node scripts/source-list-tests.mts",
     "contract:drift": "pnpm --filter @cairn/contract check:generated"
   },
   "devDependencies": {

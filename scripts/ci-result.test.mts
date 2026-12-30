@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { checkCiResult, checkPlatformResult, checkQueueResult, checkQuickResult, resultForm, type NeededJob, findFastChecks, findTouchedNightlySteps, pilotFastChecks, QUICK_CHECKS, readDeferredJobs, successReason, TOUCHED_NIGHTLY_STEPS } from "./ci-result.mts";
 import { readPackages, selectPackages, selectionOutputs } from "./ci-package-selection.mts";
 
-const quickChecks = (outcomes: Record<string, string> = {}): Record<string, string> => ({ docs_only: "false", quick_checks: JSON.stringify({ ...Object.fromEntries(QUICK_CHECKS.map((name) => [name, "success"])), ...outcomes }) });
+const quickChecks = (outcomes: Record<string, string> = {}): Record<string, string> => ({ docs_only: "false", source_list_tests: "success", quick_checks: JSON.stringify({ ...Object.fromEntries(QUICK_CHECKS.map((name) => [name, "success"])), ...outcomes }) });
 const passed = () => ({ route: { result: "success", outputs: quickChecks() }, "build-test-cli": { result: "success" }, "build-test-sidecar": { result: "success" }, "build-test-rest": { result: "success" }, "web-tests": { result: "success" }, checks: { result: "success" } });
 void test("all required jobs passed", () => assert.deepEqual(checkCiResult(passed()), []));
 const behindRoute = Object.fromEntries(["build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"].map((job) => [job, { result: "skipped" }]));
@@ -31,8 +31,28 @@ void test("a green route fails ci-result when a quick check did not run, except 
   assert.deepEqual(verdict(quickChecks({ "Knip shrink-only baseline": "skipped" })), ["route: Knip shrink-only baseline: skipped"]);
   assert.deepEqual(verdict({ ...quickChecks(skipped), docs_only: "true" }), []);
   assert.deepEqual(verdict({ ...quickChecks({ ...skipped, "Config guard": "skipped" }), docs_only: "true" }), ["route: Config guard: skipped"]);
-  assert.deepEqual(verdict({ docs_only: "false" }), QUICK_CHECKS.map((name) => `route: ${name}: missing`));
+  assert.deepEqual(verdict({ docs_only: "false" }), [...QUICK_CHECKS.map((name) => `route: ${name}: missing`), "route: Source list tests: missing"]);
 });
+void test("a green route requires source list tests to pass unless they skipped for docs-only changes", () => {
+  const verdict = (outputs: Record<string, string>) =>
+    checkCiResult({ ...passed(), route: { result: "success", outputs } });
+  const { source_list_tests: ignored, ...withoutSourceList } = quickChecks();
+  assert.equal(ignored, "success");
+  assert.deepEqual(verdict(withoutSourceList), ["route: Source list tests: missing"]);
+  for (const outcome of ["", "skipped", "failure", "cancelled"]) {
+    assert.deepEqual(
+      verdict({ ...quickChecks(), source_list_tests: outcome }),
+      [`route: Source list tests: ${outcome || "missing"}`],
+    );
+  }
+  assert.deepEqual(verdict({ ...quickChecks(), source_list_tests: "skipped", docs_only: "true" }), []);
+});
+
+void test("ci-result names a source list test failure on a red route", () => {
+  const route = { result: "failure", outputs: { ...quickChecks(), source_list_tests: "failure" } };
+  assert.deepEqual(checkCiResult({ ...behindRoute, route }), ["route: failure (Source list tests: failure), so no test job started"]);
+});
+
 for (const result of ["failure", "cancelled", undefined]) {
   void test(`required job ${result ?? "missing"} fails closed`, () => {
     for (const job of ["route", "build-test-cli", "build-test-sidecar", "build-test-rest", "web-tests", "checks"]) {

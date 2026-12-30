@@ -18,9 +18,9 @@ import { checkMoveRefusal, installMoveRefusal } from "./install-move-refusal.ts"
 import { gatewaysRunOn, HOST_RECORD_FILE_NAME, readGatewayMoveRefusal, readGatewayStanding, readHostStanding, recordFirstHost, hostStandingProblem } from "@cairn/contract/host-record";
 import { ConfigPublicationError, inspectExistingConfigFile, readConfigFileSnapshot, serializeConfig, writeConfigFileAtomically, type ConfigFileBaseline, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import {
-  HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, resolveHostInstallPaths, resolveInstallLockPath,
+  expectedHostCompletion, HOST_INSTALL_BUILT_FILES, HOST_INSTALL_SERVICE_PREFIX, hostInstallMode, resolveHostInstallPaths, resolveInstallLockPath, type HostInstallMode,
 } from "@cairn/contract/install-config";
-import { CONNECTOR_UPLINK_PATH } from "@cairn/contract";
+import { CONNECTOR_UPLINK_PATH, PERSON_CHECK_FILE_NAME } from "@cairn/contract";
 import { fleetModeRecordPath, installFleetModeRecord } from "@cairn/sidecar/registry-install";
 import { createWindowsAgentCliResolver, createWindowsTaskServiceManager, readTaskJobProcesses, recordedProgramArguments, resolveAgentCliInLoginShell, serviceName, sweepTunnelStrays, sweepWindowsPublicationTemps, windowsTaskAssetHealthy, type ServiceInspection, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
 import { checkLaunchdServiceChanges, createCairnLaunchdManager } from "./install-launchd.ts";
@@ -91,7 +91,7 @@ export function hostServiceManager(context: HostInstallContext, paths: HostPaths
 type WriteStage = "configuration" | "services";
 type PlanStage = WriteStage | "check";
 type InstallRefusal = Extract<InstallOutcome, { status: "refused" }>;
-type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean };
+type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean; finishPersonSetup?: () => Promise<void> };
 type FinishInstall = (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>;
 
 export function runHostInstall(parsed: "finalize-launcher", supplied: InstallContext): Promise<void>;
@@ -146,8 +146,8 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
   stage: PlanStage, finish?: FinishInstall): Promise<InstallOutcome | CheckedHostInstall> {
   const front = await installWait(context, "checking admission records", context.clock ?? admissionClock, () => timedHostAdmission(context, paths, manager, "before-lock"), result => result.kind !== "refused");
   if (front.kind === "refused") return { status: "refused", reason: front.reason };
-  const preflight = await installWait(context, "checking release and programs", context.clock ?? admissionClock, () => preflightHost(request, context), result => !("reason" in result));
-  if ("reason" in preflight) return { status: "refused", reason: preflight.reason };
+  const preflight = await installWait(context, "checking release and programs", context.clock ?? admissionClock, () => preflightHost(request, context, paths), result => !("status" in result));
+  if ("status" in preflight) return preflight;
   const pureProblems = preflight.programs;
   context = { ...context, ...(preflight.release === undefined ? {} : { release: preflight.release }) };
   const selected = await selectHostGatewayKinds(request, paths);
@@ -185,7 +185,7 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
   return installWithLock(request, context, paths, pureProblems, manager, folders, stage, finish);
 }
 
-type HostPrograms = Readonly<{ herdr: string; cloudflared: string; herdrFromRecord?: true }>;
+type HostPrograms = Readonly<{ herdr: string; cloudflared?: string; herdrFromRecord?: true }>;
 
 async function keptHostPrograms(request: HostInstallRequest, context: HostInstallContext, programs: HostPrograms, tell: boolean): Promise<HostPrograms | Readonly<{ reason: string }>> {
   const recorded = request.herdr === undefined && request.restartHerdr !== true && context.manager !== undefined
@@ -250,7 +250,7 @@ async function selectHostGatewayKinds(request: HostInstallRequest, paths: HostPa
   }
 }
 
-async function installWithLock(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, programs: Readonly<{ herdr: string; cloudflared: string }>, manager: ServiceManager,
+async function installWithLock(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, programs: HostPrograms, manager: ServiceManager,
   ownerships: readonly (readonly [string, Ownership])[], stage: "configuration" | "services", finish?: (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>): Promise<InstallOutcome> {
   const lock = await tryTakeRunLock(paths.lockPath, `cairn install --role host ${stage}`);
   if (lock.kind !== "held") return { status: "refused", reason: lock.kind === "busy" ? "install-running" : `cannot take install lock ${paths.lockPath}` };
@@ -286,7 +286,7 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
       await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
     }
     const finished = stage === "services" && finish ? await finish(outcome, lock.lock) : outcome;
-    reportKeptAddition(finished, attempt, context);
+    await finishHostInstall(finished, attempt, context);
     return withHerdrResume(finished, attempt.resumeIssues);
   } catch (error) {
     const handled = lockedInstallCatch(error, attempt, context);
@@ -311,8 +311,9 @@ function lockedInstallCatch(error: unknown, attempt: HostInstallAttempt, context
   return undefined;
 }
 
-function reportKeptAddition(outcome: InstallOutcome, attempt: HostInstallAttempt, context: HostInstallContext): void {
+async function finishHostInstall(outcome: InstallOutcome, attempt: HostInstallAttempt, context: HostInstallContext): Promise<void> {
   if (outcome.status === "written" && attempt.additionKeptBack === true) context.print?.(HERDR_ADDITION_KEPT);
+  if (outcome.status === "written") await attempt.finishPersonSetup?.();
 }
 
 async function readRecordOrUndefined(path: string): Promise<InstallRecord | undefined> {
@@ -389,7 +390,9 @@ async function windowsBeforeLock(request: HostInstallRequest, context: HostInsta
     const record = await readInstallRecord(paths.recordPath, problems);
     if (configPlan === undefined || problems.length > 0) return problems.join("; ") || "Windows host config is unavailable before writes";
     const config = configSchema.parse(configPlan.config);
-    const services = await requiredHostServices(config, serializeConfig(configPlan.config, paths.configPath), configPlan.tunnelText, paths, context, programs.cloudflared, programs.herdr, problems, record);
+    const tunnel = hostTunnelService(configPlan.tunnelText, programs.cloudflared, problems);
+    if (problems.length > 0) return problems.join("; ");
+    const services = await requiredHostServices(config, serializeConfig(configPlan.config, paths.configPath), tunnel, paths, context, programs.herdr, problems, record);
     if (problems.length > 0) return problems.join("; ");
     const herdr = services.find((service) => serviceName(service.spec.target).endsWith(".herdr"));
     if (herdr === undefined) return "herdr-principal-refused: proposed herdr task is missing";
@@ -479,7 +482,35 @@ async function completeHostAdmission(front: Extract<AdmissionFrontDoor, { kind: 
   return { status: "refused", reason: `host install unfinished: repair completed while unloaded; launchctl bootstrap gui/${process.getuid?.()} '${definition.path.replace(/'/gu, "'\\''")}'; then rerun the same host install command` };
 }
 
-async function preflightHost(request: HostInstallRequest, context: HostInstallContext): Promise<Readonly<{ programs: HostPrograms; release: ReleaseDigests | undefined }> | Readonly<{ reason: string }>> {
+async function savedHostMode(configPath: string, operations?: ConfigWriteOperations): Promise<Readonly<{ mode: HostInstallMode | undefined; cause?: unknown }> | Readonly<{ refusal: InstallRefusal; cause?: unknown }>> {
+  let text: string | undefined;
+  try {
+    text = operations?.readSnapshot === undefined
+      ? await readOptionalText(configPath)
+      : (await readConfigFileSnapshot(configPath, undefined, operations)).text;
+  } catch (error) {
+    if (error instanceof ConfigPublicationError) return { refusal: checkingHostConfigFailure(error), cause: error };
+    return { mode: undefined, cause: error };
+  }
+  if (text === undefined) return { mode: undefined };
+  try {
+    const parsed = configSchema.safeParse(JSON.parse(text));
+    return { mode: parsed.success ? hostInstallMode(parsed.data) : undefined };
+  } catch (error) {
+    return { mode: undefined, cause: error };
+  }
+}
+
+function hostTunnelService(text: string | undefined, program: string | undefined, problems: string[]): Readonly<{ text: string; program: string }> | undefined {
+  if (text === undefined) return undefined;
+  if (program === undefined) {
+    problems.push("cannot register tunnel service without cloudflared");
+    return undefined;
+  }
+  return { text, program };
+}
+
+async function preflightHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths): Promise<Readonly<{ programs: HostPrograms; release: ReleaseDigests | undefined }> | InstallRefusal> {
   if (context.platform === "win32") {
     const pathProblems = [
       windowsHostPathProblem(context.environment.HOME, "HOME"),
@@ -488,7 +519,7 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
       ...["XDG_CONFIG_HOME", "XDG_STATE_HOME"].map((name) => context.environment[name] === undefined ? undefined : windowsHostPathProblem(context.environment[name], name)),
       request.session !== undefined && request.session !== "default" ? "Windows host install supports only herdr's default session" : undefined,
     ].filter((problem) => problem !== undefined);
-    if (pathProblems.length > 0) return { reason: `${pathProblems.join("; ")}; nothing was written` };
+    if (pathProblems.length > 0) return { status: "refused", reason: `${pathProblems.join("; ")}; nothing was written` };
   }
   context.phases?.mark("checking release files");
   let releaseResult = "error";
@@ -501,20 +532,24 @@ async function preflightHost(request: HostInstallRequest, context: HostInstallCo
   }, () => ` path=built-targets-and-service-closures result=${releaseResult}${releaseTimings}`);
   const nodeProgram = context.nodeProgram ?? process.execPath;
   if (!(await regularFile(nodeProgram))) problems.push(`invalid pinned node executable at ${nodeProgram}`);
+  const existingMode = request.local === true ? { mode: undefined } : await savedHostMode(paths.configPath, context.writeOperations);
+  if ("refusal" in existingMode) return existingMode.refusal;
+  const requiresCloudflared = expectedHostCompletion(request.local === true ? "local" : existingMode.mode ?? "web-address").requiresCloudflared;
   const programs = new Map<string, string>();
-  const saved = await lookUpHostPrograms(request, context, programs, problems);
+  const saved = await lookUpHostPrograms(request, context, requiresCloudflared, programs, problems);
   const herdr = programs.get("herdr");
   const cloudflared = programs.get("cloudflared");
   if (!AGENT_COMMANDS.some((command) => programs.has(command))) problems.push(NO_AGENT_CLI);
-  if (problems.length > 0 || herdr === undefined || cloudflared === undefined) return { reason: `${problems.join("; ")}; nothing was written` };
-  return { programs: { herdr, cloudflared, ...(saved === undefined ? {} : { herdrFromRecord: true as const }) }, release };
+  if (problems.length > 0 || herdr === undefined || (requiresCloudflared && cloudflared === undefined)) return { status: "refused", reason: `${problems.join("; ")}; nothing was written` };
+  return { programs: { herdr, ...(cloudflared === undefined ? {} : { cloudflared }), ...(saved === undefined ? {} : { herdrFromRecord: true as const }) }, release };
 }
 
 // A recorded job is asked before PATH; keptHostPrograms checks it against the live service.
-async function lookUpHostPrograms(request: HostInstallRequest, context: HostInstallContext, programs: Map<string, string>, problems: string[]): Promise<string | undefined> {
+async function lookUpHostPrograms(request: HostInstallRequest, context: HostInstallContext, requiresCloudflared: boolean, programs: Map<string, string>, problems: string[]): Promise<string | undefined> {
   const saved = request.herdr === undefined && request.restartHerdr !== true ? await savedHerdrProgram(context) : undefined;
   if (saved !== undefined) programs.set("herdr", saved);
-  for (const command of ["herdr", "cloudflared", ...AGENT_COMMANDS]) {
+  const commands = ["herdr", ...(requiresCloudflared ? ["cloudflared"] : []), ...AGENT_COMMANDS];
+  for (const command of commands) {
     if (command === "herdr" && saved !== undefined) continue;
     const agent = AGENT_COMMANDS.includes(command);
     if (agent && AGENT_COMMANDS.some((other) => programs.has(other))) break;
@@ -658,13 +693,25 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
     consent, restoreHerdr, checkHerdrRestart };
 }
 
-async function installUnderLock(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: Readonly<{ herdr: string; cloudflared: string }>, manager: ServiceManager,
+async function installUnderLock(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: HostPrograms, manager: ServiceManager,
   folders: readonly (readonly [string, Ownership])[], stage: WriteStage, attempt: HostInstallAttempt, suppliedInspections?: ReadonlyMap<string, ServiceInspection>): Promise<InstallOutcome> {
   const planned = await planHostApplication(request, supplied, paths, programs, manager, stage, suppliedInspections);
   if (planned.refusal !== undefined) return planned.refusal;
   const { context, configPlan, materials, record, linked, currentTunnel, plannedConfig, passphrase, minting, text, config, plans, notificationPlanningFailed,
     consent, restoreHerdr, checkHerdrRestart } = planned;
   attempt.install = linked;
+  const firstPersonSetup = context.onFirstPersonSetup;
+  // The install lock makes this read part of the run that creates the host's install record.
+  const newLocalSetup = stage === "services" && firstPersonSetup !== undefined && context.guidedSetup === true &&
+    request.browserOrigin === undefined && config.sidecar.access === undefined &&
+    await readOptionalText(paths.recordPath) === undefined;
+  if (newLocalSetup) attempt.finishPersonSetup = async () => {
+    const permitPath = join(paths.cairnState, PERSON_CHECK_FILE_NAME);
+    if (await readOptionalText(permitPath) === undefined) {
+      const { savePersonSetupPermit } = await import("@cairn/sidecar");
+      firstPersonSetup(await savePersonSetupPermit(permitPath, Date.now(), context.writeOperations));
+    }
+  };
   const publisherFolders = await folderBefore(dirname(paths.publisherConfigPath), configPlan.priorPublisherText !== configPlan.publisherText);
   const problems: string[] = [];
   const privateRefusal = await installWait(context, "securing private directories", context.clock ?? admissionClock, () => directoriesAtStage(paths, context, problems, "after-planning"), result => result === undefined && problems.length === 0);
@@ -720,7 +767,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       linkRollbackCheck(config, context.environment, context.platform));
     await applyThenClearTunnelStrays(() => applyHostServices(manager, plans, record, paths, context, notificationPlanningFailed, checkHerdrRestart, restoreGuard, consent,
       { planned: (plan) => linked.planned(plan), started: (plan) => { linked.started(plan); watch.applied(plan); } }, outage, config), {
-      platform: context.platform, config, tunnelConfigPath: paths.tunnelConfigPath, programs: [programs.cloudflared],
+      platform: context.platform, config, tunnelConfigPath: paths.tunnelConfigPath, programs: programs.cloudflared === undefined ? [] : [programs.cloudflared],
       targets: () => [...plans.map((plan) => plan.spec.target), ...Object.values(record.services).map((saved) => saved.target)],
       record, persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations),
       sweep: input => installWait(context, "checking stray tunnel processes", context.clock ?? admissionClock, () => (context.tunnelStrays ?? sweepTunnelStrays)(input), result => result.refusal === undefined), print: context.print ?? (() => undefined),
@@ -1066,7 +1113,9 @@ async function finishHostReadiness(request: HostInstallRequest, context: HostIns
   const retry = notificationRetryOutcome(record, paths.recordPath);
   if (record.notificationRetry !== undefined) context.print?.(`notifications: service ${record.notificationRetry.operation} unconfirmed; rerun install to retry`);
   if (!ready.ready) return { status: "refused", reason: ready.reason, ...retry };
-  context.print?.(tunnelText === undefined ? "tunnel: run cairn setup connect" : "tunnel: registered; public hostnames have not been checked");
+  context.print?.(!expectedHostCompletion(hostInstallMode(config)).requiresCloudflared
+    ? "access: local only (this computer)"
+    : tunnelText === undefined ? "tunnel: run cairn setup connect" : "tunnel: registered; public hostnames have not been checked");
   return { status: "written", configPath: paths.configPath, role: "host", nodeId: request.nodeId, ...retry };
 }
 
@@ -1074,7 +1123,7 @@ async function checkedHostMaterials(paths: HostPaths, nodeId: string, context: H
   return inspectHostCredential(paths, nodeId, problems);
 }
 
-async function checkedHostServicePlans(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, programs: Readonly<{ herdr: string; cloudflared: string }>, manager: ServiceManager, record: import("./host-install-record.ts").InstallRecord, config: ReturnType<typeof configSchema.parse>, text: string, tunnelText: string | undefined, problems: string[], suppliedInspections?: ReadonlyMap<string, ServiceInspection>): Promise<Readonly<{ plans: ServicePlan[]; notificationPlanningFailed: boolean; inspections: Map<string, ServiceInspection> }>> {
+async function checkedHostServicePlans(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, programs: HostPrograms, manager: ServiceManager, record: import("./host-install-record.ts").InstallRecord, config: ReturnType<typeof configSchema.parse>, text: string, tunnelText: string | undefined, problems: string[], suppliedInspections?: ReadonlyMap<string, ServiceInspection>): Promise<Readonly<{ plans: ServicePlan[]; notificationPlanningFailed: boolean; inspections: Map<string, ServiceInspection> }>> {
   const inspections = new Map<string, ServiceInspection>(suppliedInspections);
   const inspectingManager: ServiceManager = {
     ...manager,
@@ -1089,7 +1138,9 @@ async function checkedHostServicePlans(request: HostInstallRequest, context: Hos
       return reading;
     },
   };
-  const required = await requiredHostServices(config, text, tunnelText, paths, context, programs.cloudflared, programs.herdr, problems, record);
+  const problemsBeforeTunnel = problems.length;
+  const tunnel = hostTunnelService(tunnelText, programs.cloudflared, problems);
+  const required = problems.length > problemsBeforeTunnel ? [] : await requiredHostServices(config, text, tunnel, paths, context, programs.herdr, problems, record);
   const plans: ServicePlan[] = [];
   for (const service of required) {
     const plan = await timeInstallOperation(context, `planning ${serviceName(service.spec.target)}`, () =>
@@ -1315,6 +1366,20 @@ async function checkHerdrSocket(manager: ServiceManager, plans: readonly Service
 export function printHostChecklist(config: ReturnType<typeof import("@cairn/contract/install-config").buildHostInstallConfig>, paths: HostPaths, print: (line: string) => void, platform: NodeJS.Platform, guidedSetup?: boolean): void {
   if (guidedSetup === true) {
     if (platform === "win32") print("Stay signed in to Windows.");
+    return;
+  }
+  if (!expectedHostCompletion(hostInstallMode(config)).requiresCloudflared) {
+    const steps = [
+      "Run cairn corpus init.",
+      "Rerun cairn install --role host after corpus init.",
+      "Run cairn open to open Cairn on this computer.",
+      ...(platform === "win32" ? ["Keep the installing Windows user logged on; the Task Scheduler services run as that user's Interactive, Limited token."] : []),
+      `Review and research MCP host: ${config.fleet?.reviewResearchHostNodeId}.`,
+    ];
+    [
+      ...steps.map((step, index) => `${String(index + 1)}. ${step}`),
+      `Recovery: config ${paths.configPath}; corpus folder ${config.corpus?.authoringRoot}.`,
+    ].forEach(print);
     return;
   }
   const tunnel = config.tunnel;

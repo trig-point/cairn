@@ -20,6 +20,24 @@ void test("the full roster adds the new gateway models and keeps Ember opt-in", 
   assert.ok(!defaultReviewPanelSeats.some(seat => seat.id === "ember1-gw"));
 });
 
+void test("the CLI roster keeps each reviewer's own model, effort and vote and leaves both Muse reviewers opt-in", () => {
+  const cliRows = reviewPanelRoster.flatMap(seat => seat.transport === "cli" && seat.kind !== "neon"
+    ? [[seat.id, seat.displayName, seat.kind, seat.model, seat.effort, seat.pool, seat.voteWeight ?? 1, Boolean(seat.whenAlone)]]
+    : []);
+  assert.deepEqual(cliRows, [
+    ["codex-gpt-6.2-sol", "Codex exec review (gpt-6.2-sol)", "codex", "gpt-6.2-sol", "xhigh", "codex-cap", 1, false],
+    ["codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)", "codex", "gpt-6.1-terra", "xhigh", "codex-cap", 0, true],
+    ["sonnet", "Sonnet", "sonnet", "claude-sonnet-5-6", "high", "claude-cap", 1, false],
+    ["opus", "Opus", "sonnet", "claude-opus-5-6", "high", "claude-cap", 1, true],
+    ["musewonder-1.0", "Muse Wonder 1.0", "muse", "muse-wonder-1.0", "high", "muse-cap", 1, false],
+    ["muse-ember-1.1", "Muse Ember 1.1", "muse", "muse-ember-1.1", "max", "muse-cap", 1, false],
+    ["conventions", "Conventions (adherence)", "conventions", "claude-sonnet-5-6", "high", "claude-cap", 1, false],
+  ]);
+  for (const id of ["musewonder-1.0", "muse-ember-1.1"]) {
+    assert.ok(!defaultReviewPanelSeats.some(seat => seat.id === id), id);
+  }
+});
+
 void test("every gateway reviewer may use 131,072 tokens for thinking and answer", () => {
   const limits = reviewPanelRoster.flatMap(seat => seat.kind === "gateway" ? [[seat.id, seat.tokens]] : []);
   assert.deepEqual(limits, ["glm-gw", "deepseek-v4.1-flash-1214-gw", "kimi-k3.1-pro-gw", "minimax-m3.1-flash-gw", "ember1-gw", "qwen3.8-gw"]
