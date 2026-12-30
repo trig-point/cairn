@@ -4,7 +4,7 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { movePlanDigest, MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SILENT_AFTER_MILLISECONDS, readHostMove, readMoveYes, readSavedMoveView, saveMoveYes } from "@cairn/contract/host-move";
 import { HOST_MOVE_SWITCH_STEP, MOVE_DETAILS_UNREADABLE, MOVE_JOURNAL_UNREADABLE, MOVE_LINE_MAX_LENGTH, MOVE_PLAN_UNREADABLE, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, moveYesSchema, type MovePlan, type MoveProgress, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
 import { readRecordEntries, UnreadableHostFile, type HostRecordEntry } from "@cairn/contract/host-record";
-import { programRunSeenAt, readProgramRun, ROLE_MOVE_RUN, type ProgramRun, type ProgramRunReading } from "@cairn/contract/program-run";
+import { programRunSeenAt, readProgramRun, ROLE_MOVE_RUN, roleMoveStarted, type ProgramRun, type ProgramRunReading } from "@cairn/contract/program-run";
 import { isLiveOperator, type AccessAssertionVerifier, type VerifiedOperatorAccess } from "./access/index.ts";
 import { readSettingsJson, replySettings, savesFromPage } from "./settings-http.ts";
 
@@ -28,6 +28,7 @@ const stepLabel = (name: string) => name.replaceAll("-", " ").replace(/^./u, let
 function moveProgress(run: ProgramRun, role: "host" | "gateways"): MoveProgress {
   return {
     switchBegun: role === "host" && run.steps.some(({ name, state }) => name === HOST_MOVE_SWITCH_STEP && state !== "waiting"),
+    ...(roleMoveStarted(run) ? { started: true as const } : {}),
     end: run.end === "completed" ? "moved" : run.end === "went-back" ? "stayed" : null,
     ...(run.reason === null ? {} : { reason: run.reason.slice(0, MOVE_LINE_MAX_LENGTH) }),
     ...(run.agentsWithoutHandoff === undefined ? {} : { agentsWithoutHandoff: [...run.agentsWithoutHandoff] }),

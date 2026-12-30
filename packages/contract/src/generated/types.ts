@@ -3658,6 +3658,19 @@ export type AgentStateMessage = {
     reason?: "compacted" | "already-compacted" | "not-confirmed" | "out-of-date" | "send-refused" | "agent-changed" | "cancelled" | "compaction-unconfirmed" | "compact-sent" | "host-restarted" | undefined;
     detail?: string | undefined;
   } | undefined;
+  apiErrorRetry?: ({
+    kind: "waiting";
+    nextTryAt?: string | undefined;
+  } | {
+    kind: "continued";
+    continuedAt: string;
+  } | {
+    kind: "not-curable";
+    label: string;
+  } | {
+    kind: "exhausted";
+    reason: "too-old" | "tries-used";
+  }) | undefined;
   inputReady?: boolean | undefined;
   hasWorked?: boolean | undefined;
   cairnAgentId?: string | null | undefined;

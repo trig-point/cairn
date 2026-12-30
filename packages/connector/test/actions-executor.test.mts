@@ -9058,7 +9058,11 @@ void test("agy delivery sends Enter for +lines and CRLF/LF chars paste placehold
   const crlfLong = `${"a".repeat(550)}\r\n${"b".repeat(553)}`;
   const cases = [
     { id: "agy-multiline-paste", text: multiLine28, placeholder: "[Pasted text #1 +27 lines]" },
+    { id: "agy-total-lines-paste", text: multiLine28, placeholder: "[Pasted text #1 +28 lines]" },
     { id: "agy-crlf-chars-paste", text: crlfLong, placeholder: "[Pasted text #1 1105 chars]" },
+    { id: "agy-too-few-lines", text: multiLine28, placeholder: "[Pasted text #1 +26 lines]", refused: true },
+    { id: "agy-too-many-lines", text: multiLine28, placeholder: "[Pasted text #1 +29 lines]", refused: true },
+    { id: "agy-single-line", text: "one line", placeholder: "[Pasted text #1 +1 line]", refused: true },
   ] as const;
 
   const geminiHome = mkdtempSync(join(tmpdir(), "cairn-gemini-paste-"));
@@ -9076,11 +9080,18 @@ void test("agy delivery sends Enter for +lines and CRLF/LF chars paste placehold
       client.enqueue("pane.send_text", { result: { type: "ok" } });
       client.enqueue("agent.get", { result: { agent: agyWorking } });
       client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
-      client.enqueue("agent.get", { result: { agent: agyWorking } });
-      client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
-      client.enqueue("pane.send_keys", { result: { type: "ok" } });
-      client.enqueue("agent.get", { result: { agent: agyWorking } });
-      client.enqueue("pane.read", { result: { read: { text: agyEmpty } } });
+      if ("refused" in testCase) {
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          client.enqueue("agent.get", { result: { agent: agyWorking } });
+          client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+        }
+      } else {
+        client.enqueue("agent.get", { result: { agent: agyWorking } });
+        client.enqueue("pane.read", { result: { read: { text: draftScreen } } });
+        client.enqueue("pane.send_keys", { result: { type: "ok" } });
+        client.enqueue("agent.get", { result: { agent: agyWorking } });
+        client.enqueue("pane.read", { result: { read: { text: agyEmpty } } });
+      }
       const clock = new FakeClock();
       const world = actionWorld(client, {
         clock,
@@ -9095,10 +9106,10 @@ void test("agy delivery sends Enter for +lines and CRLF/LF chars paste placehold
       world.executor.receive(actionRequest("agent.prompt", { paneId: "pane-a", text: testCase.text, delivery: "queue" }, testCase.id), world.link);
       while (replies(world.link).length === 0) await new Promise(setImmediate);
       assert.equal(replies(world.link)[0]?.outcome, "ok", testCase.id);
-      assert.equal((successfulResult(world.link) as { submission?: string }).submission, "confirmed", testCase.id);
+      assert.equal((successfulResult(world.link) as { submission?: string }).submission, "refused" in testCase ? "held" : "confirmed", testCase.id);
       assert.deepEqual(
         client.calls.filter((call) => call.method === "pane.send_keys" && call.written).map((call) => call.params.keys),
-        [["enter"]],
+        "refused" in testCase ? [] : [["enter"]],
         testCase.id,
       );
     }

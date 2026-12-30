@@ -497,7 +497,7 @@ function matchesAgyPaste(trimmed: string, safe: string): boolean {
   const linesPlaceholder = AGY_PASTED_LINES_PLACEHOLDER.exec(trimmed);
   if (linesPlaceholder !== null) {
     const extraLines = Number(linesPlaceholder[1]);
-    return extraLines > 0 && extraLines === newlines;
+    return newlines > 0 && (extraLines === newlines || extraLines === newlines + 1);
   }
   const charsPlaceholder = AGY_PASTED_TEXT_PLACEHOLDER.exec(trimmed);
   if (charsPlaceholder === null) return false;

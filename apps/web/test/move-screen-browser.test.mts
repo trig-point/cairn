@@ -71,6 +71,52 @@ function readEnded(page: Page): Promise<unknown> {
   return Promise.any([page.waitForEvent("requestfinished", isRead), page.waitForEvent("requestfailed", isRead)]);
 }
 
+void test("the interrupted host move page warns about giving up a lost destination", async (context) => {
+  const { page, next } = await open(context, { kind: "handoff", from: "node-one", to: "node-two", at: AT, pending: true });
+  const hint = page.getByText(/only if the new machine is lost for good/iu);
+  await page.getByText("Finishing the move").waitFor();
+  assert.equal(await hint.count(), 0);
+  await next("no-answer");
+  await hint.waitFor();
+  assert.match(await page.getByRole("main").innerText(), /starts or restarts.*already running.*before reconnecting/us);
+});
+
+void test("the open Move page keeps the lost-machine hint through a handoff outage", async (context) => {
+  const { page, next } = await open(context, { ...given, progress: { started: true, switchBegun: true, end: null,
+    steps: [{ label: "Switch", state: "now" }] } });
+  await page.getByText("Switch").waitFor();
+  await next({ kind: "handoff", from: plan.from.nodeId, to: plan.to.nodeId, at: AT, pending: true,
+    progress: { started: true, switchBegun: true, end: null, steps: [{ label: "Waiting for final record", state: "now" }] } });
+  await page.getByText("Waiting for final record").waitFor();
+  await next("no-answer");
+  await page.getByText("Waiting for the new machine").waitFor();
+  assert.equal(await page.getByText(/only if the new machine is lost for good/iu).count(), 1);
+});
+
+void test("the Move page keeps recovery guidance when a started journal becomes unreadable", async (context) => {
+  const { page, next } = await open(context, { ...given, progress: { started: true, switchBegun: true, end: null,
+    steps: [{ label: "Switch", state: "now" }] } });
+  const hint = page.getByText(/only if the new machine is lost for good/iu);
+  await page.getByText("Switch").waitFor();
+  assert.equal(await hint.count(), 0);
+  await next("unreadable-journal");
+  await page.getByText("The move journal can't be read").waitFor();
+  assert.equal(await hint.count(), 1);
+  assert.match(await hint.innerText(), /After recovery, the newer record/u);
+});
+
+void test("a silent journal offers lost-machine recovery only after the move started", async (context) => {
+  const progress = { end: null, switchBegun: false, steps: [] };
+  const journal: MoveView = { kind: "journal", role: "gateways", progress, programSilent: true };
+  const { page, next } = await open(context, journal);
+  const hint = page.getByText(/only if the new machine is lost for good/iu);
+  await page.getByText("Waiting for the move program").waitFor();
+  assert.equal(await hint.count(), 0);
+  const started: typeof journal.progress = { ...progress, started: true, steps: [{ label: "Started", state: "done" }] };
+  await next({ ...journal, progress: started });
+  await hint.waitFor();
+});
+
 /** Notes every status line and every lever that the page shows from now on, however briefly. */
 async function recordShown(page: Page): Promise<() => Promise<string>> {
   await page.evaluate(() => {

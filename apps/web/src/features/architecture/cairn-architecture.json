@@ -686,7 +686,7 @@
       "name": "Input and prompts",
       "technology": "TypeScript",
       "description": "Delivers keystrokes and prompts to a pane and watches that they landed.",
-      "details": "Queues text, keys and prompts per session, checks the input lease, and tracks delivery. It supports Cancel, Compact, and image attachments. When API error retries are enabled, Cairn saves the retry count and whether it told the manager or opened an operator ask. The connector can check the notice receiver's input line again right before typing. Confirmed operator input and submitted question answers end the saved stop.",
+      "details": "Queues text, keys and prompts per session, checks the input lease, and tracks delivery. It supports Cancel, Compact, and image attachments. When API error retries are enabled, Cairn saves the retry count, continuedAt when a retry prompt lands, and whether it told the manager or opened an operator ask. The host derives apiErrorRetry on agent.state from this record and the latest turn. The connector can check the notice receiver's input line again right before typing. Confirmed operator input and submitted question answers end the saved stop.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -2820,7 +2820,7 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Saves state, reads keys, records go-back and end-wait",
+      "label": "Records move decisions and preserves damaged journals",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
@@ -2829,6 +2829,10 @@
         {
           "path": "packages/cli/src/role-move-command.ts",
           "symbol": "async function decideMove("
+        },
+        {
+          "path": "packages/cli/src/role-move-command.ts",
+          "symbol": "async function endMove("
         },
         {
           "path": "packages/cli/src/role-move-start.ts",

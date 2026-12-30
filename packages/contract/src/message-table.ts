@@ -3892,6 +3892,17 @@ export const wireMessageTable = {
           detail: { ...nonEmptyStringField, optional: true },
         },
       },
+      apiErrorRetry: {
+        kind: "union",
+        optional: true,
+        discriminator: "kind",
+        variants: {
+          waiting: { nextTryAt: { ...utcMillisecondTimestampField, optional: true } },
+          continued: { continuedAt: utcMillisecondTimestampField },
+          "not-curable": { label: nonEmptyStringField },
+          exhausted: { reason: { kind: "enum", values: ["too-old", "tries-used"] } },
+        },
+      },
       // herdr's own readiness for a pane with no session yet: a Codex launch reports its session
       // only on the first turn, so a ready agent can sit at its prompt in the starting state.
       inputReady: { kind: "boolean", optional: true },
