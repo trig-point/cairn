@@ -21,7 +21,7 @@ import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
 import { isRunJournal, programRunProgress, type JournalDirection, type JournalEnd, type RunJournal } from "../packages/contract/src/run-journal.ts";
-import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUN_DEADLINE_MS, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, RUN_JOURNAL_FILENAME, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
+import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, RUN_JOURNAL_FILENAME, RUN_JOB_FILENAME, RECOVERY_INTERVAL_MS, UPDATE_RUN_MS, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, JUDGE_WAIT_MS, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -38,7 +38,7 @@ const MAX_SKEW_MS = 30_000;
 const GO_VALID_MS = 10 * 60_000;
 const START_WINDOW_MS = 90_000;
 /** Without the runner's waits for a review judge; derived from the runner's deadline. */
-export const POLL_DEADLINE_MS = RUN_DEADLINE_MS + START_WINDOW_MS + JOURNAL_DEAD_AFTER_MS;
+export const POLL_DEADLINE_MS = UPDATE_RUN_MS + RECOVERY_INTERVAL_MS + START_WINDOW_MS + JOURNAL_DEAD_AFTER_MS;
 /** Room for a host with some twenty staging folders; a run cut short is finished by the next update. */
 const STAGE_CLEANUP_TIMEOUT_MS = 5 * 60_000;
 const COMMAND_TIMEOUT_MS = 2 * 60_000;
@@ -74,6 +74,7 @@ export type GateFacts = {
   skewMs: number; runnerSha256: string | null; repoRunnerSha256: string; runnerAction: { execute: string; arguments: string };
   runnerState: string; runnerLimit: string; resumeState: string; served: string | undefined; watchdog: WatchdogState; launcher: string;
   windows: WindowsReading; spawnEvidence: SpawnEvidenceReading; archiveSha256: string;
+  recoveryRegistered?: boolean;
 };
 
 /** A workflow run needs a tag or a branch, so this puts a tag on the commit first. The tag also keeps the build from the clean-up. */
@@ -178,13 +179,19 @@ export function gateProblems(facts: GateFacts): string[] {
     problems.push(`runner task limit is ${facts.runnerLimit || "missing"}, less than ${String(RUN_TASK_MINUTES)} min; run this checkout's file on the host: node scripts/host-deploy-runner.mts register`);
   }
   // A runner file copied by hand has the right hash, but only `register` makes the task that ends a cut-off restore.
-  if (facts.resumeState === "Running") problems.push(`${RESUME_TASK_NAME} is Running`);
-  else if (facts.resumeState !== "Ready") problems.push(`${RESUME_TASK_NAME} is ${facts.resumeState || "missing"}; run the runner's register on the host`);
+  problems.push(...recoveryRegistrationProblems(facts));
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
   try { herdrFromLauncher(facts.launcher); } catch (error) { if (error instanceof Refused) problems.push(error.message); else throw error; }
   return problems;
+}
+
+function recoveryRegistrationProblems({ recoveryRegistered, resumeState }: GateFacts): string[] {
+  if (recoveryRegistered === false) return ["Register the update runner to install its sign-in and minute triggers"];
+  if (resumeState === "Running") return [`${RESUME_TASK_NAME} is Running`];
+  const expected = recoveryRegistered ? "Disabled" : "Ready";
+  return resumeState === expected ? [] : [`${RESUME_TASK_NAME} is ${resumeState || "missing"}; run the runner's register on the host`];
 }
 
 /** Only agents the host can resume (a session id) are named; the runner refuses any agent left out. */
@@ -215,6 +222,7 @@ export type JournalReadingInput = {
   hostNow?: string | null;
   stoppedList?: boolean;
   resumeTaskState?: unknown;
+  recoveryScheduled?: unknown;
 };
 
 export type JournalStatus =
@@ -222,7 +230,7 @@ export type JournalStatus =
   | { kind: "unreadable"; cause: string }
   | { kind: "ended"; end: JournalEnd; reason: string | null }
   | { kind: "running"; direction: JournalDirection; step: string | null; reason: string | null }
-  | { kind: "interrupted"; direction: JournalDirection; step: string | null; beforeStop: boolean }
+  | { kind: "interrupted"; direction: JournalDirection; step: string | null; beforeStop: boolean; recoveryScheduled?: true }
   | { kind: "dead"; direction: JournalDirection; step: string | null; beforeStop: boolean };
 
 /** Classifies a run journal using the host's own clock. Dead means no sign for two minutes and neither update task is Running. */
@@ -242,8 +250,9 @@ export function classifyJournal(reading: JournalReadingInput | undefined, taskSt
   const ageMs = Number.isFinite(hostNowMs) && Number.isFinite(mtimeMs) ? hostNowMs - mtimeMs : 0;
   const { step, reason } = programRunProgress(raw);
   const taskRunning = taskState === "Running" || resumeTaskState === "Running";
-  if (!taskRunning && ageMs >= JOURNAL_DEAD_AFTER_MS) return { kind: "dead", direction: raw.direction, step, beforeStop };
-  if (!taskRunning && isStopped(taskState)) return { kind: "interrupted", direction: raw.direction, step, beforeStop };
+  if (!taskRunning && ageMs >= JOURNAL_DEAD_AFTER_MS && reading?.recoveryScheduled !== true) return { kind: "dead", direction: raw.direction, step, beforeStop };
+  if (!taskRunning && isStopped(taskState)) return { kind: "interrupted", direction: raw.direction, step, beforeStop,
+    ...(reading?.recoveryScheduled === true ? { recoveryScheduled: true } : {}) };
   return { kind: "running", direction: raw.direction, step, reason };
 }
 
@@ -303,10 +312,10 @@ const later = (left: Step, right: Step): Step => (STEPS.indexOf(left) >= STEPS.i
  * stopped, on a host that shows no runner after an unacknowledged publish or after a start, on a no-start past the
  * start window, and at the deadline, which waits for a review judge push back. A reading that never came decides nothing.
  */
-function pollDoneFromClaim(status: JournalStatus, taskState: unknown, resumeTaskState: unknown, unreadableCount: number): boolean {
+function pollDoneFromClaim(status: JournalStatus, taskState: unknown, resumeTaskState: unknown, unreadableCount: number, recoveryScheduled: unknown): boolean {
   const taskRunning = taskState === "Running" || resumeTaskState === "Running";
   if (status.kind === "dead") return true;
-  if (status.kind === "unreadable") return !taskRunning && unreadableCount >= 2;
+  if (status.kind === "unreadable") return !taskRunning && recoveryScheduled !== true && unreadableCount >= 2;
   if (status.kind === "ended" || status.kind === "none") return !taskRunning && isStopped(taskState);
   return false;
 }
@@ -328,7 +337,7 @@ export function pollNext(progress: Progress, poll: Poll | undefined, sinceStartM
     unreadableCount = status.kind === "unreadable" ? unreadableCount + 1 : 0;
     journalStatus = status.kind === "none" ? journalStatus : status;
     const claimed = poll.claimed || status.kind !== "none";
-    const step = claimed ? { reached: later(reached, "claimed"), done: pollDoneFromClaim(status, poll.taskState, poll.resumeTaskState, unreadableCount) } : pollUnclaimed(reached, poll.taskState, sinceStartMs);
+    const step = claimed ? { reached: later(reached, "claimed"), done: pollDoneFromClaim(status, poll.taskState, poll.resumeTaskState, unreadableCount, poll.recoveryScheduled) } : pollUnclaimed(reached, poll.taskState, sinceStartMs);
     reached = step.reached;
     if (step.done) return { progress: { reached, ...(journalStatus === undefined ? {} : { journalStatus }), ...(unreadableCount > 0 ? { unreadableCount } : {}) }, done: true };
   }
@@ -345,7 +354,7 @@ export function classifyReading(step: Step, retired: Retired): Reading {
   if (step === "claimed" || step === "receipt") {
     const status = classifyJournal(retired, retired.taskState, retired.resumeTaskState);
     if (status.kind !== "none") {
-      if (status.kind === "unreadable") return taskRunning ? "contradicted" : "confirmed";
+      if (status.kind === "unreadable") return taskRunning || retired.recoveryScheduled === true ? "contradicted" : "confirmed";
       return status.kind === "ended" || status.kind === "dead" ? "confirmed" : "contradicted";
     }
     return !taskRunning && isStopped(retired.taskState) ? "confirmed" : "contradicted";
@@ -495,7 +504,7 @@ function settleWithoutReceipt(subject: string, phase: "takeover" | "unwind", dep
   if (jStatus.kind === "dead") {
     return jStatus.beforeStop
       ? { record: "restore", retireGo, exitCode: 1, sentence: `${subject} died before it stopped anything; nothing was changed and previous record restored.` }
-      : { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died at ${jStatus.step ?? "an unknown step"}; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` };
+      : { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died at ${jStatus.step ?? "an unknown step"}; automatic recovery did not finish; follow docs/wiki/install/go-back.md.` };
   }
   if (jStatus.kind === "ended") return settleEndedJournal(subject, phase, deploy, reading, jStatus.end);
   if (!isStopped(reading.taskState)) {
@@ -503,7 +512,7 @@ function settleWithoutReceipt(subject: string, phase: "takeover" | "unwind", dep
   }
   if (reading.claimed === true) {
     return reading.stoppedList === true
-      ? { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died after stopping tasks without a journal; interrupted runs do not go on by themselves yet; follow docs/wiki/install/go-back.md.` }
+      ? { record: unchanged, retireGo: false, exitCode: 1, sentence: `${subject} died after stopping tasks without a journal; automatic recovery could not verify the run; follow docs/wiki/install/go-back.md.` }
       : { record: "restore", retireGo, exitCode: 1, sentence: `${subject} died before it stopped anything; nothing was changed and previous record restored.` };
   }
   return settleUnarrived(subject, deploy, nowMs);
@@ -752,6 +761,8 @@ $agents=(& (Pick @(${LAUNCHER_HERDR.map(literal).join(",")})) agent list | Out-S
     : "$agents=''";
   return String.raw`${RUNNER_ROOT}
 $runner=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(TASK_NAME)}
+$resume=Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue
+$registered=(@($runner.Triggers | Where-Object { $_.Enabled -and $_.CimClass.CimClassName -eq 'MSFT_TaskLogonTrigger' }).Count -eq 1 -and @($resume.Triggers | Where-Object { $_.Enabled -and $_.Repetition.Interval -and [Xml.XmlConvert]::ToTimeSpan($_.Repetition.Interval).TotalMilliseconds -eq ${String(RECOVERY_INTERVAL_MS)} }).Count -eq 1)
 $tasks=@{}; Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | ForEach-Object { $tasks[$_.TaskName]=$_.State.ToString() }
 $launcher=[string](Get-Content -LiteralPath ((Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.herdr').Actions[0].Arguments.Trim('"')) -Raw)
 ${agents}
@@ -759,7 +770,7 @@ ${SERVED_BUILD}
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}
-Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string](Get-ScheduledTask -TaskPath '\' -TaskName ${literal(RESUME_TASK_NAME)} -ErrorAction SilentlyContinue).State;tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
+Emit ([pscustomobject]@{utc=[DateTime]::UtcNow.ToString('o');runnerSha256=Hash (Join-Path $root 'host-deploy-runner.mts');journalSha256=Hash (Join-Path $root ${literal(RUN_JOURNAL_FILENAME)});execute=$runner.Actions[0].Execute;arguments=$runner.Actions[0].Arguments;runnerState=$runner.State.ToString();runnerLimit=[string]$runner.Settings.ExecutionTimeLimit;resumeState=[string]$resume.State;recoveryRegistered=$registered;jobSha256=Hash (Join-Path $root ${literal(RUN_JOB_FILENAME)});tasks=$tasks;agents=$agents;launcher=$launcher;served=$served;staged=$staged;rollback=$rollback})`;
 }
 
 /** One file for the host: `remote` is its sftp path and `final` the PowerShell expression for the same path. */
@@ -827,7 +838,8 @@ $wait=$null; $sp=Join-Path $root ${stepsRel}; if(Test-Path -LiteralPath $sp){ $l
 $hn=[DateTime]::UtcNow.ToString('o'); $jp=Join-Path $p ${journalRel}; $j=$null; $jm=$null
 if(Test-Path -LiteralPath $jp){ $jm=(Get-Item -LiteralPath $jp).LastWriteTimeUtc.ToString('o'); try { $j=Get-Content -LiteralPath $jp -Encoding UTF8 -Raw | ConvertFrom-Json } catch { $j=@{unreadable=$true;cause=$_.Exception.Message} } }
 $sl=Test-Path -LiteralPath (Join-Path $p ${stoppedRel})
-Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;resumeTaskState=$rs;receipt=$receipt;wait=$wait;hostNow=$hn;journal=$j;journalMtime=$jm;stoppedList=$sl${more}})`;
+$scheduled=$rt -and $rt.Settings.Enabled -and @($rt.Triggers | Where-Object { $_.Enabled -and $_.Repetition.Interval }).Count -eq 1
+Emit ([pscustomobject]@{claimed=$claimed;taskState=$state;resumeTaskState=$rs;recoveryScheduled=[bool]$scheduled;receipt=$receipt;wait=$wait;hostNow=$hn;journal=$j;journalMtime=$jm;stoppedList=$sl${more}})`;
 }
 
 /**
@@ -1002,7 +1014,7 @@ export function journalStatusLine(status: JournalStatus | undefined): string | u
   if (status === undefined) return undefined;
   if (status.kind === "interrupted") {
     const where = status.beforeStop ? "before it stopped anything" : `at ${status.step ?? "an unknown step"}`;
-    return `Update interrupted ${where}; interrupted runs do not go on by themselves yet`;
+    return `Update interrupted ${where}.${status.recoveryScheduled ? " Automatic recovery is scheduled." : ""}`;
   }
   if (status.kind === "running" && status.direction === "back") return `Update is going back (${status.step ?? "rolling back"})`;
   return undefined;
@@ -1358,7 +1370,7 @@ async function main(): Promise<number> {
     checkConclusions: latestConclusion(JSON.parse(gh(`repos/${REPOSITORY}/commits/${target}/check-runs?check_name=${REQUIRED_CHECK}`)) as { check_runs: CheckRun[] }),
     compareStatus: String((JSON.parse(gh(`repos/${REPOSITORY}/compare/${target}...main`)) as { status: unknown }).status),
     processes: run("/bin/ps", ["-axo", "command="]).split("\n"),
-    runnerSha256: combineRunnerHashes(facts.runnerSha256, facts.journalSha256), repoRunnerSha256, runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
+    runnerSha256: combineRunnerHashes(facts.runnerSha256, facts.journalSha256, facts.jobSha256), recoveryRegistered: facts.recoveryRegistered === true, repoRunnerSha256, runnerAction: { execute: String(facts.execute), arguments: String(facts.arguments) },
     windows, spawnEvidence, archiveSha256: asset.digest,
   };
   const problems = [...gateProblems(gateFacts), ...watchdogProblems(machinePath, statePath, Date.now())];

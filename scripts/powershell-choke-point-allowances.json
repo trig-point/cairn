@@ -360,7 +360,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "restoreHostState: a parameter reaches putCommandsBack"
+      "reason": "restoreHostState: a parameter reaches putCommandsBack; stores a PowerShell value callers can reach"
     },
     "packages/cli/src/host-state.ts#saveHostState": {
       "value": [
@@ -2907,7 +2907,15 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "deploy: a parameter reaches runChild; stores a PowerShell value callers can reach"
+      "reason": "deploy: a parameter reaches startAndCheck; stores a PowerShell value callers can reach"
+    },
+    "scripts/host-deploy-runner.mts#endUpdate": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "endUpdate: a parameter reaches a PowerShell launch; stores a PowerShell value callers can reach"
     },
     "scripts/host-deploy-runner.mts#herdrReader": {
       "value": [
@@ -2925,6 +2933,14 @@
       "arguments": "launch",
       "reason": "makePrivate: a parameter reaches powershell"
     },
+    "scripts/host-deploy-runner.mts#recoverUpdate": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "recoverUpdate: a parameter reaches an expression the rule cannot follow; stores a PowerShell value callers can reach"
+    },
     "scripts/host-deploy-runner.mts#resumeRestore": {
       "value": [
         ""
@@ -2939,7 +2955,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "rollBack: a parameter reaches restoreForRollback; stores a PowerShell value callers can reach"
+      "reason": "rollBack: a parameter reaches updateTaskIo; stores a PowerShell value callers can reach"
     },
     "scripts/host-deploy-runner.mts#runDeployCanary": {
       "value": [
@@ -2955,7 +2971,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runGo: a parameter reaches unpack; stores a PowerShell value callers can reach"
+      "reason": "runGo: a parameter reaches an expression the rule cannot follow; stores a PowerShell value callers can reach"
     },
     "scripts/host-deploy-runner.mts#saveStores": {
       "value": [
@@ -2963,7 +2979,15 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "saveStores: a parameter reaches startAndCheck; stores a PowerShell value callers can reach"
+      "reason": "saveStores: a parameter reaches updateTaskIo; stores a PowerShell value callers can reach"
+    },
+    "scripts/host-deploy-runner.mts#scheduledUpdate": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "scheduledUpdate: a parameter reaches a PowerShell launch; stores a PowerShell value callers can reach"
     },
     "scripts/host-deploy-runner.mts#unpack": {
       "value": [
@@ -2972,6 +2996,14 @@
       "result": [],
       "arguments": "launch",
       "reason": "unpack: a parameter reaches checkTargetInstall; stores a PowerShell value callers can reach"
+    },
+    "scripts/host-deploy-runner.mts#updateRollback": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "updateRollback: a parameter reaches rollBack"
     },
     "scripts/test-process-guard.mts#countingSync": {
       "value": [
@@ -3414,8 +3446,8 @@
       "reason": "putTaskXml in putTasks; readTaskJobProcesses in running; readTaskXml in readTasks; restoreHostState in runHostStateCommand; saveHostState in runHostStateCommand; windowsUserEnvironment in runHostStateCommand (3); windowsUserEnvironment in windowsSystem"
     },
     "packages/cli/src/host-state.ts": {
-      "count": 10,
-      "reason": "a PowerShell string in finish; a PowerShell string in startLines; createWindowsConfigWriteOperations in stage; finish in restore (2); putBack in restore; putCommandsBack in finish; securePrivateDirectory in saveHostState; stage in putBack; stage in putCommandsBack"
+      "count": 18,
+      "reason": "a PowerShell string in complete; a PowerShell string in finish (3); a PowerShell string in restore (3); a PowerShell string in savePlan; a PowerShell string in startLines; createWindowsConfigWriteOperations in stage; finish in restore (2); putBack in restore; putCommandsBack in finish (2); securePrivateDirectory in saveHostState; stage in putBack; stage in putCommandsBack"
     },
     "packages/cli/src/install-host.ts": {
       "count": 118,
@@ -4111,11 +4143,11 @@
     },
     "scripts/host-deploy-go.mts": {
       "count": 20,
-      "reason": "encodedInvocation in hostJson (5); finish in main (3); hostJson in finish; hostJson in main (4); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
+      "reason": "encodedInvocation in hostJson (5); finish in main (2); hostJson in finish; hostJson in main (5); hostJson in pollUntilDone; hostJson in readPublicationFacts; hostJson in stage; pollUntilDone in main; readPublicationFacts in finish; readPublicationFacts in main; stage in main"
     },
     "scripts/host-deploy-runner.mts": {
-      "count": 117,
-      "reason": "a PowerShell string in module scope; a PowerShell string in powershell (2); a PowerShell string in runChild (7); ask in unpack (2); checkResumes in runGo; checkTargetInstall in recheck; checkTargetInstall in unpack; deploy in module scope; deploy in runGo; driftAfterFailure in finishFailure; herdrBaseline in rollBack; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; hostState in restoreForRollback; hostState in saveStores; lastReadBeforeLine in runGo; listing in readAgents; listing in readHerdr; makePrivate in register; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in makePrivate; powershell in module scope; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in resumeRestore; powershell in saveStores; powershell in startAndCheck; powershell in startTasks; powershell in stopTasks; readHerdr in checkHerdr; readHerdr in checkResumes; readHerdr in driftAfterFailure (2); readHerdr in finishFailure; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in onceNoJudgeRuns; readHerdr in readSnapshot (2); readHerdr in requireHerdrUnchanged (2); readHerdr in runGo (10); readHerdr in trackReads (3); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in herdrBaseline; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack; readSnapshot in runDeployCanary; register in module scope; releaseRefusedTarget in freeTarget; requireHerdrUnchanged in runGo; restart in recoverRefusal; restart in saveStores; restoreForRollback in resumeRestore; restoreForRollback in rollBack; resumeRestore in module scope; rollBack in module scope; rollBack in runGo; runCanaryAttempts in runDeployCanary; runChild in ask; runChild in checkTargetInstall; runChild in deploy; runChild in herdrListing; runChild in hostState; runChild in listing; runChild in module scope (2); runChild in powershell; runChild in rollBack; runChild in runCanaryAttempts; runChild in unpack (2); runDeployCanary in module scope; runDeployCanary in runGo; runGo in module scope; saveStores in module scope; saveStores in runGo; startAndCheck in deploy; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in startRestored; startRestored in resumeRestore; startRestored in rollBack; startTasks in startAndCheck (2); stopTasks in resumeRestore; stopTasks in rollBack; stopTasks in saveStores; stopTasks in startRestored; trackReads in preflight; unpack in module scope; unpack in runGo"
+      "count": 166,
+      "reason": "a PowerShell string in launchPowerShell; a PowerShell string in module scope; a PowerShell string in powershell; a PowerShell string in powershellAnswer; a PowerShell string in runChild (10); a PowerShell string in runUpdateChild; ask in unpack (2); checkResumes in checkUpdatedHost; checkTargetInstall in recheck; checkTargetInstall in unpack; checkUpdatedHost in runGo; deploy in module scope; deploy in runGo; endUpdate in module scope; finishFailure in runGo; herdrBaseline in rollBack; herdrListing in agentLister; herdrListing in listing; herdrReader in readHerdr; hostState in restoreForRollback; hostState in saveStores; lastReadBeforeLine in runGo; launchPowerShell in powershell; launchPowerShell in runUpdateChild; listing in readAgents; listing in readHerdr; makePrivate in register; powershell in deploy; powershell in fingerprint; powershell in identity; powershell in interruptedRestoreInputs; powershell in makePrivate; powershell in module scope; powershell in onTimeout; powershell in powershell; powershell in preflight; powershell in readHerdr; powershell in register; powershell in releaseRefusedTarget; powershell in resumeRestore; powershell in runUpdateChild; powershell in saveStores; powershell in setRecoveryTask; powershell in startAndCheck; powershell in startTasks; powershell in stopTasks; powershell in waitForUpdateChild; powershellAnswer in powershell (2); readAgents in lastReadBeforeLine; readAgents in trackReads (2); readHerdr in checkResumes; readHerdr in checkUpdatedHost; readHerdr in lastReadBeforeLine; readHerdr in module scope; readHerdr in onceNoJudgeRuns; readHerdr in readSnapshot (2); readHerdr in runGo (11); readHerdr in trackReads (3); readHerdr in updateRollback (2); readSnapshot in checkResumes; readSnapshot in deploy; readSnapshot in herdrBaseline; readSnapshot in lastReadBeforeLine; readSnapshot in rollBack; readSnapshot in runDeployCanary; recoverUpdate in endUpdate; recoverUpdate in finishFailure; recoverUpdate in scheduledUpdate; recoverUpdate in settle; register in module scope; releaseRefusedTarget in deploy; restart in recoverRefusal; restart in saveStores; restoreForRollback in resumeRestore; restoreForRollback in rollBack (2); resumeRestore in scheduledUpdate (2); rollBack in module scope; rollBack in recover; rollBack in runGo (2); rollBack in updateRollback (3); runCanaryAttempts in runDeployCanary; runChild in ask; runChild in checkTargetInstall; runChild in deploy; runChild in herdrListing; runChild in hostState; runChild in launchPowerShell; runChild in listing; runChild in module scope (2); runChild in rollBack; runChild in runCanaryAttempts; runChild in unpack (2); runDeployCanary in checkUpdatedHost; runDeployCanary in module scope; runGo in scheduledUpdate; runUpdateChild in deploy; runUpdateChild in hostState; runUpdateChild in powershell; runUpdateChild in runCanaryAttempts; saveStores in module scope; saveStores in runGo; scheduledUpdate in module scope (2); startAndCheck in deploy; startAndCheck in recover; startAndCheck in restart; startAndCheck in restoreForRollback; startAndCheck in startRestored; startRestored in resumeRestore; startRestored in rollBack (2); startTasks in startAndCheck (2); stopTasks in resumeRestore; stopTasks in rollBack; stopTasks in saveStores (2); stopTasks in startRestored; trackReads in preflight; unpack in module scope; unpack in runGo; updateRollback in recover; updateRollback in runGo; updateTaskIo in deploy; updateTaskIo in recover; updateTaskIo in rollBack; updateTaskIo in saveStores; waitForUpdateChild in endUpdate; waitForUpdateChild in finishFailure; waitForUpdateChild in recover; waitForUpdateChild in runUpdateChild (2); waitForUpdateChild in saveStores"
     },
     "scripts/test-process-guard.mts": {
       "count": 53,

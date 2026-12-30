@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { pathToFileURL } from "node:url";
 import { adoptionScript, adoptHeld, applySettlement, buildGo, classifyJournal, classifyReading, cleanOldStages, CMD_LIMIT, CommandLengthError, copyToStage, stageCleanupScript, factsScript, gateProblems, holdBuild, hostScriptWithHeader, isMainModule, journalStatusLine, judgeWaitLine, judgeWaitMs, LAUNCHER_HERDR, LAUNCHER_SOCKET, POLL_DEADLINE_MS, pollNext, pollScript, preflight, readArgs, readDeployFacts, readSenderFolder, readTargetArchive, readWindowsResult, releaseHeldBuilds, retireScript, run, sendGo, settleInstallingRecord, settleUpdate, stagePlan, STEPS, unwindFrom, uploadBatch, watchdogRecord, type GateFacts, type HostSettlementReading, type Plan, type Reading, type SettleUpdateInput, type WatchdogState } from "./host-deploy-go.mts";
-import { JOURNAL_DEAD_AFTER_MS, parseGo, RUN_DEADLINE_MS, RUN_TASK_MINUTES, sha256, UPDATE_JOURNAL_STEPS, type JudgeWait } from "./host-deploy-runner.mts";
+import { JOURNAL_DEAD_AFTER_MS, JUDGE_WAIT_MS, parseGo, RECOVERY_INTERVAL_MS, UPDATE_RUN_MS, RUN_TASK_MINUTES, sha256, UPDATE_JOURNAL_STEPS, type JudgeWait } from "./host-deploy-runner.mts";
 import type { RunJournal } from "../packages/contract/src/run-journal.ts";
 import { releasePublication } from "./deploy-release.mts";
 import { readSpawnEvidence, type SpawnEvidenceReceipt } from "./spawn-evidence.mts";
@@ -888,7 +888,11 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   const interrupted = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: null, journal: prepJournal, journalMtime: mtime, hostNow: freshNow, stoppedList: false }, 10_000, 10_000);
   assert.equal(interrupted.done, false, "task Ready alone does not end polling before two minutes");
   assert.deepEqual(interrupted.progress.journalStatus, { kind: "interrupted", direction: "forward", step: "preflight", beforeStop: true });
-  assert.match(journalStatusLine(interrupted.progress.journalStatus) ?? "", /interrupted before it stopped anything; interrupted runs do not go on by themselves yet/u);
+  assert.match(journalStatusLine(interrupted.progress.journalStatus) ?? "", /interrupted before it stopped anything/u);
+  assert.doesNotMatch(journalStatusLine(interrupted.progress.journalStatus) ?? "", /do not go on by themselves/u);
+  const armed = pollNext(interrupted.progress, { claimed: true, taskState: "Ready", receipt: null, journal: prepJournal,
+    journalMtime: mtime, hostNow: freshNow, recoveryScheduled: true }, 10_000, 10_000);
+  assert.match(journalStatusLine(armed.progress.journalStatus) ?? "", /Automatic recovery is scheduled/u);
 
   const deadPrep = pollNext({ reached: "claimed" }, { claimed: true, taskState: "Ready", receipt: null, journal: prepJournal, journalMtime: mtime, hostNow: deadNow, stoppedList: false }, 10_000, 10_000);
   assert.equal(deadPrep.done, true);
@@ -918,8 +922,8 @@ void test("sender distinguishes interrupted from dead by the host clock, reports
   assert.equal(secondUnread.done, true);
   assert.equal(classifyReading("claimed", { claimed: true, taskState: "Ready", resumeTaskState: "Ready", journal: { unreadable: true, cause: "busy" }, journalMtime: mtime, hostNow: freshNow }), "confirmed");
   assert.ok(pollScript(digest).includes("-Encoding UTF8"));
-  assert.equal(POLL_DEADLINE_MS, RUN_DEADLINE_MS + 90_000 + JOURNAL_DEAD_AFTER_MS);
-  assert.equal(RUN_TASK_MINUTES, 80);
+  assert.equal(POLL_DEADLINE_MS, UPDATE_RUN_MS + RECOVERY_INTERVAL_MS + 90_000 + JOURNAL_DEAD_AFTER_MS);
+  assert.equal(RUN_TASK_MINUTES, Math.ceil((UPDATE_RUN_MS + JUDGE_WAIT_MS + JOURNAL_DEAD_AFTER_MS * 2) / 60_000));
 
   // Dead before stop restores watchdog in settleUpdate.
   assert.deepEqual(testUnwindPlan("run", "claimed", "confirmed", undefined, 0, true), { watchdog: "restore", exitCode: 1 });
@@ -1018,7 +1022,7 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     { name: "FAILED without close", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "untouched", retireGo: false, sentence: /ended FAILED; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
     // No receipt + dead journal (before vs after stop).
     { name: "dead before stop (no go-back.md)", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: false, journal: makeJournal({ id: runDigest }), journalMtime: mtime, hostNow: deadNow } } }, record: "restore", retireGo: true, sentence: /died before it stopped anything; nothing was changed and previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
-    { name: "dead after stop", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: true, journal: postStopJournal, journalMtime: mtime, hostNow: deadNow } } }, record: "untouched", retireGo: false, sentence: /died at .*; interrupted runs do not go on by themselves yet; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
+    { name: "dead after stop", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: true, journal: postStopJournal, journalMtime: mtime, hostNow: deadNow } } }, record: "untouched", retireGo: false, sentence: /died at .*; automatic recovery did not finish; follow docs\/wiki\/install\/go-back\.md/u, nextUpdateAllowed: false },
     // Claimed, no journal, no receipt: stopped tasks (with or without stoppedList) and Queued/Unknown task.
     { name: "claimed, no journal, no stoppedList", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: false } } }, record: "restore", retireGo: true, sentence: /died before it stopped anything; nothing was changed/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "claimed, no journal, with stoppedList", input: { host: { unread: false, reading: { claimed: true, taskState: "Ready", resumeTaskState: "Ready", receipt: null, stoppedList: true } } }, record: "untouched", retireGo: false, sentence: /died after stopping tasks without a journal.*go-back\.md/u, nextUpdateAllowed: false },
@@ -1152,4 +1156,18 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     assert.ok(script.includes("-TaskPath '\\' -TaskName 'Cairn-deploy-runner'"), `${label} must name -TaskPath and -TaskName for runner task`);
     assert.ok(script.includes("-TaskPath '\\' -TaskName 'Cairn-deploy-resume'"), `${label} must name -TaskPath and -TaskName for resume task`);
   }
+});
+
+void test("facts can report that the minute recovery task is missing", () => {
+  const script = factsScript("cairn", "stage", target, watchdog.deploy!);
+  assert.match(script, /^\$resume=Get-ScheduledTask .*'Cairn-deploy-resume' -ErrorAction SilentlyContinue$/mu);
+});
+
+void test("unreadable journals keep polling while minute recovery is armed", () => {
+  const poll = { claimed: true, taskState: "Ready", resumeTaskState: "Ready", recoveryScheduled: true, receipt: null,
+    journal: { unreadable: true as const, cause: "file held" } };
+  const first = pollNext({ reached: "claimed" }, poll, 0, 0);
+  assert.equal(pollNext(first.progress, poll, 0, 0).done, false);
+  assert.equal(classifyReading("claimed", poll), "contradicted");
+  assert.equal(pollNext(first.progress, { ...poll, recoveryScheduled: false }, 0, 0).done, true);
 });
