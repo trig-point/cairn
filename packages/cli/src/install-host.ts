@@ -689,6 +689,7 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const materials = await installWait(context, "checking keys", context.clock ?? admissionClock, () => checkedHostMaterials(paths, request.nodeId, context, problems), () => problems.length === 0);
   const record = await readInstallRecord(paths.recordPath, problems, recordSnapshot);
   if (configPlan === undefined) return { refusal: refusedProblems(problems, stage) };
+  await checkCutoverDirectories(paths, problems, context.platform, configPlan.localToWeb);
   const keptRestore = await installWait(context, "checking kept gateway restore", context.clock ?? admissionClock,
     () => configPlan.localToWeb && stage === "configuration" ? Promise.resolve("Run host install to add a web address and start its services together.") : readHostKeptRestore(context, configPlan.config, paths, record));
   if (typeof keptRestore === "string") return { refusal: { status: "refused" as const, reason: keptRestore } };

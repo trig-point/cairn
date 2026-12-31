@@ -379,7 +379,6 @@ export async function planHostConfig(request: HostInstallRequest, context: HostI
     catch { problems.push("cannot inspect tunnel.credentialsFile"); }
   }
   const localToWeb = existing?.sidecar.hostMode === "local" && hostInstallMode(config) === "web-address";
-  await checkCutoverDirectories(paths, problems, context.platform, localToWeb);
   return { config, configText: serializeConfig(config, paths.configPath), priorConfigText, localToWeb, publisherText, priorPublisherText, windowsPrior, tunnelText: renderTunnelConfig(config, "route" in webhookRoute ? webhookRoute.route : undefined), webhookRoute, fleetModelGateway, codexUsageAdded,
     releaseRoot: hostReleaseRoot(context), movedLines: movedLines(releaseDecisions) };
 }
@@ -648,13 +647,13 @@ function applyWebhookHostname(config: CairnConfigInput, request: HostInstallRequ
 }
 
 export const checkCutoverDirectories = (paths: HostPaths, problems: string[], platform: NodeJS.Platform, localToWeb = true) =>
-  localToWeb && platform !== "win32" && process.platform !== "win32" ? checkSecretDirectories(paths, problems, true) : Promise.resolve();
+  localToWeb && platform !== "win32" ? checkSecretDirectories(paths, problems, true) : Promise.resolve();
 export async function checkSecretDirectories(paths: HostPaths, problems: string[], includeConfig = false): Promise<void> {
   for (const path of [paths.cairnState, dirname(paths.credentialPath), dirname(paths.keyPath), ...(includeConfig ? [dirname(paths.configPath)] : [])]) {
     try {
       const stats = await lstat(path);
       if (!stats.isDirectory()) problems.push(`${path}: secret path must be a real directory`);
-      else if (includeConfig && stats.uid !== process.getuid?.()) problems.push(`${path}: secret directory has a different owner`);
+      else if (includeConfig && process.getuid !== undefined && stats.uid !== process.getuid()) problems.push(`${path}: secret directory has a different owner`);
       else if ((stats.mode & 0o077) !== 0) {
         const mode = (stats.mode & 0o7777).toString(8).padStart(4, "0");
         const quotedPath = `'${path.replaceAll("'", "'\\''")}'`;
