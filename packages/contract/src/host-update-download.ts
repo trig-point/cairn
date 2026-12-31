@@ -117,7 +117,7 @@ async function saveArchive(getBody: () => Promise<Readable>, path: string, size:
     try {
       try { await file.close(); } finally { await unlink(path); }
     } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "Partial archive could not be removed");
+      throw new AggregateError([error], "Partial archive could not be removed", { cause: cleanupError });
     }
     throw error;
   }
