@@ -1216,14 +1216,15 @@ export function missingCredentialHandoff(
   const excludeHint = options.auto
     ? "or drop --panel auto to select CLI-only seats with --include / --exclude"
     : "or exclude API seats with --include / --exclude";
+  const configNote = login.kind === "unreadable" ? `${login.reason}. ` : "";
   const ownerFailed = kinds.every(kind =>
     env[kind === "gateway" ? "CAIRN_REVIEW_GATEWAY_BASE_URL" : "CAIRN_REVIEW_GOOGLE_BASE_URL"] === "");
   if (ownerFailed) {
     const secrets = [
       ...(kinds.includes("gateway") ? ["yo llm proxy secret / YO_PROXY_SECRET"] : []),
-      ...(kinds.includes("direct") ? ["GEMINI_API_KEY / GOOGLE_API_KEY"] : []),
+      ...(kinds.includes("direct") ? ["GEMINI_API_KEY"] : []),
     ].join(" and ");
-    return `Selected API seat(s) lack credential handoff (${kinds.join(", ")}: ${ids}): `
+    return `${configNote}Selected API seat(s) lack credential handoff (${kinds.join(", ")}: ${ids}): `
       + `cairn-review-credential-owner could not prepare the route (check ${secrets}), ${excludeHint}.`;
   }
   const owner = platform === "win32" ? "cairn-review-credential-owner.cmd" : "cairn-review-credential-owner";
@@ -1232,14 +1233,17 @@ export function missingCredentialHandoff(
     ...(kinds.includes("gateway") ? ["--gateway"] : []),
     ...(kinds.includes("direct") ? ["--google <approved-google-base-url>"] : []),
   ].join(" ");
-  return `Selected API seat(s) lack credential handoff (${kinds.join(", ")}: ${ids}). `
+  return `${configNote}Selected API seat(s) lack credential handoff (${kinds.join(", ")}: ${ids}). `
     + `Launch through ${owner} ${flags} -- ${consumer}, ${excludeHint}.`;
 }
 
 async function runPullRequestPanel(options: PanelOptions, output: (text: string) => void, execution: ReviewExecution): Promise<number> {
   if (options.panel !== "auto") {
     const missing = missingCredentialHandoff(options.seats, providerRoutes(), readSeatLogin(options.seats, readReviewConfig()));
-    if (missing !== undefined) return refuseStart(missing, execution);
+    if (missing !== undefined) {
+      removeEndedSeatScratch(reviewSeatScratchRoot());
+      return refuseStart(missing, execution);
+    }
   }
   const exitCode = await runPanel(options, options.promptFile === undefined ? STANDARD_REVIEW_BRIEF : readPrompt(options.promptFile), output, execution);
   // Only after the result is out, this command's or its caller's.

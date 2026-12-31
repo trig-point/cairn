@@ -2197,12 +2197,13 @@ void test("refuses configured API seats before admission when credential handoff
     assert.match(stderr.join(""), /glm-gw/u);
   }
 
-  // Unreadable config with a selected gateway seat is also refused before admission.
+  // Unreadable config with a selected gateway seat is also refused before admission, naming the broken config.
   writeFileSync(configPath, "{");
   stderr.length = 0;
   assert.equal(await runReviewPanelCommand(baseArgs("handoff-unreadable", "--include", "glm-5.3"), () => assert.fail("Unexpected stdout"),
     { openAdmission, artifactRoot }), 2);
   assert.equal(openAdmission.mock.callCount(), 0);
+  assert.match(stderr.join(""), /The Cairn config could not be read/u);
   assert.match(stderr.join(""), /glm-gw/u);
 
   // Direct helper checks: direct API seat, Windows consumer form, and genuinely unconfigured machine.
