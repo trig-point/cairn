@@ -195,7 +195,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar and uses Herdr to run and resume agents. It rejects stale writes and closes unused workspaces. Windows Gemini sync checks presence locks and the starter record before updating Herdr. It checks merged work before removing lane copies and stores recovery in SQLite. It handles role, mode and model changes, transcripts, corpus, lanes, gateways and reviews. The review data host stores settings evidence and counts enabled reviewers in setup reports. The app-agent bridge uses private local IPC and leases Claude workers.",
+      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. The app-agent stdio bridge process connects over private local IPC. It leases Claude workers.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",

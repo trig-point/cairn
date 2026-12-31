@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { mergeReviewsInput, mergeReviewsReply, repairStartInput } from "@cairn/contract/review-history-tools";
+import { mergeReviewsInput, mergeReviewsReply, repairStartInput, roundInput } from "@cairn/contract/review-history-tools";
 import type { ReviewHistoryOperation, ReviewHistoryServeOperation } from "@cairn/contract/fleet";
 import { judgeClaimReply, type JudgeOwner, type JudgeWriteRequest } from "@cairn/contract/judge-history";
 import { test } from "node:test";
@@ -2227,7 +2227,7 @@ void test("a commit's result is counted from its stored verdicts by companies, m
   }
   const heliumHold = [countRun("r1", [["hydrogen-agy", "HOLD", { observedModel: "gemini-helium-medium" }]])];
   const [openHeliumHold] = counted(heliumHold).openHolds;
-  assert.ok(openHeliumHold && sameReviewer("hydrogen-agy", openHeliumHold.reviewer));
+  assert.ok(openHeliumHold && openHeliumHold.reviewer === "gemini-helium");
   assert.deepEqual(counted(heliumHold, { rounds: [judged(heliumHold, {
     declinedHolds: [{ ...openHeliumHold, reason: "declined by the reported name" }],
   })] }).openHolds, []);
@@ -2246,7 +2246,13 @@ void test("a commit's result is counted from its stored verdicts by companies, m
   assert.equal(asked([before, reported("2026-11-01T00:00:00.000Z", sol)]), "passed", "a report older than 30 days");
   assert.ok(cases.find(([name]) => name === "nobody said what is set up")?.[1].fullMissing?.includes("a report of what is set up from the 30 days before"));
   const unknown = { ...reported("2026-12-28T11:00:00.000Z"), reviewers: [{ seatId: sol, state: "unknown" as const }] };
-  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", sol), unknown]), "no-result", "an unknown answer wipes nothing");
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", "sonnet"),
+    { ...reported("2026-12-28T00:00:00.000Z", sol), machine: "two" }, { ...unknown, machine: "two" }]), "no-result", "an unknown answer wipes nothing");
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", "sonnet"), { ...unknown, machine: "two" }]), "no-result", "an unknown computer cannot lower the quorum");
+  assert.equal(asked([reported("2026-12-28T00:00:00.000Z", "sonnet"),
+    { ...reported("2026-12-28T00:00:00.000Z", sol), machine: "two" },
+    { ...unknown, machine: "two", reviewers: [...unknown.reviewers, { seatId: "conventions", state: "set-up" }] }]),
+  "no-result", "a conventions answer says nothing about voting reviewers");
 });
 
 void test("countReview counts Muse Ember as a Meta reviewer distinct from Wonder", () => {
@@ -2308,7 +2314,7 @@ function storeCalls(context: TestContext) {
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
-  const call = (name: "review_record" | "review_run_record" | "review_run_read" | "review_findings_record" | "host_reviews" | "host_merge_reviews", sent: object, node = "one",
+  const call = (name: "review_record" | "review_run_record" | "review_run_read" | "review_findings_record" | "review_set_up_record" | "host_reviews" | "host_merge_reviews", sent: object, node = "one",
     operationId = `op-${operation += 1}`) => {
     const reader = openReviewHistory(options);
     try {
@@ -4018,7 +4024,7 @@ void test("an effort change keeps one vote and its open HOLD", () => {
   assert.equal(result.reviewers.find((reviewer) => reviewer.reviewer === "sonnet")?.effective, "HOLD");
   assert.deepEqual(result.reviewers.find((reviewer) => reviewer.reviewer === "sonnet")?.runs.map(({ runId }) => runId), ["earlier", "later"]);
   assert.deepEqual(result.openHolds, [{ machine: "one", runId: "earlier", reviewer: "sonnet" }]);
-  const old = counted([countRun("old", [["codex-exec-review", "HOLD"], ["codex-gpt-6.1-sol", "SHIP"]])]);
+  const old = counted([countRun("old", [["codex-exec-review", "HOLD"], ["codex", "SHIP"]])]);
   assert.equal(old.reviewers.filter((reviewer) => reviewer.reviewer === "codex").length, 1);
   assert.deepEqual(old.own, { ship: 0, hold: 1 });
 });
@@ -4070,8 +4076,9 @@ void test("a stored setup preserves the enabled full list for counting", (contex
   assert.equal(call("review_run_record", run).status, "recorded");
   const result = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
   assert.equal((result.count as unknown as ReturnType<typeof countReview>).size, "full");
-  assert.equal(call("review_set_up_record", { runId: "setup-full", at: new Date().toISOString(),
-    setUp: [sol, "musewonder-1.0"].map((seatId) => ({ seatId, state: "set-up" })), enabledOnly: true }).companies?.state, "several");
+  const setup = call("review_set_up_record", { runId: "setup-full", at: new Date().toISOString(),
+    setUp: [sol, "musewonder-1.0"].map((seatId) => ({ seatId, state: "set-up" })), enabledOnly: true }) as unknown as { companies: { state: string } };
+  assert.equal(setup.companies.state, "several");
 });
 
 void test("an approach check retains the settings and model that answered", (context) => {
@@ -4169,4 +4176,90 @@ void test("an added reviewer with an unknown company still casts its vote", (con
   const document = read().readAidbReviewDocument(round.roundKey!);
   assert.ok(document);
   assert.match(document.markdown, /## Counted reviewers[\s\S]*\| review\.gateway\.high\.unlisted-model-4 \| Unknown \|/u);
+});
+
+void test("historical model IDs share one vote with matching Settings IDs", () => {
+  const pairs = [
+    ["grok-4.7", "review.gateway.high.grok-4.7"],
+    ["glm-5.3", "review.gateway.high.glm-5.3"],
+  ] as const;
+  for (const [old, added] of pairs) {
+    const runs = [countRun("earlier", [[old, "HOLD"]]), countRun("later", [[added, "SHIP"]])];
+    assert.equal(sameReviewer(old, added), true);
+    assert.deepEqual(counted(runs).own, { hold: 1, ship: 0 });
+    assert.deepEqual(counted(runs, { rounds: [judged(runs, { declinedHolds: [
+      { machine: "one", runId: "earlier", reviewer: added, reason: "declined" },
+    ] })] }).openHolds, []);
+  }
+  assert.equal(sameReviewer("glm-5.3", "glm-5.4"), false);
+  assert.equal(sameReviewer("grok-4.7-gw", "review.gateway.high.grok-4.7"), true);
+  const held = [countRun("held", [["grok-4.7", "HOLD"]])];
+  assert.equal(counted(held, { rounds: [judged(held, { declinedHolds: [
+    { machine: "one", runId: "held", reviewer: "grok-4.6", reason: "different model" },
+  ] })] }).openHolds.length, 1);
+});
+
+void test("hydrogen uses the answered model for its voter and declined HOLD", () => {
+  const hydrogen = [countRun("earlier", [["hydrogen-agy", "HOLD", { observedModel: "gemini-4-hydrogen" }]]),
+    countRun("later", [["gemini-4-hydrogen", "SHIP", { observedModel: "gemini-4-hydrogen" }]])];
+  assert.deepEqual(counted(hydrogen).own, { hold: 1, ship: 0 });
+  assert.equal(counted(hydrogen).reviewers[0]?.reviewer, "gemini-hydrogen");
+  assert.deepEqual(counted(hydrogen, { rounds: [judged(hydrogen, { declinedHolds: [
+    { machine: "one", runId: "earlier", reviewer: "gemini-hydrogen", reason: "declined" },
+  ] })] }).openHolds, []);
+  assert.equal(counted([countRun("derived-helium", [["review.gemini.high.gemini-helium", "SHIP"]])]).reviewers[0]?.reviewer, "gemini-helium");
+  const helium = [countRun("helium", [["hydrogen-agy", "HOLD", { observedModel: "gemini-helium-medium" }]])];
+  assert.equal(counted(helium).reviewers[0]?.reviewer, "gemini-helium");
+  assert.deepEqual(counted(helium, { rounds: [judged(helium, { declinedHolds: [
+    { machine: "one", runId: "helium", reviewer: "gemini-helium", reason: "declined" },
+  ] })] }).openHolds, []);
+});
+
+void test("findings and round corrections retain review model evidence", (context) => {
+  const { store, decide, active } = decisionStore(context);
+  const modelSettings = { source: "host", revision: "a".repeat(64), readAt: timestamp };
+  store({ modelSettings, fastSeatIds: [sol] });
+  assert.equal(decide({}).status, "recorded");
+  let payload = active()[0]!.payload;
+  assert.deepEqual([payload.modelSettings, payload.fastSeatIds, payload.census.find(entry => entry.seatId === "sonnet")?.askedModel],
+    [modelSettings, [sol], "sonnet"]);
+  assert.equal(decide({ findings: [accepted] }).status, "recorded");
+  payload = active()[0]!.payload;
+  assert.deepEqual([payload.modelSettings, payload.fastSeatIds, payload.census.find(entry => entry.seatId === "sonnet")?.askedModel],
+    [modelSettings, [sol], "sonnet"]);
+  const { open, sql } = fixture(context);
+  const writer = open();
+  const original = { ...input, correlationId: "evidence-original", modelSettings, fastSeatIds: ["sonnet"],
+    census: input.census.map(entry => ({ ...entry, askedModel: "requested-model" })) } as ReviewRoundInput;
+  const first = writer.recordRound(original, timestamp);
+  assert.ok(first.ok);
+  const corrected = writer.recordRound({ ...input, correlationId: "evidence-corrected", supersedesRoundKey: first.roundKey }, timestamp);
+  assert.ok(corrected.ok);
+  const row = sql.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(corrected.roundKey) as { payload_json: string };
+  const saved = JSON.parse(row.payload_json) as ReviewRoundInput;
+  assert.deepEqual([saved.modelSettings, saved.fastSeatIds, saved.census[0]?.askedModel], [modelSettings, ["sonnet"], "requested-model"]);
+  const prior = { repo: "test", targetRef: "head", correlationId: "effort-before", changedFiles: [], findings: [],
+    census: [{ seatId: "sonnet", askedModel: "claude-sonnet-5-6", inspected: [], outcome: { status: "unavailable", reason: "signed out" } }] } as ReviewRoundInput;
+  const before = writer.recordRound(prior, timestamp);
+  assert.ok(before.ok);
+  const after = writer.recordRound({ ...prior, correlationId: "effort-after", supersedesRoundKey: before.roundKey,
+    census: [{ ...prior.census[0]!, seatId: "review.claude.max.claude-sonnet-5-6", askedModel: undefined }] }, timestamp);
+  assert.ok(after.ok);
+  const revised = sql.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(after.roundKey) as { payload_json: string };
+  assert.equal((JSON.parse(revised.payload_json) as ReviewRoundInput).census[0]?.askedModel, "claude-sonnet-5-6");
+});
+
+void test("fast reviewer lists reject empty and canonicalize aliases", (context) => {
+  const { open, sql } = fixture(context);
+  const writer = open();
+  const sent = { repo: "owner/repo", correlationId: "fast-list", targetRef: "head", changedFiles: [], findings: [],
+    census: [{ seatId: "sonnet", outcome: { status: "unavailable", reason: "signed out" }, inspected: [] }] };
+  assert.equal(roundInput.safeParse({ ...sent, fastSeatIds: ["sonnet"] }).success, true);
+  assert.equal(roundInput.safeParse({ ...sent, fastSeatIds: [] }).success, false);
+  assert.equal(writer.recordRound({ ...input, fastSeatIds: [] }, timestamp).ok, false);
+  assert.equal(writer.recordRound({ ...input, fastSeatIds: [""] }, timestamp).ok, false);
+  const result = writer.recordRound({ ...input, fastSeatIds: ["muse-wonder-1.0"] }, timestamp);
+  assert.ok(result.ok);
+  const row = sql.prepare("SELECT payload_json FROM review_round WHERE round_key = ?").get(result.roundKey) as { payload_json: string };
+  assert.deepEqual((JSON.parse(row.payload_json) as ReviewRoundInput).fastSeatIds, ["musewonder-1.0"]);
 });

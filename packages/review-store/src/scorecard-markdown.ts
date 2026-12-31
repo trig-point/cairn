@@ -1,3 +1,4 @@
+import { parseReviewSeatId } from "@cairn/contract";
 import type { RunningTotalsContract, RunningTotalsRow } from "@cairn/contract/review-history-tools";
 import { canonicalLegacySeat } from "./legacy-scorecards/parser.ts";
 import { seatOverlapBasisLabel } from "./scorecard-overlap.ts";
@@ -343,7 +344,9 @@ function ledgerLabel(seat: string): string | undefined {
   const direct = ledgerSeatLabels.get(seat);
   if (direct !== undefined) return direct;
   const baseName = BOT_SEAT_ID_PATTERN.exec(seat)?.groups?.baseName;
-  return baseName === undefined ? undefined : ledgerSeatLabels.get(baseName);
+  if (baseName !== undefined) return ledgerSeatLabels.get(baseName);
+  const parsed = parseReviewSeatId(seat);
+  return parsed?.kind === "reviewer" ? ledgerSeatLabels.get(parsed.name) ?? parsed.name : undefined;
 }
 
 function groupLedgerSeats(scorecard: RunningTotalsReconciliationInput["scorecard"]): Map<string, LedgerSeatGroup> {

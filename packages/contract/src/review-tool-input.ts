@@ -78,7 +78,7 @@ export const roundInput = z.strictObject({
   supersedesRoundKey: trimmedText.optional(),
   changedFiles: z.array(z.string()),
   selectedSeatIds: z.array(text).optional(),
-  fastSeatIds: z.array(text).optional(),
+  fastSeatIds: z.array(trimmedText).min(1).optional(),
   expectedSeats: count.optional(),
   neonVotes: z.boolean().optional(),
   census: z.array(z.strictObject({
@@ -282,6 +282,7 @@ const setUpReviewers = z.array(z.strictObject({ seatId, state: z.enum(["set-up",
 export const panelRunInput = z.strictObject({
   reviewServiceVersion: z.string().regex(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u).optional(),
   modelSettings: reviewSettingsUsedSchema.optional(),
+  fastSeatIds: z.array(trimmedText).min(1).optional(),
   pullRequestAgent: pullRequestAgentRecord.optional(),
   pullRequest: z.strictObject({ repository: repositoryName, number: z.number().int().positive() }).optional(),
   version: z.literal(1), runId: storedRunId, repository: repositoryName, commit: commitId, tree: commitId,

@@ -180,3 +180,20 @@ void test("scorecard identifies a reviewer added in Settings", () => {
   assert.equal(scorecardSeatPool("review.gateway.high.grok-4.8", true), "gateway-budget");
   assert.equal(scorecardSeatPool("review.muse.max.muse-wonder-2.0", true), "muse-cap");
 });
+
+void test("running totals add a reviewer from Settings", () => {
+  const seat = "review.gateway.high.grok-4.8";
+  const result = reconcileRunningTotalsRows({
+    targetPath: rowOracle.targetPath, retired: [],
+    previousDocument: "## Running totals\n| **Sonnet** | 1 | 1 | 0 | 0 | 0 | 0 | |",
+    scorecard: { rounds: [], seats: [{ ...rowOracle.baseSeat, seat, reviewedRounds: 2, hits: 2 }] },
+  });
+  assert.equal(result.problems.some(problem => problem.code === "UNMAPPED_LEDGER_SEAT"), false);
+  assert.deepEqual(result.diff.find(row => row.row === seat)?.change, "added");
+  assert.equal(result.totals[seat]?.hits, 2);
+  const approach = "approach.gateway.high.grok-4.8";
+  const approachTotals = reconcileRunningTotalsRows({ targetPath: rowOracle.targetPath, retired: [],
+    previousDocument: "## Running totals\n| **Sonnet** | 1 | 1 | 0 | 0 | 0 | 0 | |",
+    scorecard: { rounds: [], seats: [{ ...rowOracle.baseSeat, seat: approach, reviewedRounds: 2, hits: 2 }] } });
+  assert.equal(approachTotals.diff.find(row => row.row === approach)?.change, "added");
+});

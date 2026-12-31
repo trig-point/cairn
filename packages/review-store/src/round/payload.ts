@@ -37,6 +37,7 @@ export function canonicalizeReviewRoundSeatIds(round: ReviewRoundInput): {
       ...(round.selectedSeatIds === undefined
         ? {}
         : { selectedSeatIds: round.selectedSeatIds.map(canonicalReviewSeatId) }),
+      ...(round.fastSeatIds === undefined ? {} : { fastSeatIds: round.fastSeatIds.map(canonicalReviewSeatId) }),
       ...(verdictsBySeat === undefined ? {} : { verdictsBySeat }),
     },
   };

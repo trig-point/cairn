@@ -247,7 +247,7 @@ function expectedSeatProblems(expectedSeats: unknown, censusSeatCount: number): 
 function settingsProblems(round: ReviewRoundInput): string[] {
   return [
     ...(round.modelSettings !== undefined && !reviewSettingsUsedSchema.safeParse(round.modelSettings).success ? ["modelSettings is invalid"] : []),
-    ...(round.fastSeatIds !== undefined && !isStringArray(round.fastSeatIds) ? ["fastSeatIds is not an array of strings"] : []),
+    ...(round.fastSeatIds !== undefined && (!isNonBlankStringArray(round.fastSeatIds) || round.fastSeatIds.length === 0) ? ["fastSeatIds must be a non-empty array of non-blank strings"] : []),
   ];
 }
 export function validateRound(round: ReviewRoundInput): string[] {

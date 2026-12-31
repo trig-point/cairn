@@ -111,7 +111,7 @@ export function reviewSeatIdentity(family: ReviewListFamily, provider: ReviewMod
 
 const reviewerNames = new Map<string, string>([
   ["codex-gpt-6.2-sol", "codex"], ["codex-gpt-6.1-terra", "codex-terra"], ["sonnet", "sonnet"], ["opus", "opus"], ["claude-opus", "opus"],
-  ["gemini-4-neon", "gemini-neon"], ["neon-agy", "gemini-neon"], ["hydrogen-agy", GEMINI_HELIUM_MODEL],
+  ["gemini-4-neon", "gemini-neon"], ["neon-agy", "gemini-neon"], ["hydrogen-agy", "gemini-hydrogen"],
   ["glm-gw", "glm"], ["deepseek-v4.1-flash-1214-gw", "deepseek"], ["kimi-k3.1-pro-gw", "kimi"],
   ["minimax-m3.1-flash-gw", "minimax"], ["ember1-gw", "ember"], ["qwen3.8-gw", "qwen"],
   [museReviewSeatId, "muse"], [museEmberReviewSeatId, "muse-ember"],
@@ -139,12 +139,19 @@ export type ParsedReviewSeat = Readonly<{
   kind: "reviewer"; family: ReviewListFamily; provider: ReviewModelProvider; model: string; effort: string;
   company: ReviewCompany | undefined; name: string; readsFolder: boolean; whenAlone: boolean; pool: ReviewPool | null;
 }> | Readonly<{ kind: "legacy"; provider: ReviewModelProvider | null; model: null; effort: null; company: ReviewCompany;
-  name: string; readsFolder: boolean; whenAlone: boolean }> | Readonly<{ kind: "conventions"; provider: "claude"; company: "anthropic"; name: "conventions" }>;
+  name: string; readsFolder: boolean; whenAlone: boolean }> | Readonly<{ kind: "legacy-model"; provider: ReviewModelProvider; model: string;
+  effort: null; company: ReviewCompany; name: string; readsFolder: boolean; whenAlone: boolean }>
+  | Readonly<{ kind: "conventions"; provider: "claude"; company: "anthropic"; name: "conventions" }>;
 
-function legacyReviewSeat(id: string): Extract<ParsedReviewSeat, { kind: "legacy" }> | undefined {
-  const legacy = legacyReviewers.find((entry) => entry.name === id || entry.commit?.includes(id) || entry.folder?.includes(id));
-  return legacy === undefined ? undefined : { kind: "legacy", provider: legacy.provider, model: null, effort: null, company: legacy.company,
-    name: legacy.name, readsFolder: legacy.folder?.includes(id) === true, whenAlone: legacy.whenAlone === true };
+function legacyReviewSeat(id: string): Extract<ParsedReviewSeat, { kind: "legacy" | "legacy-model" }> | undefined {
+  const legacy = legacyReviewers.find((entry) => entry.name === id || (entry.commit?.includes(id) ?? false) || (entry.folder?.includes(id) ?? false));
+  if (legacy === undefined) return undefined;
+  const model = GEMINI_HELIUM_MODELS.some((variant) => variant === id) ? GEMINI_HELIUM_MODEL
+    : /^(?:codex-)?((?:gpt|gemini|glm|deepseek|kimi|minimax|ember|ergo|grok|mimo)-[^ ]*\d[^ ]*)$/u.exec(id)?.[1]?.replace(/-gw$/u, "") ?? null;
+  const common = { effort: null, company: legacy.company, name: legacy.name,
+    readsFolder: legacy.folder?.includes(id) === true, whenAlone: legacy.whenAlone === true } as const;
+  return model === null ? { ...common, kind: "legacy", provider: legacy.provider, model }
+    : { ...common, kind: "legacy-model", provider: legacy.provider ?? "gateway", model };
 }
 
 export function parseReviewSeatId(id: string, family?: ReviewListFamily): ParsedReviewSeat | undefined {
@@ -181,7 +188,7 @@ function parseDerivedSeat(id: string, family?: ReviewListFamily): ParsedReviewSe
   const roster = rawFamily === "review" ? reviewSeats : approachSeats;
   const sameModel = roster.find(seat => seat.provider === rawProvider && seat.model === model);
   return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: identity.company,
-    name: sameModel === undefined ? id : reviewerNames.get(sameModel.id) ?? sameModel.id,
+    name: sameModel === undefined ? id : sameModel.provider === "gemini" && sameModel.model === GEMINI_HELIUM_MODEL ? GEMINI_HELIUM_MODEL : reviewerNames.get(sameModel.id) ?? sameModel.id,
     readsFolder: identity.readsFolder, whenAlone: identity.whenAlone, pool: identity.pool };
 }
 
@@ -239,9 +246,6 @@ function validateList(list: ReviewList, rows: ReviewModelRow[], context: z.Refin
     if (identity === undefined) {
       context.addIssue({ code: "custom", path: [...path, "model"], message: "Review model and effort must fit a 64-character seat ID" });
       continue;
-    }
-    if (family === "review" && on && identity.id === retiredPaidGemini) {
-      context.addIssue({ code: "custom", path, message: "This paid Gemini reviewer is retired" });
     }
     if (on && !identity.whenAlone) voters.set(key, { model: plainName(model), provider, company: identity.company });
   }
@@ -301,7 +305,13 @@ export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("saved-copy"), copy: z.union([fresh.omit({ notOffered: true }), unset]) }),
   z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.optional() }),
 ]);
-export const reviewModelSettingsSaveSchema = z.strictObject({ revision, document: reviewModelSettingsSchema.nullable() });
+const writableSettings = reviewModelSettingsSchema.superRefine((settings, context) => {
+  for (const list of ["full", "cheap", "fast"] as const) settings[list].forEach((entry, index) => {
+    if (entry.on && entry.provider === "gemini" && resolveSeatIdentity("review", entry.provider, entry.model, entry.effort)?.id === retiredPaidGemini)
+      context.addIssue({ code: "custom", path: [list, index], message: "This paid Gemini reviewer is retired" });
+  });
+});
+export const reviewModelSettingsSaveSchema = z.strictObject({ revision, document: writableSettings.nullable() });
 export const reviewModelSettingsUndoSchema = z.strictObject({ revision, undo: z.literal(true) });
 export const reviewModelSettingsWriteSchema = z.union([reviewModelSettingsSaveSchema, reviewModelSettingsUndoSchema]);
 

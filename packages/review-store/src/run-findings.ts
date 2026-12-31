@@ -45,7 +45,7 @@ function censusOf(run: StoredRun, current: boolean): Census[] {
   return run.seats.map((seat) => {
     const askedEffort = normalizeAskedEffort(seat.askedEffort);
     return {
-      seatId: seat.seatId, outcome: outcomeOf(seat, current), inspected: gaveAnswer(seat) ? inPatch : [], voteWeight: seat.votes ? 1 : 0,
+      seatId: seat.seatId, askedModel: seat.askedModel, outcome: outcomeOf(seat, current), inspected: gaveAnswer(seat) ? inPatch : [], voteWeight: seat.votes ? 1 : 0,
       ...(askedEffort === null ? {} : { askedEffort }),
       ...(isTimed(seat) && { startedAt: seat.startedAt, durationMs: seat.durationMs, durationSource: seat.durationSource, timedOut: seat.timedOut }),
     };
@@ -134,7 +134,7 @@ function nextLabel(database: DatabaseSync, { machine, runId }: StoredRun): strin
 function compared(payloadJson: string): string {
   const payload = JSON.parse(unstampedPayload(payloadJson)) as ReviewRoundInput;
   return JSON.stringify({ ...payload, correlationId: undefined, supersedesRoundKey: undefined, adjudicator: undefined, roundVerdict: undefined, neonVotes: undefined,
-    selectedSeatIds: payload.selectedSeatIds?.map(sentName), census: payload.census.map((entry) => ({ ...entry, askedEffort: undefined, seatId: sentName(entry.seatId) })),
+    selectedSeatIds: payload.selectedSeatIds?.map(sentName), census: payload.census.map((entry) => ({ ...entry, askedEffort: undefined, askedModel: undefined, seatId: sentName(entry.seatId) })),
     findings: payload.findings.map((finding) => ({ ...finding, foundBy: sentName(finding.foundBy), corroboratedBy: finding.corroboratedBy.map(sentName) })) });
 }
 
@@ -156,10 +156,16 @@ export function recordRunFindingsWithin(database: DatabaseSync, input: FindingsR
   const runPr = run.pullRequest !== undefined && runRepositories(database, run.repository).includes(run.pullRequest.repository)
     ? run.pullRequest.number : undefined;
   const pr = input.pr ?? active?.payload.pr ?? runPr;
-  const census = censusOf(run, current);
+  const census = censusOf(run, current).map((entry) => {
+    const askedModel = active?.payload.census.find((prior) => prior.seatId === entry.seatId)?.askedModel ?? entry.askedModel;
+    return askedModel === undefined ? entry : { ...entry, askedModel };
+  });
   if (findings.some(({ foundBy, corroboratedBy }) => [foundBy, ...corroboratedBy].includes(own))) census.push(ownEntry(own, run, current));
   const seatIds = census.map((entry) => entry.seatId);
+  const modelSettings = active?.payload.modelSettings ?? run.modelSettings;
+  const fastSeatIds = active?.payload.fastSeatIds ?? run.fastSeatIds;
   const validated = validateReviewRoundInput({
+    ...(modelSettings !== undefined && { modelSettings }), ...(fastSeatIds !== undefined && { fastSeatIds }),
     reviewServiceVersion: run.reviewServiceVersion ?? null,
     ...(current && { version: currentEnvelopeVersion }), correlationId: nextLabel(database, run), repo: run.repository, targetRef: run.commit,
     ...(pr !== undefined && { pr }), ...(active && { supersedesRoundKey: active.key }), changedFiles: run.changedFiles,

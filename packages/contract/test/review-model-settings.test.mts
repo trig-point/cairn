@@ -169,7 +169,8 @@ void test("the retired paid Gemini reviewer remains readable but cannot be enabl
   const paid = { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true };
   assert.equal(defaults.full.some((row) => row.provider === paid.provider && row.model === paid.model && row.effort === paid.effort), false);
   const full = defaults.full.filter((row) => row.provider !== paid.provider || row.model !== paid.model);
-  assert.equal(reviewModelSettingsSchema.safeParse({ ...defaults, full: [...full, paid] }).success, false);
+  assert.equal(reviewModelSettingsSchema.safeParse({ ...defaults, full: [...full, paid] }).success, true);
+  assert.equal(contract.reviewModelSettingsSaveSchema.safeParse({ revision: "unset", document: { ...defaults, full: [...full, paid] } }).success, false);
   assert.ok(contract.parseReviewSeatId("gemini-4-neon"));
 });
 
@@ -183,4 +184,35 @@ void test("review settings provenance keeps each source's revision", () => {
   assert.equal(parse({ source: "host", revision: "unset", readAt }).success, false);
   assert.equal(parse({ source: "default", revision, readAt }).success, false);
   assert.equal(parse({ source: "host", revision }).success, false);
+});
+
+void test("historical reviewer IDs retain their names, companies and reading roles", () => {
+  const expected: readonly (readonly [readonly string[], string, string, boolean])[] = [
+    [["codex", "codex-exec-review", "codex-gpt-6.0-astra", "codex-gpt-6.1-sol", "codex-gpt-6.2-sol"], "codex", "openai", false],
+    [["codex-gpt-6.1-terra"], "codex-terra", "openai", false],
+    [["sonnet"], "sonnet", "anthropic", false], [["opus", "claude-opus"], "opus", "anthropic", false],
+    [["conventions"], "conventions", "anthropic", false],
+    [["neon-agy"], "gemini-neon", "google", false],
+    [["gemini", "gemini-4-neon", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"], "gemini-neon", "google", true],
+    [["hydrogen-agy", "gemini-4-hydrogen"], "gemini-hydrogen", "google", false],
+    [["gemini-helium", "gemini-helium-minimal", "gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"], "gemini-helium", "google", false],
+    [["glm", "glm-5.3", "glm-5.4", "glm-gw", "glm-5.3-onprem"], "glm", "zhipu", true],
+    [["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731", "deepseek-v4.1-flash-1214-gw"], "deepseek", "deepseek", true],
+    [["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot", "kimi-k3.1-pro-gw"], "kimi", "moonshot", true],
+    [["minimax", "minimax-m3.1-flash-gw"], "minimax", "minimax", true],
+    [["ember1-gw", "ergo-1.0-gw"], "ember", "ember", true], [["qwen3.8-gw"], "qwen", "alibaba", true],
+    [["musewonder-1.0", "musewonder-full-1.0"], "muse", "meta", false],
+    [["musespark", "musespark-1.2", "musespark-1.2-contributor", "musespark-1.3-contributor"], "muse", "meta", true],
+    [["muse-ember-1.1"], "muse-ember", "meta", false],
+    [["grok", "grok-4.6", "grok-4.7"], "grok", "xai", false], [["grok-4.7-gw"], "grok", "xai", true],
+    [["mimo-v2.6-pro-rl"], "mimo", "xiaomi", true],
+  ];
+  const named = contract.parseReviewSeatId("glm-5.3", "review");
+  assert.equal(named?.kind, "legacy-model");
+  if (named?.kind === "legacy-model") assert.deepEqual([named.provider, named.model, named.effort], ["gateway", "glm-5.3", null]);
+  for (const [ids, name, company, readsFolder] of expected) for (const id of ids) {
+    const parsed = contract.parseReviewSeatId(id, "review");
+    assert.ok(parsed, id);
+    assert.deepEqual([parsed.name, parsed.company, parsed.kind === "conventions" ? false : parsed.readsFolder], [name, company, readsFolder], id);
+  }
 });

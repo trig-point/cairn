@@ -39,6 +39,7 @@ export function validateReviewRoundInput(input: ReviewRoundInput, repo: string, 
   if (!Array.isArray(input.census) || !Array.isArray(input.findings)) problems.push("census and findings must be arrays");
   if (input.pr !== undefined && !isPrNumber(input.pr)) problems.push("pr must be a positive integer");
   if (input.selectedSeatIds !== undefined && !isStringArray(input.selectedSeatIds)) problems.push("selectedSeatIds must be strings");
+  if (input.fastSeatIds !== undefined && !isStringArray(input.fastSeatIds)) problems.push("fastSeatIds must be strings");
   if (input.warnedFamilyIds !== undefined && !isStringArray(input.warnedFamilyIds)) problems.push("warnedFamilyIds must be strings");
   if (input.verdictsBySeat !== undefined &&
       !isObject(input.verdictsBySeat)) {
