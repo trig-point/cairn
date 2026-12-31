@@ -433,6 +433,7 @@ type AdmittedLeg = {
   judgeHistoryAcknowledged?: true;
   role: LegRole;
   helloAccepted: boolean;
+  lastModelGateway?: ConnectorHelloAckFrame["modelGateway"];
   protocolVersion: number;
   /** From the accepted hello. */
   report?: MachineReport;
@@ -1892,15 +1893,27 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return [...new Set(waiting.map((leg) => leg.nodeId))];
   }
 
-  private sendHelloAck(leg: AdmittedLeg): void {
-    const modelGateway = this.modelGatewayFor?.();
-    leg.gatewayHealthBinding = modelGateway?.mode === "gateway" ? gatewayHealthBinding(modelGateway) : undefined;
-    leg.geminiGatewayAcknowledged = modelGateway?.mode === "gateway" && modelGateway.balancers?.includes("gemini") === true;
+  public broadcastModelGateway(): void {
+    const gateway = this.modelGatewayFor?.();
+    if (gateway?.mode !== "gateway") return;
+    for (const leg of this.legs) {
+      if (leg.helloAccepted && !leg.closed && leg.role !== "session") this.updateModelGateway(leg, gateway);
+    }
+  }
+
+  private updateModelGateway(leg: AdmittedLeg, gateway = this.modelGatewayFor?.()): void {
+    if (gateway?.mode === "gateway" && (gateway.recorded !== undefined || leg.lastModelGateway === undefined)
+      && !isDeepStrictEqual(leg.lastModelGateway, gateway)) {
+      this.sendHelloAck(leg, gateway);
+    }
+  }
+
+  private sendHelloAck(leg: AdmittedLeg, modelGateway = this.modelGatewayFor?.()): void {
+    this.setGatewayHealthBinding(leg, modelGateway);
     const judgeHistory = leg.judgeHistory !== undefined && leg.role === "control" && this.connections.get(leg.nodeId)?.leg === leg;
-    const moving = this.tellMove(leg);
     const sent = this.sendOn(leg, {
       type: "connector.hello.ack",
-      ...moving,
+      ...this.tellMove(leg),
       startRefusalCause: true,
       museRelay: true,
       geminiRelay: true,
@@ -1926,7 +1939,13 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       ...(modelGateway === undefined ? {} : { modelGateway }),
       ...(this.canonicalCorpusNodeId === undefined ? {} : { canonicalCorpusNodeId: this.canonicalCorpusNodeId }),
     });
+    if (sent) leg.lastModelGateway = modelGateway;
     if (sent && judgeHistory) leg.judgeHistoryAcknowledged = true;
+  }
+
+  private setGatewayHealthBinding(leg: AdmittedLeg, gateway: ConnectorHelloAckFrame["modelGateway"]): void {
+    leg.gatewayHealthBinding = gateway?.mode === "gateway" ? gatewayHealthBinding(gateway) : undefined;
+    leg.geminiGatewayAcknowledged = gateway?.mode === "gateway" && gateway.balancers?.includes("gemini") === true;
   }
 
   private takeLaneCredentials(leg: AdmittedLeg, readings: LaneCredentials | undefined): void {
@@ -2148,6 +2167,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     if (leg.role === "unassigned") {
       leg.role = "control";
       this.registerControlConnection(leg);
+      this.updateModelGateway(leg);
     }
     this.routeFeedFrame(leg, frame);
   }
@@ -2941,7 +2961,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     feed.controlAdmitted(leg.id);
     feed.connected();
     // The first hello acknowledges identity before the feed identifies the control leg.
-    if (leg.judgeHistory !== undefined) this.sendHelloAck(leg);
+    if (leg.judgeHistory !== undefined) this.sendHelloAck(leg, this.modelGatewayFor?.() ?? leg.lastModelGateway);
     if (nodeId === this.canonicalCorpusNodeId) this.feedConsumer?.restateStatuses(this.feedConsumer.availability().keys());
     // An attach that arrived while this machine was between dials has been waiting for this leg.
     for (const entry of this.targetsForMachine(nodeId)) {

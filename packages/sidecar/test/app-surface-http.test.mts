@@ -313,7 +313,9 @@ await withSharedPowerShell(async () => {
     }
   });
   await test("app transport separates credentials and refuses noncanonical and unmounted paths", async context => {
-    const world = await fixture(context), handle = await world.start(), call = http(handle.address.port);
+    const world = await fixture(context), handle = await world.start({
+      appSurface: mountAppSurface({ loadStore: () => world.store, mountConversationRoutes: false }),
+    }), call = http(handle.address.port);
     const key = seed(world.store, "app");
     assert.equal((await call("/assets-missing")).status, 200);
     for (const path of ["/api/app/unknown", "/api/app/v1/conversations", "/API/App/v1/capabilities", "/api%2fapp/v1/capabilities", settings + "/Apps/"]) {

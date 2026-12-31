@@ -6,6 +6,7 @@ import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
 import test from "node:test";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
 import { exportImage, prepareImages } from "../src/gateway-move-images.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
@@ -299,6 +300,31 @@ void test("images reach the new machine", async (t) => {
 });
 
 const broken = () => Promise.reject(new Error("Local tool hang ceiling reached"));
+
+void test("optional Muse image failure warns without delaying or refusing the move", async () => {
+  const pulled = Promise.withResolvers<Answer>();
+  const warning = Promise.withResolvers<string>();
+  const image = MODEL_GATEWAY_IMAGES.gemini.repoDigest;
+  const { adapter, asked } = docker([
+    [/^image inspect .* node@/u, { exitCode: 1 }],
+    [/^pull node@/u, () => pulled.promise],
+    [/^image inspect .*Architecture/u, { stdout: "arm64" }],
+    [/^info/u, { stdout: "aarch64" }],
+  ]);
+  const prepared = Promise.withResolvers<void>();
+  const move = prepareImages({ source: source(8317, { kind: "gemini", transfer: { pull: image }, image }),
+    adapter, readImage: () => assert.fail("nothing is sent"),
+    progress: line => {
+      if (line.startsWith("Muse usage helper")) warning.resolve(line);
+      if (line === "Pulling codex-lb's image") prepared.resolve();
+    } });
+  await prepared.promise;
+  pulled.resolve({ exitCode: 1, stderr: "private Docker error" });
+  const result = await move;
+  assert.deepEqual(result.refusals, []);
+  assert.ok(asked.includes(`pull ${CLIPROXY_MUSE_IMAGE}`));
+  assert.equal(await warning.promise, "Muse usage helper image is unavailable. Retry: cairn model-gateway login");
+});
 
 void test("a failed Docker call is a refusal that keeps what was already found", async (t) => {
   await t.test("reading the old machine", async () => {

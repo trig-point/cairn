@@ -56,15 +56,17 @@ export const museUsageSchema = zod.union([
   zod.strictObject({ status: zod.literal("unavailable"), reason: zod.literal("reading"), limitsReading: zod.literal(true) }),
 ]);
 export type MuseUsage = zod.infer<typeof museUsageSchema>;
-export const museLimitsFileSchema = zod.strictObject({
+export const MUSE_LIMITS_FILE = "muse-limits.json";
+export const museCooldownUntilSchema = zod.int().nonnegative();
+export const museLimitsFileSchema = zod.union([zod.strictObject({
   version: zod.literal(1),
-  until: zod.int().nonnegative(),
+  until: museCooldownUntilSchema,
   run: zod.strictObject({ containerId: zod.string().regex(/^[a-f0-9]{64}$/u), startedAt: zod.iso.datetime() }),
   status: zod.enum(["pending", "refused", "settled"]),
   account: zod.string().regex(/^[a-f0-9]{64}$/u),
   reading: museReadingSchema.nullable(),
   measuredAt: timestamp.nullable(),
-});
+}), zod.strictObject({ version: zod.literal(1), status: zod.literal("moved"), until: museCooldownUntilSchema })]);
 const containerMark = zod.strictObject({ containerId: zod.string(), startedAt: zod.string(), account: zod.string() });
 /** The gateway machine's own file. Accounts are keyed by a hash of the balancer's file name, which can hold an address. */
 export const googleLimitsFileSchema = zod.strictObject({

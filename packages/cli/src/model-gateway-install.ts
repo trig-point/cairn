@@ -797,7 +797,7 @@ export function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, recei
     const item = createdDockerObject(argumentsList);
     if (item !== undefined) await recordInstallWrite(receipt, item, "created");
     const result = await adapter.run(argumentsList, outputMode, signal);
-    return item?.kind === "docker" && item.object === "image" ? recordImageId(adapter, receipt, item.name, result) : result;
+    return item?.kind === "docker" && item.object === "image" ? recordImageId(adapter, receipt, item.name, result, signal) : result;
   };
   return Object.create(adapter, { run: { value: run, enumerable: true } }) as ModelGatewayDockerAdapter;
 }
@@ -806,9 +806,9 @@ export function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, recei
  * Uninstall removes an image only by its ID, so a pull whose ID Docker does not report, through a failed or thrown inspect or
  * malformed output, fails the install; the entry then has no ID and uninstall only names the image.
  */
-async function recordImageId(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite, image: string, pulled: DockerCommandResult): Promise<DockerCommandResult> {
+async function recordImageId(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite, image: string, pulled: DockerCommandResult, signal?: AbortSignal): Promise<DockerCommandResult> {
   if (pulled.exitCode !== 0) return pulled;
-  const inspected = await adapter.run(["image", "inspect", "--format", "{{.Id}}", image], "capture").catch(() => undefined);
+  const inspected = await adapter.run(["image", "inspect", "--format", "{{.Id}}", image], "capture", signal).catch(() => undefined);
   const id = inspected?.exitCode === 0 ? inspected.stdout.trim() : "";
   if (!IMAGE_ID.test(id)) throw new Error(`Docker pulled ${image} but its image ID could not be read; rerun the install, and after an uninstall remove the image by hand.`);
   await recordInstallWrite(receipt, { kind: "docker", object: "image", name: image, id }, "created");
@@ -934,7 +934,7 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
 async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
   const { adapter, record, signal } = inputs;
   const target = plan.cliproxy;
-  const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness } =
+  const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness, stageMuseHelperImage } =
     await import("./cliproxy-install.ts");
   const { assertCliproxyDebugSafe, cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
   let lastRetry: unknown;
@@ -947,6 +947,7 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
     }
     await prepareCliproxyVolume(adapter, target, existing?.exists === true, signal);
     await ensureCliproxyHelperImage(adapter, signal);
+    stageMuseHelperImage(adapter, line => { endLine(); inputs.print(line); }, signal);
     const container = await ensureGatewayContainer(inputs, target, existing, plan.publicCaPath, endLine);
     if ("reason" in container) return container.reason;
     const clock = inputs.clock ?? admissionClock;

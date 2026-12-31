@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createAppAgentRelay } from "./app-surface/relay.ts";
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
 import { openAppSurfaceStore } from "./app-surface/store.ts";
@@ -43,7 +44,7 @@ import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPageOrigin, configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
 import { installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { SERVER_LOCK_COMMAND } from "@cairn/host-service";
-import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
+import { readMoveRefusal } from "@cairn/contract/host-record";
 import { createHash, randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -70,7 +71,7 @@ import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
-import { DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
+import { APP_SURFACE_SQLITE_SUFFIX, DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -171,7 +172,7 @@ import { RepositoryMaps } from "./architecture-maps.ts";
 import { OnboardingStarts, type OnboardingStartsOptions } from "./architecture-onboarding.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { balancerMachines } from "./balancer-machines.ts";
-import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
+import { composeFleetModelGateway, createGatewayRecord, gatewayRecordMachine, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
   AppliedPaneGeometry,
   Deadline,
@@ -340,8 +341,6 @@ export type ComposeSidecarOptions = Readonly<{
   hostNumber?: number;
   /** When the host record named this machine, for the notice about a machine that stopped as host. */
   hostSince?: string;
-  /** The gateways' machine and number in the host record, announced to every member. */
-  announcedGateways?: AnnouncedRole | undefined;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
   updateHold?: HostUpdateHold;
@@ -1479,9 +1478,11 @@ async function composeStartedSidecar(
     onDiagnostic: (message) => diagnostics(message),
   });
   const caDirectoryPrivate = await secureFleetGatewayCaDirectory(cairnStateDirectory, config.modelRelay?.gatewayNodeId, (message) => diagnostics(message));
+  const gatewayRecord = createGatewayRecord(options.stateEnvironment ?? process.env, diagnostics);
+  await gatewayRecord.refresh();
   const fleetModelGateway = composeFleetModelGateway({
     cairnState: cairnStateDirectory, localNodeId: config.daemon.nodeId, gatewayNodeId: config.modelRelay?.gatewayNodeId,
-    balancers: config.modelRelay?.balancers, caDirectoryPrivate, announced: options.announcedGateways,
+    balancers: config.modelRelay?.balancers, caDirectoryPrivate, readRecord: gatewayRecord.current,
     relayHostname: config.tunnel.relayHostname, onDiagnostic: (message) => diagnostics(message),
   });
   let saidMoveRefusal: string | undefined;
@@ -2747,7 +2748,7 @@ async function composeStartedSidecar(
     },
     acceptingUsage: () => acceptingUsage,
     readUsageSnapshot,
-    readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
+    readBalancerMachines: () => balancerMachines({ config, recordedMachine: gatewayRecordMachine(gatewayRecord.current()), nameFor: machineNameFor }),
     readGeminiUsage,
     readMuseUsage,
     readFleetHealth: createFleetHealthReader({
@@ -2841,7 +2842,14 @@ async function composeStartedSidecar(
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
   let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
-  const loadStore = () => appStore ??= openAppSurfaceStore(statePath).catch((error: unknown) => {
+  const loadStore = () => appStore ??= openAppSurfaceStore(statePath).then(store => {
+    try {
+      store.syncProtectedPrefixes(config.corpus.protectedPrefixes ?? [], new Date().toISOString());
+      return store;
+    } catch (error) {
+      store.close(); throw error;
+    }
+  }).catch((error: unknown) => {
     appStore = undefined;
     throw error;
   });
@@ -2852,6 +2860,14 @@ async function composeStartedSidecar(
       .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
       .catch(error => { appAgent = undefined; throw error; });
   }
+  const replayAppPurges = (nodeId?: string) => {
+    if (uplink === undefined || (appStore === undefined && !existsSync(statePath + APP_SURFACE_SQLITE_SUFFIX))) return;
+    void openAppAgentRelay().then(relay => relay?.purgePending(nodeId)).catch(diagnostics);
+  };
+  const stopAppPurgeReplay = machineAuthority.onFenceAcknowledged(replayAppPurges);
+  const sweepAppEvents = () => {
+    if (!shuttingDown) void appStore?.then(store => store.sweepExpiredEvents(new Date())).catch(diagnostics);
+  };
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
@@ -2929,6 +2945,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    stopAppPurgeReplay();
     await closeAppStore();
     agentMessages?.close();
     inbox.close();
@@ -2975,13 +2992,20 @@ async function composeStartedSidecar(
   void afterOpen(() => { compactPresses.settleAfterRestart();
     reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
     recoverLaneReservations(); });
+  const gatewayRecordWatch = startAfterOpen(() => gatewayRecord.watch(loadInterval, () => {
+    const view = gatewayRecord.current();
+    if (view.kind === "readable" && view.open === undefined) uplink?.broadcastModelGateway();
+  }));
   const loadTimer = startAfterOpen(() => setInterval(() => {
+    sweepAppEvents();
+    replayAppPurges();
     recoverLaneReservations();
     updates.checkMove();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
     starts.drain();
   }, loadInterval).unref());
+  void afterOpen(() => { sweepAppEvents(); replayAppPurges(); });
   const stopActionsPoll = startAfterOpen(() => actionsActivity.start());
   void afterOpen(() => {
     provenBuilds?.start();
@@ -3049,6 +3073,7 @@ async function composeStartedSidecar(
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
         shuttingDown = true;
         holdStopping.abort(); await opened.catch(diagnostics);
+        gatewayRecordWatch()?.close();
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
         const decisionReadingsStopped = decisionCompliance.stop();
@@ -3098,6 +3123,7 @@ async function composeStartedSidecar(
           gatewayKeys?.stop();
           removeGatewayKeyReadiness()?.();
           const startsStopped = onboardingStarts?.stop();
+          stopAppPurgeReplay();
           await uplink?.close();
           await appAgent?.catch(diagnostics); await closeAppStore();
           // Before the start store closes, or a start cut off here could not record how far it came.
