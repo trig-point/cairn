@@ -448,7 +448,7 @@
       "name": "Corpus folder",
       "technology": "Markdown files on the host",
       "description": "Plans, notes and handoffs; writes wait in _inbox/, or are live at once when the approval is off.",
-      "details": "The corpus is a folder of Markdown files on the host, set by corpus.authoringRoot. The cairn CLI makes it or puts a backup in its place. Members keep no copy and reach it through the sidecar. The write tools stage documents in _inbox/ with a create-only write that rejects symlinks, after a write guard and a secret scan, and a promote step publishes them later. With the Settings switch for approving agent documents off, new documents and updates are live at once instead, and handoffs always publish live. The browser reads documents from the same folder through the sidecar.",
+      "details": "The host stores Markdown at corpus.authoringRoot. The cairn CLI creates the folder or restores a backup. Members keep no copy and reach it through the sidecar. The write tools check paths and scan for secrets, then stage files in _inbox/ with a create-only write that rejects symlinks. The host promotes staged files after approval. With approval off, writes go live immediately. Handoffs always go live. If the corpus host also serves review history, its connector publishes recorded PR reviews here and saves receipts in reviews.db. The browser reads this folder through the sidecar.",
       "parent": "cairn",
       "pointers": [
         {
