@@ -37,9 +37,7 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
     const replaceChanged = action === "restore" && options.includes("--replace-changed");
     const fromUpdateHold = action === "restore" && options.includes("--from-update-hold");
     const forUpdate = action === "save" && options.length === 1 && options[0] === "--for-update";
-    const optionsValid = action === "restore"
-      ? options.every((option) => option === "--replace-changed" || option === "--from-update-hold") && new Set(options).size === options.length
-      : action === "save" ? options.length === 0 || forUpdate : options.length === 0;
+    const optionsValid = hostStateOptionsValid(action, options, forUpdate);
     const checkRestore = action === "check-restore" && context.platform === "win32";
     if (!optionsValid || folder === undefined || !hostStateAction(action, checkRestore)) {
       context.warn(hostStateUsage(context.platform));
@@ -80,6 +78,12 @@ export async function runHostStateCommand(args: readonly string[], context: Cont
     try { restoreLock?.release(); }
     finally { await emitCommandRun("host-state-command.ts", started, exitCode, context.environment); }
   }
+}
+
+function hostStateOptionsValid(action: string | undefined, options: readonly string[], forUpdate: boolean): boolean {
+  if (action === "restore") return options.every((option) => option === "--replace-changed" || option === "--from-update-hold") && new Set(options).size === options.length;
+  if (action === "save") return options.length === 0 || forUpdate;
+  return options.length === 0;
 }
 
 function hostStateUsage(platform: NodeJS.Platform): string {

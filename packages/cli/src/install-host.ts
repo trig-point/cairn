@@ -962,29 +962,40 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
   for (const plan of plans) {
     // Held update: notify is recorded with its planned definitions but never registered or started.
     if (updateHold && isNotificationService(plan.spec)) {
-      if (plan.operation === "register" || plan.operation === "replace") {
-        const name = serviceName(plan.spec.target);
-        record.services[name] = record.services[name] ?? { target: plan.spec.target, recorded: null, pending: null, adopted: plan.adopted, appliedDigest: null };
-        record.services[name].pending = plan.definitions;
-        await writeInstallRecord(paths.recordPath, record, context.writeOperations);
-      }
+      await recordHeldNotification(plan, record, paths, context);
       continue;
     }
     if (plan.operation === "skip") continue;
     if (isHerdrService(serviceName(plan.spec.target))) requireHerdrConsent(plan, consent);
-    const confirm = await confirmSidecarRestart(manager, plan, record, paths.configPath, context);
-    const { beforeStop, outer, inner } = serviceRestartProgress(context, plan, checkHerdrRestart);
-    const confirmOutage = await watchSidecarRestart(plan, context, config, outage);
-    try { await installWait(outer, `${serviceOperationLabel(plan.operation)} ${serviceName(plan.spec.target).split(".").at(-1)}`, clock, () => applyServicePlan(manager, linked.planned(plan), record, paths.recordPath, context.writeOperations, confirm, { ...inner, clock, installRole: "host", restartHerdr: consent },
-      (applied) => recordServicePlan(receiptSite(context.environment, context.platform, "install-host"), applied), beforeStop, restoreGuard(plan)));
-      linked.started(plan);
-      confirmOutage(); }
-    catch (error) {
-      if (!isNotificationService(plan.spec) || error instanceof ConfigPublicationError) throw error;
-      record.notificationRetry = { operation: "application" };
-      await writeInstallRecord(paths.recordPath, record, context.writeOperations);
-    }
+    await applyHostPlan(manager, plan, record, paths, context, checkHerdrRestart, restoreGuard, consent, linked, outage, config, clock);
   }
+}
+
+async function applyHostPlan(manager: ServiceManager, plan: ServicePlan, record: import("./host-install-record.ts").InstallRecord,
+  paths: HostPaths, context: HostInstallContext, checkHerdrRestart: ReturnType<typeof herdrRestartCheck>,
+  restoreGuard: ReturnType<typeof hostRestoreGuard>, consent: boolean, linked: Pick<LinkedInstall, "planned" | "started">, outage: HostOutage, config: CairnConfig, clock: AdmissionClock): Promise<void> {
+  if (plan.operation === "skip") return;
+  const confirm = await confirmSidecarRestart(manager, plan, record, paths.configPath, context);
+  const { beforeStop, outer, inner } = serviceRestartProgress(context, plan, checkHerdrRestart);
+  const confirmOutage = await watchSidecarRestart(plan, context, config, outage);
+  try { await installWait(outer, `${serviceOperationLabel(plan.operation)} ${serviceName(plan.spec.target).split(".").at(-1)}`, clock, () => applyServicePlan(manager, linked.planned(plan), record, paths.recordPath, context.writeOperations, confirm, { ...inner, clock, installRole: "host", restartHerdr: consent },
+    (applied) => recordServicePlan(receiptSite(context.environment, context.platform, "install-host"), applied), beforeStop, restoreGuard(plan)));
+    linked.started(plan);
+    confirmOutage(); }
+  catch (error) {
+    if (!isNotificationService(plan.spec) || error instanceof ConfigPublicationError) throw error;
+    record.notificationRetry = { operation: "application" };
+    await writeInstallRecord(paths.recordPath, record, context.writeOperations);
+  }
+}
+
+/** A held install records notify with its planned definitions as pending, and never registers or starts it. */
+async function recordHeldNotification(plan: ServicePlan, record: import("./host-install-record.ts").InstallRecord, paths: HostPaths, context: HostInstallContext): Promise<void> {
+  if (plan.operation !== "register" && plan.operation !== "replace") return;
+  const name = serviceName(plan.spec.target);
+  record.services[name] = record.services[name] ?? { target: plan.spec.target, recorded: null, pending: null, adopted: plan.adopted, appliedDigest: null };
+  record.services[name].pending = plan.definitions;
+  await writeInstallRecord(paths.recordPath, record, context.writeOperations);
 }
 
 /** Starts the look for the replace that restarts the sidecar; the result confirms that replace, and does nothing for the others. */

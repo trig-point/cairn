@@ -186,7 +186,7 @@ void test("held readiness accepts updateHold with accessVerification on and neve
 void test("held readiness accepts updateHold with accessVerification local and never asks for the page", readinessOptions,
   (context) => heldAccepted(context, "local"));
 
-async function heldRefused(context: TestContext, health: Readonly<Record<string, string>>, problem: RegExp): Promise<void> {
+async function heldRefused(context: TestContext, health: Readonly<Record<string, unknown>>, problem: RegExp): Promise<void> {
   await readinessFixture(async (inputs) => {
     const { port, seen } = await heldSidecar(context, inputs, () => health);
     const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port } };

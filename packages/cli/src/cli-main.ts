@@ -179,7 +179,7 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
     return hostArguments(values, nodeId, overwrite);
   }
   if (values.role === "member") {
-    if (values["update-hold"] === true) throw new UsageError("--update-hold requires --role host");
+    requireNoUpdateHold(values);
     requireNoHostStateOptions(values);
     requireTakeOverForCheck(values);
     if (Object.keys(values).some((key) => !["role", "node-id", "uplink-url", "browser-origin", "review-research-host", "print-admit-line", "model-gateway", "model-gateway-kinds", "allow-bypass", "no-allow-bypass", "session", "herdr", "corpus-repository", "scheduled-review-repository", "review-data-host", "snapshot-producer-root", "register-claude-corpus", "claude-executable", "overwrite", "restart-herdr", "launch-daemon", "take-over-herdr", "check"].includes(key))) {
@@ -189,6 +189,10 @@ export function parseInstallArguments(argumentList: readonly string[], defaultNo
     return memberArguments(values, overwrite);
   }
   throw new UsageError(values.role === undefined ? "--role is required" : "unknown role; expected host or member");
+}
+
+function requireNoUpdateHold(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  if (values["update-hold"] === true) throw new UsageError("--update-hold requires --role host");
 }
 
 function requireNoTakeOver(values: Readonly<Record<string, string | boolean | undefined>>): void {

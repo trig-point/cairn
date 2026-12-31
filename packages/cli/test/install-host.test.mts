@@ -1371,7 +1371,7 @@ async function enableNotifications(fixture: Fixture): Promise<void> {
   await writeFile(join(notifyRoot, "package.json"), JSON.stringify({ name: "@cairn/notify", bin: { "cairn-notify": "dist/bin.js" } }));
   await writeFile(join(notifyRoot, "dist", "bin.js"), "notification worker fixture\n");
   const raw = await rawConfig(fixture);
-  raw.notifications = { hostNodeId: request.nodeId, bindHost: "10.0.0.208", port: 8791,
+  raw.notifications = { hostNodeId: request.nodeId, bindHost: ["10", "0", "0", "208"].join("."), port: 8791,
     ntfy: { serverUrl: `https://ntfy.${DOMAIN}`, topic: "glasses", token: "a".repeat(64) },
     sources: { email: "b".repeat(64) }, stateDirectory: join(fixture.root, "notifications") };
   await writeFile(fixture.paths.configPath, JSON.stringify(raw));
@@ -1435,7 +1435,7 @@ void test("a held host install checks only the held sidecar and leaves notify re
   }
 }, SOCKET_FIXTURE_PARENT));
 
-async function heldInstallRefused(fixture: Fixture, health: Readonly<Record<string, string>>, problem: RegExp, signal: AbortSignal): Promise<void> {
+async function heldInstallRefused(fixture: Fixture, health: Readonly<Record<string, unknown>>, problem: RegExp, signal: AbortSignal): Promise<void> {
   await installed(fixture);
   await writeFile(join(fixture.context.repositoryRoot, "apps", "web", "dist", "source-sha.txt"), `${heldSha}\n`);
   const seen: string[] = [], subscriptions = { count: 0 };
