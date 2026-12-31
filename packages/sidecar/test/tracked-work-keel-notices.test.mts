@@ -221,6 +221,14 @@ void test("CAI-6167: a project's ready tickets go to its orchestrator in one not
   assert.deepEqual(recorded(store, itemId), ["id-CAI-2", "id-CAI-3"]);
   run.evaluate(READY + MINUTE);
   assert.equal(run.sent.length, 1);
+
+  const finishedStore = storeFor(context);
+  register(finishedStore, "finished-project");
+  observe(finishedStore, "finished-project", { members: [member("TEST-1", "completed"), member("TEST-2")], keel: [] });
+  const finishedLane = withOccurrence(agent({ id: "worker", ticket: "TEST-1", parent: "boss" }), "occ-worker");
+  const finishedRun = harness(finishedStore, { roster: [BOSS, finishedLane] });
+  finishedRun.evaluate();
+  assert.deepEqual(finishedRun.sent.map(({ target, text }) => [target, ticketsIn(text)]), [[BOSS_TARGET, ["TEST-2"]]]);
 });
 
 void test("CAI-6167: a second pass while the notice is still queued sends nothing", (context) => {

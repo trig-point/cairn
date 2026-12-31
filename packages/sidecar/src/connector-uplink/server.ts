@@ -1071,10 +1071,11 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const leg = this.connections.get(nodeId)?.leg;
     if (leg === undefined || leg.closed) throw appAgentRefusal(503, "worker_node_offline");
     if (!leg.capabilities.includes(action)) throw appAgentRefusal(503, "connector_upgrade_required");
-    return { leg, send: async (request: AppAgentRequest) => {
+    return { leg, send: async (request: AppAgentRequest, onSent?: () => void) => {
       const outcome = this.authority?.dispatch(nodeId, {
         sessionKey: { nodeId, sessionId: request.payload.conversationId }, ownerId: "app-surface", epoch: 0,
-      }, request.action, request.payload, { deadline: Deadline.after(budgetMs, monotonicNowMs), mutation: true, expectedLeg: leg });
+      }, request.action, request.payload, { deadline: Deadline.after(budgetMs, monotonicNowMs), mutation: true, expectedLeg: leg,
+        ...(onSent === undefined ? {} : { onSent }) });
       const reply = outcome?.kind === "dispatched" ? (await outcome.settled).settlement : undefined;
       if (reply?.outcome === "ok") return reply.result;
       if (leg.closed || this.connections.get(nodeId)?.leg !== leg) throw appAgentRefusal(503, "worker_node_offline");

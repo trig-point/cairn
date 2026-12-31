@@ -138,6 +138,7 @@ export const CAIRN_COMMANDS: ReadonlyMap<string, CommandHelp> = new Map<string, 
   ["review-panel", ["Has a panel of AI reviewers review a local checkout and prints their results.", "reviews.md#start-one-yourself"]],
   ["review-repair", ["Checks whether changes to a pull request address its open review findings.", "reviews.md#check-a-repair"]],
   ["review-panel calibrate", ["Measures how many review panels a machine can run at once.", "reviews.md"]],
+  ["review-panel model-settings", ["Shows review model settings and their source.", "install/reference.md#review-panel-picked-by-risk"]],
   ["review-panel ship", ["Runs a review of an exact commit and checks its evidence, or reads that round's stored records.", "reviews.md"]],
   ["review-panel record", ["Records what you decided about findings from a stored review run.", "reviews.md#start-one-yourself"]],
   ["review-panel store", ["Sends a finished review run still waiting on this machine to the review store.", "reviews.md"]],
@@ -175,7 +176,7 @@ export const CAIRN_COMMANDS_WITHOUT_OPERANDS: ReadonlySet<string> = new Set([
   "knowledge reads", "tracked-work list", "tracked-work review-tokens", "tracked-work clear-merge-observations", "corpus init", "mcp prepare",
   "mcp reset", "mcp install", "setup", "setup install", "setup connect", "setup agents",
   "setup check", "role-move status", "role-move go-back", "workflow-change list", "workflow-change send", "sign-herdr", "open",
-  "review-panel", "review-panel ship", "lane not-back", "bot-round-sweep", "lane copies", "receipt check",
+  "review-panel", "review-panel model-settings", "review-panel ship", "lane not-back", "bot-round-sweep", "lane copies", "receipt check",
 ]);
 
 /** Words that only lead to a command: typed alone they do nothing but show how to go on. */

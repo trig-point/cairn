@@ -2,15 +2,15 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { buildProofCommit, parseBuildProof, type BuildProof } from "@cairn/contract/build-proof";
-import { BUILDS_TAG, BUILD_UPLOADER, GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
+import { archiveName, BUILDS_TAG, BUILD_UPLOADER, GITHUB_API_ORIGIN, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
-import { absentBuildFiles, checkedProof, isOrphanProof, uploadedBy, type ReleaseFile } from "@cairn/contract/proven-build";
+import { absentBuildFiles, checkedProof, isOrphanProof, releaseAssetSize, releaseFiles, uploadedBy, type ReleaseFile } from "@cairn/contract/proven-build";
 
 const CHECK_EVERY_MS = 60 * 60_000;
 const REQUEST_TIMEOUT_MS = 30_000;
 const DOWNLOADS = new RegExp(`^${GITHUB_WEB_ORIGIN}/([^/]+/[^/]+)/releases/download/`, "u");
 
-type Kept = Readonly<{ digest: string; proof: BuildProof }>;
+type Kept = Readonly<{ digest: string; proof: BuildProof; archiveSize?: number | undefined }>;
 type Saved = Readonly<{ etag?: string | undefined; proofs: readonly Kept[] }>;
 
 export type ProvenBuildsOptions = Readonly<{
@@ -122,7 +122,9 @@ export class ProvenBuilds {
       return { retry: true };
     }
     try {
-      return { kept: { digest, proof: checkedProof(file, uploaded, text, digest) }, retry: false };
+      const proof = checkedProof(file, uploaded, text, digest);
+      const archiveSize = releaseAssetSize(uploaded.find(asset => asset.name === archiveName(proof.commit))?.size);
+      return { kept: { digest, proof, archiveSize }, retry: archiveSize === undefined };
     } catch (error: unknown) {
       this.#options.onDiagnostic((error as Error).message);
       // Bytes that do not fit GitHub's digest arrived damaged, so they are asked for again.
@@ -154,22 +156,15 @@ export class ProvenBuilds {
 
   #load(): void {
     try {
-      const saved = JSON.parse(readFileSync(this.#options.path, "utf8")) as { etag?: unknown; proofs: { digest?: unknown; proof?: unknown }[] };
-      const proofs = saved.proofs.flatMap(({ digest, proof }) => {
+      const saved = JSON.parse(readFileSync(this.#options.path, "utf8")) as { etag?: unknown; proofs: { digest?: unknown; proof?: unknown; archiveSize?: unknown }[] };
+      const proofs = saved.proofs.flatMap(({ digest, proof, archiveSize }) => {
         const parsed = parseBuildProof(proof);
-        return typeof digest === "string" && parsed !== undefined ? [{ digest, proof: parsed }] : [];
+        return typeof digest === "string" && parsed !== undefined ? [{ digest, proof: parsed, archiveSize: releaseAssetSize(archiveSize) }] : [];
       });
-      this.#saved = { proofs, ...(typeof saved.etag === "string" && proofs.length === saved.proofs.length ? { etag: saved.etag } : {}) };
+      this.#saved = { proofs, ...(typeof saved.etag === "string" && proofs.length === saved.proofs.length && proofs.every(entry => entry.archiveSize !== undefined)
+        ? { etag: saved.etag } : {}) };
     } catch (error: unknown) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") this.#options.onDiagnostic(`${this.#options.path} could not be read: ${(error as Error).message}`);
     }
   }
-}
-
-function releaseFiles(release: unknown): ReleaseFile[] {
-  const files = (release as { assets?: unknown } | null)?.assets;
-  if (!Array.isArray(files) || !files.every(file => typeof (file as ReleaseFile | null)?.id === "number" && typeof (file as ReleaseFile).name === "string")) {
-    throw new Error("GitHub's answer has no file list");
-  }
-  return files as ReleaseFile[];
 }

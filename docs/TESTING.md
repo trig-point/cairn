@@ -55,7 +55,7 @@ The `ci-result` job needs `route`, the three `build-test-*` jobs, `web-tests`, `
 
 When a run is canceled, both result jobs end with it. A canceled `ci-result` still blocks the merge.
 
-`queue-result` requires `ci-result` and both platform suites. A platform can skip when its paths were untouched. The job waits for Guardrails on the bundle before publishing checks on its tested PR heads.
+`queue-result` requires `ci-result` and both platform suites. A platform can skip when its paths were untouched. The job waits for Guardrails on the bundle before publishing the `ci-result` commit status on its tested PR heads.
 
 `coverage` runs on full PR checks after the three `build-test-*` jobs, reads their LCOV reports and writes changed-line coverage to the job summary. It fails when a package's coverage report is missing, ambiguous or unreadable, or a changed source file has no owning package; low coverage does not fail it. When the tests passed but a cut-off V8 coverage file kept Node from reporting, the job stays green, and both this job and the `build-test-*` summary say the package's coverage was not measured. `ci/coverage.json` names a 70 percent floor that nothing enforces yet.
 
@@ -65,9 +65,9 @@ A ready pull request gets the quick checks when the repository variable `MERGE_Q
 
 Quick CI runs the repository checks, typechecks affected packages and runs changed or new package tests it can launch on Linux. The bundle runs the affected Linux and web suites, Storybook when enabled, and the eligible Windows and macOS suites. Quick CI lists deferred tests, including touched nightly-only files. Keep `CI_PILOT` off when quick checks are enabled.
 
-Queue a PR with Mergify's queue command after `guardrails` and either `ci-result` or `ci-result-quick` pass. A PR can share a bundle only when every changed path matches a `mergeTogether` pattern. Renames count both paths. Every other PR needs full CI and a direct merge. Mergify groups up to three PRs, waits up to five minutes for a bundle, and checks one bundle at a time. CI compares the whole bundle with its merge base on `main`, including the changes from its first PR. A replacement bundle cancels the previous CI run. Mergify requires `queue-result`, `ci-result` and `guardrails` on the bundle. The queue publishes `ci-result` on each PR commit that was part of the tested bundle. Mergify merges queued pull requests as `mhaslinsky`, and GitHub still demands `ci-result` on `main`.
+Queue a PR with Mergify's queue command after `guardrails` and either `ci-result` or `ci-result-quick` pass. A PR can share a bundle only when every changed path matches a `mergeTogether` pattern. Renames count both paths. Every other PR needs full CI and a direct merge. Mergify groups up to three PRs, waits up to five minutes for a bundle, and checks one bundle at a time. CI compares the whole bundle with its merge base on `main`, including the changes from its first PR. A replacement bundle cancels the previous CI run. Mergify requires `queue-result`, `ci-result` and `guardrails` on the bundle. The queue publishes the `ci-result` commit status on each PR commit that was part of the tested bundle. Mergify merges queued pull requests as `mhaslinsky`, and GitHub still demands `ci-result` on `main`.
 
-Run a bundle with quick PR checks still off before activating them. Set `MERGE_QUEUE` to `off` to restore full CI for new PR runs. Run full CI before directly merging a head with only `ci-result-quick`. A bundle cancelled while it publishes can leave a green `ci-result` on its first PR heads. Run full CI on those heads before a direct merge.
+Run a bundle with quick PR checks still off before activating them. Set `MERGE_QUEUE` to `off` to restore full CI for new PR runs. Run full CI before directly merging a head with only `ci-result-quick`. If a bundle is canceled while publishing, some PR heads can keep a green or pending `ci-result` commit status. Full CI writes an Actions check run, so the commit status remains. A later queue publication replaces it on the same commit. A new commit starts with its own status.
 
 ### Guardrails
 
@@ -84,7 +84,7 @@ Run a bundle with quick PR checks still off before activating them. Set `MERGE_Q
 
 `packages/journeys` holds black-box tests. A journey starts real Cairn processes (sidecar, connector, a stand-in agent program) and drives them the way a person would, usually through Chromium with Playwright. There are two sets:
 
-- In full CI on a PR or bundle, `web-tests` shard 3 runs `pnpm --filter @cairn/journeys test:pr`. It runs the hosted-install and macOS-adopt unit tests, the gateway supervisor tests, and the browser journeys in `test/pr.test.mts`, which use mocked networking and fail if they start a forbidden process.
+- In full CI on a PR or bundle, `web-tests` shard 3 runs `pnpm --filter @cairn/journeys test:pr`. It runs the install driver, hosted-install and macOS-adopt unit tests, the gateway supervisor tests, and the browser journeys in `test/pr.test.mts`, which use mocked networking and fail if they start a forbidden process.
 - At night, the `journeys` job runs the real-process set: the harness unit tests, every journey tagged `@smoke`, every journey tagged `@regression`, and the gateway journey. A manual run can pick one tag.
 
 ## What a change triggers
@@ -180,7 +180,7 @@ The macOS job divides each package's test files across six shards. Only the firs
 | Linux package tests | Affected packages and their dependents; all packages on main's run | Nothing extra |
 | Windows package tests | Affected packages in seven shards, only when a Windows path is touched, 12 minute step | Every package except `web` and `journeys`, listed nightly-only files included, in twelve parallel legs with a 15 minute job limit and a 12 minute test step each; one leg also runs the gateway supervisor tests |
 | macOS package tests | Changed packages only, when a macOS path is touched, 7 minutes per package in an 8 minute step | Every package, 10 minutes per package; `@cairn/cli` runs in two parts, one after the other, with 10 minutes each, and is red when a test file finished in no part or in both |
-| Journeys | Mocked-networking browser journeys and the supervisor and hosted-install unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
+| Journeys | Mocked-networking browser journeys and the install driver, supervisor, hosted-install and macOS-adopt unit tests | Real-process `@smoke`, `@regression` and gateway journeys |
 | Repository checks | Config guard, dependency and unused-code baselines (in `route`), ESLint on changed files, strict TypeScript, secret scan, root script tests | Full type-aware ESLint, config guard, dependency and unused-code baselines, strict TypeScript, test reference scan, repository guardrails (the `guard-checks` job, which does not fail the run) |
 | Architecture model | Not run | `node apps/web/test/support/check-architecture-model.mts apps/web/src/features/architecture/cairn-architecture.json`, in the `checks` job |
 | Installs | Not run | The hosted install check, and the replica installs in `trig-point/cairn-install-ops` |

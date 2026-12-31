@@ -28,7 +28,7 @@ export type TaskDetail = Readonly<{
   /** The unread or missing tickets a keel task comes after. */
   afterUnread: string | null;
   complexity: string | null;
-  lane: string;
+  lane: string | null;
   /** The Issues rows that open this panel, so it shows their state as they do. */
   rows: readonly IssueRow[];
   prerequisites: readonly string[] | null;
@@ -55,7 +55,9 @@ function readyText(detail: ProjectDetail, task: string | null, issueRef: Externa
 }
 
 /** Lanes on the task itself win over lanes on its ticket; with neither, a task with no proven ticket stays Unknown. */
-function laneText(detail: ProjectDetail, issueRef: ExternalRef | null, taskNumber: string | null, lanesSetUp: boolean): string {
+function laneText(detail: ProjectDetail, issueRef: ExternalRef | null, taskNumber: string | null, lanesSetUp: boolean): string | null {
+  const category = member(detail, issueRef)?.category;
+  if (category === "completed" || category === "canceled") return null;
   const { assignments } = detail;
   const onTask = taskNumber === null ? [] : assignments.filter((entry) => entry.task === taskNumber);
   const matches = onTask.length > 0 || issueRef === null
@@ -101,6 +103,7 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
   const issueRef = detail.taskMapping.find((entry) => entry.task === taskNumber)?.issueRef ?? null;
   const ticket = member(detail, issueRef);
   const elsewhere = ticketElsewhere(task);
+  const lane = laneText(detail, issueRef, task.task, lanesSetUp);
   return {
     key: `task:${task.task}`,
     task: task.task,
@@ -113,7 +116,8 @@ function keelTaskDetail(detail: ProjectDetail, taskNumber: string, lanesSetUp: b
     waitsFor: task.waitsFor ?? null,
     afterUnread: task.afterUnread === undefined ? null : MAP_STYLE.afterUnread(task.afterUnread),
     complexity: task.complexity,
-    lane: readyText(detail, task.task, issueRef) ?? (elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : laneText(detail, issueRef, task.task, lanesSetUp)),
+    lane: lane === null || task.state === "done"
+      ? null : readyText(detail, task.task, issueRef) ?? (elsewhere?.where === "tracked" ? `See ${ownerName(elsewhere)}` : lane),
     rows: rowsOpening(detail, { kind: "task", task: task.task }),
     prerequisites: task.dependsOn,
     blocks: keel.tasks.filter((entry) => entry.dependsOn.includes(taskNumber)).map((entry) => entry.task),
@@ -129,6 +133,7 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
   if (request.kind === "task") return keelTaskDetail(detail, request.task, lanesSetUp);
   const ticket = member(detail, request.issueRef);
   if (!ticket) return null;
+  const lane = laneText(detail, ticket.issueRef, null, lanesSetUp);
   return {
     key: `ticket:${ticket.identifier}`,
     task: null,
@@ -141,7 +146,7 @@ export function taskDetail(detail: ProjectDetail, request: TaskOpenRequest, lane
     waitsFor: null,
     afterUnread: null,
     complexity: null,
-    lane: readyText(detail, null, ticket.issueRef) ?? laneText(detail, ticket.issueRef, null, lanesSetUp),
+    lane: lane === null ? null : readyText(detail, null, ticket.issueRef) ?? lane,
     rows: rowsOpening(detail, request),
     prerequisites: null,
     blocks: null,

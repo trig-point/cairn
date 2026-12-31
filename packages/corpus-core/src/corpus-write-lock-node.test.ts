@@ -367,7 +367,9 @@ describe("the lost update the lock exists to prevent", () => {
 		const firstWriter = startChild(["read-modify-write", RESOURCE, target, "B", mode]);
 		const firstEnd = endOf(firstWriter);
 		await waitForLine(firstWriter, "READ");
-		const secondWriter = startChild(["append", RESOURCE, target, "C", mode]);
+		const secondWriter = startChild(["append", RESOURCE, target, "C", mode], {
+			CAIRN_TEST_BUSY_TIMEOUT_MS: String(CORPUS_CORE_TEST_HANG_CEILING_MS),
+		});
 		const secondEnd = endOf(secondWriter);
 		await waitForLine(secondWriter, mode === "locked" ? "WAITING" : "WROTE");
 		firstWriter.stdin.write("CONTINUE\n");
