@@ -6,7 +6,7 @@
       "name": "Operator",
       "technology": "Browser and terminal",
       "description": "Watches and steers agents across the fleet from one browser page and the cairn command.",
-      "details": "The operator is the person who runs the fleet. In a browser they watch agents, type into sessions, start new ones and approve machines that ask to join; in a terminal they run cairn commands and cairn-move. With Cloudflare Access on, the sidecar verifies the signed Access assertion and treats a connection as the operator only when its email matches the configured operator email. If that email is missing from the config, /healthz reports an error. Without Access, the browser signs in with the sidecar token instead.",
+      "details": "The operator watches agents, types into sessions, starts new ones and approves machines that ask to join. Cairn setup offers this computer first and a web address for access from other devices. On this computer, cairn open signs the operator in with a one-time code. A first-setup permit printed in the terminal can set up a device key when Settings asks for one. With Cloudflare Access, the sidecar verifies the signed assertion and admits only the configured operator email. If that email is missing, /healthz reports an error.",
       "parent": null,
       "pointers": [
         {
@@ -241,7 +241,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup confirms saved answers on update. The CLI manages services, admits and revokes machines, and starts lanes via the connector. It reads usage, tracked work and PRs, runs review panels, sends agent commands and messages, and manages director roles, workflow changes, host moves, corpus and backups. The review panel runs the listeners pool for Claude, Codex and Gemini. Pull-request merge asks the host about one head commit, then verifies and merges it through the lane GitHub CLI.",
+      "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -1141,11 +1141,19 @@
       "from": "operator",
       "to": "web",
       "kind": "http",
-      "label": "Opens Cairn in a browser",
+      "label": "Signs in and enters a setup permit in Settings when asked",
       "pointers": [
         {
           "path": "packages/sidecar/src/static-web.ts",
           "symbol": "export async function createStaticWebHandler("
+        },
+        {
+          "path": "apps/web/src/features/transport/localSignIn.ts",
+          "symbol": "export function takeSignInCode("
+        },
+        {
+          "path": "apps/web/src/features/person-check/ConfirmPerson.tsx",
+          "symbol": "function ConfirmPerson("
         }
       ]
     },
@@ -1154,11 +1162,28 @@
       "from": "operator",
       "to": "cli",
       "kind": "process",
-      "label": "Runs cairn commands",
+      "label": "Chooses where to use Cairn and runs cairn commands",
       "pointers": [
         {
           "path": "packages/cli/src/bin.ts",
           "symbol": "const { runCliEntry } = await import("
+        },
+        {
+          "path": "packages/cli/src/setup-selection.ts",
+          "symbol": "async function askHostMode("
+        }
+      ]
+    },
+    {
+      "id": "cli-requests-local-sign-in",
+      "from": "cli",
+      "to": "sidecar-web-server",
+      "kind": "http",
+      "label": "Requests a one-time code from the local host",
+      "pointers": [
+        {
+          "path": "packages/cli/src/open-command.ts",
+          "symbol": "async function open("
         }
       ]
     },
@@ -2902,11 +2927,15 @@
       "from": "cli",
       "to": "fleet-state",
       "kind": "file",
-      "label": "Records move decisions and preserves damaged journals",
+      "label": "Saves first-setup permit hashes and move decisions",
       "pointers": [
         {
           "path": "packages/cli/src/setup-command.ts",
           "symbol": "async function readSavedKeys("
+        },
+        {
+          "path": "packages/sidecar/src/person-check-store.ts",
+          "symbol": "export async function savePersonSetupPermit("
         },
         {
           "path": "packages/cli/src/role-move-command.ts",

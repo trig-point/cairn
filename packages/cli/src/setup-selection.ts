@@ -38,18 +38,19 @@ export async function hasClaudeRegistration(role: "host" | "member", platform: s
   return (ownRecord ? saved.owned : saved.mcpServers?.["cairn-corpus"]) !== undefined;
 }
 
-type InstalledConfig = { sidecar?: { hostMode?: unknown }; modelRelay?: { balancers?: unknown[]; gatewayNodeId?: unknown }; tunnel?: { relayHostname?: string }; fleet?: { reviewResearchHostNodeId?: unknown } } & { tunnel?: { webhookHostname?: unknown } };
+type InstalledConfig = { sidecar?: { hostMode?: unknown; fleet?: object }; modelRelay?: { balancers?: unknown[]; gatewayNodeId?: unknown }; tunnel?: { relayHostname?: string; webhookHostname?: unknown }; fleet?: { reviewResearchHostNodeId?: unknown } };
 async function readInstalledConfig(environment: NodeJS.ProcessEnv): Promise<InstalledConfig | undefined> {
   const config = await readFile(join(dirname(setupSelectionPath(environment)), "config.json"), "utf8")
     .then((content) => JSON.parse(content) as InstalledConfig | null).catch((error: unknown) => ({ unreadable: error }));
   return config === null || "unreadable" in config ? undefined : config;
 }
-/** What an install fixes that setup never asks: with no usable saved answers, new ones take it from here. */
+/** Installed defaults for setup when there are no saved answers. */
 export type InstalledValues = Readonly<{ reviewResearchHost?: string; webhookHostname?: string; hostMode?: SetupSelection["hostMode"] }>;
 export async function readInstalledValues(environment: NodeJS.ProcessEnv): Promise<InstalledValues> {
   const config = await readInstalledConfig(environment);
   const review = config?.fleet?.reviewResearchHostNodeId, webhook = config?.tunnel?.webhookHostname;
-  const hostMode = config?.sidecar?.hostMode;
+  const sidecar = config?.sidecar;
+  const hostMode = sidecar?.hostMode === undefined && sidecar?.fleet !== undefined ? "web-address" : sidecar?.hostMode;
   return { ...(hostMode === "local" || hostMode === "web-address" ? { hostMode } : {}), ...(typeof review === "string" ? { reviewResearchHost: review } : {}), ...(typeof webhook === "string" ? { webhookHostname: webhook } : {}) };
 }
 /** A missing or unreadable config reads as none; setup's answers step reports an unreadable one. */
@@ -80,12 +81,13 @@ async function readPrivateJson(path: string): Promise<unknown> {
 }
 
 function completeAnswersSelection(raw: unknown): unknown {
-  const answers = raw as { role?: unknown; hostMode?: unknown; nodeId?: unknown; agents?: unknown; gatewayKinds?: unknown; destination?: { modelGatewayMachine?: unknown; publicationMarker?: unknown } } | null;
+  const answers = raw as { role?: unknown; hostMode?: unknown; cloudflare?: unknown; nodeId?: unknown; agents?: unknown; gatewayKinds?: unknown; destination?: { modelGatewayMachine?: unknown; publicationMarker?: unknown } } | null;
   // Older answers carry publicationMarker, which the host's join no longer has.
   const destination = { ...answers?.destination };
   delete destination.publicationMarker;
   return { role: answers?.role, nodeId: answers?.nodeId, agents: answers?.agents, modelGatewayMachine: answers?.destination?.modelGatewayMachine,
-    gatewayKinds: answers?.gatewayKinds, hostMode: answers?.role === "host" && answers.hostMode === undefined ? "web-address" : answers?.hostMode,
+    gatewayKinds: answers?.gatewayKinds, hostMode: answers?.hostMode === undefined && answers?.role === "host" && answers.cloudflare !== undefined
+      ? "web-address" : answers?.hostMode,
     ...(answers?.role === "member" ? { join: setupJoinPayload(destination) } : {}) };
 }
 
@@ -311,6 +313,14 @@ async function askAgents(prompt: Prompt, signal: AbortSignal, saved: SetupSelect
   return agents;
 }
 
+async function askHostMode(ask: ReturnType<typeof textAsker>, fallback: SetupSelection["hostMode"]): Promise<"local" | "web-address"> {
+  for (;;) {
+    const answer = await ask("Where will you use Cairn? (1. Only on this computer, 2. With a web address)", fallback === "web-address" ? "2" : "1");
+    if (answer === "1") return "local";
+    if (answer === "2") return "web-address";
+  }
+}
+
 export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, signal: AbortSignal,
   joined?: { modelGatewayMachine: string | null }, previous?: SetupSelection, join?: string, print?: (line: string) => void,
   readJoin?: JoinDetailsReader, installed?: InstalledGateways, readAbsentAgents?: AbsentAgentsReader, installedHostMode?: SetupSelection["hostMode"]): Promise<SetupSelection> {
@@ -319,7 +329,9 @@ export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, s
     if (await askSelectionYesNo(prompt, "Use these answers?", true, signal)) return readSetupSelection(previous);
   }
   const ask = textAsker(prompt, signal);
-  const answer = joined === undefined ? await ask("Host or member?", previous?.role ?? "host") : "member";
+  const defaultMode = previous?.role === "member" ? "web-address" : previous?.hostMode ?? installedHostMode;
+  const hostMode = joined !== undefined || join !== undefined ? undefined : await askHostMode(ask, defaultMode);
+  const answer = hostMode === undefined ? "member" : hostMode === "local" ? "host" : await ask("Host or member?", previous?.role ?? "host");
   const role = answer === "fleet" ? "member" : answer;
   if (role !== "host" && role !== "member") throw new Error("Choose host or member.");
   const saved = previous?.role === role ? previous : undefined;
@@ -331,6 +343,6 @@ export async function askSetupSelection(prompt: Prompt, defaultNodeId: string, s
     const destination = joined ?? selectionJoinDestination(payload!);
     return readSetupSelection({ role: "member", nodeId, agents, modelGatewayMachine: destination.modelGatewayMachine, ...(payload === undefined ? {} : { join: payload }) });
   }
-  if ((saved?.hostMode ?? installedHostMode) === "local") return readSetupSelection({ role: "host", nodeId, agents, hostMode: "local" });
-  return readSetupSelection({ role: "host", nodeId, agents, ...await askGatewaySelection(ask, nodeId, saved, installed, []) });
+  if (hostMode === "local") return readSetupSelection({ role: "host", nodeId, agents, hostMode });
+  return readSetupSelection({ role: "host", nodeId, agents, hostMode, ...await askGatewaySelection(ask, nodeId, saved?.hostMode === "local" ? undefined : saved, installed, []) });
 }

@@ -18,15 +18,16 @@ import { preflightLegacyCorpus } from "./corpus-preflight.ts";
 import { cloudflareSetupFlow } from "./setup/cloudflare-flow.ts";
 import { hostname, tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
+import { lstat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createInterface, type Interface } from "node:readline/promises";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { ConfigResolutionError, configuredPageOrigin, loadConfig, readMachineName, readReleaseBuild, resolveFleetStatePath, type ConfigEnvironment, type ModelBalancerId } from "@cairn/contract/config";
 import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, CONFIRM_SAVED_ANSWERS_FLAG, CONFIRM_SAVED_ANSWERS_OPTION, HERDR_MANUAL_RESUME_EXIT_CODE } from "@cairn/contract/config-values";
-import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { ConfigFileExistsError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { missingPrerequisite, readSetupParts, setupInvocationSteps, SETUP_PARTS, type PartStamp, type PartStep, type RunnablePart, type SetupPart } from "./setup-parts.ts";
 import { keptGatewaysRefusal } from "./kept-gateways.ts";
-import { hostInstallMode, resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
+import { hostInstallMode, resolveHostInstallPaths, resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
 import { memberAdmitLine } from "./install-member.ts";
@@ -55,7 +56,9 @@ import { checkWindowsInstallerToken, WINDOWS_TOKEN_UNVERIFIED } from "./windows-
 import { setupProbeDirectoryStep, type SetupFinalOptions } from "./setup-final-check.ts";
 import { runSetupCheck } from "./setup-check.ts";
 import { readExpectation } from "./setup-final-types.ts";
-import { printBrowserAddress, type DashboardBrowser } from "./dashboard-browser.ts";
+import { createDashboardBrowser, printBrowserAddress, type BrowserStart, type DashboardBrowser } from "./dashboard-browser.ts";
+import { runOpenCommand } from "./open-command.ts";
+import { createWindowsConfigWriteOperations } from "./windows-private-publication.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { GATEWAY_LOGIN_COMMAND } from "./model-gateway-record.ts";
 import { selectedGatewayKinds } from "./setup-gateway-runtime.ts";
@@ -64,7 +67,7 @@ import { SAVED_KEY_READ_MILLISECONDS } from "./outside-command-limits.ts";
 import { createSetupCliResolver, withLoggedServiceCommands } from "./setup-command-runner.ts";
 import { readAbsentAgents } from "./setup-prerequisites.ts";
 import { readSettingsKeyPresence } from "@cairn/sidecar/registry-install";
-import { GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID } from "@cairn/contract";
+import { GITHUB_ACCESS_SECTION_ID, LINEAR_ACCESS_SECTION_ID, PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_SETUP_MS } from "@cairn/contract";
 import { hostRecordRefusal, runHostInstall } from "./install-host.ts";
 import { installMoveRefusal } from "./install-move-refusal.ts";
 import { bindInstallProgress, installTiming, installWait } from "./install-progress.ts";
@@ -95,11 +98,12 @@ interface SetupCommandOptions {
   steps?: readonly SetupStep<SetupAnswers>[];
   /** Replaces the default tagged step list; tests pass harmless steps here. */
   partSteps?: readonly PartStep<SetupAnswers>[];
-  /** The clock a part's finish time is read from. */
+  /** Clock for part completion and the first-setup permit. */
   now?: () => number;
   hostInstallArguments?: HostCloudflareArguments;
   finalCheck?: Omit<SetupFinalOptions, "print">;
   browser?: DashboardBrowser;
+  startSetupBrowser?: BrowserStart;
   /** Reads a host's join details for `--join <address>`; tests pass a fake. */
   readJoin?: JoinDetailsReader;
   /** Tells the host what is set up on this computer; tests pass a fake. */
@@ -172,7 +176,7 @@ async function missingKeyLines(part: RunnablePart | undefined, answers: SetupAns
     .map(([name, presence, section]) => presence === "missing" ? `No ${name}. Add one in Settings${origin === undefined ? "." : `: ${origin}/settings#${section}`}`
       : `Could not check for a ${name}.`);
 }
-function printSetupResult(exitCode: number, answers: SetupAnswers, print: (line: string) => void, part: RunnablePart | undefined, printJoin: (answers: SetupAnswers) => void): void {
+function printSetupResult(exitCode: number, answers: SetupAnswers, print: (line: string) => void, part: RunnablePart | undefined, printJoin: (answers: SetupAnswers) => void, opened: boolean): void {
   if (exitCode !== 0 || part === "connect") return;
   if (answers.role === "member") { if (part !== "agents") { print("To finish, run this on the host:"); print(`cairn setup check --machine ${answers.nodeId}`); } return; }
   // Every setup run clears the check entry, so a completed setup still needs confirmation.
@@ -180,7 +184,7 @@ function printSetupResult(exitCode: number, answers: SetupAnswers, print: (line:
   if (part !== "agents") {
     print("Setup answers checked.");
     if (answers.hostMode === "local") {
-      print("Run cairn open.");
+      if (!opened) print("Run cairn open.");
       print("A phone or a second computer needs a web address.");
     } else printJoin(answers);
   }
@@ -225,15 +229,15 @@ async function selectAnswers(values: SetupValues, previous: SetupAnswers | undef
   }
   const defaultNodeId = options.nodeId ?? hostname().split(".")[0]!;
   const readAbsent = absentAgentsReader(options, signal);
+  const kept = await readInstalledValues(options.environment);
   if (unfinished) {
     if (previous !== undefined) options.print(NEWER_SELECTION);
     const pending = await readSavedSetupSelection(options.environment, options.print, "pending");
     if (pending !== undefined) initial = await askSetupSelection(prompt, defaultNodeId, signal, undefined, keepInstalledGateways(pending, installed),
-      undefined, options.print, options.readJoin ?? readJoinDestination, installed, readAbsent);
+      undefined, options.print, options.readJoin ?? readJoinDestination, installed, readAbsent, kept.hostMode);
   }
-  const kept = previous === undefined ? await readInstalledValues(options.environment) : {};
   return { answers: initial === undefined && previous !== undefined && !unfinished ? followInstalledGateways(previous, installed, false, options.print)
-    : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, installed, kept, readAbsent), confirmed: false };
+    : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, installed, previous === undefined ? kept : { hostMode: kept.hostMode }, readAbsent), confirmed: false };
 }
 function absentAgentsReader(options: SetupCommandOptions, signal: AbortSignal): AbsentAgentsReader {
   const { environment, platform } = options;
@@ -264,9 +268,10 @@ async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers |
   let { confirmed } = selected;
   let answers: SetupAnswers = options.skipScheduledReviews === true ? withoutScheduledReviews(selectedAnswers, options.print) : selectedAnswers;
   const defaultNodeId = options.nodeId ?? hostname().split(".")[0]!;
+  const readAbsent = absentAgentsReader(options, signal);
   if (joined !== undefined && (answers.role !== "member" || !isDeepStrictEqual(answers.destination, joined))) {
     requireSetup(values.answers === undefined, `Answers do not match the join destination. Answers: ${values.answers ?? resolveSetupAnswersPath(options.environment)}`);
-    answers = await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true, installed, undefined, absentAgentsReader(options, signal));
+    answers = await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true, installed, undefined, readAbsent);
   }
   const askName = values["machine-name"] === undefined && values.answers === undefined && previous === undefined;
   let machineName = values["machine-name"] ?? suppliedName;
@@ -281,7 +286,7 @@ async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers |
     confirmed = await askYesNo(prompt, `Continue with host ${answers.destination.hostNodeId}?`, false, signal);
     if (confirmed) break;
     const changed = !await askYesNo(prompt, "Change the answers?", true, signal) ? undefined : addingGateway(options, previous)
-      ? await askGatewayOnly(previous, options, prompt, signal, cloudflare, installed, answers) : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true, installed, undefined, absentAgentsReader(options, signal));
+      ? await askGatewayOnly(previous, options, prompt, signal, cloudflare, installed, answers) : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true, installed, undefined, readAbsent);
     if (changed === undefined) { options.print("No changes made."); return undefined; }
     answers = changed;
   }
@@ -350,16 +355,17 @@ function hostPart(step: SetupStep<SetupAnswers>): PartStep<SetupAnswers> {
 }
 /** The plain list is every step in today's order; the install part runs the host install without Cloudflare values. */
 function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupAnswers, options: SetupCommandOptions, flow: ReturnType<typeof cloudflareSetupFlow> | undefined, printJoin: (answers: SetupAnswers) => void, legacySetup: LegacySetup): PartStep<SetupAnswers>[] {
+  const probe = tag("install")(setupProbeDirectoryStep());
   const tools = createSetupToolSteps<SetupAnswers>(selected => selected, undefined, undefined,
     { restartHerdr: options.restartHerdr === true, print: options.print }).map(tag("install"));
   const host = { print: options.print, printJoin, legacySetup, docker: options.docker, hostInstallArguments: options.hostInstallArguments ?? flow?.hostInstallArguments ?? (() => { throw new Error("Cloudflare setup is unavailable."); }), ...(flow?.repair === undefined ? {} : { repairCloudflare: flow.repair }),
     deferLauncher: options.bootstrap === true, ...(invocation === "install" ? { withoutCloudflare: true as const } : {}), ...(setupTiming === undefined ? {} : { timing: setupTiming }),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}) };
-  if (answers.role === "host") return [tag("install")(setupProbeDirectoryStep()), ...tools, ...setupGatewayReadinessSteps().map(readinessPart), ...(flow?.steps ?? []).map(tag("connect")),
+  if (answers.role === "host") return [probe, ...tools, ...setupGatewayReadinessSteps().map(readinessPart), ...(flow?.steps ?? []).map(tag("connect")),
     tag("install")(setupReviewHistoryStep(options.print)), tag("install")(setupHostConfigStep(host)), ...setupHostCorpusSteps(options.print, legacySetup).map(tag("install")), tag("install")(setupReviewStep(options.print)), ...setupHostSteps(host).map(hostPart).filter(({ part }) => answers.hostMode !== "local" || (part !== "connect" && part !== "connect-only")),
     ...setupMcpSteps().map(tag("agents"))];
   // A member has no connect part; its Cloudflare steps never apply.
-  return [tag("install")(setupProbeDirectoryStep()), ...tools, ...setupMemberSteps({ print: options.print, docker: options.docker,
+  return [probe, ...tools, ...setupMemberSteps({ print: options.print, docker: options.docker,
     bootstrap: options.bootstrap === true,
     ...(options.printAdmitLine === true ? { printAdmitLine: true } : {}), ...(options.adopted === undefined ? {} : { adopted: true }),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}),
@@ -673,17 +679,53 @@ function canPrintSetupComplete(part: RunnablePart | undefined, options: SetupCom
     && (legacySetup.expected !== undefined || (options.steps === undefined && options.partSteps === undefined));
 }
 
+async function setupFileExists(path: string): Promise<boolean> {
+  try { await lstat(path); return true; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+async function firstSetupPermit(directory: string, options: SetupCommandOptions): Promise<string | undefined> {
+  const path = join(directory, PERSON_CHECK_FILE_NAME);
+  if (await setupFileExists(path) || await setupFileExists(join(directory, PERSON_CHECK_LATCH_FILE_NAME))) return undefined;
+  const { savePersonSetupPermit } = await import("@cairn/sidecar");
+  return savePersonSetupPermit(path, (options.now ?? Date.now)(),
+    options.platform === "win32" ? createWindowsConfigWriteOperations() : undefined);
+}
+
+async function openAfterSetup(options: SetupCommandOptions, signal: AbortSignal): Promise<boolean> {
+  const { environment, platform, startSetupBrowser } = options;
+  const browser = createDashboardBrowser({ platform, environment, isTerminal: true,
+    ...(startSetupBrowser === undefined ? {} : { start: startSetupBrowser }) });
+  const result = await runOpenCommand([], { environment, browser, signal, openOnly: true, print: () => {}, warn: () => {} })
+    .catch((error: unknown) => ({ error }));
+  if (result !== 0) return false;
+  options.print("Opened Cairn in your browser.");
+  return true;
+}
+
 /** `cairn setup agents` can finish a setup whose install part could not turn reviews on. */
 async function printSetupEnd(answers: SetupAnswers, options: SetupCommandOptions, signal: AbortSignal,
-  part: RunnablePart | undefined, legacySetup: LegacySetup, succeeded: boolean, exitCode: number): Promise<void> {
+  part: RunnablePart | undefined, legacySetup: LegacySetup, succeeded: boolean, exitCode: number,
+  localOpen: "skip" | "first" | "existing"): Promise<boolean> {
   const complete = exitCode === 0 && canPrintSetupComplete(part, options, legacySetup);
-  if (!complete && (!succeeded || options.steps !== undefined || options.partSteps !== undefined)) return;
+  if (!complete && (!succeeded || options.steps !== undefined || options.partSteps !== undefined)) return false;
   const { environment, platform, print, recordSetUp } = options;
   const reviews = complete ? await reviewsNotActiveLine({ answers, environment, platform }) : undefined;
   const alone = await oneCompanyAtSetupEnd({ environment, platform }, signal, recordSetUp);
+  if (localOpen === "first" && !signal.aborted) {
+    const permit = await firstSetupPermit(resolveHostInstallPaths(environment, answers.nodeId).cairnState, options)
+      .catch((error: unknown) => ({ error }));
+    if (typeof permit === "string") print(`Setup permit for Settings (expires in ${PERSON_CHECK_SETUP_MS / 60_000} minutes): ${permit}`);
+    else if (permit !== undefined && !(permit.error instanceof ConfigFileExistsError)) print("Could not save a setup permit.");
+  }
+  const opened = localOpen !== "skip" && !signal.aborted && await openAfterSetup(options, signal);
   if (complete) print("Setup complete.");
   if (reviews !== undefined) print(reviews);
   if (alone !== undefined) print(alone);
+  return opened;
 }
 
 /** An install that left agents out still finished, so only a clean run takes the manual-resume code. */
@@ -764,6 +806,8 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const plannedWebhookRoute: PlannedWebhookRoute = (context) => planSetupWebhookRoute({ ...context, docker: options.docker }, setupWebhookRouteRequest(context.answers), legacySetup);
     const flow = answers.hostMode === "local" ? undefined : cloudflareSetupFlow({ answers, environment: options.environment, platform: options.platform, readiness: cloudflare, beforeWrite, plannedWebhookRoute, ...(setupTiming === undefined ? {} : { timing: setupTiming }) });
     const printJoin = setupJoinPrinter(options.print);
+    const openLocal = interactive && part === undefined && answers.hostMode === "local";
+    const hadPriorInstallRecord = openLocal && await setupFileExists(resolveHostInstallPaths(options.environment, answers.nodeId).recordPath);
     const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true, takeOverHerdr: values["take-over-herdr"] === true }, flow, printJoin, legacySetup), options, legacySetup);
     const result = await asReceiptRun(receiptSite(options.environment, options.platform, "setup"), folders, () => runSetupSteps([pinnedNodeStep(), saveCompleteAnswers(answers, previous, machineName, options.print,
       part !== "agents" && options.adopted === undefined && options.steps === undefined && options.partSteps === undefined, repairAnswers), ...steps], {
@@ -775,8 +819,9 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     closingLines = succeeded ? await setupClosingLines(part, answers, previous, options, signal) : [];
     // The success line depends on both the part record and the receipt.
     const exitCode = setupExitCode(result.exitCode, herdrResume);
-    await printSetupEnd(answers, options, signal, part, legacySetup, succeeded, exitCode);
-    printSetupResult(result.exitCode, answers, options.print, part, printJoin);
+    const localOpen = !openLocal || exitCode !== 0 || signal.aborted ? "skip" : hadPriorInstallRecord ? "existing" : "first";
+    const opened = await printSetupEnd(answers, options, signal, part, legacySetup, succeeded, exitCode, localOpen);
+    printSetupResult(result.exitCode, answers, options.print, part, printJoin, opened);
     retryGateway = !succeeded && result.stepId === "host-gateway";
     return exitCode;
     } finally {
