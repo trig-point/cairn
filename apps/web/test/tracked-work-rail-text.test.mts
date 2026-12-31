@@ -361,19 +361,34 @@ void test("CAI-8035: expanding the Done group shows its projects and selecting o
     await page.locator('[data-project="item-1"]').waitFor();
     assert.equal(await toggle.getAttribute("aria-expanded"), "true");
     assert.deepEqual(await page.locator("[data-project]").evaluateAll((buttons) => buttons.map((button) => button.getAttribute("data-project"))), ["item-0", "item-2", "item-1", "item-3"]);
+    assert.equal(await toggle.getAttribute("aria-controls"), await page.evaluate(() => document.querySelector('[data-done-group="web"] > div')?.id ?? null));
     await page.locator('[data-project="item-3"]').click();
     await page.waitForFunction(() => window.doneRail.selected.length === 1);
     assert.deepEqual(await page.evaluate(() => window.doneRail.selected), ["item-3"]);
     await page.evaluate(() => { window.doneRail.renderDoneRail("item-1"); });
+    await page.waitForFunction(() => document.querySelector('[data-project="item-1"]')?.getAttribute("aria-current") === "true");
     await toggle.click();
     await page.waitForFunction(() => document.querySelector('[data-done-toggle="web"]')?.getAttribute("aria-expanded") === "false");
     assert.equal(await page.locator('[data-project="item-1"]').count(), 0);
     await page.evaluate(() => { window.doneRail.renderDoneRail("item-0"); });
+    await page.waitForFunction(() => document.querySelector('[data-project="item-0"]')?.getAttribute("aria-current") === "true");
     assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    await page.evaluate(() => { window.doneRail.renderDoneRail("item-1"); });
+    await page.waitForFunction(() => document.querySelector('[data-done-toggle="web"]')?.getAttribute("aria-expanded") === "true", undefined, { timeout: 10000 });
+    await page.waitForFunction(() => document.querySelector('[data-project="item-1"]')?.getAttribute("aria-current") === "true");
+    assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(await page.locator('[data-project="item-1"]').count(), 1);
+    assert.equal(await page.locator('[data-project="item-1"]').getAttribute("aria-current"), "true");
+    assert.equal(await toggle.getAttribute("aria-controls"), await page.evaluate(() => document.querySelector('[data-done-group="web"] > div')?.id ?? null));
     await page.evaluate(() => { window.doneRail.renderDoneRail("item-3"); });
     await page.waitForFunction(() => document.querySelector('[data-done-toggle="web"]')?.getAttribute("aria-expanded") === "true");
+    await page.waitForFunction(() => document.querySelector('[data-project="item-3"]')?.getAttribute("aria-current") === "true");
     assert.equal(await toggle.getAttribute("aria-expanded"), "true");
     assert.equal(await page.locator('[data-project="item-3"]').count(), 1);
+    await page.evaluate(() => { window.doneRail.renderDoneRail("item-0"); });
+    await page.waitForFunction(() => document.querySelector('[data-project="item-0"]')?.getAttribute("aria-current") === "true");
+    assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(await toggle.getAttribute("aria-controls"), null);
   } finally {
     await browser.close();
   }

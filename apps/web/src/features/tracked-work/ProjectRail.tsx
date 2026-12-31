@@ -120,8 +120,11 @@ interface DoneGroupProps {
 /** An initiative's Done projects at its foot, folded until opened or until one of them is selected. */
 function DoneGroup({ initiativeId, count, selectedDoneId, children }: DoneGroupProps): React.JSX.Element {
   // A manual fold holds while the selection stays put; a new Done selection opens the group again.
-  const [manual, setManual] = useState<Readonly<{ selectedDoneId: string | null; open: boolean }> | null>(null);
-  const open = manual !== null && manual.selectedDoneId === selectedDoneId ? manual.open : selectedDoneId !== null;
+  const [manual, setManual] = useState<Readonly<{ selectedDoneId: string | null; open: boolean }>>(() => ({ selectedDoneId, open: selectedDoneId !== null }));
+  if (manual.selectedDoneId !== selectedDoneId) {
+    setManual({ selectedDoneId, open: selectedDoneId !== null });
+  }
+  const open = manual.selectedDoneId === selectedDoneId ? manual.open : selectedDoneId !== null;
   const contentId = `tracked-work-done-${initiativeId.replace(/[^A-Za-z0-9_-]/gu, "-")}`;
   return (
     <div data-done-group={initiativeId}>
@@ -129,7 +132,7 @@ function DoneGroup({ initiativeId, count, selectedDoneId, children }: DoneGroupP
         type="button"
         className="tracked-work-rail__done-toggle"
         aria-expanded={open}
-        aria-controls={contentId}
+        aria-controls={open ? contentId : undefined}
         data-done-toggle={initiativeId}
         onClick={() => setManual({ selectedDoneId, open: !open })}
       >
