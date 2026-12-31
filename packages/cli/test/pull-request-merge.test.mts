@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -125,11 +125,21 @@ void test("merge enforces stops and reports effective watch reasons across rule 
   assert.equal(watched.code, 0);
   assert.match(watched.out.join("\n"), /Would have stopped[\s\S]*future-reason[\s\S]*A future condition/u);
   assert.doesNotMatch(watched.out.join("\n"), /Lifted condition/u);
-  for (const designDecision of ["blocking", "not-read"] as const) {
-    const refused = await run({ ...watch, designDecision });
-    assert.equal(refused.code, 1);
-    assert.deepEqual(refused.calls, ["ledger"]);
-  }
+  const blocker = { ...reason, kind: "design-decision", decisionId: "relay", decisionWords: "Use the relay", decisionDate: "2026-12-29",
+    line: "Changed to direct\u001b[31m", evidenceHash: "proof" };
+  const stoppedByDecision = await run({ ...watch, designDecision: "blocking", mayMerge: { ...waiting, reasons: [blocker] } }, { plain: true });
+  assert.deepEqual([stoppedByDecision.code, stoppedByDecision.calls], [1, ["ledger"]]);
+  assert.match(stoppedByDecision.err.join("\n"), /A design decision stops this merge[\s\S]*2026-12-29[\s\S]*Use the relay[\s\S]*Changed to direct\\u001b\[31m[\s\S]*Change the work, bring the pivot to the operator, or lift the stop on Stops/u);
+  const cause = "Decision store unavailable";
+  const unread = await run({ ...watch, designDecision: "not-read", mayMerge: { ...waiting,
+    reasons: [{ ...reason, kind: "design-decision-not-read", missing: cause, cause }] } });
+  assert.deepEqual([unread.code, unread.calls, unread.result?.message], [1, ["ledger"], cause]);
+  const withDetails = { ...watch, designDecisionExcludedFiles: ["lock\u001b[31m"], designDecisionAdvisories: ["Could not verify receipt\u009b"] };
+  const plain = await run(withDetails, { plain: true });
+  assert.equal(plain.code, 0);
+  assert.match(plain.out.join("\n"), /Excluded from design decision review: lock\\u001b\[31m[\s\S]*Could not verify receipt\\u009b/u);
+  assert.deepEqual((await run(withDetails)).result, { ...watched.result, outcome: "merged", sha, message: "Merged", reasons: [reason],
+    stops: "off", designDecisionExcludedFiles: ["lock\\u001b[31m"], designDecisionAdvisories: ["Could not verify receipt\\u009b"] });
 });
 
 void test("merge refuses invalid or missing ledger evidence before calling gh", bounds, async context => {
@@ -155,6 +165,14 @@ void test("merge refuses a changed or expired pull request before PUT", bounds, 
     const result = await run(verdict, { get: http(200, body) });
     assert.equal(result.code, 1);
     assert.deepEqual(result.calls, ["ledger", "GET"]);
+  }
+  const title = "Change the relay";
+  const pinned = { ...verdict, baseTip: sha, titleBodyDigest: createHash("sha256").update(JSON.stringify([title, ""])).digest("hex") };
+  const unchanged = { ...matching, title, body: null, base: { ...matching.base, sha } };
+  assert.equal((await run(pinned, { get: http(200, unchanged) })).code, 0);
+  for (const body of [{ ...unchanged, title: "Edited" }, { ...unchanged, body: "Edited" }, { ...unchanged, base: { ...unchanged.base, sha: head } }]) {
+    const drift = await run(pinned, { get: http(200, body) });
+    assert.deepEqual([drift.code, drift.calls, drift.result?.message], [1, ["ledger", "GET"], "Pull request head, base, repository or state changed"]);
   }
   const expired = await run(verdict, { age: 30_000 });
   assert.equal(expired.code, 1);

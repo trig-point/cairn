@@ -284,6 +284,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   let head = HEAD_ONE, base = "main", attempt = 1, check = "SUCCESS", mergeable = "MERGEABLE", rule = false, holds = false, rulesRead = 0;
   let baseTip = "c".repeat(40), riskPending = true;
   let displaced = false;
+  let decisionsHash = "initial";
   const world = await createWorld(context, (call) => {
     const name = `${String(call.variables.owner)}/${String(call.variables.name)}`;
     if (name !== repository) return pageReply(name, [pullNode(7)]);
@@ -314,6 +315,7 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   };
   const tool = (body: unknown) => ({ outcome: "tool-result" as const, result: { content: [{ type: "text", text: JSON.stringify(body) }] } });
   const loop = world.startLoop(store, undefined, null, {
+    decisionsHash: () => decisionsHash,
     present: (name) => name === "trig-point/old" ? repository : name,
     installed: () => Promise.resolve({ repositories: new Map([["other/app", 700]]), incomplete: false }),
     reviews: (operation) => {
@@ -363,6 +365,8 @@ void test("covered pulls refresh on list and review changes, hourly rules, and u
   riskPending = false;
   await step([1]);
   assert.equal(kept()?.reviewNeed?.required, "quick");
+  decisionsHash = "changed receipt";
+  await step([1]);
   displaced = true;
   baseTip = "d".repeat(40);
   await step([1]);
