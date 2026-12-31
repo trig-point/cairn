@@ -2,6 +2,7 @@ import type {
   DirectorReport,
   DirectorStatus,
   DirectorEntryBody,
+  HostInboxEntry,
 } from "../director-inbox.ts";
 import type {
   MergeCheckAnswer,
@@ -434,6 +435,41 @@ export type DirectorInboxResultMessage = {
   } | {
     kind: "error";
     code: "unauthenticated" | "unauthorized" | "invalid" | "not-found" | "conflict" | "inbox-full" | "unavailable";
+    detail?: string | undefined;
+  });
+};
+
+export type AgentInboxRequestMessage = {
+  type: "agent.inbox.request";
+  requestId: string;
+  paneId: string;
+  operation: ({
+    action: "read";
+    box?: "lanes" | "orchestrators" | undefined;
+    cursor?: string | undefined;
+  } | {
+    action: "ack";
+    ids: Array<string>;
+  });
+};
+
+export type AgentInboxResultMessage = {
+  type: "agent.inbox.result";
+  requestId: string;
+  result: ({
+    kind: "entries";
+    entries: Array<HostInboxEntry>;
+    nextCursor?: string | undefined;
+    hasMore: boolean;
+  } | {
+    kind: "acked";
+    results: Array<{
+      id: string;
+      status: "acked" | "already-acked" | "not-found";
+    }>;
+  } | {
+    kind: "error";
+    code: "unauthenticated" | "unauthorized" | "invalid" | "not-found" | "conflict" | "unavailable";
     detail?: string | undefined;
   });
 };
@@ -4753,6 +4789,7 @@ export type ClientMessage =
   | DirectorCrewRequestMessage
   | RepositoryRenameRequestMessage
   | DirectorInboxRequestMessage
+  | AgentInboxRequestMessage
   | WorkflowChangeRequestMessage
   | DesignDecisionRequestMessage
   | ReceiptCheckRequestMessage
@@ -4853,6 +4890,7 @@ export type ServerMessage =
   | DirectorCrewResultMessage
   | RepositoryRenameResultMessage
   | DirectorInboxResultMessage
+  | AgentInboxResultMessage
   | WorkflowChangeResultMessage
   | ReceiptCheckResultMessage
   | DesignDecisionResultMessage

@@ -18,7 +18,8 @@ export const HOST_INBOX_LIMITS = Object.freeze({
 
 export const inboxJsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).byteLength;
 
-const boxSchema = z.enum(["lanes", "orchestrators"]);
+export const HOST_INBOX_BOXES = ["lanes", "orchestrators"] as const;
+const boxSchema = z.enum(HOST_INBOX_BOXES);
 const prioritySchema = z.enum(["director", "normal"]);
 const stableRef = z.object({ kind: z.enum(["cairn", "session"]), node: nonEmpty, value: nonEmpty });
 const urgentSchema = z.object({ kind: nonEmpty, reason: nonEmpty });

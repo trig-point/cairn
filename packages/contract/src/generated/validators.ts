@@ -3,6 +3,7 @@ import {
   directorInboxReportSchema,
   directorInboxStatusSchema,
   directorInboxEntryBodySchema,
+  hostInboxEntrySchema,
 } from "../director-inbox.ts";
 import {
   mergeCheckAnswerSchema,
@@ -38,6 +39,8 @@ import type {
   RepositoryRenameResultMessage,
   DirectorInboxRequestMessage,
   DirectorInboxResultMessage,
+  AgentInboxRequestMessage,
+  AgentInboxResultMessage,
   WorkflowChangeRequestMessage,
   WorkflowChangeResultMessage,
   DesignDecisionRequestMessage,
@@ -621,6 +624,39 @@ export const directorInboxResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("error"),
     "code": zod.enum(["unauthenticated", "unauthorized", "invalid", "not-found", "conflict", "inbox-full", "unavailable"]),
+    "detail": zod.string().min(1).optional(),
+  }).strict()]),
+}).strip();
+export const agentInboxRequestSchema = zod.object({
+  "type": zod.literal("agent.inbox.request"),
+  "requestId": zod.string().min(1),
+  "paneId": zod.string().min(1),
+  "operation": zod.discriminatedUnion("action", [zod.object({
+    "action": zod.literal("read"),
+    "box": zod.enum(["lanes", "orchestrators"]).optional(),
+    "cursor": zod.string().min(1).optional(),
+  }).strict(), zod.object({
+    "action": zod.literal("ack"),
+    "ids": zod.array(zod.string().min(1)).min(1).max(128),
+  }).strict()]),
+}).strict();
+export const agentInboxResultSchema = zod.object({
+  "type": zod.literal("agent.inbox.result"),
+  "requestId": zod.string().min(1),
+  "result": zod.discriminatedUnion("kind", [zod.object({
+    "kind": zod.literal("entries"),
+    "entries": zod.array(hostInboxEntrySchema).max(20),
+    "nextCursor": zod.string().min(1).optional(),
+    "hasMore": zod.boolean(),
+  }).strict(), zod.object({
+    "kind": zod.literal("acked"),
+    "results": zod.array(zod.object({
+      "id": zod.string().min(1),
+      "status": zod.enum(["acked", "already-acked", "not-found"]),
+    }).strip()).min(1).max(128),
+  }).strict(), zod.object({
+    "kind": zod.literal("error"),
+    "code": zod.enum(["unauthenticated", "unauthorized", "invalid", "not-found", "conflict", "unavailable"]),
     "detail": zod.string().min(1).optional(),
   }).strict()]),
 }).strip();
@@ -5228,6 +5264,8 @@ export const wireMessageSchemas = {
   "repository.rename.result": repositoryRenameResultSchema,
   "director.inbox.request": directorInboxRequestSchema,
   "director.inbox.result": directorInboxResultSchema,
+  "agent.inbox.request": agentInboxRequestSchema,
+  "agent.inbox.result": agentInboxResultSchema,
   "workflow-change.request": workflowChangeRequestSchema,
   "workflow-change.result": workflowChangeResultSchema,
   "design-decision.request": designDecisionRequestSchema,
@@ -5420,6 +5458,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   directorCrewRequestSchema,
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
+  agentInboxRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
   receiptCheckRequestSchema,
@@ -5521,6 +5560,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   directorCrewResultSchema,
   repositoryRenameResultSchema,
   directorInboxResultSchema,
+  agentInboxResultSchema,
   workflowChangeResultSchema,
   receiptCheckResultSchema,
   designDecisionResultSchema,
@@ -5627,6 +5667,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   directorCrewRequestSchema,
   repositoryRenameRequestSchema,
   directorInboxRequestSchema,
+  agentInboxRequestSchema,
   workflowChangeRequestSchema,
   designDecisionRequestSchema,
   receiptCheckRequestSchema,
@@ -5726,6 +5767,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   directorCrewResultSchema,
   repositoryRenameResultSchema,
   directorInboxResultSchema,
+  agentInboxResultSchema,
   workflowChangeResultSchema,
   receiptCheckResultSchema,
   designDecisionResultSchema,
@@ -5880,6 +5922,10 @@ type DirectorInboxRequestMessageConformance = AssertMutuallyAssignable<DirectorI
 void (true satisfies DirectorInboxRequestMessageConformance);
 type DirectorInboxResultMessageConformance = AssertMutuallyAssignable<DirectorInboxResultMessage, zod.infer<typeof directorInboxResultSchema>>;
 void (true satisfies DirectorInboxResultMessageConformance);
+type AgentInboxRequestMessageConformance = AssertMutuallyAssignable<AgentInboxRequestMessage, zod.infer<typeof agentInboxRequestSchema>>;
+void (true satisfies AgentInboxRequestMessageConformance);
+type AgentInboxResultMessageConformance = AssertMutuallyAssignable<AgentInboxResultMessage, zod.infer<typeof agentInboxResultSchema>>;
+void (true satisfies AgentInboxResultMessageConformance);
 type WorkflowChangeRequestMessageConformance = AssertMutuallyAssignable<WorkflowChangeRequestMessage, zod.infer<typeof workflowChangeRequestSchema>>;
 void (true satisfies WorkflowChangeRequestMessageConformance);
 type WorkflowChangeResultMessageConformance = AssertMutuallyAssignable<WorkflowChangeResultMessage, zod.infer<typeof workflowChangeResultSchema>>;

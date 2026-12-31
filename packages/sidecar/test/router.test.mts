@@ -2860,6 +2860,23 @@ void test("an older peer cannot dispatch a director inbox request", {
   }
 });
 
+void test("agent inbox refuses peers below protocol 60 before dispatch", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
+  const fixture = await startRouterFixture(table => ({
+    ...table,
+    "agent.inbox.request": { kind: "handler", handle: () => assert.fail("old peer reached agent inbox") },
+  }));
+  try {
+    const socket = await connectClient(fixture.sidecar, "hello", 59);
+    const frames = new JsonFrameQueue(socket);
+    send(socket, { type: "agent.inbox.request", requestId: "inbox", paneId: "pane-1", operation: { action: "read" } });
+    assert.deepEqual(parseServerMessage(await frames.next()), {
+      type: "error", requestId: "inbox", code: "unknown-message-type", message: "Agent inbox requires an updated peer",
+    });
+  } finally {
+    await fixture.close();
+  }
+});
+
 void test("Fleet Health separates failed corpus and member feed readings on the operator socket", async () => {
   const consumer = new FeedConsumer([], { heartbeatSilenceMs: 20_000 });
   const controller = new FeedLeaseRouterController(consumer, new LeaseRegistry({ ttlMs: 20_000 }), () => undefined, {});

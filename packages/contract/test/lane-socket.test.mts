@@ -6,6 +6,7 @@ void test("a lane may send orchestration messages, parent and ticket changes, pr
   const expected = [
     "agent.command.request",
     "agent.feed.subscribe",
+    "agent.inbox.request",
     "agent.kill",
     "agent.message.request",
     "agent.parent.set",
