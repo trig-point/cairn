@@ -1,6 +1,7 @@
 import { applyGoogleModelNames, readGoogleAccounts } from "@cairn/host-service/cliproxy-google";
 import { PROVIDER_KEYS_REASON_TEXT } from "@cairn/contract";
 import { randomBytes } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import { machineSecretHash } from "@cairn/contract/fleet-revocation";
 import { writeInitialCliproxyConfig } from "./cliproxy-config.ts";
 import { PAGE_PROBLEMS } from "./cliproxy-page.ts";
@@ -9,8 +10,10 @@ import { readCliproxyGeminiUsage } from "@cairn/host-service/cliproxy-gemini-usa
 import { CONFIG_DRIFT, CONFIG_PROBLEM, PANEL_UNCONFIRMED, SECRET_PROBLEM, STOPPED, VOLUME_FAILURE, openInstalledCliproxyManagement, readVolume, verifyConfig, volumeCommand } from "@cairn/host-service/cliproxy-install";
 import { CliproxyReadError, validCliproxyManagementSecret, CLIPROXY_CURL_IMAGE, CLIPROXY_HELPER_FAILURE, CLIPROXY_DEBUG_REFUSAL, cliproxyDeadline, type CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { GeminiNoRetry } from "@cairn/host-service/gemini-key-errors";
+import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import type { ModelGatewayInstallRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
+import { bindInstallProgress, installProgressClock, installWait } from "./install-progress.ts";
 
 type VolumeTarget = Readonly<{ name: string; volume: string; image: string }>;
 
@@ -49,6 +52,57 @@ export async function ensureCliproxyHelperImage(adapter: ModelGatewayDockerAdapt
   if (!/\bNo such image\b/iu.test(result.stderr ?? "") ||
     (await adapter.run(["pull", CLIPROXY_CURL_IMAGE], "capture", cliproxyDeadline(signal))).exitCode !== 0) {
     throw new Error("CLIProxyAPI management helper image is unavailable.");
+  }
+}
+
+const MUSE_IMAGE_WARNING = "Muse usage helper image is unavailable. Retry: cairn model-gateway login";
+const museImageStages = new Set<{ stop: AbortController; warn: () => void; done: Promise<unknown>; endLine: () => void }>();
+
+export function stageMuseHelperImage(adapter: ModelGatewayDockerAdapter, warn: (line: string) => void, signal?: AbortSignal): void {
+  const stop = new AbortController();
+  const budget = AbortSignal.any([stop.signal, AbortSignal.timeout(45_000), ...(signal === undefined ? [] : [signal])]);
+  let warned = false;
+  const stage = {
+    stop, endLine: (): void => undefined, warn: () => {
+      if (warned || signal?.aborted === true) return;
+      warned = true;
+      stage.endLine();
+      try { warn(MUSE_IMAGE_WARNING); } catch (error) { return { error }; }
+      return undefined;
+    }, done: pullMuseHelperImage(adapter, budget)
+      .then((result): unknown => {
+        if (result !== true) stage.warn();
+        return result;
+      }).catch((error: unknown) => ({ error })).finally(() => { museImageStages.delete(stage); }),
+  };
+  museImageStages.add(stage);
+}
+
+export async function finishMuseImageStages(graceMs = 8_000): Promise<void> {
+  if (museImageStages.size === 0) return;
+  await installWait({ progress: bindInstallProgress(), heartbeat: true }, "staging the optional Muse usage helper", installProgressClock, async endLine => {
+    const stages = [...museImageStages];
+    for (const stage of stages) stage.endLine = endLine;
+    const timer = new AbortController();
+    try {
+      await Promise.race([Promise.allSettled(stages.map(stage => stage.done)), wait(graceMs, undefined, { signal: timer.signal })]);
+    } finally {
+      timer.abort();
+      for (const stage of stages) {
+        if (!museImageStages.delete(stage)) continue;
+        stage.stop.abort();
+        stage.warn();
+      }
+    }
+  });
+}
+
+async function pullMuseHelperImage(adapter: ModelGatewayDockerAdapter, budget: AbortSignal): Promise<boolean | { error: unknown }> {
+  try {
+    const image = await adapter.run(["image", "inspect", "--format", "{{.Id}}", CLIPROXY_MUSE_IMAGE], "capture", budget);
+    return image.exitCode === 0 || !budget.aborted && (await adapter.run(["pull", CLIPROXY_MUSE_IMAGE], "capture", budget)).exitCode === 0;
+  } catch (error) {
+    return { error };
   }
 }
 
