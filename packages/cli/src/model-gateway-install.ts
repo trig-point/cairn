@@ -339,8 +339,14 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
       }
       return runDockerStream(backend === "wsl" ? "wsl.exe" : "docker", [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], dockerEnvironment(), input, signal);
     },
-    runCleanup: (argumentsList, outputMode = "capture", signal) => cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
-      [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], outputMode, signal),
+    runCleanup: async (argumentsList, outputMode = "capture", signal) => {
+      if (platform === "win32") {
+        const result = await select(signal);
+        if (backend === undefined) return result;
+      }
+      return cleanupRunner(backend === "wsl" ? "wsl.exe" : "docker",
+        [...(backend === "wsl" ? ["--exec", "docker"] : []), ...argumentsList], outputMode, signal);
+    },
     hostPath: async (path) => {
       if (platform !== "win32") return path;
       await select();

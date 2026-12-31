@@ -1,8 +1,7 @@
 import type { ModelBalancerId } from "@cairn/contract/config";
-import { MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
 import { installWait } from "./install-progress.ts";
 import { GATEWAY_MOVE_OPEN, openGatewayMove } from "./model-gateway-record.ts";
-import { answers, findForeign, isUp, names, problemOf, readServers, readState, saveStoppedFiles, startAndWait, stopAll, waitForClosing,
+import { answers, findForeign, isUp, names, problemOf, readContainerRun, readServers, readState, saveStoppedFiles, startAndWait, stopAll, waitForClosing,
   type Server, type ServerState, type StopRun, blockRestart } from "./model-gateway-stop.ts";
 import { docker, MoveProblem } from "./model-gateway-update.ts";
 
@@ -15,14 +14,14 @@ export type HeldGateway = Readonly<{
   volume: string;
   /** False for a container its owner made. */
   created: boolean;
-  /** It was down in the run that began at `startedAt`. A newer run drops this: release brings back what ran at the last stop. */
-  wasDown?: Readonly<{ exitCode: number; startedAt: string }>;
+  /** The original down state tells rollback which gateways to leave down. */
+  wasDown?: Readonly<{ exitCode: number; startedAt: string }> | undefined;
   /** Absent on the sign-in helper. */
-  server?: Readonly<{ kind: ModelBalancerId; port: number }>;
+  server?: Readonly<{ kind: ModelBalancerId; port: number }> | undefined;
   /** When the run that was sent a stop signal began. That run never gets a second one. */
-  stopping?: string;
+  stopping?: string | undefined;
   /** When the last run began, set once the stop is clean. Removal needs the list that has it. */
-  startedAt?: string;
+  startedAt?: string | undefined;
 }>;
 
 /** A held container has this name, so a start by name finds nothing. */
@@ -77,22 +76,10 @@ export async function stopGatewaysForMove(run: StopRun, save: (held: readonly He
 
 /** Waits for the servers that are closing already, and answers with those still to be told to stop. */
 async function waitForEarlierStops(run: StopRun, up: readonly Stoppable[]): Promise<readonly Stoppable[]> {
-  const signalled = up.filter(({ entry, startedAt }) => entry.stopping === startedAt);
-  const others = up.filter((candidate) => !signalled.includes(candidate));
-  // One that doesn't answer on its port may be closing after a stop by hand.
-  const ended = await waitForClosing(run, others.map(({ server }) => server));
-  if (signalled.length > 0) {
-    await installWait(run, `waiting for ${names(signalled.map(({ server }) => server))} to close`, run.clock, async () => {
-      const deadline = run.clock.now() + Math.max(...signalled.map(({ server }) => MODEL_GATEWAY_STOP_SECONDS[server.kind])) * 1000;
-      while (run.clock.now() < deadline) {
-        const states = await Promise.all(signalled.map(({ entry }) => readState(run.adapter, entry.id, true)));
-        if (states.every((state) => typeof state === "object" && !isUp(state))) return;
-        await run.clock.wait(1_000, new AbortController().signal);
-      }
-    });
-  }
+  const signalled = new Set(up.filter(({ entry, startedAt }) => entry.stopping === startedAt).map(({ entry }) => entry.id));
+  const ended = await waitForClosing(run, up.map(({ server }) => server), signalled);
   return installWait(run, "checking the ports", run.clock, async () => {
-    const live = others.filter(({ server }) => !ended.includes(server));
+    const live = up.filter(({ entry, server }) => !signalled.has(entry.id) && !ended.includes(server));
     const answering = await Promise.all(live.map(({ server }) => answers(run, server)));
     return live.filter((_candidate, index) => answering[index]);
   });
@@ -124,14 +111,21 @@ async function judgeStop(run: StopRun, held: readonly HeldGateway[]): Promise<St
 }
 
 /** Gives each container its name and restart policy back, then starts those that ran. Safe to run again. */
-export async function releaseGateways(run: StopRun, held: readonly HeldGateway[]): Promise<readonly string[]> {
+export async function releaseGateways(run: StopRun, held: readonly HeldGateway[]): Promise<Readonly<{ gone: readonly string[]; problems: readonly string[] }>> {
   refuseOpenUpdate(run);
   const { found, gone } = await readPresent(run, held);
   const foreign = await readForeign(run, found, false);
   if (foreign !== undefined) throw new MoveProblem(`${foreign.name} uses the gateway volume ${foreign.volume}. Stop it first.`);
-  const failed = new Map<string, string>();
+  const signalled = new Set(found.filter(({ entry, startedAt }) => entry.stopping === startedAt).map(({ entry }) => entry.id));
+  const closing = found.flatMap(({ entry, state }) => entry.server !== undefined && isUp(state) && signalled.has(entry.id) ? [{ ...entry.server, state }] : []);
+  const ended = await waitForClosing(run, closing, signalled);
+  const failed = new Map(closing.filter(server => !ended.includes(server)).map(({ state }) => [state.id, `${state.name} is still closing.`]));
+  for (const { entry, state } of found) {
+    if (entry.wasDown !== undefined && isUp(state) && !signalled.has(entry.id)) failed.set(entry.id, `${state.name} was started outside the move. Stop it before retrying.`);
+  }
   await installWait(run, "releasing the gateways", run.clock, async () => {
     for (const { entry, state } of found) {
+      if (failed.has(entry.id)) continue;
       try {
         if (state.name !== entry.name) await docker(run.adapter, ["container", "rename", entry.id, entry.name], `Docker could not rename ${state.name}.`);
         await docker(run.adapter, ["container", "update", "--restart", entry.restart, entry.id], `Docker could not release ${entry.name}.`);
@@ -142,16 +136,18 @@ export async function releaseGateways(run: StopRun, held: readonly HeldGateway[]
     }
   });
   const released = found.flatMap(({ entry }) => failed.has(entry.id) ? [] : [entry]);
-  const servers: Server[] = (await readPresent(run, released)).found.flatMap((read) => {
-    const { server, wasDown } = asItRuns(read);
+  const checked = await readPresent(run, released);
+  const servers: Server[] = checked.found.flatMap((read) => {
+    const { server, wasDown } = read.entry;
     return server !== undefined && wasDown === undefined ? [{ ...server, state: read.state }] : [];
   });
-  const problems = [...gone.map((name) => `${name} is gone.`), ...failed.values()];
-  if (servers.length === 0) return problems;
+  const result = { gone: [...gone, ...checked.gone], problems: [...failed.values()] };
+  if (servers.length === 0) return result;
   // A stop that hit its limit can still be closing a server that Docker calls running.
-  const ended = await waitForClosing(run, servers.filter((server) => isUp(server.state)));
-  const silent = await startAndWait(run, servers.filter((server) => !isUp(server.state) || ended.includes(server)), servers);
-  return silent.length > 0 ? [...problems, `No answer from: ${names(silent)}.`] : problems;
+  const closed = await waitForClosing(run, servers.filter((server) => isUp(server.state)));
+  const silent = await startAndWait(run, servers.filter((server) => !isUp(server.state) || closed.includes(server)), servers);
+  if (silent.length > 0) result.problems.push(`No answer from: ${names(silent)}.`);
+  return result;
 }
 
 /**
@@ -179,7 +175,8 @@ export async function readStillStopped(run: StopRun, held: readonly HeldGateway[
     if (state === "gone") { gone.push(entry.name); continue; }
     if (state === undefined) throw new MoveProblem(`${entry.name} could not be checked.`);
     if (entry.startedAt === undefined) throw new MoveProblem(`The stop was not finished. ${consequence}`);
-    if (isUp(state) || (await readRun(run, entry.id)).startedAt !== entry.startedAt) throw new MoveProblem(`${state.name} has run since the stop. ${consequence}`);
+    if (isUp(state) || (await readContainerRun(run, entry.id)).startedAt !== entry.startedAt) throw new MoveProblem(`${state.name} has run since the stop. ${consequence}`);
+    if (state.restart !== "no") throw new MoveProblem(`${state.name} no longer has restart disabled. ${consequence}`);
     present.push({ entry, state });
   }
   return { present, gone };
@@ -205,7 +202,7 @@ async function findToHold(run: StopRun): Promise<readonly Held[]> {
   return installWait(run, "reading the gateways", run.clock, () => Promise.all(states.map(async ({ state, server }) => {
     // Without the saved list its own name and restart policy are lost.
     if (state.name.endsWith(heldGatewayName(""))) throw new MoveProblem(`${state.name} is still held by an earlier move.`);
-    const { retries, startedAt } = await readRun(run, state.id);
+    const { retries, startedAt } = await readContainerRun(run, state.id);
     const restart = state.restart === "on-failure" && retries !== "0" ? `${state.restart}:${retries}` : state.restart || "no";
     const recorded = run.gateway.resources.flatMap((resource) => resource.kind === "container" ? [resource] : []);
     const own = recorded.find((resource) => resource.created && resource.containerId === state.id);
@@ -232,7 +229,7 @@ async function readPresent(run: StopRun, held: readonly HeldGateway[]): Promise<
     const read = await Promise.all(held.map(async (entry) => {
       const state = await readState(run.adapter, entry.id, true);
       if (state === undefined) throw new MoveProblem(`${entry.name} could not be checked.`);
-      return state === "gone" ? entry.name : { entry, state, ...await readRun(run, entry.id) };
+      return state === "gone" ? entry.name : { entry, state, ...await readContainerRun(run, entry.id) };
     }));
     return { found: read.filter((item) => typeof item !== "string"), gone: read.filter((item) => typeof item === "string") };
   });
@@ -242,11 +239,4 @@ async function readHeld(run: StopRun, held: readonly HeldGateway[]): Promise<rea
   const { found, gone } = await readPresent(run, held);
   if (gone.length > 0) throw new MoveProblem(`${gone.join(", ")} is gone.`);
   return found;
-}
-
-async function readRun(run: StopRun, id: string): Promise<Readonly<{ retries: string; startedAt: string }>> {
-  const read = await docker(run.adapter, ["container", "inspect", "--format", "{{.HostConfig.RestartPolicy.MaximumRetryCount}}|{{.State.StartedAt}}", id], "Docker could not be read.");
-  const [retries, startedAt] = read.stdout.trim().split("|");
-  if (!retries || !startedAt) throw new MoveProblem("Docker could not be read.");
-  return { retries, startedAt };
 }

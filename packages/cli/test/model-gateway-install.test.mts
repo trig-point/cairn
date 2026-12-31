@@ -16,6 +16,7 @@ import { WindowsPasteCancelled } from "../src/setup-handoffs.ts";
 import { runModelGatewayLoginCommand } from "../src/commands.ts";
 import { createDashboardBrowser, type DashboardBrowser } from "../src/dashboard-browser.ts";
 import { previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
+import { resolveGatewayMoveStatePath, saveGatewayMoveState } from "../src/gateway-move-state.ts";
 import { runModelGatewayStopCommand, stopRun, type GatewayStopContext } from "../src/model-gateway-stop.ts";
 import { releaseGateways, removeHeldGateways, stopGatewaysForMove, type HeldGateway } from "../src/model-gateway-move-stop.ts";
 import { runModelGatewayUpdateCommand, type GatewayUpdateContext } from "../src/model-gateway-update.ts";
@@ -2796,12 +2797,12 @@ void test("Gemini setup and repair finish while the optional Muse image pull is 
   for (const result of ["exit", "throw", "stalled", "pulled"] as const) {
     const pulled = Promise.withResolvers<DockerCommandResult>();
     const warning = Promise.withResolvers<string>();
-    let budget: AbortSignal | undefined;
+    const pullBegan = Promise.withResolvers<AbortSignal | undefined>();
     let installed = false;
     const docker: ModelGatewayDockerAdapter = { ...adapter, run: (args, mode, signal) => {
       if (args.at(-1) !== CLIPROXY_MUSE_IMAGE) return adapter.run(args, mode, signal);
       if (args[0] === "image") return Promise.resolve(installed ? { exitCode: 0, stdout: imageId } : { exitCode: 1, stdout: "" });
-      budget = signal;
+      pullBegan.resolve(signal);
       return pulled.promise;
     } };
     const problem = await installModelGatewayProduction({ adapter: docker, record, platform: "darwin", stateDirectory: geminiStateDirectory,
@@ -2809,7 +2810,8 @@ void test("Gemini setup and repair finish while the optional Muse image pull is 
       receipt: receiptSite(environment, "darwin", "model-gateway"),
       print: line => { if (line.startsWith("Muse usage helper")) warning.resolve(line); } });
     assert.equal(problem, undefined);
-    assert.ok(budget, "install should start a bounded helper pull");
+    const budget = await pullBegan.promise;
+    assert.ok(budget, "the optional helper pull must be bounded");
     const drained = finishMuseImageStages(result === "stalled" ? 0 : undefined);
     if (result === "pulled") {
       installed = true;
@@ -6359,6 +6361,23 @@ void test("gateway stop during a move leaves a server that is still closing unna
   assert.deepEqual(gateway.output.filter((output) => output.startsWith("Left stopped") && upNow(gateway).some((name) => output.includes(name))), []);
 });
 
+void test("gateway stop honors a saved signal even while the closing port answers", async (t) => {
+  const gateway = await stoppable(t);
+  const { environment } = gateway.context;
+  const entry = await recordOpenMove(HELD_MOVE, environment);
+  await saveGatewayMoveState({ environment, move: { role: "gateways", number: entry.number, recordAt: entry.at, dockerHost: null },
+    operations: nodeConfigWriteOperations }, { held: [{ id: gateway.codex.containerId, name: gateway.codex.name,
+    restart: "always", volume: gateway.codex.volume, created: true, stopping: "first" }] });
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1);
+  assert.deepEqual(gatewayStops(gateway), [["teamclaude", "cliproxyapi"]]);
+  assert.equal(gateway.codex.running, true);
+  const path = resolveGatewayMoveStatePath(environment);
+  await writeFile(path, "{");
+  gateway.output.length = 0;
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1);
+  assert.ok(gateway.output.some(line => line.includes(path) && line.includes("Can't read")));
+});
+
 void test("gateway stop during a move does not name a server as stopped that was started during the stop", async (t) => {
   const gateway = await stoppable(t);
   await recordOpenMove(HELD_MOVE, gateway.context.environment);
@@ -6446,6 +6465,18 @@ void test("the files of WSL are saved through wsl.exe, and only when Docker runs
     assert.equal((await adapter.syncWsl!())?.exitCode, native ? undefined : 0);
     assert.equal(calls.includes("wsl.exe --exec sync"), !native);
   }
+});
+
+void test("Docker cleanup selects the Windows backend on its first call", async () => {
+  const calls: string[] = [];
+  const adapter = createModelGatewayDockerAdapter("win32", (program) =>
+    Promise.resolve({ exitCode: program === "docker" ? 1 : 0, stdout: "27.0" }), undefined, undefined,
+  (program, args) => {
+    calls.push([program, ...args].join(" "));
+    return Promise.resolve({ exitCode: 0, stdout: "" });
+  });
+  assert.equal((await adapter.runCleanup!(["container", "inspect", "fixture"])).exitCode, 0);
+  assert.deepEqual(calls, ["wsl.exe --exec docker container inspect fixture"]);
 });
 
 const PAGE_ON = { "allow-remote": true, "disable-control-panel": false, "disable-auto-update-panel": true };
@@ -6645,8 +6676,9 @@ void test("a move stop blocks and stops every gateway, releases twice, stops aga
   assert.deepEqual(containerStates(gateway), HELD);
   assert.deepEqual(gatewayStops(gateway).map((stop) => stop.length), [3]);
   for (let attempt = 0; attempt < 2; attempt += 1) {
-    assert.deepEqual(await releaseGateways(run(), saved), []);
+    assert.deepEqual(await releaseGateways(run(), saved), { gone: [], problems: [] });
     assert.deepEqual(containerStates(gateway), BEFORE_MOVE);
+    for (const container of adapter.containers.values()) container.startedAt = "released";
   }
   const again = await stopGatewaysForMove(run(), save);
   assert.deepEqual([again.problems, containerStates(gateway)], [[], HELD]);
@@ -6684,7 +6716,7 @@ void test("release puts everything back after a break behind any single change o
       () => assert.fail(`break ${last} did not stop the move`), () => undefined);
     assert.equal(changes, last);
     gateway.adapter.run = run;
-    assert.deepEqual(await releaseGateways(gateway.run(), saved), [], `break ${last}`);
+    assert.deepEqual(await releaseGateways(gateway.run(), saved), { gone: [], problems: [] }, `break ${last}`);
     assert.deepEqual(containerStates(gateway), BEFORE_MOVE, `break ${last}`);
   }
 });
@@ -6715,7 +6747,7 @@ void test("a gateway that was down before a move stop is not judged and stays do
   const { held, problems } = await stopGatewaysForMove(gateway.run(), () => Promise.resolve());
   assert.deepEqual(problems, []);
   assert.deepEqual(held.find((entry) => entry.name === "codex-lb")?.wasDown, { exitCode: 1, startedAt: "first" });
-  assert.deepEqual(await releaseGateways(gateway.run(), held), []);
+  assert.deepEqual(await releaseGateways(gateway.run(), held), { gone: [], problems: [] });
   assert.deepEqual(containerStates(gateway), ["cliproxyapi always up", "codex-lb always down", "teamclaude always up"]);
 });
 
@@ -6754,6 +6786,19 @@ void test("a run of a gateway gets one move stop signal over all calls", async (
   assert.deepEqual(gatewayStops(gateway).map((stop) => stop.length), [3, 1]);
 });
 
+void test("rollback waits for a signalled gateway even while its port answers", async (t) => {
+  const gateway = await moveGateway(t);
+  const { adapter, claude, run } = gateway;
+  adapter.endings.set("teamclaude-moving", { running: true });
+  const first = await stopGatewaysForMove(run(), unsaved);
+  const release = { ...run(), context: { ...gateway.context, probe: () => Promise.resolve(true) } };
+  const before = gateway.clock.now();
+  assert.deepEqual((await releaseGateways(release, first.held)).problems, ["teamclaude-moving is still closing."]);
+  assert.ok(gateway.clock.now() > before, "rollback waited for Docker to close");
+  assert.equal(claude.name, "teamclaude-moving");
+  assert.equal(gatewayStops(gateway).length, 1);
+});
+
 void test("a move stop sends no signal to a gateway that does not answer on its port", async (t) => {
   const gateway = await moveGateway(t);
   const { context, claude } = gateway;
@@ -6764,7 +6809,7 @@ void test("a move stop sends no signal to a gateway that does not answer on its 
   assert.equal(gatewayStops(gateway).some((stop) => stop.includes(claude.containerId)), false);
 });
 
-void test("a gateway started again after a move stop found it down is judged and released as running", async (t) => {
+void test("rollback leaves a gateway down if it was down before the move and ran again during the stop", async (t) => {
   const gateway = await moveGateway(t);
   const { adapter, codex, run } = gateway;
   Object.assign(codex, { running: false, exitCode: 1 });
@@ -6773,8 +6818,12 @@ void test("a gateway started again after a move stop found it down is judged and
   adapter.endings.set("codex-lb-moving", { exitCode: 137 });
   const again = await stopGatewaysForMove(run(), unsaved, first.held);
   assert.deepEqual(again.problems, ["codex-lb-moving did not close cleanly (exit code 137)."]);
-  assert.deepEqual(await releaseGateways(run(), first.held), []);
-  assert.deepEqual(containerStates(gateway), BEFORE_MOVE);
+  assert.deepEqual(await releaseGateways(run(), first.held), { gone: [], problems: [] });
+  assert.deepEqual(containerStates(gateway), ["cliproxyapi always up", "codex-lb always down", "teamclaude always up"]);
+  gateway.claude.startedAt = "released";
+  gateway.gemini.startedAt = "released";
+  Object.assign(codex, { running: true, startedAt: "external" });
+  assert.deepEqual(await releaseGateways(run(), first.held), { gone: [], problems: ["codex-lb was started outside the move. Stop it before retrying."] });
 });
 
 void test("a move stop is not clean when WSL cannot save its files", async (t) => {
@@ -6807,7 +6856,7 @@ void test("release brings back the other gateways when one is gone", async (t) =
   const gateway = await moveGateway(t);
   const { held } = await stopGatewaysForMove(gateway.run(), unsaved);
   gateway.adapter.containers.delete("codex-lb-moving");
-  assert.deepEqual(await releaseGateways(gateway.run(), held), ["codex-lb is gone."]);
+  assert.deepEqual(await releaseGateways(gateway.run(), held), { gone: ["codex-lb"], problems: [] });
   assert.deepEqual(containerStates(gateway), ["cliproxyapi always up", "teamclaude always up"]);
 });
 
@@ -6889,7 +6938,7 @@ void test("release goes on past a gateway Docker cannot release, and does not st
   const gateway = await moveGateway(t);
   const { held } = await stopGatewaysForMove(gateway.run(), unsaved);
   gateway.adapter.restartUpdateResults.set(gateway.claude.containerId, { exitCode: 1, stdout: "" });
-  assert.deepEqual(await releaseGateways(gateway.run(), held), ["Docker could not release teamclaude."]);
+  assert.deepEqual(await releaseGateways(gateway.run(), held), { gone: [], problems: ["Docker could not release teamclaude."] });
   assert.deepEqual(containerStates(gateway), ["cliproxyapi always up", "codex-lb always up", "teamclaude no down"]);
 });
 
