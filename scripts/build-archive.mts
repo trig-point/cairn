@@ -207,6 +207,22 @@ export function stampBuildCapabilities(stage: string, commit: string, count: num
   writeFileSync(join(stage, BUILD_CAPABILITIES_FILE), manifest);
 }
 
+function stageRunner(stage: string): void {
+  mkdirSync(join(stage, RUNNER_DIRECTORY), { recursive: true });
+  for (const { name, source } of runnerFiles()) cpSync(source, join(stage, RUNNER_DIRECTORY, name));
+}
+
+function verifyRunnerArchive(archive: string, root: string, out: string): void {
+  const runnerCheck = mkdtempSync(join(tmpdir(), "cairn-archive-runner-"));
+  try {
+    run("tar", ["-xzf", archive, "-C", runnerCheck, ...runnerFiles().map(({ name }) => `${root}/${RUNNER_DIRECTORY}/${name}`)], out);
+    const runnerPath = join(runnerCheck, root, RUNNER_DIRECTORY, RUNNER_FILENAME);
+    process.stdout.write(run(process.execPath, [runnerPath, "self-test", runnerBundleHash()], runnerCheck, { PATH: dirname(process.execPath) }));
+  } finally {
+    rmSync(runnerCheck, { recursive: true, force: true });
+  }
+}
+
 /** Stages `checkout` (already installed and built) as `out/cairn-<commit>/`, then writes the archive and its checksum. */
 export function buildArchive(checkout: string, commit: string, out: string, downloads: string): { archive: string; checksum: string } {
   const name = archiveName(commit);
@@ -234,8 +250,7 @@ export function buildArchive(checkout: string, commit: string, out: string, down
   // pnpm writes .bin entries as symlinks, and nothing in the archive runs through them.
   rmSync(join(stage, "node_modules", ".bin"), { recursive: true, force: true });
   for (const file of [".nvmrc", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"]) cpSync(join(checkout, file), join(stage, file));
-  mkdirSync(join(stage, RUNNER_DIRECTORY), { recursive: true });
-  for (const { name, source } of runnerFiles()) cpSync(source, join(stage, RUNNER_DIRECTORY, name));
+  stageRunner(stage);
   for (const group of ["packages", "apps"]) {
     for (const entry of readdirSync(join(checkout, group))) {
       const source = join(checkout, group, entry);
@@ -265,14 +280,7 @@ export function buildArchive(checkout: string, commit: string, out: string, down
   run("tar", ["-czf", archive, "-C", out, root], out);
   const missing = missingFiles(run("tar", ["-tzf", archive], out).split("\n").filter(Boolean), root);
   if (missing.length > 0) throw new Error(`Archive lacks: ${missing.join(", ")}`);
-  const runnerCheck = mkdtempSync(join(tmpdir(), "cairn-archive-runner-"));
-  try {
-    run("tar", ["-xzf", archive, "-C", runnerCheck, ...runnerFiles().map(({ name }) => `${root}/${RUNNER_DIRECTORY}/${name}`)], out);
-    const runnerPath = join(runnerCheck, root, RUNNER_DIRECTORY, RUNNER_FILENAME);
-    process.stdout.write(run(process.execPath, [runnerPath, "self-test", runnerBundleHash()], runnerCheck, { PATH: dirname(process.execPath) }));
-  } finally {
-    rmSync(runnerCheck, { recursive: true, force: true });
-  }
+  verifyRunnerArchive(archive, root, out);
   verifyWebRevision(stage);
   const checksum = `${archive}.sha256`;
   const bytes = readFileSync(archive);
