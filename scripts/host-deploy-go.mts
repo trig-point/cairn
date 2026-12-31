@@ -443,7 +443,9 @@ function settleFromReceipt(
   const mapped = outcomeRecord(mode, outcome, unread);
   if (mapped !== undefined) {
     if (mapped.watchdog === "alert-only") {
-      return { record: "alert-only", retireGo: false, exitCode: mapped.exitCode, outcome, sentence: `${subject} held (${outcome}); run --adopt-held ${deploy.goDigest ?? shortDigest(deploy)}.` };
+      const digest = deploy.goDigest ?? shortDigest(deploy);
+      const close = outcome === "ROLLBACK-UNSAFE" ? ` verify the release and run close-journal ${digest} stayed or went-back on the host, then` : "";
+      return { record: "alert-only", retireGo: false, exitCode: mapped.exitCode, outcome, sentence: `${subject} held (${outcome});${close} run --adopt-held ${digest}.` };
     }
     if (mapped.watchdog === "restore") {
       return { record: "restore", retireGo, exitCode: mapped.exitCode, outcome, sentence: `${subject} ended ${outcome}; previous record restored.` };
@@ -1059,6 +1061,9 @@ export function adoptHeld(statePath: string, originalState: Buffer, digest: stri
   const receipt = reading.receipt as PublicationReceipt | undefined;
   // The old release came back since: by a person, or by the restore at sign-in, which keeps the held receipt in its own.
   const wentBack = reading.served === go.rollback.sha && reading.unfinishedRestores === 0;
+  if (isRunJournal(reading.journal) && reading.journal.id === digest && reading.journal.end === null) {
+    throw new Error(`Verify the release, then run close-journal ${digest} ${wentBack ? "went-back" : "stayed"} on the host before adopting.`);
+  }
   const heldReceipt = wentBack && receipt?.outcome === "ROLLED-BACK" ? receipt.earlier : receipt;
   if (!wentBack && reading.served !== hold.target || reading.health !== "ok" || reading.claimed !== true || !isRunSettled(reading, digest)
     || receipt?.digest !== digest || receipt.mode !== "run" || heldReceipt?.outcome !== hold.outcome
