@@ -1066,6 +1066,7 @@ void test("reuses a selected pre-upgrade calibration while its approval and time
   const directory = await admissionFixture(context);
   const { key, approval } = approvalFixture();
   const service = { ...snapshotService(directory), profile: approval.profile };
+  // This is the exact roster hash from origin/main before PR #1672 changed displayName.
   const legacyRosterVersion = "75be6c0b9274788ee8934189977aeb2b9ac4a0226f40ac1a818bcd1d0ef239aa";
   const measurement = { ...approval.measurement, rosterVersion: legacyRosterVersion };
   const legacyKey = `${measurement.workloadVersion}:${legacyRosterVersion}`;

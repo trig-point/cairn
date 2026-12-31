@@ -103,7 +103,7 @@ export function refusePausedSeats(requested: Iterable<string>, paused: readonly 
 export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat =>
   !seat.whenAlone && !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId));
 
-// These labels are used only to compute pre-upgrade calibration keys and are never displayed.
+// These are the displayName strings from origin/main before PR #1672 introduced formatReviewSeatDisplayName in 2d1b7b37. They are used only to read calibrations saved before the upgrade and are never displayed.
 const LEGACY_CALIBRATION_DISPLAY_NAMES: Readonly<Partial<Record<string, string>>> = {
   "codex-gpt-6.2-sol": "Codex exec review (gpt-6.2-sol)",
   "codex-gpt-6.1-terra": "Codex exec review (gpt-6.1-terra)",
