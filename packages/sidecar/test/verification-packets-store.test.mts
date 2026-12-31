@@ -133,5 +133,9 @@ void test("selects the refreshed packet and retains stale evidence by digest", c
     assert.ok(passedAgain.accepted);
     assert.notEqual(passedAgain.packetDigest, fresh.packetDigest);
     assert.deepEqual(store.readForSubject(payload.subject), [passedAgain]);
+    const rerun = store.append(payload, { ...identities, invocationId: "run-4" }, clock);
+    assert.ok(rerun.accepted && rerun.packetDigest !== passedAgain.packetDigest);
+    assert.deepEqual(store.readForSubject(payload.subject), [rerun]);
+    assert.deepEqual(store.readForSubject(payload.subject, [passedAgain.packetDigest]), [passedAgain]);
   } finally { store.close(); }
 });

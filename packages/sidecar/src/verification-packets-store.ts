@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import { VERIFICATION_PACKETS_SUFFIX } from "@cairn/contract/host-state-list";
 import {
-  absent, isDigestRef, malformed, mintVerificationPacket, verifyVerificationPacket,
+  absent, IDENTITY_ROLES, isDigestRef, malformed, mintVerificationPacket, parseInstant, verifyVerificationPacket,
   type NonEvidence, type VerificationPayload, type VerificationSubject,
 } from "@cairn/readiness";
 
@@ -49,13 +49,13 @@ function checkSchema(database: DatabaseSync): void {
   }
 }
 
-function readRow(row: Row, subject: VerificationSubject, now: string, identities?: Identities): Reading {
+function readRow(row: Row, subject: VerificationSubject, now: string): Reading {
   const ref = String(row.packet_digest);
   const invalid = () => rejected(malformed(ref, "field-type", "Verification packet row metadata is invalid"));
   if (!isDigestRef(ref) || !(row.statement_wire_bytes instanceof Uint8Array) ||
     !(row.canonical_payload_bytes instanceof Uint8Array) || row.provenance_tier !== HOST_PROVENANCE) return invalid();
   const result = verifyVerificationPacket(row.statement_wire_bytes, row.canonical_payload_bytes,
-    { subject, now, expectedPacketDigest: ref, ...(identities === undefined ? {} : { identities }) });
+    { subject, now, expectedPacketDigest: ref });
   if (!result.accepted) return result;
   if (result.payloadDigest !== row.payload_digest || result.payload.stepKind !== row.step_kind ||
     result.payload.stepKey !== row.step_key || result.statement.mintedAt !== row.minted_at ||
@@ -96,14 +96,17 @@ export class VerificationPacketsStore {
       const now = this.#now();
       const packet = mintVerificationPacket(payload, { identities, observedAt, mintedAt: now });
       const step = [...subjectKey(packet.payload.subject), packet.payload.stepKind, packet.payload.stepKey] as const;
-      const existing = this.#database.prepare(`SELECT * ${FROM_SUBJECT} AND step_kind = ? AND step_key = ? ${MOST_RECENT} LIMIT 1`)
-        .get(...step);
+      const existing = this.#database.prepare(`SELECT * ${FROM_SUBJECT} AND step_kind = ? AND step_key = ? ${MOST_RECENT} LIMIT 1`).get(...step);
       if (existing?.payload_digest === packet.payloadDigest) {
-        const kept = readRow(existing, packet.payload.subject, now, identities);
-        if (kept.accepted || kept.nonEvidence.state !== "stale") return kept;
+        const kept = readRow(existing, packet.payload.subject, now);
+        const verified = !kept.accepted && kept.nonEvidence.state === "stale" &&
+          typeof existing.recorded_at === "string" && parseInstant(existing.recorded_at) !== undefined
+          ? readRow(existing, packet.payload.subject, existing.recorded_at) : kept;
+        if (!verified.accepted) return verified;
+        if (IDENTITY_ROLES.some(role => role !== "invocationId" && verified.statement.identities[role] !== identities[role])) return rejected(malformed(verified.packetDigest, "field-type", "Verification packet producer identities differ"));
+        if (verified.statement.identities.invocationId === packet.statement.identities.invocationId) return kept;
       }
-      const checked = verifyVerificationPacket(packet.wireBytes, packet.payloadBytes,
-        { subject: packet.payload.subject, now, identities, expectedPacketDigest: packet.packetDigest });
+      const checked = verifyVerificationPacket(packet.wireBytes, packet.payloadBytes, { subject: packet.payload.subject, now, identities, expectedPacketDigest: packet.packetDigest });
       if (!checked.accepted) return checked;
       this.#database.prepare(`INSERT INTO verification_packets
         (repository, pull_number, head_sha, base_tip, step_kind, step_key, payload_digest, packet_digest,
