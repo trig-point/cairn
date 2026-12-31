@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 import { inTransaction, openWalStore } from "./director-inbox.ts";
+import type { AgentRoleRef } from "./sender-identity.ts";
 
 /** Raised with every change to the table, so an older program leaves a newer file alone. */
 const FORM = 1;
@@ -43,6 +44,8 @@ export type SavedAgentMessage = Omit<NewAgentMessage, "text"> & Readonly<{
   notice: boolean;
   createdAt: number;
 }>;
+
+export type AgentMessageInbox = Readonly<{ kind: "director" | "orchestrator"; ref: AgentRoleRef }>;
 
 export type AgentMessageAnswer = Readonly<{ kind: "saved"; state: AgentMessageState; reason: string | undefined }> | Readonly<{ kind: "differs" }>;
 export type AgentMessageHeard = Readonly<{ kind: "saved"; state: Exclude<AgentMessageState, "held" | "trying"> | "pending"; reason: string | undefined }>
@@ -145,6 +148,12 @@ export class AgentMessageStore {
       this.#insert(message, false);
       return { kind: "held" };
     });
+  }
+
+  /** Keep the destination across a restart between committing to the inbox and dropping the legacy text. */
+  public pinInbox(id: string, destination: AgentMessageInbox): boolean {
+    return this.#db.prepare(`UPDATE messages SET target = json_set(target, '$.inbox', json(?))
+      WHERE id = ? AND state = 'held' AND json_type(target, '$.inbox') IS NULL`).run(JSON.stringify(destination), id).changes === 1;
   }
 
   /**

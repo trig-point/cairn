@@ -43,13 +43,17 @@ type Options = {
 
 export const DIRECTOR_MESSAGE_QUESTION_PREFIX = "Answer needed.\n";
 
+type MessageIdentity = Readonly<{ senderKey: string; written: string }>;
+
 export type DirectorInboxMessage = Readonly<{
   id: string;
   sender: AgentRoleRef;
+  director?: AgentRoleRef;
   name: string;
   machine: string;
   text: string;
   question?: boolean | undefined;
+  identity?: MessageIdentity | undefined;
   /** The proven sending lane and the parent it has now, when the sender is a lane. */
   report?: Readonly<{ sender: ReportSender; target: NoticeTarget }> | undefined;
 }>;
@@ -409,7 +413,7 @@ function acknowledgeInbox(db: DatabaseSync, keys: string, target: HostInboxAddre
 
 function agentInboxEntry(row: SqlRow, at: string): HostInboxEntry {
   if (row.origin !== "director") return hostEntryFrom({ ...row, read_at: at, wake_problem: null });
-  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown };
+  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown; messageIdentity?: unknown };
   const { id, director, sender, body, postedAt, askId } = entrySchema.parse(saved);
   const text = body.kind === "message" ? body.text : [
     `${body.ticket} ${body.kind}`, askBody(body),
@@ -790,6 +794,11 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
       }
       return { kind: "bound" } as const;
     }),
+    boundRecipient: (ref: AgentRoleRef, saved: readonly AgentRoleRef[], roleSaved: boolean) => run(db => {
+      const keys = inboxKeys(db, refKey(ref), onError);
+      const owner = saved.find(candidate => candidate.kind === "cairn" && keys.includes(refKey(candidate)));
+      return { kind: "recipient" as const, ref: owner ?? (roleSaved && keys.some(cairnKey) ? ref : undefined) };
+    }),
     holds: (recipient: AgentRoleRef, candidate: AgentRoleRef) => run(db => ({
       kind: "ownership" as const, same: inboxKeys(db, refKey(recipient), onError).includes(refKey(candidate)),
     })),
@@ -882,11 +891,13 @@ function inboxEntryProblem(entry: Entry, askKey: string): Refusal | undefined {
 
 /** One entry for each ID: a repeat by the same sender with the same body answers with the saved one. */
 function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: AgentRoleRef, director: AgentRoleRef,
-  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean): Extract<Result, { kind: "entry" | "error" }> {
+  directorKeys: DirectorKeys, crew: string | undefined, now: Date, check: () => Entry["body"] | Refusal, question?: boolean, identity?: MessageIdentity): Extract<Result, { kind: "entry" | "error" }> {
   const existing = db.prepare("SELECT record FROM entries WHERE id = ?").get(id);
   if (existing !== undefined) {
-    const entry = entrySchema.parse(JSON.parse(String(existing.record)));
-    return refKey(entry.sender) === refKey(sender) && isDeepStrictEqual(entry.body, body)
+    const saved = JSON.parse(String(existing.record)) as { messageIdentity?: unknown; messageQuestion?: unknown };
+    const entry = entrySchema.parse(saved);
+    return (identity === undefined || (directorKeys.includes(refKey(entry.director))
+      && saved.messageQuestion === question && isDeepStrictEqual(saved.messageIdentity, identity))) && refKey(entry.sender) === refKey(sender) && isDeepStrictEqual(entry.body, body)
       ? entryResult(entry) : refuse("conflict", "Entry ID already used");
   }
   const checked = check();
@@ -898,7 +909,7 @@ function storeEntry(db: DatabaseSync, id: string, body: Entry["body"], sender: A
   const askKey = randomUUID();
   const problem = inboxEntryProblem(entry, askKey);
   if (problem !== undefined) return problem;
-  const record = JSON.stringify({ ...entry, messageQuestion: question });
+  const record = JSON.stringify({ ...entry, messageQuestion: question, messageIdentity: identity });
   if (!hasSpace(db, JSON.stringify(directorKeys), "orchestrators", record, null)) return refuse("inbox-full", "Inbox box is full");
   db.prepare("INSERT INTO entries (id, director, crew, ask_key, record) VALUES (?, ?, ?, ?, ?)")
     .run(id, directorKeys[0], crew ?? null, askKey, record);
@@ -918,7 +929,7 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
   const row = db.prepare(`SELECT record, ask_key, crew FROM entries WHERE id = ? AND ${inKeys}`)
     .get(operation.id, JSON.stringify(directorKeys));
   if (row === undefined) return refuse("not-found", "Entry not found");
-  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown };
+  const saved = JSON.parse(String(row.record)) as { messageQuestion?: unknown; messageIdentity?: unknown };
   const entry = entrySchema.parse(saved);
   if (operation.action === "escalate" && entry.body.kind === "message") return refuse("invalid", "A message cannot become a question");
   if (operation.action === "ack") {
@@ -940,7 +951,7 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
   return entryResult(entry);
 }
 
-function announceStored(attempts: ReportAttemptSource, { id, text, report }: DirectorInboxMessage): void {
+export function announceStored(attempts: ReportAttemptSource, { id, text, report }: Pick<DirectorInboxMessage, "id" | "text" | "report">): void {
   if (report === undefined) return;
   const attemptId = randomUUID();
   const headline = readCompletionReport(text) === undefined ? undefined : completionHeadline(text.split("\n").slice(1).find(line => line.trim()));
@@ -958,7 +969,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
    */
   postMessage(message: DirectorInboxMessage): Result;
   postResetNotice(key: string, node: string, text: string, confirmation?: boolean): boolean;
-  findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean): "same" | "differs" | undefined;
+  findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean, identity?: MessageIdentity): "same" | "differs" | undefined;
+  open(): void;
   hostInbox: ReturnType<typeof hostInboxStorage>;
   agentInbox: RouterDispositionTable["agent.inbox.request"] & { kind: "handler" };
   close(): void;
@@ -1053,6 +1065,10 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
 
   return {
     kind: "handler",
+    open() {
+      if (closed) return;
+      try { store(); } catch (error) { options.onError(error); }
+    },
     hostInbox: hostInboxStorage(store, error => { options.onError(error); }, now),
     agentInbox: {
       kind: "handler",
@@ -1163,6 +1179,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         const director = options.asks.readDirectorDesignation()?.ref;
         if (closed) return refuse("unavailable", "Director inbox unavailable");
         if (director === undefined) return directorRefusals["no-director-named"];
+        if (message.director !== undefined && refKey(director) !== refKey(message.director)) return refuse("unavailable", "Director designation changed");
         if (Buffer.byteLength(message.text) > DIRECTOR_MESSAGE_MAX_BYTES) {
           return refuse("invalid", `A message holds at most ${String(DIRECTOR_MESSAGE_MAX_BYTES)} bytes. For a longer one use cairn director post`);
         }
@@ -1170,7 +1187,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         const keys = keysOf(database, director);
         const body: DirectorMessage = { kind: "message", text: message.text, from: { name: message.name, machine: message.machine } };
         result = inTransaction(database, () => storeEntry(database, message.id, body, message.sender, director, keys,
-          options.crewFor(message.sender.node), now(), () => body, message.question));
+          options.crewFor(message.sender.node), now(), () => body, message.question, message.identity));
       } catch (error) {
         options.onError(error);
         return refuse("unavailable", "Director inbox unavailable");
@@ -1185,18 +1202,19 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       }
       return result;
     },
-    findMessage(id, sender, text, question) {
+    findMessage(id, sender, text, question, identity) {
       if (closed) return undefined;
       const found = store().prepare("SELECT record FROM entries WHERE id = ?").get(id);
       if (found === undefined) return undefined;
-      const saved = JSON.parse(String(found.record)) as { messageQuestion?: unknown };
+      const saved = JSON.parse(String(found.record)) as { messageQuestion?: unknown; messageIdentity?: unknown };
       const entry = entrySchema.parse(saved);
       if (entry.body.kind !== "message" || sender === undefined || refKey(entry.sender) !== refKey(sender)) return "differs";
       // Older posts have no separate question flag. A prefixed body is ambiguous.
       const sameQuestion = saved.messageQuestion === undefined
         ? !question && !entry.body.text.startsWith(DIRECTOR_MESSAGE_QUESTION_PREFIX)
         : saved.messageQuestion === question;
-      return sameQuestion && entry.body.text === text ? "same" : "differs";
+      return sameQuestion && entry.body.text === text && (identity === undefined || isDeepStrictEqual(saved.messageIdentity, identity))
+        ? "same" : "differs";
     },
     close() { closed = true; db?.close(); db = undefined; },
   };

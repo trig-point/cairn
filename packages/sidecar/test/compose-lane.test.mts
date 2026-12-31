@@ -11,7 +11,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
+import { DIRECTOR_INBOX_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { Readable } from "node:stream";
 import test, { after, type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -24,6 +24,7 @@ import { protectPrivateDirectory, withSharedPowerShell } from "@cairn/host-servi
 import { TerminalRecord } from "../src/terminal-record.ts";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
 import { recordOpenMove } from "@cairn/contract/host-record";
@@ -1428,7 +1429,7 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
   // The parent's screen is read before the message is typed, so holding that read keeps the message waiting.
   let reading = false;
   const held: ConnectorActionRequestFrame[] = [];
-  const rig = await autoCloseWorld(context, {
+  const host = await autoCloseHost(context, {
     // What a connector needs to type only into the terminal and conversation it was told.
     boundPrompt: true, terminals: true,
     holdReply: (request) => {
@@ -1440,6 +1441,11 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
       targetKey: `${LANE_NODE_ID}:${SESSION_ID}`, target: agent,
       sender: { node: LANE_NODE_ID, agentKind: "codex", sessionId: completingSession, name: defaultIdentity.name, role: "lane" } }],
   });
+  const statePath = host.world.config.sidecar.fleet!.statePath;
+  const identities = new SenderIdentityStore({ path: `${statePath}.sender-identity.sqlite` });
+  try { identities.setRole({ kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) }, "lane"); }
+  finally { identities.close(); }
+  const rig = await host.attach(defaultIdentity, completingLane);
   const typed = () => rig.world.actionRequests.filter((request) => request.action === "agent.prompt").map((request) => request.payload.text);
   await rig.finish();
   await waitFor(() => held.length > 0, "the parent's screen is being read");
@@ -1461,15 +1467,19 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
   assert.equal(typed().length, 2, typed().join("\n---\n"));
 });
 
-void test("a lane's message to its parent goes through the composed host and is typed with the lane's name", async (context) => {
+void test("the composed host stores a lane message in its orchestrator inbox without typing", async (context) => {
   const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true });
   rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: "lane-message", parent: true, question: false,
     text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
   await waitFor(() => replyTo(rig.lane.messages, "lane-message", "agent.message.result") !== undefined, "the host answers");
   assert.partialDeepStrictEqual(replyTo(rig.lane.messages, "lane-message", "agent.message.result"),
     { outcome: "delivered", target: { name: "lane-target", machine: LANE_NODE_ID } });
-  const typed = rig.world.actionRequests.flatMap((request) => (request.action === "agent.prompt" ? [request.payload.text] : []));
-  assert.match(typed.join(""), /^\[cairn-sender: [^\n]*name=completing-lane[^\n]*\]\nhello$/u);
+  assert.equal(rig.world.actionRequests.some(request => request.action === "agent.prompt"), false);
+  const db = new DatabaseSync(rig.world.config.sidecar.fleet!.statePath + DIRECTOR_INBOX_SUFFIX, { readOnly: true });
+  try {
+    assert.partialDeepStrictEqual(db.prepare(`SELECT box, json_extract(record, '$.senderName') AS sender,
+      json_extract(record, '$.text') AS text FROM inbox_entries`).all(), [{ box: "lanes", sender: "completing-lane", text: "hello" }]);
+  } finally { db.close(); }
 });
 
 /** Sends to the parent once the host knows the sender, and gives back the answer. */

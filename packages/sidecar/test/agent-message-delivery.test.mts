@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 
 import {
   AgentMessageDelivery, agentMessageTargetKey, MESSAGE_ABSENT_MS, MESSAGE_KEPT_MS, MESSAGE_LIFE_MS, openAgentMessages, type MayWrite } from "../src/agent-message-delivery.ts";
+import { routeHeldMessage } from "../src/agent-message.ts";
+import { hostInboxStorage, openInbox } from "../src/director-inbox.ts";
 import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
 import { OCCUPIED_LINE_RETRY_MS, SessionInputHandler } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
@@ -20,13 +22,18 @@ type Answer = "typed" | "untyped" | "unknown" | "not-proven" | "setting" | "hang
 type Typed = { node: string; sessionId: string; prompt: string; delivery: string | undefined; terminal: string | undefined; answerNeeded: boolean | undefined; checked: boolean };
 
 /** A host with a stepped clock; `restart` keeps the file and the fleet, nothing else. */
-function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<SessionInputHandler, "occupiedLine" | "handleClientMessage">) {
+function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<SessionInputHandler, "occupiedLine" | "handleClientMessage">,
+  inboxRouting = false) {
   const folder = mkdtempSync(join(tmpdir(), "agent-delivery-"));
   const path = join(folder, "messages.sqlite");
   const world = {
-    now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, may: "yes" as MayWrite, waits: new Set<string>(), screen: undefined as string | undefined,
+    role: undefined as "orchestrator" | "lane" | undefined, now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, may: "yes" as MayWrite, waits: new Set<string>(), screen: undefined as string | undefined,
     answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], late: () => undefined as void, beforeWrite: () => undefined as void, targets: [] as unknown[],
   };
+  const inboxPath = join(folder, "director-inbox.sqlite");
+  let database: ReturnType<typeof openInbox> | undefined;
+  const closeInbox = () => { database?.close(); database = undefined; };
+  const hostInbox = hostInboxStorage(() => database ??= openInbox(inboxPath), error => { world.errors.push(error); });
   let ticks: (() => void)[] = [];
   let wake = () => undefined as void;
   const agent = (more: Partial<Agent> = {}): Agent => {
@@ -40,18 +47,29 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
     stop();
     const store = new AgentMessageStore(path, () => world.now);
     const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined });
+    const feed = {
+      getRoster: (_options?: { completedOnly?: boolean }) => world.agents.filter((each) => world.connected.has(each.node)).map((each) => ({ nodeId: each.node, message: {
+        occurrenceId: each.occurrenceId, sessionId: each.sessionId, cairnAgentId: each.cairnAgentId, cairnAgentIdStatus: each.identity ?? "bound",
+        agentKind: each.kind, state: each.state, background: each.background, name: each.name } }) as never),
+      parentRosterUnread: () => false,
+      rosterTargets: (node: string) => world.agents.filter((each) => each.node === node).map((each) => ({ occurrenceId: each.occurrenceId, terminalId: `t-${each.occurrenceId}` }) as never),
+      absenceProvenFor: (node: string) => world.connected.has(node),
+      onRosterComplete: (listener: (nodeId: string) => void) => { wake = () => { listener("m5"); }; return () => undefined; },
+      subscribe: () => () => undefined,
+    };
     const delivery = new AgentMessageDelivery({
       store, now: () => world.now, diagnostics: (error) => { world.errors.push(error); },
       timer: (callback) => { ticks.push(callback); return () => { ticks = ticks.filter((each) => each !== callback); }; },
-      feed: {
-        getRoster: () => world.agents.filter((each) => world.connected.has(each.node)).map((each) => ({ nodeId: each.node, message: {
-          occurrenceId: each.occurrenceId, sessionId: each.sessionId, cairnAgentId: each.cairnAgentId, cairnAgentIdStatus: each.identity ?? "bound",
-          agentKind: each.kind, state: each.state, background: each.background, name: each.name } }) as never),
-        rosterTargets: (node) => world.agents.filter((each) => each.node === node).map((each) => ({ occurrenceId: each.occurrenceId, terminalId: `t-${each.occurrenceId}` }) as never),
-        absenceProvenFor: (node) => world.connected.has(node),
-        onRosterComplete: (listener) => { wake = () => { listener("m5"); }; return () => undefined; },
-        subscribe: () => () => undefined,
-      },
+      feed,
+      ...(inboxRouting ? { routeHeld: (saved, pin) => routeHeldMessage({
+        feed, director: () => null, hidden: () => false, machines: () => [...world.connected],
+        savedRole: () => {
+          if (world.role === undefined) throw new Error("role unreadable");
+          return world.role;
+        },
+        inbox: { hostInbox, postMessage: () => { throw new Error("no director"); }, findMessage: () => undefined },
+        diagnostics: error => { world.errors.push(error); },
+      }, saved, pin) } : {}),
       leases,
       holderOf: () => world.holder === undefined ? undefined : ({ ownerId: world.holder, epoch: 1 }) as never,
       mayWrite: (saved) => (world.waits.has(saved.id) ? "wait" : world.may),
@@ -88,7 +106,7 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
     delivery.start();
     return open;
   };
-  context.after(() => { stop(); rmSync(folder, { recursive: true, force: true }); });
+  context.after(() => { stop(); closeInbox(); rmSync(folder, { recursive: true, force: true }); });
   /** One round of the host looking again. */
   const tick = async (after = OCCUPIED_LINE_RETRY_MS) => {
     world.now += after;
@@ -96,7 +114,7 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
     wake();
     await drainMicrotasks();
   };
-  return { world, agent, start, stop, tick, path };
+  return { world, agent, start, stop, tick, path, inboxPath, hostInbox, closeInbox };
 }
 
 const message = (id: string, more: Partial<NewAgentMessage> = {}, target: Record<string, unknown> = {}): NewAgentMessage => ({
@@ -633,4 +651,63 @@ void test("a message that waits keeps its target's later ones behind it, unread"
   assert.deepEqual(await delivery.submit(message("b", { senderKey: "m5:p2" })), { state: "pending" });
   assert.equal(world.reads, 0, "no screen is read for one that waits");
   assert.deepEqual(world.typed, []);
+});
+
+void test("held inbox migration survives an unreadable store and a restart after commit", async (context) => {
+  const { world, agent, start, tick, inboxPath, hostInbox, closeInbox } = host(context, undefined, true);
+  const { store, delivery } = start();
+  const mail = message("migrate", { written: "--parent" }, { byParent: true });
+  assert.equal((await delivery.submit(mail)).state, "pending");
+  agent();
+  await tick();
+  assert.equal(store.open()[0]?.state, "held");
+  assert.deepEqual(world.typed, []);
+  assert.equal(world.reads, 0);
+
+  world.role = "orchestrator";
+  writeFileSync(inboxPath, "not a database");
+  await tick();
+  assert.equal(store.open()[0]?.state, "held");
+  assert.deepEqual(world.typed, []);
+  assert.ok(world.errors.some(error => /database/i.test(String(error))));
+  rmSync(inboxPath);
+
+  const move = store.move.bind(store);
+  context.mock.method(store, "move", (id, action, options) => {
+    if (id === mail.id && action === "posted") throw new Error("host stopped after inbox commit");
+    return move(id, action, options);
+  });
+  await tick();
+  const ref = { kind: "cairn", node: "jetragon", value: "c1" } as const;
+  const entries = () => {
+    const result = hostInbox.openEntries({ ref }, "lanes");
+    assert.equal(result.kind, "open");
+    return result.entries.map(item => item.entry);
+  };
+  assert.partialDeepStrictEqual(entries(), [{ text: mail.text }]);
+  const id = entries()[0]!.id;
+  assert.equal(store.open()[0]?.state, "held");
+  assert.ok(world.errors.some(error => /after inbox commit/u.test(String(error))));
+
+  closeInbox();
+  world.role = "lane";
+  const restarted = start();
+  await tick();
+  assert.deepEqual(restarted.store.answered(mail), { kind: "saved", state: "delivered", reason: undefined });
+  assert.deepEqual(entries().map(entry => entry.id), [id]);
+  assert.deepEqual(world.typed, []);
+});
+
+void test("a held message takes the normal typing path once the target is proven a lane", async (context) => {
+  const { world, agent, start, tick } = host(context, undefined, true);
+  const { delivery, store } = start();
+  const mail = message("lane", { written: "--parent" }, { byParent: true });
+  assert.equal((await delivery.submit(mail)).state, "pending");
+  agent();
+  await tick();
+  assert.equal(store.open()[0]?.state, "held");
+  assert.deepEqual(world.typed, []);
+  world.role = "lane";
+  await tick();
+  assert.deepEqual(world.typed.map(typed => typed.prompt), [mail.text]);
 });

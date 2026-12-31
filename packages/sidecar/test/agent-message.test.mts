@@ -8,7 +8,7 @@ import { AGENT_MESSAGE_ID_CONFLICT, roleForAgentName, type AgentMessageRequestMe
 
 import { agentMessageDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
-import type { DirectorInboxMessage } from "../src/director-inbox.ts";
+import { hostInboxStorage, openInbox, type DirectorInboxMessage } from "../src/director-inbox.ts";
 import { TerminalRecord } from "../src/terminal-record.ts";
 
 type Agent = { name: string; node: string; parent?: string | undefined; session?: string | null; role?: "lane" | "orchestrator"; unreadable?: boolean;
@@ -32,7 +32,8 @@ const fleetAgents = (): Agent[] => [
 function host(context: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), "agent-message-"));
   const store = new AgentMessageStore(join(folder, "messages.sqlite"));
-  context.after(() => { store.close(); rmSync(folder, { recursive: true, force: true }); });
+  const database = openInbox(join(folder, "director-inbox.sqlite"));
+  context.after(() => { database.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
   const world = { agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
@@ -50,11 +51,17 @@ function host(context: TestContext) {
     parentRosterUnread: (_node: string, agent: string) => world.rosterUnread.has(agent) },
     director: () => (world.director ? { ref: { kind: "cairn" as const, node: "m5", value: "c-boss" }, label: "boss" } : null),
     machines: () => MACHINES,
+    savedOrchestrators: () => world.agents.filter(agent => agent.role === "orchestrator")
+      .map(agent => ({ kind: "cairn" as const, node: agent.node, value: `c-${agent.name}` })),
     savedRole: (ref: { value: string }) => {
       if (world.roleUnread.has(ref.value)) throw new Error("role unavailable");
       return world.agents.find((agent) => `c-${agent.name}` === ref.value)?.role;
     },
     hidden: (_node: string, pane: string) => (world.recordUnreadable || world.hiddenUnread.has(pane) ? undefined : world.hidden.has(pane)) };
+  const hostInbox = hostInboxStorage(() => {
+    if (world.inboxUnreadable) throw new Error("the inbox file can't be read");
+    return database;
+  }, () => undefined);
   const handler = (storeAvailable: boolean) => agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (world.fail === undefined && !world.inboxUnreadable && world.roleUnread.size === 0) throw error; },
     messages: !storeAvailable ? undefined : { store, delivery: { submit: (message) => {
       if (world.fail === "before") return Promise.reject(new Error("disk full"));
@@ -65,19 +72,20 @@ function host(context: TestContext) {
       if (world.fail === "after") return Promise.reject(new Error("broke after saving"));
       return Promise.resolve({ state: "pending" });
     } } },
-    inbox: { postMessage: (message) => {
+    inbox: { hostInbox, postMessage: (message) => {
       if (world.posted.some((saved) => saved.id === message.id && saved.text !== message.text)) {
         return { kind: "error", code: "conflict", detail: "Entry ID already used" };
       }
       world.posted.push(message);
       return { kind: "entry" } as never;
     },
-      findMessage: (id, sender, text, question) => {
+      findMessage: (id, sender, text, question, identity) => {
         if (world.inboxUnreadable) throw new Error("the inbox file can't be read");
         if (world.inbox.has(id)) return "same";
         const saved = world.posted.find(entry => entry.id === id);
         if (saved === undefined) return undefined;
-        return saved.sender.value === sender?.value && saved.text === text && saved.question === question ? "same" : "differs";
+        return saved.sender.value === sender?.value && saved.text === text && saved.question === question
+          && saved.identity?.senderKey === identity?.senderKey && saved.identity?.written === identity?.written ? "same" : "differs";
       } },
   });
   let ids = 0;
@@ -99,7 +107,7 @@ function host(context: TestContext) {
     return mayStillType(fleet, message as unknown as SavedAgentMessage,
       target === undefined ? undefined : { nodeId: target.node, occurrenceId: `o-${target.name}` });
   };
-  return { world, listed, send, recheck, store };
+  return { world, listed, send, recheck, store, hostInbox };
 }
 
 const LANE = "a lane writes only up its chain";
@@ -123,16 +131,17 @@ void test("who may write to whom follows the place in the fleet", async (context
     ["boss", "lane-b", undefined],
     ["boss", "helper", undefined],
     ["helper", "helper", "you can't send to yourself"],
-    ["lane-a", "boss", "boss is the named director; use cairn director post"],
-    ["b-orch", "boss", "boss is the named director; use cairn director post"],
+    ["lane-a", "boss", undefined],
+    ["b-orch", "boss", undefined],
   ];
   for (const [from, to, refusal] of table) {
     await context.test(`${from} to ${to}`, async (cut) => {
       const { world, send } = host(cut);
       const answer = await send(from, { agent: to });
-      assert.equal(answer.outcome, refusal === undefined ? "pending" : "refused");
+      const typed = refusal === undefined && !["a-orch", "b-orch", "lead", "boss"].includes(to);
+      assert.equal(answer.outcome, refusal !== undefined ? "refused" : typed ? "pending" : "delivered");
       assert.equal(answer.reason, refusal);
-      assert.equal(world.sent.length, refusal === undefined ? 1 : 0);
+      assert.equal(world.sent.length, typed ? 1 : 0);
     });
   }
 });
@@ -239,7 +248,7 @@ void test("a name shows every listed agent, also on an unread machine and beside
   const { world, send } = host(context);
   world.agents.push({ name: "boss", node: "um870", parent: "a-orch" });
   assert.equal((await send("a-orch", { agent: "boss" })).reason, "more than one agent is named boss: boss on m5, boss on um870");
-  assert.equal((await send("a-orch", { agent: "boss", machine: "m5" })).reason, "boss is the named director; use cairn director post");
+  assert.equal((await send("a-orch", { agent: "boss", machine: "m5" })).outcome, "delivered");
   // Its rows are listed, but the machine's list is not proven whole.
   world.unproven.add("m1");
   assert.partialDeepStrictEqual(await send("a-orch", { agent: "lane-a" }), { outcome: "pending", unsearched: ["m1"] });
@@ -281,6 +290,7 @@ void test("right before typing only a hidden pane and a changed parent stop a me
   for (const [change, parent, expected, mutate] of table) {
     await context.test(change, async (cut) => {
       const fixture = host(cut);
+      fixture.listed("a-orch").role = "lane";
       await fixture.send("lane-a", parent ? { parent: true } : { agent: "a-orch" });
       mutate(fixture);
       assert.deepEqual(fixture.recheck(), expected);
@@ -370,7 +380,7 @@ void test("an answer is a no only when the walk up the parents ended, by name an
 void test("a yes from the part of a chain that was read stays a yes", async (context) => {
   const { listed, send } = host(context);
   listed("a-orch").unreadable = true;
-  assert.equal((await send("lane-a", { agent: "a-orch" })).outcome, "pending");
+  assert.equal((await send("lane-a", { agent: "a-orch" })).outcome, "delivered");
 });
 
 void test("an unread dispatch roster is not answered with no parent", async (context) => {
@@ -389,7 +399,7 @@ void test("an inbox that can't be read holds back no message between agents", as
 
 void test("the name's role the connector sends is not a saved one, so agents under it count", async (context) => {
   const { send } = host(context);
-  assert.equal((await send("lead", { agent: "b-orch" })).outcome, "pending");
+  assert.equal((await send("lead", { agent: "b-orch" })).outcome, "delivered");
 });
 
 void test("a row that may be the unsettled director is never typed to or from", async (context) => {
@@ -411,6 +421,7 @@ void test("an agent that lost its name is not told it has no parent", async (con
 
 void test("a parent link that still leads to the saved parent stops nothing", async (context) => {
   const { listed, send, recheck } = host(context);
+  listed("a-orch").role = "lane";
   await send("lane-a", { parent: true });
   listed("a-orch").node = "um870";
   assert.equal(recheck(), "yes");
@@ -447,7 +458,7 @@ void test("a chain that stops at an agent without a name says so", async (contex
 void test("an agent without a name that may be under the sender is named in the no", async (context) => {
   const { world, send } = host(context);
   world.agents.push({ name: "stray", node: "m1", unnamed: true });
-  assert.equal((await send("lead", { agent: "b-orch" })).outcome, "pending");
+  assert.equal((await send("lead", { agent: "b-orch" })).outcome, "delivered");
   world.agents.splice(world.agents.findIndex((agent) => agent.name === "helper"), 1);
   const role = "b-orch on um870 isn't above you, and Cairn can't tell whether you are an orchestrator: ";
   assert.equal((await send("lead", { agent: "b-orch" })).reason, role + nameless("stray", "m1"));
@@ -596,6 +607,60 @@ void test("an unread sender role can write upward only to an orchestrator", asyn
   world.roleUnread.add("c-lane-a");
   assert.equal((await send("lane-a", { agent: "a-orch" })).reason, UNTOLD);
   listed("a-orch").role = "orchestrator";
-  assert.equal((await send("lane-a", { agent: "a-orch" })).outcome, "pending");
-  assert.equal(world.sent.length, 1);
+  assert.equal((await send("lane-a", { agent: "a-orch" })).outcome, "delivered");
+  assert.equal(world.sent.length, 0);
+});
+
+void test("agent messages use the proven recipient and sender roles for inbox routing", async (context) => {
+  const { world, listed, send, hostInbox } = host(context);
+  listed("boss").role = "orchestrator";
+  const text = "From director. To orchestrators box.";
+  for (const [from, to, box] of [
+    ["lane-a", "a-orch", "lanes"], ["a-orch", "b-orch", "orchestrators"],
+    ["boss", "b-orch", "orchestrators"], ["helper", "lead", "lanes"],
+  ] as const) {
+    const sent = await send(from, { agent: to, text, question: true });
+    assert.equal(sent.outcome, "delivered");
+    const page = hostInbox.openEntries({ ref: { kind: "cairn", node: listed(to).node, value: `c-${to}` } }, box);
+    assert.equal(page.kind, "open");
+    assert.partialDeepStrictEqual(page.entries.find(item => item.entry.kind === "message" && item.entry.senderName === from)?.entry,
+      { text, box, senderName: from, question: true });
+  }
+  assert.equal((await send("a-orch", { agent: "boss", text })).outcome, "delivered");
+  assert.equal((await send("a-orch", { parent: true, text })).outcome, "delivered");
+  assert.equal(world.posted.length, 2);
+  assert.equal((await send("a-orch", { agent: "lane-a", text })).outcome, "pending");
+  assert.deepEqual(world.sent.map(row => row.text), [text]);
+});
+
+void test("an offline parent needs a saved orchestrator role and a bound reference", async (context) => {
+  const { world, listed, send, hostInbox } = host(context);
+  world.away.add("jetragon");
+  assert.equal((await send("lane-a", { parent: true })).outcome, "pending");
+  listed("a-orch").role = "orchestrator";
+  listed("lane-a").sessionLink = true;
+  assert.equal((await send("lane-a", { parent: true })).outcome, "pending");
+  const ref = { kind: "cairn", node: "jetragon", value: "c-a-orch" } as const;
+  assert.equal(hostInbox.bindAlias({ ref, provenAlias: { kind: "session", node: "jetragon", value: '["claude","s-a-orch"]' } }).kind, "bound");
+  assert.equal((await send("lane-a", { parent: true })).outcome, "delivered");
+  listed("lane-a").sessionLink = false;
+  assert.equal((await send("lane-a", { parent: true })).outcome, "delivered");
+  assert.equal(world.sent.length, 2);
+});
+
+void test("direct inbox retries check the whole request and unreadable inboxes refuse", async (context) => {
+  const { world, send, store } = host(context);
+  const message = { requestId: "inbox-retry", agent: "b-orch" };
+  world.fail = "after";
+  context.mock.method(store, "posted", () => { throw new Error("legacy receipt write failed"); });
+  assert.equal((await send("a-orch", message)).outcome, "delivered");
+  assert.equal((await send("a-orch", message)).outcome, "delivered");
+  for (const [from, retry] of [["boss", message], ["a-orch", { ...message, text: "changed" }],
+    ["a-orch", { ...message, question: true }], ["a-orch", { ...message, agent: "lane-a" }],
+    ["a-orch", { requestId: message.requestId, parent: true }]] as const) {
+    assert.equal((await send(from, retry)).reason, AGENT_MESSAGE_ID_CONFLICT);
+  }
+  world.inboxUnreadable = true;
+  assert.match((await send("a-orch", { agent: "b-orch" })).reason ?? "", /inbox/i);
+  assert.equal(world.sent.length, 0);
 });

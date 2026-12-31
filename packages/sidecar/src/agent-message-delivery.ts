@@ -5,7 +5,7 @@ import { readCompletionReport } from "@cairn/contract/fleet";
 
 import { mayBeAgent, sameAgent } from "./agent-chain.ts";
 import { NOTHING_TYPED } from "./agent-command.ts";
-import { AgentMessageStore, type AgentMessageState, type NewAgentMessage, type SavedAgentMessage } from "./agent-message-store.ts";
+import { AgentMessageStore, type AgentMessageInbox, type AgentMessageState, type NewAgentMessage, type SavedAgentMessage } from "./agent-message-store.ts";
 import type { MachineAuthorityRegistry } from "./connector-uplink/machine-authority.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { OCCUPIED_LINE_RETRY_MS, type SessionInputHandler } from "./input/index.ts";
@@ -34,6 +34,7 @@ export type MessageAgent = Readonly<{
   relation?: PromptSender["relation"];
   /** Set for --parent: the message follows the agent into a new conversation. */
   byParent?: boolean;
+  inbox?: AgentMessageInbox;
   /** The sender's parent when it sent, kept for when the sender is no longer listed. */
   parentRef?: WireRef;
 }>;
@@ -55,6 +56,7 @@ type Options = Readonly<{
   input: Pick<SessionInputHandler, "handleClientMessage" | "occupiedLine">;
   /** Asked again before typing: the fleet may have changed since the message was saved. */
   mayWrite?: (message: SavedAgentMessage, target?: Readonly<{ nodeId: string; occurrenceId: string }>) => MayWrite;
+  routeHeld?: (message: SavedAgentMessage, pin: (destination: AgentMessageInbox) => boolean) => "direct" | "wait" | "posted";
   diagnostics: (error: unknown) => void;
   now?: () => number;
   timer?: (callback: () => void, delayMs: number) => () => void;
@@ -222,12 +224,19 @@ export class AgentMessageDelivery {
           continue;
         }
         const found = this.#find(message);
-        // Asked on every pass, so a sender whose parent changed hears of the new one while the old one is away or busy.
-        const may = this.#stillAllowed(message, typeof found === "object" && !("gone" in found) ? found : undefined);
-        if (typeof may === "object" || this.#expire(message, found) || busy.has(message.targetKey)) continue;
+        const pane = typeof found === "object" && !("gone" in found) ? found : undefined;
+        if (agentOf(message.target).inbox === undefined) {
+          // A changed parent can end an unsent message even while the target is away.
+          const may = this.#stillAllowed(message, pane);
+          if (typeof may === "object" || this.#expire(message, found)) continue;
+          if (may !== "yes") {
+            busy.add(message.targetKey);
+            continue;
+          }
+        }
+        if (busy.has(message.targetKey)) continue;
         busy.add(message.targetKey);
-        // What can wait is a fact about the target's pane, so it holds every message to it.
-        if (may === "yes" && typeof found === "object" && !("gone" in found)) this.#start(message, found);
+        if (this.#routeHeld(message, pane) === "direct" && pane !== undefined) this.#start(message, pane);
       }
       this.#cancelTick();
       if (open.length === 0) return;
@@ -238,6 +247,16 @@ export class AgentMessageDelivery {
     } catch (error: unknown) {
       this.#options.diagnostics(error);
     }
+  }
+
+  #routeHeld(message: SavedAgentMessage, found?: Found): "direct" | "wait" | "posted" {
+    const { store, routeHeld } = this.#options;
+    const route = routeHeld?.(message, destination => store.pinInbox(message.id, destination)) ?? "direct";
+    if (route === "posted" && store.move(message.id, "posted") && found !== undefined) {
+      this.#announce(message, found);
+      this.#settle(message, "written", found.occurrenceId);
+    }
+    return route;
   }
 
   #start(message: SavedAgentMessage, found: Found): void {
@@ -364,6 +383,8 @@ export class AgentMessageDelivery {
     if (access === undefined) return false;
     const may = this.#stillAllowed(message, found);
     if (may !== "yes") return typeof may === "object";
+    const route = this.#routeHeld(message, found);
+    if (route !== "direct") return route === "posted";
     const requestId = randomUUID();
     const ownerId = `agent.message.${requestId}`;
     const key = { nodeId, sessionId };

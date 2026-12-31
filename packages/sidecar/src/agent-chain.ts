@@ -65,6 +65,17 @@ export const parentChain = (agents: readonly ListedAgent[], at: number): number[
 /** The feed carries only a saved role. Orchestrators mostly have none and are known by their name, as `cairn lane` reads it. */
 export const roleOf = (agent: Pick<ListedAgent, "role" | "herdrName">): AgentRole => agent.role ?? roleForAgentName(agent.herdrName ?? "");
 
+/** The designation wins before the saved role, name, or a live child can classify the agent. */
+export function messageRole(agents: readonly (ListedAgent & { roleUnread?: boolean })[], at: number,
+  designated: boolean): AgentRole | "unknown" {
+  if (designated) return "director";
+  const agent = agents[at];
+  if (agent === undefined || agent.roleUnread === true) return "unknown";
+  if (agent.role !== undefined) return agent.role === "lane" ? "lane" : "orchestrator";
+  return roleOf(agent) === "orchestrator" || agents.some((_, index) => index !== at && parentChain(agents, index)[1] === at)
+    ? "orchestrator" : "lane";
+}
+
 /** A crew name only gives authority when it belongs to one listed orchestrator. */
 export function isDirectedCrew(agents: readonly ListedAgent[], chain: readonly number[], names: readonly string[],
   hasRole: (agent: ListedAgent) => boolean = agent => roleOf(agent) === "orchestrator"): boolean {
