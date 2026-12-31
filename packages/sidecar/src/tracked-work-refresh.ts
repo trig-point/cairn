@@ -2074,6 +2074,22 @@ export async function startTrackedWork(options: Readonly<{
     }) : undefined) });
   });
   const choose = (teamKey: string) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey);
+  const readDecisionStart: NonNullable<TrackedWorkAccess["readDecisionStart"]> = async (key, caller) => {
+    const signal = AbortSignal.any([caller, lookups.signal]);
+    const team = key.slice(0, key.lastIndexOf("-")), chosen = choose(team);
+    const compliance = options.decisionCompliance;
+    if (compliance === undefined || !compliance.hasDecisions()) return { kind: "clear" };
+    if ("refusal" in chosen) return { kind: "not-read", cause: chosen.refusal };
+    const read = await chosen.reader.readTicket(key, signal, "text");
+    if (read.kind !== "read" || read.issueId === undefined)
+      return { kind: "not-read", cause: "reason" in read ? read.reason : "Ticket text could not be read" };
+    const ticket = { connectionId: chosen.scope.holder, issueId: read.issueId, ...read.ticket, description: read.description };
+    const result = await compliance.read(ticket, signal);
+    return compliance.startResult(ticket, result, () => {
+      const latest = choose(team);
+      return open && "reader" in latest && latest.reader === chosen.reader;
+    });
+  };
   const cachedDecisionAdvice = (key: string): string[] => {
     if (!open || store === undefined || options.decisionCompliance === undefined) return [];
     const tickets = new Map<string, { connectionId: string; issueId: string; updatedAt: string }>();
@@ -2122,8 +2138,9 @@ export async function startTrackedWork(options: Readonly<{
       readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
         : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
       readyWaits: waits,
+      readDecisionStart,
       ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics, lifts: options.lifts,
-        shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
+        decisionStops: options.decisionCompliance?.stops, shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
         startReasons: createStartReasons({ store: () => (open ? store : undefined), choose, github: merges, diagnostics, cachedDecisionAdvice, decisionStops: options.decisionCompliance?.stops }),
         startPulls: linkedPullsBefore(() => (open ? store : undefined), (connectionId) => {
           const driver = snapshot.registry.driverFor(connectionId);

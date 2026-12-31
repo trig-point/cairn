@@ -272,7 +272,7 @@ function claimRefusal(error: ReservationRefused): SpawnRelayReply {
 }
 
 function relayRefusal(code: string, message: string, dispatch: string, ticket?: string): SpawnRelayReply {
-  return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch), ...(ticket === undefined ? {} : { ticket }) };
+  return { relay: 1, outcome: "refused", code, message: relayErrorText(message, dispatch, code === "ticket-waits" ? 3999 : undefined), ...(ticket === undefined ? {} : { ticket }) };
 }
 
 function managedErrorReply(result: Extract<ServerMessage, { type: "error" }>, refusedTicket: string | undefined): SpawnRelayReply {
@@ -285,7 +285,7 @@ function managedErrorReply(result: Extract<ServerMessage, { type: "error" }>, re
 function confirmedPlacementRefusal(reply: AgentSpawnPlacementMessage, refusalCode: string | undefined, refusedTicket?: string): SpawnRelayReply | undefined {
   if (refusalCode === undefined || (reply.status !== "consumed" && reply.status !== "reusable")) return undefined;
   return { relay: 1, outcome: "refused", code: refusalCode,
-    ...(reply.message === undefined ? {} : { message: reply.message }),
+    ...(reply.message === undefined ? {} : { message: reply.message.slice(0, refusalCode === "ticket-waits" ? 3999 : 4096) }),
     ...(refusedTicket === undefined ? {} : { ticket: refusedTicket }) };
 }
 
@@ -295,13 +295,12 @@ function missingRefusal(team: string | undefined, parent: string | undefined): S
   return parent === undefined ? undefined : relayRefusal("parent-not-found", parent, NOT_DISPATCHED);
 }
 
-function relayErrorText(message: string, dispatch: string): string {
+function relayErrorText(message: string, dispatch: string, limit = 4096): string {
   // A gateway refusal, or a conversation that may be open, is one sentence a person reads, with nothing added to it.
   if ([...Object.values<string>(GEMINI_GATEWAY_REFUSALS), ...Object.values<string>(MUSE_GATEWAY_REFUSALS)].includes(message) || isMayBeOpenCause(message) || isGeminiModelUnlistedCause(message)) return message;
   const failure = spawnErrorDetails(message, dispatch);
-  const fit = failure.message.length <= 4096 - failure.dispatch.length - 3
-    ? failure.message : failure.message.slice(0, 4096 - failure.dispatch.length - 3);
-  return relaySpawnFailureText(fit, failure.dispatch);
+  const fit = failure.message.slice(0, Math.max(0, limit - failure.dispatch.length - 3));
+  return relaySpawnFailureText(fit, failure.dispatch).slice(0, limit);
 }
 
 function fencedStartReply(reply: ServerMessage): SpawnRelayReply {

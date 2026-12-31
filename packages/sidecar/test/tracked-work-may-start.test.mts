@@ -1,4 +1,4 @@
-import type { Lift, StopReason } from "@cairn/contract/lifted-stops";
+import type { Lift, StartReason, StopReason } from "@cairn/contract/lifted-stops";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -47,6 +47,7 @@ type World = {
   formerOther?: string;
   lifts?: readonly Lift[] | "broken";
   blockersRateLimited?: boolean;
+  decision?: StartReason;
 };
 type Holds = Readonly<{ description?: string; blockers?: readonly (readonly [string, string])[]; morePages?: boolean; later?: readonly (readonly [string, string])[] }>;
 const holdFields = ({ description, blockers = [], morePages = false }: Holds = {}) => ({ description: description ?? null, inverseRelations: {
@@ -128,7 +129,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
       if (ticket === undefined) return { errors: [notFound("issue")], data: null };
       const project = ticket.project === null ? null : { id: UUIDS[ticket.project], slugId: `slug-${ticket.project}`, name: ticket.project,
         externalLinks: { nodes: ticket.project === "planless" ? [] : [{ label: "Keel", url: ticket.project === "board" ? boardLinkOf(world) : `${LINK}/${ticket.project}-plan` }] } };
-      return { data: { issue: { identifier: variables.id, previousIdentifiers: world.earlierKeys ?? [], title: "A ticket", updatedAt: NOW.toISOString(), trashed: null, state: { name: ticket.type, type: ticket.type }, ...holdFields(world.holds?.[String(variables.id)]), project } } };
+      return { data: { issue: { id: `uuid-${String(variables.id)}`, identifier: variables.id, previousIdentifiers: world.earlierKeys ?? [], title: "A ticket", updatedAt: NOW.toISOString(), trashed: null, state: { name: ticket.type, type: ticket.type }, ...holdFields(world.holds?.[String(variables.id)]), project } } };
     }
     if (name === "IssueBlockers") return { data: { issue: { inverseRelations: holdFields({ blockers: world.holds?.[String(variables.id).replace("uuid-", "")]?.later ?? [] }).inverseRelations } } };
     if (name === "ProjectLinks") return projectLinks(world, variables);
@@ -170,6 +171,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     store: () => store, reads: new KeptReads<MayStartAnswer>(0), shutdown: new AbortController().signal, diagnostics: (message) => reported.push(message),
     choose: (teamKey) => chooseTicketConnection([["work", driver]], true, teamKeys, teamKey),
     github: new GitHubMergeReader({ access: () => Promise.resolve({ kind: "ready", token: "fixture", generation: "one" }), refreshIntervalMs: 900_000, fetchRequest: fetchPlans, now }),
+    decisionStops: () => ({ reasons: world.decision === undefined ? [] : [world.decision], advisories: [] }),
     lifts: { list: () => {
       if (world.lifts === "broken") throw new Error("the file is locked");
       return world.lifts ?? [];
@@ -480,4 +482,16 @@ void test("may-start cannot verify a plan lift when its fresh plan read runs out
   await new Promise((resolve) => setImmediate(resolve));
   run.fireShortest();
   assert.deepEqual(await asked, notRead("What was lifted could not be checked"));
+});
+
+void test("may-start returns a distinct cached decision hold within its existing time budget", async context => {
+  const world: World = { tickets: { "CAI-2": "started" }, plans: {}, decision: {
+    kind: "design-decision", decisionId: "proxy", line: "Use the direct API", evidenceHash: "proof", holds: true,
+  } };
+  const run = setup(context, world);
+  assert.deepEqual(await run.ask("CAI-2"), { kind: "design-decision",
+    message: "CAI-2 can't start yet: Against decision proxy: Use the direct API. Change the ticket or bring the proposed change to the operator." });
+  assert.deepEqual([run.delays, run.plansAsked], [[10_000], []]);
+  world.lifts = "broken";
+  assert.deepEqual(await run.ask("CAI-2"), notRead("Design decision stops could not be checked"));
 });

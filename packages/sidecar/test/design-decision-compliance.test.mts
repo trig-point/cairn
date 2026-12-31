@@ -1,3 +1,5 @@
+import { reasonsLeft } from "@cairn/contract/lifted-stops";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -65,9 +67,19 @@ void test("absent and degenerate quotes are not clear, and disagreement is cache
     assert.equal((await read()).findings?.[0]?.kind, "not-clear");
     assert.equal(calls.length, 1);
   }
-  const { state, read, calls } = fixture();
+  const { state, options, read, calls } = fixture();
+  state.vote = model => ({ verdict: "against", quote: model === anthropic.model ? line : "missing line" });
+  const legacy = designDecisionCompliance({ ...options, version: { prompt: 1, reader: 1 } });
+  assert.equal((await legacy.read(ticket, signal)).findings?.[0]?.kind, "not-sure");
   state.vote = model => ({ verdict: "against", quote: model === anthropic.model ? line : secondLine });
-  assert.deepEqual([(await read()).findings?.[0]?.kind, (await read()).findings?.[0]?.kind, calls.length], ["not-sure", "not-sure", 2]);
+  const expected = { decisionId: decision.entry.id, kind: "against", line, normalizedLine: line.replace("  ", " "), holds: true };
+  assert.deepEqual([(await read()).findings, (await read()).findings, calls.length], [[expected], [expected], 4]);
+
+  for (const second of [{ verdict: "follows", quote: secondLine }, { verdict: "irrelevant", quote: secondLine }, { verdict: "against", quote: "missing line" }]) {
+    const sample = fixture();
+    sample.state.vote = model => model === anthropic.model ? { verdict: "against", quote: line } : second;
+    assert.deepEqual([(await sample.read()).findings?.[0]?.kind, (await sample.read()).findings?.[0]?.kind, sample.calls.length], ["not-sure", "not-sure", 2]);
+  }
 });
 void test("Stops projects cached advice and binds a lift to its text and blocking findings", async () => {
   const { state, reader, read, calls } = fixture();
@@ -75,7 +87,7 @@ void test("Stops projects cached advice and binds a lift to its text and blockin
   assert.equal(calls.length, 0);
   const checks = [
     { expected: "Conflict unclear", vote: () => ({ verdict: "against", quote: "absent" }) },
-    { expected: "Models disagree", vote: (model: string) => ({ verdict: "against", quote: model === anthropic.model ? line : secondLine }) },
+    { expected: "Models disagree", vote: (model: string) => ({ verdict: "against", quote: model === anthropic.model ? line : "missing line" }) },
     { expected: "Decision receipt unconfirmed", vote: () => ({ verdict: "against", quote: line }) },
   ];
   for (const { expected, vote } of checks) {
@@ -119,9 +131,8 @@ void test("the flight survives the first caller's abort and another caller share
   state.seats.push(repairSeats.find(seat => seat.kind === "gemini")!);
   const begun = Promise.withResolvers<void>(), answer = Promise.withResolvers<unknown>();
   state.vote = () => { begun.resolve(); return answer.promise; };
-  const caller = new AbortController(), first = reader.read(ticket, caller.signal);
-  await begun.promise; const second = read();
-  const independent = reader.read(ticket, signal, [openai.model]);
+  const caller = new AbortController(), first = reader.read({ ...ticket, lifetime: caller.signal }, signal);
+  await begun.promise; const second = read(), independent = reader.read(ticket, signal, [openai.model]);
   caller.abort();
   assert.equal((await first).kind, "not-read");
   answer.resolve({ verdict: "against", quote: line });
@@ -137,7 +148,7 @@ void test("the flight survives the first caller's abort and another caller share
       },
     });
     const running = host.read({ ...ticket, lifetime: lifetime.signal }, signal); await Promise.resolve();
-    if (cancelConnection) { lifetime.abort(); await stopped.promise; }
+    if (cancelConnection) { lifetime.abort(); assert.equal((await running).kind, "not-read"); }
     let closed = false;
     const closing = host.stop().then(() => { closed = true; });
     await stopped.promise; assert.equal(closed, false);
@@ -182,16 +193,22 @@ void test("a click-only answer can hold only when bound to the replacement", asy
   state.rows = [{ ...state.rows[0]!, replacement: "Use the new proxy" }];
   await read(); assert.match(calls[3]!.prompt, /Use the new proxy/u);
 });
-void test("an unread batch keeps another batch's corroborated stop and cannot be cached", async () => {
-  const { state, read, records } = fixture();
+void test("an unread batch keeps another batch's corroborated stop and cannot be cached", async context => {
+  const { state, reader, read, records } = fixture();
   state.rows = ["first", "second"].map(id => ({ ...decision, entry: { ...decision.entry, id, proposal: "x".repeat(70_000) } }));
   state.vote = (_model, id) => {
     if (id === "second") throw new Error("second batch unread");
     return { verdict: "against", quote: line };
   };
   const result = await read(); assert.equal(result.kind, "not-read");
-  assert.deepEqual(result.findings?.map(finding => [finding.decisionId, finding.holds]), [["first", true]]);
-  assert.equal(records.size, 0);
+  const checked = reader.startResult(ticket, result, () => true);
+  assert.deepEqual([checked.kind === "read" && checked.current()[0]?.decisionId, records.size], ["first", 0]);
+  const reasons = reader.stops(ticket).reasons, subject = { kind: "start", connectionId: ticket.connectionId, issueId: ticket.issueId } as const;
+  const folder = mkdtempSync(join(tmpdir(), "partial-decision-")), lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(() => { lifts.close(); rmSync(folder, { recursive: true, force: true }); });
+  assert.ok(lifts.lift({ subject, ticket: "CAI-7630", by: "operator", why: "Approved", reasons }));
+  assert.deepEqual(reasonsLeft(checked.kind === "read" ? checked.current() : reasons, lifts.list(subject)).left, []);
+  assert.deepEqual(reader.stops({ ...ticket, title: "Edited" }).reasons, []);
 });
 void test("background pre-reads skip unchanged timestamps and reread when decisions change", async () => {
   const { state, options, calls } = fixture();
@@ -206,4 +223,29 @@ void test("background pre-reads skip unchanged timestamps and reread when decisi
   writable = true; state.rows = [{ ...decision, entry: { ...decision.entry, words: "Updated decision" } }];
   await warm(); await warm({ ...newer, updatedAt: "2026-12-30T00:00:00Z" });
   assert.deepEqual([fetches, calls.length], [3, 4]);
+});
+void test("an interactive read has a reserved slot and rechecks an uncached proof against the live receipt", async () => {
+  const { options, state, calls } = fixture();
+  const background = { ...ticket, issueId: "background", title: "Background", description: "A background change" };
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const run = options.run!;
+  const host = designDecisionCompliance({ ...options, cache: { ...options.cache, put: () => false },
+    run: async input => {
+      if (input.prompt.includes(background.title)) { entered.resolve(); await release.promise; }
+      return await run(input);
+    } });
+  const warming = host.preRead([background], (_ref, read) => read(background, signal), signal);
+  try {
+    await entered.promise;
+    const interactive = host.read(ticket, signal);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(calls.length, 2);
+    const checked = host.startResult(ticket, await interactive, () => true);
+    assert.equal(checked.kind, "read");
+    if (checked.kind !== "read") assert.fail("Expected a corroborated, unwritten reading");
+    assert.partialDeepStrictEqual(checked.current()[0], { kind: "design-decision", line, holds: true, words: decision.entry.words });
+    assert.deepEqual(host.stops(ticket).reasons, checked.current());
+    state.rows = [{ ...decision, check: { result: "unreadable" } }];
+    assert.deepEqual([checked.current(), host.stops(ticket).reasons], [[], []]);
+  } finally { release.resolve(); await warming; await host.stop(); }
 });

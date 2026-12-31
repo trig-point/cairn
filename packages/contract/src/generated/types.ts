@@ -1641,6 +1641,9 @@ export type TrackedWorkMayStartResultMessage = {
   } | {
     kind: "already-started";
   } | {
+    kind: "design-decision";
+    message: string;
+  } | {
     kind: "finished";
   } | {
     kind: "waits-for-task";

@@ -1489,9 +1489,9 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		roles: LANE_STARTERS,
 		title: "Read whether a lane may start on a ticket",
 		description: "Reads the ticket's plan and Linear now and returns JSON, the same as cairn tracked-work may-start --json. " +
-			"kind is ready, already-started, finished, waits-for-task, waits-for-blocker, waits-for-event, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
+			"kind is ready, already-started, finished, waits-for-task, waits-for-blocker, waits-for-event, design-decision, not-in-plan, no-project, project-not-on-board, project-has-no-plan or not-read. " +
 			"waits-for-blocker lists the open Linear blockers; heldBy on waits-for-event says whether the plan or the ticket's description holds the wait. " +
-			"not-read says nothing about the ticket. On ready, lifted names the operator's lift and who gave it, and first names a ticket the board would start before this one.",
+			"design-decision gives the cached conflict with an operator decision. not-read says nothing about the ticket. On ready, lifted names the operator's lift and who gave it, and first names a ticket the board would start before this one.",
 		inputSchema: trackedWorkMayStartGetSchema.pick({key: true}),
 		annotations: {readOnlyHint: true},
 	}, ({key}) => readMayStart(options, key));

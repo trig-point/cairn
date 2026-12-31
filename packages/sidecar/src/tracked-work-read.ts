@@ -48,6 +48,7 @@ import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outsi
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
+import type { ReadDecisionStart } from "./design-decision-start.ts";
 import type { ReadinessStartStore, StartFilter } from "./readiness-start-store.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 import { sameLinearProject } from "./tracked-work-keys.ts";
@@ -83,6 +84,7 @@ export type TrackedWorkAccess = Readonly<{
   readyWaits?: Readonly<{ answer: (item: TrackedItem, staleAfterMs: number | null, loaded: (item: TrackedItem) => ItemEvidence,
     outside?: (connectionId: string) => OutsideEntries) => ReadyWaitsAnswer }> | undefined;
   mayStart?: MayStart;
+  readDecisionStart?: ReadDecisionStart;
   /** For the judgment of recorded starts: every reason a ticket has now, and its pull requests opened before. */
   startReasons?: ReadStartReasons;
   startPulls?: EarlierWork["pulls"];

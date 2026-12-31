@@ -2115,6 +2115,20 @@ async function composeStartedSidecar(
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     starts,
     startStops: liftedStops,
+    readDecisionStart: (key, signal) => trackedWork.access?.readDecisionStart?.(key, signal) ?? Promise.resolve({ kind: "clear" }),
+    resumeTicket: resumeTicketLookup(sessionTickets, reservations),
+    decisionNotice: (parent, source, key, late, wanted) => {
+      const [orchestrator, other] = consumer.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
+        parent.kind === "grouped" ? nodeId === parent.parentNode && message.agentId === parent.parentAgentId
+          : nodeId === source?.machine && message.name === source.agent && message.role === "orchestrator");
+      const target = other !== undefined || orchestrator?.message.sessionId == null ? undefined : {
+        nodeId: orchestrator.nodeId, sessionId: orchestrator.message.sessionId, occurrenceId: orchestrator.message.occurrenceId };
+      const director = directorPane(), text = late ? `${key} started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator.`
+        : `${key} can't start because it conflicts with an operator decision. Change the ticket or bring the proposed change to the operator.`;
+      const receipts = wanted === undefined ? undefined : { wanted, written: () => undefined, settled: () => undefined };
+      for (const pane of new Set([target, director?.nodeId === target?.nodeId && director?.sessionId === target?.sessionId ? target : director]))
+        if (pane !== undefined) reportPrompts.submitNotice(pane, text, receipts);
+    },
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -3700,7 +3714,7 @@ function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => Tracked
   }));
 }
 
-function composedSpawnHandler(options: Readonly<{
+function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHandler>[0], "readDecisionStart" | "resumeTicket" | "decisionNotice"> & Readonly<{
   starts: ReadinessStartStore;
   startStops: LiftedStopStore;
   reservations: LaneReservations | undefined;
@@ -3762,6 +3776,7 @@ function composedSpawnHandler(options: Readonly<{
   const handler = new SpawnHandler({
     starts: options.starts,
     startStops: options.startStops,
+    readDecisionStart: options.readDecisionStart!, resumeTicket: options.resumeTicket!, decisionNotice: options.decisionNotice!,
     ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {
