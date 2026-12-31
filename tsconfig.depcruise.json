@@ -97,6 +97,7 @@
       "@cairn/contract/build-proof": ["packages/contract/src/build-proof.ts"],
       "@cairn/contract/proven-build": ["packages/contract/src/proven-build.ts"],
       "@cairn/contract/config-values": ["packages/contract/src/config-values.ts"],
+      "@cairn/contract/gateway-move-state": ["packages/contract/src/gateway-move-state.ts"],
       "@cairn/contract/program-run": ["packages/contract/src/program-run.ts"],
       "@cairn/contract/host-record": ["packages/contract/src/host-record.ts"],
       "@cairn/contract/host-move": ["packages/contract/src/host-move.ts"],
