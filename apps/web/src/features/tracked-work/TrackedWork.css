@@ -120,6 +120,21 @@
   gap: var(--spacing-1);
 }
 
+/* An initiative's Done projects fold away at its foot; the toggle reads as a quiet subhead. */
+.tracked-work-rail__done-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-1);
+  padding: var(--spacing-2) var(--spacing-3);
+  border: 0;
+  color: var(--color-ink-2);
+  background: transparent;
+  font: inherit;
+  font-size: var(--step--1);
+  font-weight: 600;
+  cursor: pointer;
+}
+
 .tracked-work-initiative {
   display: grid;
   gap: var(--spacing-3);
@@ -331,6 +346,7 @@
 
 @media (pointer: fine) {
   .tracked-work__numbers > button,
+  .tracked-work-rail__done-toggle,
   .tracked-work-project__details-toggle {
     min-height: 2rem;
   }
