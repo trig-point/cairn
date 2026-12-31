@@ -289,6 +289,7 @@ void test("unknown plan names are read together only when needed", async (contex
   for (const [name, change, expected, batches] of [
     ["other tickets", "other", { kind: "ready" }, [["FAKE-101", "FAKE-102"]]],
     ["missing tickets", "missing", { kind: "ready" }, [["FAKE-101", "FAKE-102"]]],
+    ["missing ticket from an unknown team", "unknown-team", notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: ticket not read"), [["GONE-101"]]],
     ["failed read", "failed", notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: ticket not read"), [["FAKE-101", "FAKE-102"]]],
     ["thrown read", "throw", notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: ticket not read"), [["FAKE-101", "FAKE-102"]]],
     ["same ticket", "same", { kind: "waits-for-event", event: "a key", heldBy: "plan" }, [["FAKE-101", "FAKE-102"]]],
@@ -298,6 +299,7 @@ void test("unknown plan names are read together only when needed", async (contex
     await context.test(name, async (context) => {
       const current = change === "same" ? { ...world, plans: { ...plans, "board-plan": [{ ...plans["board-plan"][0]!, waitsFor: "a key" }] } }
         : change === "held" ? { ...world, holds: { [asked]: waiting } }
+        : change === "unknown-team" ? { ...world, plans: { "board-plan": [{ task: "1.1", ticket: "GONE-101" }], "other-plan": [] } }
         : change === "ready" ? { ...world, plans: { ...plans, "board-plan": [{ task: "1.1", ticket: asked }] } } : world;
       const run = setup(context, current);
       const stored = run.store.outsideTickets("work");
@@ -308,6 +310,7 @@ void test("unknown plan names are read together only when needed", async (contex
         if (change === "throw") throw new Error("read failed");
         const result = await original(keys, signal);
         const reads = new Map(result.reads);
+        if (change === "unknown-team") assert.deepEqual(reads.get("GONE-101"), { kind: "answered", ticket: null });
         for (const key of keys) {
           const entry = reads.get(key);
           if (change === "failed") reads.set(key, { kind: "failed", reason: "failed" });
