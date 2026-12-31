@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createAppAgentRelay } from "./app-agent/relay.ts";
 import { corpusToolsReader } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
@@ -723,6 +724,7 @@ export async function buildConnector(
   const reviewCapacity = installedReviewCapacityPublisher(admissionService,
     connectorConfig.uplink.keepaliveIntervalMilliseconds, onDiagnostic);
   const reviewHistoryHost = await configureReviewHistoryHost({
+    corpusPublisherConfigured: Boolean(publication.options.corpusPublisher),
     config, nodeId: credential.nodeId, environment, localReader: corpusReader,
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
     riskAccess: {
@@ -737,7 +739,9 @@ export async function buildConnector(
     mergedPulls: (repository, branches, signal) => connector.requestMergedPullRequests(repository, branches, signal),
     report: onDiagnostic,
   });
+  const appAgent = createAppAgentRelay(credential.nodeId, { config: connectorConfig, fleetGateway, held: () => modelGateway?.held(), diagnostic: onDiagnostic });
   const connector: FleetConnector = new FleetConnector({
+    appAgent,
     corpusTools: corpusToolsReader(environment, homedir(), connectorConfig.corpusMcpHost !== undefined, onDiagnostic),
     laneCopies,
     ...(windowsPrivacy === undefined ? {} : { windowsPrivacy, resolveWindowsAgy }),
@@ -983,6 +987,7 @@ export async function buildConnector(
     )),
     onFleetModelGateway: (fleet) => {
       modelGateway?.heard(fleet?.mode === "gateway" ? fleet : undefined);
+      if (modelGateway?.held() !== undefined) void appAgent.stop()?.catch(error => onDiagnostic(String(error)));
       fleetGateway.acknowledged(fleet);
       // Each new contact with the host, the first one included.
       void leftovers.look();

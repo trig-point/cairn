@@ -184,21 +184,19 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
     finally { database.close(); }
   };
   const host = () => instance.inbox.hostInbox;
+  const owner = { ref: poster };
   const mail = (box: HostInboxBox, question = false) => {
-    assert.equal(host().send({ ref: poster }, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question },
+    assert.equal(host().send(owner, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question },
       { box, priority: "normal", senderName: "Other", senderMachine: node }).kind, "committed");
     changed();
   };
   const notice = (sequence: number) => {
-    assert.equal(host().upsertNotice({ ref: poster }, {
+    assert.equal(host().upsertNotice(owner, {
       subjectLaneRef: successor, noticeKind: "turn", completionIdentity: { generation: 1, sequence }, text: "Turn finished",
     }).kind, "stored");
     changed();
   };
-  const readBox = (box: HostInboxBox) => {
-    assert.equal(host().read({ ref: poster }, box).kind, "page");
-    changed();
-  };
+  const readBox = (box: HostInboxBox) => { assert.equal(host().read(owner, box).kind, "page"); changed(); };
   return { advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, checks, changed, mail, notice, readBox, host,
     claims: () => claims, wakeReads: () => wakeReads, designate, restart: () => { instance.close(); instance = open(); } };
 }
@@ -553,18 +551,16 @@ void test("orchestrator wakes visibly refuse missing guards and use the strict h
 
 void test("a director send in flight leaves the orchestrator free to wake", { timeout }, async context => {
   const { advance, mail, post, port, typed, read, readBox, status } = await fixture(context, true);
-  let finish = () => {};
-  let directorSending = false;
+  let finish: (() => void) | undefined;
   port.send = validator => {
     if (validator.inputAdmission.sessionId !== "session-director") return written(validator);
-    directorSending = true;
     return new Promise<void>(resolve => { finish = resolve; });
   };
   await post();
   await advance(45_000);
   mail("lanes");
   await advance(15_000);
-  assert.equal(directorSending, true);
+  assert.ok(finish);
   assert.deepEqual(times(typed), [60_000]);
   await read();
   finish();

@@ -1,3 +1,4 @@
+import { createAppAgentRelay } from "./app-surface/relay.ts";
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
 import { openAppSurfaceStore } from "./app-surface/store.ts";
 import { mountAppSurface } from "./app-surface/http.ts";
@@ -726,6 +727,7 @@ export function claudeSessionStatusCapability(
 export type ComposedSidecar = SidecarHandle &
   Readonly<{
     connectorUplink: ConnectorUplinkServer | undefined;
+    openAppAgentRelay(): Promise<ReturnType<typeof createAppAgentRelay> | undefined>;
     pendingJoins: PendingJoinSource;
     opened: Promise<void>;
     updateHeld(): boolean;
@@ -2792,11 +2794,12 @@ async function composeStartedSidecar(
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
   let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
+  const loadStore = () => appStore ??= openAppSurfaceStore(statePath);
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
       appSurface: mountAppSurface({
-        loadStore: () => appStore ??= openAppSurfaceStore(statePath), canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
+        loadStore, canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
         readCorpusSection: uplink?.readCorpusSection.bind(uplink),
       }),
       localSignIns: {
@@ -2968,8 +2971,15 @@ async function composeStartedSidecar(
   }, error => { if (!holdStopping.signal.aborted) throw error; });
   void opened.catch(diagnostics);
   let closePromise: Promise<void> | undefined;
+  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   return {
     address: sidecar.address,
+    async openAppAgentRelay() {
+      if (uplink === undefined || shuttingDown) return undefined;
+      return appAgent ??= loadStore()
+        .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
+        .catch(error => { appAgent = undefined; throw error; });
+    },
     connectorUplink: uplink,
     bulkMoves,
     pendingJoins,
@@ -3027,7 +3037,6 @@ async function composeStartedSidecar(
         await provenBuilds?.stop();
         stopActionsPoll()?.();
         await sidecar.close().finally(async () => {
-          await closeAppStore();
           // A map read under way needs the names in Tracked work's store.
           await repositoryMaps?.stop();
           await trackedWork.stop();
@@ -3035,6 +3044,7 @@ async function composeStartedSidecar(
           removeGatewayKeyReadiness()?.();
           const startsStopped = onboardingStarts?.stop();
           await uplink?.close();
+          await appAgent?.catch(diagnostics); await closeAppStore();
           // Before the start store closes, or a start cut off here could not record how far it came.
           await startsStopped;
           router.close();

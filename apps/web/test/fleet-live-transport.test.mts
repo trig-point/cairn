@@ -39,6 +39,7 @@ import {
   USAGE_REQUEST_DEADLINE_MS,
   type AgentSpawnedMessage,
   type FleetHealthSnapshotMessage,
+  type ResetNewsStatus,
   type UsageSnapshot,
 } from "@cairn/contract";
 import { LiveFleetSource } from "../src/shared/fleet/liveSource.ts";
@@ -612,12 +613,13 @@ const noSources: UsageSnapshot["providers"] = {
   claude: { status: "unconfigured" }, codex: { status: "unconfigured" },
 };
 
-function usageReply(harness: FleetHelloHarness, nextFreshnessInMs: number | null): string {
+function usageReply(harness: FleetHelloHarness, nextFreshnessInMs: number | null, resetNews?: ResetNewsStatus): string {
   const request = JSON.parse(harness.sentPayloads.at(-1)!) as { type: string; requestId: string; version: number };
-  assert.deepEqual(request, { type: "usage.get", requestId: request.requestId, version: 2 });
+  assert.deepEqual(request, { type: "usage.get", requestId: request.requestId, version: 2, resetNews: true, museResetNews: true });
   assert.match(request.requestId, /^web-usage-/u);
   const snapshot: UsageSnapshot = {
     version: 2, evaluatedAt: usageObservedAt, nextFreshnessInMs,
+    ...(resetNews === undefined ? {} : { resetNews }),
     providers: nextFreshnessInMs === null ? noSources : {
       claude: { status: "fresh", observedAt: usageObservedAt, accounts: [{
         provider: "claude", displayLabel: "Work", observedAt: usageObservedAt, accountState: "active",
@@ -698,6 +700,103 @@ void test("the balancers' machines reach the page with the snapshot, and a reply
   usage.refresh();
   callbacks.onMessage({ data: usageReply(harness, null) } as MessageEvent);
   assert.deepEqual(usage.read(), { kind: "ready", providers: noSources });
+});
+
+void test("reset news reaches the reading, and a reply without it leaves no key", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const harness = createFleetHelloHarness();
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  context.after(usage.activate());
+  const resetNews: ResetNewsStatus = { si: "read", when: "read", announced: ["codex"] };
+  callbacks.onMessage({ data: usageReply(harness, null, resetNews) } as MessageEvent);
+  assert.deepEqual(usage.read(), { kind: "ready", providers: noSources, resetNews });
+  usage.refresh();
+  callbacks.onMessage({ data: usageReply(harness, null) } as MessageEvent);
+  const reading = usage.read();
+  assert.deepEqual(reading, { kind: "ready", providers: noSources });
+  assert.equal("resetNews" in reading, false);
+});
+
+void test("reset news stays on the reading after the freshness cutoff", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const harness = createFleetHelloHarness();
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  context.after(usage.activate());
+  const balancers = { claude: {} };
+  const resetNews: ResetNewsStatus = { si: "read", when: "read", announced: ["codex"] };
+  const reply = { ...JSON.parse(usageReply(harness, 60_000, resetNews)) as object, balancers };
+  callbacks.onMessage({ data: JSON.stringify(reply) } as MessageEvent);
+  context.mock.timers.setTime(15 * 60_000);
+  usage.refresh();
+  const current = usage.read();
+  assert.ok(current.kind === "ready");
+  assert.equal(current.providers.claude.status, "unavailable");
+  assert.deepEqual(current.balancers, balancers);
+  assert.deepEqual(current.resetNews, resetNews);
+});
+
+void test("an already-expired snapshot still carries its reset news", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  const harness = createFleetHelloHarness(() => now);
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  const release = usage.activate();
+  const resetNews: ResetNewsStatus = { si: "unread", when: "read", announced: ["gemini"] };
+  const reply = usageReply(harness, 100, resetNews);
+  now = 500;
+  callbacks.onMessage({ data: reply } as MessageEvent);
+  assert.deepEqual(usage.read(), { kind: "ready", providers: {
+    claude: { status: "unavailable", reason: "stale", lastObservedAt: usageObservedAt }, codex: noSources.codex,
+  }, resetNews });
+  release();
+});
+
+void test("an already-expired refresh applies the new reset news to a ready reading", (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  const harness = createFleetHelloHarness(() => now);
+  openFleetHello(harness);
+  acknowledgeFleetHello(harness);
+  const { usage, callbacks } = harness.bridge;
+  const release = usage.activate();
+  const announced: ResetNewsStatus = { si: "read", when: "read", announced: ["codex"] };
+  const updated: ResetNewsStatus = { si: "unread", when: "read", announced: ["gemini"] };
+  callbacks.onMessage({ data: usageReply(harness, 60_000, announced) } as MessageEvent);
+  const first = usage.read();
+  assert.ok(first.kind === "ready");
+  assert.deepEqual(first.resetNews, announced);
+
+  now = 1_000;
+  usage.refresh();
+  const updatedReply = usageReply(harness, 20, updated);
+  now = 2_000;
+  callbacks.onMessage({ data: updatedReply } as MessageEvent);
+  const afterUpdate = usage.read();
+  assert.ok(afterUpdate.kind === "ready");
+  assert.deepEqual(afterUpdate.resetNews, updated);
+  assert.equal(afterUpdate.providers.claude.status, "fresh");
+
+  usage.refresh();
+  const sameReply = usageReply(harness, 20, updated);
+  now = 3_000;
+  callbacks.onMessage({ data: sameReply } as MessageEvent);
+  assert.equal(usage.read(), afterUpdate);
+
+  usage.refresh();
+  const clearedReply = usageReply(harness, 20);
+  now = 4_000;
+  callbacks.onMessage({ data: clearedReply } as MessageEvent);
+  const cleared = usage.read();
+  assert.ok(cleared.kind === "ready");
+  assert.equal("resetNews" in cleared, false);
+  assert.equal(cleared.providers.claude.status, "fresh");
+  release();
 });
 
 void test("readings read as old after the computer slept, and what is installed stays", (context) => {

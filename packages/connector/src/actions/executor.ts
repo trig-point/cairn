@@ -1,3 +1,5 @@
+import { APP_AGENT_ACTIONS, type AppAgentRequest, type AppAgentResult } from "@cairn/contract/fleet";
+import type { createAppAgentRelay } from "../app-agent/relay.ts";
 import { inspectAgentEnvironment } from "@cairn/agent-environment";
 import { GATEWAYS_MOVING } from "@cairn/contract/fleet";
 import type { LivePermissionModeReader } from "../live-permission-mode.ts";
@@ -472,6 +474,7 @@ export type ActionExecutorOptions = Readonly<{
   corpusInbox?: CorpusInboxPort;
   corpusApproval?: CorpusApprovalPort;
   corpusApprovalVerifier?: AccessTokenVerifier;
+  appAgent?: ReturnType<typeof createAppAgentRelay> | undefined;
   supportedActions?: readonly UplinkActionName[];
   startAttempts?: StartAttempts;
   laneCopies?: LaneCopies;
@@ -716,6 +719,7 @@ type PendingAction = {
 };
 
 type ActionResult =
+  | AppAgentResult
   | AgentSettingsReadResult
   | AgentSwitchActionResult
   | AgentPaidModelReadResult
@@ -1189,6 +1193,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "gateway.key.issue": new Map(),
   "gateway.key.store": new Map(),
   "gateway.keys.reconcile": new Map(),
+  "app-agent.turn.start": new Map(), "app-agent.tool.result": new Map(), "app-agent.question.answer": new Map(),
+  "app-agent.stop": new Map(), "app-agent.purge": new Map(),
   // It reads codex-lb over loopback; nothing reaches the daemon.
   "balancer.accounts": new Map(),
   "balancer.gatewayEndpoints": new Map(),
@@ -1199,6 +1205,8 @@ const DAEMON_NO_EFFECT_REFUSALS: Readonly<
   "terminal.run": new Map([["pane_not_found", "not-found"]]),
   "terminal.run.read": new Map([["pane_not_found", "not-found"]]),
 };
+const isAppAgentAction = (request: ConnectorActionRequestFrame): request is ConnectorActionRequestFrame & AppAgentRequest =>
+  APP_AGENT_ACTIONS.some(action => action === request.action);
 const PANE_FOLDER_MILLISECONDS = 2_000;
 const INBOX_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["corpus.inbox", "corpus.promote", "corpus.discard"]);
 const TRANSCRIPT_ACTIONS: ReadonlySet<UplinkActionName> = new Set(["transcript.read", "transcript.item.read"]);
@@ -1377,6 +1385,7 @@ export class ActionExecutor {
   private readonly maxOutstandingActions: number;
   private readonly isCurrentLink: (link: ActionControlLink) => boolean;
   private fence: ActionExecutorOptions["fence"];
+  private readonly appAgent: ActionExecutorOptions["appAgent"];
   private readonly supportedActions: ReadonlySet<UplinkActionName>;
   private readonly commandShell: readonly string[] | undefined;
   private readonly platform: NodeJS.Platform;
@@ -1526,9 +1535,10 @@ export class ActionExecutor {
     this.startAttempts = options.startAttempts;
     this.laneCopies = options.laneCopies;
     this.commandShell = "commandShell" in options ? options.commandShell : commandShell(options.platform ?? process.platform);
+    this.appAgent = options.appAgent;
     this.supportedActions = new Set(
       (options.supportedActions ?? UPLINK_ACTION_NAMES).filter((actionName) =>
-        (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
+        (this.appAgent !== undefined || !APP_AGENT_ACTIONS.some(action => action === actionName)) && (actionName !== "review-round.checkpoint" || this.reviewRoundCheckpoint !== undefined)
         && (actionName !== "review-round.write" || (this.reviewRoundWrite !== undefined && (options.platform ?? process.platform) !== "win32"))
         && (!["agent.start.attempt", "bulk-move.hold"].includes(actionName) || this.startAttempts !== undefined)
         && (!["lane.copy", "lane.copies"].includes(actionName) || this.laneCopies !== undefined)
@@ -1612,7 +1622,7 @@ export class ActionExecutor {
       this.onDiagnostic("directory.list not advertised: connector.paths.spawnRoot is unset");
     }
     return [...this.supportedActions].filter(
-      (actionName) => actionName !== "terminal.open" && actionName !== "terminal.list" && actionName !== "terminal.close"
+      (actionName) => !APP_AGENT_ACTIONS.some(action => action === actionName) && actionName !== "terminal.open" && actionName !== "terminal.list" && actionName !== "terminal.close"
         && actionName !== "terminal.run" && actionName !== "terminal.run.read"
         && actionName !== "agent.rename" && actionName !== "agent.parent.set" && actionName !== "agent.ticket.set" && actionName !== "agent.start.attempt"
         && actionName !== "bulk-move.hold" && actionName !== "review-round.write" && actionName !== "review-round.checkpoint"
@@ -2056,6 +2066,7 @@ export class ActionExecutor {
   }
 
   private async execute(entry: PendingAction): Promise<ActionResult> {
+    if (isAppAgentAction(entry.request)) return this.executeAppAgent(entry.request, entry);
     switch (entry.request.action) {
       case "bulk-move.hold":
         return await this.executeBulkMoveHold(entry, entry.request.payload.operationId);
@@ -2184,6 +2195,15 @@ export class ActionExecutor {
       }
     }
     throw new ActionRefusalError("unsupported-action", "Action is not supported");
+  }
+
+  private executeAppAgent(request: AppAgentRequest, entry: PendingAction) {
+    if (this.appAgent === undefined) throw new ActionRefusalError("unsupported-action", "App agents unavailable");
+    return this.appAgent.execute(request, entry.link, entry.abort.signal, () => {
+      const admission = this.admit(entry);
+      if (admission.kind !== "ok") throw new ActionRefusalError(refusalCodeForAdmission(admission.kind), "App agent action refused");
+      entry.sent = true;
+    });
   }
 
   private async executeProviderKeys(stores: BalancerKeys, request: ProviderKeysRequest, entry: PendingAction): Promise<ActionResult> {
