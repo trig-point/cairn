@@ -2834,13 +2834,13 @@ async function composeStartedSidecar(
     updates.close();
     await transportReports.close();
     stopDirectorRoleGuide();
-    asks.close();
     senderIdentity.close();
     terminalRecord.close();
     // A map read under way needs the names in Tracked work's store.
     openPullsLoop?.stop();
     await repositoryMaps?.stop();
     await trackedWork.stop();
+    asks.close();
     await uplink?.close();
     router.close();
     controller.close();
@@ -2944,6 +2944,7 @@ async function composeStartedSidecar(
         holdStopping.abort(); await opened.catch(diagnostics);
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
+        const decisionReadingsStopped = decisionCompliance.stop();
         openPullsLoop?.stop();
         lookupsStopping.abort();
         laneAutoClose?.close();
@@ -2976,6 +2977,7 @@ async function composeStartedSidecar(
         updates.close();
         await transportReports.close();
         stopDirectorRoleGuide();
+        await decisionReadingsStopped;
         asks.close();
         senderIdentity.close();
         terminalRecord.close();

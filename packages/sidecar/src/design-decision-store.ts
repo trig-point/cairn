@@ -55,10 +55,10 @@ function inForce(db: DatabaseSync, order: "id" | "written"): CheckedDesignDecisi
   return rows.map(row => {
     const decision = checked(row);
     const { entry, links } = decision;
-    if (row.pivot === null || entry.words.trim() !== "" || entry.receipt.kind !== "ask" ||
+    if (row.pivot === null || comparedQuote(entry.words) !== "" || entry.receipt.kind !== "ask" ||
         entry.receipt.id !== links?.question || entry.chose !== DESIGN_DECISION_CHANGE) return decision;
     const { answer, pivot, proposal } = JSON.parse(String(row.pivot)) as PivotRecord;
-    if (answer?.saved !== entry.id || answer.choice !== entry.chose || answer.words.trim() !== "" ||
+    if (answer?.saved !== entry.id || answer.choice !== entry.chose || comparedQuote(answer.words) !== "" ||
         pivot.decisionId !== links.replaces || pivot.change?.covers !== entry.covers ||
         pivot.change.proof !== entry.proof || proposal !== entry.proposal) return decision;
     return { ...decision, replacement: pivot.basis.kind === "evidence" ? pivot.basis.instead : pivot.basis.words };

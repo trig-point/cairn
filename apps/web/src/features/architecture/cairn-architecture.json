@@ -842,10 +842,6 @@
       "parent": "sidecar",
       "pointers": [
         {
-          "path": "packages/sidecar/src/design-decision-compliance.ts",
-          "symbol": "export function designDecisionCompliance("
-        },
-        {
           "path": "packages/sidecar/src/tracked-work-refresh.ts",
           "symbol": "export class TrackedWorkRefresher {"
         },

@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { DESIGN_DECISION_READINGS_SUFFIX } from "@cairn/contract/host-state-list";
 import { test } from "node:test";
 import { repairSeats } from "@cairn/connector/review-seat-login";
 import { designDecisionCompliance } from "../src/design-decision-compliance.ts";
 import { designDecisionReadings, type CachedReading } from "../src/design-decision-readings-store.ts";
 import type { CheckedDesignDecision } from "../src/design-decision-store.ts";
-
 const line = "Route Muse  through the direct API";
 const secondLine = "Use the alternate direct endpoint";
 const ticket = { connectionId: "linear", issueId: "issue", updatedAt: "version-one", title: "Update Muse", description: `${line}\r\n${secondLine}` };
@@ -39,8 +40,7 @@ function fixture() {
   return { state, options, reader, calls, records, read: () => reader.read(ticket, signal) };
 }
 void test("two models corroborate a single physical line and cache it without the receipt verdict", async context => {
-  const { state, options, calls } = fixture();
-  const folder = mkdtempSync(join(tmpdir(), "decision-readings-"));
+  const { state, options, calls } = fixture(), folder = mkdtempSync(join(tmpdir(), "decision-readings-"));
   context.after(() => rmSync(folder, { recursive: true, force: true }));
   const cache = designDecisionReadings(join(folder, "host"), error => assert.fail(String(error)));
   const { read } = designDecisionCompliance({ ...options, cache });
@@ -52,9 +52,13 @@ void test("two models corroborate a single physical line and cache it without th
   state.rows = [{ ...decision, check: { result: "unreadable" } }];
   assert.equal((await read(ticket, signal)).findings?.[0]?.holds, false);
   assert.equal(calls.length, 2);
+  const db = new DatabaseSync(join(folder, "host") + DESIGN_DECISION_READINGS_SUFFIX);
+  db.exec("UPDATE readings SET record = json_set(record, '$.findings[0].decisionId', 'other')");
+  db.close();
+  assert.deepEqual([(await read(ticket, signal)).findings?.[0]?.decisionId, calls.length], [decision.entry.id, 4]);
 });
 void test("absent and degenerate quotes are not clear, and disagreement is cached", async () => {
-  for (const quote of ["missing line entirely", "API", "", "Muse\nthrough"]) {
+  for (const quote of ["missing line entirely", "through the direct API", "API", "", "Muse\nthrough"]) {
     const { state, read, calls } = fixture();
     state.vote = () => ({ verdict: "against", quote });
     assert.equal((await read()).findings?.[0]?.kind, "not-clear");
@@ -62,46 +66,48 @@ void test("absent and degenerate quotes are not clear, and disagreement is cache
   }
   const { state, read, calls } = fixture();
   state.vote = model => ({ verdict: "against", quote: model === anthropic.model ? line : secondLine });
-  assert.equal((await read()).findings?.[0]?.kind, "not-sure");
-  assert.equal((await read()).findings?.[0]?.kind, "not-sure");
-  assert.equal(calls.length, 2);
+  assert.deepEqual([(await read()).findings?.[0]?.kind, (await read()).findings?.[0]?.kind, calls.length], ["not-sure", "not-sure", 2]);
 });
 void test("unread snapshots, unread text, invalid verdicts and model failures leave no cached success", async () => {
   const { state, reader, read, calls, records } = fixture();
-  state.unreadable = true;
-  assert.equal((await read()).kind, "not-read");
-  state.unreadable = false;
+  state.unreadable = true; assert.equal((await read()).kind, "not-read"); state.unreadable = false;
   assert.equal((await reader.read({ ...ticket, description: undefined }, signal)).kind, "not-read");
+  assert.equal((await reader.read({ ...ticket, title: ["ghp", "a".repeat(36)].join("_") }, signal)).kind, "not-read");
   assert.equal(calls.length, 0);
-  state.vote = () => ({ decisionId: "unknown", verdict: "against", quote: line });
-  assert.equal((await read()).kind, "not-read");
+  state.vote = () => ({ decisionId: "unknown", verdict: "against", quote: line }); assert.equal((await read()).kind, "not-read");
   state.vote = () => { throw new Error("seat failed"); };
-  assert.equal((await read()).kind, "not-read");
-  assert.equal(records.size, 0);
+  assert.deepEqual([(await read()).kind, records.size], ["not-read", 0]);
   state.rows = [];
   assert.deepEqual(await read(), { kind: "clear", findings: [] });
   assert.equal(calls.length, 2);
 });
-
 void test("the flight survives the first caller's abort and another caller shares its work", async () => {
   const { state, reader, read, calls } = fixture();
   state.seats.push(repairSeats.find(seat => seat.kind === "gemini")!);
-  const begun = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<unknown>();
+  const begun = Promise.withResolvers<void>(), answer = Promise.withResolvers<unknown>();
   state.vote = () => { begun.resolve(); return answer.promise; };
-  const caller = new AbortController();
-  const first = reader.read(ticket, caller.signal);
-  await begun.promise;
-  const second = read();
+  const caller = new AbortController(), first = reader.read(ticket, caller.signal);
+  await begun.promise; const second = read();
   const independent = reader.read(ticket, signal, [openai.model]);
   caller.abort();
   assert.equal((await first).kind, "not-read");
   answer.resolve({ verdict: "against", quote: line });
-  assert.equal((await second).kind, "against");
-  assert.equal((await independent).kind, "against");
-  assert.equal(calls.length, 4);
+  assert.deepEqual([(await second).kind, (await independent).kind, calls.length], ["against", "against", 4]);
+  const stopped = Promise.withResolvers<void>(), drain = Promise.withResolvers<void>();
+  const host = designDecisionCompliance({ ...fixture().options, platform: "win32",
+    async run({ signal: seatSignal, preparationGate, deadline }) {
+      assert.equal(preparationGate.windowsPreparation?.deadline, deadline);
+      await new Promise<void>(resolve => seatSignal.addEventListener("abort", resolve, { once: true }));
+      stopped.resolve(); await drain.promise;
+      throw new Error("Seat stopped");
+    },
+  });
+  const running = host.read(ticket, signal); await Promise.resolve();
+  let closed = false;
+  const closing = host.stop().then(() => { closed = true; });
+  await stopped.promise; assert.equal(closed, false);
+  drain.resolve(); await closing; assert.equal((await running).kind, "not-read");
 });
-
 void test("one snapshot change is retried and a second change discards all stale findings", async () => {
   for (const changes of [1, 2]) {
     const { state, read, calls, records } = fixture();
@@ -116,7 +122,6 @@ void test("one snapshot change is retried and a second change discards all stale
     assert.equal(records.size, changes === 1 ? 1 : 0);
   }
 });
-
 void test("cache use depends on both versions, author exclusions and the installation's companies", async () => {
   const { state, options, read, calls, reader } = fixture();
   state.seats = repairSeats.filter(seat => seat.kind === "codex");
@@ -125,29 +130,25 @@ void test("cache use depends on both versions, author exclusions and the install
   assert.equal((await reader.read(ticket, signal, [`openai/${openai.model}-fast`])).kind, "not-read");
   assert.equal((await designDecisionCompliance({ ...options, version: { prompt: 2, reader: 1 } }).read(ticket, signal)).kind, "against");
   assert.equal((await designDecisionCompliance({ ...options, version: { prompt: 2, reader: 2 } }).read(ticket, signal)).kind, "against");
-  state.multiple = true;
-  assert.equal((await read()).kind, "not-read");
+  state.multiple = true; assert.equal((await read()).kind, "not-read");
   state.seats = [openai];
   state.multiple = false;
   assert.equal((await read()).kind, "not-read");
   assert.equal(calls.length, 6);
 });
-
 void test("a click-only answer can hold only when bound to the replacement", async () => {
   const { state, read, calls } = fixture();
   const click = { ...decision, entry: { ...decision.entry, words: "", proposal: "Unapproved rationale" } };
-  state.rows = [click];
-  assert.equal((await read()).findings?.[0]?.kind, "not-clear");
+  state.rows = [click]; assert.equal((await read()).findings?.[0]?.kind, "not-clear");
   state.rows = [{ ...click, replacement: "Use the proxy", entry: { ...click.entry, id: "bound" } }];
   assert.equal((await read()).kind, "against");
-  assert.ok(calls[1]?.prompt.includes("Use the proxy"));
-  assert.ok(!calls[1]?.prompt.includes("Unapproved rationale"));
+  assert.match(calls[1]!.prompt, /Use the proxy/u); assert.doesNotMatch(calls[1]!.prompt, /Unapproved rationale/u);
+  state.rows = [{ ...state.rows[0]!, replacement: "Use the new proxy" }];
+  await read(); assert.match(calls[3]!.prompt, /Use the new proxy/u);
 });
-
 void test("an unread batch keeps another batch's corroborated stop and cannot be cached", async () => {
   const { state, read, records } = fixture();
-  const big = "x".repeat(70_000);
-  state.rows = ["first", "second"].map(id => ({ ...decision, entry: { ...decision.entry, id, proposal: big } }));
+  state.rows = ["first", "second"].map(id => ({ ...decision, entry: { ...decision.entry, id, proposal: "x".repeat(70_000) } }));
   state.vote = (_model, id) => {
     if (id === "second") throw new Error("second batch unread");
     return { verdict: "against", quote: line };
@@ -157,16 +158,14 @@ void test("an unread batch keeps another batch's corroborated stop and cannot be
   assert.deepEqual(result.findings?.map(finding => [finding.decisionId, finding.holds]), [["first", true]]);
   assert.equal(records.size, 0);
 });
-
 void test("background pre-reads skip unchanged timestamps and reread when decisions change", async () => {
-  const { state, reader, calls } = fixture();
+  const { state, options, calls } = fixture();
+  const { preRead } = designDecisionCompliance({ ...options, now: () => 0 });
+  const newer = { ...ticket, updatedAt: "2026-12-30T00:00:01Z" };
   let fetches = 0;
-  const warm = () => reader.preRead([ticket], () => { fetches += 1; return Promise.resolve(ticket); }, signal);
-  await warm();
-  await warm();
-  assert.equal(fetches, 1);
+  const warm = (ref = newer) => preRead([ref], () => Promise.resolve(++fetches === 1 ? undefined : newer), signal);
+  await warm(); await warm(); assert.equal(fetches, 1);
   state.rows = [{ ...decision, entry: { ...decision.entry, words: "Updated decision" } }];
-  await warm();
-  assert.equal(fetches, 2);
-  assert.equal(calls.length, 4);
+  await warm(); await warm({ ...newer, updatedAt: "2026-12-30T00:00:00Z" });
+  assert.deepEqual([fetches, calls.length], [2, 2]);
 });

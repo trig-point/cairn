@@ -117,6 +117,7 @@ const refusedLinks = (ids: readonly string[], failure: string, readAt: string): 
 const describeCost = ({ requests, points }: ReadCost): string => `${requests} requests, ${points === null ? "points unknown" : `${points} points`}`;
 
 /** The in-flight key of a connection's outside ticket read; never equal to an item ID. */
+const decisionRead = (connectionId: string) => `decision-ticket:${connectionId}`;
 const outsideRead = (connectionId: string): string => `outside-tickets:${connectionId}`;
 const requiredChecksRead = (connectionId: string): string => `required-checks:${connectionId}`;
 const requirementsRead = (connectionId: string): string => `ticket-requirements:${connectionId}`;
@@ -345,7 +346,7 @@ export class TrackedWorkRefresher {
     const tickets = this.#ticketReads?.forget(connectionId);
     const webhook = this.#webhooks?.forget(connectionId);
     const held = this.#store.listItems().filter((item) => item.projectRef.connectionId === connectionId).map((item) => item.itemId);
-    const reads = [...held, outsideRead(connectionId), requirementsRead(connectionId), requiredChecksRead(connectionId)].flatMap((key) => {
+    const reads = [...held, decisionRead(connectionId), outsideRead(connectionId), requirementsRead(connectionId), requiredChecksRead(connectionId)].flatMap((key) => {
       this.#cancels.get(key)?.abort();
       const running = this.#inFlight.get(key);
       return running === undefined ? [] : [running.done];
@@ -476,7 +477,7 @@ export class TrackedWorkRefresher {
     this.#shutdown.abort();
     for (const cancel of [...this.#timers.values(), this.#sweepCancel, this.#wakeCancel, this.#tickCancel, ...this.#ownReadCancels.values()]) cancel?.();
     this.#timers.clear();
-    await this.idle();
+    await Promise.all([this.idle(), this.#decisionCompliance?.stop()]);
   }
 
   #arm(connectionId: string, intervalMs: number): void {
@@ -630,27 +631,31 @@ export class TrackedWorkRefresher {
   #warmDecisionReadings(): void {
     if (!this.#decisionCompliance || this.#shutdown.signal.aborted) return;
     const ready = this.readyTickets();
-    const items = this.#store.listItems();
     const available = (id: string) => !this.#held.has(id) && !this.#passing.has(id);
-    const members = items.filter(({ projectRef }) => available(projectRef.connectionId)).flatMap(({ projectRef }) =>
+    const members = this.#store.listItems().filter(({ projectRef }) => available(projectRef.connectionId)).flatMap(({ projectRef }) =>
       presentMembers(this.#store.readObservation(projectRef, { role: "membership" }))
         .filter(({ issueRef, category }) => category === "started" || ready.has(refKey(issueRef)))
         .map(({ issueRef, sourceChangedAt }) => ({ issueRef, updatedAt: sourceChangedAt })));
     const outside = this.#registry.connections().flatMap(([connectionId]) => available(connectionId)
-      ? [...this.#store.outsideTickets(connectionId).values()].flatMap(({ answer }) => answer?.ticket?.updatedAt === undefined ? [] : [{
-        issueRef: { connectionId, externalId: answer.ticket.issueId }, updatedAt: answer.ticket.updatedAt,
-      }]) : []);
+      ? [...this.#store.outsideTickets(connectionId).values()].flatMap(({ answer }) => {
+        const ticket = answer?.ticket;
+        return ticket?.updatedAt === undefined || ticket.category === "completed" || ticket.category === "canceled" ? []
+          : [{ issueRef: { connectionId, externalId: ticket.issueId }, updatedAt: ticket.updatedAt }];
+      }) : []);
     const candidates = new Map([...outside, ...members].map(({ issueRef, updatedAt }) =>
       [refKey(issueRef), { connectionId: issueRef.connectionId, issueId: issueRef.externalId, updatedAt }]));
-    const signal = this.#shutdown.signal;
     this.#spawn(this.#decisionCompliance.preRead([...candidates.values()], async ({ connectionId, issueId }) => {
       const driver = this.#driverOf(connectionId);
       if (!available(connectionId) || driver === undefined || !readsTickets(driver)) return undefined;
-      const result = await driver.readTicket(issueId, signal, "text");
-      return result.kind === "read" && result.issueId === issueId && driver === this.#driverOf(connectionId) && !this.#held.has(connectionId)
-        ? { connectionId, issueId, title: result.ticket.title, updatedAt: result.ticket.updatedAt, description: result.description }
-        : undefined;
-    }, signal));
+      let text: Parameters<ReturnType<typeof designDecisionCompliance>["read"]>[0] | undefined;
+      await this.#track(decisionRead(connectionId), true, async (readSignal) => {
+        const result = await driver.readTicket(issueId, readSignal, "text");
+        if (result.kind === "read" && result.issueId === issueId && !readSignal.aborted && driver === this.#driverOf(connectionId)) {
+          text = { connectionId, issueId, title: result.ticket.title, updatedAt: result.ticket.updatedAt, description: result.description };
+        }
+      });
+      return text;
+    }, this.#shutdown.signal));
   }
 
   /** One round of notices over all projects; only a sweep starts it. */
