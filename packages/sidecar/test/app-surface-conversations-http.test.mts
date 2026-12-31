@@ -5,6 +5,7 @@ import { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS as schemas } from "@cairn/contract/app-surface";
@@ -280,12 +281,13 @@ await withSharedPowerShell(async () => {
     const call = await world.start(undefined, undefined, false, false, true), chat = await createChat(call), turns = chat + "/turns";
     const body = { ...request, images: [jpeg] }, header = "x-test-photo-upload";
     const reads = new Map<string, { started: () => void; closed: () => void }>();
-    const iterator = IncomingMessage.prototype.iterator;
-    context.mock.method(IncomingMessage.prototype, "iterator", function (this: IncomingMessage, options: Parameters<typeof iterator>[0]) {
+    context.mock.method(IncomingMessage.prototype, "iterator", function (
+      this: IncomingMessage, options: Parameters<IncomingMessage["iterator"]>[0],
+    ) {
       const marker = this.headers[header];
       const read = typeof marker === "string" ? reads.get(marker) : undefined;
       if (read !== undefined) { this.once("close", read.closed); read.started(); }
-      return iterator.call(this, options);
+      return Readable.prototype.iterator.call(this, options);
     });
     async function hold(marker: string) {
       const started = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>(), abort = new AbortController();
