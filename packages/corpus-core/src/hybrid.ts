@@ -65,10 +65,10 @@ export function getLastVecBuildStats(): VecBuildStats | null {
 /** Build-or-reuse the dense index for a Corpus (the build promise is cached, so
  *  concurrent callers in one turn share a single embed pass). Returns null when
  *  the dense layer is disabled or the embedder is unavailable. */
-export function getVecIndex(corpus: Corpus): Promise<VecIndex | null> {
+export function getVecIndex(corpus: Corpus, audience: "global" | "section" = "global"): Promise<VecIndex | null> {
 	let p = indexCache.get(corpus.bodies);
 	if (!p) {
-		p = buildVecIndex(corpus);
+		p = buildVecIndex(corpus, audience);
 		indexCache.set(corpus.bodies, p);
 		const pending = p;
 		void pending.catch(() => {
@@ -78,7 +78,7 @@ export function getVecIndex(corpus: Corpus): Promise<VecIndex | null> {
 	return p;
 }
 
-async function buildVecIndex(corpus: Corpus): Promise<VecIndex | null> {
+async function buildVecIndex(corpus: Corpus, audience: "global" | "section"): Promise<VecIndex | null> {
 	if (!denseEnabled()) return null;
 
 	// One whole-doc passage per doc (search uses whole-doc dense: measured
@@ -102,7 +102,7 @@ async function buildVecIndex(corpus: Corpus): Promise<VecIndex | null> {
 
 	// Reuse cached vectors; embed only distinct missing chunk texts.
 	const distinct = [...new Set(hashes)];
-	const cached = getCachedVectors(distinct);
+	const cached = audience === "global" ? getCachedVectors(distinct) : new Map<string, Float32Array>();
 	const missing = distinct.filter((h) => !cached.has(h));
 	if (missing.length > 0) {
 		const hashToText = new Map<string, string>();
@@ -115,9 +115,11 @@ async function buildVecIndex(corpus: Corpus): Promise<VecIndex | null> {
 			cached.set(missing[i], vecs[i]);
 			toPut.push({hash: missing[i], vec: vecs[i]});
 		}
-		putVectors(toPut);
+		if (audience === "global") putVectors(toPut);
 	}
-	lastBuildStats = {distinctChunks: distinct.length, cacheHits: distinct.length - missing.length, misses: missing.length};
+	if (audience === "global") {
+		lastBuildStats = {distinctChunks: distinct.length, cacheHits: distinct.length - missing.length, misses: missing.length};
+	}
 
 	const chunks: ChunkRec[] = [];
 	for (let i = 0; i < embedTexts.length; i++) {

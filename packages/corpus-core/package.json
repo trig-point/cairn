@@ -36,6 +36,10 @@
       "types": "./dist/read-path.d.ts",
       "import": "./dist/read-path.js"
     },
+    "./section-scope": {
+      "types": "./dist/section-port.d.ts",
+      "import": "./dist/section-scope.js"
+    },
     "./snapshot/current-pointer": {
       "types": "./dist/snapshot/current-pointer.d.mts",
       "import": "./dist/snapshot/current-pointer.js"
