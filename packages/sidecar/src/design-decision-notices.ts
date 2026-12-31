@@ -61,6 +61,11 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
       receipts.delete(key);
     }
   }
+  function prune(db: ReturnType<typeof openWalStore>, active: Set<string>) {
+    db.prepare("DELETE FROM notices WHERE decision_id NOT IN (SELECT value FROM json_each(?))").run(JSON.stringify([...active]));
+    for (const [key, receipt] of receipts) if (!active.has(receipt.id)) receipts.delete(key);
+    for (const [key, attempt] of pending) if (!active.has(attempt.id)) pending.delete(key);
+  }
   function send(id: string, hash: string, signal: AbortSignal) {
     const key = JSON.stringify([id, hash]), attempt = { id };
     function finish(outcome: ReportOutcome) {
@@ -102,11 +107,7 @@ export function designDecisionNotices({ statePath, decisions, director, reports,
       if (current.kind !== "read") { wanted.clear(); return; }
       const compared = new Map(first.decisions.map(({ entry }) => [entry.id, ticketsHash(entry.tickets)]));
       withStore(db => {
-        const active = new Set(current.decisions.map(({ entry }) => entry.id));
-        db.prepare("DELETE FROM notices WHERE decision_id NOT IN (SELECT value FROM json_each(?))")
-          .run(JSON.stringify([...active]));
-        for (const [key, receipt] of receipts) if (!active.has(receipt.id)) receipts.delete(key);
-        for (const [key, attempt] of pending) if (!active.has(attempt.id)) pending.delete(key);
+        prune(db, new Set(current.decisions.map(({ entry }) => entry.id)));
         save(db);
         for (const { entry: { id, tickets } } of current.decisions) {
           if (tickets.length === 0) continue;
