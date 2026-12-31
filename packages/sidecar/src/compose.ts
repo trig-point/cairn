@@ -2618,18 +2618,7 @@ async function composeStartedSidecar(
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     diagnostics });
   consumer.setCompactPresses((nodeId, sessionId) => compactPresses.view(nodeId, sessionId));
-  const offers = () => (uplink?.controlNodeIds() ?? []).flatMap(nodeId => {
-    const report = uplink?.launchModelsFor(nodeId);
-    return report === undefined ? [] : [report];
-  });
-  const settingsDirectory = options.laneTemplatesPath === undefined ? undefined : dirname(options.laneTemplatesPath);
-  const laneModelSettings = settingsDirectory === undefined ? undefined
-    : createLaneModelSettings(join(settingsDirectory, LANE_MODEL_SETTINGS_FILE_NAME), offers, diagnostics);
-  const adapter = config.connector?.yoAdapter;
-  const reviewModelSettings = settingsDirectory === undefined ? undefined
-    : createReviewModelSettings(join(settingsDirectory, REVIEW_MODEL_SETTINGS_FILE_NAME), offers, async () =>
-      adapter === undefined ? undefined : await readReviewGatewayModels(adapter.role === "provider" ? adapter.adapterPort : adapter.listenPort),
-    diagnostics);
+  const { laneModelSettings, reviewModelSettings } = composeModelSettings(options.laneTemplatesPath, config, uplink, diagnostics);
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
@@ -3174,6 +3163,23 @@ async function composeStartedSidecar(
 
 function hostedImageReader(asks: ReturnType<typeof operatorAskDisposition>, sent: SentImageStore | undefined) {
   return async (id: string) => ASK_IMAGE_ID.test(id) ? asks.readImage(id) : await sent?.read(id);
+}
+
+function composeModelSettings(templatesPath: string | undefined, config: CairnConfig,
+  uplink: ConnectorUplinkServer | undefined, diagnostics: (error: unknown) => void) {
+  if (templatesPath === undefined) return {};
+  const settingsDirectory = dirname(templatesPath);
+  const offers = () => (uplink?.controlNodeIds() ?? []).flatMap(nodeId => {
+    const report = uplink?.launchModelsFor(nodeId);
+    return report === undefined ? [] : [report];
+  });
+  const adapter = config.connector?.yoAdapter;
+  return {
+    laneModelSettings: createLaneModelSettings(join(settingsDirectory, LANE_MODEL_SETTINGS_FILE_NAME), offers, diagnostics),
+    reviewModelSettings: createReviewModelSettings(join(settingsDirectory, REVIEW_MODEL_SETTINGS_FILE_NAME), offers, async () =>
+      adapter === undefined ? undefined : await readReviewGatewayModels(adapter.role === "provider" ? adapter.adapterPort : adapter.listenPort),
+    diagnostics),
+  };
 }
 
 function composedSentImages(

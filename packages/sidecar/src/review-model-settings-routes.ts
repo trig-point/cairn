@@ -11,7 +11,8 @@ import { readSettingsJson, replySettings, savesFromPage, verifySettingsOperator 
 
 type Store = ReturnType<typeof createReviewModelSettings>;
 
-export function reviewModelSettingsRoute(store: Store, config: CairnConfig["sidecar"]) {
+export function reviewModelSettingsRoute(store: Store | undefined, config: CairnConfig["sidecar"]) {
+  if (store === undefined) return undefined;
   return (request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): boolean => {
     if (request.url !== REVIEW_MODEL_SETTINGS_PATH) return false;
     const denied = () => replySettings(response, 403, reviewRefusal("denied", "Operator sign-in and an allowed page are required"));

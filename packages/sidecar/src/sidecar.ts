@@ -218,7 +218,7 @@ export async function startSidecar(
   const appSurface = options.appSurface?.(appAccessVerifier(validatedConfig, options.accessKeySet), accessVerifier, validatedConfig.allowedOrigins);
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
-  const reviewModelSettings = options.reviewModelSettings && reviewModelSettingsRoute(options.reviewModelSettings, validatedConfig);
+  const reviewModelSettings = reviewModelSettingsRoute(options.reviewModelSettings, validatedConfig);
   const laneModelSettings = options.laneModelSettings === undefined ? undefined
     : laneModelSettingsRoute(options.laneModelSettings, validatedConfig);
   const providerAccounts = options.providerAccounts === undefined ? undefined
