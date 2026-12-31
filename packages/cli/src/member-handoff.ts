@@ -158,7 +158,7 @@ export async function runMemberHandoff(request: Request): Promise<"committed" | 
   } finally { deadline.cancel(); }
 }
 
-async function handoffLocked(request: Request, answers: SetupAnswers, paths: Paths, signal: AbortSignal) {
+async function handoffLocked(request: Request, answers: Extract<SetupAnswers, { role: "member" }>, paths: Paths, signal: AbortSignal) {
   const problems: string[] = [];
   const journalPath = memberHandoffPath(request.environment);
   const journal = await readMemberHandoffJournal(journalPath);
@@ -253,13 +253,14 @@ type QualifiedPlan = {
   standalonePublisher: DarwinConnectorQualificationRequest["standalonePublisher"];
 };
 
-async function startQualifiedHandoff(request: Request, answers: SetupAnswers, paths: Paths, saved: Saved, signal: AbortSignal, plan: QualifiedPlan) {
+async function startQualifiedHandoff(request: Request, selected: Extract<SetupAnswers, { role: "member" }>, paths: Paths, saved: Saved, signal: AbortSignal, plan: QualifiedPlan) {
   const { config, host, gateway, originalCredential } = plan;
   const destinations = managedPaths(paths, request.environment, saved);
   const previousAnswers = await textAt(destinations[6]!);
   const previous = previousAnswers === undefined ? undefined : parseSetupAnswers(JSON.parse(previousAnswers));
-  need(previous === undefined || isDeepStrictEqual(handoffAnswersIdentity(previous), handoffAnswersIdentity(answers)), "Setup answers changed.");
-  answers = retainGatewayClientPorts(answers, previous);
+  need(previous === undefined || isDeepStrictEqual(handoffAnswersIdentity(previous), handoffAnswersIdentity(selected)), "Setup answers changed.");
+  const answers = retainGatewayClientPorts(selected, previous);
+  need(answers.role === "member", "Connector handoff requires a member.");
   const repositoryRoot = resolve(request.repositoryRoot);
   const nodeProgram = process.execPath;
   const connector = adoptedMemberConfig(config, paths, repositoryRoot, nodeProgram, gateway, host.canonicalCorpusNodeId, answers.gatewayClientPorts).connector!;

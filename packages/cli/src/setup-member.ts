@@ -104,6 +104,7 @@ export function setupMemberSteps(options: {
       const result = await runtime(context).check(requestFor(context.answers), signal);
       if (result.state !== "done-and-ours") return result;
       const { answers } = context;
+      if (answers.role !== "member") throw new Error("Member answers are required.");
       const historyAsked = answers.destination.reviewDataHost !== answers.nodeId;
       const installed = await installedReviewSettings(context.environment);
       if (historyAsked && !installed.reviewHistory) {

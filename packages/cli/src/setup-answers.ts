@@ -3,7 +3,7 @@ import { lstat, open, readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { configSchema, MODEL_BALANCER_IDS, resolveConfigFilePath, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
-import { DEFAULT_GATEWAY_CLIENT_PORTS, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
+import { DEFAULT_GATEWAY_CLIENT_PORTS, hostInstallMode, resolveHostInstallPaths, resolveSetupAnswersPath } from "@cairn/contract/install-config";
 import { writeConfigFileAtomically, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations } from "@cairn/host-service";
 import { requirePrivateFile } from "./corpus-files.ts";
@@ -57,7 +57,7 @@ export async function readSavedSetupAnswers(environment: ConfigEnvironment, plat
  * and Gemini for an answers file that does not name it, since setup did not always ask about Gemini.
  */
 export function followInstalledGateways(answers: SetupAnswers, installed: InstalledGateways | undefined, fromFile: boolean, print: (line: string) => void): SetupAnswers {
-  if (answers.role !== "host" || installed === undefined) return answers;
+  if (answers.role !== "host" || answers.hostMode === "local" || installed === undefined) return answers;
   const named = answers.gatewayKinds;
   const kept = fromFile ? installed.kinds.filter((kind) => kind === "gemini" || named.includes(kind)) : installed.kinds;
   const gatewayKinds = fromFile ? [...new Set([...named, ...kept])] : kept;
@@ -83,6 +83,7 @@ async function installedAnswers(answers: SetupAnswers, environment: ConfigEnviro
   requireSetup(config.success, "Cannot validate installed config.");
   requireSetup(config.data.daemon.nodeId === answers.nodeId, "Node ID cannot change after installation.");
   requireSetup((config.data.sidecar.fleet !== undefined) === (answers.role === "host"), "Machine role cannot change after installation.");
+  requireSetup(answers.role !== "host" || hostInstallMode(config.data) === (answers.hostMode ?? "web-address"), "Host mode cannot change after installation.");
   if (answers.corpus !== undefined) {
     for (const key of ["authoringRoot", "databasePath"] as const) {
       requireSetup(config.data.corpus[key] === undefined || config.data.corpus[key] === answers.corpus[key], "Corpus paths cannot change after installation.");

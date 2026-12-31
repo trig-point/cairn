@@ -2,7 +2,7 @@ import { requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { isReleaseBuild, type ConfigEnvironment } from "@cairn/contract/config";
-import { resolveSetupLockPath } from "@cairn/contract/install-config";
+import { expectedHostCompletion, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { writeConfigFileAtomically, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations, describeLockRefusal, takePrivateRunLock, assertRunLockHeld, type RunLock } from "@cairn/host-service";
 import { readSetupDocument } from "./setup-answers.ts";
@@ -21,9 +21,10 @@ type Context = Pick<SetupContext, "environment" | "platform" | "writeOperations"
 export type PartStamp = () => Entry;
 type SetupPartStamp = () => Entry | Promise<Entry>;
 
-/** Prerequisites gate part invocations only, on an entry being present; its build is for diagnosis. The full check opens the app through the tunnel. */
+/** Prerequisites gate part invocations only, on an entry being present; its build is for diagnosis. */
 type Gated = RunnablePart | "check";
-const NEEDS: Readonly<{ [Part in Gated]: readonly RunnablePart[] }> = { install: [], connect: ["install"], agents: ["install"], check: ["install", "connect", "agents"] };
+const NEEDS: Readonly<{ [Part in RunnablePart]: readonly RunnablePart[] }> = { install: [], connect: ["install"], agents: ["install"] };
+const WEB_SETUP_PARTS = expectedHostCompletion("web-address").requiredSetupParts;
 
 export function setupPartsPath(environment: ConfigEnvironment): string {
   return join(dirname(resolveSetupLockPath(environment)), "setup-parts.json");
@@ -65,8 +66,8 @@ async function writeSetupParts(context: Context, parts: Record, replaceExisting:
   await writeConfigFileAtomically(path, `${JSON.stringify({ version: 1, parts }, null, 2)}\n`, { replaceExisting }, context.writeOperations ?? windows ?? nodeConfigWriteOperations);
 }
 
-export function missingPrerequisite(part: Gated, parts: Record): RunnablePart | undefined {
-  return NEEDS[part].find(needed => parts[needed] === undefined);
+export function missingPrerequisite(part: Gated, parts: Record, requiredSetupParts: readonly RunnablePart[] = WEB_SETUP_PARTS): RunnablePart | undefined {
+  return (part === "check" ? requiredSetupParts : NEEDS[part]).find(needed => parts[needed] === undefined);
 }
 
 /** Clears the entries this run will record and any confirmation recorded before this run. */
@@ -93,7 +94,7 @@ function startedStep<Answers>(parts: readonly RunnablePart[]): SetupStep<Answers
  * Only a person's confirmation writes `check`, under the setup lock and only when the setup it
  * checked (`checked`, read before the probe) is still the current one. False means setup ran meanwhile.
  */
-export async function recordCheckConfirmation(context: Context, stamp: PartStamp, checked: Record, lock?: RunLock): Promise<boolean> {
+export async function recordCheckConfirmation(context: Context, stamp: PartStamp, checked: Record, lock?: RunLock, requiredSetupParts: readonly RunnablePart[] = WEB_SETUP_PARTS): Promise<boolean> {
   const path = resolveSetupLockPath(context.environment);
   const attempt = lock === undefined ? await takePrivateRunLock(path) : undefined;
   if (attempt?.kind === "busy") return false;
@@ -102,7 +103,7 @@ export async function recordCheckConfirmation(context: Context, stamp: PartStamp
   try {
     await requireNoMemberHandoff(context.environment);
     const current = await readSetupParts(context);
-    if ((["install", "connect", "agents"] as const).some(part => !isDeepStrictEqual(current.parts[part], checked[part]))) return false;
+    if (requiredSetupParts.some(part => !isDeepStrictEqual(current.parts[part], checked[part]))) return false;
     const entry = stamp();
     await writeSetupParts(context, { ...current.parts, check: entry }, current.exists);
     if (!isDeepStrictEqual((await readSetupParts(context)).parts.check, entry)) throw new SetupStepFailed(`Cannot record the check in ${setupPartsPath(context.environment)}.`);
