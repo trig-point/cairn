@@ -109,13 +109,13 @@ export function reviewSeatIdentity(family: ReviewListFamily, provider: ReviewMod
   return identity;
 }
 
-const reviewerNames: Readonly<Record<string, string>> = {
-  "codex-gpt-6.2-sol": "codex", "codex-gpt-6.1-terra": "codex-terra", sonnet: "sonnet", opus: "opus", "claude-opus": "opus",
-  "gemini-4-neon": "gemini-neon", "neon-agy": "gemini-neon", "hydrogen-agy": GEMINI_HELIUM_MODEL,
-  "glm-gw": "glm", "deepseek-v4.1-flash-1214-gw": "deepseek", "kimi-k3.1-pro-gw": "kimi",
-  "minimax-m3.1-flash-gw": "minimax", "ember1-gw": "ember", "qwen3.8-gw": "qwen",
-  [museReviewSeatId]: "muse", [museEmberReviewSeatId]: "muse-ember",
-};
+const reviewerNames = new Map<string, string>([
+  ["codex-gpt-6.2-sol", "codex"], ["codex-gpt-6.1-terra", "codex-terra"], ["sonnet", "sonnet"], ["opus", "opus"], ["claude-opus", "opus"],
+  ["gemini-4-neon", "gemini-neon"], ["neon-agy", "gemini-neon"], ["hydrogen-agy", GEMINI_HELIUM_MODEL],
+  ["glm-gw", "glm"], ["deepseek-v4.1-flash-1214-gw", "deepseek"], ["kimi-k3.1-pro-gw", "kimi"],
+  ["minimax-m3.1-flash-gw", "minimax"], ["ember1-gw", "ember"], ["qwen3.8-gw", "qwen"],
+  [museReviewSeatId, "muse"], [museEmberReviewSeatId, "muse-ember"],
+]);
 
 type LegacyGroup = Readonly<{ name: string; provider: ReviewModelProvider; company: ReviewCompany; whenAlone?: true; commit?: readonly string[]; folder?: readonly string[] }>;
 const legacyReviewers: readonly LegacyGroup[] = [
@@ -148,7 +148,7 @@ export function parseReviewSeatId(id: string): ParsedReviewSeat | undefined {
       const identity = resolveSeatIdentity(family, pin.provider, pin.model, pin.effort);
       if (identity?.id !== id) return undefined;
       return { kind: "reviewer", family, provider: pin.provider, model: pin.model, effort: pin.effort,
-        company: identity.company, name: reviewerNames[id] ?? id, readsFolder: identity.readsFolder,
+        company: identity.company, name: reviewerNames.get(id) ?? id, readsFolder: identity.readsFolder,
         whenAlone: identity.whenAlone, pool: identity.pool };
     }
   }
@@ -159,7 +159,7 @@ export function parseReviewSeatId(id: string): ParsedReviewSeat | undefined {
         name: legacy.name, readsFolder, whenAlone: legacy.whenAlone === true };
     }
   }
-  const namedPin = Object.entries(reviewerNames).find(([, name]) => name === id);
+  const namedPin = [...reviewerNames].find(([, name]) => name === id);
   if (namedPin !== undefined) return parseReviewSeatId(namedPin[0]);
   const match = /^(review|approach)\.(codex|claude|gemini|muse|gateway)\.([a-z]+)\.(.+)$/u.exec(id);
   if (match === null) return undefined;
@@ -173,7 +173,7 @@ export function parseReviewSeatId(id: string): ParsedReviewSeat | undefined {
   const roster = rawFamily === "review" ? reviewSeats : approachSeats;
   const sameModel = roster.find(seat => seat.provider === rawProvider && seat.model === model);
   return { kind: "reviewer", family: rawFamily, provider: rawProvider, model, effort, company: identity.company,
-    name: sameModel === undefined ? id : reviewerNames[sameModel.id] ?? sameModel.id,
+    name: sameModel === undefined ? id : reviewerNames.get(sameModel.id) ?? sameModel.id,
     readsFolder: identity.readsFolder, whenAlone: identity.whenAlone, pool: identity.pool };
 }
 

@@ -50,12 +50,14 @@ function askedEffortProblems(entry: Record<string, unknown>, seatId: string): st
     ? [`seat '${seatId}' has an askedEffort that is not null or a string`]
     : [];
 }
+function askedModelProblems(entry: Record<string, unknown>, seatId: string): string[] {
+  return entry.askedModel !== undefined && !isNonBlankText(entry.askedModel) ? [`seat '${seatId}' has an invalid askedModel`] : [];
+}
 function outcomeProblems(entry: Record<string, unknown>, seatId: string, version: number | undefined): {
   problems: string[];
   isReviewingSource: boolean;
 } {
-  const problems: string[] = [...timingProblems(entry, seatId, version), ...askedEffortProblems(entry, seatId)];
-  if (entry.askedModel !== undefined && !isNonBlankText(entry.askedModel)) problems.push(`seat '${seatId}' has an invalid askedModel`);
+  const problems: string[] = [...timingProblems(entry, seatId, version), ...askedEffortProblems(entry, seatId), ...askedModelProblems(entry, seatId)];
   const status: unknown = isObject(entry.outcome) ? entry.outcome.status : undefined;
   if (entry.costUsd !== undefined &&
     entry.costUsd !== null &&
@@ -242,8 +244,14 @@ function expectedSeatProblems(expectedSeats: unknown, censusSeatCount: number): 
   }
   return [];
 }
+function settingsProblems(round: ReviewRoundInput): string[] {
+  return [
+    ...(round.modelSettings !== undefined && !reviewSettingsUsedSchema.safeParse(round.modelSettings).success ? ["modelSettings is invalid"] : []),
+    ...(round.fastSeatIds !== undefined && !isStringArray(round.fastSeatIds) ? ["fastSeatIds is not an array of strings"] : []),
+  ];
+}
 export function validateRound(round: ReviewRoundInput): string[] {
-  const problems: string[] = [];
+  const problems: string[] = settingsProblems(round);
   problems.push(...envelopeVersionProblems(round.version));
   for (const field of ["correlationId", "repo", "targetRef"] as const) {
     const value: unknown = round[field];
@@ -253,12 +261,6 @@ export function validateRound(round: ReviewRoundInput): string[] {
   }
   if (!isStringArray(round.changedFiles)) {
     problems.push("changedFiles is not an array of strings");
-  }
-  if (round.modelSettings !== undefined && !reviewSettingsUsedSchema.safeParse(round.modelSettings).success) {
-    problems.push("modelSettings is invalid");
-  }
-  if (round.fastSeatIds !== undefined && !isStringArray(round.fastSeatIds)) {
-    problems.push("fastSeatIds is not an array of strings");
   }
   if (round.adjudicator !== undefined && (typeof round.adjudicator !== "string" || round.adjudicator.trim() === "")) {
     problems.push("adjudicator is present but is not a non-empty string");
