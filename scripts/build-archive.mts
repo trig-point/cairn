@@ -16,7 +16,7 @@ import { confirmedPageReleases, type PublicRelease } from "./deploy-release.mts"
 import { isMainModule } from "./main-module.mts";
 import { COMPARISONS, pageStep, type Comparison, type PageStep } from "./build-release-rules.mts";
 import { provenCommits, type GitHub } from "./release-builds.mts";
-import { RUNNER_FILENAME, runnerBundleHash, runnerFiles } from "./host-deploy-runner.mts";
+import { RUNNER_FILENAME, runnerBundleHash, runnerFiles, runnerSelfTestLine } from "./host-deploy-runner.mts";
 
 const CORPUS_ONNX = "node_modules/@cairn/corpus-core/node_modules/onnxruntime-node/bin/napi-v6";
 const RUNNER_DIRECTORY = "scripts/host-deploy";
@@ -212,12 +212,19 @@ function stageRunner(stage: string): void {
   for (const { name, source } of runnerFiles()) cpSync(source, join(stage, RUNNER_DIRECTORY, name));
 }
 
+export function verifyRunnerSelfTest(output: string, expected: string): void {
+  if (output !== `${runnerSelfTestLine(expected)}\n`) throw new Error("Archive runner self-test did not confirm its hash");
+}
+
 function verifyRunnerArchive(archive: string, root: string, out: string): void {
   const runnerCheck = mkdtempSync(join(tmpdir(), "cairn-archive-runner-"));
   try {
     run("tar", ["-xzf", archive, "-C", runnerCheck, ...runnerFiles().map(({ name }) => `${root}/${RUNNER_DIRECTORY}/${name}`)], out);
     const runnerPath = join(runnerCheck, root, RUNNER_DIRECTORY, RUNNER_FILENAME);
-    process.stdout.write(run(process.execPath, [runnerPath, "self-test", runnerBundleHash()], runnerCheck, { PATH: dirname(process.execPath) }));
+    const expected = runnerBundleHash();
+    const output = run(process.execPath, [runnerPath, "self-test", expected], runnerCheck, { PATH: dirname(process.execPath) });
+    verifyRunnerSelfTest(output, expected);
+    process.stdout.write(output);
   } finally {
     rmSync(runnerCheck, { recursive: true, force: true });
   }

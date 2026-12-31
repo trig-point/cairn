@@ -703,6 +703,10 @@ export function runnerFiles(): { name: string; source: string }[] {
   ];
 }
 
+export function runnerSelfTestLine(digest: string): string {
+  return `Runner self-test passed: ${digest}`;
+}
+
 export function sha256(bytes: Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
@@ -3807,7 +3811,7 @@ function isEntryPoint(): boolean {
 if (isEntryPoint() && process.argv[2] === "self-test") {
   const expected = process.argv[3];
   if (process.argv.length !== 4 || expected === undefined || !DIGEST.test(expected) || runnerBundleHash() !== expected) throw new Error("Runner hash does not match");
-  console.log(`Runner self-test passed: ${expected}`);
+  console.log(runnerSelfTestLine(expected));
 } else if (isEntryPoint()) {
   const profile = process.env.USERPROFILE;
   if (process.platform !== "win32" || profile === undefined) throw new Error("the deploy runner runs only on Windows with USERPROFILE set");

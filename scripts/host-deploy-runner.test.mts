@@ -149,9 +149,18 @@ void test("the runner self-test checks the copied files without writing", async 
   });
   const original = readFileSync(jobPath);
   writeFileSync(jobPath, Buffer.concat([original, Buffer.from("\n// changed\n")]));
-  await context.test("refuses a changed file", async () => assert.notEqual((await selfTest()).code, 0));
+  await context.test("refuses a changed file", async () => {
+    const result = await selfTest();
+    assert.notEqual(result.code, 0);
+    assert.match(result.error?.message ?? "", /Runner hash does not match/u);
+  });
   rmSync(jobPath);
-  await context.test("refuses a missing file", async () => assert.notEqual((await selfTest()).code, 0));
+  await context.test("refuses a missing file", async () => {
+    const result = await selfTest();
+    assert.notEqual(result.code, 0);
+    assert.match(result.error?.message ?? "", /Cannot find module .*windows-run-job-type\.mts/u);
+    assert.equal((result.error as NodeJS.ErrnoException | undefined)?.code, "ERR_MODULE_NOT_FOUND");
+  });
 });
 
 void test("registration keeps matching tasks and refreshes only the runner files", async () => {

@@ -13,7 +13,7 @@ import { PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN } from "../packages/contract
 import { SCHEMA_VERSION } from "../packages/sidecar/src/tracked-work-store.ts";
 import { bootstrapDownloads, bootstrapKeys, checksumLine, publicKeys } from "./archive-names.mts";
 import { stageBootstrap } from "./archive-bootstrap.mts";
-import { REQUIRED_FILES, checksumMatches, commitCount, deployPage, deployPageCommand, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, renderPage, stampBuildCapabilities, stampRelease, verifyLatestRedirects, verifyPublicBuild, verifyWebRevision } from "./build-archive.mts";
+import { REQUIRED_FILES, checksumMatches, commitCount, deployPage, deployPageCommand, latestRedirects, localPairProblem, mainCommitsDownTo, missingFiles, newestPublicBuild, pageBuildMarker, publicBuildKeys, publicBuilds, publicBuildsToDelete, publishPublic, publishStep, renderPage, stampBuildCapabilities, stampRelease, verifyLatestRedirects, verifyPublicBuild, verifyRunnerSelfTest, verifyWebRevision } from "./build-archive.mts";
 import { addBuild, addProof, commit, fakeGitHub, november } from "./test-fixtures/fake-builds-release.mts";
 import { pageStep } from "./build-release-rules.mts";
 
@@ -48,6 +48,13 @@ void test("bootstrap refuses malformed GITHUB_REPOSITORY values", () => {
 
 const ROOT = "cairn-0123456789abcdef0123456789abcdef01234567";
 const listing = (files: readonly string[]) => [`${ROOT}/`, ...files.map(file => `${ROOT}/${file}`), `${ROOT}/node_modules/ws/package.json`];
+
+void test("the archive check requires the runner self-test confirmation", () => {
+  const digest = "a".repeat(64);
+  assert.doesNotThrow(() => verifyRunnerSelfTest(`Runner self-test passed: ${digest}\n`, digest));
+  assert.throws(() => verifyRunnerSelfTest("", digest), /runner self-test/u);
+  assert.throws(() => verifyRunnerSelfTest(`Runner self-test passed: ${"b".repeat(64)}\n`, digest), /runner self-test/u);
+});
 
 void test("the archive check requires each host update program file", () => {
   for (const file of ["scripts/host-deploy/host-deploy-runner.mts", "scripts/host-deploy/run-journal.mts", "scripts/host-deploy/windows-run-job-type.mts"]) {
