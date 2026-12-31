@@ -52,6 +52,10 @@
       "types": "./dist/guides.d.ts",
       "import": "./dist/guides.js"
     },
+    "./review-model-settings": {
+      "types": "./dist/review-model-settings.d.ts",
+      "import": "./dist/review-model-settings.js"
+    },
     "./review-panel": {
       "types": "./dist/review-panel.d.ts",
       "import": "./dist/review-panel.js"
