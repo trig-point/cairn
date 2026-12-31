@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
-import { MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, saveMoveQuestion, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
+import { MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, removeMoveQuestion, saveMoveQuestion, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS,
   readProgramRun, readUpdatesHeldSync, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
@@ -478,18 +478,6 @@ void test("gateway steps require a current authenticated grant and outlive their
       waiters.delete(machine);
       resume();
     };
-    for (const machine of ["old", "new"]) {
-      const follower = followMoveRecords({ environment: await local(machine), uplinkUrl: url, credential: credential(machine),
-        signal: stop.signal, controlConnected: () => true, log: line => context.diagnostic(line),
-        clock: { now: () => 0, wait: (_milliseconds, signal) => new Promise(resolve => {
-          const resume = () => { signal.removeEventListener("abort", resume); resolve(); };
-          if (signal.aborted) resume();
-          else { waiters.set(machine, resume); signal.addEventListener("abort", resume, { once: true }); }
-        }) },
-        runGatewayStep: (step, signal) => { assert.equal(signal.aborted, false); started.push(step); return finish.promise; },
-      });
-      void follower.asked();
-    }
     const ask = (machine: string, call: GatewayStepCall) => askGatewayStep(machine, call, environment, {
       now: () => 0,
       async wait() {
@@ -505,12 +493,12 @@ void test("gateway steps require a current authenticated grant and outlive their
     assert.equal(await dial("third"), false);
     assert.equal(await dial("unknown"), false);
     const delayed = await route("old");
-    assert.ok(delayed);
+    assert.equal(delayed?.message.question, 30);
     await saveMoveQuestion({ question: 31, machine: "old", save: null, stepCall: dispatch }, environment);
     const ready = { entries: [entry], stepResult: { status: "ready" } };
     await assert.rejects(delayed.take(JSON.stringify({ question: 30, ...ready })), /no longer current/u);
     const current = await route("old");
-    assert.ok(current);
+    assert.equal(current?.message.question, 31);
     await assert.rejects(current.take(JSON.stringify({ question: 31, ...ready }), () => false), /no longer current/u);
     for (const bad of [{ ...request, phase: "started" }, { ...request, receiverKey: "b".repeat(64) }, { ...request, recordAt: journal.run.startedAt }] as const) {
       await saveMoveQuestion({ question: 32, machine: "old", save: null, stepCall: { ...dispatch, request: bad } }, environment);
@@ -519,6 +507,19 @@ void test("gateway steps require a current authenticated grant and outlive their
     await saveMoveQuestion({ question: 33, machine: "new", save: null, stepCall: dispatch }, environment);
     assert.equal(await route("new"), undefined);
 
+    await removeMoveQuestion(environment);
+    for (const machine of ["old", "new"]) {
+      const follower = followMoveRecords({ environment: await local(machine), uplinkUrl: url, credential: credential(machine),
+        signal: stop.signal, controlConnected: () => true, log: line => context.diagnostic(line),
+        clock: { now: () => 0, wait: (_milliseconds, signal) => new Promise(resolve => {
+          const resume = () => { signal.removeEventListener("abort", resume); resolve(); };
+          if (signal.aborted) resume();
+          else { waiters.set(machine, resume); signal.addEventListener("abort", resume, { once: true }); }
+        }) },
+        runGatewayStep: (step, signal) => { assert.equal(signal.aborted, false); started.push(step); return finish.promise; },
+      });
+      void follower.asked();
+    }
     cut = true;
     await saveMoveQuestion({ question: 34, machine: "old", save: null, stepCall: dispatch }, environment);
     await tick("old");
