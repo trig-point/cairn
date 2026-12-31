@@ -6,7 +6,6 @@ import test, { type TestContext } from "node:test";
 
 import { AGENT_MESSAGE_ID_CONFLICT, roleForAgentName, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
 
-import type { AgentMessageDelivery } from "../src/agent-message-delivery.ts";
 import { agentMessageDisposition, hiddenPanes, mayStillType } from "../src/agent-message.ts";
 import { AgentMessageStore, type NewAgentMessage, type SavedAgentMessage } from "../src/agent-message-store.ts";
 import { hostInboxStorage, openInbox, type DirectorInboxMessage } from "../src/director-inbox.ts";
@@ -37,7 +36,7 @@ function host(context: TestContext) {
   context.after(() => { database.close(); store.close(); rmSync(folder, { recursive: true, force: true }); });
   const world = { sessionRole: undefined as "orchestrator" | undefined, agents: fleetAgents(), away: new Set<string>(), sent: [] as NewAgentMessage[], posted: [] as DirectorInboxMessage[], hidden: new Set<string>(), recordUnreadable: false, hiddenUnread: new Set<string>(), roleUnread: new Set<string>(), director: true, inbox: new Set<string>(), inboxUnreadable: false, rosterUnread: new Set<string>(), unproven: new Set<string>(), fail: undefined as "before" | "after" | undefined };
   const audit: string[] = [];
-  const prompt: { send?: (...args: Parameters<AgentMessageDelivery["urgentPrompt"]>) => NonNullable<AgentMessageResultMessage["urgentPrompt"]> } = {};
+  const prompt: { send?: (ref: { value: string }, id: string) => NonNullable<AgentMessageResultMessage["urgentPrompt"]> } = {};
   const listed = (name: string) => world.agents.find((agent) => agent.name === name)!;
   const roster = () => world.agents.filter((agent) => !world.away.has(agent.node)).map((agent) => ({ nodeId: agent.node, message: {
     agentId: agent.name, name: agent.name, ...(agent.lost ? { restoredName: agent.name } : agent.unnamed ? {} : { agentName: agent.name }), paneId: `pane-${agent.name}`, occurrenceId: `o-${agent.name}`,
@@ -66,7 +65,8 @@ function host(context: TestContext) {
     return database;
   }, () => undefined);
   const handler = (storeAvailable: boolean) => agentMessageDisposition({ ...fleet, diagnostics: (error) => { if (typeof error === "string") { audit.push(error); return; } if (world.fail === undefined && !world.inboxUnreadable && world.roleUnread.size === 0) throw error; },
-    messages: !storeAvailable ? undefined : { store, delivery: { urgentPrompt: (...args) => Promise.resolve(prompt.send?.(...args) ?? "pending"), submit: (message) => {
+    tryUrgent: (...args) => Promise.resolve(prompt.send?.(...args) ?? "pending"),
+    messages: !storeAvailable ? undefined : { store, delivery: { submit: (message) => {
       if (world.fail === "before") return Promise.reject(new Error("disk full"));
       const accepted = store.accept(message);
       if (accepted.kind === "differs") return Promise.resolve({ state: "differs" });
@@ -684,15 +684,15 @@ void test("urgent messages commit only for authorized orchestrator targets", asy
     ["boss", "b-orch", "unconfirmed"]] as const) {
     const requestId = `fault-${from}`;
     const request = { requestId, agent: to, text, urgent };
-    bypass.send = (_message, promptText, canDispatch) => {
+    bypass.send = (recipient, entryId) => {
       const page = hostInbox.openEntries({ ref: { kind: "cairn", node: listed(to).node, value: `c-${to}` } },
         from === "lane-a" ? "lanes" : "orchestrators");
       assert.equal(page.kind, "open");
       const entry = page.entries.find(item => "senderName" in item.entry && item.entry.senderName === from && item.entry.text === text);
       assert.ok(entry);
       assert.partialDeepStrictEqual(entry.entry, { urgent });
-      assert.ok(promptText.includes(`cairn agent inbox ack ${entry.entry.id}`));
-      assert.equal(canDispatch(), true);
+      assert.equal(recipient.value, `c-${to}`);
+      assert.equal(entryId, entry.entry.id);
       return prompt;
     };
     assert.partialDeepStrictEqual(await send(from, request), { outcome: "delivered", urgentPrompt: prompt });
@@ -717,38 +717,6 @@ void test("urgent messages commit only for authorized orchestrator targets", asy
   assert.equal(world.posted.length + world.sent.length, 0);
   assert.equal(audit.length, 3);
 });
-
-void test("urgent prompt cancellation observes inbox reads and acknowledgments", async (context) => {
-  const { send, prompt, hostInbox, world, listed } = host(context);
-  const owner = { ref: { kind: "cairn" as const, node: "jetragon", value: "c-a-orch" } };
-  const urgent = { kind: "live-fault", reason: "Service stopped" } as const;
-  for (const operation of ["read", "ack"] as const) {
-    const text = `Fault to ${operation}`;
-    let dispatchAfterChange: boolean | undefined;
-    prompt.send = (_message, _text, canDispatch) => {
-      const page = hostInbox.openEntries(owner, "lanes");
-      assert.equal(page.kind, "open");
-      const item = page.entries.find(entry => "text" in entry.entry && entry.entry.text === text);
-      assert.ok(item);
-      assert.equal(canDispatch(), true);
-      if (operation === "read") assert.equal(hostInbox.read(owner, "lanes").kind, "page");
-      else {
-        const ack = hostInbox.ack(owner, [{ store: item.store, id: item.entry.id }]);
-        assert.equal(ack.kind, "acks");
-        assert.equal(ack.results[0]?.kind, "acked");
-      }
-      dispatchAfterChange = canDispatch();
-      return "pending";
-    };
-    assert.partialDeepStrictEqual(await send("lane-a", { parent: true, text, urgent }), { outcome: "delivered", urgentPrompt: "pending" });
-    assert.equal(dispatchAfterChange, false, operation);
-  }
-  listed("a-orch").role = "orchestrator";
-  world.away.add("jetragon");
-  prompt.send = () => { assert.fail("There is no live pane"); };
-  assert.partialDeepStrictEqual(await send("lane-a", { parent: true, urgent }), { outcome: "delivered", urgentPrompt: "pending" });
-});
-
 
 void test("urgent retries do not prompt again after a replayed send receipt", async context => {
   const { send, prompt, hostInbox, audit } = host(context);

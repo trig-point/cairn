@@ -2275,6 +2275,7 @@ async function composeStartedSidecar(
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
+  const wake = { current: undefined as ReturnType<typeof directorInboxWake> | undefined };
   const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts, hosted: configuredUplink !== undefined };
   const noticesInbox = reportInbox(messageRouting);
   const agentMessageMachines = messageFleet.machines;
@@ -2642,7 +2643,8 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
-      "agent.message.request": agentMessageDisposition({ ...messageRouting, messages: agentMessages }),
+      "agent.message.request": agentMessageDisposition({ ...messageRouting, messages: agentMessages,
+        tryUrgent: (ref, id) => wake.current?.tryUrgent(ref, id) ?? Promise.resolve("pending") }),
       "agent.compact.request": agentCompactDisposition(compactPresses),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
@@ -3026,7 +3028,7 @@ async function composeStartedSidecar(
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
     reports: reportPrompts, diagnostics,
   }));
-  const inboxWake = startAfterOpen(() => directorInboxWake({
+  defer(() => { wake.current = directorInboxWake({
     inbox, asks, feed: consumer,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
@@ -3040,7 +3042,7 @@ async function composeStartedSidecar(
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
     sendLimitMs: config.input.deliveryTimeoutMilliseconds,
     timer: options.fenceReadinessTimer, diagnostics,
-  }));
+  }); });
   defer(() => { retries.current = apiErrorRetries({
     enabled: config.sidecar.continueAfterApiError === true,
     path: `${statePath}.api-error-retries.json`,
@@ -3106,7 +3108,7 @@ async function composeStartedSidecar(
         stopReviewStamps()?.();
         laneFinishedNotices()?.close();
         reviewLine()?.close();
-        inboxWake()?.close();
+        wake.current?.close();
         stopResetNews()?.();
         retries.current?.close();
         compactPresses.close();

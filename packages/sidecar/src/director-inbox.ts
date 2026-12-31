@@ -513,7 +513,7 @@ function hasSpace(db: DatabaseSync, keys: string, box: HostInboxBox, record: str
 function storedRecord(entry: HostInboxEntry): string {
   const { recipientRef, text, kind, source } = entry;
   const details = entry.kind === "message"
-    ? { senderRef: entry.senderRef, senderName: entry.senderName, senderMachine: entry.senderMachine, question: entry.question, urgent: entry.urgent }
+    ? { senderRef: entry.senderRef, senderName: entry.senderName, senderMachine: entry.senderMachine, question: entry.question, urgent: entry.urgent, senderRole: entry.senderRole, senderRelation: entry.senderRelation }
     : { subjectLaneRef: entry.subjectLaneRef, noticeKind: entry.noticeKind, completionIdentity: entry.completionIdentity };
   return JSON.stringify({ recipientRef, text, kind, source, ...details });
 }
@@ -825,11 +825,6 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
     openEntries: (owner: HostInboxOwner, box: HostInboxBox) => transaction(db => ({
       kind: "open" as const, entries: inboxRows(db, keysJson(db, owner), box, true).map(itemFrom),
     })),
-    unreadMessage: (owner: HostInboxOwner, entryId: string) => run(db => ({
-      kind: "checked" as const,
-      unread: db.prepare(`SELECT 1 FROM inbox_entries WHERE id = ? AND recipient IN ${forKeys}
-        AND read_at IS NULL AND acked_at IS NULL`).get(entryId, keysJson(db, owner)) !== undefined,
-    })),
     openEntriesForWake: (owner: HostInboxOwner) => {
       const db = store();
       return inTransaction(db, () => inboxRows(db, keysJson(db, owner), null, true).map(row => {
@@ -858,7 +853,8 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
         ?? (checked.ok ? { kind: "missing" as const } : inboxRefusal("invalid", checked.reason));
     }),
     send: (owner: HostInboxOwner, request: HostInboxSend,
-      destination: { box: HostInboxBox; priority: HostInboxPriority; senderName: string; senderMachine: string }): SendResult =>
+      destination: { box: HostInboxBox; priority: HostInboxPriority; senderName: string; senderMachine: string }
+        & Pick<Extract<HostInboxEntry, { kind: "message" }>, "senderRole" | "senderRelation">): SendResult =>
       mutate(db => {
         const checked = checkAgentMessageText(request.text);
         const known = receiptFor(db, request, checked.ok ? checked.text : undefined);

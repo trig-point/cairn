@@ -6,6 +6,7 @@ import { listedAgents, mayBeAgent, messageRole, parentChain, parentWalk, roleOf,
 import { agentMessageTargetKey, type AgentMessageDelivery, type HeldRoute, type MayWrite, type MessageAgent } from "./agent-message-delivery.ts";
 import type { AgentMessageRequest, AgentMessageStore, NewAgentMessage, SavedAgentMessage } from "./agent-message-store.ts";
 import { announceStored, DIRECTOR_MESSAGE_QUESTION_PREFIX, type directorInboxDisposition, type HostInboxSend } from "./director-inbox.ts";
+import type { directorInboxWake } from "./director-inbox-wake.ts";
 import { roleFaultAskId } from "./host-ask-id.ts";
 import type { FeedConsumer } from "./feed/index.ts";
 import { isCurrentLane, type DirectorDesignation } from "./operator-asks.ts";
@@ -35,10 +36,11 @@ export const hiddenPanes = (record: Pick<TerminalRecord, "rows">, protection: Pi
 
 type AgentMessageOptions = Fleet & Readonly<{
   /** Undefined when the host could not open its saved messages. */
-  messages: Readonly<{ store: AgentMessageStore; delivery: Pick<AgentMessageDelivery, "submit" | "urgentPrompt"> }> | undefined;
+  messages: Readonly<{ store: AgentMessageStore; delivery: Pick<AgentMessageDelivery, "submit"> }> | undefined;
   inbox: Pick<ReturnType<typeof directorInboxDisposition>, "postMessage" | "findMessage" | "hostInbox">;
   diagnostics: (error: unknown) => void;
   inboxAttempts?: ReportAttemptSource;
+  tryUrgent?: ReturnType<typeof directorInboxWake>["tryUrgent"];
 }>;
 
 const refused = (reason: string): Answer => ({ outcome: "refused", reason });
@@ -299,6 +301,7 @@ async function deliverUrgent(send: Send, message: NewAgentMessage, recipient: Ag
   const box = sender.role === "lane" ? "lanes" : "orchestrators";
   const result = hostInbox.send(owner, inboxRequest(request, ref), {
     box, priority: "normal", senderName: sender.name!, senderMachine: sender.node,
+    senderRole: sender.role === "director" || sender.role === "orchestrator" ? sender.role : "lane", senderRelation: sender.relation,
   });
   if (result.kind === "error") return inboxFailure(result);
   if (result.replayed === true) return { outcome: "delivered" };
@@ -307,14 +310,7 @@ async function deliverUrgent(send: Send, message: NewAgentMessage, recipient: Ag
   try {
     options.diagnostics(`Urgent live fault ${createdAt} from ${sender.name} on ${sender.node}: ${urgent.reason}`);
     if (options.inboxAttempts !== undefined) announceStored(options.inboxAttempts, { id: request.id, text: request.text, report: reportOf(send, to, target) });
-    if (target.sessionId) urgentPrompt = await options.messages!.delivery.urgentPrompt(message,
-      `Urgent live fault from ${sender.name} on ${sender.node}: ${urgent.reason}\nRead entry ${entryId} with cairn agent inbox read --box ${box}.\nAcknowledge with cairn agent inbox ack ${entryId}`,
-      () => {
-        const current = heldDestination(options, target);
-        if (current === undefined || current === "direct" || current.kind !== "orchestrator" || !sameRef(current.ref, owner.ref)) return false;
-        const state = hostInbox.unreadMessage(owner, entryId);
-        return state.kind === "checked" && state.unread;
-      });
+    urgentPrompt = await options.tryUrgent?.(recipient, entryId) ?? "pending";
   } catch (error: unknown) {
     options.diagnostics(new Error(`Urgent prompt failed for entry ${entryId}`, { cause: error }));
     urgentPrompt = "unconfirmed";

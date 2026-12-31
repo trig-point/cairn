@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { AGENT_ROLES } from "./agent-role.ts";
+import { PROMPT_SENDER_RELATIONS } from "./prompt-sender.ts";
 import { validateDirectorReport, validateDirectorStatus, type DirectorReport, type DirectorStatus } from "./director-report.ts";
 export type { DirectorReport, DirectorStatus } from "./director-report.ts";
 
@@ -44,7 +46,8 @@ const inboxFields = {
 
 export const hostInboxEntrySchema = z.discriminatedUnion("kind", [
   z.object({ ...inboxFields, kind: z.literal("message"), source: z.literal("agent"),
-    senderRef: stableRef, senderName: nonEmpty, senderMachine: nonEmpty, question: z.boolean(), urgent: urgentSchema.optional() }),
+    senderRef: stableRef, senderName: nonEmpty, senderMachine: nonEmpty, senderRole: z.enum(AGENT_ROLES).optional(),
+    senderRelation: z.enum(PROMPT_SENDER_RELATIONS).optional(), question: z.boolean(), urgent: urgentSchema.optional() }),
   z.object({ ...inboxFields, kind: z.literal("notice"), source: z.literal("host"),
     subjectLaneRef: stableRef, noticeKind: nonEmpty, completionIdentity: completionSchema }),
 ]);
