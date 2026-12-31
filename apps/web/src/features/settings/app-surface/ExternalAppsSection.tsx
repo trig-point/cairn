@@ -125,10 +125,9 @@ function ExternalAppsEditor(): React.JSX.Element {
     const label = mintLabel.trim();
     if (appId === undefined || label === "") return;
     void run(async () => {
-      const created = await write("POST", `${BASE}/apps/${appId}/keys`, MINT_APP_KEY, `Confirm minting a key for ${appId}.`, { label }) as { key?: unknown } | null;
-      const mintedKey = created?.key; await refresh(keysKey(appId));
-      if (typeof mintedKey !== "string" || !mintedKey.startsWith(APP_KEY_PREFIX) || mintedKey.length <= APP_KEY_PREFIX.length) throw new Error("The server returned a key in an unexpected format, so nothing was shown. Mint again after checking the server.");
-      setMinted({ key: mintedKey, appId, label }); setCopyNote(undefined); setMintLabel(""); setMintFor(undefined);
+      const created = await write("POST", `${BASE}/apps/${appId}/keys`, MINT_APP_KEY, `Confirm minting a key for ${appId}.`, { label }) as { key?: unknown } | null; const mintedKey = created?.key;
+      if (typeof mintedKey !== "string" || !mintedKey.startsWith(APP_KEY_PREFIX) || mintedKey.length <= APP_KEY_PREFIX.length) { void refresh(keysKey(appId)).catch((error: unknown) => { console.warn(error); }); throw new Error("The server returned a key in an unexpected format, so nothing was shown. Mint again after checking the server."); }
+      setMinted({ key: mintedKey, appId, label }); setCopyNote(undefined); setMintLabel(""); setMintFor(undefined); void refresh(keysKey(appId)).catch((error: unknown) => { console.warn(error); });
     }, "Key minted");
   }
   async function copyMintedKey(): Promise<void> { if (minted === undefined) return;
@@ -140,12 +139,12 @@ function ExternalAppsEditor(): React.JSX.Element {
     const userId = purgeUserId.trim();
     if (confirming !== `purge:${appId}:${userId}`) { setConfirming(`purge:${appId}:${userId}`); setNotice(undefined); return; }
     const body = userId === "" ? { appId } : { appId, appUserId: userId };
-    void run(async () => {
+    void run(async () => { try {
       const result = await write("POST", `${BASE}/conversations/purge`, PURGE_APP_CONVERSATIONS, `Confirm purging conversations for ${appId} ${userId === "" ? "for ALL users" : `for user ${userId} only`}.`, body) as { deleted?: unknown } | null;
-      setConfirming(undefined);
-      await refresh(conversationsKey);
+      setConfirming(undefined); if (!Number.isInteger(result?.deleted)) throw new Error("The server returned a purge result in an unexpected format, so no count was shown. Check the server and try again.");
       return result;
-    }, (result) => `Purged ${typeof (result as { deleted?: unknown } | null)?.deleted === "number" ? (result as { deleted: number }).deleted : 0} conversations. Worker transcript cleanup is queued and finishes in the background.`);
+    } finally { await refresh(conversationsKey).catch((error: unknown) => { console.warn(error); }); }
+    }, (result) => `Purged ${(result as { deleted: number }).deleted} conversations. Worker transcript cleanup is queued and finishes in the background.`);
   }
   const sectionRows = sections.isError ? [] : sections.data ?? []; const appRows = apps.isError ? [] : apps.data ?? []; const conversationRows = conversations.isError ? [] : conversations.data ?? [];
   const deleteSection = (section: CorpusSection) => void run(async () => {
@@ -217,7 +216,7 @@ function ExternalAppsEditor(): React.JSX.Element {
                 </>)}
               </div>
               <AppKeys appId={definition.appId} disabled={pending} onRevoke={(key) => void run(async () => {
-                await write("DELETE", `${BASE}/apps/${definition.appId}/keys/${key.keyId}`, REVOKE_APP_KEY, `Confirm revoking key ${key.label}. This stops active conversations for ${definition.appId}.`, null);
+                await write("DELETE", `${BASE}/apps/${definition.appId}/keys/${key.keyId}`, REVOKE_APP_KEY, `Confirm revoking key ${key.label}. This stops active turns using this key.`, null);
                 await refresh(keysKey(definition.appId), conversationsKey);
               }, "Key revoked")} />
             </li>
@@ -307,7 +306,7 @@ function AppKeys({ appId, disabled, onRevoke }: Readonly<{ appId: string; disabl
             <p className="m-0 text-step--1 text-ink-2">Created {formatEastern(key.createdAt)}</p>
             {key.revokedAt === null ? null : <p className="m-0 text-step--1 text-ink-2">Revoked {formatEastern(key.revokedAt)}</p>}
             {key.expiresAt === null ? null : <p className="m-0 text-step--1 text-ink-2">Expires {formatEastern(key.expiresAt)}</p>}
-            {key.revokedAt === null ? (confirmingKey === key.keyId ? <div className="grid gap-2"><p className="m-0 text-step--1 text-caution">Revoking this key stops active conversations for {appId}.</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={disabled} aria-label={`Confirm revoke key ${key.label} ${key.keyId}`} onClick={() => { setConfirmingKey(undefined); onRevoke(key); }}>Confirm revocation</Button><Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmingKey(undefined)}>Cancel</Button></div></div> : <Button type="button" variant="outline" className="justify-self-start" disabled={disabled} aria-label={`Revoke key ${key.label} ${key.keyId}`} onClick={() => setConfirmingKey(key.keyId)}>Revoke</Button>) : null}
+            {key.revokedAt === null ? (confirmingKey === key.keyId ? <div className="grid gap-2"><p className="m-0 text-step--1 text-caution">Revoking this key stops active turns using this key.</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={disabled} aria-label={`Confirm revoke key ${key.label} ${key.keyId}`} onClick={() => { setConfirmingKey(undefined); onRevoke(key); }}>Confirm revocation</Button><Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmingKey(undefined)}>Cancel</Button></div></div> : <Button type="button" variant="outline" className="justify-self-start" disabled={disabled} aria-label={`Revoke key ${key.label} ${key.keyId}`} onClick={() => setConfirmingKey(key.keyId)}>Revoke</Button>) : null}
           </li>
         ))}
       </ul>

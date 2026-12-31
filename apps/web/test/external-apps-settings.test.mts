@@ -17,7 +17,7 @@ type AppRow = {
   appId: string; name: string; kind: string; definitionVersion: number; sourceHash?: string; model: string; effort: string; systemPrompt: string;
   corpusGrants: { sectionId: string; access: string }[]; tools: unknown[]; limits: Record<string, number>;
 };
-type Faults = { getStatus?: Record<string, number>; writeStatus?: number | undefined; mintBody?: object | undefined; personMessage?: string | undefined; malformedGet?: string | undefined; mintNull?: boolean; nestedError?: boolean };
+type Faults = { getStatus?: Record<string, number>; writeStatus?: number | undefined; mintBody?: object | undefined; personMessage?: string | undefined; malformedGet?: string | undefined; mintNull?: boolean; nestedError?: boolean; purgeBad?: boolean; keysHang?: boolean };
 type KeyRow = { keyId: string; appId: string; label: string; createdAt: string; revokedAt: string | null; expiresAt: string | null };
 type ConversationRow = { appId: string; appUserId: string; conversationId: string; workerNodeId: string; activeTurnId: string | null; updatedAt: string };
 type StubState = { writes: { method: string; path: string; body: unknown }[]; faults: Faults; personChecks: number; sections: SectionRow[]; apps: AppRow[]; keys: KeyRow[]; conversations: ConversationRow[] };
@@ -84,7 +84,7 @@ async function serveAppSurface(route: Route, state: StubState): Promise<void> {
   const body: unknown = method === "GET" || request.postData() === null ? null : request.postDataJSON() as unknown;
   if (method !== "GET") state.writes.push({ method, path, body });
   const fault = faultFor(state, method, path); if (fault !== undefined) return reply(route, fault[0], fault[1]);
-  const listBody = method === "GET" ? ({ "/sections": { sections: state.sections }, "/apps": { apps: state.apps }, "/conversations": { conversations: state.conversations }, "/apps/nowapp/keys": { keys: state.keys } } as Record<string, object>)[path] : undefined; if (listBody !== undefined) return reply(route, 200, listBody);
+  if (method === "GET" && path === "/apps/nowapp/keys" && state.faults.keysHang === true) return new Promise<void>(() => undefined); const listBody = method === "GET" ? ({ "/sections": { sections: state.sections }, "/apps": { apps: state.apps }, "/conversations": { conversations: state.conversations }, "/apps/nowapp/keys": { keys: state.keys } } as Record<string, object>)[path] : undefined; if (listBody !== undefined) return reply(route, 200, listBody);
   if (method === "POST" && path === "/apps/nowapp/keys") {
     const label = (body as { label: string }).label;
     state.keys.push({ keyId: `key-${state.keys.length + 1}`, appId: "nowapp", label, createdAt: "2026-01-03T00:00:00.000Z", revokedAt: null, expiresAt: null });
@@ -94,7 +94,7 @@ async function serveAppSurface(route: Route, state: StubState): Promise<void> {
   if (handleSections(path, method, body, state)) return reply(route, 200, { saved: true });
   if (handleApps(path, method, body, state)) return reply(route, 200, { saved: true });
   if (handleConversations(path, method, body, state)) {
-    return reply(route, 200, path === "/conversations/purge" ? { deleted: 1 } : { stopped: true });
+    return path === "/conversations/purge" && state.faults.purgeBad === true ? route.fulfill({ status: 200, contentType: "text/plain", body: "not json" }) : reply(route, 200, path === "/conversations/purge" ? { deleted: 1 } : { stopped: true });
   }
   return reply(route, 404, { error: "Not found" });
 }
@@ -161,8 +161,8 @@ void test("section save and delete and definition import call the exact app-surf
   ]);
 });
 void test("key mint modal shows the token once with both warnings and clears it on close", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, tab, writes } = await open(context);
-  await section.getByText("production", { exact: true }).waitFor(); await section.getByRole("button", { name: "Mint key for nowapp" }).click();
+  const { section, tab, writes, state } = await open(context);
+  await section.getByText("production", { exact: true }).waitFor(); state.faults.keysHang = true; await section.getByRole("button", { name: "Mint key for nowapp" }).click();
   const mintForm = section.getByRole("form", { name: "Mint app key" }); await mintForm.getByLabel("Key label").fill("laptop");
   await mintForm.getByRole("button", { name: "Mint key", exact: true }).click(); const dialog = tab.getByRole("dialog", { name: "New app key" });
   await dialog.waitFor(); const tokenBox = dialog.getByLabel("New app key token");
@@ -183,7 +183,7 @@ void test("key revoke, conversation stop, and purge call the exact endpoints and
   await section.getByText("production", { exact: true }).waitFor();
   const conversationGets: string[] = []; tab.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/conversations")) conversationGets.push(request.url()); });
   await section.getByRole("button", { name: "Revoke key production" }).click();
-  await section.getByText(/stops active conversations for nowapp/u).waitFor(); assert.equal(await section.getByText(/Revoked/u).count(), 0);
+  await section.getByText(/stops active turns using this key/u).waitFor(); assert.equal(await section.getByText(/Revoked/u).count(), 0);
   await section.getByRole("button", { name: "Confirm revoke key production" }).click();
   await section.getByText("Key revoked", { exact: true }).waitFor(); assert.ok(conversationGets.length > 0);
   assert.equal(await section.getByRole("button", { name: "Revoke key production" }).count(), 0);
@@ -204,6 +204,8 @@ void test("key revoke, conversation stop, and purge call the exact endpoints and
     { method: "POST", path: "/conversations/conv-1/stop", body: null },
     { method: "POST", path: "/conversations/purge", body: { appId: "nowapp" } },
   ]);
+  state.faults.purgeBad = true; await purgeForm.getByLabel("App ID").fill("nowapp"); await purgeForm.getByRole("button", { name: /purge conversations/iu }).click();
+  await purgeForm.getByText(/ALL users of nowapp/u).waitFor(); await purgeForm.getByRole("button", { name: "Confirm purge" }).click(); await section.getByText(/unexpected format/u).waitFor(); assert.equal(await section.getByText("Purged 0 conversations", { exact: true }).count(), 0);
 });
 void test("failed loads show an error with Reload instead of empty states", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, state } = await open(context, { getStatus: { "/sections": 403, "/apps": 503, "/conversations": 503 } });
