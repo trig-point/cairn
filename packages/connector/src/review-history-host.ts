@@ -224,7 +224,7 @@ export function createReviewHistoryHost(
   let publicationTail = Promise.resolve();
   const reportPublication = (message: string, cause: unknown) => {
     const detail = redactSecrets(cause instanceof Error ? cause.message : String(cause)).text;
-    if (riskAccess === undefined) process.emitWarning(`${message}: ${detail}`, { code: "CAIRN_REVIEW_PUBLICATION" });
+    if (riskAccess === undefined || publishReview === undefined) process.emitWarning(`${message}: ${detail}`, { code: "CAIRN_REVIEW_PUBLICATION" });
     else riskAccess.report(message, detail);
   };
   const scheduled = new Set<string>();
