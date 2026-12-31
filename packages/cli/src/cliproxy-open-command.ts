@@ -1,4 +1,5 @@
 import { BALANCER_PAGES } from "@cairn/contract";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { admissionClock } from "./admission-probe.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
@@ -52,6 +53,11 @@ async function run(action: "open" | "close", context: Context): Promise<number> 
     return 1;
   }
   try {
+    const refusal = await readGatewayMoveRefusal(context.environment);
+    if (refusal !== undefined) {
+      context.print(refusal);
+      return 1;
+    }
     await requireNoMemberHandoff(context.environment);
     const problems: string[] = [];
     const { modelGateway } = await readInstallRecord(paths.recordPath, problems);

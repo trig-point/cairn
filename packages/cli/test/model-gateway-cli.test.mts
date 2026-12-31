@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
-import { recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
+import { readRecordEntries, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths } from "@cairn/contract/host-record";
 import { runModelGatewayCli } from "../src/model-gateway-cli.ts";
 import { listener } from "./support/otlp-listener.mts";
 
@@ -63,6 +64,32 @@ void test("an open or started gateway move refuses every changing model-gateway 
   await assertPassed(run, GOING);
   await recordMoveOutcome(MOVE, "started", environment);
   await assertRefused(run, MOVING);
+});
+
+void test("mutating commands recheck when a move opens after CLI admission", async (context) => {
+  const { environment: source } = await machine(context);
+  await recordOpenMove(MOVE, source);
+  const entries = await readRecordEntries(source);
+  for (const args of CHANGING.filter(([action]) => action !== "a-new-subcommand")) {
+    const { environment } = await machine(context);
+    const { recordPath } = resolveHostRecordPaths(environment);
+    await mkdir(dirname(recordPath), { recursive: true });
+    const command = args[1] === "add" ? args.map(value => value === "not-a-url" ? "https://example.test/v1" : value) : args;
+    const lines: string[] = [];
+    const print = context.mock.method(process.stdout, "write", (chunk: string) => { lines.push(chunk.trim()); return true; });
+    try {
+      const code = await runModelGatewayCli(["model-gateway", ...command], new AbortController().signal, {
+        environment,
+        createAdapter: () => {
+          writeFileSync(recordPath, JSON.stringify({ version: 1, entries }), { mode: 0o600 });
+          return {} as never;
+        },
+        warn: (line) => lines.push(line),
+      });
+      assert.equal(code, 1, command.join(" "));
+      assert.ok(lines.includes(MOVING), `${command.join(" ")}: ${lines.join("\n")}`);
+    } finally { print.mock.restore(); }
+  }
 });
 
 void test("model-gateway commands work again after a move is done or went back, and during a move of the host", async (context) => {

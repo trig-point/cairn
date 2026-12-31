@@ -4,6 +4,7 @@ import { teamClaudeVerdict, type KeyVerdict } from "@cairn/connector";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { findGatewayPin, isPaidKeyAccount, isPlaceholderAccount, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_STOP_SECONDS } from "@cairn/contract/fleet";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { admissionClock, type AdmissionClock } from "./admission-probe.ts";
 import { tryTakeRunLock } from "./backup/run-lock.ts";
@@ -129,11 +130,15 @@ export type OpenedRecord = Readonly<{ record: InstallRecord; paths: ReturnType<t
 
 /** Holds the run lock while `operation` works on the record. Every refusal is thrown, before anything is touched. */
 export async function withGatewayRecord<Result>(context: Pick<GatewayUpdateContext, "environment" | "clock" | "progress">, command: string,
-  operation: (opened: OpenedRecord) => Promise<Result>): Promise<Result> {
+  operation: (opened: OpenedRecord) => Promise<Result>, mode: "change" | "stop" = "change"): Promise<Result> {
   const paths = resolveHostInstallPaths(context.environment, "");
   const attempt = await tryTakeRunLock(paths.lockPath, command);
   if (attempt.kind !== "held") throw new MoveProblem(attempt.kind === "busy" ? "Model gateway is busy." : "Model gateway lock unavailable.");
   try {
+    if (mode === "change") {
+      const refusal = await readGatewayMoveRefusal(context.environment);
+      if (refusal !== undefined) throw new MoveProblem(refusal);
+    }
     await requireNoMemberHandoff(context.environment);
     const clock = context.clock ?? admissionClock;
     const progress = context.progress ?? bindInstallProgress();

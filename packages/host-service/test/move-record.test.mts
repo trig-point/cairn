@@ -5,8 +5,9 @@ import { cp, mkdir, mkdtemp, readFile, realpath, rm, stat, utimes, writeFile } f
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
+import { resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { openProgramRun, programRunProgress, programRunSeenAt, readProgramRun, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
 import { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveReference, type RecordCopy, type RoleMoveParts } from "../src/move-record.ts";
 import { resolveInstallLockPath, resolveSetupLockPath } from "@cairn/contract/install-config";
@@ -44,12 +45,12 @@ async function move(home: Awaited<ReturnType<typeof machines>>, names: Machines,
   const entry = { ...ENTRY, role: options.role ?? ENTRY.role, number: options.number ?? ENTRY.number };
   const state = { offline: options.offline, failing: options.failing, lostAfterAnswer: undefined as string | undefined, isOldRunning: true, installing: undefined as string | undefined, installsAfterOpen: undefined as string | undefined, isOldGivenUp: false, cutAt: undefined as string | undefined, cut: () => undefined as void, during: {} as Record<string, () => Promise<void>> };
   const cutHere = async (place: string) => { if (state.cutAt === place) { state.cut(); await new Promise<never>(() => undefined); } };
-  const copy = (machine: string): RecordCopy => {
+  const copy = (machine: string): ReturnType<typeof localRecordCopy> => {
     const real = localRecordCopy(machine, home(machine));
     // A machine is lost only once the program is at work; before that the move would not begin.
     const reach = () => { if (state.offline === machine && log.length > 0) throw new MachineNotReached(`${machine} not reached`); };
     const installing = () => state.installing === `${machine}?` ? Promise.reject(new Error("no answer")) : Promise.resolve(state.installing === machine ? "cairn install" : undefined);
-    return { machine, read: async () => { reach(); if (state.lostAfterAnswer === machine) state.offline = machine; return real.read(); },
+    return { ...real, read: async () => { reach(); if (state.lostAfterAnswer === machine) state.offline = machine; return real.read(); },
       save: async (target, reference) => {
         reach();
         await cutHere(`${machine}: ${String(target.find((one) => one.role === entry.role && one.number === entry.number)?.outcome)}`);
@@ -101,6 +102,51 @@ void test("a move writes open on host, old and new before anything stops, and st
   const own = await move(await machines(context), { host: "old", old: "old", new: "new" });
   assert.equal(await own.start(), "completed");
   assert.deepEqual(own.log, ["prepare", "old: open", "new: open", "stop", "copy", "old: started", "new: started", "start-new", "new: done", "old: done", "forget plan"]);
+});
+
+void test("a local open write waits for the gateway command lock", async (context) => {
+  const environment = (await machines(context))("host");
+  const copy = localRecordCopy("host", environment);
+  const held = await tryTakeRunLock(resolveInstallLockPath(environment), "cairn model-gateway update");
+  assert.equal(held.kind, "held");
+  try {
+    await assert.rejects(copy.save([said("open")], ENTRY), /cairn model-gateway update is running/u);
+    assert.deepEqual(await copy.read(), []);
+  } finally { held.lock.release(); }
+  await copy.save([said("open")], ENTRY);
+  assert.deepEqual(await copy.read(), [said("open")]);
+});
+
+void test("visible started waits for durable confirmation before the destination starts", async (context) => {
+  const made = await move(await machines(context), THREE);
+  const environment = made.home(THREE.host);
+  let failFlush = true;
+  const operations = { ...nodeConfigWriteOperations, flushFolder: (folder: string) => failFlush
+    ? Promise.reject(new Error("injected folder flush failure")) : nodeConfigWriteOperations.flushFolder!(folder) };
+  const host = made.parts.copies.host;
+  const local = localRecordCopy(THREE.host, environment, operations);
+  made.parts.copies = { ...made.parts.copies, host: {
+    ...host, confirmDurable: local.confirmDurable,
+    save: (target, reference) => target.some(entry => entry.outcome === "started") ? saveRecordCopy(target, reference, environment, operations) : host.save(target, reference),
+  } };
+  assert.equal(await made.start(), "again");
+  assert.equal(await outcomeOf(host, ENTRY), "started");
+  assert.equal(await outcomeOf(made.parts.copies.new, ENTRY), "open");
+  assert.equal(made.log.includes("start-new") || made.log.includes("start old again"), false);
+  assert.equal((await made.waitsFor())?.step, "started");
+  failFlush = false;
+  assert.equal(await made.start(), "completed");
+  assert.equal(made.log.includes("start-new"), true);
+});
+
+void test("a destination ahead at started keeps the move waiting without starting either side", async (context) => {
+  const made = await move(await machines(context), THREE);
+  made.state.during.copy = () => put(made.home(THREE.new), [said("started")]);
+  assert.equal(await made.start(), "again");
+  assert.equal((await made.waitsFor())?.step, "started");
+  assert.equal((await made.ahead())?.machine, THREE.new);
+  assert.equal(await outcomeOf(made.parts.copies.host, ENTRY), "open");
+  assert.equal(made.log.includes("start-new") || made.log.includes("start old again"), false);
 });
 
 void test("a go-back during record checks prevents the next open or stop operation", async (context) => {

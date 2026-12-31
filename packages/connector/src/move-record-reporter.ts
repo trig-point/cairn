@@ -7,7 +7,7 @@ import { machineSubprotocols, type EndedMove, type MachineCredential } from "@ca
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from "@cairn/contract/host-record";
 import { followEndedMove } from "@cairn/contract/program-run";
-import { describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
+import { describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock, withMoveRecordSave } from "@cairn/host-service";
 
 type Question = Extract<MoveQuestionMessage, { question: number }>;
 type Answer = Omit<MoveAnswer, "machine">;
@@ -48,12 +48,14 @@ export function createMoveRecordReporter(environment: ConfigEnvironment) {
           if (attempt.kind !== "held") throw new Error(`Cannot take the move run lock: ${describeLockRefusal(attempt)}`);
           try {
             await protectInstallLock(path);
-            const expected = followRecord(await readRecordEntries(environment), wanted, save);
-            await saveRecordCopy(wanted, save, environment);
-            const entries = await readRecordEntries(environment);
-            if (!isDeepStrictEqual(entries, expected)) throw new Error("The record read back differs from the host's.");
-            if (entries.some(entry => entry.role === save.role && entry.number === save.number && entry.outcome !== "open")) receiver = undefined;
-            return { question, entries: [...entries] };
+            return await withMoveRecordSave(wanted, save, environment, async () => {
+              const expected = followRecord(await readRecordEntries(environment), wanted, save);
+              await saveRecordCopy(wanted, save, environment);
+              const entries = await readRecordEntries(environment);
+              if (!isDeepStrictEqual(entries, expected)) throw new Error("The record read back differs from the host's.");
+              if (entries.some(entry => entry.role === save.role && entry.number === save.number && entry.outcome !== "open")) receiver = undefined;
+              return { question, entries: [...entries] };
+            });
           } finally { attempt.lock.release(); }
         }
         const entries = await readRecordEntries(environment);

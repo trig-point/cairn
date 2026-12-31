@@ -2,6 +2,7 @@ import { PROVIDER_KEYS_REASON_TEXT } from "@cairn/contract";
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
@@ -70,6 +71,11 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     return 1;
   }
   try {
+    const refusal = await readGatewayMoveRefusal(context.environment);
+    if (refusal !== undefined) {
+      context.print(refusal);
+      return 1;
+    }
     await requireNoMemberHandoff(context.environment);
     const problems: string[] = [];
     const record = await installWait({ progress }, "reading gateway install record", admissionClock, () => readInstallRecord(paths.recordPath, problems));
