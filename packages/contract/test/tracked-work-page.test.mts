@@ -41,6 +41,7 @@ import {
   encodeTrackedWorkPage,
   encodeTrackedWorkSummary,
   projectDetailSchema,
+  summaryDetailSchema,
   projectStatusSchema,
   railEntrySchema,
   rowStateSchema,
@@ -59,6 +60,21 @@ const detailOf = (page: typeof sample) => {
 const linear = (identifier: string) => ({ connectionId: "linear-personal", externalId: identifier });
 const trackedTicket = { where: "tracked", identifier: "CAI-4295", itemId: "owner", projectName: "Review service",
   category: "completed", workflowStateName: "Done", url: "https://linear.app/cairn/issue/CAI-4295" } as const;
+
+void test("the member drift flag accepts true or absence and rejects other values", () => {
+  const detail = detailOf(sample);
+  const member = detail.members![0]!;
+  const parse = (flag: object) => projectDetailSchema.safeParse({ ...detail, members: [{ ...member, ...flag }] }).success;
+  const summary = { ...detail, completed: null, pullRequests: null, keelNotes: { notInKeel: 1 }, notes: [] };
+  const parseSummary = (flag: object) => summaryDetailSchema.safeParse({ ...summary, members: [{ ...member, ...flag }] }).success;
+  assert.equal(parse({ keelDrift: true }), true);
+  assert.equal(parseSummary({ keelDrift: true }), true);
+  assert.equal(parse({}), true);
+  assert.equal(parseSummary({}), true);
+  assert.equal(parse({ keelDrift: false }), false);
+  assert.equal(parseSummary({ keelDrift: false }), false);
+  assert.equal(parse({ keelDrift: "yes" }), false);
+});
 
 void test("the not-read reasons are exactly these words", () => {
   assert.deepEqual(KEEL_NOT_READ_WORDS, {

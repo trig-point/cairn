@@ -1184,11 +1184,12 @@ function sharedDetail(selected: Selected) {
 /** Only the selected project carries members, PRs and notes, all keyed to the current membership's completions. */
 function projectDetail(selected: Selected): ProjectDetail {
   const { notInKeel, ...shared } = sharedDetail(selected);
+  const drift = new Set(notInKeel.map(refKey));
   const { present, delivery } = selected;
   const pullRequests = delivery.flatMap(({ pullRequests: rows }) => rows);
   return {
     ...shared,
-    members: present === null ? null : present.map((member, index) => selectedMember(selected, member, delivery[index]!.stage)),
+    members: present === null ? null : present.map((member, index) => selectedMember(selected, member, delivery[index]!.stage, drift)),
     keelNotes: { notInKeel },
     pullRequests,
     notes: [
@@ -1198,10 +1199,11 @@ function projectDetail(selected: Selected): ProjectDetail {
   };
 }
 
-function selectedMember(selected: Selected, member: PresentMember, stage: PageMember["stage"]): PageMember {
+function selectedMember(selected: Selected, member: PresentMember, stage: PageMember["stage"], drift: ReadonlySet<string>): PageMember {
   const pullRequests = selected.startedPrRows.get(refKey(member.issueRef));
   const earlier = selected.derived.planned.get(refKey(member.issueRef))?.map(({ task, ticket }) => ({ task, ...(ticket === null ? {} : { ticket }) }));
-  const row = { ...pageMember(member, stage, selected.byRef, selected.blockerState, selected.readAt, selected.blockerLookup), ...(earlier === undefined ? {} : { earlierTasks: earlier }), ...pullRequests?.length ? { pullRequests } : {} };
+  const row = { ...pageMember(member, stage, selected.byRef, selected.blockerState, selected.readAt, selected.blockerLookup), ...(earlier === undefined ? {} : { earlierTasks: earlier }), ...pullRequests?.length ? { pullRequests } : {},
+    ...(drift.has(refKey(member.issueRef)) ? { keelDrift: true as const } : {}) };
   return selected.keel !== null && isOpen(member.category) && selected.namedElsewhere.has(issueKeyOf(member.issueRef))
     ? { ...row, inAnotherKeel: true }
     : row;
@@ -1209,6 +1211,7 @@ function selectedMember(selected: Selected, member: PresentMember, stage: PageMe
 
 function summaryDetail(selected: Selected): SummaryDetail {
   const { notInKeel, ...shared } = sharedDetail(selected);
+  const drift = new Set(notInKeel.map(refKey));
   const { present, delivery } = selected;
   const named = new Set([...shared.taskMapping, ...shared.assignments, ...shared.asks, ...(shared.nextStep === null ? [] : [shared.nextStep])]
     .flatMap(({ issueRef }) => (issueRef === null ? [] : [refKey(issueRef)])));
@@ -1226,7 +1229,7 @@ function summaryDetail(selected: Selected): SummaryDetail {
     ...(open.size === 0 ? {} : { openPullRequests: [...open.values()] }),
     members: present === null ? null : present.flatMap((member, index) => {
       const key = refKey(member.issueRef);
-      if (member.category !== "completed" || named.has(key)) return [selectedMember(selected, member, delivery[index]!.stage)];
+      if (member.category !== "completed" || named.has(key)) return [selectedMember(selected, member, delivery[index]!.stage, drift)];
       if (!retained.has(key)) return [];
       const link = pageMember(member, delivery[index]!.stage, selected.byRef, selected.blockerState, selected.readAt, selected.blockerLookup);
       delete link.classChanges;

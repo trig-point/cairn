@@ -824,6 +824,8 @@ for (const [description, members, expected] of driftCases) {
     const full = detail(buildTrackedWorkPage(input));
     const summary = pickedSummary(input);
     assert.deepEqual(full.members?.map(({ identifier }) => identifier), members.map(({ identifier }) => identifier));
+    assert.deepEqual(full.members?.filter(({ keelDrift }) => keelDrift).map(({ identifier }) => identifier), expected);
+    assert.deepEqual(summary.members?.filter(({ keelDrift }) => keelDrift).map(({ identifier }) => identifier), expected);
     assert.deepEqual(full.keelNotes.notInKeel.map(({ externalId }) => externalId), expected);
     assert.deepEqual(full.notes.flatMap((note) => note.code === "ticket-not-in-keel" ? [note.subject.externalId] : []), expected);
     assert.deepEqual(summary.notes.flatMap((note) => note.code === "ticket-not-in-keel" ? [note.subject.externalId] : []), expected);
@@ -1229,6 +1231,21 @@ const EVENT = { waitsFor: "a vendor reply" };
 /** The plan was read ten minutes before the tickets, and the stale limit is five. */
 const oldPlan = (plan: ReturnType<typeof planOf>): StatusSetup => ({
   policyFor: () => ({ ...policy, staleAfterMs: 5 * 60_000 }), plan: plan.map((read) => ({ ...read, confirmed: { ...read.confirmed!, readAt: iso(-10) } })),
+});
+
+void test("drift flags match the count after a failed or old plan read", () => {
+  const members = [member("IDEA-1", "todo"), member("IDEA-2", "todo")];
+  const plan = planOf(["1.1", "IDEA-1"]);
+  const failed = [{ ...plan[0]!, latest: { ...plan[0]!.latest, outcome: "failed" as const, failure: "offline" } }];
+  const old = oldPlan(plan);
+  for (const [keel, policyFor] of [[failed, () => policy], [old.plan!, old.policyFor!]] as const) {
+    const input = { ...crossInput([{ item: keeled, evidence: { ...evidence(members), keel } }]), policyFor };
+    const full = detail(buildTrackedWorkPage(input));
+    const summary = pickedSummary(input);
+    assert.deepEqual(full.keelNotes.notInKeel.map(({ externalId }) => externalId), ["IDEA-2"]);
+    assert.equal(summary.keelNotes.notInKeel, 1);
+    for (const view of [full, summary]) assert.deepEqual(view.members?.filter(({ keelDrift }) => keelDrift).map(({ identifier }) => identifier), ["IDEA-2"]);
+  }
 });
 
 void test("a ticket that waits only for an earlier task of the plan is held, unless it is started, the plan is old or something can move", () => {
