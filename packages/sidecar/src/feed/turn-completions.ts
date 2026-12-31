@@ -1,13 +1,14 @@
-import type { AgentStateMessage } from "@cairn/contract";
+import type { AgentStateMessage, TurnCompletionIdentity } from "@cairn/contract";
 import type { ClaudeSessionStatusReading, DaemonAgentStatus } from "@cairn/contract/fleet";
 import type { CheckpointAgent, StoredMachine, TurnCheckpointStore, TurnMode } from "./turn-checkpoint.ts";
 import type { ScreenReadOutcome } from "./input-inference.ts";
 
 /** The lane fields a notice needs; the inferred `state` is left out so nothing can detect a turn from it. */
-export type ListedLane = Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "name" | "agentName" | "role" | "parentRef">;
+type ListedBinding = Pick<AgentStateMessage, "cairnAgentId" | "cairnAgentIdStatus">;
+export type ListedLane = ListedBinding & Pick<AgentStateMessage, "occurrenceId" | "sessionId" | "name" | "agentName" | "role" | "parentRef">;
 
 /** One agent row of an authoritative list, after the list was applied to the roster. */
-export type ListedTurn = Readonly<{
+export type ListedTurn = Readonly<ListedBinding & {
   lane: ListedLane;
   terminalId: string;
   status: DaemonAgentStatus;
@@ -18,6 +19,8 @@ export type ListedTurn = Readonly<{
   completed: boolean;
   /** True when that finish was matched against the checkpoint saved before a sidecar restart. */
   recovered: boolean;
+  /** Last known completion for this row, including a baseline. Only `completed` marks a new finish. */
+  completionIdentity: TurnCompletionIdentity | undefined;
 }>;
 
 /**
@@ -44,18 +47,21 @@ export type TurnRow = Readonly<{
 }>;
 /** `highestSeq` is the largest counter on any raw row of the list, including rows without a roster record. */
 export type ListContext = Readonly<{ highestSeq?: number | undefined; subscribed?: boolean }>;
-export type ListedCompletions = Readonly<{ completed: ReadonlySet<string>; recovered: ReadonlySet<string> }>;
+export type ListedCompletions = Readonly<{ completed: ReadonlySet<string>; recovered: ReadonlySet<string>;
+  identities: ReadonlyMap<string, TurnCompletionIdentity> }>;
 
 type AgentTurns = {
   completionSeq: number | undefined; stateSeq: number | undefined; status: DaemonAgentStatus; sawWorking: boolean; ranTurn: boolean;
   hasSession: boolean;
+  completionIdentity: TurnCompletionIdentity | undefined;
   /** Loaded from the checkpoint and not yet compared with a delivered list. */
   restored: boolean;
 };
 type Persisted = Omit<CheckpointAgent, "key">;
 type Loaded = { mode: TurnMode; highWater: number | undefined; lastSeenMs: number };
 type MachineTurns = {
-  generation: number | undefined;
+  feedGeneration: number | undefined;
+  completionGeneration: number;
   sequenceMode: boolean;
   mode: TurnMode;
   highWater: number | undefined;
@@ -81,9 +87,11 @@ const working = (status: DaemonAgentStatus): boolean => status === "working" || 
 const FALLBACK_FINISHES: ReadonlySet<DaemonAgentStatus> = new Set(["done", "idle"]);
 const maxSeq = (left: number | undefined, right: number | undefined): number | undefined =>
   left === undefined ? right : right === undefined ? left : Math.max(left, right);
-const persisted = ({ completionSeq, stateSeq, sawWorking }: AgentTurns): Persisted => ({ completionSeq, stateSeq, sawWorking });
+const persisted = ({ completionSeq, stateSeq, sawWorking, completionIdentity }: AgentTurns): Persisted =>
+  ({ completionSeq, stateSeq, sawWorking, completionIdentity });
 const samePersisted = (left: Persisted, right: Persisted): boolean =>
-  left.completionSeq === right.completionSeq && left.stateSeq === right.stateSeq && left.sawWorking === right.sawWorking;
+  left.completionSeq === right.completionSeq && left.stateSeq === right.stateSeq && left.sawWorking === right.sawWorking
+  && left.completionIdentity === right.completionIdentity;
 const expired = (lastSeenMs: number, now: number): boolean => lastSeenMs > now || now - lastSeenMs > TURN_CHECKPOINT_MAX_AGE_MS;
 
 /**
@@ -93,7 +101,8 @@ const expired = (lastSeenMs: number, now: number): boolean => lastSeenMs > now |
  * `state_change_seq` finished.
  *
  * With a checkpoint store, rows with a session on a machine in sequence mode are saved on each list, keyed by
- * session and terminal, and restored at construction. A restored row is compared only while a list listener
+ * session and terminal, and restored at construction. Transition-only rows retain their identities across
+ * restarts and establish a fresh detection baseline. A restored sequence row is compared only while a list listener
  * is subscribed and only by a list that delivers its turn: a `completion_seq` above both its stored value and
  * the machine's stored high-water is one finish. A restored row going down, or changing without passing that
  * high-water, means Herdr restarted, and every restored row on the machine is re-baselined without a finish.
@@ -111,8 +120,9 @@ export class TurnCompletions {
     if (store === undefined) return;
     const now = store.nowMs();
     for (const stored of store.load()) {
-      if (expired(stored.lastSeenMs, now)) store.forgetMachine(stored.nodeId);
-      else this.machines.set(stored.nodeId, restoredMachine(stored));
+      const machine = restoredMachine(stored);
+      if (expired(stored.lastSeenMs, now)) this.expireStale(machine);
+      this.machines.set(stored.nodeId, machine);
     }
   }
 
@@ -145,15 +155,27 @@ export class TurnCompletions {
     if (sequenceEvidence) machine.sequenceMode = true;
     this.updateMode(nodeId, machine, rows, sequenceEvidence);
     const listMax = rows.reduce<number | undefined>((max, row) => maxSeq(max, maxSeq(row.stateSeq, row.completionSeq)), context.highestSeq);
+    const priorGeneration = machine.completionGeneration;
     if (live) this.checkRestored(machine, rows, listMax);
+    if (machine.completionGeneration === priorGeneration && rows.some(row => {
+      const agent = machine.agents.get(row.key);
+      return agent?.restored === false && agent.completionSeq !== undefined
+        && row.completionSeq !== undefined && row.completionSeq < agent.completionSeq;
+    })) {
+      advanceCompletionGeneration(machine);
+      machine.highWater = undefined;
+    }
     const completed = new Set<string>();
     const recovered = new Set<string>();
-    // A list with no listener or sequence evidence, or a row with no deliverable notice, leaves restored rows for a later list.
-    const compareRestored = live && sequenceEvidence;
+    const identities = new Map<string, TurnCompletionIdentity>();
+    // Restored sequence rows wait for sequence evidence and a listener that can receive their finish.
+    const compareRestored = live && (sequenceEvidence || machine.loaded?.mode !== "sequence");
     for (const row of rows) {
       const finish = this.applyRow(machine, row, compareRestored);
       if (finish !== undefined) completed.add(row.key);
       if (finish === "recovered") recovered.add(row.key);
+      const identity = machine.agents.get(row.key)?.completionIdentity;
+      if (identity !== undefined) identities.set(row.key, identity);
     }
     // Herdr may list nothing just after it starts, so an empty list leaves restored rows for a later list or their age limit.
     if (complete) prune(machine, listed, live && rows.length > 0);
@@ -163,16 +185,16 @@ export class TurnCompletions {
       machine.lastSeenMs = this.store.nowMs();
       if (live) this.commit(nodeId, machine);
     }
-    return { completed, recovered };
+    return { completed, recovered, identities };
   }
 
   private machineAt(nodeId: string, generation: number | undefined): MachineTurns {
     let machine = this.machines.get(nodeId);
     if (machine === undefined) this.machines.set(nodeId, machine = newMachine(generation));
-    if (machine.generation === generation) return machine;
+    if (machine.feedGeneration === generation) return machine;
     // A restored machine's first list adopts its generation and keeps the stored high-water.
-    const reconnect = machine.generation !== undefined;
-    machine.generation = generation;
+    const reconnect = machine.feedGeneration !== undefined;
+    machine.feedGeneration = generation;
     machine.sequenceMode = false;
     if (!reconnect) return machine;
     // A reconnect may follow a daemon restart where state_change_seq restarts from a low value. Restored rows keep
@@ -185,8 +207,10 @@ export class TurnCompletions {
   private applyRow(machine: MachineTurns, row: TurnRow, compareRestored: boolean): "live" | "recovered" | undefined {
     const agent = machine.agents.get(row.key);
     if (agent === undefined) {
-      machine.agents.set(row.key, { completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
-        ranTurn: row.hasSession && row.status === "working", hasSession: row.hasSession, restored: false });
+      const completionIdentity = row.completionSeq === undefined ? undefined : {
+        generation: machine.completionGeneration, sequence: row.completionSeq,
+      };
+      machine.agents.set(row.key, liveAgent(row, completionIdentity));
       machine.dirty.add(row.key);
       return undefined;
     }
@@ -197,9 +221,18 @@ export class TurnCompletions {
     if (agent.restored) {
       if (!compareRestored || row.delivered === false) return undefined;
       agent.restored = false;
-      if (restoredFinished(agent, row, machine.loaded?.highWater)) finish = "recovered";
+      if (machine.loaded?.mode !== "sequence") Object.assign(agent, liveAgent(row, agent.completionIdentity));
+      else if (restoredFinished(agent, row, machine.loaded.highWater)) finish = "recovered";
     } else if (machine.sequenceMode ? sequenceFinished(agent, row) : fallbackFinished(agent, row)) {
       finish = "live";
+    }
+    if (finish !== undefined) {
+      const sequence = machine.sequenceMode ? row.completionSeq : row.stateSeq;
+      if (sequence !== undefined) {
+        const previous = agent.completionIdentity;
+        if (previous?.generation === machine.completionGeneration && sequence <= previous.sequence) advanceCompletionGeneration(machine);
+        agent.completionIdentity = { generation: machine.completionGeneration, sequence };
+      }
     }
     if (gainedSession || !samePersisted(before, persisted(agent))) machine.dirty.add(row.key);
     return finish;
@@ -221,7 +254,6 @@ export class TurnCompletions {
       if (machine.loaded !== undefined) {
         this.store?.logOnce(`upgrade:${nodeId}`, `Lane turn checkpoint for ${nodeId} was saved before its Herdr reported completion_seq; starting it again`);
       }
-      machine.loaded = undefined;
       machine.mode = "sequence";
       machine.machineDirty = true;
       machine.rewrite = true;
@@ -236,6 +268,7 @@ export class TurnCompletions {
     const { loaded } = machine;
     if (loaded === undefined || (this.store !== undefined && !expired(loaded.lastSeenMs, this.store.nowMs()))) return;
     const compared = [...machine.agents.values()].some(agent => !agent.restored);
+    advanceCompletionGeneration(machine);
     this.dropRestored(machine, compared ? machine.highWater : undefined);
     if (compared) return;
     machine.mode = "unknown";
@@ -245,7 +278,7 @@ export class TurnCompletions {
   /** The whole-list restart scan, run before deciding any restored row. */
   private checkRestored(machine: MachineTurns, rows: readonly TurnRow[], listMax: number | undefined): void {
     const { loaded } = machine;
-    if (loaded === undefined) return;
+    if (loaded?.mode !== "sequence") return;
     const highWater = loaded.highWater;
     const moved = (value: number | undefined, stored: number | undefined): boolean => value !== undefined && value !== stored
       && ((stored !== undefined && value < stored) || (highWater !== undefined && value <= highWater));
@@ -254,6 +287,7 @@ export class TurnCompletions {
       return agent?.restored === true && (moved(row.stateSeq, agent.stateSeq) || moved(row.completionSeq, agent.completionSeq));
     });
     if (!restarted) return;
+    advanceCompletionGeneration(machine);
     const byKey = new Map(rows.map(row => [row.key, row]));
     for (const [key, agent] of machine.agents) {
       const row = agent.restored ? byKey.get(key) : undefined;
@@ -280,7 +314,8 @@ export class TurnCompletions {
     const store = this.store;
     if (store === undefined) return;
     const now = store.nowMs();
-    const kept = (agent: AgentTurns | undefined): agent is AgentTurns => agent !== undefined && machine.mode === "sequence" && agent.hasSession;
+    const kept = (agent: AgentTurns | undefined): agent is AgentTurns => agent !== undefined && agent.hasSession
+      && (machine.mode === "sequence" || agent.completionIdentity !== undefined);
     const upserts: CheckpointAgent[] = [];
     for (const key of machine.rewrite ? machine.agents.keys() : machine.dirty.values()) {
       const agent = machine.agents.get(key);
@@ -297,7 +332,8 @@ export class TurnCompletions {
       machine.dirty.clear();
       return;
     }
-    const outcome = store.write([{ nodeId, machine: { mode: machine.mode, highWater, lastSeenMs }, upserts, deletes, replace: machine.rewrite }]);
+    const outcome = store.write([{ nodeId, machine: { mode: machine.mode, highWater, lastSeenMs, generation: machine.completionGeneration },
+      upserts, deletes, replace: machine.rewrite }]);
     if (outcome === "failed") { machine.rewrite = true; return; }
     machine.highWaterWritten = highWater;
     machine.dirty.clear();
@@ -332,20 +368,30 @@ function prune(machine: MachineTurns, listed: ReadonlySet<string>, pruneRestored
 }
 
 function newMachine(generation: number | undefined): MachineTurns {
-  return { generation, sequenceMode: false, mode: "unknown", highWater: undefined, lastSeenMs: undefined, agents: new Map(), loaded: undefined,
+  return { feedGeneration: generation, completionGeneration: 0, sequenceMode: false, mode: "unknown", highWater: undefined, lastSeenMs: undefined, agents: new Map(), loaded: undefined,
     dirty: new Set(), deleted: new Set(), machineDirty: true, rewrite: false, lastSeenWrittenMs: undefined, highWaterWritten: undefined };
 }
 
 function restoredMachine(stored: StoredMachine): MachineTurns {
   const machine: MachineTurns = { ...newMachine(undefined), mode: stored.mode, highWater: stored.highWater, lastSeenMs: stored.lastSeenMs,
+    completionGeneration: stored.generation,
     machineDirty: false, lastSeenWrittenMs: stored.lastSeenMs, highWaterWritten: stored.highWater,
     loaded: { mode: stored.mode, highWater: stored.highWater, lastSeenMs: stored.lastSeenMs } };
-  if (stored.mode !== "sequence") return machine;
   for (const agent of stored.agents) {
     machine.agents.set(agent.key, { completionSeq: agent.completionSeq, stateSeq: agent.stateSeq, status: "unknown", sawWorking: agent.sawWorking,
-      ranTurn: false, hasSession: true, restored: true });
+      completionIdentity: agent.completionIdentity, ranTurn: false, hasSession: true, restored: true });
   }
   return machine;
+}
+
+function liveAgent(row: TurnRow, completionIdentity: TurnCompletionIdentity | undefined): AgentTurns {
+  return { completionSeq: row.completionSeq, stateSeq: row.stateSeq, status: row.status, sawWorking: working(row.status),
+    ranTurn: row.hasSession && row.status === "working", hasSession: row.hasSession, restored: false, completionIdentity };
+}
+
+function advanceCompletionGeneration(machine: MachineTurns): void {
+  machine.completionGeneration += 1;
+  machine.machineDirty = true;
 }
 
 /** A restored row finishes only on a value above both its stored value and the loaded high-water; a missing value keeps the stored value. */
