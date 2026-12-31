@@ -258,11 +258,15 @@ function checkQueuePublisher(result: WorkflowJob): void {
   checkResultCommand(result, QUEUE_RESULT_COMMAND, -2);
   const final = result.steps?.at(-1);
   if (final?.run !== QUEUE_PUBLISH_COMMAND || final.if !== undefined || final["continue-on-error"] !== undefined ||
-    final["working-directory"] !== BUNDLE_CHECKOUT || result.steps?.at(-2)?.["working-directory"] !== BUNDLE_CHECKOUT ||
-    final.env?.CI_ACTIONS_TOKEN !== "${{ github.token }}" || final.env.CI_QUEUE_BASE !== "${{ needs.route.outputs.base }}") {
+    final["working-directory"] !== BUNDLE_CHECKOUT || result.steps?.at(-2)?.["working-directory"] !== BUNDLE_CHECKOUT) {
     throw new Error("The queue must publish tested PR checks only after its verdict");
   }
   const steps = result.steps ?? [];
+  if (Object.hasOwn(result, "env") || steps.slice(0, -2).some(step => Object.hasOwn(step, "env")) ||
+    !isDeepStrictEqual(steps.at(-2)?.env, { CI_NEEDS: NEEDS_JSON }) ||
+    !isDeepStrictEqual(final.env, { CI_QUEUE_BASE: "${{ needs.route.outputs.base }}", CI_ACTIONS_TOKEN: "${{ github.token }}" })) {
+    throw new Error("queue-result must use only its expected environment");
+  }
   if (steps.length !== 5 || steps[2]?.uses !== "actions/setup-node@v4" ||
     steps.slice(0, 3).some(step => step.if !== undefined || step["continue-on-error"] !== undefined || step.run !== undefined) ||
     !steps.slice(0, 2).every(step => step.uses === "actions/checkout@v4") ||

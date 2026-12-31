@@ -402,7 +402,18 @@ void test("the queue CI guard requires both triggers and permits one cancellable
   assert.throws(() => check(guardrails.replace(`, '${mergeQueueGlob}'`, "")), /Guardrails must start/u);
   const mergify = readFileSync(".mergify.yml", "utf8").replace("max_parallel_checks: 1", "max_parallel_checks: 2");
   assert.throws(() => check(guardrails, mergify), /one bundle at a time/u);
-  const publisher = workflow.jobs["queue-result"] as { steps: { if?: string; run?: string }[]; permissions: { statuses?: string } };
+  const publisher = workflow.jobs["queue-result"] as {
+    env?: Record<string, string>;
+    steps: { env?: Record<string, string>; if?: string; run?: string }[];
+    permissions: { statuses?: string };
+  };
+  for (const location of [publisher, ...publisher.steps]) {
+    const previousEnv = location.env;
+    location.env = { ...previousEnv, NODE_OPTIONS: "--require ./unexpected.cjs" };
+    assert.throws(() => check(), /queue-result must use only its expected environment/u);
+    if (previousEnv === undefined) delete location.env;
+    else location.env = previousEnv;
+  }
   const last = publisher.steps.at(-1)!;
   last.if = "always()";
   assert.throws(() => check(), /only after its verdict/u);

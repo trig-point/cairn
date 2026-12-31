@@ -131,9 +131,9 @@ export async function publishBundleChecks(history: string, head: string, base: s
   try {
     for (const member of members) {
       attempted.push(member);
-      await postStatus(member, "pending");
+      await retryCheck(() => postStatus(member, "pending"));
     }
-    for (const member of members) await postStatus(member, "success");
+    for (const member of members) await retryCheck(() => postStatus(member, "success"));
   } catch (error) {
     const results = await Promise.allSettled(attempted.map(member => retryCheck(() => postStatus(member, "failure"))));
     const failures = results.flatMap((result, index) =>

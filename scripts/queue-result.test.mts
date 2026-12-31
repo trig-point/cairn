@@ -88,12 +88,12 @@ void test("an unconfirmed status receipt rolls back the attempted head", async (
       ? Response.json(invalid === null ? null : { ...status, id: 1, ...invalid }, { status: 201 }) : undefined);
     await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /did not confirm/u);
     assert.deepEqual(api.checks.map(({ path, status }) => [path, status.state]), [
-      [testedStatusPath(oldHead), "pending"], [testedStatusPath(oldHead), "failure"],
+      [testedStatusPath(oldHead), "pending"], [testedStatusPath(oldHead), "pending"], [testedStatusPath(oldHead), "failure"],
     ]);
   }
   const api = checksApi((_path, status) => status?.state === "pending" ? Response.json({ ...status, id: 1 }) : undefined);
   await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /HTTP 200/u);
-  assert.deepEqual(api.checks.map(({ status }) => status.state), ["pending", "failure"]);
+  assert.deepEqual(api.checks.map(({ status }) => status.state), ["pending", "pending", "failure"]);
 });
 
 void test("bundle checks wait for passing Guardrails on the exact bundle before writing", async () => {
@@ -124,9 +124,23 @@ void test("a pending HTTP error fails every attempted head and stops publication
     ? new Response(null, { status: 503 }) : undefined);
   await assert.rejects(publishBundleChecks(history, head, base, endpoint, api.request), /HTTP 503/u);
   assert.deepEqual(api.checks.map(({ path, status }) => [path, status.state]), [
-    [testedStatusPath(oldHead), "pending"], [failedPath, "pending"],
+    [testedStatusPath(oldHead), "pending"], [failedPath, "pending"], [failedPath, "pending"],
     [testedStatusPath(oldHead), "failure"], [failedPath, "failure"],
   ]);
+});
+
+void test("transient pending and success HTTP errors are retried before the bundle succeeds", async () => {
+  const retryPath = testedStatusPath(testedHeads[1]!);
+  for (const phase of ["pending", "success"]) {
+    let attempts = 0;
+    const api = checksApi((path, status) => path === retryPath && status?.state === phase && ++attempts === 1
+      ? new Response(null, { status: 502 }) : undefined);
+    await publishBundleChecks(history, head, base, endpoint, api.request);
+    assert.equal(attempts, 2, phase);
+    const latest = new Map(api.checks.map(({ path, status }) => [path, status.state]));
+    assert.deepEqual([...latest], testedHeads.map(testedHead => [testedStatusPath(testedHead), "success"]), phase);
+    assert.ok(api.checks.every(({ status }) => status.state !== "failure"), phase);
+  }
 });
 
 void test("a transient Guardrails read failure is retried before any bundle checks are written", async () => {
@@ -167,7 +181,8 @@ void test("a lost second success reply rolls back both heads over HTTP", async (
     await assert.rejects(publishBundleChecks(pair, second, base, { ...endpoint, repositoryApi }), /fetch failed/u);
     const paths = [testedStatusPath(oldHead), secondPath];
     assert.deepEqual(writes.slice(0, 4), ["pending", "success"].flatMap(state => paths.map(path => `${state} ${path}`)));
-    assert.deepEqual(writes.slice(4).sort(), paths.map(path => `failure ${path}`).sort());
+    assert.equal(writes[4], `success ${secondPath}`);
+    assert.deepEqual(writes.slice(5).sort(), paths.map(path => `failure ${path}`).sort());
     assert.deepEqual([...saved], paths.map(path => [path, "failure"]));
   } finally {
     await new Promise<void>((resolve, reject) => {
@@ -196,7 +211,7 @@ void test("failed rollback identifies every PR head whose check may still be gre
 
 void test("pending, success and rollback writes report their progress after two seconds", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
-  const api = checksApi(undefined, first);
+  const api = checksApi((_path, status) => status?.state === "success" ? new Response(null, { status: 502 }) : undefined, first);
   const steps = [
     ["pending", "Posting pending"], ["success", "Posting success"], ["failure", "Rolling back"],
   ].map(([state, title]) => ({ state, title, waiting: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>() }));
@@ -208,7 +223,7 @@ void test("pending, success and rollback writes report their progress after two 
     if (!request || typeof options.body !== "string" || (JSON.parse(options.body) as Status).state !== request.state) return api.request(path, options);
     next += 1;
     request.waiting.resolve();
-    return request.resume.promise.then(() => request.state === "success" ? new Response(null, { status: 502 }) : api.request(path, options));
+    return request.resume.promise.then(() => api.request(path, options));
   }, { now: () => clock, progress: (message: string) => progress.push(message) });
   const rejected = assert.rejects(publication, /HTTP 502/u);
   try {
