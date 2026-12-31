@@ -364,6 +364,35 @@ export async function documentWriteTurn(turn: DocumentTurn, prepare: () => Docum
 	}
 }
 
+/** Host-generated reviews are already stamped, and their receipt attests to these exact bytes. */
+export async function publishStoredPrReview(root: string, path: string, markdown: string): Promise<StageResult> {
+	const cleanRel = sanitizeRelativePath(path);
+	if (path !== cleanRel || !/^_global\/[a-z0-9-]+\/[a-z0-9_.-]+\/pr-reviews\/[0-9a-f]{64}-pr-review\.md$/u.test(cleanRel)) {
+		throw new WriteError("INVALID_PATH", "Invalid stored PR review destination");
+	}
+	checkLivePath(cleanRel);
+	validateDocument(cleanRel, markdown, false);
+	const header = parseFrontmatterYaml(markdown);
+	if (header?.get("kind") !== "pr-review" || header.get("source") !== "host:reviews.db" || frontmatterYamlErrors(header).length > 0) {
+		throw new WriteError("CONVENTION_VIOLATION", "Invalid stored PR review frontmatter");
+	}
+	try {
+		// Markdown escaping can hide a token from a scan of the published bytes.
+		assertPromotionCandidateClean((value) => scanForSecrets(value.replace(/\\([\p{P}\p{S}])/gu, "$1")), markdown, cleanRel, false);
+	} catch (cause) {
+		if (cause instanceof PromoteSecretDetectedError) {
+			throw new WriteError("SECRET_DETECTED", "The publication secret check refused the review", {cause});
+		}
+		throw cause;
+	}
+	const result = await withDocumentWriteLock(cleanRel,
+		() => publishToLive(cleanRel, markdown, root, {overwrite: true}),
+		(cause) => process.emitWarning(redactSecrets(String(cause)).text, {code: "CAIRN_REVIEW_PUBLICATION_LOCK"}));
+	safeAudit({ts: new Date().toISOString(), tool: "publishStoredPrReview", source: "host:reviews.db",
+		requested: cleanRel, resolved: redactSecrets(result.absolutePath).text, sha256: result.contentSha256, bytesWritten: result.bytesWritten, outcome: "published"});
+	return result;
+}
+
 export function aidbWrite(req: WriteRequest): Promise<WriteResult> {
 	return runInboxPromotion(() => writeTurn(req));
 }

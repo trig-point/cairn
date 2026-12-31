@@ -1,3 +1,5 @@
+import { createAppAgentRelay } from "../src/app-agent/relay.ts";
+import { APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
 import { answerCodexVersionProbe, answerWindowsCodexVersionProbe } from "../../../test-support/codex-version-probe.mts";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -103,6 +105,7 @@ const GATEWAY_KEY_ACTIONS: readonly string[] = ["gateway.key.issue", "gateway.ke
 const FILE_READ_ACTIONS: readonly string[] = ["file.read"];
 // Offered only by a connector with a model gateway, which these connectors are not (CAI-7029).
 const NOT_OFFERED_HERE: readonly string[] = [
+  "app-agent.turn.start", "app-agent.tool.result", "app-agent.question.answer", "app-agent.stop", "app-agent.purge",
   "agent.switch",
   "agent.paid-model.read",
   "balancer.accounts",
@@ -837,6 +840,36 @@ function githubTokenReconnectFixture(options: Partial<FleetConnectorOptions> = {
   admit(first);
   return { connector, first, next, admit, redial: () => { redial(); next.open(); }, reconnect: () => { redial(); next.open(); admit(next); } };
 }
+
+void test("app agent control rejects stale fences and only stops for a confirmed move", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async context => {
+  const running = new Set<string>(), losses: string[][] = []; let expire = () => {}, restored = 0, stopped = 0;
+  const appAgent = createAppAgentRelay(CREDENTIAL.nodeId, { config: { paths: { stateRoot: "/fixture" } } }, () => ({
+    startTurn({ turnId }) { running.add(turnId); return Promise.resolve({ completed: new Promise(() => {}), submitToolResult: () => ({ code: "tool_call_closed" }),
+      submitQuestionAnswer: () => ({ code: "question_closed" }) }); },
+    uplinkLost(ids) { losses.push([...ids]); const retired = [...running]; expire = () => retired.forEach(id => running.delete(id)); },
+    uplinkRestored() { restored++; expire(); }, stop: async () => {}, purge: async () => {},
+    onHostMove() { stopped++; running.clear(); return Promise.resolve([]); }, onGatewayHold: () => Promise.resolve([]),
+  }));
+  const { connector, first, next, reconnect } = githubTokenReconnectFixture({ appAgent, daemonClient: { request: () => Promise.resolve({ type: "ok" }) } }); context.after(() => connector.stop());
+  const ack = (socket: FakeSocket, gatewaysMoving: true | "move-unknown") => socket.receive(serializeFrame({ type: "connector.hello.ack",
+    protocolVersion: CONNECTOR_PROTOCOL_VERSION, nodeId: CREDENTIAL.nodeId, gatewaysMoving, fence: 1 }));
+  const fixtures = JSON.parse(await readFile(new URL("../../../docs/app-surface-v1/conformance-fixtures.json", import.meta.url), "utf8")) as { valid: { appDefinition: unknown[] } }, definition = APP_SURFACE_SCHEMAS.appDefinition.parse(fixtures.valid.appDefinition[0]);
+  const start = async (socket: FakeSocket, turnId: string, fence: number) => {
+    connector.daemonGenerationChanged(1); socket.receive(serializeFrame({ type: "connector.fence", nodeId: CREDENTIAL.nodeId, fence: 1 }));
+    socket.receive(serializeFrame({ type: "connector.action.request", action: "app-agent.turn.start", requestId: turnId, nodeId: CREDENTIAL.nodeId,
+      fence, daemonGeneration: 1, budgetMs: 5_000, payload: { conversationId: "chat", turnId, workerGeneration: 1, definition, text: "test", questions: false } }));
+    const reply = () => socket.sent.map(text => parseConnectorFrame(text)).find(frame => frame.type === "connector.action.reply" && frame.requestId === turnId);
+    assert.ok(await waitUntil(() => reply() !== undefined, CONNECTOR_TEST_HANG_CEILING_MS)); return reply();
+  };
+  ack(first, "move-unknown"); assert.equal(stopped, 0);
+  assert.partialDeepStrictEqual(await start(first, "stale", 0), { outcome: "refused", reason: { code: "stale-fence" } }); assert.equal(running.size, 0);
+  assert.partialDeepStrictEqual(await start(first, "first", 1), { outcome: "ok" });
+  first.remoteClose("disconnected", 1001); reconnect(); assert.deepEqual([restored, running.size], [1, 0]);
+  assert.partialDeepStrictEqual(await start(next, "second", 1), { outcome: "ok" });
+  expire(); assert.deepEqual([...running], ["second"]);
+  ack(next, true); assert.deepEqual([stopped, running.size], [1, 0]); assert.partialDeepStrictEqual(await start(next, "third", 1), { outcome: "ok" });
+  next.remoteClose("disconnected", 1001); expire(); assert.deepEqual([losses, [...running]], [[["chat"], ["chat"]], []]);
+});
 
 function githubTokenRequestOn(socket: FakeSocket) {
   const requests = socket.sent.map((frame) => parseConnectorFrame(frame)).filter(frame => frame.type === "connector.github-token.request");

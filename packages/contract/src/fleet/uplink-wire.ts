@@ -1,3 +1,5 @@
+import { APP_AGENT_ACTIONS, appAgentCorpus, appAgentEvent, appAgentResult, parseAppAgentAction,
+  type AppAgentCorpus, type AppAgentEvent, type AppAgentReply, type AppAgentRequest } from "./app-agent-wire.ts";
 import { corpusToolsReportSchema, type CorpusToolsReport } from "../corpus-mcp-tools.ts";
 import { z } from "zod";
 import { APP_SURFACE_SCHEMAS } from "../app-surface.ts";
@@ -293,6 +295,7 @@ export const UPLINK_ACTION_NAMES = [
   "agent.compact.proof",
   "gateway.key.issue",
   "gateway.key.store",
+  ...APP_AGENT_ACTIONS,
   "gateway.keys.reconcile",
   "balancer.accounts",
   "balancer.gatewayEndpoints",
@@ -1613,6 +1616,7 @@ export type CorpusApprovalResult =
   | Readonly<{ outcome: Exclude<(typeof CORPUS_APPROVAL_OUTCOMES)[number], "refused"> }>;
 
 type UplinkActionRequest =
+  | AppAgentRequest
   | Readonly<{ action: "bulk-move.hold"; payload: Readonly<{ operationId: string }> }>
   | Readonly<{ action: "agent.start.attempt"; payload: StartAttemptActionPayload }>
   | Readonly<{ action: "lane.copy"; payload: LaneCopyActionPayload }>
@@ -2157,6 +2161,7 @@ type UplinkUnknownActionReply = UplinkActionReplyBase & Readonly<{
 }>;
 
 export type ConnectorActionReplyFrame =
+  | AppAgentReply
   | UplinkSuccessfulActionReply
   | UplinkRefusedActionReply
   | UplinkUnknownActionReply;
@@ -2168,6 +2173,7 @@ export type UplinkGeometry = Readonly<{
 
 export type ConnectorHelloFrame = Readonly<{
   corpusSectionRead?: true;
+  appAgent?: true;
   knowledgeRecord?: true;
   knowledgeRead?: true;
   knowledgeTopicList?: true;
@@ -2490,6 +2496,8 @@ type ObserveCloseFrame = Readonly<{
 }>;
 
 export type ConnectorToSidecarFrame =
+  | AppAgentEvent
+  | AppAgentCorpus
   | ProviderUsageInboundFrame
   | AgentReportFrame
   | ConnectorHelloFrame
@@ -4441,6 +4449,7 @@ function parseActionRequest(record: Record<string, unknown>): ConnectorActionReq
       return { ...base, action, payload: providerEndpointsRequestSchema.parse(record.payload) };
     case "balancer.providerKeys":
       return { ...base, action, payload: providerKeysRequestSchema.parse(record.payload) };
+    default: return { ...base, ...parseAppAgentAction(action, record.payload) };
   }
 }
 
@@ -6140,6 +6149,7 @@ function parseActionReply(record: Record<string, unknown>): ConnectorActionReply
         result: providerEndpointsResultSchema.parse(record.result), ...replyTiming };
     case "balancer.providerKeys":
       return { type: "connector.action.reply", requestId, action, outcome, result: providerKeysResultSchema.parse(record.result), ...replyTiming };
+    default: return { type: "connector.action.reply", requestId, action, outcome, result: appAgentResult.parse(record.result), ...replyTiming };
   }
 }
 
@@ -6365,6 +6375,7 @@ function parseHelloFrame(
     ...(record.agentTicketSet === true ? { agentTicketSet: true as const } : {}),
     ...offeredFlag(record, "agentRestarts"),
     ...offeredFlag(record, "agentSettingsRead"),
+    ...offeredFlag(record, "appAgent"),
     ...offeredFlag(record, "agentSessionsTokens"),
     ...offeredFlag(record, "agentCommandProof"),
     ...offeredFlag(record, "sessionCommands"),
@@ -6683,6 +6694,8 @@ export function parseConnectorFrame(
       return parseConnectorAgentSpawn(text);
     case "connector.corpus.write":
       return parseCorpusRelayFrame(record);
+    case "connector.app-agent.event": return appAgentEvent.parse(record);
+    case "connector.app-agent.corpus": return appAgentCorpus.parse(record);
     case "connector.corpus.read":
       return parseCorpusReadFrame(record);
     case "connector.corpus.serve.reply":

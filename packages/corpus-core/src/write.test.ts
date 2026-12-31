@@ -7,7 +7,7 @@ import {afterEach, beforeEach, describe, expect, it} from "vitest";
 import {authorizeRoot} from "./corpus-write-guard.fixture.ts";
 import {loadCorpus, loadTopics} from "./corpus.ts";
 import {WriteError} from "./errors.ts";
-import {aidbWrite} from "./write.ts";
+import {aidbWrite, publishStoredPrReview} from "./write.ts";
 import {PUBLISH_POLICY_FILENAME, RIGHTS_CHECK_MILLISECONDS, readDirectPublishAdmission, type PublishPrivacy} from "./publish-policy.ts";
 import {corpusConfigPath} from "./corpus-write-guard.ts";
 let root: string;
@@ -799,4 +799,16 @@ describe("direct agent publication", () => {
 			await expect(readFile(join(root, relativePath))).rejects.toMatchObject({code: "ENOENT"});
 		}
 	});
+});
+
+it("host review publication preserves exact bytes and refuses secrets before replacement", async () => {
+	const path = `_global/example/repo/pr-reviews/${"a".repeat(64)}-pr-review.md`;
+	const header = "---\nkind: pr-review\nsource: host:reviews.db\n---\n\n";
+	await publishStoredPrReview(root, path, header + "# Original\n");
+	const correction = header + "# Résumé correction\n";
+	await publishStoredPrReview(root, path, correction);
+	await expect(readFile(join(root, path), "utf8")).resolves.toBe(correction);
+	const fakeSecret = "ghp\\_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+	await expect(publishStoredPrReview(root, path, header + fakeSecret)).rejects.toMatchObject({code: "SECRET_DETECTED"});
+	await expect(readFile(join(root, path), "utf8")).resolves.toBe(correction);
 });

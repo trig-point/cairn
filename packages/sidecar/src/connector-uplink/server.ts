@@ -150,7 +150,8 @@ import {
   type UplinkActionTransportResult,
 } from "./action-dispatcher.ts";
 import { REVIEW_ROUND_CHECKPOINT_VERSION, REVIEW_ROUND_RECEIPT_LOOKUP_VERSION, parseReviewRoundCheckpointRequest, type ReviewRoundCheckpointRequest, type ReviewRoundCheckpointResult } from "@cairn/contract";
-import type { Deadline } from "@cairn/herdr-client";
+import { Deadline, monotonicNowMs } from "@cairn/herdr-client";
+import { APP_AGENT_ACTIONS, type AppAgentRequest, type AppAgentEvent, type AppAgentCorpus } from "@cairn/contract/fleet";
 import { MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_PIPE_KEY_HEADER, MOVE_PIPE_MESSAGE_BYTES, MOVE_PIPE_PATH, MOVE_RECORD_PATH, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import type { JoinMovePipe, MovePipe } from "../move-pipe.ts";
 import { MOVE_PROGRAM_REPORT_PARAMETER } from "@cairn/contract/program-run";
@@ -349,10 +350,13 @@ type MachineConnection = Readonly<{
 const passwordNeed = ({ updateNeedsPassword }: Readonly<{ updateNeedsPassword?: true }>): Readonly<{ updateNeedsPassword?: true }> =>
   updateNeedsPassword === true ? { updateNeedsPassword } : {};
 
+export const appAgentRefusal = (status: number, code: string) => Object.assign(new Error(code), { status, code });
+
 function actionCapabilitiesOf(frame: ConnectorHelloFrame): UplinkActionName[] {
   const capabilities = (frame.capabilities ?? []).filter((name) =>
     name !== "review-round.checkpoint" && name !== "bulk-move.hold" && name !== "review-round.write" && name !== "corpus.approval.read" && name !== "corpus.approval.save");
-  const admitted: UplinkActionName[] = [...capabilities];
+  const admitted: UplinkActionName[] = capabilities.filter(name => !APP_AGENT_ACTIONS.some(action => action === name));
+  if (frame.appAgent === true) admitted.push(...APP_AGENT_ACTIONS);
   if (frame.agentRename === true) admitted.push("agent.rename");
   if (frame.terminals === true) admitted.push("terminal.open", "terminal.list");
   if (frame.terminalClose === true) admitted.push("terminal.close");
@@ -948,6 +952,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     this.mergedPullRequests = read;
   }
   private corpusRelay: CorpusRelayPort | undefined;
+  private appAgent?: { event(leg: object, frame: AppAgentEvent): void;
+    corpus(leg: object, frame: AppAgentCorpus): Promise<CorpusReadResult>; disconnected(leg: object): void };
   private corpusReads: CorpusReadRouter | undefined;
   private readonly agentProfiles: FleetAgentProfiles | undefined;
   private readonly profileAuthorizationStore: AgentProfileAuthorizationStore | undefined;
@@ -1055,6 +1061,22 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
   /** Installed after construction, like the write relay; absent answers every read not-canonical-host. */
   public useCorpusReadRouter(router: CorpusReadRouter): void {
     this.corpusReads = router;
+  }
+
+  public useAppAgentRelay(relay: NonNullable<ConnectorUplinkServer["appAgent"]>) { this.appAgent = relay; }
+  public appAgentRoute(nodeId: string, action: AppAgentRequest["action"], budgetMs: number) {
+    const leg = this.connections.get(nodeId)?.leg;
+    if (leg === undefined || leg.closed) throw appAgentRefusal(503, "worker_node_offline");
+    if (!leg.capabilities.includes(action)) throw appAgentRefusal(503, "connector_upgrade_required");
+    return { leg, send: async (request: AppAgentRequest) => {
+      const outcome = this.authority?.dispatch(nodeId, {
+        sessionKey: { nodeId, sessionId: request.payload.conversationId }, ownerId: "app-surface", epoch: 0,
+      }, request.action, request.payload, { deadline: Deadline.after(budgetMs, monotonicNowMs), mutation: true, expectedLeg: leg });
+      const reply = outcome?.kind === "dispatched" ? (await outcome.settled).settlement : undefined;
+      if (reply?.outcome === "ok") return reply.result;
+      if (leg.closed || this.connections.get(nodeId)?.leg !== leg) throw appAgentRefusal(503, "worker_node_offline");
+      throw appAgentRefusal(503, "claude_route_unavailable");
+    } };
   }
 
   public readCorpusSection(callerId: string, savedSection: CorpusSectionReadScope | undefined, request: CorpusSectionReadRequest): Promise<CorpusReadResult> {
@@ -2390,8 +2412,20 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     void this.agentProfiles.receive(leg, owns, request, send, authorizeWorkspace);
   }
 
+  private receiveAppAgent(leg: AdmittedLeg, frame: Extract<ConnectorToSidecarFrame, { type: "connector.app-agent.event" | "connector.app-agent.corpus" }>) {
+    if (leg.closed || this.connections.get(leg.nodeId)?.leg !== leg || this.appAgent === undefined) return;
+    if (frame.type === "connector.app-agent.event") this.appAgent.event(leg, frame);
+    else void this.appAgent.corpus(leg, frame)
+      .catch(error => { this.onDiagnostic("App agent corpus read failed", error); return sectionNotFound; })
+      .then(result => { if (!leg.closed) this.sendOn(leg, { type: "connector.corpus.read.reply", requestId: frame.requestId, result }); });
+  }
+
   private handleCorpusFrame(leg: AdmittedLeg, frame: ConnectorToSidecarFrame): boolean {
     switch (frame.type) {
+      case "connector.app-agent.event":
+      case "connector.app-agent.corpus":
+        this.receiveAppAgent(leg, frame);
+        return true;
       case "connector.corpus.write":
         this.relayCorpusWrite(leg, frame);
         return true;
@@ -2554,6 +2588,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     const nodeId = leg.nodeId;
     this.corpusPublication?.legClosed(nodeId, leg);
     this.corpusReads?.legClosed(leg);
+    this.appAgent?.disconnected(leg);
     this.agentProfiles?.retire(leg);
     this.authority?.legGone(nodeId, leg);
     if (leg.role === "control" && this.connections.get(nodeId)?.leg === leg) {
