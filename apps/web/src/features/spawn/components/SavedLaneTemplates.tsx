@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { SavedLaneTemplate } from "@cairn/contract";
+import { RoleMark } from "../../../shared/ui/RoleMark.tsx";
 import { templateStartable } from "../state.ts";
 
 export interface SavedLaneTemplatesProps {
@@ -22,8 +23,12 @@ type SavedLaneTemplatesPanelProps = SavedLaneTemplatesProps & Readonly<{
 function TemplateRowContent({ template }: Readonly<{ template: SavedLaneTemplate }>): React.JSX.Element {
   return (
     <>
-      <span className="truncate font-medium text-ink">{template.id}</span>
+      <span className="flex items-center gap-2 font-medium text-ink">
+        <span className="truncate">{template.id}</span>
+        {template.orchestrator === true ? <RoleMark role="orchestrator" /> : null}
+      </span>
       <span className="flex items-center gap-2 text-step--1 text-ink-2">
+        {template.agentName === undefined || template.agentName === template.id ? null : <span>{template.agentName}</span>}
         {template.machine === undefined ? null : <span>{template.machine}</span>}
         {template.kind === undefined ? null : <span className="text-ink-3">{template.kind}</span>}
       </span>

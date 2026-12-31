@@ -6,7 +6,6 @@ import type { SavedLaneTemplatesProps } from "../src/features/spawn/components/S
 import { laneTemplatesResponseSchema } from "@cairn/contract";
 import { AGENT_NAME_MAX_LENGTH } from "../src/shared/agentNameInput.ts";
 import { spawnDeliveredNotice, spawnErrorNotice, spawnStartUnconfirmedNotice } from "../src/features/spawn/statusCopy.ts";
-import type { SpawnFormProps } from "../src/features/spawn/components/SpawnForm.tsx";
 import { spawnSubmitStep } from "../src/features/spawn/bypass.ts";
 import { draftFromTemplate, emptySpawnDraft, SpawnStateStore, templateFromDraft, updateSpawnDraft } from "../src/features/spawn/state.ts";
 import { loadWebSsrModules } from "./support/load-web-ssr-modules.mts";
@@ -16,7 +15,7 @@ type PanelProps = SavedLaneTemplatesProps & { onStart?: () => void; onSave?: () 
 type ActionsProps = Parameters<typeof import("../src/features/spawn/components/SavedLaneTemplates.tsx").TemplateActions>[0];
 let panelModule!: { SavedLaneTemplates: ComponentType<PanelProps>; TemplateActions: (props: ActionsProps) => ReactNode };
 
-let formModule!: { SpawnForm: ComponentType<SpawnFormProps> };
+let formModule!: typeof import("../src/features/spawn/components/SpawnForm.tsx");
 
 before(async () => {
   [panelModule, formModule] = await loadWebSsrModules([
@@ -54,7 +53,41 @@ void test("draftFromTemplate fills the form with the template's exact name; temp
   assert.equal(draftFromTemplate({ id: "9", kind: "codex", folder: "/dev" }).name, "lane");
   assert.equal(draftFromTemplate({ id: "x".repeat(200), kind: "codex", folder: "/dev" }).name, "x".repeat(AGENT_NAME_MAX_LENGTH));
   assert.equal(templateFromDraft("m5-dev", { ...draft, workingDirectory: " " }), undefined);
-  assert.deepEqual(templateFromDraft("m5-dev", { ...draft, machine: "" }), { id: "m5-dev", kind: "claude", folder: "/dev", model: "opus", effort: "xhigh" });
+  assert.deepEqual(templateFromDraft("m5-dev", { ...draft, machine: "" }), { id: "m5-dev", agentName: "box-dev", kind: "claude", folder: "/dev", model: "opus", effort: "xhigh" });
+});
+
+void test("saved orchestrator templates keep the agent name and show its role", () => {
+  const draft = { ...emptySpawnDraft, name: "twill", kind: "codex", workingDirectory: "/dev", orchestrator: true };
+  const snapshot = { agents: [], feeds: [], departures: [], transport: { state: "live" as const, since: null, reason: null } };
+  const stored: unknown[] = [];
+  const shown: Array<typeof emptySpawnDraft> = [];
+  const handlers = formModule.templateHandlers({
+    formLocked: false, draft, snapshot, machineOptions: [], onSubmit: undefined,
+    onSaveTemplate: (template) => stored.push(template), setLocalError: () => undefined,
+    showDraft: (entry) => shown.push(entry), confirmBypass: () => undefined,
+  });
+  handlers.save?.("twill-orchestrator");
+  const saved = templateFromDraft("twill-orchestrator", draft);
+  assert.deepEqual(saved, { id: "twill-orchestrator", agentName: "twill", kind: "codex", folder: "/dev", orchestrator: true });
+  assert.ok(saved);
+  assert.deepEqual(stored, [saved]);
+  handlers.start(saved);
+  handlers.start({ id: "legacy", kind: "codex", folder: "/dev" });
+  assert.deepEqual(shown.map((entry) => [entry.name, entry.orchestrator === true]), [["twill", true], ["legacy", false]]);
+  const form = (initialDraft: typeof emptySpawnDraft) => renderToStaticMarkup(createElement(formModule.SpawnForm, { initialDraft, snapshot }));
+  assert.match(form(shown[0]!), /data-walk="spawn-name"[^>]*value="twill"/u);
+  assert.match(form(shown[0]!), /<option value="orchestrator" selected="">Orchestrator<\/option>/u);
+  assert.match(form(shown[1]!), /<option value="lane" selected="">Lane<\/option>/u);
+  assert.equal(draftFromTemplate(saved).name, "twill");
+  assert.equal(draftFromTemplate(saved).orchestrator, true);
+  assert.equal(draftFromTemplate({ id: "legacy" }).name, "legacy");
+  assert.notEqual(draftFromTemplate({ id: "legacy" }).orchestrator, true);
+  assert.equal(templateFromDraft("blank", { ...emptySpawnDraft, name: " ", kind: "codex", workingDirectory: "/dev" })?.agentName, undefined);
+  const markup = render({ templates: [saved, { id: "plain", agentName: "plain" }], isLoading: false, isError: false });
+  assert.equal(markup.match(/lucide-shield/gu)?.length, 1);
+  assert.match(markup, /title="Orchestrator"/u);
+  assert.match(markup, />twill</u);
+  assert.equal((markup.match(/>plain</gu) ?? []).length, 1);
 });
 
 void test("a template saved with bypass on starts with bypass on, and one saved without bypass still loads with it off", () => {

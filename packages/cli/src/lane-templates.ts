@@ -36,6 +36,7 @@ export function loadLaneTemplate(id: string, environment: NodeJS.ProcessEnv = pr
 
 function formatLaneTemplateLine(id: string, template: LaneTemplate): string {
   const pairs: readonly [string, string | undefined][] = [
+    ["agentName", template.agentName],
     ["machine", template.machine], ["kind", template.kind], ["folder", template.folder],
     ["model", template.model], ["effort", template.effort],
   ];
