@@ -29,9 +29,9 @@ void test("agy distinguishes clipped passive prefixes from clipped running comma
 void test("agy preserves composer readability when a task strip is uncertain or invalid", () => {
   const running = task("sleep 30");
   for (const [input, status] of [
-    [strip([running], FOOTER + " · 1 ta..."), "unclear"],
-    [strip([running], FOOTER + " · 2 task(s) · /tasks"), "unclear"],
-    [strip([running], FOOTER + " · 2 tasks   "), "unclear"],
+    [strip([running], FOOTER + " · 1 ta... · /tasks"), "unclear"],
+    [strip([running], FOOTER + " · 2 task(s) · /tasks"), "running"],
+    [strip([task("8m timer")], FOOTER + " · 2 tasks   "), "unclear"],
     [strip([running], FOOTER + " · 2 ta"), "unclear"],
     [strip(["  ● sleep 30 running"]), "invalid"],
     [strip([running], FOOTER, RULE.slice(1)), "invalid"],

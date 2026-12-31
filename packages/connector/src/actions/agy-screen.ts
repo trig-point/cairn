@@ -100,13 +100,13 @@ function parseTaskRow(row: string): AgyTaskRow {
 function parseTaskStrip(taskRows: readonly string[], footerRows: readonly string[], hasStripRule: boolean, validBorders: boolean): AgyTaskStrip {
   const footer = footerRows.at(-1)?.trim() ?? "";
   const count = /(?:^| · )(\d+) task(?:s|\(s\))?(?: · |$)/u.exec(footer);
-  const footerClipped = /(?:…|(?<![./])\.{3})$/u.test(footer) || (count === null && / · \d+ (?:ta|tas|task\(|task\(s)$/u.test(footer));
+  const footerClipped = CLIP.test(footer) || (count === null && / · \d+ (?:ta|tas|task\(|task\(s)$/u.test(footer));
   const declaredCount = count === null ? undefined : Number(count[1]);
   const invalid = !validBorders || (!hasStripRule && taskRows.length > 0) || (!footerClipped && taskRows.some(row => !GEMINI_TASK_ROW.test(row.trim())));
   const rows = footerClipped || invalid ? [] : taskRows.map(parseTaskRow);
   const status = invalid ? "invalid"
-    : footerClipped || (declaredCount ?? (hasStripRule ? -1 : 0)) !== rows.length || rows.some(row => row.kind === "unclear") ? "unclear"
-    : rows.some(row => row.kind === "running") ? "running" : rows.length > 0 ? "passive" : "none";
+    : footerClipped || rows.some(row => row.kind === "unclear") ? "unclear" : rows.some(row => row.kind === "running") ? "running"
+    : (declaredCount ?? (hasStripRule ? -1 : 0)) !== rows.length ? "unclear" : rows.length > 0 ? "passive" : "none";
   return { rows, declaredCount, footerClipped, hasStripRule, status };
 }
 
