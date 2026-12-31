@@ -321,7 +321,7 @@ export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessag
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS, DIRECTOR_RESET_NOTICE_SENDER } from "./director-inbox.ts";
 export {
   HOST_INBOX_LIMITS, inboxJsonBytes, hostInboxEntrySchema, liveFaultSchema,
-  type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type TurnCompletionIdentity,
+  type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type LiveFault, type TurnCompletionIdentity,
 } from "./director-inbox.ts";
 export {
   LANE_TEMPLATES_FILE_NAME,

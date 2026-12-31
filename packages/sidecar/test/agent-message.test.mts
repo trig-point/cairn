@@ -748,3 +748,24 @@ void test("urgent prompt cancellation observes inbox reads and acknowledgments",
   prompt.send = () => { assert.fail("There is no live pane"); };
   assert.partialDeepStrictEqual(await send("lane-a", { parent: true, urgent }), { outcome: "delivered", urgentPrompt: "pending" });
 });
+
+
+void test("urgent retries do not prompt again after a replayed send receipt", async context => {
+  const { send, prompt, hostInbox, audit } = host(context);
+  const request = { requestId: "fault-replay", agent: "a-orch", urgent: { kind: "live-fault", reason: "Service stopped" } } as const;
+  let attempts = 0;
+  prompt.send = () => { attempts += 1; return "typed"; };
+  assert.equal((await send("lane-a", request)).urgentPrompt, "typed");
+  context.mock.method(hostInbox, "receipt", () => ({ kind: "missing" }));
+  assert.equal((await send("lane-a", request)).outcome, "delivered");
+  assert.equal(attempts, 1);
+  assert.equal(audit.length, 1);
+});
+
+void test("a stored urgent send stays unconfirmed if its sender pane disappears", async context => {
+  const { world, listed, send } = host(context);
+  const request = { requestId: "fault-retry", agent: "a-orch", urgent: { kind: "live-fault", reason: "Service stopped" } } as const;
+  assert.equal((await send("lane-a", request)).outcome, "delivered");
+  world.away.add(listed("lane-a").node);
+  assert.equal((await send("lane-a", request)).outcome, "not-confirmed");
+});

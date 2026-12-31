@@ -64,7 +64,7 @@ type Options = Readonly<{
   timer?: (callback: () => void, delayMs: number) => () => void;
 }>;
 
-type Found = Readonly<{ nodeId: string; sessionId: string; occurrenceId: string; terminalId: string; working: boolean; agentKind: string }>;
+type Found = Readonly<{ nodeId: string; sessionId: string; occurrenceId: string; terminalId: string; working: boolean; question: boolean; agentKind: string }>;
 /** `wait` says nothing; `absent` is a proven absence; `gone` ends the message. */
 type Lookup = Found | "wait" | "absent" | Readonly<{ gone: string }>;
 
@@ -131,13 +131,13 @@ export class AgentMessageDelivery {
   public async urgentPrompt(message: NewAgentMessage, text: string, unread: () => boolean): Promise<NonNullable<AgentMessageResultMessage["urgentPrompt"]>> {
     const { input, leases } = this.#options;
     const found = this.#find(message);
-    if (typeof found !== "object" || "gone" in found || found.working || supportedAgentKindFor(found.agentKind) === undefined) return "pending";
+    if (typeof found !== "object" || "gone" in found || found.working || found.question || supportedAgentKindFor(found.agentKind) === undefined) return "pending";
     const { nodeId, sessionId, occurrenceId, terminalId } = found;
     const key = { nodeId, sessionId };
     const canDispatch = () => {
       if (this.#closing.signal.aborted || !unread()) return false;
       const current = this.#find(message);
-      return typeof current === "object" && !("gone" in current) && !current.working && current.nodeId === nodeId
+      return typeof current === "object" && !("gone" in current) && !current.working && !current.question && current.nodeId === nodeId
         && current.sessionId === sessionId && current.occurrenceId === occurrenceId && current.terminalId === terminalId
         && current.agentKind === found.agentKind;
     };
@@ -149,15 +149,18 @@ export class AgentMessageDelivery {
     const ownerId = `agent.message.${requestId}`;
     const lease = leases.claim(key, ownerId, requestId, access);
     if (lease.type !== "lease.granted") return "pending";
+    const sender = agentOf(message.sender);
     let sent = false;
     let refused = false;
     try {
       const answer = await input.handleClientMessage(
-        { type: "session.prompt", requestId, ...key, occurrenceId, epoch: lease.epoch, prompt: text },
+        { type: "session.prompt", requestId, ...key, occurrenceId, epoch: lease.epoch, prompt: text, expectsReply: message.question },
         ownerId, undefined, undefined, this.#closing.signal, "automation", undefined,
         () => { sent = true; }, () => { refused = true; },
         { receiptOnly: true, observeWireSend: true, canDispatch, requireIdleComposer: true, expectedTerminalId: terminalId,
-          sender: { kind: "automation" } },
+          senderLine: { answerNeeded: message.question },
+          sender: { kind: sender.role ?? "lane", machine: sender.node, ...(sender.name === undefined ? {} : { name: sender.name }),
+            ...(sender.relation === undefined ? {} : { relation: sender.relation }) } },
       );
       if (answer.type === "prompt.delivered") return "typed";
       return !sent || refused || (answer.type === "error" && NOTHING_TYPED.has(answer.code)) ? "pending" : "unconfirmed";
@@ -331,7 +334,7 @@ export class AgentMessageDelivery {
     const terminalId = feed.rosterTargets(nodeId)?.find(listed => listed.occurrenceId === agent.occurrenceId)?.terminalId;
     const agentKind = agent.agentKind ?? target.agentKind;
     const working = agent.state === "running" && !(agentKind === "gemini" && agent.background === true);
-    return terminalId === undefined ? "wait" : { nodeId, sessionId: agent.sessionId, occurrenceId: agent.occurrenceId, terminalId, working, agentKind };
+    return terminalId === undefined ? "wait" : { nodeId, sessionId: agent.sessionId, occurrenceId: agent.occurrenceId, terminalId, working, question: agent.state === "question", agentKind };
   }
 
   /** Whether the message was given up here. */

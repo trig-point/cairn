@@ -335,7 +335,8 @@ export type HostInboxCursor = Readonly<{ priority: number; store: HostInboxAddre
 export type HostInboxItem = Readonly<{ store: "director"; entry: Entry }> | Readonly<{ store: "orchestrator"; entry: HostInboxEntry }>;
 type InboxPage = Readonly<{ entries: readonly HostInboxItem[]; next?: HostInboxCursor }>;
 type InboxFailure = Readonly<{ kind: "error"; code: "unavailable" | "inbox-full" | "conflict" | "invalid"; detail: string }>;
-type SendResult = Readonly<{ kind: "committed"; receipt: HostInboxReceipt }> | InboxFailure;
+type SendResult = Readonly<{ kind: "committed"; receipt: HostInboxReceipt; replayed?: true }> | InboxFailure;
+type ReceiptRequest = Omit<HostInboxSend, "senderRef"> & { senderRef: AgentRoleRef | undefined };
 type NoticeResult = Readonly<{ kind: "stored"; id: string }> | Readonly<{ kind: "replayed" | "withdrawn" }> | InboxFailure;
 type AckResult = Readonly<{ target: HostInboxAddress; kind: "acked" | "not-found" }>;
 const inboxRefusal = (code: InboxFailure["code"], detail: string): InboxFailure => ({ kind: "error", code, detail });
@@ -487,16 +488,16 @@ function acknowledgeAgentInbox(db: DatabaseSync, owners: DirectorKeys, ids: read
   }) };
 }
 
-function receiptFor(db: DatabaseSync, request: HostInboxSend, text: string | undefined): SendResult | undefined {
+function receiptFor(db: DatabaseSync, request: ReceiptRequest, text: string | undefined): SendResult | undefined {
   const saved = db.prepare("SELECT sender, request, entry_id, box, created_at FROM inbox_receipts WHERE id = ?").get(request.id);
   if (saved === undefined) return undefined;
-  if (text === undefined || saved.request !== requestIdentity(request, text) || !inboxKeys(db, refKey(request.senderRef)).includes(String(saved.sender))) {
+  if (request.senderRef === undefined || text === undefined || saved.request !== requestIdentity(request, text) || !inboxKeys(db, refKey(request.senderRef)).includes(String(saved.sender))) {
     return inboxRefusal("conflict", "Message ID already used");
   }
   return { kind: "committed", receipt: { id: request.id, entryId: String(saved.entry_id), box: saved.box as HostInboxBox, createdAt: String(saved.created_at) } };
 }
 
-const requestIdentity = ({ written, question, urgent }: HostInboxSend, text: string): string =>
+const requestIdentity = ({ written, question, urgent }: Omit<HostInboxSend, "senderRef">, text: string): string =>
   JSON.stringify([written, text, question, urgent?.kind, urgent?.reason]);
 
 function hasSpace(db: DatabaseSync, keys: string, box: HostInboxBox, record: string, replacing: string | null): boolean {
@@ -845,7 +846,7 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
       }
       return { kind: "saved" } as const;
     }),
-    receipt: (request: HostInboxSend) => run(db => {
+    receipt: (request: ReceiptRequest) => run(db => {
       const checked = checkAgentMessageText(request.text);
       return receiptFor(db, request, checked.ok ? checked.text : undefined)
         ?? (checked.ok ? { kind: "missing" as const } : inboxRefusal("invalid", checked.reason));
@@ -855,7 +856,7 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
       transaction(db => {
         const checked = checkAgentMessageText(request.text);
         const known = receiptFor(db, request, checked.ok ? checked.text : undefined);
-        if (known !== undefined) return known;
+        if (known !== undefined) return known.kind === "committed" ? { ...known, replayed: true } : known;
         if (!checked.ok) return inboxRefusal("invalid", checked.reason);
         const at = now();
         const keys = keysOfOwner(db, owner);

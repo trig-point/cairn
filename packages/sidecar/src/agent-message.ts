@@ -264,13 +264,13 @@ const inboxText = ({ text, question }: AgentMessageRequest): string =>
 
 type InboxRequest = AgentMessageRequest & Pick<AgentMessageRequestMessage, "urgent">;
 const messageIdentity = ({ senderKey, written }: AgentMessageRequest) => ({ senderKey, written });
-const inboxRequest = (request: InboxRequest, senderRef: AgentRoleRef): HostInboxSend => ({
+const inboxRequest = <Ref extends AgentRoleRef | undefined>(request: InboxRequest, senderRef: Ref): Omit<HostInboxSend, "senderRef"> & { senderRef: Ref } => ({
   id: request.id, senderRef, written: JSON.stringify(messageIdentity(request)), text: request.text, question: request.question, ...(request.urgent === undefined ? {} : { urgent: request.urgent }),
 });
 
 function inboxAnswer(options: InboxRouting, request: InboxRequest, sender: AgentRoleRef | undefined): Answer | undefined {
   try {
-    if (sender !== undefined) {
+    if (sender !== undefined || request.urgent !== undefined) {
       const result = options.inbox.hostInbox.receipt(inboxRequest(request, sender));
       if (result.kind === "committed") return { outcome: "delivered" };
       if (result.kind === "error") return result.code === "conflict" ? CONFLICTING_ID : refused(INBOX_UNAVAILABLE);
@@ -301,6 +301,7 @@ async function deliverUrgent(send: Send, message: NewAgentMessage, recipient: Ag
     box, priority: "normal", senderName: sender.name!, senderMachine: sender.node,
   });
   if (result.kind === "error") return inboxFailure(result);
+  if (result.replayed === true) return { outcome: "delivered" };
   const { entryId, createdAt } = result.receipt;
   let urgentPrompt: NonNullable<Answer["urgentPrompt"]> = "pending";
   try {

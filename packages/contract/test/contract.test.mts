@@ -22,6 +22,7 @@ import {
   signInReadingSchema,
   wireMessageTable,
   type FieldDefinition,
+  type LiveFault,
   type MessageDefinition,
   type RefinementCondition,
   trackedWorkDirectorRequestSchema,
@@ -1228,12 +1229,12 @@ void test("every refused switch step has its fixed words", () => {
 });
 
 void test("urgent agent messages validate the fault reason and prompt receipt", () => {
-  const urgent = { kind: "live-fault", reason: "Service stopped" };
+  const urgent: LiveFault = { kind: "live-fault", reason: "Service stopped" };
   const request = { type: "agent.message.request", requestId: "fault", agent: "orch", question: false,
     text: "Fault details", senderRef: { kind: "pane", value: "pane" }, urgent };
   assert.deepEqual(parseClientMessage(request), request);
   for (const invalid of [{ kind: "other" }, { reason: "" }, { reason: " " }, { reason: "One\nTwo" },
-    { reason: "One\n" }, { reason: "One\u0085Two" }, { reason: "One\u2028Two" }, { reason: "A".repeat(201) }, { extra: true }]) {
+    { reason: "One\n" }, { reason: "One\u0085Two" }, { reason: "One\u2028Two" }, { reason: "One\u200dTwo" }, { reason: "A".repeat(201) }, { extra: true }]) {
     assert.throws(() => parseClientMessage({ ...request, urgent: { ...urgent, ...invalid } }), ZodError);
   }
   assert.throws(() => parseClientMessage({ ...request, extra: true }), ZodError);

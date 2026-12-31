@@ -11,6 +11,7 @@ import { hostInboxStorage, openInbox } from "../src/director-inbox.ts";
 import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-store.ts";
 import { OCCUPIED_LINE_RETRY_MS, SessionInputHandler } from "../src/input/index.ts";
 import { RemoteInputPort } from "../src/input/remote-port.ts";
+import type { PromptSender } from "@cairn/contract";
 import { occupiedLineReason } from "../src/input/occupied-line.ts";
 import { DELIVERY_NOT_PROVEN_TEXT, DELIVERY_SETTING_CHANGED_TEXT } from "../src/input/prompt-attachment-refusal.ts";
 import { LeaseRegistry } from "../src/lease/index.ts";
@@ -27,7 +28,7 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
   const path = join(folder, "messages.sqlite");
   const world = {
     role: undefined as "orchestrator" | "lane" | undefined, now: 1_000_000, agents: [] as Agent[], connected: new Set(["m5", "jetragon", "um870"]), holder: undefined as string | undefined, duringRead: () => undefined as void, may: "yes" as MayWrite, waits: new Set<string>(), screen: undefined as string | undefined,
-    answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], late: () => undefined as void, beforeWrite: () => undefined as void, strictPrompt: false, targets: [] as unknown[],
+    answers: [] as Answer[], typed: [] as Typed[], events: [] as string[], reads: 0, errors: [] as unknown[], late: () => undefined as void, beforeWrite: () => undefined as void, strictPrompt: false, promptSender: undefined as PromptSender | undefined, expectsReply: undefined as boolean | undefined, targets: [] as unknown[],
   };
   const roster = () => world.agents.filter((each) => world.connected.has(each.node)).map((each) => ({ nodeId: each.node, message: {
     occurrenceId: each.occurrenceId, sessionId: each.sessionId, cairnAgentId: each.cairnAgentId, cairnAgentIdStatus: each.identity ?? "bound",
@@ -80,6 +81,8 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
           world.late = () => { late?.({} as never); };
           world.beforeWrite();
           if (options?.canDispatch?.() === false) return { type: "error", requestId: message.requestId, code: "operator-session-required", message: "not typed" } as never;
+          world.promptSender = options?.sender;
+          world.expectsReply = message.expectsReply;
           world.strictPrompt = options?.requireIdleComposer === true && options.observeWireSend === true;
           if (inboxRouting) record();
           issued?.();
@@ -741,6 +744,7 @@ void test("urgent prompt delivery rechecks the unread entry and the idle termina
   for (const change of [
     () => { world.screen = "unreadable"; },
     () => { target.state = "running"; },
+    () => { target.state = "question"; },
     () => { world.connected.delete(target.node); },
     () => { world.holder = "another sender"; },
   ]) {
@@ -752,6 +756,10 @@ void test("urgent prompt delivery rechecks the unread entry and the idle termina
     world.connected.add(target.node);
     world.holder = undefined;
   }
+  world.beforeWrite = () => { target.state = "question"; };
+  assert.equal(await send(), "pending");
+  assert.equal(world.typed.length, 0);
+  target.state = "idle";
   let unread = true;
   world.beforeWrite = () => { unread = false; };
   assert.equal(await send(() => unread), "pending");
@@ -763,4 +771,17 @@ void test("urgent prompt delivery rechecks the unread entry and the idle termina
     assert.equal(world.strictPrompt, true);
     assert.partialDeepStrictEqual(world.typed.at(-1), { terminal: "t-o1", delivery: undefined, prompt: "Urgent inbox entry" });
   }
+});
+
+
+void test("urgent prompt attributes the proven sender and carries the question flag", async context => {
+  const { world, agent, start } = host(context, undefined, true);
+  agent({ state: "idle" });
+  const { delivery } = start();
+  const original = message("fault", { question: true });
+  const urgent = { ...original, sender: { ...original.sender, relation: "your" } };
+  assert.equal(await delivery.urgentPrompt(urgent, "Urgent inbox entry", () => true), "typed");
+  assert.deepEqual(world.promptSender, { kind: "lane", name: "lane-1", machine: "m5", relation: "your" });
+  assert.equal(world.expectsReply, true);
+  assert.equal(world.typed[0]?.answerNeeded, true);
 });
