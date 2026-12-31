@@ -7,7 +7,7 @@ import {test, type TestContext} from "node:test";
 import {fileURLToPath} from "node:url";
 
 import {startLocalReviewHistoryListener} from "@cairn/connector/local-review-history";
-import {agentInboxRequestSchema, AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, LANE_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_UNSET, type ReviewModelSettingsAnswer, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
+import {agentInboxRequestSchema, AGENT_MESSAGE_ID_CONFLICT, AGENT_MESSAGE_MAX_BYTES, CORPUS_READER_MCP_CLIENT_NAME, DEFAULT_LANE_MODEL_SETTINGS, defaultReviewModelSettings, LANE_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_CACHE_PREFIX, REVIEW_MODEL_SETTINGS_UNSET, reviewModelSettingsAnswerSchema, type ReviewModelSettingsAnswer, PROVIDER_ENDPOINTS_DEADLINE_MILLISECONDS, PULL_REQUEST_GITHUB_LIMIT_TEXT, PULL_REQUEST_POINTS_BUDGET_TEXT, PULL_REQUEST_READ_CHANGED, PULL_REQUEST_READ_NOTICE, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestConnectReason, pullRequestReadPayload, USAGE_LIMITS_WAIT_MS, USAGE_REQUEST_DEADLINE_MS} from "@cairn/contract";
 import {resolveFleetStatePath} from "@cairn/contract/config";
 import {CONNECT_RETRY_BUDGET_MILLISECONDS} from "@cairn/contract/connect-retry";
 import {LANE_UPLINK_PATH, machineSubprotocols, PROVIDER_USAGE_VERSION, type UsageSnapshot} from "@cairn/contract/fleet";
@@ -316,20 +316,23 @@ void test("review model settings CLI and MCP use saved readings only when the ho
 	behavior = "refuse";
 	const refused = await cli();
 	assert.equal(refused.exitCode, 1);
-	const unreadable = JSON.parse(refused.stdout);
+	const unreadable = reviewModelSettingsAnswerSchema.parse(JSON.parse(refused.stdout));
 	assert.equal(unreadable.status, "unreadable");
 	assert.equal(unreadable.revision, null);
+	assert.ok(typeof unreadable.readAt === "string");
 	assert.match(unreadable.readAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
 	assert.ok(refused.stderr.includes(`source: unreadable, revision: unknown, read at: ${unreadable.readAt}`));
 	const refusedTool = await call(REVIEW_SETTINGS_READ);
 	assert.equal(refusedTool.isError, true);
-	const unreadableTool = JSON.parse(refusedTool.text);
+	const unreadableTool = reviewModelSettingsAnswerSchema.parse(JSON.parse(refusedTool.text));
+	assert.equal(unreadableTool.status, "unreadable");
 	assert.equal(unreadableTool.revision, null);
+	assert.ok(typeof unreadableTool.readAt === "string");
 	assert.match(unreadableTool.readAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
 	behavior = "malformed";
 	const malformed = await cli();
 	assert.equal(malformed.exitCode, 1);
-	assert.equal(JSON.parse(malformed.stdout).status, "unreadable");
+	assert.equal(reviewModelSettingsAnswerSchema.parse(JSON.parse(malformed.stdout)).status, "unreadable");
 	assert.equal((await call(REVIEW_SETTINGS_READ)).isError, true);
 	behavior = "answer";
 	answer = reset;
@@ -354,9 +357,9 @@ void test("review settings distinguish absent config from a missing machine cred
 	await rm(member.configPath);
 	const command = await runWindowsServiceTool(process.execPath, [fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url)), "review-panel", "model-settings", "--json"], member.options.environment);
 	assert.equal(command.exitCode, 0);
-	assert.equal(JSON.parse(command.stdout).status, "no-cairn");
+	assert.equal(reviewModelSettingsAnswerSchema.parse(JSON.parse(command.stdout)).status, "no-cairn");
 	assert.match(command.stderr, /source: no-cairn, revision: unset, read at:/u);
-	assert.equal(JSON.parse((await member.call(REVIEW_SETTINGS_READ)).text).status, "no-cairn");
+	assert.equal(reviewModelSettingsAnswerSchema.parse(JSON.parse((await member.call(REVIEW_SETTINGS_READ)).text)).status, "no-cairn");
 });
 
 void test("a failed review settings cache write is reported without changing the live answer", async context => {
