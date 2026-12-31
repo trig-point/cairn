@@ -6,7 +6,7 @@ import test from "node:test";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
 import { createWindowsConfigWriteOperations, withSharedPowerShell } from "@cairn/host-service";
 import { assertPrivateFixture } from "../../../test-support/private-directory.mts";
-import { readGatewayMoveState, resolveGatewayMoveStatePath, saveGatewayMoveState } from "../src/gateway-move-state.ts";
+import { clearGatewayMoveState, readGatewayMoveState, resolveGatewayMoveStatePath, saveGatewayMoveState } from "../src/gateway-move-state.ts";
 
 void test("gateway recovery survives retry only for the same move and Docker endpoint", (context) => withSharedPowerShell(async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "gateway-move-state-")));
@@ -40,6 +40,12 @@ void test("gateway recovery survives retry only for the same move and Docker end
   await saveGatewayMoveState({ environment, move, operations: writes }, { held: [], containers: undefined });
   const valid = await readFile(path, "utf8");
   assert.deepEqual(JSON.parse(valid), { version: 1, ...move, held: [] });
+  await assert.rejects(clearGatewayMoveState({ environment, move: { ...move, number: 4 } }), /different move/u);
+  await assert.rejects(clearGatewayMoveState({ environment, move, operations }), /may not survive/u);
+  await assert.rejects(clearGatewayMoveState({ environment, move, operations }), /may not survive/u);
+  await clearGatewayMoveState({ environment, move });
+  assert.equal(await readGatewayMoveState({ environment, move }), undefined);
+  await saveGatewayMoveState({ environment, move, operations: writes }, { held: [] });
   await writeFile(path, JSON.stringify({ ...JSON.parse(valid) as object, held: [null] }));
   await assert.rejects(readGatewayMoveState({ environment, move }), /Can't read/u);
   await assert.rejects(saveGatewayMoveState({ environment, move, operations: writes }, {}), /Can't read/u);

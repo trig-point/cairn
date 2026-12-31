@@ -46,7 +46,7 @@ type GatewayRoleFile = Readonly<{ path: string; before: string | null; after: st
 export type GatewayRolePlan = Readonly<{ move: GatewayRoleMove; savedPath: string; files: readonly GatewayRoleFile[] }>;
 type Refused = Readonly<{ status: "refused"; reason: string }>;
 
-class RoleRefusal extends Error {}
+export class RoleRefusal extends Error {}
 
 function need(condition: unknown, reason: string): asserts condition {
   if (!condition) throw new RoleRefusal(reason);
