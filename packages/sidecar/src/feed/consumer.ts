@@ -290,15 +290,9 @@ type PaneQuestionState = {
   finishReadOutcome: ScreenReadOutcome["kind"] | undefined;
 };
 
-/**
- * Cairn's own deliveries into one pane. While the count is above zero the connector is typing
- * into the pane, so a screen read can only catch it mid-message. The generation advances when
- * the first delivery starts and when the last settles, which fences every read issued outside
- * the current stretch; `awaitingRead` keeps the pane shown as working from the last settle
- * until the fresh read it schedules has landed.
- */
+/** Cairn's deliveries into one pane, by request id, so a late pre-loss settle cannot end a post-reconnect delivery. The generation fences reads from outside the stretch; `awaitingRead` holds the browser at working until the settle's fresh read lands. */
 type PaneDeliveryState = {
-  count: number;
+  activeIds: Set<string>;
   generation: number;
   awaitingRead: boolean;
 };
@@ -401,7 +395,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private readonly machines: Map<string, MachineState>;
   private readonly broadcastApiErrorRetries = new Map<string, Map<string, NonNullable<AgentStateMessage["apiErrorRetry"]>>>();
   private readonly slashRevisions = new Map<number, Map<string, string | null>>();
-  private readonly listeners = new Map<number, { listener: FeedMessageListener; screenOnly: boolean }>();
+  private readonly listeners = new Map<number, { listener: FeedMessageListener; screenOnly: boolean; browserDisplay: boolean }>();
   private readonly paneEndedListeners = new Map<number, PaneEndedListener>();
   private readonly rosterCompleteListeners = new Map<number, RosterCompleteListener>();
   private readonly listListeners = new Map<number, AuthoritativeListListener>();
@@ -680,13 +674,16 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       : machine.lastCompletedRoster;
   }
 
-  public subscribe(listener: FeedMessageListener, { screenOnly = false }: { screenOnly?: boolean } = {}): FeedSubscription {
+  public subscribe(
+    listener: FeedMessageListener,
+    { screenOnly = false, browserDisplay = false }: { screenOnly?: boolean; browserDisplay?: boolean } = {},
+  ): FeedSubscription {
     if (this.closed) {
       throw new Error("Cannot subscribe to a closed feed consumer");
     }
     const listenerId = this.nextListenerId;
     this.nextListenerId += 1;
-    this.listeners.set(listenerId, { listener, screenOnly });
+    this.listeners.set(listenerId, { listener, screenOnly, browserDisplay });
 
     for (const machine of this.machines.values()) {
       if (!machine.available) {
@@ -811,7 +808,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       throw new Error("agent.feed.subscribe requires a message listener");
     }
     this.clientSubscriptions.get(message.requestId)?.();
-    const subscription = this.subscribe(listener);
+    const subscription = this.subscribe(listener, { browserDisplay: true });
     const removeSubscription: FeedSubscription = () => {
       if (this.clientSubscriptions.get(message.requestId) === removeSubscription) {
         this.clientSubscriptions.delete(message.requestId);
@@ -1936,7 +1933,6 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const { message, screenMessage } = mapAgentStateFrame(
       snapshot, occurrenceId, readOutcome, hasWorked, replaces, mappingContext,
       previousReading, receivedAt, this.knownStartupScreen(machine, snapshot.pane_id),
-      this.deliverySuppressesUnknown(machine, snapshot.pane_id),
     );
     const publishesState = message !== undefined
       && !sameAgentState(previousRecord?.message, message);
@@ -2155,6 +2151,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (delivery !== undefined) {
       delivery.awaitingRead = false;
     }
+    this.forgetDeliveryIfIdle(machine, state.paneId);
     this.cancelQuestionTimer(state);
     state.mode = "idle";
     // A non-waiting observation closes the waiting run, so the next question is a new occurrence.
@@ -2218,6 +2215,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (delivery !== undefined) {
       delivery.awaitingRead = false;
     }
+    this.forgetDeliveryIfIdle(machine, paneId);
     machine.questionPanes.delete(paneId);
     if (state.waiting) {
       this.questionState?.observer.loseContinuity(machine.source.nodeId, paneId);
@@ -2283,7 +2281,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     // A read taken while Cairn is typing into the pane can only catch the message half
     // written. The settle that ends the delivery issues the read that decides the pane.
-    if ((this.deliveryOf(machine, state.paneId)?.count ?? 0) > 0) {
+    if ((this.deliveryOf(machine, state.paneId)?.activeIds.size ?? 0) > 0) {
       state.readAgain = true;
       return;
     }
@@ -2335,6 +2333,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       state.readAgain = false;
       this.issueQuestionRead(machine, state);
     }
+    this.forgetDeliveryIfIdle(machine, tag.paneId);
   }
 
   private applyCompletedQuestionRead(
@@ -2345,12 +2344,19 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   ): void {
     // A read from before or during a delivery saw the pane mid-message, so it decides
     // nothing: the settle's fresh read is the one that shapes what Fleet shows.
-    if (this.questionReadDeliveredWhileReading(machine, tag) || !this.questionReadStillCurrent(machine, state, tag)) {
+    if (this.questionReadDeliveredWhileReading(machine, tag)) {
       return;
     }
     const delivery = this.deliveryOf(machine, tag.paneId);
-    if (delivery !== undefined && delivery.count === 0) {
-      delivery.awaitingRead = false;
+    const settlesAwaiting = delivery !== undefined && delivery.activeIds.size === 0 && !state.readAgain && delivery.awaitingRead;
+    if (!this.questionReadStillCurrent(machine, state, tag)) {
+      // This read was the one the settle waited for but a newer snapshot superseded it, so the
+      // browser must stop showing working now rather than when the next snapshot happens by.
+      if (settlesAwaiting) {
+        delivery.awaitingRead = false;
+        this.refreshQuestionFrame(machine, state, true);
+      }
+      return;
     }
     const gemini = paneText !== undefined && state.agentKind === "gemini" && state.readMode === "recognizer"
       ? parseAgyScreen(paneText) : undefined;
@@ -2361,6 +2367,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       this.handleReadQuestionScreen(machine, state, paneText, outcome, gemini);
     }
     this.publishGeminiRead(machine, state, tag, outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome);
+    // Clear only after the read has applied, so this refresh sees the browser move off working.
+    if (settlesAwaiting) {
+      delivery.awaitingRead = false;
+      this.refreshQuestionFrame(machine, state, true);
+    }
   }
 
   private publishGeminiRead(machine: MachineState, state: PaneQuestionState, tag: QuestionReadTag, outcome: ScreenReadOutcome): void {
@@ -2375,7 +2386,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private questionReadDeliveredWhileReading(machine: MachineState, tag: QuestionReadTag): boolean {
     const delivery = this.deliveryOf(machine, tag.paneId);
     return delivery !== undefined
-      && (delivery.count > 0 || delivery.generation !== tag.deliveryGeneration);
+      && (delivery.activeIds.size > 0 || delivery.generation !== tag.deliveryGeneration);
   }
 
   private questionReadStillCurrent(
@@ -2458,7 +2469,7 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     return pane?.waiting === true && pane.readOutcome.kind === "unrecognized" && pane.knownStartupScreen === true;
   }
 
-  private refreshQuestionFrame(machine: MachineState, state: PaneQuestionState): void {
+  private refreshQuestionFrame(machine: MachineState, state: PaneQuestionState, suppressedBefore?: boolean): void {
     const record = machine.agents.get(state.agentId);
     if (record === undefined) {
       return;
@@ -2470,13 +2481,16 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     const { message, screenMessage } = mapAgentStateFrame(
       record.snapshot, record.occurrenceId, this.currentReadOutcome(state), record.hasWorked,
       record.replaces, mappingContext, record, refreshedAt, this.knownStartupScreen(machine, state.paneId),
-      this.deliverySuppressesUnknown(machine, state.paneId),
     );
     if (message === undefined) {
       return;
     }
     const publishesState = !sameAgentState(record.message, message);
-    if (!publishesState && sameAgentState(record.screenMessage ?? record.message, screenMessage ?? message)
+    const shownBefore = record.message === undefined ? undefined
+      : this.shownForBrowser(machine, state.paneId, record.snapshot, record.message, suppressedBefore ?? this.deliverySuppressesUnknown(machine, state.paneId));
+    const shownAfter = this.shownForBrowser(machine, state.paneId, record.snapshot, message, this.deliverySuppressesUnknown(machine, state.paneId));
+    const browserChanged = shownBefore !== undefined && !sameAgentState(shownBefore, shownAfter);
+    if (!publishesState && !browserChanged && sameAgentState(record.screenMessage ?? record.message, screenMessage ?? message)
       && (screenMessage === undefined) === (record.screenMessage === undefined)) return;
     machine.agents.set(state.agentId, {
       ...record,
@@ -2485,16 +2499,11 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       announced: true,
       publishedSeat: publishesState ? frameSeat(machine, message) : record.publishedSeat,
     });
-    this.publishReading(machine.source.nodeId, message, screenMessage, record, publishesState);
+    this.publishReading(machine.source.nodeId, message, screenMessage, record, publishesState, browserChanged);
   }
 
-  /**
-   * One of Cairn's deliveries into this pane has gone on the wire and the connector is typing
-   * into it. Reads issued from here on are fenced by the new generation, and the pane shows as
-   * working rather than as whatever a mid-message screen would suggest, unless a question is
-   * already proven.
-   */
-  public deliveryStarted(nodeId: string, paneId: string): void {
+  /** A delivery is typing into this pane: fence later reads by generation, show the browser working; internal readers keep the stored unknown. */
+  public deliveryStarted(nodeId: string, paneId: string, requestId: string): void {
     if (this.closed) {
       return;
     }
@@ -2504,58 +2513,75 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     }
     let record = machine.deliveries.get(paneId);
     if (record === undefined) {
-      record = { count: 0, generation: 0, awaitingRead: false };
+      record = { activeIds: new Set(), generation: 0, awaitingRead: false };
       machine.deliveries.set(paneId, record);
     }
-    if (record.count === 0) {
+    const suppressedBefore = record.activeIds.size > 0 || record.awaitingRead;
+    if (record.activeIds.size === 0) {
       record.generation += 1;
       record.awaitingRead = false;
     }
-    record.count += 1;
+    record.activeIds.add(requestId);
     const state = machine.questionPanes.get(paneId);
     if (state !== undefined) {
-      this.refreshQuestionFrame(machine, state);
+      this.refreshQuestionFrame(machine, state, suppressedBefore);
     }
   }
 
-  /**
-   * One delivery into this pane has settled, whatever its outcome. Overlapping deliveries keep
-   * the pane working until the last settles; that settle fences every read issued while typing
-   * was under way and schedules a fresh read, so the pane moves on what the screen shows after
-   * delivery rather than on a snapshot taken during it.
-   */
-  public deliverySettled(nodeId: string, paneId: string): void {
+  /** One delivery settled, whatever its outcome. The last settle fences reads from while typing and schedules a fresh one; a settle naming a request this pane is not counting changes nothing. */
+  public deliverySettled(nodeId: string, paneId: string, requestId: string): void {
     if (this.closed) {
       return;
     }
     const machine = this.machines.get(nodeId);
     const record = machine?.deliveries.get(paneId);
-    if (machine === undefined || record === undefined || record.count === 0) {
+    if (machine === undefined || record === undefined || !record.activeIds.delete(requestId)) {
       return;
     }
-    record.count -= 1;
-    if (record.count > 0) {
+    if (record.activeIds.size > 0) {
       return;
     }
     record.generation += 1;
     const state = machine.questionPanes.get(paneId);
-    record.awaitingRead = state?.waiting === true;
+    // The browser stays shown working only while a post-settle read is really coming; a settle
+    // with no waiting pane to read has nothing outstanding to wait for.
+    const willRead = state?.waiting === true && this.questionState !== undefined && state.readMode !== undefined;
+    record.awaitingRead = willRead;
     if (state !== undefined) {
-      this.refreshQuestionFrame(machine, state);
+      this.refreshQuestionFrame(machine, state, true);
     }
-    if (state?.waiting === true) {
+    if (willRead && state !== undefined) {
       this.issueQuestionRead(machine, state);
     }
+    this.forgetDeliveryIfIdle(machine, paneId);
   }
 
   private deliveryOf(machine: MachineState, paneId: string): PaneDeliveryState | undefined {
     return machine.deliveries.get(paneId);
   }
 
+  /** Drops a pane with nothing active and nothing awaited, so transient pane ids cannot pile up. */
+  private forgetDeliveryIfIdle(machine: MachineState, paneId: string): void {
+    const record = machine.deliveries.get(paneId);
+    if (record !== undefined && record.activeIds.size === 0 && !record.awaitingRead) {
+      machine.deliveries.delete(paneId);
+    }
+  }
+
   /** Whether an unknown reading for this pane must be shown as working while a delivery owns it. */
   private deliverySuppressesUnknown(machine: MachineState, paneId: string): boolean {
     const record = machine.deliveries.get(paneId);
-    return record !== undefined && (record.count > 0 || record.awaitingRead);
+    return record !== undefined && (record.activeIds.size > 0 || record.awaitingRead);
+  }
+
+  /** Browser frames only: internal readers keep the stored unknown, so prompt watches and automation guards never act on synthetic working. Startup screens and blocked dialogs are never masked. */
+  private shownForBrowser(
+    machine: MachineState, paneId: string, snapshot: RawAgentSnapshot, message: AgentStateMessage, suppressUnknown: boolean,
+  ): AgentStateMessage {
+    return suppressUnknown && message.state === "unknown" && snapshot.agent_status !== "blocked"
+      && !this.knownStartupScreen(machine, paneId)
+      ? workingWhileDelivering(message)
+      : message;
   }
 
   private notifyRawObservers(machine: MachineState, observation: RawRecordObservation): void {
@@ -2826,21 +2852,21 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
 
   private publishReading(
     nodeId: string, message: AgentStateMessage, screenMessage: AgentStateMessage | undefined,
-    previous: InternalAgentRecord | undefined, fleetChanged: boolean,
+    previous: InternalAgentRecord | undefined, fleetChanged: boolean, browserChanged = false,
   ): void {
     if (screenMessage !== undefined && previous?.screenMessage === undefined && message.agentKind !== undefined) {
       this.reportDiagnostic({ kind: "waiting-from-herdr", nodeId, agentId: message.agentId, agentKind: message.agentKind });
     }
     const screenChanged = screenMessage === undefined && previous?.screenMessage === undefined ? fleetChanged
       : !sameAgentState(previous?.screenMessage ?? previous?.message, screenMessage ?? message);
-    if (fleetChanged || screenChanged) {
+    if (fleetChanged || screenChanged || browserChanged) {
       const frame = this.attributed(nodeId, message);
       const retryChanged = this.apiErrorRetryChanged(frame);
-      this.publish(frame, { fleetChanged: fleetChanged || retryChanged, screenChanged: screenChanged || retryChanged });
+      this.publish(frame, { fleetChanged: fleetChanged || retryChanged, screenChanged: screenChanged || retryChanged, browserChanged });
     }
   }
 
-  private publish(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean }): void {
+  private publish(message: AgentFeedMessage, changes?: { fleetChanged: boolean; screenChanged: boolean; browserChanged?: boolean }): void {
     const frame = message.message;
     const retry = frame.type === "agent.state" ? frame.apiErrorRetry : undefined;
     if (frame.type === "agent.state" || frame.type === "agent.gone") {
@@ -2849,8 +2875,12 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
       else if (retries !== undefined) retries.set(frame.occurrenceId, retry);
       else this.broadcastApiErrorRetries.set(message.nodeId, new Map([[frame.occurrenceId, retry]]));
     }
-    for (const [listenerId, { screenOnly }] of this.listeners) {
-      if (changes === undefined || (screenOnly ? changes.screenChanged : changes.fleetChanged)) {
+    for (const [listenerId, { screenOnly, browserDisplay }] of this.listeners) {
+      const wanted = changes === undefined ? true
+        : browserDisplay ? changes.fleetChanged || changes.browserChanged === true
+        : screenOnly ? changes.screenChanged
+        : changes.fleetChanged;
+      if (wanted) {
         this.deliverToListener(listenerId, message);
       }
     }
@@ -2859,9 +2889,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
   private deliverToListener(listenerId: number, message: AgentFeedMessage): void {
     const subscription = this.listeners.get(listenerId);
     if (subscription !== undefined) {
-      const { listener, screenOnly } = subscription;
+      const { listener, screenOnly, browserDisplay } = subscription;
       if (message.message.type !== "agent.feed.status") {
-        listener(screenOnly ? this.withScreenReading(message) : message);
+        listener(screenOnly ? this.withScreenReading(message) : browserDisplay ? this.withBrowserReading(message) : message);
         return;
       }
       const report = message.message.slashCommands;
@@ -2878,6 +2908,15 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         revisions.set(message.nodeId, revision);
       }
     }
+  }
+
+  private withBrowserReading(message: AgentFeedMessage): AgentFeedMessage {
+    if (message.message.type !== "agent.state") return message;
+    const machine = this.machines.get(message.nodeId);
+    const record = machine?.agents.get(message.message.agentId);
+    if (machine === undefined || record === undefined || record.occurrenceId !== message.message.occurrenceId) return message;
+    const shown = this.shownForBrowser(machine, record.paneId, record.snapshot, message.message, this.deliverySuppressesUnknown(machine, record.paneId));
+    return shown === message.message ? message : { nodeId: message.nodeId, message: shown };
   }
 
   private withScreenReading(message: AgentFeedMessage): AgentFeedMessage {
@@ -3065,26 +3104,18 @@ function mapAgentStateFrame(
   previous: Pick<InternalAgentRecord, "message" | "screenMessage"> | undefined,
   observedAt: string,
   knownStartupScreen: boolean,
-  suppressUnknown: boolean,
 ): Pick<InternalAgentRecord, "message" | "screenMessage"> {
   const candidate = withReplacedLaunch(withWorkedMark(
     mapRawAgentSnapshot(snapshot, occurrenceId, readOutcome, undefined, observedAt, mappingContext), hasWorked,
   ), replaces);
   if (candidate === undefined) return { message: undefined, screenMessage: undefined };
   const waiting = knownStartupScreen ? undefined : waitingFromHerdr(candidate, snapshot, mappingContext);
-  const shown = (frame: AgentStateMessage): AgentStateMessage => suppressUnknown && frame.state === "unknown"
-    ? workingWhileDelivering(frame)
-    : frame;
-  const message = dateAgentState(shown(waiting ?? candidate), previous?.message, observedAt);
-  const screenMessage = waiting === undefined ? undefined : dateAgentState(shown(candidate), previous?.screenMessage ?? previous?.message, observedAt);
+  const message = dateAgentState(waiting ?? candidate, previous?.message, observedAt);
+  const screenMessage = waiting === undefined ? undefined : dateAgentState(candidate, previous?.screenMessage ?? previous?.message, observedAt);
   return { message, screenMessage };
 }
 
-/**
- * While Cairn itself is typing into a pane, an unrecognized screen is the message being
- * written, not an agent nobody can read. A proven question never reaches here as unknown,
- * so it keeps its state untouched.
- */
+/** While Cairn is typing, an unrecognized screen is the message being written: show working. */
 function workingWhileDelivering(message: AgentStateMessage): AgentStateMessage {
   const rest: AgentStateMessage = { ...message };
   delete rest.unknownReason;

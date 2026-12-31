@@ -1259,6 +1259,20 @@ function startResetNews(news: ResetNews, schedule: NonNullable<ComposeSidecarOpt
   };
 }
 
+/** Every typed delivery passes through the authority, host and remote alike: the feed learns of each by request id where it is dispatched. */
+export function wireDeliveryFeed(
+  authority: Pick<MachineAuthorityRegistry, "onDelivery">,
+  consumer: Pick<FeedConsumer, "deliveryStarted" | "deliverySettled">,
+): void {
+  authority.onDelivery((event) => {
+    if (event.kind === "started") {
+      consumer.deliveryStarted(event.nodeId, event.paneId, event.requestId);
+    } else {
+      consumer.deliverySettled(event.nodeId, event.paneId, event.requestId);
+    }
+  });
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -1753,15 +1767,7 @@ async function composeStartedSidecar(
   });
   const seenAgents = reservations?.openSeenAgents(diagnostics, options.seenAgentsClock);
   uplink?.useFeedConsumer(consumer);
-  // Every typed delivery reaches its pane through the authority, on this machine and on
-  // remote ones alike, so the feed learns about each one where it is dispatched.
-  machineAuthority.onDelivery((event) => {
-    if (event.kind === "started") {
-      consumer.deliveryStarted(event.nodeId, event.paneId);
-    } else {
-      consumer.deliverySettled(event.nodeId, event.paneId);
-    }
-  });
+  wireDeliveryFeed(machineAuthority, consumer);
   composedConsumer.current = consumer;
   void afterOpen(() => {
     if (updateHeld()) consumer.useTurnCheckpoint(turnCheckpoint);

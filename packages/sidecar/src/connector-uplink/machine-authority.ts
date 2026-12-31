@@ -172,6 +172,7 @@ export type DeliveryEvent = Readonly<{
   nodeId: string;
   paneId: string;
   action: UplinkActionName;
+  requestId: string;
 }>;
 
 /**
@@ -785,12 +786,14 @@ export class MachineAuthorityRegistry {
       ...(options.onLateOk === undefined ? {} : { onLateOk: options.onLateOk }),
       ...(options.onSent === undefined && deliveryPaneId === undefined ? {} : {
         onSent: (requestId: string) => {
+          // The caller's own sent hook runs first: if it throws, nothing is recorded, so the
+          // settlement can never arrive for a delivery nobody started counting.
+          options.onSent?.(requestId);
           if (deliveryPaneId !== undefined) {
-            const started: DeliveryEvent = { kind: "started", nodeId, paneId: deliveryPaneId, action };
+            const started: DeliveryEvent = { kind: "started", nodeId, paneId: deliveryPaneId, action, requestId };
             this.deliveryRequests.set(requestId, started);
             this.notifyDelivery(started);
           }
-          options.onSent?.(requestId);
         },
       }),
       ...(options.correlationId === undefined ? {} : { correlationId: options.correlationId }),
