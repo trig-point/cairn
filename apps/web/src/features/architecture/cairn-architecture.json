@@ -1929,6 +1929,19 @@
       ]
     },
     {
+      "id": "web-server-review-settings-file",
+      "from": "sidecar-web-server",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Reads and saves /api/reviews/model-settings",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/review-model-settings-routes.ts",
+          "symbol": "await store.write(body,"
+        }
+      ]
+    },
+    {
       "id": "tracked-webhook-address",
       "from": "sidecar-tracked-work",
       "to": "cloudflare",
