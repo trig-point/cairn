@@ -34,7 +34,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [ ] 4.3 CAI-7522: the board shows the answer with its reasons, including without Linear and for pull requests without a ticket, and says for each repository whether GitHub requires the ledger's check. The list of covered repositories and their open pull requests comes from 4.1 (learning-orch)
 - [x] 4.10 CAI-8000: the host answers the dedicated merge-check message, checks GitHub plan capability and live app ID, and stores per-repository merge stops behind `requirePersonFor` (split from 4.4 to stay under the 600-line ceiling)
 - [x] 4.11 CAI-7975: the ledger enforces a configurable per-repository PR size ceiling (default 600 changed non-generated lines) that fails closed unless explicitly lifted by the operator
-- [ ] 4.4 CAI-7528: a Cairn command merges one pull request: it asks the ledger right before and, where the stops are on, merges only with "may merge". Where GitHub's plan can't require a check, the operator switches the stops on for that repository in Cairn
+- [x] 4.4 CAI-7528: a Cairn command merges one pull request: it asks the ledger right before and, where the stops are on, merges only with "may merge". Where GitHub's plan can't require a check, the operator switches the stops on for that repository in Cairn
 - [ ] 4.5 CAI-7529: agent-config's merge script calls that command, and its lane check leaves to the host what the host decides about a start. Until then the switch of 3.3 stays off on our machines, or the lane check would still refuse a start the operator has let through
 - [ ] 4.6 CAI-7533: on the board, the step to merge follows the ledger's answer wherever the stops are on, and the operator lifts a stop beside the pull request. A failed check that isn't required stays visible beside the answer (learning-orch)
 - [x] 4.7 CAI-7893: the host refreshes and stores each open pull request's merge answer when a fact changes or a read failed, and exposes the open pull request list through the MCP tool of 2.4
@@ -78,7 +78,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [x] 9.5 CAI-7674: another way than the one decided is a question to the operator, and only their answer changes or ends the entry
 - [x] 9.6 CAI-7997: shared seat-login and approach-seat runner in `@cairn/connector` for repair and compliance (split from 9.2 to stay under the 600-line ceiling)
 - [x] 9.7 CAI-7998: two-model design-decision compliance reader, disposable readings cache, background pre-read, and 25-ticket benchmark (split from 9.2)
-- [ ] 9.8 CAI-7999: local operator lift proof for Stops, non-blocking readings projection, and nobody-builds design-decision notices (split from 9.2)
+- [x] 9.8 CAI-7999: local operator lift proof for Stops, non-blocking readings projection, and nobody-builds design-decision notices (split from 9.2)
 - [ ] 9.2 CAI-7646: a ticket that goes against a design decision can't start until the operator has answered, from the first day. Before it goes live it catches the Muse case of Dec 27 and lets twenty other tickets pass. The director hears when nobody builds a decision any more. Depends on 6.1 and waits for CAI-7584
 - [x] 9.3 CAI-7647: agent-config's rule: an agent writes a design decision down when it hears it, and going another way is a question to the operator
 - [ ] 9.4 CAI-7648: the same before a merge, in Cairn's merge command and in the ledger's check
@@ -104,6 +104,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 - [ ] 12.1 CAI-8006: first-class inconclusive ledger state requiring operator intervention whenever proof drops below threshold or relies only on inference, explicit scope and assumptions record on every verdict, and sealed self-contained verification packets per ledger step (update OpenSpec, run approach check, and split under the 600-line ceiling before building)
 - [ ] 12.2 CAI-8008: strict language-agnostic universal adapter and driver contracts across stacks with zero Harborwall-only assumptions in the core ledger schema (update OpenSpec, run approach check, and split under the 600-line ceiling before building)
+- [ ] 12.3 CAI-8045, SPIKE (no PR): audit every mandatory agent and orchestrator duty across agent-config skills, rules, and Cairn workflows for already-receipted vs honor-system gaps and publish an AIDB report with follow-up keel tasks
+- [ ] 12.4 CAI-8046: emit host-recorded repo-recon receipts pinned to the base commit for approach panels and verify them in Readiness Ledger (split under the 600-line ceiling after approach check)
+- [ ] 12.5 CAI-8047: verify research-fanout build-vs-buy runId receipts or an explicit internal-wiring-only exemption on approach panels in Readiness Ledger (approach check before building)
 
 ## Keel
 
@@ -179,7 +182,10 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "11.2", "ticket": "CAI-7705", "noPr": null, "dependsOn": ["11.1"], "complexity": "standard", "gate": "none" },
     { "task": "11.3", "ticket": "CAI-7688", "noPr": null, "dependsOn": ["1.1", "11.1"], "complexity": "judgment", "gate": "none" },
     { "task": "12.1", "ticket": "CAI-8006", "noPr": null, "dependsOn": ["4.4", "9.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.2", "ticket": "CAI-8008", "noPr": null, "dependsOn": ["12.1"], "complexity": "judgment", "gate": "none" }
+    { "task": "12.2", "ticket": "CAI-8008", "noPr": null, "dependsOn": ["12.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.3", "ticket": "CAI-8045", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
+    { "task": "12.4", "ticket": "CAI-8046", "noPr": null, "dependsOn": ["12.1", "12.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.5", "ticket": "CAI-8047", "noPr": null, "dependsOn": ["12.1", "12.3"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
