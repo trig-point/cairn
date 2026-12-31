@@ -6,7 +6,7 @@ import { calibrationPanelIdentity } from "./command.ts";
 
 type Plan = {
   approval: string; node: string; repo: string; promptFile: string; head: string; base: string;
-  baseRemote: string; targetBranch: string; include: string[]; toolCapability: string; billing: string; panels: number[];
+  baseRemote: string; targetBranch: string; include: string[]; billing: string; panels: number[];
   soloRuns: number; timeoutMs: number; durationMs: number; spacingMs: number; recoveryMs: number;
   minLoad: number; maxLoad: number; minFreeBytes: number; maxSwapBytes: number; maxMemoryPressure: number;
 };
@@ -23,8 +23,7 @@ function textField(value: unknown): value is string {
 function workloadFields(plan: Partial<Plan>): boolean {
   return [plan.approval, plan.node, plan.repo, plan.promptFile, plan.baseRemote, plan.targetBranch].every(textField) &&
     [plan.head, plan.base].every(commit => typeof commit === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit)) &&
-    Array.isArray(plan.include) && plan.include.length > 0 && plan.include.every(textField) &&
-    ["full", "degraded", "undetermined"].includes(plan.toolCapability ?? "");
+    Array.isArray(plan.include) && plan.include.length > 0 && plan.include.every(textField);
 }
 
 function stepFields(plan: Partial<Plan>): boolean {
@@ -45,7 +44,7 @@ function smallText(file: string, limit: number): string {
 
 export function panelArgs(plan: Plan, prompt: string, run: string): string[] {
   return ["--repo", plan.repo, "--prompt-file", prompt, "--request-id", run, "--target-branch", plan.targetBranch,
-    "--base-remote", plan.baseRemote, "--timeout-ms", String(plan.timeoutMs), "--tool-capability", plan.toolCapability,
+    "--base-remote", plan.baseRemote, "--timeout-ms", String(plan.timeoutMs),
     ...plan.include.flatMap(id => ["--include", id])];
 }
 
@@ -59,12 +58,12 @@ export function loadCalibrationPlan(file: string) {
   const prompt = smallText(promptFile, 256 * 1024);
   const panel = calibrationPanelIdentity(panelArgs(validated, promptFile, "calibration-identity"));
   if (validated.billing !== panel.billing) throw new Error("Calibration billing does not match the approved plan");
-  const fingerprint = createHash("sha256").update(JSON.stringify(["review-calibration-v1", validated, prompt, panel.identity])).digest("hex");
   // Unknown input fields can expand past the recovery reader's limit when written as evidence.
-  const { approval, node, repo, head, base, baseRemote, targetBranch, include, toolCapability, billing, panels, soloRuns, timeoutMs,
+  const { approval, node, repo, head, base, baseRemote, targetBranch, include, billing, panels, soloRuns, timeoutMs,
     durationMs, spacingMs, recoveryMs, minLoad, maxLoad, minFreeBytes, maxSwapBytes, maxMemoryPressure } = validated;
   const artifactPlan: Plan = { approval, node, repo, promptFile: validated.promptFile, head, base, baseRemote, targetBranch, include,
-    toolCapability, billing, panels, soloRuns, timeoutMs, durationMs, spacingMs, recoveryMs, minLoad, maxLoad, minFreeBytes,
+    billing, panels, soloRuns, timeoutMs, durationMs, spacingMs, recoveryMs, minLoad, maxLoad, minFreeBytes,
     maxSwapBytes, maxMemoryPressure };
+  const fingerprint = createHash("sha256").update(JSON.stringify(["review-calibration-v1", artifactPlan, prompt, panel.identity])).digest("hex");
   return { plan: artifactPlan, prompt, panel, fingerprint };
 }

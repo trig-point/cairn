@@ -261,6 +261,14 @@ void test("rejects an API stage outside the credential budget and invalid seat I
   assert.throws(() => parseReviewPanelOptions(["--prompt-file", "focus.md", "--request-id", "Options-Check"]), /--request-id/u);
 });
 
+void test("accepts and ignores the legacy tool capability flag", () => {
+  const args = ["--prompt-file", "focus.md", "--request-id", "legacy-tool-capability"];
+  const options = parseReviewPanelOptions(args);
+  assert.ok(options !== "help");
+  assert.equal(Object.hasOwn(options, "toolCapability"), false);
+  assert.deepEqual(parseReviewPanelOptions([...args, "--tool-capability", "degraded"]), options);
+});
+
 void test("Ember remains selectable by its caller ID", () => {
   const args = ["--prompt-file", "focus.md", "--request-id", "default-seats"];
   const ember = parseReviewPanelOptions([...args, "--include", "ember1"]);
@@ -890,7 +898,7 @@ void test("a pool run with a Codex seat never replays a run recorded while that 
   const earlier = (seats: string, login: string[]) => {
     const options = parsed(seats);
     return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
-      options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
+      options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, "undetermined",
       null, null, null, null, null, null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
       createHash("sha256").update("Focus").digest("hex"), ...login])).digest("hex");
   };

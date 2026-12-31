@@ -41,7 +41,6 @@ Run activate once on each computer. The reviewers get a standard brief.
   --leave-out <path>                Keep this changed file out of the patch (repeatable, taken literally);
                                     name both paths of a renamed file
   --codex-command <absolute path>    Signed-in Codex executable
-  --tool-capability <value>         full, degraded, or undetermined
   --disposition needs-rewrite       Requires --disposition-reason <text>
                                     and --surviving-requirements <text>
   --harness-path, --harness-runner   Accepted for callers using the previous runtime
@@ -124,7 +123,6 @@ interface PanelOptions {
   readonly panel?: "auto";
   /** What the level said, for the stored run. */
   readonly panelChoice?: PanelRunWrite["panelChoice"];
-  readonly toolCapability: PanelEnvelope["toolCapability"];
   readonly finalDisposition?: Required<Pick<PanelEnvelope, "disposition" | "dispositionReason" | "survivingRequirements">>;
 }
 
@@ -216,7 +214,8 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
     "harness-path": { type: "string" }, "harness-runner": { type: "string" }, "codex-command": { type: "string" },
     "leave-out": { type: "string", multiple: true }, panel: { type: "string" },
     "timeout-ms": { type: "string" }, "sidecar-dir": { type: "string" },
-    "tool-capability": { type: "string", default: "undetermined" }, disposition: { type: "string" },
+    // Installed agent-config launchers still pass this flag during rollout.
+    "tool-capability": { type: "string" }, disposition: { type: "string" },
     "disposition-reason": { type: "string" }, "surviving-requirements": { type: "string" },
     include: { type: "string", multiple: true }, exclude: { type: "string", multiple: true },
     pr: { type: "string" }, "pr-repo": { type: "string" },
@@ -239,10 +238,6 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   if ((timeout !== undefined && !/^\d+$/u.test(timeout)) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
     throw new Error(`--timeout-ms must be between 1 and ${maxTimeoutMs}`);
   }
-  const toolCapability = values["tool-capability"];
-  if (toolCapability !== "full" && toolCapability !== "degraded" && toolCapability !== "undetermined") {
-    throw new Error("Invalid --tool-capability");
-  }
   const disposition = values.disposition;
   const dispositionReason = values["disposition-reason"]?.trim();
   const survivingRequirements = values["surviving-requirements"]?.trim();
@@ -260,7 +255,7 @@ export function parseReviewPanelOptions(args: string[]): PanelOptions | "help" {
   const baseRemote = values["base-remote"].trim();
   if (!targetBranch || !baseRemote || /\s/u.test(targetBranch + baseRemote)) throw new Error("Expected a base remote and target branch");
   return {
-    ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs, toolCapability,
+    ...promptFile, requestId, repo: resolve(values.repo ?? "."), seats, timeoutMs,
     ...secondSeatOptions(include, exclude), ...auto,
     targetBranch, baseRemote, ...pullRequest,
     ...optionalReviewHead(values["expected-head"]),

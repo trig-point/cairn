@@ -28,7 +28,7 @@ async function calibrationFixture(context: TestContext) {
   writeFileSync(join(repo, "prompt.txt"), "Check the change.");
   writeFileSync(file, JSON.stringify({
     approval: "fixture", node: "fixture", repo, promptFile: "prompt.txt", head: "a".repeat(40), base: "b".repeat(40),
-    baseRemote: "origin", targetBranch: "main", include: ["sonnet"], toolCapability: "degraded", billing: "work",
+    baseRemote: "origin", targetBranch: "main", include: ["sonnet"], billing: "work",
     panels: [1, 2], soloRuns: 1, timeoutMs: 1_000, durationMs: 20_000, spacingMs: 0, recoveryMs: 1,
     minLoad: 0, maxLoad: 3, minFreeBytes: 500, maxSwapBytes: 1, maxMemoryPressure: 5,
   }));
