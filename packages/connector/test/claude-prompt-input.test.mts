@@ -449,6 +449,7 @@ void test("agy tolerates malformed ANSI in history and refuses it in active regi
   const truncated = "\x1b[38;5";
   const empty = agyBox([">"]);
   assert.equal(readGeminiSwitchScreen(`${truncated}\n\n${empty}`), "ready");
+  assert.equal(readGeminiSwitchScreen(`${truncated}\n⣾ Generating...\n${empty}`), "busy");
   assert.equal(readGeminiSwitchScreen(`${truncated}\n${empty}`), "unclear");
   assert.equal(readDeliveryScreen("gemini", agyBox([`> draft${truncated}`])).state, "unclear");
   assert.equal(readDeliveryScreen("gemini", agyBox([">"], AGY_FOOTER + truncated)).state, "unclear");

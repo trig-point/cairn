@@ -160,11 +160,18 @@ function readDraft(rows: readonly string[], raw: readonly string[], painted: boo
 }
 
 function readActivity(raw: readonly string[], lines: readonly string[], upper: number): AgyActivity {
-  const start = raw.slice(0, upper).findLastIndex((row, index) =>
+  const blockStart = raw.slice(0, upper).findLastIndex((row, index) =>
     row.replace(SGR, "").trim() === "" || RULE_PATTERN.test(lines[index]!)) + 1;
-  const above = raw.slice(start, upper);
-  return above.some(row => styledCharacters(row) === undefined)
-    ? { status: "unclear" } : { status: "clear", ...geminiActivity(lines.slice(start, upper).map(row => row.trim()), above.length) };
+  const block = lines.slice(blockStart, upper).map(row => row.trim());
+  const start = Math.max(0, block.findLastIndex(row => !QUEUED_ROW.test(row)));
+  const active = block.slice(start);
+  return raw.slice(blockStart + start, upper).some(row => styledCharacters(row) === undefined)
+    ? { status: "unclear" } : { status: "clear", ...geminiActivity(active, active.length) };
+}
+
+function isComposerContent(rows: readonly string[]): boolean {
+  return /^ ?>(?:[ \u00a0]|$)/u.test(rows[0] ?? "")
+    && rows.slice(1).every(row => row.trim() === "" || row.startsWith("  "));
 }
 
 export function parseAgyScreen(screen: string): AgyScreen {
@@ -177,8 +184,7 @@ export function parseAgyScreen(screen: string): AgyScreen {
     const lower = rules[lowerIndex];
     if (upper === undefined || lower === undefined) continue;
     const content = lines.slice(upper + 1, lower);
-    if (!/^ ?>(?:[ \u00a0]|$)/u.test(content[0] ?? "")
-      || content.slice(1).some(row => row.trim() !== "" && !row.startsWith("  "))) continue;
+    if (!isComposerContent(content)) continue;
 
     const stripRule = rules[lowerIndex + 1];
     const footerRows = lines.slice((stripRule ?? lower) + 1).filter(row => row.trim() !== "");
