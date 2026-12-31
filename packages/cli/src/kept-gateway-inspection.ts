@@ -7,8 +7,8 @@ import { CAIRN_CREATED_LABEL, type ModelGatewayInstallRecord } from "./model-gat
 import type { DockerProgramRunner, ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { quoted } from "./uninstall-state.ts";
-import { createWslHolderManager, createWslHolderRuntime, wslHolderSpec, WSL_HOLDER_TASK } from "./setup-readiness-runtime.ts";
-import { confirmReplacementHolder, keptWslDockerArguments, keptWslDockerCommand, removeKeptWslHolder, verifyKeptWslHolder, verifyWslDockerRoute, wslHolderArguments, type KeptWslRuntime, type KeptWslTask } from "./uninstall-wsl-holder.ts";
+import { createWslHolderManager, createWslHolderRuntime, wslHolderSpec } from "./setup-readiness-runtime.ts";
+import { confirmReplacementHolder, keptWslDockerArguments, keptWslDockerCommand, removeKeptWslHolder, verifyKeptWslHolder, verifyWslDockerRoute, type KeptWslRuntime, type KeptWslTask } from "./uninstall-wsl-holder.ts";
 
 export type KeptContainer = Readonly<{ name: string; id: string; image: string; imageId: string; volume: string; ports: readonly number[]; created: boolean; running: boolean; restart: string }>;
 export type KeptManifest = Readonly<{
@@ -109,23 +109,30 @@ function keptWslInspectionRuntime(environment: NodeJS.ProcessEnv): KeptWslRuntim
 
 type Replacement = (spec: ServiceSpec) => Promise<ReturnType<KeptWslRuntime["manager"]>>;
 
-async function replacementHolder(environment: NodeJS.ProcessEnv, saved: KeptWslTask, runtime: KeptWslRuntime, install = false, fixture?: Replacement): Promise<void> {
+async function replacementHolder(environment: NodeJS.ProcessEnv, saved: KeptWslTask, runtime: KeptWslRuntime,
+  start?: { beforeInstall?: (() => Promise<void>) | undefined; fixture?: Replacement | undefined }): Promise<void> {
   const context = { environment, platform: "win32" as const, architecture: process.arch };
-  const spec = { ...wslHolderSpec(context), arguments: ["--exec", ...wslHolderArguments(WSL_HOLDER_TASK)] };
-  if (fixture !== undefined) return confirmReplacementHolder(runtime, saved, await fixture(spec), spec);
+  const spec = wslHolderSpec(context);
+  if (start?.fixture !== undefined) {
+    await start.beforeInstall?.();
+    return confirmReplacementHolder(runtime, saved, await start.fixture(spec), spec);
+  }
   const manager = createWslHolderManager(context, runWindowsServiceTool);
-  if (install) await createWslHolderRuntime(manager, spec).installHolder();
+  if (start !== undefined) {
+    await start.beforeInstall?.();
+    await createWslHolderRuntime(manager, spec).installHolder();
+  }
   await confirmReplacementHolder(runtime, saved, manager, spec);
 }
 
 export async function handoffKeptHolder(environment: NodeJS.ProcessEnv, folder: string, holder: KeptWslTask,
-  runtime = keptWslInspectionRuntime(environment), install?: Replacement): Promise<void> {
+  beforeInstall?: () => Promise<void>, runtime = keptWslInspectionRuntime(environment), fixture?: Replacement): Promise<void> {
   const verify = async () => {
     const problem = await verifyWslDockerRoute(runtime, holder, environment, AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS));
     if (problem !== undefined) throw new Error(problem);
   };
   await verify();
-  await replacementHolder(environment, holder, runtime, true, install);
+  await replacementHolder(environment, holder, runtime, { beforeInstall, fixture });
   await verify();
   await removeKeptWslHolder(runtime, folder, holder);
 }

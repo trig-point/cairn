@@ -3,10 +3,12 @@ import { tmpdir, userInfo } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
 import test from "node:test";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
-import type { ServiceInspection, ServiceManager, ServiceSpec } from "@cairn/host-service";
+import type { ServiceDefinition, ServiceInspection, ServiceManager, ServiceSpec } from "@cairn/host-service";
 import { checkSetupReadiness, createSetupReadinessSteps } from "../src/setup-readiness.ts";
 import { captureReadinessProgram, createSetupReadinessRuntime, createWslHolderRuntime, dockerServerCheck, wslHolderSpec } from "../src/setup-readiness-runtime.ts";
 import type { SetupToolContext } from "../src/setup-tool-spec.ts";
+import { removeRecordedWindowsHolder } from "../src/uninstall-receipt.ts";
+import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { legacyTaskText } from "./support/windows-task-definitions.mts";
 
 const context: SetupToolContext = { platform: "darwin", architecture: "arm64", environment: process.env, signal: new AbortController().signal };
@@ -70,13 +72,56 @@ void test("owned WSL holder checks the launcher and task, reads uncertain regist
   assert.equal(fixture.registrations(), 1);
 });
 
+void test("WSL readiness migrates the bare holder and uninstall accepts both definitions", async () => {
+  const fixture = holderManager();
+  const spec = wslHolderSpec(windows);
+  const bare = fixture.definitions.map(definition => ({ ...definition, text: definition.text.replace("owned-launcher", "bare-launcher") }));
+  const present = (definitions: ServiceDefinition[]): ServiceInspection => ({
+    status: "present", name: "cairn-wsl-holder", definitions, loaded: true, running: true,
+  });
+  fixture.setReading(present(bare));
+  let replacements = 0;
+  const manager: ServiceManager = { ...fixture.manager,
+    render: input => Promise.resolve({ status: "rendered", name: "cairn-wsl-holder",
+      definitions: input.arguments[1] === "sleep" ? bare : fixture.definitions }),
+    replace: input => {
+      assert.deepEqual(input, spec);
+      replacements += 1;
+      fixture.setReading(present(fixture.definitions));
+      return Promise.resolve({ outcome: "replaced", name: "cairn-wsl-holder", path: "fixture", definitionPath: "fixture" });
+    },
+  };
+  const holder = createWslHolderRuntime(manager, spec);
+  assert.deepEqual(await holder.holder(), { state: "absent", reason: "Update WSL holder" });
+  await holder.installHolder();
+  await holder.installHolder();
+  assert.equal(replacements, 1);
+  const receipt = { path: "fixture", entries: [{ kind: "windows-task" as const, taskName: "cairn-wsl-holder", at: "fixture",
+    run: "fixture", writer: "setup", ownership: "created" as const }], runs: [], unreadable: [], torn: false };
+  for (const definitions of [bare, fixture.definitions]) {
+    let removed = false;
+    fixture.setReading(present(definitions));
+    await removeRecordedWindowsHolder({ path: receipt.path, receipt, problems: [], notices: [] }, {
+      environment: {}, platform: "win32", print: () => undefined, launchd: undefined, docker: ABSENT_DOCKER,
+      git: undefined, userPath: undefined, github: undefined, removeAgentClis: false, ask: undefined,
+      windowsHolder: () => ({ spec, manager: { ...manager, remove: (_target, expected) => {
+        assert.deepEqual(expected, definitions);
+        removed = true;
+        fixture.setReading({ status: "absent", name: "cairn-wsl-holder" });
+        return Promise.resolve({ outcome: "removed", name: "cairn-wsl-holder", definitionPath: "fixture" });
+      } } }),
+    }, undefined);
+    assert.equal(removed, true);
+  }
+});
+
 void test("WSL registration with no observed effect fails and pins Windows paths", async () => {
   const fixture = holderManager();
   const holder = createWslHolderRuntime({ ...fixture.manager, register: () => Promise.resolve({ outcome: "refused", name: "cairn-wsl-holder", reason: "already-registered", message: "conflict" }) }, wslHolderSpec(windows));
   await assert.rejects(holder.installHolder(), /Install WSL holder/u);
   const spec: ServiceSpec = wslHolderSpec(windows);
   assert.equal(spec.program, "C:\\Windows\\System32\\wsl.exe");
-  assert.deepEqual(spec.arguments, ["--exec", "sleep", "infinity"]);
+  assert.deepEqual(spec.arguments, ["--exec", "sh", "-c", "sleep infinity & wait", "cairn-wsl-holder"]);
   assert.deepEqual(spec.run, { kind: "always" });
   assert.throws(() => wslHolderSpec(context), /Windows directory/u);
 });

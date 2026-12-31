@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createDockerBackendSelector, enabledTaskDefinitions, serviceName, windowsTaskAssetHealthy, type ServiceDefinition, type ServiceManager, type ServiceSpec, type ToolRun } from "@cairn/host-service";
@@ -102,7 +102,7 @@ function dockerSocket(reading: ToolRun, distribution: string): string {
 
 async function linuxHolderRunning(runtime: KeptWslRuntime, program: string, distribution: string, taskName: string, signal: AbortSignal): Promise<boolean> {
   const reading = await runtime.run(program, [...distroArgs(distribution), "ps", "-ww", "-eo", "pid=,ppid=,args="], signal);
-  if (reading.exitCode !== 0) throw new Error(`could not check the Linux holder in ${distribution}`);
+  if (reading.exitCode !== 0) throw new Error(`could not check the Linux process for task ${taskName} in ${distribution}`);
   const rows = reading.stdout.split(/\r?\n/u).flatMap((line) => {
     const fields = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
     return fields === null ? [] : [{ pid: fields[1], parent: fields[2], args: fields[3] }];
@@ -159,7 +159,17 @@ export async function confirmReplacementHolder(runtime: KeptWslRuntime, saved: K
 export async function removeKeptWslHolder(runtime: KeptWslRuntime, folder: string, saved: KeptWslTask): Promise<void> {
   const manager = runtime.manager(folder);
   const current = await manager.inspect(TARGET);
-  if (current.status === "absent") return;
+  if (current.status === "absent") {
+    const launcher = saved.definitions[1];
+    if (launcher?.path !== win32.join(folder, `${KEPT_WSL_TASK}.ps1`)) throw new Error(`Could not verify the launcher for ${KEPT_WSL_TASK}.`);
+    const existing = await entryAt(launcher.path);
+    if (existing === undefined) return;
+    if (!existing.isFile() || (await readFile(launcher.path, "utf8")).replace(/^\uFEFF/u, "") !== launcher.text) {
+      throw new Error(`The launcher for ${KEPT_WSL_TASK} differs.`);
+    }
+    await rm(launcher.path, { force: true });
+    return;
+  }
   if (current.status !== "present" || !isDeepStrictEqual(enabledTaskDefinitions(current.definitions), saved.definitions)) {
     throw new Error(`Could not verify task ${KEPT_WSL_TASK} before removal.`);
   }
