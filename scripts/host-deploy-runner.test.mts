@@ -1823,8 +1823,8 @@ function wire(steps: Steps, releaseDir: string, io: DeployIo, recoverable = fals
 }
 const trackGo = (track: "cairn" | "herdr") => ({ ...goAt("run"), track, allow: track === "cairn" ? [] : goFields().allow });
 
-function interruptedForward(context: Parameters<typeof scratch>[0], phase: string, options: { used?: number; attempts?: number; guardedRefusal?: boolean; published?: boolean; rebooted?: boolean; firstServe?: boolean } = {}) {
-  const { paths, steps } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
+function interruptedForward(context: Parameters<typeof scratch>[0], phase: string, options: { used?: number; attempts?: number; guardedRefusal?: boolean; published?: boolean; rebooted?: boolean; firstServe?: boolean; busyHerdr?: boolean } = {}) {
+  const { paths, steps } = harness(context, trackGo(options.busyHerdr ? "herdr" : "cairn")), digest = goDigestOf(paths);
   const releases = join(paths.root, "releases"), releaseDir = join(releases, `cairn-${target}`), bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
   const recordPath = join(paths.root, "state", "install-record.json"), backup = join(paths.owned, `${digest}.stores`);
   const snapshot = join(paths.owned, `${digest}.host-state.json`), launcher = join(paths.root, "herdr.ps1"), factsPath = runner.runFactsPath(paths, digest);
@@ -1845,13 +1845,15 @@ function interruptedForward(context: Parameters<typeof scratch>[0], phase: strin
   for (const step of savedJournal.steps.slice(0, stepIndex)) { step.state = "finished"; step.at = savedJournal.startedAt; }
   writeFileSync(journalPath, encode(savedJournal));
   if (switching) writeFileSync(join(runner.runDir(paths, digest), "switch-intent.json"), encode({ digest }));
+  const pending = join(paths.owned, `save-${digest}`);
   if (switching || options.published) {
-    mkdirSync(backup);
-    writeFileSync(join(backup, "set.json"), '{"originalTasks":true}');
-    writeFileSync(join(backup, "update-save"), digest);
+    const saved = switching ? backup : pending;
+    mkdirSync(saved);
+    writeFileSync(join(saved, "set.json"), '{"originalTasks":true}');
+    writeFileSync(join(saved, "update-save"), digest);
   }
   writeFileSync(factsPath, encode({ digest, go, warnings: [], releaseDir, bin, configPath: paths.root, managedHerdr: herdr, herdrLauncher: launcher,
-    herdrBefore: before, bootId: "same boot", keepRunning: [], hostStateHash: sha256(readFileSync(snapshot)), backupFolder: switching ? backup : null,
+    herdrBefore: before, bootId: "same boot", keepRunning: [], reviewDataHost: false, hostStateHash: sha256(readFileSync(snapshot)), backupFolder: switching ? backup : null,
     phaseUsedMs: { preparation: 0, forward: options.used ?? 0, check: 0, judge: 0 }, forwardAttempts: options.attempts ?? 0,
     ...(installed ? { installed: { warning: null } } : {}), ...(options.firstServe ? { checkStartedAt: go.issuedAt } : {}) }));
   let served = installed ? target : rollback;
@@ -1889,11 +1891,11 @@ function interruptedForward(context: Parameters<typeof scratch>[0], phase: strin
     return baseShell(script, env, timeout);
   };
   io.runChild = (file, args, timeout, child) => file === herdr
-    ? Promise.resolve({ code: 0, stdout: JSON.stringify({ result: { agents: [], panes: [] } }), timedOut: false }) : baseChild(file, args, timeout, child);
+    ? Promise.resolve({ code: 0, stdout: JSON.stringify({ result: { agents: options.busyHerdr ? [{ name: "busy", pane_id: "busy", agent_status: "working" }] : [], panes: [] } }), timedOut: false }) : baseChild(file, args, timeout, child);
   io.loopbackRead = () => Promise.resolve({ served, health: "ok", accessVerification: "on",
     held: !rollbackStarted && !existsSync(decisionFile(paths, digest)) });
   wire(steps, releaseDir, io);
-  return { paths, digest, io, steps, events, children, savedTo, backup, factsPath, rollbackClock: () => restoreClock, rollbackAdmissionBudget: () => restoreAdmissionBudget };
+  return { paths, digest, io, steps, events, children, savedTo, backup, pending, factsPath, snapshot, launcher, bin, before, herdr, rollbackClock: () => restoreClock, rollbackAdmissionBudget: () => restoreAdmissionBudget };
 }
 
 void test("an interrupted stop, save, switch or start continues the claimed update", async (context) => {
@@ -1901,14 +1903,23 @@ void test("an interrupted stop, save, switch or start continues the claimed upda
     const fixture = interruptedForward(context, phase === "published save" ? "store-backup" : phase, {
       published: phase === "published save", ...(phase === "start-tasks" ? { used: runner.FORWARD_RUN_MS - 180_000 } : {}),
     });
-    const { paths, io, steps, events, children, savedTo, backup, factsPath } = fixture;
-    const incomplete = join(dirname(factsPath), "save-11111111-1111-4111-8111-111111111111");
+    const { paths, io, steps, events, children, savedTo, backup, pending: incomplete, factsPath } = fixture;
     if (phase === "store-backup") mkdirSync(incomplete);
+    const shell = io.powershell;
+    io.powershell = (script, env, timeout) => {
+      if (env.CAIRN_RUNNER_DISABLE === "1" && !["install", "start-tasks"].includes(phase)) {
+        assert.equal(existsSync(backup), false, "save is unpublished until disable is confirmed");
+      }
+      return shell(script, env, timeout);
+    };
     assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 0, `${phase}: ${receiptOf(paths).reason}`);
     assert.equal(receiptOf(paths).outcome, "DONE", phase);
     assert.equal(children.filter((args) => args.includes("--update-hold")).length, phase === "start-tasks" ? 0 : 1, phase);
     assert.equal(savedTo.length, phase === "stop-tasks" || phase === "store-backup" ? 1 : 0, phase);
-    if (savedTo.length > 0) assert.notEqual(savedTo[0], backup);
+    if (savedTo.length > 0) {
+      assert.notEqual(savedTo[0], backup);
+      assert.ok(savedTo[0]!.length <= backup.length);
+    }
     if (phase === "published save") assert.equal(readFileSync(join(backup, "set.json"), "utf8"), '{"originalTasks":true}');
     assert.equal(existsSync(incomplete), false);
     assert.equal(events.includes("host-state restore"), false);
@@ -1928,6 +1939,86 @@ void test("a forward replay with no full window or unsafe evidence goes back", a
     assert.equal(rollbackAdmissionBudget(), 180_000);
     assert.partialDeepStrictEqual(JSON.parse(readFileSync(factsPath, "utf8")) as unknown, { forwardAttempts: options.attempts ?? Number(options.guardedRefusal === true || options.rebooted === true) });
   }
+});
+
+void test("an interrupted old-task restart never reenters forward recovery", async (context) => {
+  const { paths, digest, io, steps, children } = interruptedForward(context, "stop-tasks");
+  const shell = io.powershell;
+  let cut = true;
+  io.powershell = (script, env, timeout) => {
+    if (cut && env.CAIRN_RUNNER_START !== undefined) {
+      cut = false;
+      assert.partialDeepStrictEqual(JSON.parse(readFileSync(decisionFile(paths, digest), "utf8")) as unknown, { word: "go back", restartOld: true });
+      return Promise.reject(new Error("restart cut off"));
+    }
+    return shell(script, env, timeout);
+  };
+  await runner.recoverUpdate(paths, digest, io);
+  rmSync(runner.runResultPath(paths, digest));
+  rmSync(join(paths.receipts.run, `${digest}.json`));
+  // Stand in for a process lost before it could write the result.
+  writeJournal(paths, digest, "stop-tasks");
+  assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 2);
+  assert.equal(receiptOf(paths).outcome, "REFUSED");
+  assert.equal(children.some((args) => args.includes("--update-hold")), false);
+});
+
+void test("forward replay rejects changed snapshots, busy Herdr and partial step budgets", async (context) => {
+  for (const scenario of ["snapshot", "busy", "stop budget", "install budget"]) {
+    const phase = scenario === "stop budget" ? "stop-tasks" : "install";
+    const used = scenario === "stop budget" ? runner.FORWARD_RUN_MS - 419_999
+      : scenario === "install budget" ? runner.FORWARD_RUN_MS - 669_999 : 0;
+    const { paths, io, steps, children, snapshot } = interruptedForward(context, phase, { used, busyHerdr: scenario === "busy" });
+    if (scenario === "snapshot") writeFileSync(snapshot, "different original state");
+    if (scenario === "busy") steps.rollBack = () => Promise.resolve();
+    assert.equal(await runner.scheduledUpdate(paths, false, io, steps), phase === "stop-tasks" ? 2 : 1, scenario);
+    assert.equal(children.some((args) => args.includes("--update-hold") || args[2] === "save"), false, scenario);
+  }
+});
+
+void test("a failed startup replay reads Herdr when install saved no after snapshot", async (context) => {
+  const { paths, io, steps, digest, before } = interruptedForward(context, "start-tasks");
+  const shell = io.powershell;
+  io.powershell = (script, env, timeout) => {
+    if (env.CAIRN_RUNNER_START !== undefined && !existsSync(decisionFile(paths, digest))) return Promise.reject(new Error("start failed"));
+    return shell(script, env, timeout);
+  };
+  assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 1);
+  assert.partialDeepStrictEqual(receiptOf(paths), { outcome: "ROLLED-BACK", herdrAfter: before });
+});
+
+void test("a first run writes the replay facts before the first task start", async (context) => {
+  const { paths, digest, io, steps, snapshot, factsPath, launcher, bin, before, herdr } = interruptedForward(context, "stop-tasks");
+  rmSync(runner.runDir(paths, digest), { recursive: true });
+  rmSync(join(paths.claims, digest));
+  const go = parseGo(goBytesOf(paths), Date.now());
+  io.now = () => Date.parse(go.issuedAt);
+  const keepRunning = ["cairn.connector"];
+  steps.preflight = (run) => {
+    run.updateFacts?.({ bootId: "same boot", managedHerdr: herdr, configPath: paths.root, herdrLauncher: launcher });
+    return Promise.resolve({ managedHerdr: herdr, configPath: paths.root, archiveBytes: Buffer.alloc(0),
+      readAgents: () => Promise.resolve([]), readHerdr: () => Promise.resolve(before),
+      readReviewHistory: () => Promise.reject(new Error("test ends before check")) });
+  };
+  steps.unpack = (run) => {
+    const releaseDir = dirname(dirname(dirname(dirname(bin))));
+    run.updateFacts?.({ bin, releaseDir });
+    return Promise.resolve({ bin, releaseDir, hostStateFile: snapshot, keepRunning });
+  };
+  const shell = io.powershell;
+  let firstStart = false;
+  io.powershell = (script, env, timeout) => {
+    if (!firstStart && env.CAIRN_RUNNER_START !== undefined) {
+      firstStart = true;
+      assert.partialDeepStrictEqual(JSON.parse(readFileSync(factsPath, "utf8")) as unknown,
+        { keepRunning, hostStateHash: sha256(readFileSync(snapshot)), reviewDataHost: true, installed: { warning: null } });
+      return Promise.reject(new Error("test ends at first start"));
+    }
+    return shell(script, env, timeout);
+  };
+  await runner.scheduledUpdate(paths, false, io, steps);
+  assert.equal(firstStart, true);
+  assert.match(receiptOf(paths).reason ?? "", /test ends at first start/u);
 });
 
 void test("host update checks that the new release keeps the original sign-in mode", async (context) => {
