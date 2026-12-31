@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test, { before } from "node:test";
-import { BALANCER_PAGES, PERSON_CHECK_PATH, PERSON_CHECK_REFUSED, PROVIDER_KEYS_REASON_TEXT, SAVE_PROVIDER_KEY, type BalancerMachines, type ProviderAccountsResult, type ResetNewsStatus } from "@cairn/contract";
+import { BALANCER_PAGES, PERSON_CHECK_PATH, PERSON_CHECK_REFUSED, PROVIDER_KEYS_REASON_TEXT, RESET_NEWS_SOURCES, SAVE_PROVIDER_KEY, type BalancerMachines, type ProviderAccountsResult, type ResetNewsStatus } from "@cairn/contract";
 import { CAIRN_SOURCE_REPOSITORY, GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
@@ -1183,10 +1183,7 @@ const usagePageBalancerLinks = [
   [BALANCER_PAGES.codex.url, "_blank", "noreferrer", "Open codex-lb"],
   [BALANCER_PAGES.gemini.url, "_blank", "noreferrer", "Open CLIProxyAPI"],
 ];
-const usagePageResetLinks = [
-  ["https://si-resets.com/", "_blank", "noreferrer", "SI Resets"],
-  ["https://whenaireset.com/", "_blank", "noreferrer", "WhenAIReset"],
-];
+const usagePageResetLinks = Object.values(RESET_NEWS_SOURCES).map((source) => [source.url, "_blank", "noreferrer", source.name]);
 const usagePageReady = (resetNews?: ResetNewsStatus): UsageReading => ({
   kind: "ready",
   providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
