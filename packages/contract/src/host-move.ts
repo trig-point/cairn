@@ -36,8 +36,9 @@ export const preOpenImageTransferSchema = z.strictObject({
   receiverKey: keyFingerprintSchema, planDigest: digestSchema, imageId: customCodexImageIdSchema,
 });
 export type PreOpenImageTransfer = z.infer<typeof preOpenImageTransferSchema>;
+export const PRE_OPEN_IMAGE_PIPE_PREFIX = "image:";
 export const preOpenImagePipeKey = ({ planDigest, receiverKey }: Pick<PreOpenImageTransfer, "planDigest" | "receiverKey">): string =>
-  `image:${planDigest}:${receiverKey}`;
+  `${PRE_OPEN_IMAGE_PIPE_PREFIX}${planDigest}:${receiverKey}`;
 export const preOpenImageItem = (image: PreOpenImageTransfer): string => `codex-lb-image-${image.imageId.slice("sha256:".length)}`;
 export type HostMove = Omit<z.infer<typeof hostMoveSchema>, "version">;
 export type MoveYes = Omit<z.infer<typeof moveYesSchema>, "version">;

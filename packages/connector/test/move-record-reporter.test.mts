@@ -89,6 +89,11 @@ void test("a receiver makes a new memory-only key on a new request or restart", 
   const after = (await restarted.answer(ask)).receiverKey;
   assert.notEqual(after, before);
   assert.notEqual((await restarted.answer({ ...ask, question: 2 })).receiverKey, after);
+  const racing = createMoveRecordReporter(environment);
+  const [replaced, current] = await Promise.all([racing.answer(ask), racing.answer({ ...ask, question: 2 })]);
+  assert.match(replaced.failed ?? "", /attempt was replaced/u);
+  assert.equal(replaced.receiverKey, undefined);
+  assert.ok(current.receiverKey && await racing.receiverKey(current.receiverKey));
   assert.deepEqual(await readRecordEntries(environment), []);
 });
 

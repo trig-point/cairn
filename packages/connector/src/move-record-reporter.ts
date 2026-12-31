@@ -57,22 +57,21 @@ export function createMoveRecordReporter(environment: ConfigEnvironment) {
             });
           } finally { attempt.lock.release(); }
         }
-        const entries = await readRecordEntries(environment);
-        const installing = await readRunningInstall(environment).then(
-          running => ({ running: running ?? null }),
-          (error: unknown) => ({ failed: reason(error) }),
-        );
-        if (!makeKey) return { question, entries: [...entries], installing };
-        if (receiver?.question !== question) receiver = { question, key: createMoveReceiver() };
-        const attempt = receiver;
-        try {
-          const key = await attempt.key;
-          if (receiver !== attempt) throw new Error("The move receiver attempt was replaced.");
-          return { question, entries: [...entries], installing, receiverKey: key.fingerprint };
-        } catch (error) {
-          if (receiver === attempt) receiver = undefined;
-          throw error;
-        }
+        if (makeKey && receiver?.question !== question) receiver = { question, key: createMoveReceiver() };
+        const attempt = makeKey ? receiver : undefined;
+        const [entries, installing, key] = await Promise.all([
+          readRecordEntries(environment),
+          readRunningInstall(environment).then(
+            running => ({ running: running ?? null }),
+            (error: unknown) => ({ failed: reason(error) }),
+          ),
+          attempt?.key.catch((error: unknown) => {
+            if (receiver === attempt) receiver = undefined;
+            throw error;
+          }),
+        ]);
+        if (attempt !== undefined && receiver !== attempt) throw new Error("The move receiver attempt was replaced.");
+        return { question, entries: [...entries], installing, ...(key === undefined ? {} : { receiverKey: key.fingerprint }) };
       } catch (error) {
         return { question, failed: reason(error) };
       }

@@ -1,9 +1,9 @@
 import type { Duplex } from "node:stream";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
-import { MOVE_PIPE_MESSAGE_BYTES, movePlanDigest, preOpenImagePipeKey, readHostMove, readMoveYes, readSavedMoveView } from "@cairn/contract/host-move";
+import { MOVE_PIPE_MESSAGE_BYTES, movePlanDigest, preOpenImagePipeKey, PRE_OPEN_IMAGE_PIPE_PREFIX, readHostMove, readMoveYes, readSavedMoveView } from "@cairn/contract/host-move";
 import { readRecordEntries, type HostRecordEntry } from "@cairn/contract/host-record";
-import { readProgramRun, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
+import { programRunSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
 import { createWebSocketStream, type WebSocket } from "ws";
 
 /** How long the first side waits for the other one. */
@@ -22,8 +22,8 @@ type Standing = Readonly<{ move: string; side: Side }> | Readonly<{ refused: str
 /** Takes the machine's socket. `revoked` aborts when its credential is revoked or the server stops; a revocation that couldn't be confirmed only shows in `isAdmitted`. */
 export type JoinMovePipe = (socket: WebSocket, revoked: AbortSignal, isAdmitted: () => boolean) => void;
 /**
- * The host's end of the pipe between the two machines of an open move. It keeps nothing of what passes through.
- * Undefined for a machine or key that the open move doesn't name; throws while the move or its record can't be read.
+ * The host relays bytes between the machines of an open move or an approved pre-open image transfer.
+ * Refuses machines and keys outside the current attempt.
  */
 export type MovePipe = (nodeId: string, key: string | string[] | undefined) => Promise<JoinMovePipe | undefined>;
 
@@ -31,7 +31,12 @@ const text = (error: unknown): string => error instanceof Error ? error.message 
 
 async function imageStanding(nodeId: string, key: string, run: ProgramRun, entries: readonly HostRecordEntry[], environment: ConfigEnvironment): Promise<Standing> {
   const number = (entries.findLast(({ role }) => role === "gateways")?.number ?? 0) + 1;
-  const [view, shown, yes] = await Promise.all([readSavedMoveView(environment), readHostMove(environment), readMoveYes(environment)]);
+  const [view, shown, yes, decision, seenAt] = await Promise.all([
+    readSavedMoveView(environment), readHostMove(environment), readMoveYes(environment),
+    readRoleMoveDecision(run, environment), programRunSeenAt(ROLE_MOVE_RUN, environment),
+  ]);
+  if (decision === "go-back") return { refused: "stop was requested" };
+  if (seenAt === undefined || Math.abs(Date.now() - seenAt) >= PROGRAM_RUN_SILENT_AFTER_MILLISECONDS) return { refused: "the move program is silent" };
   if (run.id !== `gateways-${String(number)}` || run.direction !== "forward" || view?.runId !== run.id || view.accepted !== true
     || view.plan.role !== "gateways" || view.plan.customCodexImage === undefined || view.imageReceiverKey === undefined
     || yes?.at !== view.at || Date.parse(view.at) < Date.parse(run.startedAt) || (run.recordAt !== undefined && run.recordAt !== view.at)) {
@@ -53,7 +58,7 @@ async function standingOf(nodeId: string, key: string | undefined, environment: 
   if (reading.kind !== "run" || reading.run.end !== null) return { refused: "no move is open" };
   const entries = await readRecordEntries(environment);
   const entry = entries.find(({ outcome }) => outcome === "open" || outcome === "started");
-  if (entry === undefined && key?.startsWith("image:")) return imageStanding(nodeId, key, reading.run, entries, environment);
+  if (entry === undefined && key?.startsWith(PRE_OPEN_IMAGE_PIPE_PREFIX)) return imageStanding(nodeId, key, reading.run, entries, environment);
   const move = entry === undefined ? undefined : `${entry.role}-${String(entry.number)}`;
   if (entry === undefined || move !== reading.run.id) return { refused: `the record has no open entry for ${reading.run.id}` };
   const side = nodeId === entry.machine ? "receiver" : nodeId === entry.previousMachine ? "sender" : undefined;
@@ -73,7 +78,7 @@ const readStanding = (nodeId: string, key: string | undefined, environment: Conf
 
 export function createMovePipe(environment: ConfigEnvironment, log: (line: string) => void, clock: RetryClock = systemRetryClock): MovePipe {
   let waiting: Readonly<{ joined: Joined; release(): void }> | undefined;
-  let endPair: ((reason: string) => void) | undefined;
+  let active: Readonly<{ first: Joined; end(reason: string): void }> | undefined;
 
   function stopWaiting(reason: string): void {
     if (waiting === undefined) return;
@@ -118,13 +123,13 @@ export function createMovePipe(environment: ConfigEnvironment, log: (line: strin
     const end = (reason: string): void => {
       if (over.signal.aborted) return;
       over.abort();
-      endPair = undefined;
+      if (active?.end === end) active = undefined;
       // Both go without a farewell, so neither can take a cut for an end.
       for (const { stream } of pair) stream.destroy();
       const sent = pair.map(({ nodeId, passed }) => `${nodeId} sent ${String(passed.bytes)} bytes`).join(", ");
       log(`move pipe ended after ${((clock.now() - started) / 1_000).toFixed(1)} seconds: ${reason}; ${sent}`);
     };
-    endPair = end;
+    active = { first, end };
     for (const { nodeId, gone } of pair) {
       if (gone.aborted) { end(`the connection of ${nodeId} ended`); return; }
       gone.addEventListener("abort", () => { end(`the connection of ${nodeId} ended`); }, { signal: over.signal });
@@ -142,13 +147,24 @@ export function createMovePipe(environment: ConfigEnvironment, log: (line: strin
     }
   }
 
-  function join(joined: Joined): void {
+  async function join(joined: Joined): Promise<void> {
+    if (joined.key.startsWith(PRE_OPEN_IMAGE_PIPE_PREFIX)) {
+      const reason = await whyNot([joined]);
+      const current = active?.first ?? waiting?.joined;
+      if (joined.gone.aborted || reason !== undefined || (current !== undefined && !current.key.startsWith(PRE_OPEN_IMAGE_PIPE_PREFIX))) {
+        joined.stream.destroy();
+        return;
+      }
+    }
     // The old peer already holds bytes of the connection this one replaces.
-    endPair?.(`${joined.nodeId} dialed again`);
+    active?.end(`${joined.nodeId} dialed again`);
     const other = waiting?.joined;
     if (other !== undefined && other.side !== joined.side && other.key === joined.key && other.move === joined.move) {
       waiting?.release();
-      void connect(other, joined).catch((error: unknown) => { endPair?.(`it failed: ${text(error)}`); });
+      void connect(other, joined).catch((error: unknown) => {
+        if (active?.first === other) active.end(`it failed: ${text(error)}`);
+        else log(`move pipe failed: ${text(error)}`);
+      });
       return;
     }
     stopWaiting(other?.side === joined.side ? "it dialed again" : "its key is an old one");
@@ -172,7 +188,10 @@ export function createMovePipe(environment: ConfigEnvironment, log: (line: strin
       socket.once("close", () => { gone.abort(); });
       socket.on("message", (data: Buffer) => { passed.bytes += data.length; seen.alive = true; });
       socket.on("pong", () => { seen.alive = true; seen.read = seen.asked; });
-      join({ nodeId, move: standing.move, side: standing.side, key, socket, stream, passed, seen, gone: AbortSignal.any([gone.signal, revoked]), isAdmitted });
+      void join({ nodeId, move: standing.move, side: standing.side, key, socket, stream, passed, seen, gone: AbortSignal.any([gone.signal, revoked]), isAdmitted }).catch((error: unknown) => {
+        log(`move pipe could not join ${nodeId}: ${text(error)}`);
+        stream.destroy();
+      });
     };
   };
 }
