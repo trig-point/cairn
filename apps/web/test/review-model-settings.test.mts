@@ -92,7 +92,7 @@ async function mount(page: Page, models: LaunchModels): Promise<void> {
 const review = (page: Page) => page.getByRole("region", { name: "Review models" });
 const list = (page: Page, name: string) => review(page).getByRole("region", { name });
 const waitForWrite = (page: Page) => page.waitForResponse((entry) => entry.url().includes(REVIEW_MODEL_SETTINGS_PATH) && entry.request().method() !== "GET");
-async function changeAndSaved(page: Page, action: () => Promise<void>): Promise<void> {
+async function changeAndSaved(page: Page, action: () => Promise<unknown>): Promise<void> {
   const response = waitForWrite(page);
   await action(); assert.equal((await response).status(), 200);
   await review(page).getByRole("status").filter({ hasText: "Saved" }).waitFor();
