@@ -154,7 +154,7 @@ void test("kept folder checks refuse exposed directories and a swapped manifest"
   const folder = join(home, ".kept-model-gateways");
   await mkdir(folder, { mode: 0o755 });
   const check = () => keptGatewaysRefusal(environment, "darwin", ABSENT_DOCKER);
-  assert.match((await check())!, /Make .* private to your account/u);
+  if (process.platform !== "win32") assert.match((await check())!, /Make .* private to your account/u);
   await chmod(folder, 0o700);
   const path = join(folder, "kept.json");
   await put(path, "{}");

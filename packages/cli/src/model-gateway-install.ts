@@ -316,6 +316,9 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
         }
         return result;
       }
+      if (argumentsList[0] === "--host" || argumentsList[0] === "context" && argumentsList[1] === "inspect") {
+        return runner("docker", argumentsList, outputMode, signal);
+      }
       const result = await select(signal);
       if (argumentsList.length === 3 && argumentsList[0] === "info" && argumentsList[1] === "--format"
         && argumentsList[2] === "{{.ServerVersion}}") return result;

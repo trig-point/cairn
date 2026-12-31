@@ -23,7 +23,7 @@ import { CAIRN_CREATED_LABEL, GATEWAY_MOVE_LABEL, previousGatewayName } from "..
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
-import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
+import { CODEX_LB_IMAGE, createModelGatewayDockerAdapter, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
 import { BALANCER_SIGN_OUT, discoverGateway, previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
@@ -982,20 +982,25 @@ void test("install checks kept container identity even when Cairn did not create
   const mount = { Type: "volume", Name: keptReading.volume };
   const container = { id: keptReading.id, imageId: keptReading.imageId, running: true, mounts: [mount], label: "1" };
   const helper = { ...container, id: "d".repeat(64), running: false };
+  const codex = { ...keptReading, name: "codex-lb", image: CODEX_LB_IMAGE, id: "e".repeat(64), volume: "codex-lb-data" };
+  const codexReading = { ...container, id: codex.id, mounts: [{ ...mount, Name: codex.volume }] };
+  let endpoint = MOVED_HOST;
   let listed = "";
   let inspectExit = 0;
   const calls: (readonly string[])[] = [];
-  const docker: ModelGatewayDockerAdapter = { hostPath: ABSENT_DOCKER.hostPath, run: request => {
-    if (request[0] === "context") return Promise.resolve({ exitCode: 0, stdout: JSON.stringify({ Endpoints: { docker: { Host: "unix:///run/docker-fixture" } } }) });
+  const docker = createModelGatewayDockerAdapter("win32", (program, request) => {
+    assert.equal(program, "docker");
+    if (request[0] === "context") return Promise.resolve({ exitCode: 0, stdout: JSON.stringify({ Endpoints: { docker: { Host: endpoint } } }) });
     assert.deepEqual(request.slice(0, 2), ["--host", "unix:///run/docker-fixture"]);
     const args = request.slice(2);
     calls.push(args);
     if (args[0] === "info") return Promise.resolve({ exitCode: 0, stdout: "28.0.0" });
-    if (args[0] === "container" && args[1] === "inspect") return Promise.resolve({ exitCode: inspectExit, stdout: JSON.stringify(args.at(-1) === "teamclaude-login" ? helper : container) });
+    if (args[0] === "container" && args[1] === "inspect") return Promise.resolve({ exitCode: inspectExit,
+      stdout: JSON.stringify(args.at(-1) === codex.name ? codexReading : args.at(-1) === "teamclaude-login" ? helper : container) });
     if (args[0] === "container" && args[1] === "ls") return Promise.resolve({ exitCode: 0, stdout: listed });
     if (args[0] === "volume" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: "1" });
     return Promise.resolve({ exitCode: 1, stdout: "" });
-  } };
+  });
   const check = async (given = environment) => {
     const outcome = await runInstallCommand({ role: "host", nodeId: "host", overwrite: false }, { environment: given, platform: "darwin", docker } as never);
     assert.equal(outcome.status, "refused");
@@ -1003,6 +1008,11 @@ void test("install checks kept container identity even when Cairn did not create
   };
   assert.match(await check({ ...environment, DOCKER_HOST: MOVED_HOST }), /Select a local Docker engine/u);
   assert.equal(calls.length, 0);
+  assert.match(await check(), /Docker endpoint is not confirmed local/u);
+  assert.equal(calls.length, 0);
+  endpoint = "unix:///run/docker-fixture";
+  await writeFile(file, JSON.stringify({ ...fixture, containers: [...fixture.containers, codex],
+    volumes: [...fixture.volumes, { name: codex.volume, created: false }] }));
   assert.match(await check(), /holds kept model gateways/u);
   await writeFile(file, JSON.stringify({ ...fixture, containers: [keptReading, { ...keptReading, name: "teamclaude-login", id: helper.id }] }));
   assert.match(await check(), /holds kept model gateways/u);

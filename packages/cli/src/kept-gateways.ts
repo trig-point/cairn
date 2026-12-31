@@ -445,8 +445,9 @@ function validKeptObjects(manifest: KeptManifest): boolean {
     || dockerHost !== undefined && !gatewayDockerEndpointSchema.safeParse(dockerHost).success
     || dockerHost !== undefined && manifest.wslHolder !== undefined) return false;
   const servers = kinds.map(kind => MODEL_GATEWAY_CONTAINER_NAMES[kind]);
-  if (kinds.includes("claude") && !manifest.files.some(file => file.name === CA_FILE)) return false;
-  const allowed = [...servers, ...(kinds.includes("claude") ? [`${MODEL_GATEWAY_CONTAINER_NAMES.claude}-login`] : [])];
+  if (containers.some(container => container?.name === MODEL_GATEWAY_CONTAINER_NAMES.claude)
+    && !manifest.files.some(file => file.name === CA_FILE)) return false;
+  const allowed = [...Object.values(MODEL_GATEWAY_CONTAINER_NAMES), `${MODEL_GATEWAY_CONTAINER_NAMES.claude}-login`];
   if (!containers.every(container => container != null && allowed.includes(container.name) && typeof container.id === "string"
     && /^[a-f0-9]{64}$/u.test(container.id) && validKeptImageId(container.imageId) && typeof container.running === "boolean"
     && typeof container.restart === "string") || !servers.every(name => containers.some(container => container.name === name))) return false;

@@ -147,7 +147,7 @@ await test("setup refuses kept gateways before the first question, and writes no
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"),
     CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) };
-  await mkdir(join(root, ".kept-model-gateways"));
+  await mkdir(join(root, ".kept-model-gateways"), { mode: 0o700 });
   const lines: string[] = [], questions: string[] = [];
   assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, isTTY: true,
     print: (line: string) => lines.push(line), prompt: (question: string) => { questions.push(question); throw new Error("first question reached"); } }), 1, lines.join("\n"));
