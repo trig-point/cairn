@@ -606,13 +606,17 @@
       "kind": "part",
       "name": "Web server",
       "technology": "node:http, ws",
-      "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTTP serves pages, settings, reads, images, profiles, moves, stops and workflow changes. Without Access, both require direct loopback. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers can see and cancel key recovery. Leases and confirmations use the sign-in ID. The operator authorizes starts. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "description": "Serves the page files, /healthz, settings and repository routes, /ws and the external app API.",
+      "details": "HTTP and WebSocket share a port and require direct loopback without Access. /healthz reports version, build and readiness (503 if unready or missing the Access operator email). Static HTML has a CSP. /ws checks access and hello. Local browser sign-in uses WebAuthn when a key is active and can manage key recovery. Leases and confirmations use the sign-in ID. Operators authorize starts and manage app sections, definitions and keys in Settings. External apps use a separate Access audience and scoped keys to check capabilities and read granted corpus sections through the host connector.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/sidecar.ts",
           "symbol": "export async function startSidecar("
+        },
+        {
+          "path": "packages/sidecar/src/app-surface/http.ts",
+          "symbol": "export function createAppSurfaceHandler("
         },
         {
           "path": "packages/sidecar/src/static-web.ts",
