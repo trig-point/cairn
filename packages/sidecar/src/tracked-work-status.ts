@@ -121,14 +121,12 @@ const countedOpenPr = (member: Member, now: number, reads: ReturnType<StartedPrR
     const status = confirmedPrStatus(row);
     return status?.snapshot.state === "open" && (member.category === "started" || now - Date.parse(status.readAt) <= PR_STATUS_MAX_AGE_MS);
   }) === true;
-const hasOpenPullRequest = (input: StatusInput): boolean =>
-  mergeEvidence(input.evidence).evidenceOpen
-    || (confirmedMembers(input.evidence) ?? []).some((member) => countedOpenPr(member, input.now, input.pullRequestsOf?.(member.issueRef)));
+const hasOpenPullRequest = (input: StatusInput): boolean => mergeEvidence(input.evidence).evidenceOpen
+  || (confirmedMembers(input.evidence) ?? []).some((member) => countedOpenPr(member, input.now, input.pullRequestsOf?.(member.issueRef)));
 
-function prReadUncertain(reads: TicketPrReads | undefined): boolean {
-  return reads !== undefined && (reads.latest === "failed" || reads.latest === "refused" || reads.confirmed === null
+const prReadUncertain = (reads: TicketPrReads | undefined): boolean =>
+  reads !== undefined && (reads.latest === "failed" || reads.latest === "refused" || reads.confirmed === null
     || reads.confirmed.pullRequests.some(({ row }) => !("latest" in row) || row.latest.outcome === "failed"));
-}
 
 function memberNode(input: StatusInput, member: Member, key: string, mergedRead: boolean, members: ReadonlyMap<string, Member>, readAt: number): WorkNode {
   const { policy, plan, asked, blockerState } = input;
@@ -137,9 +135,7 @@ function memberNode(input: StatusInput, member: Member, key: string, mergedRead:
   if (countedOpenPr(member, input.now, reads)) return { kind: "active" };
   if ((member.category === "started" || inReview) && prReadUncertain(input.pullRequestReadOf?.(member.issueRef))) return { kind: "pr-uncertain" };
   const ask = asked.has(key);
-  if (inReview && !ask && (mergedRead || reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged"))) {
-    return { kind: "deploy" };
-  }
+  if (inReview && !ask && (mergedRead || reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged"))) return { kind: "deploy" };
   const blockers = openWaits(plan.tickets.get(key) ?? [], member.blockedBy, blockerState, members, readAt);
   const event = member.category === "started" ? undefined : plan.events.get(key) ?? member.descriptionWait ?? undefined;
   return heldOrMovable(ask, blockers, event, inReview);

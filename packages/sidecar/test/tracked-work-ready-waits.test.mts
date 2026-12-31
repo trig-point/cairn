@@ -1058,6 +1058,7 @@ void test("two tasks that name one ticket judge neither, and nothing after them 
     run.keel("board", tasks);
     run.links("CAI-1");
     run.links("CAI-2");
+    run.links("CAI-9");
     run.pass();
     const detail = pageDetail(run, itemId);
     // As for any task that cannot be read, no order is stored.
