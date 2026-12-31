@@ -174,10 +174,14 @@ function storeOperations(db: DatabaseSync) {
     completePurge: (appId: string, workerNodeId: string, conversationId: string, at: string) => db.prepare(
       "UPDATE purge_tombstones SET completedAt = ? WHERE appId = ? AND workerNodeId = ? AND conversationId = ? AND completedAt IS NULL"
     ).run(at, appId, workerNodeId, conversationId).changes !== 0,
-    appendEvent(owner: Owner, eventJson: string, createdAt: string, extraSecrets?: readonly string[]) {
+    appendEvent(owner: Owner, eventJson: string, createdAt: string, extraSecrets?: readonly string[],
+      terminal?: { turnId: string; status: "completed" | "tool_ended_turn" | "stopped" | "failed" }) {
       return inTransaction(db, () => {
         if (getConversation(...owner) === null) return null;
         const canonical = checkedJson(eventJson, extraSecrets, "event");
+        if (terminal !== undefined && db.prepare(`UPDATE conversations SET activeTurnId = NULL, lastTurnJson = ?, updatedAt = ?
+          WHERE ${owned} AND activeTurnId = ?`).run(JSON.stringify({ ...terminal, finishedAt: createdAt }),
+          createdAt, ...owner, terminal.turnId).changes === 0) return null;
         const conversationId = owner[2];
         const sequence = db.prepare(`INSERT INTO event_sequences VALUES (?, 1) ON CONFLICT (conversationId)
           DO UPDATE SET lastEventId = lastEventId + 1 RETURNING lastEventId`).get(conversationId) as { lastEventId: number };

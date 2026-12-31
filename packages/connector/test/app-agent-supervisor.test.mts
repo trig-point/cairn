@@ -101,6 +101,15 @@ function output(events: Event[]) {
   assert.deepEqual([payload.memory, payload.claudeMd], ["1", "1"]); return payload;
 }
 await withSharedPowerShell(async () => {
+  await test("an expired uplink lease stops the active worker and releases its route", ceiling, async context => {
+    const { supervisor, input, step, released } = await fixture(context, "warm", { uplinkLossLeaseMs: 10 });
+    const running = await supervisor.startTurn({ ...input, text: "hang" });
+    supervisor.uplinkLost(); step(9); assert.equal(released(), 0);
+    supervisor.uplinkRestored(); step(10); assert.equal(released(), 0);
+    supervisor.uplinkLost(); step(20);
+    assert.equal(released(), 1);
+    assert.equal(await running.completed, "failed");
+  });
   await test("restricted worker bridges only pinned tools and ends after the matching tool result", ceiling, async context => {
     const { supervisor, input, events, released } = await fixture(context, "callback"), call = Promise.withResolvers<Extract<Event, { type: "tool_call" }>>();
     const old = { APP_WORKER_CANARY: process.env.APP_WORKER_CANARY, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY };

@@ -1,3 +1,5 @@
+import { createAppAgentRelay } from "./app-surface/relay.ts";
+import { openAppSurfaceStore } from "./app-surface/store.ts";
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
 import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
@@ -724,6 +726,7 @@ export function claudeSessionStatusCapability(
 export type ComposedSidecar = SidecarHandle &
   Readonly<{
     connectorUplink: ConnectorUplinkServer | undefined;
+    openAppAgentRelay(): Promise<ReturnType<typeof createAppAgentRelay> | undefined>;
     pendingJoins: PendingJoinSource;
     opened: Promise<void>;
     updateHeld(): boolean;
@@ -2939,8 +2942,15 @@ async function composeStartedSidecar(
   }, error => { if (!holdStopping.signal.aborted) throw error; });
   void opened.catch(diagnostics);
   let closePromise: Promise<void> | undefined;
+  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   return {
     address: sidecar.address,
+    async openAppAgentRelay() {
+      if (uplink === undefined || shuttingDown) return undefined;
+      return appAgent ??= openAppSurfaceStore(statePath)
+        .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
+        .catch(error => { appAgent = undefined; throw error; });
+    },
     connectorUplink: uplink,
     bulkMoves,
     pendingJoins,
@@ -3005,6 +3015,7 @@ async function composeStartedSidecar(
           removeGatewayKeyReadiness()?.();
           const startsStopped = onboardingStarts?.stop();
           await uplink?.close();
+          (await appAgent)?.store.close();
           // Before the start store closes, or a start cut off here could not record how far it came.
           await startsStopped;
           router.close();

@@ -1,3 +1,4 @@
+import type { createAppAgentRelay } from "./app-agent/relay.ts";
 import type { SessionRotation } from "./agent-identities.ts";
 import type { LaneCopy } from "./lane-copies/store.ts";
 import { moveCopy, outsideTerminal, terminalInCopy } from "./lane-copies/native.ts";
@@ -282,6 +283,7 @@ type CorpusPublicationRunner = Readonly<{
 }>;
 
 export type FleetConnectorOptions = Readonly<{
+  appAgent?: ReturnType<typeof createAppAgentRelay>;
   githubLaneCommands?: ActionExecutorOptions["githubLaneCommands"];
   githubLaneReady?: ActionExecutorOptions["githubLaneReady"];
   readGithubWithoutRepository?: ActionExecutorOptions["readGithubWithoutRepository"];
@@ -867,6 +869,7 @@ export class FleetConnector {
     const actionExecutor = daemonClient === undefined
       ? undefined
       : new ActionExecutor({
+          appAgent: options.appAgent,
           codexSkills: options.slashCommands?.codexSkillNames.bind(options.slashCommands),
           ...this.museProofOptions(),
           reviewRoundCheckpoint: options.reviewRoundCheckpoint,
@@ -1101,6 +1104,7 @@ export class FleetConnector {
     budget.attempt(() => this.fence.controlLinkChanged());
     budget.attempt(() => this.restartSweep?.stop());
     budget.attempt(() => this.actionExecutor?.stop());
+    void this.options.appAgent?.stop()?.catch(error => this.onDiagnostic("App worker shutdown failed", error));
     budget.attempt(() => { if (control !== undefined) this.corpusRelay?.linkGone(control); });
     budget.attempt(() => { if (control !== undefined) this.profileLinkGone(control); });
     budget.attempt(() => this.selfRevoke.stop());
@@ -1940,7 +1944,7 @@ export class FleetConnector {
         if (frame.type !== "connector.heartbeat.ack") return;
         // Whichever heartbeat it echoes: the keepalive takes every one, so this is where the flag arrives.
         this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
-        this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
+        this.applyGatewayMove(frame.gatewaysMoving);
         if (frame.endedMove !== undefined) this.options.recordedMove?.ended(frame.endedMove);
         if (matched === true && frame.moveQuestion === true) this.options.recordedMove?.asked?.();
         this.reconcileAgentProfile(link);
@@ -1999,6 +2003,7 @@ export class FleetConnector {
     socket.onClose((close) => {
       usage?.close();
       link.noteClosed();
+      if (this.controlLink === link) this.options.appAgent?.uplinkLost();
       this.localReviewJudge.linkGone(link);
       this.corpusRelay?.linkGone(link);
       this.profileLinkGone(link);
@@ -2465,10 +2470,20 @@ export class FleetConnector {
     };
   }
 
+  private appAgentHello(): { appAgent?: true } {
+    return this.options.appAgent !== undefined && this.options.daemonClient !== undefined ? { appAgent: true } : {};
+  }
+
+  private applyGatewayMove(moving: Extract<SidecarToConnectorFrame, { type: "connector.hello.ack" }>["gatewaysMoving"]) {
+    this.options.gatewayMove?.hostMove(moving === true);
+    if (moving) void this.options.appAgent?.stop()?.catch(error => this.onDiagnostic("App worker stop failed", error));
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
       ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(), ...this.corpusHelloFields(),
+        ...this.appAgentHello(),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
       ...this.googleSignInHello(control),
@@ -3151,7 +3166,7 @@ export class FleetConnector {
       this.fence.helloAckReceived(frame.fence, frame.incarnation);
       this.applyFleetModelGateway(frame, originatingLink);
       this.hostMoveUnknown = frame.gatewaysMoving === "move-unknown";
-      this.options.gatewayMove?.hostMove(frame.gatewaysMoving === true);
+      this.applyGatewayMove(frame.gatewaysMoving);
       this.options.laneCredentials?.bind(this.receiptAdmittedLink, this.daemonGeneration);
       this.onDiagnostic(`connector admitted as node ${frame.nodeId}`);
       this.startAdmittedFeed(originatingLink);
@@ -3182,11 +3197,10 @@ export class FleetConnector {
       void this.resizeObservation(frame.observationId, frame.geometry);
       return;
     }
-    if (frame.type === "connector.action.request") {
-      this.receiveAction(frame, originatingLink);
-      return;
-    }
     switch (frame.type) {
+      case "connector.action.request":
+        this.receiveAction(frame, originatingLink);
+        return;
       case "connector.agent.spawn.reply":
         this.spawnRelay.reply(frame, originatingLink);
         return;
@@ -3208,7 +3222,7 @@ export class FleetConnector {
         this.receiveCorpusRelayReply(frame, originatingLink);
         return;
       case "connector.corpus.read.reply":
-        this.corpusRelay?.readReplyReceived(frame, originatingLink);
+        if (!this.options.appAgent?.readReply(frame, originatingLink)) this.corpusRelay?.readReplyReceived(frame, originatingLink);
         return;
       case "connector.corpus.serve":
       case "corpus.section.search":

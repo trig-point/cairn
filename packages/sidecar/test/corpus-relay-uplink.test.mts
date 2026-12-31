@@ -1,3 +1,10 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { withSharedPowerShell } from "@cairn/host-service";
+import { APP_KEY_PREFIX } from "@cairn/contract/app-surface";
+import { createAppAgentRelay } from "../src/app-surface/relay.ts";
+import { openAppSurfaceStore } from "../src/app-surface/store.ts";
 /**
  * A member connector's corpus write, relayed by the host sidecar to the canonical connector. The
  * canonical side is the real ActionExecutor with its operation journal, behind a raw memory leg, so
@@ -126,6 +133,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
   knowledgeNameTopic?: true;
   knowledgeQuiz?: true;
   corpusSectionRead?: true;
+  appAgent?: true;
   googleSignIn?: true;
   onFrame?: (frame: SidecarToConnectorFrame, leg: RawLeg) => void;
 }> = {}): RawLeg {
@@ -188,6 +196,7 @@ function dialLeg(memory: MemoryUplink, credential: MachineCredential, options: R
     ...(options.knowledgeQuiz === true ? {knowledgeQuiz: true} : {}),
     ...(options.googleSignIn === true ? {googleSignIn: true} : {}),
     ...(options.corpusSectionRead === true ? {corpusSectionRead: true} : {}),
+    ...(options.appAgent === true ? {appAgent: true} : {}),
   }));
   return leg;
 }
@@ -774,3 +783,75 @@ void test("the host remembers from the hello which connector can take a Google s
     }, "google sign-in word");
   }
 });
+
+void test("app agent uplink pins controls, scopes corpus reads and persists redacted events before delivery", context => withSharedPowerShell(async () => {
+  const root = await mkdtemp(join(tmpdir(), "app-relay-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const store = await openAppSurfaceStore(join(root, "private", "fleet")); context.after(() => store.close());
+  const at = "2026-12-30T12:00:00.000Z", owner: [string, string, string] = ["app", "user", "chat"];
+  const definition = { appId: owner[0], definitionVersion: 1, grantVersion: 1, createdAt: at, updatedAt: at };
+  assert.ok(store.addDefinition({ ...definition, definitionJson: JSON.stringify({ appId: owner[0], definitionVersion: 1,
+    name: "Fixture", kind: "claude", model: "model", effort: "low", systemPrompt: "fixed", tools: [],
+    corpusGrants: [{ sectionId: "granted", access: "read" }], limits: { maxToolCalls: 4, turnTimeoutMs: 1000,
+      idleStopMs: 1000, questionTimeoutMs: 1000, maxConcurrentTurns: 1, maxBodyBytes: 1000, maxContextNoteBytes: 1000 } }) }));
+  assert.ok(store.addConversation({ ...definition, conversationId: owner[2], appUserId: owner[1],
+    workerNodeId: MEMBER.nodeId, sourceHash: null, metadataJson: null }));
+  for (const sectionId of ["granted", "private"]) store.putSection({ sectionId, name: sectionId, createdAt: at, updatedAt: at,
+    allowedPrefixesJson: JSON.stringify([sectionId]), includedPathsJson: "[]", excludedPrefixesJson: "[]" });
+  await withBoundedUplinkFixture(register => world(register, {}, null), async ({ memory, sidecar }) => {
+    const app = createAppAgentRelay(store, sidecar.server, CANONICAL.nodeId, 5_000, error => assert.fail(String(error))), events: string[] = [];
+    let commitsBeforeDelivery = true;
+    app.subscribe(envelope => {
+      const saved = store.readEvents(owner, 0);
+      commitsBeforeDelivery &&= saved?.kind === "events" && saved.events.some(row => row.eventId === envelope.eventId);
+      events.push(JSON.stringify(envelope.event));
+    });
+    const start = (turnId: string) => app.dispatch(owner, { action: "app-agent.turn.start",
+      payload: { conversationId: owner[2], turnId, questions: true, text: "hello" } });
+    const canonical = dialLeg(memory, CANONICAL, { corpusSectionRead: true, onFrame(frame, leg) {
+      if (frame.type === "corpus.section.list") leg.send({ type: "connector.corpus.serve.reply",
+        requestId: frame.requestId, result: { outcome: "answered", isError: false, text: '{"docs":[]}' } });
+    } }); becomeControl(canonical);
+    await assert.rejects(start("turn"), { status: 503, code: "worker_node_offline" });
+    becomeControl(dialLeg(memory, MEMBER));
+    await assert.rejects(start("turn"), { status: 503, code: "connector_upgrade_required" });
+    const connect = () => {
+      const leg = dialLeg(memory, MEMBER, { appAgent: true, onFrame(frame, peer) {
+        if (frame.type === "connector.fence") peer.send({ type: "connector.fence.ack", fence: frame.fence, legId: "worker-leg", daemonGeneration: 1 });
+        if (frame.type === "connector.action.request") peer.send({ type: "connector.action.reply", requestId: frame.requestId,
+          action: frame.action, outcome: "ok", result: { accepted: true } });
+      } });
+      becomeControl(leg); return leg;
+    };
+    const member = connect(), fenced = { nodeId: MEMBER.nodeId, conversationId: owner[2], turnId: "turn", workerGeneration: 1 };
+    const emit = (leg: RawLeg, event: Extract<ConnectorToSidecarFrame, { type: "connector.app-agent.event" }>["event"],
+      fence = fenced) => leg.send({ type: "connector.app-agent.event", ...fence, event });
+    assert.deepEqual(await start("turn"), { accepted: true });
+    member.send({ type: "connector.app-agent.corpus", requestId: "read", ...fenced, request: { type: "corpus.section.list", arguments: {} } });
+    assert.equal((await member.nextRead("read")).result.outcome, "answered");
+    const reads = canonical.received.filter(frame => frame.type === "corpus.section.list");
+    assert.deepEqual(reads.map(frame => [frame.scope?.allowedPrefixes, frame.arguments]), [[["granted"], {}]]);
+    emit(member, { type: "tool_call", turnId: "turn", callId: "call", name: "tool", args: {}, expiresAt: at });
+    await app.dispatch(owner, { action: "app-agent.tool.result", payload: { conversationId: owner[2], turnId: "turn", callId: "call",
+      response: { ok: true, result: "ok" } } });
+    emit(member, { type: "question", turnId: "turn", questionId: "question", prompt: "Choose", mode: "single", options: [], allowFreeText: true, expiresAt: at });
+    await app.dispatch(owner, { action: "app-agent.question.answer", payload: { conversationId: owner[2], turnId: "turn", questionId: "question",
+      response: { freeText: "answer" } } });
+    for (const delta of [APP_KEY_PREFIX + "abc ", APP_KEY_PREFIX, "abc"]) emit(member, { type: "text_delta", turnId: "turn", delta });
+    emit(member, { type: "turn_done", turnId: "turn", reason: "completed" }, { ...fenced, workerGeneration: 2 });
+    emit(member, { type: "turn_done", turnId: "turn", reason: "completed" }, { ...fenced, nodeId: CANONICAL.nodeId });
+    assert.equal(store.getConversation(...owner)?.activeTurnId, "turn");
+    member.socket.close(1000, "test loss"); await member.closed;
+    const rejoined = connect();
+    emit(rejoined, { type: "turn_done", turnId: "turn", reason: "completed" });
+    assert.equal(store.getConversation(...owner)?.activeTurnId, null);
+    assert.equal(rejoined.received.some(frame => frame.type === "connector.action.request"), false);
+    const expected = store.readEvents(owner, 0);
+    assert.ok(commitsBeforeDelivery && expected?.kind === "events");
+    assert.deepEqual(expected.events.map(event => event.eventJson), events);
+    assert.deepEqual(events.map(event => (JSON.parse(event) as { type: string }).type), ["tool_call", "question", "text_delta", "text_delta", "turn_done"]);
+    assert.equal(events.filter(event => event.includes("[REDACTED]")).length, 2);
+    assert.equal(events.some(event => event.includes(APP_KEY_PREFIX) || event.includes("abc")), false);
+    assert.deepEqual(JSON.parse(events.at(-1)!), { type: "turn_done", turnId: "turn", reason: "failed" });
+  }, "app-agent control and event relay");
+}));

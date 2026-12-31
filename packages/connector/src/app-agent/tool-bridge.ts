@@ -33,7 +33,7 @@ type Reject = (error: unknown) => void;
 type Finish = (result: CallToolResult) => void;
 type TurnOptions = {
   turnId: string; turnDeadlineAt: number; toolTimeoutMs: number; questionTimeoutMs: number;
-  emit(event: Suspension): void; clock?: Clock;
+  emit(event: Suspension): void; clock?: Clock; maxToolCalls?: number;
 };
 const closed = () => failure("Turn closed");
 const failure = (text: string): CallToolResult => ({ isError: true, content: [{ type: "text", text }] });
@@ -83,8 +83,10 @@ export function createToolTurn(options: TurnOptions) {
     queueMicrotask(drain);
     return true;
   }
+  let toolCalls = 0;
   function enqueue(run: Job["run"], signal?: AbortSignal): Promise<CallToolResult> {
     if (lifetime.signal.aborted || signal?.aborted) return Promise.resolve(closed());
+    if (options.maxToolCalls !== undefined && toolCalls++ >= options.maxToolCalls) return Promise.resolve(failure("Turn tool limit reached"));
     return new Promise((resolve, reject) => {
       const cancel = () => {
         if (!settle(job)) queue.splice(queue.indexOf(job), 1);
@@ -198,15 +200,16 @@ function bridgeServer(settings: Settings, invoke: (call: Call, signal: AbortSign
 
 type Turn = ReturnType<typeof createToolTurn>;
 
-export async function startToolBridge(binding: WorkerBinding, settings: Settings, getTurn: () => Turn | undefined, corpus: CorpusToolPort) {
+export async function startToolBridge(binding: WorkerBinding, settings: Settings, getTurn: () => Turn | undefined, corpus: CorpusToolPort | (() => CorpusToolPort)) {
   const server = bridgeServer(settings, async ({ name, arguments: args }, requestSignal) => {
     const turn = getTurn();
     if (turn === undefined) return closed();
+    const port = () => typeof corpus === "function" ? corpus() : corpus;
     switch (name) {
       case "ask_user": return turn.question(askSchema.parse(args), requestSignal);
-      case "corpus_search": return turn.corpus(signal => corpus.search(schemas.corpusSearchRequest.parse(args), signal), requestSignal);
-      case "corpus_get": return turn.corpus(signal => corpus.get(schemas.corpusDocRequest.parse(args), signal), requestSignal);
-      case "corpus_list": return turn.corpus(signal => corpus.list(schemas.corpusListRequest.parse(args), signal), requestSignal);
+      case "corpus_search": return turn.corpus(signal => port().search(schemas.corpusSearchRequest.parse(args), signal), requestSignal);
+      case "corpus_get": return turn.corpus(signal => port().get(schemas.corpusDocRequest.parse(args), signal), requestSignal);
+      case "corpus_list": return turn.corpus(signal => port().list(schemas.corpusListRequest.parse(args), signal), requestSignal);
       default: return turn.callback(name, args as Callback["args"], requestSignal);
     }
   });
