@@ -2458,13 +2458,19 @@ export class FleetConnector {
     return this.options.corpusTools === undefined ? {} : { corpusTools: this.options.corpusTools() };
   }
 
+  private corpusHelloFields(): { corpusTools?: CorpusToolsReport; corpusSectionRead?: true } {
+    return {
+      ...this.corpusToolsField(),
+      ...(this.options.readCorpusSection === undefined ? {} : { corpusSectionRead: true }),
+    };
+  }
+
   private helloFrame(control = false): ConnectorToSidecarFrame {
     const frame = {
       type: "connector.hello",
-      ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(), ...this.corpusToolsField(),
+      ...(control ? { ...this.options.machineName?.(), ...this.slashCommandField(), ...this.reviewHistory.judgeHelloField(), ...this.memberLaunchField(), ...this.corpusHelloFields(),
         managedPlacement: 1 as const, knowledgeRecord: true as const, knowledgeRead: true as const, knowledgeTopicList: true as const, knowledgeQuiz: true as const, knowledgeNameTopic: true as const, directWriteReceipts: true as const, boundPrompt: true as const, directorRole: true as const } : {}),
       ...this.advertisedGeminiHello(control),
-      ...(control && this.options.readCorpusSection !== undefined ? { corpusSectionRead: true as const } : {}),
       ...this.googleSignInHello(control),
       protocolVersion: CONNECTOR_PROTOCOL_VERSION,
       forkCommit: this.options.daemon.forkCommit,

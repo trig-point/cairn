@@ -1,4 +1,5 @@
 import { CORPUS_WIRE_READ_TOOL_NAMES, SUGGEST_TOPICS_INTERNAL_READ, typedCorpusDocumentSchema, wantsTypedCorpusRead, type CorpusHelperReading, type CorpusWireReadToolName, corpusReaderRestartingMessage, corpusReaderSilentMessage, notCorpusHostMessage } from "@cairn/contract";
+import { APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
 import { CORPUS_READER_WAIT_MS, type CorpusReadResult, type SidecarToConnectorFrame } from "@cairn/contract/fleet";
 import { createFileCorpusSectionPort, normalizeSectionScope, type CorpusSectionDefinition } from "@cairn/corpus-core";
 import { ReadError } from "@cairn/corpus-core/errors";
@@ -67,6 +68,8 @@ function narrowScope(scope: CorpusSectionDefinition, pathPrefix: string | undefi
 }
 
 const sectionAnswer = (value: object): CorpusReadResult => ({ outcome: "answered", isError: false, text: JSON.stringify(value) });
+const sectionDocument = APP_SURFACE_SCHEMAS.corpusDocResponse.strip();
+const sectionEntry = APP_SURFACE_SCHEMAS.corpusListResponse.shape.docs.element.strip();
 
 type Generation = { session: CorpusReaderSession; ready: boolean; pending: Set<() => void>; asking: boolean };
 /** The one wording for a reading process that cannot answer. */
@@ -134,12 +137,10 @@ export class CorpusReader implements CorpusReaderPort {
     const port = createFileCorpusSectionPort({ canonicalNodeId: nodeId, definition, protectedPrefixes, corpus: { aidbRoot: corpusRoot } });
     try {
       switch (frame.type) {
-        case "corpus.section.get": {
-          const { path, h1, mtimeMs, content, redactions, sha256 } = await port.get(frame.arguments.path);
-          return sectionAnswer({ path, h1, mtimeMs, content, redactions, sha256 });
-        }
+        case "corpus.section.get":
+          return sectionAnswer(sectionDocument.parse(await port.get(frame.arguments.path)));
         case "corpus.section.list": {
-          const docs = (await port.list()).slice(0, frame.arguments.limit).map(({ path, h1, mtimeMs }) => ({ path, h1, mtimeMs }));
+          const docs = (await port.list()).slice(0, frame.arguments.limit).map((doc) => sectionEntry.parse(doc));
           return sectionAnswer({ docs });
         }
         case "corpus.section.search": {
