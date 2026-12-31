@@ -1,0 +1,263 @@
+import { stripVTControlCharacters } from "node:util";
+import { stripControlsForPaste, styledCharacters } from "@cairn/contract";
+
+export type AgyDraft =
+  | { kind: "plain"; rows: readonly string[] }
+  | { kind: "scrolled"; rows: readonly string[]; visibleRows: readonly string[]; hiddenAbove: number; hiddenBelow: number }
+  | { kind: "placeholder"; rows: readonly string[]; mode: "chars" | "lines"; count: number; pasteIndex: number };
+
+export type AgyTaskRow =
+  | { kind: "passive"; label: string }
+  | { kind: "running"; label: string; commandClipped: boolean }
+  | { kind: "unclear"; reason: "clipped-status" | "clipped-passive-prefix" | "unrecognized-status" };
+
+export type AgyTaskStrip = {
+  rows: readonly AgyTaskRow[];
+  declaredCount: number | undefined;
+  footerClipped: boolean;
+  hasStripRule: boolean;
+  status: "none" | "passive" | "running" | "unclear" | "invalid";
+};
+
+export type AgyFooter =
+  | { kind: "idle" } | { kind: "model-only" } | { kind: "turn-cancel" } | { kind: "turn-queued" }
+  | { kind: "slash-menu"; selectedRow: string } | { kind: "missing" } | { kind: "other" };
+
+export type AgyActivity =
+  | { status: "clear"; hasSpinner: boolean; hasQueuedRow: boolean; hasTaskRow: boolean }
+  | { status: "unclear" };
+
+export type AgyBlockedReason = "menu-or-approval";
+export type AgyUnclearReason = "no-composer" | "malformed-ansi" | "empty-task-strip";
+type AgyComposer = { borderWidth: number; bordersEqual: boolean; footer: AgyFooter; activity: AgyActivity; taskStrip: AgyTaskStrip };
+export type AgyScreen =
+  | { kind: "blocked"; reason: AgyBlockedReason }
+  | ({ kind: "empty" } & AgyComposer)
+  | ({ kind: "draft"; draft: AgyDraft } & AgyComposer)
+  | { kind: "unclear"; reason: AgyUnclearReason };
+
+export const RULE_PATTERN = /^─{10,}\s*$/u;
+export const MAX_ACTIVE_LINES_WITHOUT_COMPOSER = 24;
+export const AGENT_MENU_MARKERS = [
+  /^\s*[›❯>]\s*\d+\.\s/u, /Do you want to proceed\?/iu, /Run this command\?/u, /Requesting permission for:/u,
+  /Would you like to run/u, /Press enter to confirm/iu, /enter select\s*·\s*esc back/iu, /↑\/↓ Navigate/u,
+  /Do you trust the contents/u, /Select login method:/u, /Enter to select/u, /Esc to cancel/u,
+];
+export const QUEUED_MESSAGES_TEXT = "Press up to edit queued messages";
+export const GEMINI_TURN_FOOTER = new RegExp("^(?:esc to cancel|" + QUEUED_MESSAGES_TEXT + ")\\s{2,}\\S", "u");
+export const MAX_GEMINI_TASK_ROWS = 8;
+export const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] (?=\S)/u;
+const QUEUED_ROW = /^▸\s/u;
+
+export function geminiActivity(rows: readonly string[], upperRuleIndex: number) {
+  let hasQueuedRow = false;
+  const last = rows.slice(0, upperRuleIndex).findLast((row) => {
+    if (!QUEUED_ROW.test(row)) return row !== "";
+    hasQueuedRow = true;
+    return false;
+  });
+  return { hasSpinner: last !== undefined && /^[\u2801-\u28FF]+\s+\S/u.test(last),
+    hasQueuedRow, hasTaskRow: last !== undefined && GEMINI_TASK_ROW.test(last) };
+}
+
+export function isGeminiTurnFooter(footer: string): boolean {
+  return GEMINI_TURN_FOOTER.test(footer);
+}
+
+export function classifyAgyFooter(rows: readonly string[]): AgyFooter {
+  const nonempty = rows.filter(row => row.trim() !== "");
+  const footer = nonempty.at(-1)?.trim();
+  if (footer === undefined) return { kind: "missing" };
+  const commands = nonempty.slice(0, -2);
+  const selectedRow = commands.find(row => row.startsWith("> /"));
+  if (selectedRow !== undefined && isGeminiTurnFooter(footer)
+    && nonempty.at(-2)?.trim() === "↑/↓ Navigate · enter Select · tab Complete"
+    && commands.every(row => /^(?:> |\s{2})\/\S/u.test(row))) return { kind: "slash-menu", selectedRow };
+  if (isGeminiTurnFooter(footer)) return { kind: footer.startsWith(QUEUED_MESSAGES_TEXT) ? "turn-queued" : "turn-cancel" };
+  if (/^\? for shortcuts\s{2,}\S/u.test(footer)) return { kind: "idle" };
+  return { kind: /^Gemini\s+\S.*\s·\s\S/u.test(footer) ? "model-only" : "other" };
+}
+
+const CLIP = /…|(?<![./])\.{3}/u;
+const DURATION = /^(?:\d+[dhms]\s+)*\d+[dhms] timer$/u;
+const DURATION_PREFIX = /^(?:\d+[dhms]\s+)*(?:\d+[dhms]?(?:\s+(?:t(?:i(?:m(?:e(?:r)?)?)?)?)?)?)?$/u;
+
+function parseTaskRow(row: string): AgyTaskRow {
+  const content = row.trim().replace(GEMINI_TASK_ROW, "");
+  if (!content.endsWith(" running")) {
+    return { kind: "unclear", reason: CLIP.test(content) ? "clipped-status" : "unrecognized-status" };
+  }
+  const label = content.slice(0, -" running".length);
+  const clipped = CLIP.exec(label);
+  if (clipped !== null) {
+    const prefix = label.slice(0, clipped.index).trimEnd();
+    return DURATION_PREFIX.test(prefix) || "cron".startsWith(prefix) || /^cron\s*\(/u.test(prefix)
+      ? { kind: "unclear", reason: "clipped-passive-prefix" }
+      : { kind: "running", label, commandClipped: true };
+  }
+  if (DURATION.test(label) || /^cron \(.+\)$/u.test(label)) return { kind: "passive", label };
+  return { kind: "running", label, commandClipped: false };
+}
+
+function parseTaskStrip(taskRows: readonly string[], footerRows: readonly string[], hasStripRule: boolean, validBorders: boolean): AgyTaskStrip {
+  const footerClipped = footerRows.some(row => /(?:…|(?<![./])\.{3})$/u.test(row.trimEnd()));
+  const count = /(?:^| · )(\d+) task\(s\)(?: · |$)/u.exec(footerRows.at(-1) ?? "");
+  const declaredCount = count === null ? undefined : Number(count[1]);
+  const invalid = !validBorders || (!footerClipped && taskRows.some(row => !GEMINI_TASK_ROW.test(row.trim())));
+  const rows = footerClipped || invalid ? [] : taskRows.map(parseTaskRow);
+  const status = invalid ? "invalid"
+    : footerClipped || (declaredCount !== undefined && declaredCount !== rows.length) || rows.some(row => row.kind === "unclear") ? "unclear"
+    : rows.some(row => row.kind === "running") ? "running" : rows.length > 0 ? "passive" : "none";
+  return { rows, declaredCount, footerClipped, hasStripRule, status };
+}
+
+const ANSI = String.fromCharCode(27);
+const SGR = new RegExp(ANSI + "\\[([\\d;]*)m", "gu");
+const INDICATORS = [/^↑ (\d+) more lines?$/u, /^↓ (\d+) more lines?$/u];
+const EXTENDED_COLOR_CODES = [38, 48, 58];
+
+function mutedIndicator(raw: string, arrow: string): boolean {
+  const painted = styledCharacters(raw)?.find(({ character }) => character === arrow);
+  if (painted?.dim === true) return true;
+  let gray = false;
+  for (const sequence of raw.slice(0, raw.indexOf(arrow)).matchAll(SGR)) {
+    const codes = sequence[1]!.split(";").map(Number);
+    for (let index = 0; index < codes.length; index += 1) {
+      const code = codes[index]!;
+      if (EXTENDED_COLOR_CODES.includes(code)) {
+        const [mode, red, green, blue] = codes.slice(index + 1);
+        if (code === 38) gray = isGrayColor(mode, red, green, blue);
+        index += mode === 5 ? 2 : mode === 2 ? 4 : 1;
+      } else if (resetsForeground(code)) {
+        gray = code === 90;
+      }
+    }
+  }
+  return gray;
+}
+
+function resetsForeground(code: number): boolean {
+  return code === 0 || code === 39 || (code >= 30 && code <= 37) || (code >= 90 && code <= 97);
+}
+
+function isGrayColor(mode?: number, red?: number, green?: number, blue?: number): boolean {
+  return mode === 5 ? red === 8 : mode === 2 && blue !== undefined && red === green && green === blue;
+}
+
+function readDraft(rows: readonly string[], raw: readonly string[], painted: boolean): AgyDraft {
+  const hidden = [0, rows.length - 1].map((index, edge) => {
+    const match = INDICATORS[edge]!.exec(rows[index]!);
+    return match !== null && (!painted || mutedIndicator(raw[index]!, match[0][0]!)) ? Number(match[1]) : 0;
+  });
+  const [hiddenAbove, hiddenBelow] = hidden as [number, number];
+  if (hiddenAbove > 0 || hiddenBelow > 0) {
+    return { kind: "scrolled", rows, visibleRows: rows.slice(hiddenAbove > 0 ? 1 : 0, hiddenBelow > 0 ? -1 : undefined),
+      hiddenAbove, hiddenBelow };
+  }
+  const paste = /^\[Pasted text #(\d+) (?:(\d+) chars|\+(\d+) lines?)\]$/u.exec(rows.join("\n").trim());
+  return paste === null ? { kind: "plain", rows }
+    : { kind: "placeholder", rows, mode: paste[2] === undefined ? "lines" : "chars", count: Number(paste[2] ?? paste[3]), pasteIndex: Number(paste[1]) };
+}
+
+function readActivity(raw: readonly string[], lines: readonly string[], upper: number): AgyActivity {
+  const start = raw.slice(0, upper).findLastIndex((row, index) =>
+    row.replace(SGR, "").trim() === "" || RULE_PATTERN.test(lines[index]!)) + 1;
+  const above = raw.slice(start, upper);
+  return above.some(row => styledCharacters(row) === undefined)
+    ? { status: "unclear" } : { status: "clear", ...geminiActivity(lines.slice(start, upper).map(row => row.trim()), above.length) };
+}
+
+export function parseAgyScreen(screen: string): AgyScreen {
+  const raw = screen.split(/\r?\n/u);
+  const lines = raw.map(row => stripVTControlCharacters(row));
+  const rules = lines.flatMap((row, index) => RULE_PATTERN.test(row) ? [index] : []);
+  const blocked = (rows: readonly string[]) => rows.some(row => AGENT_MENU_MARKERS.some(marker => marker.test(row)));
+  for (const lowerIndex of [rules.length - 1, rules.length - 2]) {
+    const upper = rules[lowerIndex - 1];
+    const lower = rules[lowerIndex];
+    if (upper === undefined || lower === undefined) continue;
+    const content = lines.slice(upper + 1, lower);
+    if (!/^ ?>(?:[ \u00a0]|$)/u.test(content[0] ?? "")
+      || content.slice(1).some(row => row.trim() !== "" && !row.startsWith("  "))) continue;
+
+    const stripRule = rules[lowerIndex + 1];
+    const footerRows = lines.slice((stripRule ?? lower) + 1).filter(row => row.trim() !== "");
+    const footer = classifyAgyFooter(footerRows);
+    if (footer.kind !== "slash-menu" && (blocked(lines.slice(lower + 1)) || footerRows.some(row => /^\s*[›❯>]/u.test(row)))) break;
+    if (footer.kind !== "slash-menu" && footerRows.length > (stripRule === undefined ? 3 : 2)) break;
+    const styled = raw.slice(upper + 1, lower).map(styledCharacters);
+    if (styled.includes(undefined) || styledCharacters(raw[upper]!) === undefined
+      || raw.slice(lower).some(row => styledCharacters(row) === undefined)) {
+      return { kind: "unclear", reason: "malformed-ansi" };
+    }
+    const taskRows = lines.slice(lower + 1, stripRule ?? lower + 1).filter(row => row.trim() !== "");
+    if (stripRule !== undefined && taskRows.length === 0) return { kind: "unclear", reason: "empty-task-strip" };
+    if (taskRows.length > MAX_GEMINI_TASK_ROWS || taskRows.some(row => !/^\s*●(?:\s|$)/u.test(row))) break;
+    const borderWidth = lines[lower]!.trimEnd().length;
+    const bordersEqual = lines[upper]!.trimEnd().length === borderWidth;
+    const taskStrip = parseTaskStrip(taskRows, footerRows, stripRule !== undefined,
+      bordersEqual && (stripRule === undefined || lines[stripRule]!.trimEnd().length === borderWidth));
+    const box = { borderWidth, bordersEqual, footer, activity: readActivity(raw, lines, upper), taskStrip };
+    const rows = content.map((row, index) => (index === 0 ? row.replace(/^ ?>[ \u00a0]?/u, "") : row.replace(/^ {2}/u, "")).trimEnd());
+    const draft = readDraft(rows, raw.slice(upper + 1, lower), screen.includes(ANSI));
+    const typed = styled.some((row, index) => row!.filter(({ character }) => character.trim() !== "")
+      .slice(index === 0 ? 1 : 0).some(({ dim }) => !dim));
+    return typed || draft.kind !== "plain" ? { kind: "draft", draft, ...box } : { kind: "empty", ...box };
+  }
+  const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
+  if (blocked(tail)) return { kind: "blocked", reason: "menu-or-approval" };
+  if (raw.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER).some(row => styledCharacters(row) === undefined)) {
+    return { kind: "unclear", reason: "malformed-ansi" };
+  }
+  return { kind: "unclear", reason: "no-composer" };
+}
+
+export type AgyDraftMismatchReason =
+  | "text-mismatch" | "placeholder-count-mismatch" | "scrolled-not-allowed" | "scrolled-up"
+  | "scrolled-suffix-mismatch" | "scrolled-count-mismatch";
+export type AgyDraftMatch =
+  | { matched: true; strategy: "full" | "placeholder" | "scrolled-suffix" }
+  | { matched: false; reason: AgyDraftMismatchReason };
+
+function fitsHiddenPrefix(safe: string, compactPrefix: string, hiddenAbove: number, boxWidth: number): boolean {
+  const width = boxWidth - 2;
+  const start = [...safe.matchAll(/\S/gu)][[...compactPrefix].length]?.index;
+  if (start === undefined || width <= 0) return false;
+  const prefix = safe.slice(0, start).replace(/[^\S\n]*$/u, "").replace(/\n$/u, "").split("\n");
+  const wrapped = prefix.reduce((total, row) => total + Math.max(1, Math.ceil([...row].length / width)), 0);
+  // Word wrapping can use one extra row where a word falls across the estimated boundary.
+  return hiddenAbove >= prefix.length && hiddenAbove <= wrapped + 1;
+}
+
+export function matchAgyDraft(draft: AgyDraft, expectedPrompt: string,
+  options?: Readonly<{ allowScrolledSuffix?: boolean; boxWidth?: number }>): AgyDraftMatch {
+  const safe = stripControlsForPaste(expectedPrompt);
+  const compactExpected = safe.replace(/\s+/gu, "");
+  const safeRows = safe.split("\n");
+  const literalEdges = draft.kind !== "scrolled" || (
+    (draft.hiddenAbove === 0 || safeRows[0] === draft.rows[0]) &&
+    (draft.hiddenBelow === 0 || safeRows.at(-1) === draft.rows.at(-1)));
+  if (compactExpected !== "" && literalEdges && draft.rows.join("").replace(/\s+/gu, "") === compactExpected) {
+    return { matched: true, strategy: "full" };
+  }
+  if (draft.kind === "plain" || compactExpected === "") return { matched: false, reason: "text-mismatch" };
+  if (draft.kind === "placeholder") {
+    const newlines = safeRows.length - 1;
+    const codePoints = [...safe].length;
+    const counts = draft.mode === "lines" ? (newlines > 0 ? [newlines, newlines + 1] : [])
+      : [codePoints, codePoints + newlines, safe.length, safe.length + newlines];
+    return counts.includes(draft.count) ? { matched: true, strategy: "placeholder" }
+      : { matched: false, reason: "placeholder-count-mismatch" };
+  }
+  if (options?.allowScrolledSuffix !== true) return { matched: false, reason: "scrolled-not-allowed" };
+  if (draft.hiddenBelow > 0) return { matched: false, reason: "scrolled-up" };
+  const visible = draft.visibleRows.join("").replace(/\s+/gu, "");
+  const missing = compactExpected.length - visible.length;
+  const leadingBlanks = (safe.match(/^(?:[^\S\n]*\n)*/u)?.[0].match(/\n/gu) ?? []).length;
+  if (draft.visibleRows.length < 2 || visible.length < 96 || !compactExpected.endsWith(visible)
+    || (missing === 0 && leadingBlanks < draft.hiddenAbove)) return { matched: false, reason: "scrolled-suffix-mismatch" };
+  if (options.boxWidth !== undefined && !fitsHiddenPrefix(safe, compactExpected.slice(0, missing), draft.hiddenAbove, options.boxWidth)) {
+    return { matched: false, reason: "scrolled-count-mismatch" };
+  }
+  return { matched: true, strategy: "scrolled-suffix" };
+}

@@ -9,6 +9,7 @@ import {
   readGeminiSwitchScreen,
   readIdleEmptyComposer,
   readInputLine,
+  readStrictInputLine,
   holdsFirstBrief,
   latestTextTurn,
   promptBaseline,
@@ -410,6 +411,49 @@ void test("promptStandsInLine rejects trailing-suffix matches and embedded Codex
   assert.equal(promptStandsInLine("gemini", [RULE, "> unrelated prefix", "  hello there", RULE].join("\n"), "hello there"), "unclear");
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m stale [Pasted Content 4986 chars]", RULE].join("\n"), fiveK), "unclear");
   assert.equal(promptStandsInLine("codex", [RULE, " \u001b[1m›\u001b[0m [Pasted Content 4986 chars] extra", RULE].join("\n"), fiveK), "unclear");
+});
+
+const AGY_RULE = "─".repeat(60);
+const AGY_FOOTER = "  \x1b[0m\x1b[2mGemini 4 Neon · high\x1b[0m";
+const agyBox = (rows: readonly string[], footer = AGY_FOOTER) =>
+  [`\x1b[0m\x1b[38;5;8m${AGY_RULE}\x1b[0m`, ...rows, AGY_RULE, footer].join("\n");
+
+void test("agy matches only an opted-in bottom draft suffix and public readers keep the indicators", () => {
+  const first = "abcdefghij ".repeat(5).trimEnd();
+  const last = "klmnopqrst ".repeat(5).trimEnd();
+  const prompt = ["Hidden one", "Hidden two", first, last].join("\n");
+  const box = (count: number, ...rows: string[]) => agyBox([
+    `\x1b[0m\x1b[38;5;12m>\x1b[0m \x1b[0m\x1b[38;5;8m↑ ${count} more lines\x1b[0m`, ...rows.map(row => `  ${row}`),
+  ]);
+  const scrolled = box(2, first, last);
+  const match = (screen: string, expected: string) =>
+    promptStandsInLine("gemini", screen, expected, undefined, { allowScrolledSuffix: true });
+  assert.equal(match(scrolled, prompt), "held");
+  assert.equal(match(scrolled, ["", "", first, last].join("\n")), "held");
+  assert.equal(promptStandsInLine("gemini", scrolled, prompt), "unclear");
+  const rows = ["↑ 2 more lines", first, last];
+  assert.deepEqual(readDeliveryScreen("gemini", scrolled), { state: "draft", rows });
+  assert.deepEqual(readStrictInputLine("gemini", scrolled), { state: "text", rows });
+  assert.deepEqual(readAgentInputLine("agy", scrolled), { state: "text", rows });
+  assert.deepEqual([
+    match(box(2, first, last, "\x1b[90m↓ 1 more line\x1b[0m"), prompt),
+    match(box(2, "short", last), `Hidden one\nHidden two\nshort\n${last}`),
+    match(scrolled, `${first}\n${last}`),
+    match(box(20, first, last), prompt),
+    match(box(2, first + last), prompt),
+  ], Array<string>(5).fill("unclear"));
+  assert.equal(match(agyBox(["> ↑ 3 more lines", `  ${AGY_RULE}`]), `↑ 3 more lines\n${AGY_RULE}`), "held");
+});
+
+void test("agy tolerates malformed ANSI in history and refuses it in active regions", () => {
+  const truncated = "\x1b[38;5";
+  const empty = agyBox([">"]);
+  assert.equal(readGeminiSwitchScreen(`${truncated}\n\n${empty}`), "ready");
+  assert.equal(readGeminiSwitchScreen(`${truncated}\n${empty}`), "unclear");
+  assert.equal(readDeliveryScreen("gemini", agyBox([`> draft${truncated}`])).state, "unclear");
+  assert.equal(readDeliveryScreen("gemini", agyBox([">"], AGY_FOOTER + truncated)).state, "unclear");
+  const approval = sidecarPromptScreen("agy-1.5.27-approval-plain");
+  assert.equal(readDeliveryScreen("gemini", [truncated, ...Array<string>(24).fill("history"), approval].join("\n")).state, "blocked");
 });
 
 void test("Gemini delivery recognizes a bordered strip through eight tasks and refuses nine", () => {

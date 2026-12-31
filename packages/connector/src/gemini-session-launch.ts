@@ -10,7 +10,7 @@ import {
   type SettingsLaunch,
   type SettingsSourceRead,
 } from "./claude-settings-launch.ts";
-import { GEMINI_TURN_FOOTER } from "./actions/claude-prompt-input.ts";
+import { classifyAgyFooter } from "./actions/agy-screen.ts";
 
 const SESSION_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 const DEFAULT_TAIL_BYTES = 256 * 1024;
@@ -18,7 +18,6 @@ const SOURCE_DEADLINE_MILLISECONDS = 2_000;
 const LABEL_EFFORT_PATTERN = /^(.+?)\s*\((none|minimal|low|medium|high|xhigh|max)\)\s*$/iu;
 const HORIZONTAL_RULE_PATTERN = /^[─━═]{8,}$/u;
 const SUBSTITUTED_MODEL_PATTERN = /\busing\s+["']([^"']+)["']\s+instead\b/iu;
-const GEMINI_FOOTER_PATTERN = /^\? for shortcuts\s{2,}.+$/u;
 const LAUNCH_BANNER_PATTERN = /\bAntigravity CLI\b/u;
 const PROMPT_ROW_PATTERN = /^\s*[>❯]/u;
 
@@ -127,8 +126,8 @@ function currentLaunchStartupRows(rows: readonly string[]): readonly string[] {
 /** Whether agy's idle or working footer is visible on the screen. */
 export function hasGeminiStartupFooter(screen: string): boolean {
   const rows = stripVTControlCharacters(screen).replace(/\r\n?/gu, "\n").split("\n");
-  const footer = rows.findLast((row) => row.trim().length > 0)?.trim();
-  return footer !== undefined && (GEMINI_FOOTER_PATTERN.test(footer) || GEMINI_TURN_FOOTER.test(footer));
+  const { kind } = classifyAgyFooter(rows);
+  return kind === "idle" || kind === "model-only" || kind === "turn-cancel" || kind === "turn-queued";
 }
 
 function collectWarningBlock(rows: readonly string[], startIndex: number): Readonly<{ text: string; nextIndex: number }> {
