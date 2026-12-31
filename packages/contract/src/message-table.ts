@@ -305,6 +305,7 @@ const pullMayMergeField = {
   fields: {
     answer: { kind: "enum", values: ["may-merge", "waits"] },
     ruleVersion: { kind: "integer", min: 1 },
+    decisionsHash: optionalTextField,
     factsAt: nonEmptyStringField,
     watchingOnly: { kind: "literal", value: true },
     note: nonEmptyStringField,

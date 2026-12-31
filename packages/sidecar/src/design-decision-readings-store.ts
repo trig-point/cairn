@@ -14,15 +14,27 @@ function valid(record: CachedReading | null, ids: readonly string[]): record is 
     (finding.kind === "against" ? typeof finding.line === "string" && finding.line.trim() !== "" && typeof finding.normalizedLine === "string" && finding.normalizedLine.trim() !== ""
       : ["follows", "irrelevant", "not-clear", "not-sure"].includes(finding.kind)));
 }
+export type PullReading = Readonly<{ kind: "not-read"; cause: string }> |
+  Pick<CachedReading, "findings" | "models"> & Readonly<{ kind: "read"; excluded: readonly string[] }>;
 export function designDecisionReadings(statePath: string, diagnostics: (error: unknown) => void) {
   function use<Value>(operation: (db: ReturnType<typeof openWalStore>) => Value): Value | undefined {
     try {
       const db = openWalStore(statePath + DESIGN_DECISION_READINGS_SUFFIX, "design decision readings",
-        "CREATE TABLE IF NOT EXISTS readings (ticket TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT");
+        "CREATE TABLE IF NOT EXISTS readings (ticket TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;" +
+        "CREATE TABLE IF NOT EXISTS pull_readings (input TEXT PRIMARY KEY, record TEXT NOT NULL) STRICT;");
       try { return operation(db); } finally { db.close(); }
     } catch (error) { diagnostics(error); return undefined; }
   }
   return {
+    getPull: (key: string, ids: readonly string[]): PullReading | undefined => use(db => {
+      const row = db.prepare("SELECT record FROM pull_readings WHERE input = ?").get(key);
+      const saved = row && JSON.parse(String(row.record)) as PullReading | null;
+      if (saved?.kind === "not-read" && typeof saved.cause === "string" && saved.cause) return saved;
+      return saved?.kind === "read" && Array.isArray(saved.excluded) && saved.excluded.every(name => typeof name === "string" && name) &&
+        valid({ ...saved, textHash: key, decisionsHash: key, updatedAt: key }, ids) ? saved : undefined;
+    }),
+    putPull: (key: string, reading: PullReading) => use(db =>
+      db.prepare("INSERT OR REPLACE INTO pull_readings VALUES (?, ?)").run(key, JSON.stringify(reading))) !== undefined,
     get: (key: string, ids: readonly string[]) => use(db => {
       const row = db.prepare("SELECT record FROM readings WHERE ticket = ?").get(key);
       const record = row && JSON.parse(String(row.record)) as CachedReading | null;

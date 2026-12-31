@@ -42,7 +42,7 @@ import { configuredPageOrigin, configuredPublicBrowserOrigin, resolveFleetDefaul
 import { installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { SERVER_LOCK_COMMAND } from "@cairn/host-service";
 import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
@@ -51,13 +51,14 @@ import { createMovePipe } from "./move-pipe.ts";
 import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops, WaitingPullRequests } from "./lifted-stops-route.ts";
 import { LiftedStopStore } from "./lifted-stops.ts";
 import { KeptReads } from "./operator-lookup.ts";
-import { createReadPullNow, placeholderPullDesignDecision, type PullDesignDecisionReader } from "./tracked-work-read-pull.ts";
+import { createReadPullNow, type PullDesignDecisionReader } from "./tracked-work-read-pull.ts";
 import { createMoveRecordRoute, moveQuestionPending } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable, selectReviewMembers } from "./operator-review-round.ts";
 import { createRulingWorkClosed, operatorRulingDisposition } from "./operator-rulings-handler.ts";
 import { ResetNews, type ResetAccountSample } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
+import { pullDesignDecisionReader } from "./design-decision-pull.ts";
 import { designDecisionCompliance } from "./design-decision-compliance.ts";
 import { designDecisionNotices } from "./design-decision-notices.ts";
 import { designDecisionReadings } from "./design-decision-readings-store.ts";
@@ -2496,13 +2497,15 @@ async function composeStartedSidecar(
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const decisions = () => readDesignDecisionsInForce(asks.openDatabase, diagnostics);
-  const pullDesignDecision = placeholderPullDesignDecision(decisions);
-  const decisionsHash = () => createHash("sha256").update(JSON.stringify(decisions())).digest("hex");
+  const decisionCache = designDecisionReadings(statePath, diagnostics);
   const directorPane = () => directorNoticeTarget(consumer, readDesignatedDirector());
   const decisionCompliance = designDecisionCompliance({
     decisions,
-    cache: designDecisionReadings(statePath, diagnostics), diagnostics, drain: work => drainWithin(work, options.drainTimer),
+    cache: decisionCache, diagnostics, drain: work => drainWithin(work, options.drainTimer),
   });
+  const pullCompliance = pullDesignDecisionReader({ decisions, cache: decisionCache, github, diagnostics,
+    authors: subject => boardAgents.current?.authorFamilies(subject) ?? [], models: decisionCompliance.pullModels });
+  const { read: pullDesignDecision, decisionsHash } = pullCompliance;
   const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, pullDesignDecision, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
@@ -2986,7 +2989,7 @@ async function composeStartedSidecar(
         holdStopping.abort(); await opened.catch(diagnostics);
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
-        const decisionReadingsStopped = decisionCompliance.stop();
+        const decisionReadingsStopped = Promise.all([decisionCompliance.stop(), drainWithin(pullCompliance.stop(), options.drainTimer)]);
         openPullsLoop?.stop();
         lookupsStopping.abort();
         laneAutoClose?.close();

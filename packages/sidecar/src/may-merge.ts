@@ -1,4 +1,4 @@
-import { READINESS_CHECK_NAMES, pullRequestReasonText, type JudgedCheck, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
+import { MAY_MERGE_RULE_VERSION, READINESS_CHECK_NAMES, pullRequestReasonText, type JudgedCheck, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
 import { mergeReasonsLeft, type CoveringLift } from "@cairn/contract/lifted-stops";
 import { isOpenAndSerious, requiredReviewLevel, type MergeReview } from "@cairn/contract/review-history-tools";
 
@@ -19,7 +19,7 @@ type Input = Readonly<{
   designDecision?: readonly Reason[];
 }>;
 
-export const MAY_MERGE_RULE_VERSION = 3;
+export { MAY_MERGE_RULE_VERSION } from "@cairn/contract";
 const note = "Watching only.";
 
 export function readinessWait(missing: string, factsAt: string): MayMergeAnswer {
