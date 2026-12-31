@@ -44,9 +44,10 @@ import { finishTests, test } from "./support/shared-test-powershell.mts";
 const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
 
 const modeQuestion = "Where will you use Cairn? (1. Only on this computer, 2. With a web address)";
+const webNames = { domain: "example.test", browserHostname: "browser.example.test", uplinkHostname: "uplink.example.test", allowedEmail: "tester@example.test" };
 const host: SetupAnswers = { version: 1, role: "host", hostMode: "web-address", nodeId: "host", agents: ["claude"], gatewayKinds: ["codex"],
   destination: { hostNodeId: "host", browserOrigin: `https://${["browser", "example", "test"].join(".")}`, uplinkUrl: "wss://uplink.example.test/connector", reviewResearchHost: "host", modelGatewayMachine: "gateway" },
-  cloudflare: { domain: "example.test", browserHostname: "browser.example.test", uplinkHostname: "uplink.example.test", relayHostname: "relay.example.test", allowedEmail: "tester@example.test" } };
+  cloudflare: { ...webNames, relayHostname: "relay.example.test" } };
 const member: Extract<SetupAnswers, { role: "member" }> = { version: 1, role: "member", nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: { ...host.destination, corpusRepository: "git@github.com:tester/corpus.git" } };
 const databaseExec = Object.getOwnPropertyDescriptor(DatabaseSync.prototype, "exec")!.value as DatabaseSync["exec"];
 const testOptions = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
@@ -208,7 +209,6 @@ const localHost: Extract<SetupAnswers, { hostMode: "local" }> = {
   version: 1, role: "host", hostMode: "local", nodeId: host.nodeId, agents: ["codex", "claude"], gatewayKinds: [],
   destination: { hostNodeId: host.nodeId, reviewResearchHost: "review-host", modelGatewayMachine: null },
 };
-const { relayHostname: _relay, ...webNames } = host.cloudflare!;
 const upgradedHost: SetupAnswers = {
   ...localHost, hostMode: "web-address", cloudflare: webNames,
   destination: { ...localHost.destination, browserOrigin: host.destination.browserOrigin!, uplinkUrl: host.destination.uplinkUrl },
