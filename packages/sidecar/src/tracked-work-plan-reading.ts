@@ -16,6 +16,15 @@ type TicketEntry = Readonly<{ item: TrackedItem; evidence: Pick<ItemEvidence, "m
 export const NO_PLAN = { sections: [], tasks: [], unknown: [] } as unknown as ResolvedPlan;
 export const NOT_STARTED: ReadonlySet<string> = new Set(["backlog", "unstarted"]);
 
+export type PlanDoubt = Readonly<{ kind: "clear" }> | Readonly<{ kind: "unread"; reason: string; names: "named" | "not-named" | "unknown" }>;
+
+export function planDoubt(own: PlanDoubt, others: readonly PlanDoubt[], holding: boolean, notBegun: boolean, doubled: boolean, mayBeNamed: boolean): string | null {
+  if (own.kind === "unread" && own.names !== "not-named") return own.reason;
+  const hidden = others.find((plan) => plan.kind === "unread" && (plan.names === "unknown" ? !holding : plan.names === "named"));
+  if (hidden?.kind === "unread") return hidden.reason;
+  return notBegun && (doubled || !holding && mayBeNamed) ? "ticket-not-read" : null;
+}
+
 /**
  * What a project's plan names. A failed read keeps the last accepted names, also behind a broken link; a file confirmed
  * missing names none. `unread` is why a plan that may name tickets was never read, or "unread" before its first try.
