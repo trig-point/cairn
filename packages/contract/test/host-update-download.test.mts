@@ -49,14 +49,14 @@ function fixture(context: TestContext) {
     proofBody = Uint8Array.from(bytes);
     proofFile.digest = state.listedDigest(bytes);
     return downloadProvenBuild({ commit: TARGET, proofDigest: state.expectedDigest(bytes) }, { installedReleaseRoot, managedHerdrPath, privateDirectory }, {
-      readHerdr: async program => { probes.push(program); return state.herdrOutput; },
+      readHerdr: program => { probes.push(program); return Promise.resolve(state.herdrOutput); },
       schedule: (step, delayMs) => { timers.set(step, delayMs); return () => { timers.delete(step); }; },
-      request: async url => {
+      request: url => {
         calls.push(url);
-        if (url === RELEASE) return state.listing();
-        if (url === `${DOWNLOADS}/${PROOF}`) return state.proofResponse();
-        if (url === `${DOWNLOADS}/${ARCHIVE}`) return state.archiveResponse();
-        throw new Error(`Unexpected URL ${url}`);
+        if (url === RELEASE) return Promise.resolve(state.listing());
+        if (url === `${DOWNLOADS}/${PROOF}`) return Promise.resolve(state.proofResponse());
+        if (url === `${DOWNLOADS}/${ARCHIVE}`) return Promise.resolve(state.archiveResponse());
+        return Promise.reject(new Error(`Unexpected URL ${url}`));
       },
     });
   };
