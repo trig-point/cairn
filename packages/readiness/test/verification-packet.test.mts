@@ -37,10 +37,11 @@ void test("refuses invalid input and noncanonical wire payloads", () => {
     { ...payload, claim: "é".repeat(33_000) }, { ...payload, evidenceDigests: Array(257).fill({ label: "item", digest: payload.harnessDigest }) },
     { ...payload, replay: { ...payload.replay, cwd: "src/../repo" } },
     { ...payload, replay: { ...payload.replay, cwd: "C:repo" } },
-    { ...payload, replay: { ...payload.replay, argv: ["env", "TEST_MODE=enabled"] } },
-    ...["--env=TEST_MODE=enabled", "--set=FOO=bar"].map(flag => ({ ...payload, replay: { ...payload.replay, argv: [flag] } })),
+    ...["TEST_MODE=enabled", "--env=TEST_MODE=enabled", "--set=FOO=bar"].map(flag => ({ ...payload, replay: { ...payload.replay, argv: [flag] } })),
     ...["/tmp/test", "C:repo", "src/../repo", "src/\0repo"].map(path => ({ ...payload, scope: { ...payload.scope, excludedPaths: [path] } })),
   ]) assert.throws(() => mintVerificationPacket(invalid as VerificationPayload, input), TypeError);
+  const argv = ["pnpm", "--reporter=dot", "--filter=@cairn/sidecar", "--test-reporter=spec"];
+  assert.doesNotThrow(() => mintVerificationPacket({ ...payload, replay: { ...payload.replay, argv } }, input));
   assert.doesNotThrow(() => mintVerificationPacket({ ...payload, scope: { ...payload.scope, excludedPaths: ["src/**"] } }, input));
   const duplicate = Buffer.from(Buffer.from(minted.payloadBytes).toString().replace('"ruleVersion":1', '"ruleVersion":1,"ruleVersion":1'));
   const { wireBytes } = mintPacket({ ...minted.statement, payloadDigest: digestRef(duplicate) });

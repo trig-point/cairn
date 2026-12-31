@@ -40,6 +40,7 @@ function rejected(nonEvidence: NonEvidence): Reading {
   return { accepted: false, nonEvidence };
 }
 
+// Version 1 is the first shipped schema, so there is no earlier database format to migrate.
 function checkSchema(database: DatabaseSync): void {
   const table = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'verification_packets'");
   const trigger = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?");

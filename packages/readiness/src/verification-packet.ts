@@ -11,7 +11,7 @@ export const VERIFICATION_PAYLOAD_TYPE = "cairn.readiness.verification-payload/v
 const MAX_BYTES = 64 * 1024;
 const MAX_ARRAY = 256;
 const MAX_DEPTH = 6;
-const safeText = (value: string) => !value.includes("\0") && !holdsKey(value) && !/(?:^|[^A-Za-z_0-9])[A-Za-z_][A-Za-z_0-9]*=\S/u.test(value);
+const safeText = (value: string) => !value.includes("\0") && !holdsKey(value) && !/(?:^|[\s=])[A-Za-z_][A-Za-z_0-9]*=\S/u.test(value);
 const repoRelative = (path: string) =>
   !/^(?:[/\\]|[A-Za-z]:)/u.test(path) && !path.includes("\0") && !path.split(/[/\\]/u).includes("..");
 const INCONCLUSIVE_REASONS = [
