@@ -109,6 +109,13 @@ it("rejects invalid query input before reading the corpus or embedding", async (
 	await expect(port.search({query: "a".repeat(512)})).resolves.toEqual({hits: [], searchMode: "keyword-only"});
 });
 
+it("counts supplementary characters once at the scoped search limit", async () => {
+	const port = filePort();
+	const query = "\u{10400}".repeat(512);
+	await expect(port.search({query})).resolves.toEqual({hits: [], searchMode: "keyword-only"});
+	await expect(port.search({query: `${query}\u{10400}`})).rejects.toBeInstanceOf(CorpusSectionValidationError);
+});
+
 async function checkPrivateKeySnippets(embedding: SearchEmbedding, embedded: () => string[]): Promise<void> {
 	const password = ["example", "dotted", "password", "value"].join(".");
 	for (const [label, keyBody] of [[["PRIVATE", "KEY"].join(" "), "FAKEPEMBODYEXAMPLE"],

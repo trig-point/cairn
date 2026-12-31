@@ -1114,6 +1114,17 @@ void test("the canonical corpus node parses when named and stays absent rather t
   );
 });
 
+void test("protected corpus prefixes are optional and keep the corpus config strict", () => {
+  const input = validConfigInput();
+  assert.equal(configSchema.parse(input).corpus.protectedPrefixes, undefined);
+  for (const protectedPrefixes of [[], ["private", "notes/confidential"]]) {
+    assert.deepEqual(configSchema.parse({ ...input, corpus: { protectedPrefixes } }).corpus.protectedPrefixes, protectedPrefixes);
+  }
+  for (const corpus of [{ protectedPrefixes: [""] }, { protectedPrefixes: [5] }, { protectedPrefixes: [], unknown: true }]) {
+    assert.equal(configSchema.safeParse({ ...input, corpus }).success, false);
+  }
+});
+
 function withHerdrSession(
   session: string | undefined,
   stateFeedUrl: string,

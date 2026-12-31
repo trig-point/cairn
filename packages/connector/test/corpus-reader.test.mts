@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect } from "node:net";
 import { SUGGEST_TOPICS_INTERNAL_READ } from "@cairn/contract";
+import { APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
 import { resolveCorpusRelaySocketPath } from "@cairn/contract/config";
 import { CORPUS_RELAY_LOCAL_VERSION, parseConnectorFrame, parseCorpusReadLocalReply, serializeFrame, type CorpusReadLocalReply, type CorpusReadLocalRequest, type CorpusReadResult } from "@cairn/contract/fleet";
 import { createKeptSearchStore } from "@cairn/corpus-core";
@@ -65,6 +66,55 @@ void test("a foreign connector starts no reader and refuses before process acces
   const world = fixture("member"); world.reader.start();
   assert.deepEqual(await world.reader.call("aidb_get", {}), { outcome: "refused", refusal: "not-canonical-host", message: "member is not the canonical corpus host" });
   assert.equal(world.sessions.length, 0); await world.reader.stop();
+});
+
+void test("host section reads require configured protection and only return granted Markdown", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async (context) => {
+  const root = await mkdtemp(join(tmpdir(), "cairn-section-read-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  for (const folder of ["notes", "notes/private", "notes/public"]) await mkdir(join(root, folder));
+  for (const path of ["notes/other.md", "notes/private/secret.md", "notes/public/note.md", "notes/public/page.html"]) {
+    await writeFile(join(root, path), "# Harbour\n\nA harbour note.");
+  }
+  const options = { canonicalNodeId: "gateway", nodeId: "gateway", corpusRoot: root };
+  const scope = { canonicalNodeId: "gateway", allowedPrefixes: ["notes"] };
+  const get = { type: "corpus.section.get", requestId: "section-1", scope, arguments: { path: "notes/public/note.md" } } as const;
+  const missing = { outcome: "refused", refusal: "NOT_FOUND", message: "No such corpus document" };
+  for (const protectedPrefixes of [undefined, []]) {
+    assert.deepEqual(await CorpusReader.callSection({ ...options, protectedPrefixes }, get), missing);
+  }
+  const protectedPrefixes = ["notes/private"];
+  const read = (frame: Parameters<typeof CorpusReader.callSection>[1]) => CorpusReader.callSection({ ...options, protectedPrefixes }, frame);
+  assert.deepEqual(await read({ ...get, scope: null }), missing);
+  assert.deepEqual(await read({ ...get, scope: { ...scope, allowedPrefixes: ["../notes"] } }), missing);
+  assert.deepEqual(await read({ ...get, scope: { ...scope, canonicalNodeId: "member" } }), missing);
+  assert.deepEqual(await CorpusReader.callSection({ ...options, nodeId: "member", protectedPrefixes }, get), missing);
+  for (const path of ["notes/private/secret.md", "notes/public/page.html", "notes/missing.md"]) {
+    assert.deepEqual(await read({ ...get, arguments: { path } }), missing);
+  }
+  const document = await read(get);
+  assert.equal(document.outcome === "answered" && APP_SURFACE_SCHEMAS.corpusDocResponse.parse(JSON.parse(document.text)).content, "# Harbour\n\nA harbour note.");
+  const list = await read({ ...get, type: "corpus.section.list", arguments: {} });
+  assert.deepEqual(list.outcome === "answered" && APP_SURFACE_SCHEMAS.corpusListResponse.parse(JSON.parse(list.text)).docs.map((doc) => doc.path),
+    ["notes/other.md", "notes/public/note.md"]);
+  const search = await read({ ...get, type: "corpus.section.search", arguments: { query: "harbour", pathPrefix: "notes/public", limit: 1 } });
+  assert.deepEqual(search.outcome === "answered" && APP_SURFACE_SCHEMAS.corpusSearchResponse.parse(JSON.parse(search.text)).hits.map((hit) => hit.path),
+    ["notes/public/note.md"]);
+  const peer = await edgeShapedPeer();
+  const connector = shutdownFixture({ uplinkUrl: peer.url, readCorpusSection: read }, true);
+  try {
+    connector.start();
+    const socket = await peer.awaitConnection();
+    const received = () => peer.received.map((text) => parseConnectorFrame(text));
+    assert.equal(await waitUntil(() => received().some((frame) => frame.type === "connector.hello" && frame.corpusSectionRead === true),
+      CONNECTOR_TEST_HANG_CEILING_MS), true);
+    socket.send(serializeFrame(get));
+    assert.equal(await waitUntil(() => received().some((frame) => frame.type === "connector.corpus.serve.reply"), CONNECTOR_TEST_HANG_CEILING_MS), true);
+    assert.deepEqual(received().find((frame) => frame.type === "connector.corpus.serve.reply"),
+      { type: "connector.corpus.serve.reply", requestId: get.requestId, result: document });
+  } finally {
+    await connector.stop();
+    await closePeer(peer);
+  }
 });
 
 void test("one initialized reader serves ten calls, settles an exit, replaces it and awaits reaping", { timeout: CONNECTOR_TEST_HANG_CEILING_MS }, async () => {
