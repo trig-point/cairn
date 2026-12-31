@@ -16,7 +16,6 @@ const decision: CheckedDesignDecision = { entry: { id: "decision", words: "Use t
 const signal = new AbortController().signal;
 const anthropic = repairSeats.find(seat => seat.kind === "claude")!;
 const openai = repairSeats.find(seat => seat.kind === "codex")!;
-
 function fixture() {
   const records = new Map<string, CachedReading>();
   const calls: { model: string; prompt: string }[] = [];
@@ -39,7 +38,6 @@ function fixture() {
   const reader = designDecisionCompliance(options);
   return { state, options, reader, calls, records, read: () => reader.read(ticket, signal) };
 }
-
 void test("two models corroborate a single physical line and cache it without the receipt verdict", async context => {
   const { state, options, calls } = fixture();
   const folder = mkdtempSync(join(tmpdir(), "decision-readings-"));
@@ -55,7 +53,6 @@ void test("two models corroborate a single physical line and cache it without th
   assert.equal((await read(ticket, signal)).findings?.[0]?.holds, false);
   assert.equal(calls.length, 2);
 });
-
 void test("absent and degenerate quotes are not clear, and disagreement is cached", async () => {
   for (const quote of ["missing line entirely", "API", "", "Muse\nthrough"]) {
     const { state, read, calls } = fixture();
@@ -69,7 +66,6 @@ void test("absent and degenerate quotes are not clear, and disagreement is cache
   assert.equal((await read()).findings?.[0]?.kind, "not-sure");
   assert.equal(calls.length, 2);
 });
-
 void test("unread snapshots, unread text, invalid verdicts and model failures leave no cached success", async () => {
   const { state, reader, read, calls, records } = fixture();
   state.unreadable = true;
@@ -89,6 +85,7 @@ void test("unread snapshots, unread text, invalid verdicts and model failures le
 
 void test("the flight survives the first caller's abort and another caller shares its work", async () => {
   const { state, reader, read, calls } = fixture();
+  state.seats.push(repairSeats.find(seat => seat.kind === "gemini")!);
   const begun = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<unknown>();
   state.vote = () => { begun.resolve(); return answer.promise; };
@@ -96,11 +93,13 @@ void test("the flight survives the first caller's abort and another caller share
   const first = reader.read(ticket, caller.signal);
   await begun.promise;
   const second = read();
+  const independent = reader.read(ticket, signal, [openai.model]);
   caller.abort();
   assert.equal((await first).kind, "not-read");
   answer.resolve({ verdict: "against", quote: line });
   assert.equal((await second).kind, "against");
-  assert.equal(calls.length, 2);
+  assert.equal((await independent).kind, "against");
+  assert.equal(calls.length, 4);
 });
 
 void test("one snapshot change is retried and a second change discards all stale findings", async () => {
@@ -162,7 +161,7 @@ void test("an unread batch keeps another batch's corroborated stop and cannot be
 void test("background pre-reads skip unchanged timestamps and reread when decisions change", async () => {
   const { state, reader, calls } = fixture();
   let fetches = 0;
-  const warm = () => reader.preRead([ticket], async () => { fetches += 1; return ticket; }, signal);
+  const warm = () => reader.preRead([ticket], () => { fetches += 1; return Promise.resolve(ticket); }, signal);
   await warm();
   await warm();
   assert.equal(fetches, 1);

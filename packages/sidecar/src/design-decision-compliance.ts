@@ -17,7 +17,6 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const ticketKey = ({ connectionId, issueId }: TicketRef) => JSON.stringify([connectionId, issueId]);
 const space = (text: string) => text.replace(/\s+/gu, " ").trim();
 const physical = /\r\n?|[\u2028\u2029]/gu;
-
 type Seat = (typeof repairSeats)[number];
 type Pair = readonly [string, string];
 type TicketRef = Readonly<{ connectionId: string; issueId: string; updatedAt: string }>;
@@ -36,13 +35,11 @@ function installation(): Inventory {
       seats.every(candidate => candidate.kind !== "gemini")) && seatNotSetUp(seat, login) === undefined);
   return { login, seats, multipleCompanies };
 }
-
 function eligible(pair: Pair, inventory: Inventory, authors: readonly string[]): boolean {
   return inventory.login.kind !== "unreadable" && pair[0] !== pair[1] &&
     (!inventory.multipleCompanies || companyOf(pair[0]) !== companyOf(pair[1])) &&
     pair.every(model => !authors.includes(model) && inventory.seats.some(seat => modelId(seat.model) === model));
 }
-
 function choose(inventory: Inventory, authors: readonly string[]): Pair | undefined {
   const models = inventory.seats.map(seat => modelId(seat.model));
   for (const first of models) for (const second of models) {
@@ -63,19 +60,19 @@ function frame(title: string, description: string | null | undefined) {
     lines: content.split("\n").map(raw => ({ raw, normalized: space(raw) })),
   };
 }
-
 function decisionText({ entry: { id, words, chose, proposal, covers }, replacement }: CheckedDesignDecision) {
   return words.trim() !== "" ? { decisionId: id, words, covers, chose, proposal }
     : { decisionId: id, replacement, covers, advisory: replacement === undefined };
 }
-
 type Vote = Readonly<{ decisionId: string; verdict: "follows" | "irrelevant" | "against"; quote?: unknown }>;
 function votes(answer: string, ids: readonly string[]): Vote[] {
   const rows: unknown = JSON.parse(answer);
   if (!Array.isArray(rows) || rows.length !== ids.length) throw new Error("Incomplete model reply");
   const remaining = new Set(ids);
-  for (const row of rows) {
-    if (!row || !remaining.delete(row.decisionId) || !["follows", "irrelevant", "against"].includes(row.verdict)) {
+  for (const row of rows as unknown[]) {
+    if (row === null || typeof row !== "object" || !("decisionId" in row) || typeof row.decisionId !== "string" ||
+        !remaining.delete(row.decisionId) || !("verdict" in row) ||
+        (row.verdict !== "follows" && row.verdict !== "irrelevant" && row.verdict !== "against")) {
       throw new Error("Invalid decision verdict");
     }
   }
@@ -90,11 +87,9 @@ function ground(lines: ReturnType<typeof frame>["lines"], quote: unknown) {
     (line.raw.includes(quote) || line.normalized.includes(normalized)));
   return matches.length === 1 ? matches[0] : undefined;
 }
-
 function notRead(cause: string, findings?: readonly LiveFinding[]): Reading {
   return { kind: "not-read", cause, ...(findings?.length ? { findings } : {}) };
 }
-
 async function waitFor<Value>(signal: AbortSignal, work: Promise<Value>): Promise<Value | undefined> {
   const cut = Promise.withResolvers<undefined>();
   const abort = () => cut.resolve(undefined);
@@ -117,15 +112,13 @@ export function designDecisionCompliance(options: Readonly<{
   const flights = new Map<string, Promise<Flight>>();
   let warming = false;
   let cursor = 0;
-
   function snapshot(): Snapshot | undefined {
     const read = options.decisions();
     if (read.kind === "unreadable") return undefined;
-    const decisions = read.decisions;
+    const { decisions } = read;
     return { decisions, decisionsHash: hash([options.version ?? versions, decisions.map(({ entry }) =>
       [entry.id, entry.words, entry.chose, entry.proposal, entry.covers, entry.saidAt])]) };
   }
-
   function live(findings: readonly Finding[], current: Snapshot): LiveFinding[] {
     return findings.map(finding => {
       const decision = current.decisions.find(({ entry }) => entry.id === finding.decisionId);
@@ -133,7 +126,6 @@ export function designDecisionCompliance(options: Readonly<{
         (decision.entry.words.trim() !== "" || decision.replacement !== undefined) };
     });
   }
-
   function reading(findings: readonly Finding[], current: Snapshot): Reading {
     const evaluated = live(findings, current);
     return { kind: evaluated.some(finding => finding.holds) ? "against" : "clear", findings: evaluated };
@@ -176,7 +168,6 @@ export function designDecisionCompliance(options: Readonly<{
         } catch (error) { options.diagnostics(error instanceof SyntaxError ? new Error("Invalid model JSON") : error); failed = true; }
       }
     }
-
     let batch: CheckedDesignDecision[] = [];
     for (const decision of current.decisions) {
       if (signal.aborted) { failed = true; break; }
@@ -221,7 +212,7 @@ export function designDecisionCompliance(options: Readonly<{
     const authors = excludeAuthorModels.filter(model => model !== "person").map(modelId);
     if (authors.some(model => !knownModels.has(model))) return notRead("The author model could not be identified");
     const textHash = hash([ticket.title, ticket.description ?? ""]);
-    const key = JSON.stringify([ticketKey(ticket), textHash, current.decisionsHash]);
+    const key = JSON.stringify([ticketKey(ticket), textHash, current.decisionsHash, [...authors].sort()]);
     const pending = flights.get(key) ?? Promise.resolve().then(() => evaluate(ticket, textHash, current, authors))
       .catch((error): Flight => { options.diagnostics(error); return notRead("Reading failed"); }).finally(() => flights.delete(key));
     flights.set(key, pending);
