@@ -1583,6 +1583,16 @@
       "arguments": "launch",
       "reason": "createCodexAppServer: a parameter reaches codexAppServerFromConfig"
     },
+    "packages/connector/src/app-agent/supervisor.ts#createAppAgentSupervisor": {
+      "value": [
+        ""
+      ],
+      "result": [
+        "startTurn"
+      ],
+      "arguments": "launch",
+      "reason": "createAppAgentSupervisor: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+    },
     "packages/connector/src/app-agent/tool-bridge-ipc.ts#listenBridge": {
       "value": [
         ""
@@ -3850,6 +3860,10 @@
     "packages/connector/src/agent-session-clients.ts": {
       "count": 1,
       "reason": "codexAppServerFromConfig in createCodexAppServer"
+    },
+    "packages/connector/src/app-agent/supervisor.ts": {
+      "count": 8,
+      "reason": "openReviewClaudeRoute in run; prepare in startTurn; privateDirectory in run (2); run in prepare; securePrivateDirectory in privateDirectory; startToolBridge in run; startTurn in createAppAgentSupervisor"
     },
     "packages/connector/src/app-agent/tool-bridge-ipc.ts": {
       "count": 2,
