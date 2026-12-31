@@ -92,6 +92,7 @@ export const SERVICE_KINDS: Readonly<Record<string, Disposition>> = {
 
 /** Writes the resolvers above do not name, planted by the footprint test; kept as rooted paths beside the install record's own. */
 export const SHARED_WRITES = ["S/setup-cloudflare/node/credentials.json", "S/setup-cloudflare/node/intent.json", "S/setup-cloudflare/node/lock.db",
+  "S/gateway-role-change.json.123.00000000-0000-4000-8000-000000000000.tmp",
   "S/gateway-move-state.json", "S/gateway-move-state.json.123.00000000-0000-4000-8000-000000000000.tmp",
   "S/model-gateway/client-key", "S/model-gateway/fleet-claude-ca.pem", "S/model-gateway/teamclaude-ca.pem",
   "S/connector/gateway-keys/keys.json", "S/connector/gateway-routes/route.json", "S/connector/fleet-mode.json", "S/connector/env-probe.json",

@@ -37,7 +37,7 @@ void test("gateway recovery survives retry only for the same move and Docker end
     await assert.rejects(readGatewayMoveState(wrong), /different move or Docker endpoint/u);
     await assert.rejects(saveGatewayMoveState({ ...wrong, operations: writes }, {}), /different move or Docker endpoint/u);
   }
-  await saveGatewayMoveState({ environment, move, operations: writes }, { held: [] });
+  await saveGatewayMoveState({ environment, move, operations: writes }, { held: [], containers: undefined });
   const valid = await readFile(path, "utf8");
   assert.deepEqual(JSON.parse(valid), { version: 1, ...move, held: [] });
   await writeFile(path, JSON.stringify({ ...JSON.parse(valid) as object, held: [null] }));

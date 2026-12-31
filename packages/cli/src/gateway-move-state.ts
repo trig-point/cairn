@@ -35,7 +35,8 @@ export async function saveGatewayMoveState({ environment, move, operations }: Lo
   recovery: Pick<GatewayMoveState, "held" | "unpacked" | "containers">): Promise<void> {
   const path = resolveGatewayMoveStatePath(environment);
   const state = gatewayMoveStateSchema.parse({ ...recovery, ...move, version: 1 });
+  const text = `${JSON.stringify(state)}\n`;
   const previous = await readState(path, move);
-  await writeConfigFileAtomically(path, `${JSON.stringify(state)}\n`, { replaceExisting: previous !== undefined, flushFolder: true }, operations);
-  if (!isDeepStrictEqual(await readState(path, move), state)) throw new Error("Gateway recovery state did not read back as written.");
+  await writeConfigFileAtomically(path, text, { replaceExisting: previous !== undefined, flushFolder: true }, operations);
+  if (!isDeepStrictEqual(await readState(path, move), gatewayMoveStateSchema.parse(JSON.parse(text)))) throw new Error("Gateway recovery state did not read back as written.");
 }
