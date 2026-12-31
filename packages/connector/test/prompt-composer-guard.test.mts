@@ -977,6 +977,7 @@ void test("an idle-composer wake writes nothing when the agent or composer is un
       ["unclear", NO_COMPOSER_SCREEN, "idle"], ["unreadable", new Error("pane read failed"), "idle"],
       ...("queued" in screens ? [["queued screen", screens.queued, "idle"] as const] : []),
       ...(kind === "agy" ? [
+        ["blank multiline draft", [RULE, ">", "  ", RULE, "? for shortcuts   Gemini 4 Neon · high"].join("\n"), "idle"] as const,
         ["turn ending", promptFixture("agy-turn-ending-plain"), "idle"] as const,
         ["running background task", promptFixture("agy-background-command-derived-plain"), "idle"] as const,
         ["unclear background task", promptFixture("agy-background-clipped-derived-plain"), "idle"] as const,

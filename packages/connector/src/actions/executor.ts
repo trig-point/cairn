@@ -829,7 +829,7 @@ function idleGeminiComposerReading(screen: string): string {
   if (agy.kind === "blocked") return "menu";
   if (agy.kind === "unclear") return "unconfirmed";
   if (agy.footer.kind === "slash-menu") return "menu";
-  if (agy.kind === "draft") return "draft";
+  if (agy.kind === "draft" || agy.composerRows !== 1) return "draft";
   if (agy.activity.status === "unclear" || !agy.bordersEqual) return "unconfirmed";
   if (agy.activity.hasQueuedRow || agy.footer.kind === "turn-queued") return "queued";
   if (agy.activity.hasSpinner || agy.footer.kind === "turn-cancel" || agy.taskStrip.status === "running") return "busy";
