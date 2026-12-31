@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import { AGENT_COMMAND_REQUEST_MILLISECONDS, checkAgentMessageText, formatAgentMessageAnswer, formatAgentSendCommand, type AgentMessageAnswer, type AgentMessageRequestMessage, type AgentMessageResultMessage } from "@cairn/contract";
+import { AGENT_COMMAND_REQUEST_MILLISECONDS, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS,
+  checkAgentMessageText, formatAgentMessageAnswer, formatAgentSendCommand, liveFaultSchema,
+  type AgentMessageAnswer, type AgentMessageRequestMessage, type AgentMessageResultMessage, type LiveFault } from "@cairn/contract";
 import { quotePowerShell } from "@cairn/host-service";
 import { CALLER_PANE_REFUSALS, callerPane, createPaneCheck, type PaneCheck } from "@cairn/host-service/plane-client";
 
@@ -8,9 +10,12 @@ import { BODY_BYTE_LIMIT, bodyTooLarge, readBody } from "./body-file.ts";
 import { installProgressClock, installWait } from "./install-progress.ts";
 import { LANE_EXIT, messageOf, type LaneCommandRuntime } from "./lane-target.ts";
 
-export const AGENT_SEND_USAGE = "  cairn agent send <agent> --file <path | -> [--machine <node>] [--question] [--id <uuid>]\n"
-  + "  cairn agent send --parent --file <path | -> [--question] [--id <uuid>]\n"
+const URGENT_FLAGS = `--urgent ${liveFaultSchema.shape.kind.value} --reason`;
+const URGENT_USAGE = `[${URGENT_FLAGS} <one line>]`;
+export const AGENT_SEND_USAGE = `  cairn agent send <agent> --file <path | -> [--machine <node>] [--question] [--id <uuid>] ${URGENT_USAGE}\n`
+  + `  cairn agent send --parent --file <path | -> [--question] [--id <uuid>] ${URGENT_USAGE}\n`
   + "  Sends a message to another agent and says whether it arrived.\n"
+  + `  Urgent reason: up to ${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS} characters.\n`
   + "  Exit: 0 delivered, 1 refused and nothing typed, 2 usage, 3 pending: do not send it again, 4 not confirmed: repeat only with the same --id.";
 
 const PENDING = 3;
@@ -18,7 +23,8 @@ const EXIT: Record<AgentMessageResultMessage["outcome"], number> = { delivered: 
 
 type AgentSendRuntime = LaneCommandRuntime & Readonly<{ stdin: AsyncIterable<string | Buffer>; checkPane?: PaneCheck; platform?: NodeJS.Platform }>;
 /** `repeat`: an earlier send of this ID may have typed, so only the host may answer "refused". */
-type AgentSendRequest = Readonly<{ id: string; agent?: string | undefined; machine?: string | undefined; question: boolean; text: string; repeat: boolean }>;
+type AgentSendRequest = Readonly<{ id: string; agent?: string | undefined; machine?: string | undefined;
+  question: boolean; text: string; repeat: boolean; urgent?: LiveFault | undefined }>;
 type AgentSendAnswer = AgentMessageAnswer;
 
 /** Asks the host to send. An absent `agent` means the parent. Prints nothing but the connection's own wait lines. */
@@ -43,6 +49,7 @@ async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSend
     const message: AgentMessageRequestMessage = { type: "agent.message.request", requestId: request.id, question: request.question,
       ...(request.agent === undefined ? { parent: true } : { agent: request.agent }),
       ...(request.machine === undefined ? {} : { machine: request.machine }),
+      ...(request.urgent === undefined ? {} : { urgent: request.urgent }),
       text: request.text, senderRef: { kind: "pane", value: caller.paneId } };
     const from = plane.history().length;
     sent = true;
@@ -60,6 +67,10 @@ async function requestAgentMessage(request: AgentSendRequest, runtime: AgentSend
 }
 
 function line(answer: AgentSendAnswer, request: Omit<AgentSendRequest, "text">, file: string, platform: NodeJS.Platform): string {
+  if (platform === "win32" && request.urgent !== undefined && /['"%&|<>^\u2018\u2019\u201A\u201B]|\\$/u.test(request.urgent.reason)) {
+    const repeat = `Repeat with the same file, reason and --id ${request.id}.`;
+    return formatAgentMessageAnswer(answer, request, { pending: repeat, notConfirmed: repeat });
+  }
   const again = formatAgentSendCommand(request, file, platform === "win32" ? quotePowerShell : undefined);
   const repeat = file === "-" ? `With the same text on stdin: ${again}` : again;
   return formatAgentMessageAnswer(answer, request, {
@@ -68,16 +79,24 @@ function line(answer: AgentSendAnswer, request: Omit<AgentSendRequest, "text">, 
   });
 }
 
-type Command = Readonly<{ agent: string | undefined; machine: string | undefined; question: boolean; file: string; id: string | undefined }>;
+type Command = Readonly<{ agent: string | undefined; machine: string | undefined; question: boolean; file: string;
+  id: string | undefined; urgent?: LiveFault }>;
 
 export function parseAgentSendCommand(args: readonly string[]): Command {
   const { positionals, values } = parseArgs({ args: [...args], allowPositionals: true, strict: true, options: {
-    parent: { type: "boolean" }, question: { type: "boolean" }, file: { type: "string" }, machine: { type: "string" }, id: { type: "string" } } });
+    parent: { type: "boolean" }, question: { type: "boolean" }, file: { type: "string" }, machine: { type: "string" }, id: { type: "string" },
+    urgent: { type: "string" }, reason: { type: "string" } } });
   const [agent] = positionals;
   const named = values.parent === true ? positionals.length === 0 && values.machine === undefined
     : positionals.length === 1 && agent !== "" && values.machine?.trim() !== "";
   if (!named || !values.file || values.id?.trim() === "") throw new Error("invalid agent send");
-  return { agent, machine: values.machine, question: values.question === true, file: values.file, id: values.id };
+  const command = { agent, machine: values.machine, question: values.question === true, file: values.file, id: values.id };
+  if (values.urgent === undefined && values.reason === undefined) return command;
+  const urgent = liveFaultSchema.safeParse({ kind: values.urgent, reason: values.reason });
+  if (!urgent.success) {
+    throw new Error(`Use ${URGENT_FLAGS} with a valid one-line reason up to ${DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS} characters`, { cause: urgent.error });
+  }
+  return { ...command, urgent: urgent.data };
 }
 
 async function readText(file: string, stdin: AsyncIterable<string | Buffer>): Promise<string> {
