@@ -1200,7 +1200,6 @@ async function preflight({ go, paths, digest, receipt, left, updateFacts, recove
   const readFacts = (budget: number) => powershell(FACTS_SCRIPT, { CAIRN_RUNNER_PID: String(process.pid), CAIRN_RUNNER_TASK: TASK_NAME, CAIRN_RUNNER_PRIVATE: paths.owned,
     CAIRN_RUNNER_CHECK_JUDGE: String(recoverable === true || databasePath !== undefined) }, budget);
   let facts = await readTwice(receipt, () => readFacts(left(FACTS_READ_MS)));
-  if (recoverable && (typeof facts.bootIdentity !== "string" || facts.bootIdentity === "")) throw new Refused("Windows boot identity is unavailable");
   if (preparationReplay !== undefined && facts.bootIdentity !== preparationReplay.bootId) {
     facts = await waitForOldHost(go, facts, readFacts, configPath, left, WINDOWS_IO);
   }
@@ -1208,7 +1207,8 @@ async function preflight({ go, paths, digest, receipt, left, updateFacts, recove
   if (config.daemon?.nodeId !== go.nodeId) problems.push("config is not the go file's node");
   if (typeof config.sidecar?.authToken !== "string" || config.sidecar.authToken.length === 0) problems.push("no sidecar passphrase exists yet, so the installer would print a new one");
   const bootIdentity = facts.bootIdentity;
-  if (databasePath !== undefined && (typeof bootIdentity !== "string" || bootIdentity.length === 0)) problems.push("Windows boot identity is unavailable");
+  const boot = readBootIdentity(bootIdentity);
+  if ((recoverable || databasePath !== undefined) && boot === undefined) problems.push("Windows boot identity is unavailable");
   const managedHerdr = win32.join(process.env.LOCALAPPDATA ?? "", "Cairn", "tools", MANAGED_HERDR_DIRECTORY, "herdr.exe");
   if (process.env.LOCALAPPDATA === undefined || !existsSync(managedHerdr)) problems.push(`managed Herdr is missing at ${managedHerdr}`);
   const herdrReads = await trackReads(go, String(facts.launcher), receipt, problems, left);
@@ -1223,9 +1223,7 @@ async function preflight({ go, paths, digest, receipt, left, updateFacts, recove
   if (readFileSync(win32.join(rollbackDir, "SOURCE_SHA.txt"), "utf8").trim() !== go.rollback.sha) problems.push("rollback release is not the pinned sha");
   const statePath = config.sidecar?.fleet?.statePath;
   const storeBytes = storeSizes(typeof statePath === "string" ? statePath : win32.join(paths.profile, ".local", "state", "cairn", "fleet-revocation.json"), problems);
-  const copy = archiveCopy(paths, digest);
-  const archiveBytes = compared ?? (preparationReplay !== undefined && hasOwnedArchive(copy)
-    ? verifiedArchive(copy, go.target.archiveSha256) : verifiedArchive(archiveOf(go.target), go.target.archiveSha256));
+  const archiveBytes = compared ?? readPreparationArchive(go, paths, digest, preparationReplay !== undefined);
   const room = archiveBytes.length * 4 + storeBytes + DISK_MARGIN_BYTES;
   for (const root of [win32.dirname(releases), paths.owned]) {
     const disk = statfsSync(root);
@@ -1233,14 +1231,14 @@ async function preflight({ go, paths, digest, receipt, left, updateFacts, recove
   }
   if (problems.length > 0) throw new Refused(problems.join("; "));
   const reviewDataHost = config.reviewHistory?.dataHostNodeId === go.nodeId && config.reviewHistory.serveOnDataHost === true;
-  updateFacts?.({ bootId: typeof bootIdentity === "string" ? bootIdentity : null, managedHerdr, configPath, rollbackRelease: rollbackDir, herdrLauncher: facts.launcher });
+  updateFacts?.({ bootId: boot ?? null, managedHerdr, configPath, rollbackRelease: rollbackDir, herdrLauncher: facts.launcher });
   return { managedHerdr, configPath, archiveBytes, ...herdrReads,
-    ...(databasePath === undefined || typeof bootIdentity !== "string" ? {} : {
+    ...(databasePath === undefined || boot === undefined ? {} : {
       readJudges: () => {
         const database = new DatabaseSync(databasePath, { readOnly: true, timeout: 5_000 });
         try {
           database.exec("PRAGMA query_only = ON");
-          return readLiveJudges(database, bootIdentity, Number(process.hrtime.bigint() / 1_000_000n), Date.now());
+          return readLiveJudges(database, boot, Number(process.hrtime.bigint() / 1_000_000n), Date.now());
         } finally { database.close(); }
       },
     }),
@@ -1249,6 +1247,8 @@ async function preflight({ go, paths, digest, receipt, left, updateFacts, recove
     } : {}),
   };
 }
+
+const readBootIdentity = (value: unknown): string | undefined => typeof value === "string" && value.length > 0 ? value : undefined;
 
 export async function waitForOldHost(go: Go, initial: Record<string, unknown>,
   readFacts: (budget: number) => Promise<Record<string, unknown>>, configPath: string, left: Run["left"], io: Pick<DeployIo, "loopbackRead" | "now" | "elapsed" | "pause">): Promise<Record<string, unknown>> {
@@ -1277,19 +1277,30 @@ function hasOwnedArchive(path: string): boolean {
   return true;
 }
 
+function readPreparationArchive(go: Go, paths: Paths, digest: string, replay: boolean): Buffer {
+  const copy = archiveCopy(paths, digest);
+  const source = replay && hasOwnedArchive(copy) ? copy : archiveOf(go.target);
+  return verifiedArchive(source, go.target.archiveSha256);
+}
+
+function prepareArchiveCopy(run: Run, bytes: Buffer): string {
+  const copy = archiveCopy(run.paths, run.digest);
+  if (hasOwnedArchive(copy)) {
+    if (run.preparationReplay === undefined) throw new Refused("The owned archive already exists");
+    verifiedArchive(copy, run.go.target.archiveSha256);
+  } else if (run.recoverable) replaceFile(copy, bytes);
+  else writeFileSync(copy, bytes, { flag: "wx" });
+  return copy;
+}
+
 /**
  * Unpacks the bytes preflight hashed, from a copy the runner owns, into a fresh folder under releases. `io` and
  * `releases` are replaceable so a test drives the real checks; `join` is `win32.join` on the host.
  */
 export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Checked, "archiveBytes" | "managedHerdr">, io: Pick<DeployIo, "runChild"> = WINDOWS_IO,
   releases: string = releasesFolder(process.env.LOCALAPPDATA), recordPath: string = installRecordFile(run.paths.profile, process.env.XDG_STATE_HOME)): Promise<{ releaseDir: string; bin: string; staging?: string; keepRunning?: string[]; hostStateFile?: string }> {
-  const { go, paths, digest, receipt, left } = run;
-  const copy = archiveCopy(paths, digest);
-  if (hasOwnedArchive(copy)) {
-    if (run.preparationReplay === undefined) throw new Refused("The owned archive already exists");
-    verifiedArchive(copy, go.target.archiveSha256);
-  } else if (run.recoverable) replaceFile(copy, archiveBytes);
-  else writeFileSync(copy, archiveBytes, { flag: "wx" });
+  const { go, digest, receipt, left } = run;
+  const copy = prepareArchiveCopy(run, archiveBytes);
   const tar = `${SYSTEM32}\\tar.exe`;
   const listings: ChildResult[] = [];
   for (const flag of ["-tf", "-tvf"]) listings.push(await io.runChild(tar, [flag, copy], left(TAR_LIST_MS)));
@@ -1325,11 +1336,14 @@ export async function unpack(run: Run, { archiveBytes, managedHerdr }: Pick<Chec
     run.updateFacts?.({ releaseDir, bin, ...(warning === undefined ? {} : { warning }) });
     return { releaseDir, bin, ...(staging === undefined ? {} : { staging }), keepRunning, ...(hostStateFile === undefined ? {} : { hostStateFile }) };
   } catch (error) {
-    if (error instanceof UpdateChildBusy) throw error;
-    // This run created the release folder (or the staging folder) and everything in it.
-    const problem = removeUnpacked(staging ?? releaseDir);
-    throw problem === undefined ? error : new Error(`${error instanceof Error ? error.message : String(error)}; ${problem}`);
+    throw unpackFailure(error, staging ?? releaseDir);
   }
+}
+
+function unpackFailure(error: unknown, folder: string): unknown {
+  if (error instanceof UpdateChildBusy) return error;
+  const problem = removeUnpacked(folder);
+  return problem === undefined ? error : new Error(`${message(error)}; ${problem}`, { cause: error });
 }
 
 const hostInstallArguments = (bin: string, managedHerdr: string, flags: string[]): string[] =>
@@ -3154,8 +3168,9 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
   const receipt: Record<string, unknown> = { digest, startedAt: new Date(started).toISOString(), runner: { sha256: runnerBundleHash(), node: process.version },
     ...(track === undefined ? {} : { track }) };
   const runIo = options.io ?? WINDOWS_IO, fileIo = { releasePaths: runIo.releasePaths };
-  const claim = replay === undefined ? await claimRun(paths, bytes, digest, started, mode, receipt, clock, options.heartbeatMs, options.locked, runIo)
-    : await reopenPreparation(paths, digest, replay, receipt, clock, options.heartbeatMs);
+  const claim = await (replay
+    ? reopenPreparation(paths, digest, replay, receipt, clock, options.heartbeatMs)
+    : claimRun(paths, bytes, digest, started, mode, receipt, clock, options.heartbeatMs, options.locked, runIo));
   if ("exit" in claim) return claim.exit;
   if ("error" in claim) return receiptWriter(paths, digest, mode, receipt, undefined, fileIo).finish("REFUSED", message(claim.error));
   const { go: parsedGo, journal: activeJournal } = claim;
@@ -3206,19 +3221,15 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       const go = parsedGo ?? parseGo(bytes, started);
       Object.assign(receipt, { mode: go.mode, target: go.target, rollback: { sha: go.rollback.sha, stage: go.rollback.stage } });
       const run = buildRunContext(go, paths, digest, receipt, started, waits, clock, step, activeJournal);
-      if (options.locked && go.mode === "run") run.recoverable = true;
-      if (replay !== undefined) run.preparationReplay = { bootId: replay.facts.bootId };
-      startUpdatePhase(run, clock, "preparation", RUN_DEADLINE_MS, activeJournal);
+      beginPreparation(run, options.locked, replay, clock, activeJournal);
       const onceNoJudgeRuns = async (ready: Checked): Promise<Checked> => {
         let current = ready;
         while (await waitForJudges(run, current, waits, clock)) { step("preflight"); current = await steps.preflight(run, current.archiveBytes); }
         return current;
       };
-      requireNoUnfinishedRestores(paths);
-      if (run.left(RUN_DEADLINE_MS) <= 0) throw new Refused("No preparation time left");
       step("preflight");
       let checked = await steps.preflight(run);
-      if (go.mode === "run") checked = await onceNoJudgeRuns(checked);
+      if (go.mode !== "dry") checked = await onceNoJudgeRuns(checked);
       step("unpack");
       const { releaseDir, bin, staging, keepRunning, hostStateFile } = await steps.unpack(run, checked);
       run.keepRunning = keepRunning;
@@ -3268,6 +3279,14 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
   } finally { activeJournal?.stopHeartbeat(); }
 }
 
+function beginPreparation(run: Run, locked: boolean | undefined, replay: PreparationReplay | undefined, clock: Clock, journal?: UpdateJournalHandle): void {
+  if (locked && run.go.mode === "run") run.recoverable = true;
+  if (replay !== undefined) run.preparationReplay = { bootId: replay.facts.bootId };
+  startUpdatePhase(run, clock, "preparation", RUN_DEADLINE_MS, journal);
+  requireNoUnfinishedRestores(run.paths);
+  if (run.left(RUN_DEADLINE_MS) <= 0) throw new Refused("No preparation time left");
+}
+
 async function reopenPreparation(paths: Paths, digest: string, replay: PreparationReplay, receipt: Record<string, unknown>,
   clock: Clock, heartbeatMs?: number): Promise<ClaimOutcome> {
   try {
@@ -3277,6 +3296,24 @@ async function reopenPreparation(paths: Paths, digest: string, replay: Preparati
         !existsSync(join(paths.claims, digest)) || JSON.stringify(go) !== JSON.stringify(replay.facts.go)) throw new Refused("The claimed update cannot be verified");
     return { go, journal: await openUpdateJournal(paths, digest, started, go, receipt, clock, heartbeatMs, replay) };
   } catch (error) { return { error }; }
+}
+
+function readPreparationReplay(paths: Paths, digest: string, journal: RunJournal, facts: Record<string, unknown> | undefined, enabled: boolean): PreparationReplay | undefined {
+  if (!enabled || journal.direction !== "forward" || facts?.digest !== digest || facts.phaseUsedMs === undefined) return undefined;
+  const retired = join(paths.root, `go-${digest}.json`);
+  const bytes = readFileSync(existsSync(retired) ? retired : paths.go);
+  if (sha256(bytes) !== digest) throw new Refused("The saved go file belongs to another update");
+  return { journal, facts, bytes };
+}
+
+const canReplayPreparation = (held: boolean, continuation: unknown): boolean => !held && continuation !== undefined;
+function sweepInterruptedRehearsal(paths: Paths, receipt: Record<string, unknown>): void {
+  try { sweepRehearsals(paths); } catch (error) { receipt.rehearsalCleanupProblem = message(error); }
+}
+
+function preparationRefusal(paths: Paths, receipt: Record<string, unknown>, failure?: { cause: unknown }) {
+  sweepInterruptedRehearsal(paths, receipt);
+  return { outcome: "REFUSED" as const, reason: failure === undefined ? "The update broke off before it stopped Cairn" : message(failure.cause) };
 }
 
 
@@ -3537,16 +3574,9 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     const action = interruptedUpdateAction({ ended: false, word: word?.word, childAlive, usable: validIntent, switched, stopped });
     if (action === "wait") return undefined;
     if (action === "fail") throw new Error("The update journal or switch intent cannot be verified");
-    if (action === "refuse" && journal.direction === "forward" && !held &&
-        continuePreparation !== undefined && facts?.digest === digest && facts.phaseUsedMs !== undefined) {
-      const retired = join(paths.root, `go-${digest}.json`);
-      const bytes = readFileSync(existsSync(retired) ? retired : paths.go);
-      if (sha256(bytes) !== digest) throw new Refused("The saved go file belongs to another update");
-      return { journal, facts, bytes };
-    }
-    try { sweepRehearsals(paths); } catch (error) { receipt.rehearsalCleanupProblem = message(error); }
-    if (action === "refuse") return { outcome: "REFUSED", reason: failure === undefined
-      ? "The update broke off before it stopped Cairn" : message(failure.cause) };
+    if (action === "refuse") return readPreparationReplay(paths, digest, journal, facts, canReplayPreparation(held, continuePreparation))
+      ?? preparationRefusal(paths, receipt, failure);
+    sweepInterruptedRehearsal(paths, receipt);
     const configPath = win32.join(paths.profile, ".config", "cairn", "config.json");
     const stopList = readJson(stoppedFile(paths, digest));
     if (stopList.digest !== digest || typeof stopList.rollback !== "string" || !SHA.test(stopList.rollback)) throw new Error("The saved stop list cannot be verified");
@@ -3636,6 +3666,7 @@ export async function scheduledUpdate(paths: Paths, wake: boolean, io: DeployIo 
   try {
     await io.powershell(START_TASKS_SCRIPT, { CAIRN_RUNNER_START: TASK_NAME }, FACTS_READ_MS);
   } catch (error) {
+    console.error(`The normal update task could not start: ${message(error)}`);
     return await withRunLock(paths, async () => {
       if (await interruptedDigest(paths) !== digest || !existsSync(preparationWakePath(paths, digest))) return 0;
       const result = await recoverUpdate(paths, digest, io, { cause: error });
