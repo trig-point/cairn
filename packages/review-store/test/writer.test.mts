@@ -4032,17 +4032,20 @@ void test("a Muse reviewer added in Settings can record a typed refusal", (conte
 
 void test("setup counts an enabled Muse reviewer", () => {
   const at = "2026-12-28T00:00:00.000Z";
-  const setup = [{ ...reported(at, sol, "musewonder-1.0"), fullSeatIds: [sol, "musewonder-1.0"] }];
+  const setup = [{ ...reported(at, sol, "musewonder-1.0"), enabledOnly: true as const }];
   assert.equal(companiesNowOf(setup).state, "several");
   const result = counted([countRun("r1", [[sol, "SHIP"], ["musewonder-1.0", "SHIP"]])], { setUp: setup });
   assert.equal(result.size, "full");
-  assert.deepEqual(companiesNowOf([{ ...reported(at, sol), fullSeatIds: [sol, "musewonder-1.0"] }]),
+  assert.deepEqual(companiesNowOf([{ ...reported(at, sol), enabledOnly: true as const, reviewers: [
+    { seatId: sol, state: "set-up" }, { seatId: "musewonder-1.0", state: "not-set-up" },
+  ] }]),
     { state: "one", line: "Reduced: only Codex reviews." });
 });
 
 void test("setup does not require an off reviewer when two companies are set up", () => {
   const at = "2026-12-28T00:00:00.000Z";
-  const setup = [{ ...reported(at, sol, "sonnet", glm), fullSeatIds: [sol, "sonnet"] }];
+  const setup = [reported(at, sol, "sonnet", glm),
+    { ...reported("2026-12-28T01:00:00.000Z", sol, "sonnet"), enabledOnly: true as const }];
   const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]])], { setUp: setup });
   assert.equal(result.size, "full");
   assert.ok(!result.fullMissing?.some((reason) => reason.includes("glm")));
@@ -4058,8 +4061,8 @@ void test("a stored setup preserves the enabled full list for counting", (contex
   const { call } = storeCalls(context);
   const run = panelRun({
     seats: [panelSeat(sol, "VERDICT: SHIP", { askedModel: "gpt-6.2-sol" }),
-      panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "claude-sonnet-5-6" })],
-    setUp: [sol, "sonnet", glm].map((seatId) => ({ seatId, state: "set-up" })), fullSeatIds: [sol, "sonnet"],
+      panelSeat("musewonder-1.0", "VERDICT: SHIP", { askedModel: "muse-wonder-1.0" })],
+    setUp: [sol, "musewonder-1.0"].map((seatId) => ({ seatId, state: "set-up" })), enabledOnly: true,
   });
   assert.equal(call("review_run_record", run).status, "recorded");
   const result = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
@@ -4105,7 +4108,7 @@ void test("a stored run counts and shows a reviewer added in Settings", (context
   const added = "review.gateway.high.grok-4.8";
   const run = panelRun({ seats: [panelSeat(added, "VERDICT: SHIP", { askedModel: "grok-4.8", askedEffort: "high" }),
     panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "claude-sonnet-5-6", askedEffort: "high" })],
-  setUp: [added, "sonnet"].map((seatId) => ({ seatId, state: "set-up" })), fullSeatIds: [added, "sonnet"] });
+  setUp: [added, "sonnet"].map((seatId) => ({ seatId, state: "set-up" })), enabledOnly: true });
   assert.equal(call("review_run_record", run).status, "recorded");
   const read = call("review_run_read", { repository: "owner/repo", commit: "a".repeat(40) });
   const count = read.count as unknown as ReturnType<typeof countReview>;
@@ -4126,4 +4129,13 @@ void test("a stored review round returns settings and requested model evidence",
   const seat = rows.find((row) => row.seat === "sonnet") as unknown as Record<string, unknown>;
   assert.deepEqual([seat.modelSettings, seat.fastSeatIds, seat.askedModel, seat.askedEffort, seat.observedModel],
     [modelSettings, ["sonnet"], "claude-sonnet-5-6", "high", "claude-sonnet-5-6"]);
+});
+
+void test("the parser keeps a second reviewer optional when its effort changes", () => {
+  const at = "2026-12-28T00:00:00.000Z";
+  const opus = "review.claude.max.claude-opus-5-6";
+  const setup = [{ ...reported(at, sol, "sonnet", opus), enabledOnly: true as const }];
+  const result = counted([countRun("r1", [[sol, "SHIP"], ["sonnet", "SHIP"]])], { setUp: setup });
+  assert.equal(result.size, "full");
+  assert.ok(!result.fullMissing?.some((reason) => reason.includes("opus")));
 });

@@ -117,12 +117,12 @@ const reviewerNames: Readonly<Record<string, string>> = {
   [museReviewSeatId]: "muse", [museEmberReviewSeatId]: "muse-ember",
 };
 
-type LegacyGroup = Readonly<{ name: string; provider: ReviewModelProvider; company: ReviewCompany; commit?: readonly string[]; folder?: readonly string[] }>;
+type LegacyGroup = Readonly<{ name: string; provider: ReviewModelProvider; company: ReviewCompany; whenAlone?: true; commit?: readonly string[]; folder?: readonly string[] }>;
 const legacyReviewers: readonly LegacyGroup[] = [
   { name: "codex", provider: "codex", company: "openai", commit: ["codex", "codex-exec-review", "codex-gpt-6.0-astra", "codex-gpt-6.1-sol"] },
   { name: "gemini-neon", provider: "gemini", company: "google", folder: ["gemini", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"] },
   { name: "gemini-hydrogen", provider: "gemini", company: "google", commit: ["gemini-4-hydrogen"] },
-  { name: GEMINI_HELIUM_MODEL, provider: "gemini", company: "google", commit: GEMINI_HELIUM_MODELS },
+  { name: GEMINI_HELIUM_MODEL, provider: "gemini", company: "google", whenAlone: true, commit: GEMINI_HELIUM_MODELS },
   { name: "glm", provider: "gateway", company: "zhipu", folder: ["glm", "glm-5.3", "glm-5.4", "glm-5.3-onprem"] },
   { name: "deepseek", provider: "gateway", company: "deepseek", folder: ["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731"] },
   { name: "kimi", provider: "gateway", company: "moonshot", folder: ["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot"] },
@@ -138,7 +138,7 @@ export type ParsedReviewSeat = Readonly<{
   kind: "reviewer"; family: ReviewListFamily; provider: ReviewModelProvider; model: string; effort: string;
   company: ReviewCompany | undefined; name: string; readsFolder: boolean; whenAlone: boolean; pool: ReviewPool | null;
 }> | Readonly<{ kind: "legacy"; provider: ReviewModelProvider; model: null; effort: null; company: ReviewCompany;
-  name: string; readsFolder: boolean }> | Readonly<{ kind: "conventions"; provider: "claude"; company: "anthropic"; name: "conventions" }>;
+  name: string; readsFolder: boolean; whenAlone: boolean }> | Readonly<{ kind: "conventions"; provider: "claude"; company: "anthropic"; name: "conventions" }>;
 
 export function parseReviewSeatId(id: string): ParsedReviewSeat | undefined {
   if (id === "conventions") return { kind: "conventions", provider: "claude", company: "anthropic", name: "conventions" };
@@ -155,7 +155,8 @@ export function parseReviewSeatId(id: string): ParsedReviewSeat | undefined {
   for (const legacy of legacyReviewers) {
     const readsFolder = legacy.folder?.includes(id) === true;
     if (readsFolder || legacy.commit?.includes(id) === true || legacy.name === id) {
-      return { kind: "legacy", provider: legacy.provider, model: null, effort: null, company: legacy.company, name: legacy.name, readsFolder };
+      return { kind: "legacy", provider: legacy.provider, model: null, effort: null, company: legacy.company,
+        name: legacy.name, readsFolder, whenAlone: legacy.whenAlone === true };
     }
   }
   const namedPin = Object.entries(reviewerNames).find(([, name]) => name === id);
@@ -267,9 +268,11 @@ export const reviewModelSettingsSchema = z.strictObject({
 
 const savedRevision = z.string().regex(/^[a-f0-9]{64}$/u);
 const revision = z.union([z.literal(REVIEW_MODEL_SETTINGS_UNSET), savedRevision]);
-export const reviewSettingsUsedSchema = z.strictObject({
-  source: z.enum(["host", "saved-copy", "default"]), revision, readAt: z.iso.datetime({ offset: true }),
-});
+export const reviewSettingsUsedSchema = z.discriminatedUnion("source", [
+  z.strictObject({ source: z.literal("host"), revision: savedRevision, readAt: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ source: z.literal("saved-copy"), revision, readAt: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ source: z.literal("default"), revision: z.literal(REVIEW_MODEL_SETTINGS_UNSET), readAt: z.iso.datetime({ offset: true }) }),
+]);
 export type ReviewSettingsUsed = z.infer<typeof reviewSettingsUsedSchema>;
 const saved = z.strictObject({ document: reviewModelSettingsSchema.nullable(), savedBy: z.string(), savedAt: z.iso.datetime() });
 const previous = saved.nullable();

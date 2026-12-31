@@ -162,3 +162,15 @@ void test("the retired paid Gemini reviewer remains readable but cannot be enabl
   assert.equal(reviewModelSettingsSchema.safeParse({ ...defaults, full: [...full, paid] }).success, false);
   assert.ok(contract.parseReviewSeatId("gemini-4-neon"));
 });
+
+void test("review settings provenance keeps each source's revision", () => {
+  const readAt = "2026-12-31T12:00:00.000Z";
+  const revision = "a".repeat(64);
+  const parse = contract.reviewSettingsUsedSchema.safeParse;
+  assert.equal(parse({ source: "host", revision, readAt }).success, true);
+  assert.equal(parse({ source: "saved-copy", revision: "unset", readAt }).success, true);
+  assert.equal(parse({ source: "default", revision: "unset", readAt }).success, true);
+  assert.equal(parse({ source: "host", revision: "unset", readAt }).success, false);
+  assert.equal(parse({ source: "default", revision, readAt }).success, false);
+  assert.equal(parse({ source: "host", revision }).success, false);
+});

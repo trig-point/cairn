@@ -18,13 +18,12 @@ function knownSeat(id: string) {
   const parsed = parseReviewSeatId(id);
   if (parsed === undefined || parsed.company === undefined) return undefined;
   return { name: parsed.name, company: parsed.company, aside: parsed.kind === "conventions",
+    whenAlone: parsed.kind !== "conventions" && parsed.whenAlone,
     key: parsed.kind === "reviewer" && parsed.name === id && id.startsWith(`${parsed.family}.`)
       ? JSON.stringify([parsed.provider, parsed.model]) : parsed.name,
     readsFolder: parsed.kind !== "conventions" && parsed.readsFolder };
 }
 const reviewerOf = (id: string) => knownSeat(id)?.name;
-const soloVoters = new Set(reviewPanelRoster.filter((seat) => seat.whenAlone)
-  .flatMap(({ id }) => id === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : reviewerOf(id) ?? []));
 
 type CountKey = Readonly<{ machine: string; runId: string }>;
 export type CountRun = CountKey & Readonly<{
@@ -35,7 +34,7 @@ export type CountRun = CountKey & Readonly<{
 type DeclinedHold = CountKey & Readonly<{ reviewer: string; reason: string }>;
 /** A recorded round that is not replaced, and the runs it names. */
 export type CountRound = Readonly<{ runs: readonly CountKey[]; declinedHolds: readonly DeclinedHold[]; findings: FindingMarks | null }>;
-export type CountSetUp = Readonly<{ machine: string; at: string; receivedAt: string; fullSeatIds?: readonly string[];
+export type CountSetUp = Readonly<{ machine: string; at: string; receivedAt: string; enabledOnly?: true;
   reviewers: readonly Readonly<{ seatId: string; state: "set-up" | "not-set-up" | "unknown" }>[] }>;
 export type CountInput = Readonly<{
   runs: readonly CountRun[];
@@ -124,26 +123,26 @@ function newestAnswers(reports: readonly CountSetUp[]) {
   const recent = [...reports]
     .sort((left, right) => Date.parse(left.at) - Date.parse(right.at) || Date.parse(left.receivedAt) - Date.parse(right.receivedAt));
   const latest = new Map(recent.map((report) => [report.machine, report]));
-  const newest = new Map<string, { key: string; reviewer: string; company: ReviewCompany; setUp: boolean }>();
+  const newest = new Map<string, { key: string; reviewer: string; company: ReviewCompany; whenAlone: boolean; setUp: boolean }>();
   for (const report of latest.values()) {
     // One reviewer can be reached in more than one way, and any way that is set up will do.
-    const answers = new Map<string, { key: string; reviewer: string; company: ReviewCompany; setUp: boolean }>();
-    const enabled = report.fullSeatIds === undefined ? undefined : new Set(report.fullSeatIds.flatMap((id) => knownSeat(id)?.key ?? []));
+    const answers = new Map<string, { key: string; reviewer: string; company: ReviewCompany; whenAlone: boolean; setUp: boolean }>();
     for (const { seatId, state } of report.reviewers) {
       const known = knownSeat(seatId);
-      if (!known || known.aside || state === "unknown" || (enabled === undefined ? optInReviewSeatIds.has(seatId) : !enabled.has(known.key))) continue;
-      answers.set(known.key, { key: known.key, reviewer: known.name, company: known.company,
+      if (!known || known.aside || state === "unknown" || (report.enabledOnly !== true && optInReviewSeatIds.has(seatId))) continue;
+      answers.set(known.key, { key: known.key, reviewer: known.name, company: known.company, whenAlone: known.whenAlone,
         setUp: state === "set-up" || answers.get(known.key)?.setUp === true });
     }
     for (const [name, answer] of answers) newest.set(JSON.stringify([report.machine, name]), answer);
   }
   const eligible = [...newest.values()].filter((answer) => answer.setUp);
   const companies = new Set(eligible.map(({ company }) => company));
-  const configured = [...latest.values()].flatMap(({ fullSeatIds }) => fullSeatIds === undefined ? [] : [fullSeatIds]);
-  const enabled = configured.length === 0 ? undefined : new Set(configured.flatMap((ids) => ids.flatMap((id) => knownSeat(id)?.key ?? [])));
+  const configured = [...latest.values()].filter((report) => report.enabledOnly === true);
+  const enabled = configured.length === 0 ? undefined : new Set(configured.flatMap(({ reviewers }) =>
+    reviewers.flatMap(({ seatId }) => knownSeat(seatId)?.key ?? [])));
   return { reported: newest.size > 0, companies, latest: [...latest.values()],
     enabled,
-    reviewers: new Map(eligible.filter(({ reviewer }) => companies.size === 1 || !soloVoters.has(reviewer)).map(({ key, reviewer }) => [key, reviewer])) };
+    reviewers: new Map(eligible.filter(({ whenAlone }) => companies.size === 1 || !whenAlone).map(({ key, reviewer }) => [key, reviewer])) };
 }
 
 function companiesSetUp({ setUp, at }: CountInput) {
@@ -167,14 +166,14 @@ export function companiesNowOf(reports: readonly CountSetUp[], offered?: readonl
   if (!reported) return { state: "unknown" };
   // A computer that could not tell for any reviewer may be the one with the second company.
   const told = new Set(latest.filter((report) => report.reviewers.some(({ seatId, state }) => state !== "unknown" && knownSeat(seatId) !== undefined
-    && (report.fullSeatIds === undefined ? !optInReviewSeatIds.has(seatId) : report.fullSeatIds.some((id) => sameReviewer(id, seatId)))))
+    && (report.enabledOnly === true || !optInReviewSeatIds.has(seatId))))
     .map((report) => report.machine));
   if (companies.size < 2 && latest.some((report) => report.reviewers.length > 0 && !told.has(report.machine))) return { state: "unknown" };
   const [only, ...rest] = companies;
   if (only === undefined) return { state: "none" };
-  const configured = latest.flatMap(({ fullSeatIds }) => fullSeatIds === undefined ? [] : [fullSeatIds]);
-  const available = configured.length === 0 ? offeredCompanies() : [...new Set(configured.flatMap((ids) =>
-    ids.flatMap((id) => knownSeat(id)?.company ?? [])))];
+  const configured = latest.filter((report) => report.enabledOnly === true);
+  const available = configured.length === 0 ? offeredCompanies() : [...new Set(configured.flatMap(({ reviewers }) =>
+    reviewers.flatMap(({ seatId }) => knownSeat(seatId)?.company ?? [])))];
   return rest.length ? { state: "several" }
     : { state: "one", line: oneCompanyLine(only, offered ?? available) };
 }
