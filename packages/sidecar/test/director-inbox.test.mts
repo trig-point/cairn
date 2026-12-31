@@ -208,7 +208,7 @@ void test("host notice delivery honors receipts and director-first routing", { t
     wanted: () => { calls.push("wanted"); return true; },
     beforeDispatch: () => { calls.push("beforeDispatch"); },
     written: () => { calls.push("written"); },
-    settled: (outcome: string) => { calls.push(outcome); },
+    settled: (outcome: string) => { calls.push(`settled:${outcome}`); },
   };
   for (const text of ["lane-finished", "lane-auto-close", "startup-asks", "api-error"]) {
     assert.equal(routes.notice(orchestrator, text, receipts), true);
@@ -217,7 +217,7 @@ void test("host notice delivery honors receipts and director-first routing", { t
   assert.equal(routes.notice(target(member, "session-director"), "director keel copy", receipts, "orchestrators"), true);
   assert.equal(routes.notice(target(member, "session-other"), "ordinary lane", receipts), false);
   assert.equal(routes.notice(orchestrator, "withdrawn", { ...receipts, wanted: () => false }), true);
-  assert.deepEqual(calls, [...Array.from({ length: 6 }, () => ["wanted", "beforeDispatch", "written", "written"]).flat(), "not-written"]);
+  assert.deepEqual(calls, [...Array.from({ length: 6 }, () => ["wanted", "beforeDispatch", "written", "settled:written"]).flat(), "settled:not-written"]);
   for (const [box, texts] of [["lanes", ["lane-finished", "lane-auto-close", "startup-asks", "api-error"]], ["orchestrators", ["crew keel"]]] as const) {
     const opened = rig.hostInbox().openEntries({ ref: sender }, box);
     assert.equal(opened.kind, "open");

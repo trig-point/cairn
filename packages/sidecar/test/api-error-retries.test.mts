@@ -135,7 +135,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     stored: () => {
       const result = inbox.hostInbox.openEntries(owner, "lanes");
       assert.equal(result.kind, "open");
-      return result.entries.map(item => item.entry.text);
+      return result.entries.flatMap(item => item.store === "orchestrator" ? [item.entry.text] : []);
     },
     view: () => feed.getRoster().find(frame => frame.nodeId === node)?.message.apiErrorRetry,
     replay() {
@@ -942,7 +942,7 @@ void test("recovery withdraws the pending API-error inbox notice after restart",
   const rig = await fixture(context, { storeNotices: true });
   await rig.ends("failed", { curable: false });
   assert.equal(rig.stored().length, 1);
-  assert.match(rig.stored()[0]!, /stopped on an API error/u);
+  assert.match(rig.stored()[0] ?? "", /stopped on an API error/u);
   rig.restart();
   await rig.ends("clean", { clean: true });
   assert.deepEqual(rig.stored(), []);
