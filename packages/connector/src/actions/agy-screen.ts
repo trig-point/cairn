@@ -45,10 +45,10 @@ export const AGENT_MENU_MARKERS = [
 ];
 export const QUEUED_MESSAGES_TEXT = "Press up to edit queued messages";
 export const GEMINI_TURN_FOOTER = new RegExp("^(?:esc to cancel|" + QUEUED_MESSAGES_TEXT + ")\\s{2,}\\S", "u");
-export const MAX_GEMINI_TASK_ROWS = 8;
-export const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] (?=\S)/u;
+const MAX_GEMINI_TASK_ROWS = 8;
+const GEMINI_TASK_ROW = /^● \[(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d\] (?=\S)/u;
 const QUEUED_ROW = /^▸\s/u;
-export function geminiActivity(rows: readonly string[], upperRuleIndex: number) {
+function geminiActivity(rows: readonly string[], upperRuleIndex: number) {
   let hasQueuedRow = false;
   const last = rows.slice(0, upperRuleIndex).findLast((row) => {
     if (!QUEUED_ROW.test(row)) return row !== "";
@@ -59,9 +59,11 @@ export function geminiActivity(rows: readonly string[], upperRuleIndex: number) 
     hasQueuedRow, hasTaskRow: last !== undefined && GEMINI_TASK_ROW.test(last) };
 }
 
-export function isGeminiTurnFooter(footer: string): boolean {
+function isGeminiTurnFooter(footer: string): boolean {
   return GEMINI_TURN_FOOTER.test(footer);
 }
+const TASK_COUNT_SUFFIX = /(?:^| · )(\d+) task(?:s|\(s\))?(?:$|(?= · ))/u;
+const MODEL_EFFORT_FOOTER = /^Gemini \d+(?:\.\d+)*(?: [A-Za-z][A-Za-z0-9-]*)+ · (?:none|low|medium|high|xhigh|max)$/u;
 export function classifyAgyFooter(rows: readonly string[]): AgyFooter {
   const nonempty = rows.filter(row => row.trim() !== "");
   const footer = nonempty.at(-1)?.trim();
@@ -72,8 +74,10 @@ export function classifyAgyFooter(rows: readonly string[]): AgyFooter {
     && nonempty.at(-2)?.trim() === "↑/↓ Navigate · enter Select · tab Complete"
     && commands.every(row => /^(?:> |\s{2})\/\S/u.test(row))) return { kind: "slash-menu", selectedRow };
   if (isGeminiTurnFooter(footer)) return { kind: footer.startsWith(QUEUED_MESSAGES_TEXT) ? "turn-queued" : "turn-cancel" };
-  if (/^\? for shortcuts\s{2,}\S/u.test(footer)) return { kind: "idle" };
-  return { kind: /^Gemini\s+\S.*\s·\s\S/u.test(footer) ? "model-only" : "other" };
+  if (/^\? for shortcuts\s+\S/u.test(footer)) return { kind: "idle" };
+  const count = TASK_COUNT_SUFFIX.exec(footer);
+  const model = count === null ? footer : footer.slice(0, count.index);
+  return { kind: MODEL_EFFORT_FOOTER.test(model) ? "model-only" : "other" };
 }
 
 const CLIP = /…|(?<![./])\.{3}(?=\s|$)/u;
@@ -97,18 +101,22 @@ function parseTaskRow(row: string): AgyTaskRow {
   return { kind: "running", label, commandClipped: false };
 }
 
-function parseTaskStrip(taskRows: readonly string[], footerRows: readonly string[], hasStripRule: boolean, validBorders: boolean): AgyTaskStrip {
-  const footer = footerRows.at(-1)?.trim() ?? "";
-  const count = /(?:^| · )(\d+) task(?:s|\(s\))?(?: · |$)/u.exec(footer);
-  const footerClipped = CLIP.test(footer) || (count === null && / · \d+ (?:ta|tas|task\(|task\(s)$/u.test(footer));
+function parseTaskStrip(taskRows: readonly string[], footerText: string, footer: AgyFooter, hasStripRule: boolean, validBorders: boolean): AgyTaskStrip {
+  const count = TASK_COUNT_SUFFIX.exec(footerText);
+  const footerClipped = CLIP.test(footerText)
+    || (count === null && / · \d+ (?:ta|tas|task\(|task\(s)$/u.test(footerText));
   const declaredCount = count === null ? undefined : Number(count[1]);
-  const invalid = !validBorders || (!hasStripRule && taskRows.length > 0) || (!footerClipped && taskRows.some(row => !GEMINI_TASK_ROW.test(row.trim())));
+  const taskHint = count === null ? "" : footerText.slice(count.index + count[0].length);
+  const validTaskFooter = count !== null && (taskHint === "" || taskHint === " · /tasks")
+    && footer.kind !== "other";
+  const invalid = !validBorders || (!hasStripRule && taskRows.length > 0)
+    || taskRows.some(row => !GEMINI_TASK_ROW.test(row.trim()));
   const rows = footerClipped || invalid ? [] : taskRows.map(parseTaskRow);
   let status: AgyTaskStrip["status"] = rows.length > 0 ? "passive" : "none";
   if (invalid) status = "invalid";
-  else if (footerClipped || rows.some(row => row.kind === "unclear")) status = "unclear";
+  else if (footerClipped || ((hasStripRule || count !== null) && !validTaskFooter)) status = "unclear";
   else if (rows.some(row => row.kind === "running")) status = "running";
-  else if ((declaredCount ?? (hasStripRule ? -1 : 0)) !== rows.length) status = "unclear";
+  else if (rows.some(row => row.kind === "unclear") || (declaredCount ?? 0) !== rows.length) status = "unclear";
   return { rows, declaredCount, footerClipped, hasStripRule, status };
 }
 
@@ -218,7 +226,7 @@ export function parseAgyScreen(screen: string): AgyScreen {
     if (stripRule !== undefined && taskRows.length === 0) return { kind: "unclear", reason: "empty-task-strip" };
     const borderWidth = lines[lower]!.trimEnd().length;
     const bordersEqual = lines[upper]!.trimEnd().length === borderWidth;
-    const taskStrip = parseTaskStrip(taskRows, footerRows, stripRule !== undefined,
+    const taskStrip = parseTaskStrip(taskRows, footerRows.at(-1)?.trim() ?? "", footer, stripRule !== undefined,
       bordersEqual && (stripRule === undefined || lines[stripRule]!.trimEnd().length === borderWidth));
     const box = { borderWidth, bordersEqual, footer, activity: readActivity(raw, lines, upper), taskStrip };
     const rows = content.map((row, index) => (index === 0 ? row.replace(/^ ?>[ \u00a0]?/u, "") : row.replace(/^ {2}/u, "")).trimEnd());

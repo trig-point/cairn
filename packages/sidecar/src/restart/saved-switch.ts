@@ -1,3 +1,4 @@
+import { parseAgyScreen } from "@cairn/connector";
 import type { AgentPermissionMode, AgentRole } from "@cairn/contract";
 import type { AgentSwitch, AgentSwitchActionPayload, ManagedRoute, ModelPair, RawAgentSnapshot } from "@cairn/contract/fleet";
 
@@ -261,8 +262,10 @@ async function emptyBox({ deps, request, target, progress }: Run): Promise<boole
   const screen = await deps.port.readScreen(request.nodeId, target.paneId);
   if (screen.kind !== "read") return stopped("screen-unread", screen.reason);
   // A working agy shows its empty box over another footer.
-  return recognizeEmptyPrompt(screen.text, request.kind)
-    || (!progress.sent && ((request.kind === "gemini" && recognizeGeminiWorkingEmptyPrompt(screen.text))
+  const gemini = request.kind === "gemini" ? parseAgyScreen(screen.text) : undefined;
+  if (progress.sent && gemini !== undefined && geminiTaskStripShowing(gemini)) return false;
+  return recognizeEmptyPrompt(screen.text, request.kind, gemini)
+    || (!progress.sent && ((gemini !== undefined && recognizeGeminiWorkingEmptyPrompt(gemini))
       || (request.kind === "muse" && recognizeMuseWorkingEmptyPrompt(screen.text))));
 }
 
@@ -360,7 +363,8 @@ async function screenRest(run: Run): Promise<Stopped | "ready" | undefined> {
   const { deps, request, target } = run;
   const screen = await deps.port.readScreen(request.nodeId, target.paneId);
   if (screen.kind !== "read") return stopped("screen-unread", screen.reason);
-  const quiet = recognizeEmptyPrompt(screen.text, run.request.kind) && (run.request.kind !== "gemini" || !geminiTaskStripShowing(screen.text));
+  const gemini = request.kind === "gemini" ? parseAgyScreen(screen.text) : undefined;
+  const quiet = recognizeEmptyPrompt(screen.text, request.kind, gemini) && (gemini === undefined || !geminiTaskStripShowing(gemini));
   if (!quiet) return await sendWrapUp(run);
   return run.events.settled() ? "ready" : undefined;
 }
