@@ -258,7 +258,7 @@ function StopButton({ move, stopping, approving }: {
 }
 
 export function MoveScreen(): React.JSX.Element {
-  const auth = useOptionalAuth();
+  const local = useOptionalAuth()?.hostMode === "local";
   const queryClient = useQueryClient();
   const { data: view, error } = useQuery({
     queryKey: moveKeys.view(),
@@ -289,7 +289,7 @@ export function MoveScreen(): React.JSX.Element {
   return (
     <main className="mx-auto grid w-full max-w-[26rem] content-start gap-4 px-4 py-6 text-step-1" data-titlebar-screen="">
       <h1>{screenTitle(view)}</h1>
-      {auth?.hostMode === "local" ? <NeedsWebAddress /> : null}
+      {local && <NeedsWebAddress />}
       {plan === undefined ? null : (
         <p className="m-0 flex flex-wrap items-center gap-x-3 text-step-2 font-semibold break-words">
           <span className="min-w-0">{plan.from.name}</span><span aria-hidden className="text-ink-2">→</span><span className="sr-only">to</span><span className="min-w-0">{plan.to.name}</span>
@@ -310,7 +310,7 @@ export function MoveScreen(): React.JSX.Element {
           : plan === undefined ? null : <Plan plan={plan} />}
       {view?.kind !== "ready" || error !== null ? null : (
         <div className="grid gap-3 pt-2">
-          {auth?.hostMode === "local" ? null : <Lever key={`${view.digest}-${String(attempt)}`} label={words[view.plan.role].pull} sending={sending || stopping.sending || stopping.accepted} onPulled={() => { void give(view.digest); }} />}
+          {!local && <Lever key={`${view.digest}-${String(attempt)}`} label={words[view.plan.role].pull} sending={sending || stopping.sending || stopping.accepted} onPulled={() => { void give(view.digest); }} />}
           <a href="/" className="grid min-h-11 place-items-center text-ink-2">Not now</a>
         </div>
       )}
