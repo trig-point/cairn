@@ -99,9 +99,15 @@ export function createPaidCodexServer(upstreamPort: number, readKey: () => strin
       body = checkedBody(raw, `${PAID_KEY_PREFIX}${name}/`);
       if (body === undefined) return refuse(incoming, response, 403, `Only ${PAID_KEY_PREFIX}${name}/ models run on this key`);
     }
-    const headers: OutgoingHttpHeaders = Object.fromEntries(Object.entries(incoming.headers).filter(([header]) => !DROPPED.has(header)));
-    Object.assign(headers, { authorization: `Bearer ${key}`, connection: "close" },
-      body === undefined ? {} : { "content-length": Buffer.byteLength(body) });
+    const connection = incoming.headers.connection?.toLowerCase().split(",").map(token => token.trim()) ?? [];
+    const headers: OutgoingHttpHeaders = { authorization: `Bearer ${key}`, connection: "close" };
+    for (const name of ["content-type", "accept", "openai-beta", "chatgpt-account-id", "originator", "session_id",
+      "session-id", "thread-id", "user-agent", "x-openai-client-user-agent", "x-client-request-id", "x-codex-turn-metadata",
+      "x-codex-turn-state", "x-codex-window-id", "x-codex-parent-thread-id", "x-codex-installation-id", "x-codex-routing-hint",
+      "x-codex-exclude", "x-codex-beta-features", "x-openai-subagent", "x-openai-memgen-request", "version"]) {
+      if (!connection.includes(name) && incoming.headers[name] !== undefined) headers[name] = incoming.headers[name];
+    }
+    if (body !== undefined) headers["content-length"] = Buffer.byteLength(body);
     const upstream = request({ hostname: "127.0.0.1", port: upstreamPort, method: incoming.method, path, headers, agent: false });
     response.once("close", () => { if (!response.writableFinished) upstream.destroy(); });
     const reply = await new Promise<IncomingMessage>((resolve, reject) => {

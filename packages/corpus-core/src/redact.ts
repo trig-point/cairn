@@ -40,7 +40,7 @@ const PINNED_ASSIGNMENT_VALUE = /\s*['"]?[A-Za-z0-9./+_=-]{16,}/;
 
 const PINNED_READ_OVERRIDES = new Map([
 	["OpenAI API key", /\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_.-]{20,}\b/],
-	["PEM private key block", /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY-----)[\s\S]*?(?:\r?\n-----END \1|$)/],
+	["PEM private key block", /-----BEGIN ((?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----)[\s\S]*?(?:\r?\n-----END \1|$)/],
 	["credential assignment", new RegExp(`${CREDENTIAL_NAME.source}[a-z0-9_-]*\\s*[:=]${PINNED_ASSIGNMENT_VALUE.source}['"]?`, "i")],
 ]);
 

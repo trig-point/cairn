@@ -100,7 +100,7 @@ const canChange = ({ result, reason }: ReceiptCheck) => result === "not-checked"
 
 /** Reads again each result that can still change, and gives back the entries. A source that is gone leaves the result. */
 export function recheckReceipts(options: ReceiptCheckOptions): ReturnType<typeof readDesignDecisionsInForce> {
-  const read = () => readDesignDecisionsInForce(options.database, options.onError);
+  const read = () => readDesignDecisionsInForce(options.database, options.onError, "written");
   const inForce = read();
   if (inForce.kind === "unreadable") return inForce;
   // A result that cannot be saved must not stop the entries from being read.

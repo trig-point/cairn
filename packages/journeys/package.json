@@ -20,7 +20,7 @@
     "typecheck:direct": "tsc --project tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@actions/artifact": "2.3.2",
+    "@actions/artifact": "6.3.1",
     "@cairn/cli": "workspace:*",
     "@cairn/connector": "workspace:*",
     "@cairn/contract": "workspace:*",
@@ -31,7 +31,7 @@
     "@cairn/web": "workspace:*",
     "jose": "6.2.12",
     "smol-toml": "1.9.1",
-    "ws": "8.21.3"
+    "ws": "8.23.4"
   },
   "devDependencies": { "@copilotkit/aimock": "1.47.0", "@playwright/test": "1.61.0", "@types/ws": "8.18.1", "playwright": "1.61.0", "vite": "8.2.2" }
 }

@@ -9,6 +9,10 @@ import {
 } from "@cairn/contract";
 import { readMusePrompt } from "@cairn/contract/fleet";
 
+import { AGENT_MENU_MARKERS, MAX_ACTIVE_LINES_WITHOUT_COMPOSER, QUEUED_MESSAGES_TEXT, RULE_PATTERN,
+  matchAgyDraft, parseAgyScreen, type AgyScreen } from "./agy-screen.ts";
+export { GEMINI_TURN_FOOTER, QUEUED_MESSAGES_TEXT } from "./agy-screen.ts";
+
 /** The image prompt the connector typed: the operator's text and the paths it appended. */
 export type ClaudeImagePrompt = Readonly<{
   text: string;
@@ -32,7 +36,6 @@ export type PromptBaseline = Readonly<{
  */
 export type PromptScreenReading = "held" | "submitted" | "unclear";
 
-const RULE_PATTERN = /^─{10,}\s*$/u;
 /** The upper rule may carry one label: the effort badge or the name given to the session. */
 const UPPER_RULE_PATTERN = /^─{10,}(?: (?:[■-◿] (?:low|medium|high|xhigh|max) · \/effort|(?![^─]*· \/effort)[^─]+) ─+)?\s*$/u;
 // Claude Code 2.1.293 puts a no-break space after the composer's marker and a plain space after a
@@ -47,28 +50,11 @@ const RESULT_MARKER = /^\s*⎿/u;
 const MENU_MARKERS = [/^\s+❯/u, NUMBERED_OPTION, /Esc to cancel/u, /Enter to select/u, /Do you want to proceed\?/u];
 /** Claude Code writes some of these hints in lower case. */
 const CLAUDE_MENU_MARKERS = MENU_MARKERS.map((marker) => new RegExp(marker.source, "iu"));
-/** Codex and agy show lowercase `esc` while working, so menu matching stays narrower there. */
-const AGENT_MENU_MARKERS = [
-  /^\s*[›❯>]\s*\d+\.\s/u,
-  /Do you want to proceed\?/iu,
-  /Run this command\?/u,
-  /Requesting permission for:/u,
-  /Would you like to run/u,
-  /Press enter to confirm/iu,
-  /enter select\s*·\s*esc back/iu,
-  /↑\/↓ Navigate/u,
-  /Do you trust the contents/u,
-  /Select login method:/u,
-  /Enter to select/u,
-  /Esc to cancel/u,
-];
 const LIST_ITEM_ABOVE_COMPOSER = /^\s{2,}(?:[+*◇]\s|\/\S)/u;
 const MAX_LIST_LINES_ABOVE_COMPOSER = 12;
 /** Claude counts pastes up in one session, so only the first one can be the first brief. */
 const PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #1 \+(\d+) lines?\]$/u;
 const ANY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+(?: \+(\d+) lines?)?\]$/u;
-const AGY_PASTED_TEXT_PLACEHOLDER = /^\[Pasted text #\d+ (\d+) chars\]$/u;
-const AGY_PASTED_LINES_PLACEHOLDER = /^\[Pasted text #\d+ \+(\d+) lines?\]$/u;
 const IMAGE_TOKEN = /\[Image#(\d+)\]/gu;
 const ATTACHMENT_LINE = withoutWhitespace(ATTACHMENT_LINE_PREFIX);
 
@@ -107,9 +93,6 @@ export function imageDraftNumbers(screen: string, baseline: PromptBaseline, prev
 /** ready: a Claude Code composer is on screen and no menu is. menu: a menu marker is. unconfirmed: neither. */
 export type ComposerReading = "ready" | "menu" | "unconfirmed";
 
-/** A permission prompt or question replaces the composer, so with none on screen only the bottom lines can be the menu. */
-const MAX_ACTIVE_LINES_WITHOUT_COMPOSER = 24;
-
 /**
  * Reads only the active input area: the composer, what sits below it, and the list block directly
  * above it. Menu words in the conversation history never count. Any other kind's pane keeps the exact
@@ -145,7 +128,6 @@ export function readBackgroundWorkQuestion(screen: string): "marked" | "open" | 
   return question.some((line) => /^\s*❯\s*1\.\s*Exit and stop tasks\s*$/u.test(line)) ? "marked" : "open";
 }
 
-export const QUEUED_MESSAGES_TEXT = "Press up to edit queued messages";
 const QUEUED_MESSAGES = new RegExp(`^${QUEUED_MESSAGES_TEXT}$`, "u");
 /** A running turn shows its spinner above the composer or "esc to interrupt" below it. */
 const TURN_SPINNER = /^[·✢✳✶✻✽*]\s+\S.*…/u;
@@ -171,54 +153,26 @@ export function readClaudeStopScreen(screen: string): "approval" | "question" | 
   return turnWorking(lines, composer) ? "working" : "unclear";
 }
 
-export const GEMINI_TURN_FOOTER = /^(?:esc to cancel|Press up to edit queued messages)\s{2,}\S/u;
-const GEMINI_SPINNER_ACTIVITY = /^[\u2801-\u28FF]+\s+\S/u;
-const GEMINI_QUEUED_ROW = /^▸\s/u;
-/** One row of agy's task strip. */
-export const MAX_GEMINI_TASK_ROWS = 8;
-export const GEMINI_TASK_ROW = /^● \[\d{2}:\d{2}:\d{2}\] (?=\S)/u;
-
-/** What stands above agy's input box, from rows without styling. */
-export function geminiActivity(rows: readonly string[], upperRuleIndex: number) {
-  let hasQueuedRow = false;
-  const activity = rows.slice(0, upperRuleIndex).findLast((text) => {
-    if (GEMINI_QUEUED_ROW.test(text)) {
-      hasQueuedRow = true;
-      return false;
-    }
-    return text !== "";
-  });
-  return {
-    hasSpinner: activity !== undefined && GEMINI_SPINNER_ACTIVITY.test(activity),
-    hasQueuedRow,
-    hasTaskRow: activity !== undefined && GEMINI_TASK_ROW.test(activity),
-  };
-}
-
-export function isGeminiTurnFooter(footer: string): boolean {
-  return GEMINI_TURN_FOOTER.test(footer);
-}
-
-/** Screen rows without styling, their leading spaces kept: agy's task strip is found by them. */
 function plainRows(screen: string): readonly string[] | undefined {
   const styled = screenLines(screen).map((line) => styledCharacters(line));
   if (styled.includes(undefined)) return undefined;
   return styled.map((characters) => characters!.map(({ character }) => character).join("").trimEnd());
 }
 
+
 /** The look before agy is ended: its box and any running turn, from one reading. Without a box it is never ready. */
 export function readGeminiSwitchScreen(screen: string): "ready" | "busy" | "draft" | "question" | "unclear" {
-  const { state } = readDeliveryScreen("gemini", screen);
-  if (state !== "empty") return state === "blocked" ? "question" : state;
-  const rows = plainRows(screen);
-  const box = rows === undefined ? undefined : lowestAgentBox(rows, "gemini");
-  if (rows === undefined || box === undefined) return "unclear";
-  const trimmed = rows.map((row) => row.trim());
-  const { hasSpinner, hasQueuedRow } = geminiActivity(trimmed, box.topRuleIndex);
-  return hasSpinner || hasQueuedRow || isGeminiTurnFooter(trimmed.findLast((row) => row !== "") ?? "") ? "busy" : "ready";
+  return geminiSwitchReading(parseAgyScreen(screen));
 }
 
-const GEMINI_STRIP_ROW = /^\s{2,}●\s/u;
+function geminiSwitchReading(screen: AgyScreen): ReturnType<typeof readGeminiSwitchScreen> {
+  if (screen.kind === "blocked") return "question";
+  if (screen.kind !== "empty") return screen.kind;
+  if (screen.footer.kind === "slash-menu") return "question";
+  if (screen.activity.status === "unclear") return "unclear";
+  return screen.activity.hasSpinner || screen.activity.hasQueuedRow
+    || screen.footer.kind === "turn-cancel" || screen.footer.kind === "turn-queued" ? "busy" : "ready";
+}
 
 export type ModelSwitchRefusal = "working" | "question" | "draft" | "background-task" | "queued" | "screen-unread";
 
@@ -228,16 +182,14 @@ export type ModelSwitchRefusal = "working" | "question" | "draft" | "background-
  */
 export function modelSwitchRefusal(status: unknown, screen: string): ModelSwitchRefusal | undefined {
   if (status === "blocked") return "question";
-  const reading = readGeminiSwitchScreen(screen);
+  const parsed = parseAgyScreen(screen);
+  const reading = geminiSwitchReading(parsed);
   if (reading === "question" || reading === "draft") return reading;
-  const rows = plainRows(screen);
-  const box = rows === undefined ? undefined : lowestAgentBox(rows, "gemini");
-  const activity = rows === undefined || box === undefined ? undefined : geminiActivity(rows.map((row) => row.trim()), box.topRuleIndex);
-  if (activity?.hasQueuedRow === true) return "queued";
+  if (parsed.kind === "empty" && parsed.activity.status === "clear" && parsed.activity.hasQueuedRow) return "queued";
   if (status !== "idle" && status !== "done" || reading === "busy") return "working";
-  if (rows === undefined || box === undefined || activity === undefined || reading !== "ready") return "screen-unread";
-  const below = rows.slice(box.bottomRuleIndex + 1);
-  return activity.hasTaskRow || below.some((row) => GEMINI_STRIP_ROW.test(row)) ? "background-task" : undefined;
+  if (reading !== "ready" || parsed.kind !== "empty" || parsed.activity.status !== "clear") return "screen-unread";
+  if (parsed.activity.hasTaskRow || parsed.taskStrip.hasStripRule || (parsed.taskStrip.declaredCount ?? 0) > 0) return "background-task";
+  return parsed.taskStrip.status === "none" ? undefined : "screen-unread";
 }
 
 export type IdleEmptyReading = ComposerReading | "draft" | "queued" | "busy";
@@ -318,8 +270,7 @@ export function readMuseScreen(screen: string): ReturnType<typeof readMusePrompt
  */
 export function readStrictInputLine(kind: string | undefined, screen: string): InputLineReading {
   if (kind === "muse") return readMuseScreen(screen) === "unknown" ? { state: "unclear" } : { state: "empty" };
-  if (kind !== "claude" && kind !== "codex" && kind !== "gemini") return { state: "unclear" };
-  const reading = readDeliveryScreen(kind, screen);
+  const reading = kind === "claude" ? readDeliveryScreen(kind, screen) : readDeliveryScreenForKind(kind, screen);
   if (reading.state === "draft") return { state: "text", rows: reading.rows };
   return { state: reading.state === "empty" ? "empty" : "unclear" };
 }
@@ -362,18 +313,21 @@ export function readDeliveryScreen(kind: PromptDeliveryAgentKind, screen: string
 }
 
 function readDeliveryScreenForKind(kind: string | undefined, screen: string): DeliveryScreenReading {
-  const family = kind === "codex" ? "codex" : kind === "gemini" || kind === "agy" ? "gemini" : undefined;
-  if (family === undefined) return { state: "unclear" };
+  if (kind === "gemini" || kind === "agy") {
+    const agy = parseAgyScreen(screen);
+    return agy.kind === "draft" ? { state: "draft", rows: agy.draft.rows } : { state: agy.kind };
+  }
+  if (kind !== "codex") return { state: "unclear" };
   const styled = screenLines(screen).map((line) => styledCharacters(line));
   const lines = plainRows(screen);
   if (lines === undefined) return { state: "unclear" };
-  const box = lowestAgentBox(lines, family);
+  const box = lowestAgentBox(lines);
   if (box === undefined) {
     const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
     return { state: tail.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line))) ? "blocked" : "unclear" };
   }
   const below = lines.slice(box.bottomRuleIndex + 1).filter((line) => line.trim().length > 0);
-  if (!(family === "gemini" && isGeminiSlashMenu(below)) && below.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
+  if (below.some((line) => AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) {
     return { state: "blocked" };
   }
   const line = readMarkerBoxContent(lines, styled, box.topRuleIndex + 1, box.bottomRuleIndex, box.markerOffset);
@@ -382,57 +336,35 @@ function readDeliveryScreenForKind(kind: string | undefined, screen: string): De
 
 /** How many rows Codex's input box holds; typed blank lines are rows with nothing in them. */
 export function codexComposerRows(screen: string): number | undefined {
-  const box = lowestAgentBox(screenLines(screen).map((line) => stripVTControlCharacters(line).trimEnd()), "codex");
+  const box = lowestAgentBox(screenLines(screen).map((line) => stripVTControlCharacters(line).trimEnd()));
   return box === undefined ? undefined : box.bottomRuleIndex - box.topRuleIndex - 1;
 }
 
 function lowestAgentBox(
   lines: readonly string[],
-  family: "codex" | "gemini",
 ): Readonly<{ topRuleIndex: number; bottomRuleIndex: number; markerOffset: number }> | undefined {
-  const marker = family === "codex" ? "›" : ">";
   const lastNonEmpty = lines.findLastIndex((line) => line.trim().length > 0);
   if (lastNonEmpty === -1) return undefined;
   const rules: number[] = [];
   for (let index = 0; index <= lastNonEmpty; index += 1) {
     if (RULE_PATTERN.test(lines[index] ?? "")) rules.push(index);
   }
-  const candidates = family === "gemini" ? [rules.length - 1, rules.length - 2] : [rules.length - 1];
-  for (const rulePos of candidates) {
-    if (rulePos < 1) continue;
-    const bottomRuleIndex = rules[rulePos]!;
-    const topRuleIndex = rules[rulePos - 1]!;
-    if (bottomRuleIndex <= topRuleIndex + 1) continue;
-    if (!validBoxFooter(lines, bottomRuleIndex, lastNonEmpty, family, rulePos < rules.length - 1)) continue;
-    const contentLines = lines.slice(topRuleIndex + 1, bottomRuleIndex);
-    const markerOffset = boxMarkerOffset(contentLines, marker);
-    if (markerOffset !== -1) return { topRuleIndex, bottomRuleIndex, markerOffset };
-  }
-  return undefined;
+  const bottomRuleIndex = rules.at(-1);
+  const topRuleIndex = rules.at(-2);
+  if (topRuleIndex === undefined || bottomRuleIndex === undefined || bottomRuleIndex <= topRuleIndex + 1
+    || !validBoxFooter(lines, bottomRuleIndex, lastNonEmpty)) return undefined;
+  const markerOffset = boxMarkerOffset(lines.slice(topRuleIndex + 1, bottomRuleIndex), "›");
+  return markerOffset === -1 ? undefined : { topRuleIndex, bottomRuleIndex, markerOffset };
 }
 
 function validBoxFooter(
   lines: readonly string[],
   bottomRuleIndex: number,
   lastNonEmpty: number,
-  family: "codex" | "gemini",
-  hasTaskStrip: boolean,
 ): boolean {
   const below = lines.slice(bottomRuleIndex + 1, lastNonEmpty + 1).filter((line) => line.trim().length > 0);
-  // agy's slash menu marks its chosen row like a box, and the box above still holds what was typed.
-  if (family === "gemini" && !hasTaskStrip && isGeminiSlashMenu(below)) return true;
-  if (below.some((line) => /^\s*[›❯>]/u.test(line) || AGENT_MENU_MARKERS.some((marker) => marker.test(line)))) return false;
-  if (!hasTaskStrip) return below.length <= 3 && !below.some((line) => RULE_PATTERN.test(line));
-  if (family !== "gemini" || below.length > MAX_GEMINI_TASK_ROWS + 3) return false;
-  const stripRuleIndex = below.findIndex((line) => RULE_PATTERN.test(line));
-  if (stripRuleIndex < 1 || stripRuleIndex > MAX_GEMINI_TASK_ROWS || below.slice(stripRuleIndex + 1).length > 2) return false;
-  return below.slice(0, stripRuleIndex).every((line) => GEMINI_STRIP_ROW.test(line))
-    && !below.slice(stripRuleIndex + 1).some((line) => RULE_PATTERN.test(line));
-}
-
-function isGeminiSlashMenu(below: readonly string[]): boolean {
-  const keys = below.findIndex((line) => /^\s+↑\/↓ Navigate · enter Select · tab Complete$/u.test(line));
-  return keys > 0 && keys === below.length - 2 && below.slice(0, keys).every((line) => /^(?:> |\s{2})\/\S/u.test(line));
+  return below.length <= 3 && !below.some((line) => /^\s*[›❯>]/u.test(line)
+    || RULE_PATTERN.test(line) || AGENT_MENU_MARKERS.some((marker) => marker.test(line)));
 }
 
 function boxMarkerOffset(contentLines: readonly string[], marker: string): number {
@@ -474,7 +406,13 @@ export function promptStandsInLine(
   screen: string,
   promptText: string,
   imagePrompt?: ClaudeImagePrompt,
+  options?: { allowScrolledSuffix?: boolean },
 ): PromptLineState {
+  if (kind === "gemini") {
+    const agy = parseAgyScreen(screen);
+    if (agy.kind !== "draft") return agy.kind === "empty" ? "empty" : "unclear";
+    return matchAgyDraft(agy.draft, promptText, { ...options, boxWidth: agy.borderWidth }).matched ? "held" : "unclear";
+  }
   const reading = readDeliveryScreen(kind, screen);
   if (reading.state === "empty") return "empty";
   if (reading.state !== "draft") return "unclear";
@@ -489,25 +427,7 @@ export function promptStandsInLine(
   const expectedWords = normalizePromptWords(safe);
   if (actualWords === expectedWords || withoutWhitespace(joined) === compactExpected) return "held";
   if (kind === "codex") return actualWords === codexPasteMarker(safe) ? "held" : "unclear";
-  if (kind === "claude") return matchesClaudePaste(joined.trim(), safe) ? "held" : "unclear";
-  return matchesAgyPaste(joined.trim(), safe) ? "held" : "unclear";
-}
-
-function matchesAgyPaste(trimmed: string, safe: string): boolean {
-  const newlines = safe.split("\n").length - 1;
-  const linesPlaceholder = AGY_PASTED_LINES_PLACEHOLDER.exec(trimmed);
-  if (linesPlaceholder !== null) {
-    const extraLines = Number(linesPlaceholder[1]);
-    return newlines > 0 && (extraLines === newlines || extraLines === newlines + 1);
-  }
-  const charsPlaceholder = AGY_PASTED_TEXT_PLACEHOLDER.exec(trimmed);
-  if (charsPlaceholder === null) return false;
-  const chars = Number(charsPlaceholder[1]);
-  const codePoints = [...safe].length;
-  return chars === codePoints
-    || chars === codePoints + newlines
-    || chars === safe.length
-    || chars === safe.length + newlines;
+  return matchesClaudePaste(joined.trim(), safe) ? "held" : "unclear";
 }
 
 function matchesClaudePaste(trimmed: string, safe: string): boolean {
