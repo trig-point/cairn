@@ -48,7 +48,7 @@ import { readOncePerConnection, type OutsideEntries } from "./tracked-work-outsi
 import { claimsFromRoster, findOrchestrator, ticketIndex, type FleetReading, type TicketIndex } from "./tracked-work-owners.ts";
 import { storedRepositoryNames } from "./repository-names.ts";
 import { keelSourceOf, newestConfirmed, refKey, type ItemEvidence } from "./tracked-work-state.ts";
-import type { ReadDecisionStart } from "./design-decision-compliance.ts";
+import type { ReadDecisionStart } from "./design-decision-start.ts";
 import type { ReadinessStartStore, StartFilter } from "./readiness-start-store.ts";
 import type { RegisterResult, TrackedWorkStore } from "./tracked-work-store.ts";
 import { sameLinearProject } from "./tracked-work-keys.ts";

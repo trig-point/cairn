@@ -1,5 +1,6 @@
 import { repairSeats } from "@cairn/connector/review-seat-login";
-import { DESIGN_START_WAIT_MS, designDecisionCompliance } from "../src/design-decision-compliance.ts";
+import { DESIGN_START_WAIT_MS } from "../src/design-decision-start.ts";
+import { designDecisionCompliance } from "../src/design-decision-compliance.ts";
 import type { StartReason } from "@cairn/contract/lifted-stops";
 import { GATEWAY_ROUTE_LABEL } from "@cairn/contract/fleet";
 import assert from "node:assert/strict";

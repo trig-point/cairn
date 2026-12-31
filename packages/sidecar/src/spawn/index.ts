@@ -4,7 +4,7 @@ import { Deadline } from "@cairn/herdr-client";
 import { GEMINI_GATEWAY_REFUSALS, isGeminiModelUnlistedCause, MUSE_GATEWAY_REFUSALS, sameManagedRoute, SPAWN_PERSON_GATE_REASONS, type ClaudeResumeSelection, type LaneCopyActionPayload, type ManagedRoute } from "@cairn/contract/fleet";
 import { COPY_MAKE_MIN_MS, dropOwnCopy, makeOwnCopy, OWN_COPY_DEADLINE_MS, requestAttemptId, type AskForCopy, type LaneCopyAnswer, type OwnCopy } from "./own-copy.ts";
 import { OnboardingAlreadyStarted, ReservationRefused, START_RELEASED_REASON, StartAlreadyPending, StartIdUsed, StartDispatched, type LaneReservations, type LaneReservation, type OnboardingClaim, type ReadStartAttempt, type RecoveredAttempt, type SpawnReplyFields } from "./reservations.ts";
-import { DESIGN_START_WAIT_MS, type ReadDecisionStart } from "../design-decision-compliance.ts";
+import { DESIGN_START_WAIT_MS, type ReadDecisionStart } from "../design-decision-start.ts";
 import type { ResumeTicketLookup, ReadinessStartStore, RecordedStart, StartFacts, StartJudgmentAnswer, StartOutcomeName, StartVia } from "../readiness-start-store.ts";
 import { reasonsLeft, type Lift, type StartReason, type StartStopsSwitch, type StopSubject } from "@cairn/contract/lifted-stops";
 import { holdingReasons, ticketWaitsText, type Judgment } from "../tracked-work-judge-start.ts";

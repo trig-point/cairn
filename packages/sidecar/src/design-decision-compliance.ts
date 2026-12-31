@@ -8,15 +8,11 @@ import { approachBriefLimit, type SeatProcessGate } from "@cairn/critic-harness"
 import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 import type { CachedReading, Finding, designDecisionReadings } from "./design-decision-readings-store.ts";
 import type { readDesignDecisionsInForce, CheckedDesignDecision } from "./design-decision-store.ts";
+import { DESIGN_START_WAIT_MS, type DecisionStop, type StartReading } from "./design-decision-start.ts";
 const versions = { prompt: 1, reader: 1 };
-const flightMs = 120_000;
+const flightMs = DESIGN_START_WAIT_MS * 2;
 const backgroundLimit = 4;
 const complianceSlots = 2;
-export const DESIGN_START_WAIT_MS = flightMs / 2;
-type DecisionStop = Extract<StartReason, { kind: "design-decision" }>;
-type StartReading = Readonly<{ kind: "read"; issue: Pick<Ticket, "connectionId" | "issueId">; current(): DecisionStop[] }
-  | { kind: "not-read"; cause: string } | { kind: "clear" }>;
-export type ReadDecisionStart = (key: string, signal: AbortSignal) => Promise<StartReading>;
 const retryMs = 5 * 60_000;
 const modelId = (name: string) => name.trim().toLowerCase().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/u, "");
 const knownModels = new Set([...Object.values(BUILT_IN_LAUNCH_MODELS).flat(), ...repairSeats.map(seat => seat.model)].map(modelId));
