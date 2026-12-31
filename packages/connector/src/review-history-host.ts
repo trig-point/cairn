@@ -59,16 +59,22 @@ export async function configureReviewHistoryHost(options: Readonly<{
   relayRead: Parameters<typeof canonicalDocumentReader>[1];
   localReader?: Pick<CorpusReaderPort, "call"> | undefined;
   riskAccess?: Pick<ReviewRiskOptions, "requestToken" | "report"> | undefined;
-  publishReview?: ReviewDocumentPublisher | undefined;
+  corpusPublisherConfigured?: boolean;
 }>): Promise<ReviewHistoryRoute | undefined> {
   const { config, nodeId, environment, relayRead, localReader, riskAccess } = options;
   const dataHostNodeId = config.reviewHistory?.dataHostNodeId;
   if (config.reviewHistory?.serveOnDataHost !== true || dataHostNodeId !== nodeId || config.daemon.nodeId !== nodeId) {
     return undefined;
   }
+  const corpusRoot = options.corpusPublisherConfigured && config.corpus.canonicalNodeId === nodeId
+    ? config.corpus.authoringRoot : undefined;
+  const publishReview: ReviewDocumentPublisher | undefined = corpusRoot === undefined ? undefined : async ({ path, markdown }) => {
+    const { publishStoredPrReview } = await import("@cairn/corpus-core");
+    return (await publishStoredPrReview(corpusRoot, path, markdown)).contentSha256;
+  };
   const { resolveReviewStorePath } = await import("@cairn/review-store");
   return createReviewHistoryHost(config, resolveReviewStorePath(environment), resolveConfigFilePath(environment),
-    undefined, canonicalDocumentReader(config, relayRead, localReader), riskAccess, options.publishReview);
+    undefined, canonicalDocumentReader(config, relayRead, localReader), riskAccess, publishReview);
 }
 
 const canonicalReadBudgetMs = REVIEW_HISTORY_ATTEMPT_MS - 5_000;

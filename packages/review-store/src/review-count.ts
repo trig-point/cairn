@@ -45,7 +45,6 @@ for (const [name, reviewer] of Object.entries(REVIEWERS)) {
 }
 
 /** The reviewer a seat ID or a reviewer's own name stands for. */
-export const reviewSeatIdentity = (id: string) => bySeat.get(id) ?? (Object.hasOwn(REVIEWERS, id) ? REVIEWERS[id] : undefined);
 const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEWERS, id) ? id : undefined);
 const soloVoters = new Set(reviewPanelRoster.filter((seat) => seat.whenAlone)
   .flatMap(({ id }) => id === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : reviewerOf(id) ?? []));
@@ -324,4 +323,5 @@ export function countReview(input: CountInput): ReviewCount {
 }
 
 /** Whether this seat ID and that one are the same reviewer. */
+export const reviewSeatCompany = (id: string) => bySeat.get(id)?.company;
 export const sameReviewer = (left: string, right: string) => reviewerOf(left) !== undefined && reviewerOf(left) === reviewerOf(right);
