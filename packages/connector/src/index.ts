@@ -1,5 +1,5 @@
 export { resolveCodexHome } from "./transcript/codex/app-server.ts";
-export { GEMINI_TASK_ROW, GEMINI_TURN_FOOTER, MAX_GEMINI_TASK_ROWS, geminiActivity, isGeminiTurnFooter, promptStandsInLine, readAgentInputLine, readComposer, readDeliveryScreen, readIdleEmptyComposer, readInputLine, readStrictInputLine } from "./actions/claude-prompt-input.ts";
+export { GEMINI_TURN_FOOTER, promptStandsInLine, readAgentInputLine, readComposer, readDeliveryScreen, readIdleEmptyComposer, readInputLine, readStrictInputLine } from "./actions/claude-prompt-input.ts";
 export { classifyAgyFooter, matchAgyDraft, parseAgyScreen, type AgyActivity, type AgyBlockedReason, type AgyDraft, type AgyDraftMatch,
   type AgyDraftMismatchReason, type AgyFooter, type AgyScreen, type AgyTaskRow, type AgyTaskStrip, type AgyUnclearReason } from "./actions/agy-screen.ts";
 export { GITHUB_CLI_NOT_FOUND, resolvePosixGitHubCli } from "./github-lane-environment.ts";

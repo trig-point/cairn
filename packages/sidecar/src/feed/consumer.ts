@@ -1,3 +1,4 @@
+import { parseAgyScreen, type AgyScreen } from "@cairn/connector";
 import type { LaneReservations, LiveFleetInventory } from "../spawn/reservations.ts";
 import { ManagedOccupancy, type ManagedLaunchTarget } from "./managed-occupancy.ts";
 import type { MachineSlashCommands } from "@cairn/contract";
@@ -296,13 +297,13 @@ const PROMPT_UNRECOGNIZED: ScreenReadOutcome = { kind: "unrecognized" };
 const TURN_RUNNING: ScreenReadOutcome = { kind: "turn-running" };
 const BACKGROUND_RUNNING: ScreenReadOutcome = { kind: "background-running" };
 
-function readPromptOutcome(paneText: string, kind: SupportedAgentKind | undefined, mode: ScreenReadMode | undefined): ScreenReadOutcome | "unclear" {
+function readPromptOutcome(paneText: string, kind: SupportedAgentKind | undefined, mode: ScreenReadMode | undefined, gemini: AgyScreen | undefined): ScreenReadOutcome | "unclear" {
   if ((kind === "muse" || kind === "gemini") && mode !== "recognizer") return PROMPT_UNRECOGNIZED;
-  if (recognizeTurnInProgress(paneText, kind)) return TURN_RUNNING;
-  const tasks = kind === "gemini" ? classifyGeminiTaskStrip(paneText) : undefined;
+  if (recognizeTurnInProgress(paneText, kind, gemini)) return TURN_RUNNING;
+  const tasks = gemini === undefined ? undefined : classifyGeminiTaskStrip(gemini);
   if (tasks === "running") return BACKGROUND_RUNNING;
   if (tasks === "unclear") return tasks;
-  return recognizeEmptyPrompt(paneText, kind) ? EMPTY_PROMPT : PROMPT_UNRECOGNIZED;
+  return recognizeEmptyPrompt(paneText, kind, gemini) ? EMPTY_PROMPT : PROMPT_UNRECOGNIZED;
 }
 
 function recordPromptOutcome(state: PaneQuestionState, outcome: ScreenReadOutcome | "unclear"): void {
@@ -2294,11 +2295,13 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     if (state.inFlightGeneration === tag.issueGeneration) {
       state.inFlightGeneration = undefined;
       if (this.questionReadStillCurrent(machine, state, tag)) {
-        const outcome = paneText === undefined ? READ_FAILED : readPromptOutcome(paneText, state.agentKind, state.readMode);
+        const gemini = paneText !== undefined && state.agentKind === "gemini" && state.readMode === "recognizer"
+          ? parseAgyScreen(paneText) : undefined;
+        const outcome = paneText === undefined ? READ_FAILED : readPromptOutcome(paneText, state.agentKind, state.readMode, gemini);
         if (paneText === undefined) {
           this.handleFailedQuestionRead(machine, state);
         } else {
-          this.handleReadQuestionScreen(machine, state, paneText);
+          this.handleReadQuestionScreen(machine, state, paneText, outcome, gemini);
         }
         this.publishGeminiRead(machine, state, tag, outcome === "unclear" ? PROMPT_UNRECOGNIZED : outcome);
       }
@@ -2333,6 +2336,8 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
     machine: MachineState,
     state: PaneQuestionState,
     paneText: string,
+    outcome: ScreenReadOutcome | "unclear",
+    gemini: AgyScreen | undefined,
   ): void {
     const question = this.questionState;
     if (question === undefined) {
@@ -2349,10 +2354,9 @@ export class FeedConsumer implements RawRecordSource, AgentStateReader {
         )
       : undefined;
     if (questionId === undefined) {
-      const outcome = readPromptOutcome(paneText, state.agentKind, state.readMode);
       // A proven draft keeps an earlier Idle reading without establishing it on a new pane.
-      const idleDraft = outcome === PROMPT_UNRECOGNIZED && state.agentKind === "gemini"
-        && state.readOutcome.kind === "empty-prompt" && recognizeGeminiIdleDraft(paneText);
+      const idleDraft = outcome === PROMPT_UNRECOGNIZED && gemini !== undefined
+        && state.readOutcome.kind === "empty-prompt" && recognizeGeminiIdleDraft(gemini);
       recordPromptOutcome(state, idleDraft ? EMPTY_PROMPT : outcome);
       state.knownStartupScreen = this.matchesStartupScreen(state.readOutcome, machine.agents.get(state.agentId), paneText);
     } else {
