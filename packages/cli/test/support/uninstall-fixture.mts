@@ -39,14 +39,8 @@ function ownProcessEnvironment(root: string): () => void {
   return () => { for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value; };
 }
 
-export async function sandbox(body: (fixture: Fixture) => Promise<void>, parent = tmpdir()) {
-  let phaseStart = performance.now();
-  const timing = (phase: string) => {
-    if (process.argv[1]?.endsWith("uninstall-gateway.test.mts")) console.error(`UNINSTALL_FIXTURE_TIMING ${phase} ${Math.round(performance.now() - phaseStart)}ms`);
-    phaseStart = performance.now();
-  };
-  const root = await darwinPrivateTempDirectory(join(await realpath(parent), "cairn-uninstall-"));
-  timing("temporary-directory");
+export async function sandbox(body: (fixture: Fixture) => Promise<void>, parent = tmpdir(), createRoot = darwinPrivateTempDirectory) {
+  const root = await createRoot(join(await realpath(parent), "cairn-uninstall-"));
   const restore = ownProcessEnvironment(root);
   try {
     const repositoryRoot = join(root, "release");
@@ -54,19 +48,15 @@ export async function sandbox(body: (fixture: Fixture) => Promise<void>, parent 
     await writeFile(join(repositoryRoot, ".nvmrc"), "22.23.4\n");
     const context: InstallContext = { docker: ABSENT_DOCKER, platform: "darwin", repositoryRoot, runningNodeVersion: "v22.23.4", environment: { HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state") } };
     const fixture = await prepareHostFixture(context);
-    timing("prepare");
     const installed = await runInstall(request, fixture.context);
-    timing("install");
     assert.equal(installed.status, "written", installed.status === "refused" ? installed.reason : "");
     const paths = resolveHostInstallPaths(context.environment, request.nodeId);
     const publisher = JSON.parse(await readFile(paths.publisherConfigPath, "utf8")) as Record<string, unknown>;
     await writeFile(paths.publisherConfigPath, JSON.stringify({ ...publisher, remoteUrl: request.corpusRepository }));
     await publishHostMaterials(paths, request.nodeId, { credentialText: await readFile(paths.credentialPath, "utf8"), publicKey: undefined, keyAction: "generate" }, runKeyTool);
-    timing("key");
     fixture.output.length = 0;
     await body({ ...fixture, root, paths: resolveHostInstallPaths(context.environment, request.nodeId) });
-    timing("body");
-  } finally { restore(); await rm(root, { recursive: true, force: true }); timing("cleanup"); }
+  } finally { restore(); await rm(root, { recursive: true, force: true }); }
 }
 
 export async function scratchHome(body: (scratch: Readonly<{ root: string; home: string; environment: NodeJS.ProcessEnv }>) => Promise<void>) {

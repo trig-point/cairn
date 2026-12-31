@@ -4,7 +4,6 @@ import { runMemberInstall as productionMemberInstall } from "../../src/install-m
 import { runUninstallCommand as productionUninstall } from "../../src/uninstall.ts";
 import { requireIsolatedInstallHome } from "./installation-home-guard.mts";
 import type { GitGlobalConfig, UserPath } from "../../src/uninstall-bootstrap.ts";
-import { installPhases } from "../../src/install-progress.ts";
 
 export * from "../../src/install.ts";
 export type { HostInstallRequest } from "../../src/install-host.ts";
@@ -29,10 +28,9 @@ type TestUninstallContext = Omit<Parameters<typeof productionUninstall>[1], "git
 
 export function runUninstallCommand(argumentsList: Parameters<typeof productionUninstall>[0], context: TestUninstallContext) {
   requireIsolatedInstallHome(context.environment);
-  const phases = process.argv[1]?.endsWith("uninstall-gateway.test.mts") ? installPhases("UNINSTALL_PHASE", console.error) : context.phases;
   // A member fixture names the real default uplink port, so no test dials it unless it passes its own probe.
   return productionUninstall(argumentsList, { git: EMPTY_GIT_CONFIG, userPath: EMPTY_USER_PATH,
-    admission: () => Promise.resolve({ kind: "unconfirmed", reason: "timeout" }), ...context, phases }).finally(() => phases?.end("end"));
+    admission: () => Promise.resolve({ kind: "unconfirmed", reason: "timeout" }), ...context });
 }
 
 export function runHostInstall(...argumentsList: Parameters<typeof productionHostInstall>) {

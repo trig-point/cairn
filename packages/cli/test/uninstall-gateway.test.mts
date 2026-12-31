@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
+import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
+import { assertPrivateFixture } from "../../../test-support/private-directory.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { decideKeeping, keptGatewaysRefusal } from "../src/kept-gateways.ts";
 import type { KeptWslRuntime } from "../src/uninstall-wsl-holder.ts";
@@ -23,7 +25,22 @@ import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.t
 import { BALANCER_SIGN_OUT, discoverGateway, previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker, domain } from "./support/uninstall-fixture.mts";
+import { type Fixture, sandbox as hostSandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker, domain } from "./support/uninstall-fixture.mts";
+
+const sandboxParent = await darwinPrivateTempDirectory(join(await realpath(tmpdir()), "cairn-gateway-"));
+async function createSandboxRoot(prefix: string): Promise<string> {
+  const path = await mkdtemp(prefix);
+  if (process.platform === "win32") await chmod(path, 0o700);
+  return path;
+}
+const sandbox = (body: (fixture: Fixture) => Promise<void>, parent?: string) => parent === undefined && process.platform === "win32"
+  ? hostSandbox(body, sandboxParent, createSandboxRoot) : hostSandbox(body, parent);
+
+void test("gateway sandbox roots are private", async () => {
+  const root = await createSandboxRoot(join(sandboxParent, "privacy-"));
+  try { await assertPrivateFixture(root, "directory"); }
+  finally { await rm(root, { recursive: true, force: true }); }
+});
 
 async function gatewayHost(fixture: Fixture) {
   const record = JSON.parse(await readFile(fixture.paths.recordPath, "utf8")) as InstallRecord;
@@ -1211,4 +1228,5 @@ void test("on Windows, the kept folder is written and read back with the real ca
   assert.deepEqual([host.containers.size, host.volumes.size], [1, 1]);
 }));
 
-await finishTests();
+try { await finishTests(); }
+finally { await rm(sandboxParent, { recursive: true, force: true }); }
