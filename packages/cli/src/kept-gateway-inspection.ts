@@ -107,21 +107,17 @@ function keptWslInspectionRuntime(environment: NodeJS.ProcessEnv): KeptWslRuntim
     manager: folder => createWindowsTaskServiceManager({ platform: "win32", launcherDirectory: folder }) };
 }
 
-type Replacement = (spec: ServiceSpec) => Promise<ReturnType<KeptWslRuntime["manager"]>>;
+type Replacement = (spec: ServiceSpec, beforeInstall?: () => Promise<void>) => Promise<ReturnType<KeptWslRuntime["manager"]>>;
 
 async function replacementHolder(environment: NodeJS.ProcessEnv, saved: KeptWslTask, runtime: KeptWslRuntime,
   start?: { beforeInstall?: (() => Promise<void>) | undefined; fixture?: Replacement | undefined }): Promise<void> {
   const context = { environment, platform: "win32" as const, architecture: process.arch };
   const spec = wslHolderSpec(context);
   if (start?.fixture !== undefined) {
-    await start.beforeInstall?.();
-    return confirmReplacementHolder(runtime, saved, await start.fixture(spec), spec);
+    return confirmReplacementHolder(runtime, saved, await start.fixture(spec, start.beforeInstall), spec);
   }
   const manager = createWslHolderManager(context, runWindowsServiceTool);
-  if (start !== undefined) {
-    await start.beforeInstall?.();
-    await createWslHolderRuntime(manager, spec).installHolder();
-  }
+  if (start !== undefined) await createWslHolderRuntime(manager, spec).installHolder(start.beforeInstall);
   await confirmReplacementHolder(runtime, saved, manager, spec);
 }
 

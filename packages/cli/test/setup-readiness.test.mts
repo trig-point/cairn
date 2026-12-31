@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { tmpdir, userInfo } from "node:os";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import test from "node:test";
 import { readReceipt, receiptPath } from "@cairn/contract/install-receipt";
 import type { ServiceDefinition, ServiceInspection, ServiceManager, ServiceSpec } from "@cairn/host-service";
@@ -56,20 +57,42 @@ void test("owned WSL holder checks the launcher and task, reads uncertain regist
   fixture.loseReply();
   const holder = createWslHolderRuntime(fixture.manager, wslHolderSpec(windows));
   assert.equal((await holder.holder()).state, "absent");
-  await holder.installHolder();
+  let recorded = false;
+  await holder.installHolder(() => {
+    assert.equal(fixture.registrations(), 0);
+    recorded = true;
+    return Promise.resolve();
+  });
+  assert.equal(recorded, true);
   assert.equal((await holder.holder()).state, "done-and-ours");
-  await holder.installHolder();
+  const unexpectedReceipt = () => assert.fail("unexpected receipt");
+  await holder.installHolder(unexpectedReceipt);
   assert.equal(fixture.registrations(), 1);
   for (const definitions of [[{ path: "fixture", text: "foreign" }], fixture.definitions.map((definition) => ({ ...definition, text: `${definition.text}-changed` }))]) {
     fixture.setReading({ status: "present", name: "cairn-wsl-holder", definitions, loaded: true, running: true });
     assert.equal((await holder.holder()).state, "conflicting");
-    await assert.rejects(holder.installHolder(), /differs/u);
+    await assert.rejects(holder.installHolder(unexpectedReceipt), /differs/u);
   }
   fixture.setReading({ status: "present", name: "cairn-wsl-holder", definitions: fixture.definitions, loaded: true, running: false });
   assert.equal((await holder.holder()).state, "conflicting");
   fixture.setReading({ status: "unreadable", name: "cairn-wsl-holder", message: "unavailable" });
   assert.equal((await holder.holder()).state, "unknown");
   assert.equal(fixture.registrations(), 1);
+});
+
+void test("WSL readiness accepts an owned bare launcher left without its task", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-holder-"));
+  try {
+    const path = join(folder, "cairn-wsl-holder.ps1");
+    const fixture = holderManager();
+    const holder = createWslHolderRuntime({ ...fixture.manager, render: input => Promise.resolve({
+      status: "rendered", name: "cairn-wsl-holder", definitions: [{ path, text: input.arguments[1] === "sleep" ? "bare" : "marked" }],
+    }) }, wslHolderSpec(windows));
+    await writeFile(path, "\uFEFFbare");
+    assert.equal((await holder.holder()).state, "absent");
+    await writeFile(path, "foreign");
+    assert.equal((await holder.holder()).state, "conflicting");
+  } finally { await rm(folder, { recursive: true, force: true }); }
 });
 
 void test("WSL readiness migrates the bare holder and uninstall accepts both definitions", async () => {

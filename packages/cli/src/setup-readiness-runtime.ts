@@ -58,12 +58,16 @@ function holderError(error: unknown): Error {
   return error instanceof Error ? error : new Error(typeof error === "string" ? error : "WSL holder operation failed", { cause: error });
 }
 
-async function checkMissingHolder(definitions: readonly ServiceDefinition[]): Promise<SetupToolCheck> {
+async function checkMissingHolder(definitions: readonly ServiceDefinition[], renderBare?: () => ReturnType<ServiceManager["render"]>): Promise<SetupToolCheck> {
   const launcher = definitions.find(definition => definition.path.endsWith(".ps1"));
   if (launcher === undefined) return { state: "unknown", reason: "Cannot check WSL holder launcher" };
   try {
     const metadata = await lstat(launcher.path);
-    if (!metadata.isFile() || (await readFile(launcher.path, "utf8")).replace(/^\uFEFF/u, "") !== launcher.text) return { state: "conflicting", reason: "WSL holder launcher differs" };
+    if (!metadata.isFile()) return { state: "conflicting", reason: "WSL holder launcher differs" };
+    if ((await readFile(launcher.path, "utf8")).replace(/^\uFEFF/u, "") !== launcher.text) {
+      const bare = await renderBare?.();
+      return bare?.status === "rendered" ? checkMissingHolder(bare.definitions) : { state: "conflicting", reason: "WSL holder launcher differs" };
+    }
   } catch (error) { if (!hasCode(error, "ENOENT")) throw error; }
   return { state: "absent", reason: "Install WSL holder" };
 }
@@ -74,7 +78,7 @@ export function createWslHolderRuntime(manager: ServiceManager, spec: ServiceSpe
     if (reading.status !== "present" && reading.status !== "absent") return { state: "unknown", reason: "Cannot check WSL holder" };
     const expected = await manager.render(spec);
     if (expected.status !== "rendered") return { state: "unknown", reason: "Cannot check WSL holder ownership" };
-    if (reading.status === "absent") return checkMissingHolder(expected.definitions);
+    if (reading.status === "absent") return checkMissingHolder(expected.definitions, () => manager.render(bareWslHolderSpec(spec)));
     const live = enabledTaskDefinitions(reading.definitions);
     if (!isDeepStrictEqual(live, enabledTaskDefinitions(expected.definitions))) {
       const bare = await manager.render(bareWslHolderSpec(spec));
@@ -91,10 +95,11 @@ export function createWslHolderRuntime(manager: ServiceManager, spec: ServiceSpe
   };
   return {
     holder,
-    installHolder: async () => {
+    installHolder: async beforeInstall => {
       const before = await holder();
       if (before.state === "done-and-ours") return;
       if (before.state !== "absent") throw new Error(before.reason);
+      await beforeInstall?.();
       let failure: Error | undefined;
       try {
         const result = await ((await manager.inspect(spec.target)).status === "present" ? manager.replace(spec) : manager.register(spec));
@@ -168,6 +173,6 @@ export function createSetupReadinessRuntime(context: SetupToolContext, createTas
     },
     docker,
     holder: () => windowsHolder().holder(),
-    installHolder: () => windowsHolder().installHolder(),
+    installHolder: beforeInstall => windowsHolder().installHolder(beforeInstall),
   };
 }

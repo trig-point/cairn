@@ -46,9 +46,14 @@ function wslHandoffFixture() {
   ].join("\n") }, { path: launcher, text: "replacement launcher" }];
   const events: string[] = [];
   const state = { distro: kept.distribution, socket: kept.socket, native: false, nativeEndpoint: "npipe:///./pipe/docker_engine",
-    marked: true, attached: true, present: true, healthy: true, missingDocker: false, linuxDocker: true, ambient: "", disabled: false, linuxPs: true };
+    marked: true, attached: true, present: true, healthy: true, missingDocker: false, linuxDocker: true, disabled: false, linuxPs: true };
+  const ambient: Partial<Record<string, string>> = {};
   let now = 0;
   const result = (stdout: string, exitCode = 0) => Promise.resolve({ exitCode, stdout, stderr: "" });
+  const printenv = (variables: readonly string[]) => {
+    const values = variables.map(variable => ambient[variable]);
+    return result(values.flatMap(value => value === undefined ? [] : [`${value}\n`]).join(""), values.includes(undefined) ? 1 : 0);
+  };
   const runtime: KeptWslRuntime = {
     program: () => "C:\\Windows\\System32\\wsl.exe",
     run: (program, args) => {
@@ -67,7 +72,7 @@ function wslHandoffFixture() {
           ? `110 1 sh -c sleep infinity & wait cairn-wsl-holder\n111 ${state.attached ? 110 : 1} sleep infinity\n` : ""));
       }
       if (args.includes("WSL_DISTRO_NAME")) return result(state.distro);
-      if (args.includes("DOCKER_CONTEXT")) return result(state.ambient, 1);
+      if (args[1] === "printenv") return printenv(args.slice(2));
       if (args.includes("context")) return result(state.socket);
       events.push("WSL Docker probe");
       return state.linuxDocker ? result("28.0.0") : result("", 1);
@@ -102,19 +107,20 @@ function wslHandoffFixture() {
     arguments: ["--exec", "sh", "-c", "sleep infinity & wait", replacement], workingDirectory: environment.USERPROFILE,
     environment: {}, agentCommands: [], run: { kind: "always" as const } };
   const folder = "C:\\fixture\\kept";
-  return { environment, kept, spec, runtime, folder, events, state, handoff: (afterStart?: () => void) => handoffKeptHolder(environment, folder, kept, () => {
+  return { environment, kept, spec, runtime, folder, events, state, ambient, handoff: (afterStart?: () => void) => handoffKeptHolder(environment, folder, kept, () => {
     events.push("record replacement");
     return Promise.resolve();
-  }, runtime, actual => {
+  }, runtime, async (actual, beforeInstall) => {
     assert.deepEqual(actual, spec);
+    await beforeInstall?.();
     events.push("start replacement task");
     afterStart?.();
-    return Promise.resolve(runtime.manager(folder));
+    return runtime.manager(folder);
   }) };
 }
 
 void test("WSL takeover rejects Docker routes outside the kept endpoint", async () => {
-  const { kept, runtime, events, state } = wslHandoffFixture();
+  const { kept, runtime, events, state, ambient } = wslHandoffFixture();
   const check = () => verifyWslDockerRoute(runtime, kept, {}, new AbortController().signal);
   assert.equal(await check(), undefined);
   state.native = true;
@@ -133,9 +139,9 @@ void test("WSL takeover rejects Docker routes outside the kept endpoint", async 
   state.socket = kept.socket;
   for (const variable of ["DOCKER_HOST", "DOCKER_CONTEXT"]) {
     assert.match((await verifyWslDockerRoute(runtime, kept, { [variable]: "fixture" }, new AbortController().signal))!, /Clear DOCKER_HOST and DOCKER_CONTEXT/u);
-    state.ambient = "fixture\n";
+    ambient[variable] = "fixture";
     assert.match((await check())!, /without Docker overrides/u);
-    state.ambient = "";
+    delete ambient[variable];
   }
   state.missingDocker = true;
   assert.equal(await check(), undefined);
