@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import { isPair, isScalar, parseDocument, visit } from "yaml";
 import { completeGuardScan, recordGuardCatch } from "./guard-catches.mts";
+import { checkCiKeels, type KeelCheckIO } from "./ci-keel-check.mts";
 import { isMainModule } from "./main-module.mts";
 import { FINDINGS_EXIT, READ_PREFIX } from "./push-checks.mts";
 export type ConfigGuardClass = "home path" | "hostname" | "key material" | "owner identity" | "personal home join";
@@ -1180,10 +1181,21 @@ function parseArguments(argumentsList: readonly string[]): string | undefined {
   }
   throw new Error("usage: node scripts/check-config-guard.mts [--write-baseline | --files (NUL-separated paths on stdin) | --prove-red <fixture-dir>]");
 }
-function main(): void {
-  const proveRedFixtureDirectory = parseArguments(process.argv.slice(2));
+export async function runConfigGuard(argumentsList = process.argv.slice(2), root = repositoryRoot,
+  environment: NodeJS.ProcessEnv = process.env, scan = runRepositoryScan, io: KeelCheckIO = {},
+  report: (finding: string) => void = (finding) => { process.stderr.write(`${finding}\n`); },
+): Promise<boolean> {
+  const proveRedFixtureDirectory = parseArguments(argumentsList);
   if (proveRedFixtureDirectory === undefined || proveRedFixtureDirectory === "--write-baseline") {
-    runRepositoryScan(proveRedFixtureDirectory === "--write-baseline");
+    if (proveRedFixtureDirectory === "--write-baseline") scan(true);
+    else {
+      let findings: string[];
+      try { findings = await checkCiKeels(root, environment, io); }
+      catch (error) { findings = [error instanceof Error ? error.message : String(error)]; }
+      for (const finding of findings) report(finding);
+      scan();
+      return findings.length > 0;
+    }
   }
   else if (proveRedFixtureDirectory === "--files") {
     runFileScan(readFileSync(0, "utf8").split("\0").filter((path) => path.length > 0));
@@ -1191,10 +1203,11 @@ function main(): void {
   else {
     runRedProof(proveRedFixtureDirectory);
   }
+  return false;
 }
 if (isMainModule(process.argv[1], import.meta.url)) {
   try {
-    main();
+    if (await runConfigGuard()) process.exitCode = 1;
   }
   catch (error: unknown) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

@@ -1,3 +1,4 @@
+import { restartGatewayRoleServices } from "./gateway-role-restart.ts";
 import { signedInGithub } from "./uninstall-legacy-corpus.ts";
 import { eraseUninstallVaults } from "@cairn/sidecar/credential-vault";
 import { gitGlobalConfig, windowsUserPath } from "./uninstall-bootstrap.ts";
@@ -384,10 +385,13 @@ function runAgentVerb(verb: "command" | "send", args: readonly string[], signal:
 }
 
 function runRoleMoveCli(args: readonly string[]): Promise<number> {
+  const runtime = { environment: process.env, platform: process.platform, repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)) };
   return runRoleMoveCommand(args, {
-    environment: process.env,
-    platform: process.platform,
-    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)),
+    ...runtime,
+    restartGateways: () => restartGatewayRoleServices({
+      ...runtime, runningNodeVersion: process.version, progress: bindInstallProgress(),
+      docker: createConfiguredGatewayDockerAdapter(process.platform, process.env),
+    }),
     nodeProgram: process.execPath,
     progress: bindInstallProgress(),
     print: line => { process.stdout.write(`${line}\n`); },

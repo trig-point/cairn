@@ -410,7 +410,7 @@
       "name": "Host update runner",
       "technology": "Node.js, Task Scheduler",
       "description": "Updates the Windows host and rolls back on failure.",
-      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress in the update journal outside the releases and stores. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
+      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress and live time in the update journal outside the releases and stores. It repeats interrupted preparation within the remaining time. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
       "parent": "cairn",
       "pointers": [
         {
@@ -422,10 +422,10 @@
     {
       "id": "role-move",
       "kind": "program",
-      "name": "Role move program",
+      "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite journal lock. The CLI and web server request rollback. The CLI ends waits. A decision lock serializes requests and record writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages items in private state with per-item AES-GCM keys held only in memory. It verifies the final receipt.",
+      "details": "The runner wakes every 60 seconds under launchd or Task Scheduler and holds a SQLite lock. The CLI and web request rollback under a decision lock. The runner reports to the new host and removes its job after outcome confirmation. The receiver stages sealed items in private state. A separately scheduled, fixed-name participant job restarts role services under the install locks, saves an attempt-bound result, and removes itself. End and uninstall clear abandoned jobs. Only a replacement connector with an admitted control link confirms restart success.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -439,6 +439,10 @@
         {
           "path": "packages/host-service/src/role-move-service.ts",
           "symbol": "export function roleMoveServiceSpec("
+        },
+        {
+          "path": "packages/cli/src/gateway-restart-job.ts",
+          "symbol": "export async function runGatewayRestart("
         },
         {
           "path": "packages/host-service/src/move-transfer.ts",
@@ -619,7 +623,7 @@
       "name": "Web server",
       "technology": "node:http, ws, node:https",
       "description": "Serves web, health, settings, repositories, /ws, app routes and /api/reviews/model-settings.",
-      "details": "HTTP and /ws share a port, loopback-only without Access. /healthz shows version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. The operator authorizes starts. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Operators list, stop and purge worker conversations. The sidecar replays pending purges and sweeps events after 24 hours.",
+      "details": "HTTP and /ws share a port, loopback-only without Access. /healthz shows version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. The operator authorizes starts. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Operators list, stop and purge worker conversations. Replays pending purges. Expires events and idle photo chats after 24h.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1929,6 +1933,19 @@
       ]
     },
     {
+      "id": "web-server-review-settings-file",
+      "from": "sidecar-web-server",
+      "to": "fleet-state",
+      "kind": "file",
+      "label": "Reads and saves /api/reviews/model-settings",
+      "pointers": [
+        {
+          "path": "packages/sidecar/src/review-model-settings-routes.ts",
+          "symbol": "await store.write(body,"
+        }
+      ]
+    },
+    {
       "id": "tracked-webhook-address",
       "from": "sidecar-tracked-work",
       "to": "cloudflare",
@@ -2061,7 +2078,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Confirm move records and exchange gateway step results",
+      "label": "Confirm move records, gateway steps and reconnected restarts",
       "pointers": [
         {
           "path": "packages/connector/src/move-record-reporter.ts",
