@@ -45,7 +45,7 @@ import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPageOrigin, configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
-import { installLockDiagnosticPaths } from "@cairn/contract/install-config";
+import { hostInstallMode, installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { SERVER_LOCK_COMMAND } from "@cairn/host-service";
 import { readMoveRefusal } from "@cairn/contract/host-record";
 import { createHash, randomUUID } from "node:crypto";
@@ -2890,7 +2890,7 @@ async function composeStartedSidecar(
       personWebOrigin: publicPageOrigin,
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
-      hostMove: createHostMoveRoute({ origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      hostMove: createHostMoveRoute({ hostMode: hostInstallMode(config), origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       liftedStops: createLiftedStopsRoute({
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons,
         readPull: () => readPullForStops, waitingPulls: waitingPullRequests,

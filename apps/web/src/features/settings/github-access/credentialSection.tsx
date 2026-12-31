@@ -32,8 +32,10 @@ export function CredentialSection({ id, title, add, children }: {
   );
 }
 
-export function CredentialSignIn({ id, title, notice }: { readonly id: string; readonly title: string; readonly notice: string }): React.JSX.Element {
-  return <CredentialSection id={id} title={title}><p className="m-0 text-ink-2">{notice}</p></CredentialSection>;
+export function CredentialSignIn({ id, title, notice, children }: {
+  readonly id: string; readonly title: string; readonly notice: string; readonly children?: React.ReactNode;
+}): React.JSX.Element {
+  return <CredentialSection id={id} title={title}><p className="m-0 text-ink-2">{notice}</p>{children}</CredentialSection>;
 }
 
 /** One saved change at a time; a success replaces the listing with the reply and closes the editor and removal. */

@@ -66,6 +66,7 @@ import {
 } from "./access/index.ts";
 import { SESSION_COMMAND_CAPABILITY } from "@cairn/contract/fleet";
 import { LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_PATH, type ServerMessage, type SignInReading } from "@cairn/contract";
+import { hostInstallMode, type HostInstallMode } from "@cairn/contract/install-config";
 import { runServerHello, type HelloIdentity } from "./handshake/hello.ts";
 import type { FleetOccupancyReport, LaneCounts } from "./feed/lane-counts.ts";
 import type { HostMoveRoute } from "./host-move.ts";
@@ -209,9 +210,10 @@ export async function startSidecar(
   const accessConfigured = cloudflareVerifier !== undefined;
   // Set once the first listener has its port.
   const local: { host?: ReturnType<typeof localhostListeners> | undefined } = {};
-  const localHost = validatedConfig.hostMode === "local";
+  const hostMode = hostInstallMode({ sidecar: validatedConfig });
+  const localHost = hostMode === "local";
   const localSignIns = await localSignInsWithoutAccess(accessConfigured, options.localSignIns,
-    { authToken: configuredToken, requirePersonAtSignIn: localHost, afterOpen: options.afterOpen,
+    { authToken: configuredToken, hostMode, requirePersonAtSignIn: localHost, afterOpen: options.afterOpen,
       withoutAuthenticator: validatedConfig.localPersonCheckWithoutAuthenticator,
       origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
@@ -324,7 +326,7 @@ export async function startSidecar(
     });
   };
   const reportSignIn = options.localSignIns?.onDiagnostic;
-  const serveSignIn = signInRoutesFirst(localSignIns, cloudflareVerifier, reportSignIn, (request, response) => {
+  const serveSignIn = signInRoutesFirst(localSignIns, cloudflareVerifier, hostMode, reportSignIn, (request, response) => {
     if (!servePersonCheck(request, response, accessVerifier, localHost, reportSignIn)) handleRequest(request, response);
   });
   const serve = (request: IncomingMessage, response: ServerResponse): void => {
@@ -615,11 +617,11 @@ function signedInSocket(
 }
 
 /** Answers how a host without local sign-in signs people in, so the page asks every host the same question. */
-function answeredSignInReading(request: IncomingMessage, response: ServerResponse, cloudflareVerifier: AccessAssertionVerifier | undefined, report: ((message: string) => void) | undefined): boolean {
+function answeredSignInReading(request: IncomingMessage, response: ServerResponse, cloudflareVerifier: AccessAssertionVerifier | undefined, hostMode: HostInstallMode, report: ((message: string) => void) | undefined): boolean {
   if (requestPath(request.url) !== LOCAL_SIGN_IN_PATH || request.method !== "GET") return false;
   void Promise.resolve(cloudflareVerifier?.verify(request.headers)).then(identity => {
     const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
-    replySettings(response, 200, { mode: cloudflareVerifier === undefined ? "local" : "access", person: operatorAccess !== undefined && isLiveOperator({ operatorAccess }) } satisfies SignInReading);
+    replySettings(response, 200, { mode: cloudflareVerifier === undefined ? "local" : "access", person: operatorAccess !== undefined && isLiveOperator({ operatorAccess }), hostMode } satisfies SignInReading);
   }).catch((error: unknown) => {
     report?.(`Sign-in reading failed: ${String(error)}`);
     if (!response.headersSent && !response.destroyed) replySettings(response, 503, { error: "Sign-in unavailable" });
@@ -631,7 +633,7 @@ function answeredSignInReading(request: IncomingMessage, response: ServerRespons
 function localSignInsWithoutAccess(
   accessConfigured: boolean,
   options: LocalSignInOptions | undefined,
-  host: Pick<Parameters<typeof openLocalSignIns>[0], "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn" | "withoutAuthenticator" | "afterOpen">,
+  host: Pick<Parameters<typeof openLocalSignIns>[0], "hostMode" | "authToken" | "origin" | "address" | "claim" | "requirePersonAtSignIn" | "withoutAuthenticator" | "afterOpen">,
 ): Promise<LocalSignIns | undefined> {
   if (accessConfigured || options === undefined) return Promise.resolve(undefined);
   return openLocalSignIns({ ...options, ...host });
@@ -645,11 +647,12 @@ function accessVerification(accessConfigured: boolean, localSignIns: LocalSignIn
 function signInRoutesFirst(
   localSignIns: LocalSignIns | undefined,
   cloudflareVerifier: AccessAssertionVerifier | undefined,
+  hostMode: HostInstallMode,
   report: ((message: string) => void) | undefined,
   handleRequest: (request: IncomingMessage, response: ServerResponse) => void,
 ): (request: IncomingMessage, response: ServerResponse) => void {
   return (request, response) => {
-    if (!(localSignIns?.handleHttp(request, response) ?? answeredSignInReading(request, response, cloudflareVerifier, report))) handleRequest(request, response);
+    if (!(localSignIns?.handleHttp(request, response) ?? answeredSignInReading(request, response, cloudflareVerifier, hostMode, report))) handleRequest(request, response);
   };
 }
 

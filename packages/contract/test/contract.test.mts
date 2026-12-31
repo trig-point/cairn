@@ -19,6 +19,7 @@ import {
   PROTOCOL_VERSION_MAX,
   PROTOCOL_VERSION_MIN,
   questionAnswerAcceptedSchema,
+  signInReadingSchema,
   wireMessageTable,
   type FieldDefinition,
   type MessageDefinition,
@@ -41,6 +42,14 @@ function captureParseError(parseMessage: () => unknown): ZodError {
   }
   throw new Error("expected message parsing to fail");
 }
+
+void test("sign-in readings accept both install modes and older replies without one", () => {
+  const base = { mode: "local", person: true };
+  for (const reading of [base, { ...base, hostMode: "local" }, { ...base, hostMode: "web-address" }]) {
+    assert.deepEqual(signInReadingSchema.parse(reading), reading);
+  }
+  assert.equal(signInReadingSchema.safeParse({ ...base, hostMode: "access" }).success, false);
+});
 
 void test("loopback binds require literal loopback IP addresses", () => {
   assert.equal(isLoopbackBind("127.0.0.1"), true);

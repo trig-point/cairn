@@ -5,6 +5,7 @@ import { isAbsolute, relative } from "node:path";
 import { z as zod } from "zod";
 import {
   DEFAULT_CONNECTOR_RESTART_TIMEOUT_MILLISECONDS,
+  HOST_INSTALL_MODES,
   SYSTEMD_UNIT_TYPE_SUFFIX_PATTERN,
   SYSTEMD_USER_UNIT_NAME_MAX_LENGTH,
   SYSTEMD_USER_UNIT_NAME_PATTERN,
@@ -30,7 +31,7 @@ import { isLoopbackBind } from "./protocol.ts";
 
 export { DEFAULT_MODEL_BALANCER_IDS, MODEL_BALANCER_IDS, type ModelBalancerId } from "./model-balancer-ids.ts";
 
-export const HOST_INSTALL_MODES = ["local", "web-address"] as const;
+export { HOST_INSTALL_MODES };
 export type HostInstallMode = (typeof HOST_INSTALL_MODES)[number];
 
 /**

@@ -139,7 +139,7 @@ export function App({
     setToken(nextToken);
   }, []);
   const [hostAuth, setHostAuth] = useState(auth);
-  const { signInMode } = hostAuth;
+  const { hostMode, signInMode } = hostAuth;
   const [localSignIn, setLocalSignIn] = useState(auth.localSignIn);
   const [signInNotice, setSignInNotice] = useState(auth.signInNotice);
   const clearSignInNotice = useCallback(() => setSignInNotice(undefined), []);
@@ -151,13 +151,6 @@ export function App({
     setLocalSignIn(undefined);
     setSignInNotice(notice);
   }, [localSignIn]);
-  const enterCode = useCallback(async (code: string): Promise<string | undefined> => {
-    const traded = await redeemSignInCode(code);
-    if ("problem" in traded) return traded.problem;
-    setLocalSignIn(traded.signIn);
-    if (hasPendingSignOuts()) setNeedsSignOutRetry(true);
-    return undefined;
-  }, []);
   const checkSignIn = useCallback(async (notice?: string) => {
     const held = readLocalSignIn();
     const host = await readHostSignIn(held);
@@ -176,6 +169,15 @@ export function App({
     setHostAuth(next.auth);
     return "reachable";
   }, [setSigningRequests]);
+  const enterCode = useCallback(async (code: string): Promise<string | undefined> => {
+    const traded = await redeemSignInCode(code);
+    if ("problem" in traded) return traded.problem;
+    if (await checkSignIn() === "unreachable" && readLocalSignIn() === traded.signIn) {
+      setLocalSignIn(traded.signIn);
+    }
+    if (hasPendingSignOuts()) setNeedsSignOutRetry(true);
+    return undefined;
+  }, [checkSignIn]);
   const endLocalSession = useCallback((): boolean => {
     const held = readLocalSignIn();
     if (held === undefined) return false;
@@ -260,13 +262,14 @@ export function App({
     ...(token === undefined ? {} : { token }),
     ...(accessSession ? { accessSession: true, signInExpiry, signInExpired } : {}),
     ...(signInMode === undefined ? {} : { signInMode }),
+    ...(hostMode === undefined ? {} : { hostMode }),
     ...(signInNotice === undefined ? {} : { signInNotice, clearSignInNotice }),
     ...(signInMode === "local" ? { localSignIn, enterCode } : {}),
     ...(localSignIn === undefined ? {} : { checkSignIn }),
     endLocalSession,
     setToken: setManagedToken,
     forgetToken: forgetManagedToken,
-  }), [accessSession, checkSignIn, clearSignInNotice, endLocalSession, enterCode, localSignIn, signInMode, signInNotice, forgetManagedToken, setManagedToken, signInExpired, signInExpiry, token]);
+  }), [accessSession, checkSignIn, clearSignInNotice, endLocalSession, enterCode, hostMode, localSignIn, signInMode, signInNotice, forgetManagedToken, setManagedToken, signInExpired, signInExpiry, token]);
 
   if (fleetSource === undefined) {
     return (

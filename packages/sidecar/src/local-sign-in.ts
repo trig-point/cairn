@@ -116,6 +116,7 @@ async function readStored(path: string): Promise<Reading> {
 }
 
 export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
+  hostMode: NonNullable<SignInReading["hostMode"]>;
   withoutAuthenticator?: boolean | undefined;
   authToken: SecretValue | undefined;
   requirePersonAtSignIn?: boolean;
@@ -442,7 +443,7 @@ export async function openLocalSignIns(options: LocalSignInOptions & Readonly<{
   /** What a page asks about the sign-in it already holds. */
   const answerHeld = (request: IncomingMessage, response: ServerResponse, path: string): void => {
     const asks = path === LOCAL_SIGN_IN_PATH && request.method === "GET";
-    const reading = (person: boolean) => replySettings(response, 200, { mode: "local", person } satisfies SignInReading);
+    const reading = (person: boolean) => replySettings(response, 200, { mode: "local", person, hostMode: options.hostMode } satisfies SignInReading);
     if (find(header(request)) === undefined) {
       if (readFailed === true) return replySettings(response, 503, { error: LOCAL_SIGN_IN_REPAIR });
       if (asks && request.headers[LOCAL_SIGN_IN_HEADER] === undefined) return reading(false);

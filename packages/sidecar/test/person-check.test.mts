@@ -252,7 +252,7 @@ void test("a saved key recreates the latch and missing person state is refused",
     createdAt: host.time.value, usedAt: host.time.value,
   }] }));
   const open = () => openLocalSignIns({
-    path: signInPath, personCheckPath: host.path, authToken: undefined, requirePersonAtSignIn: true,
+    path: signInPath, personCheckPath: host.path, authToken: undefined, hostMode: "local", requirePersonAtSignIn: true,
     origin: () => ORIGIN, address: () => ORIGIN, claim: () => Promise.resolve(undefined),
   });
   const signIns = await open();
