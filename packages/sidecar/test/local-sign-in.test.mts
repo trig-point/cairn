@@ -1,3 +1,8 @@
+import { MERGE_STOPS_SWITCH_API_PATH } from "@cairn/contract/lifted-stops";
+import { LiftedStopStore } from "../src/lifted-stops.ts";
+import { createLiftedStopsRoute } from "../src/lifted-stops-route.ts";
+import { personCheckContentDigest } from "../src/person-check-http.ts";
+import { softwareKey } from "./support/person-check-key.mts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { EventEmitter, getEventListeners } from "node:events";
@@ -14,7 +19,7 @@ import {
   LOCAL_SIGN_IN_CAPABILITY, LOCAL_SIGN_IN_LIST_CAPABILITY, LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_LIST_PATH, LOCAL_SIGN_IN_END_OTHER_PATH, type LocalSignInList, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_UNAVAILABLE, LOCAL_SIGN_IN_SUBPROTOCOL_PREFIX, LOCAL_SIGN_IN_USE_PATH,
   LANE_TEMPLATES_PATH, LINEAR_TEAM_KEYS_PATH, LINEAR_TICKET_PATH, REPOSITORY_LAYOUT_PATH, REPOSITORY_ONBOARDING_PATH, PROTOCOL_VERSION_MAX, PROTOCOL_VERSION_MIN, SIDECAR_AUTH_SUBPROTOCOL, SIDECAR_HEALTHZ_PATH,
   PROVIDER_ACCOUNTS_PATH, PROVIDER_ENDPOINTS_PATH, PROVIDER_KEYS_PATH, LOCAL_SIGN_IN_CODE_MS, PROFILE_CONTROL_PATH, PROFILE_REVIEW_API_PATH,
-  UPDATE_NOTICE_CAPABILITY, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_PATH, SAVE_PROVIDER_KEY, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_REPAIR,
+  PERSON_CHECK_PROOF_HEADER, SWITCH_MERGE_STOPS, UPDATE_NOTICE_CAPABILITY, PERSON_CHECK_CHALLENGE_MS, PERSON_CHECK_FILE_NAME, PERSON_CHECK_PATH, SAVE_PROVIDER_KEY, PERSON_CHECK_RECOVERY_FLAG, PERSON_CHECK_REPAIR,
 } from "@cairn/contract";
 import { SecretValue, type CairnConfig } from "@cairn/contract/config";
 import { MOVE_STOP_API_PATH, MOVE_YES_API_PATH } from "@cairn/contract/host-move-view";
@@ -46,7 +51,7 @@ for (const name of ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFI
 }
 test.after(() => { rmSync(madeUpHome, { recursive: true, force: true }); });
 
-async function host(context: TestContext, extra: { personCheck?: "local" | "public" | "missing"; withoutAuthenticator?: true; access?: boolean; port?: number; bindHost?: string; passphrase?: false; storage?: true; listsItself?: true; profileReview?: true; providers?: Pick<StartSidecarOptions, "providerAccounts" | "providerEndpoints" | "providerKeys"> } = {}) {
+async function host(context: TestContext, extra: { personCheck?: "local" | "public" | "missing"; withoutAuthenticator?: true; access?: boolean; port?: number; bindHost?: string; passphrase?: false; storage?: true; listsItself?: true; profileReview?: true; providers?: Pick<StartSidecarOptions, "providerAccounts" | "providerEndpoints" | "providerKeys" | "liftedStops"> } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-sign-in-"));
   const path = join(directory, "local-sign-ins.json");
   const personCheckPath = join(directory, PERSON_CHECK_FILE_NAME);
@@ -1129,4 +1134,32 @@ void test("fleet local sign-in leaves person confirmation off for both HTTP and 
     origin: world.local, [LOCAL_SIGN_IN_HEADER]: signIn, "content-type": "application/json",
   }, body: "{}" });
   assert.deepEqual(await reply.json(), { outcome: "not-local" });
+});
+
+void test("only a local operator can confirm merge stops for the same repository ID and switch value", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-merge-switch-")), store = new LiftedStopStore(join(folder, "stops.sqlite"));
+  context.after(async () => { store.close(); await rm(folder, { recursive: true, force: true }); });
+  const liftedStops = createLiftedStopsRoute({ origin: undefined, store, reasons: () => undefined,
+    starts: { waitingTickets: () => ({ state: "read", rows: [] }), liftsStarted: () => new Map() },
+    mergeSwitchTarget: (repository) => Promise.resolve({ repository, repositoryId: 42, isPrivate: true }), onDiagnostic: (message) => context.diagnostic(message) });
+  const world = await host(context, { personCheck: "local", providers: { liftedStops } });
+  const localSignIn = await world.signIn(), key = softwareKey(world.local);
+  await writeFile(join(world.directory, PERSON_CHECK_FILE_NAME), JSON.stringify({ version: 1, everActive: true, keys: [key.key], events: [] }));
+  const headers = { origin: world.local, [LOCAL_SIGN_IN_HEADER]: localSignIn, "content-type": "application/json" };
+  const set = (repository: string, enabled: boolean, extra: Record<string, string> = {}) =>
+    world.save(MERGE_STOPS_SWITCH_API_PATH, { ...headers, ...extra }, { repository, enabled });
+  const ask = async (enabled: boolean) => {
+    const reply = await world.call(PERSON_CHECK_PATH, { method: "POST", headers, body: JSON.stringify({
+      action: SWITCH_MERGE_STOPS, content: personCheckContentDigest({ repositoryId: 42, enabled }),
+    }) });
+    const question = await reply.json() as { outcome: string; id: string; options: { challenge: string } };
+    assert.equal(question.outcome, "challenge");
+    return { [PERSON_CHECK_PROOF_HEADER]: JSON.stringify({ id: question.id, response: key.assertion(question.options.challenge) }) };
+  };
+  assert.deepEqual([await set("owner/first", true, { authorization: `Bearer ${VALID_TOKEN}` }),
+    await set("owner/first", true), await set("owner/first", true, await ask(false))], [403, 403, 403]);
+  assert.equal(await set("owner/first", true, await ask(true)), 200);
+  assert.equal(await set("owner/second", false, { authorization: `Bearer ${VALID_TOKEN}` }), 403);
+  assert.deepEqual([store.mergeStops(42), await set("owner/second", false, await ask(false))], [true, 200]);
+  assert.deepEqual([store.mergeStops(42), store.hasMergeStops("owner/second", 42), store.hasMergeStops("owner/second", 43)], [false, true, false]);
 });
