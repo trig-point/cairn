@@ -115,6 +115,20 @@ export function readStoredRun(database: DatabaseSync, machine: string, runId: st
   return row && { ...JSON.parse(row.body_json) as Body, machine };
 }
 
+export function readStoredRuns(database: DatabaseSync, keys: readonly Readonly<{ machine: string; runId: string }>[]): Map<string, StoredRun> {
+  const found = new Map<string, StoredRun>();
+  if (keys.length === 0 || !tableExists(database)) return found;
+  const serialized = [...new Set(keys.map(({ machine, runId }) => JSON.stringify([machine, runId])))];
+  const rows = database.prepare(`SELECT node_id, run_id, CASE WHEN json_valid(body_json) THEN body_json ELSE NULL END AS body_json
+    FROM main.${table} WHERE json_array(node_id, run_id) IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify(serialized)) as { node_id: string; run_id: string; body_json: string | null }[];
+  for (const row of rows) {
+    if (row.body_json === null) continue;
+    found.set(JSON.stringify([row.node_id, row.run_id]), { ...JSON.parse(row.body_json) as Body, machine: row.node_id });
+  }
+  return found;
+}
+
 type RoundRow = { round_key: string; recorded_at: string; payload_json: string };
 /** The rounds of this commit no later record replaced, under every name the repository has had. */
 const activeRounds = (database: DatabaseSync, repository: string, commit: string) =>
@@ -306,7 +320,7 @@ export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], ro
   const setUpAt = ordered.at(-1)?.at;
   if (!newest || setUpAt === undefined) return { count: asked.mergeBase === undefined ? uncounted("not-recorded", "no stored run")
     : countReview({ runs: [], others: runs, rounds, setUp: setUpAt ? setUp(setUpAt) : [], required, at: setUpAt ?? "" }),
-  at: undefined, reviewAt: undefined, unjudged: false, rounds };
+  at: undefined, reviewAt: undefined, unjudged: false, unjudgedRuns: [] as readonly ReturnType<typeof timedRun>[], rounds };
   // What is set up is asked for the commit's newest run, whichever branch is read.
   const at = asked.targetBranch === undefined ? setUpAt : newest.at;
   const runKey = ({ machine, runId }: { machine: string; runId: string }) => JSON.stringify([machine, runId]);
@@ -318,7 +332,9 @@ export function countStoredRuns(runs: readonly ReturnType<typeof timedRun>[], ro
   const counted = branchRuns.filter(group);
   const reviewAt = ordered.findLast((run) => run.targetBranch === newest.targetBranch && group(run) && gaveReview(run))?.at;
   const named = new Set(branchRounds.flatMap((round) => round.runs.map(runKey)));
-  return { at, reviewAt, rounds: branchRounds, unjudged: branchRuns.some((run) => gaveReview(run) && !named.has(runKey(run))),
+  const unjudgedRuns = ordered.filter((run) => (asked.mergeBase !== undefined || run.targetBranch === newest.targetBranch)
+    && gaveReview(run) && !named.has(runKey(run)));
+  return { at, reviewAt, rounds: branchRounds, unjudged: unjudgedRuns.length > 0, unjudgedRuns,
     count: countReview({ runs: counted, others: branchRuns.filter((run) => !group(run)), rounds: branchRounds,
       setUp: setUp(setUpAt), required, at: setUpAt }) };
 }

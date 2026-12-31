@@ -2307,11 +2307,11 @@ function storeCalls(context: TestContext) {
   provisionReviewReceipts(options);
   const writer = open();
   let operation = 0;
-  const call = (name: "review_record" | "review_run_record" | "review_run_read" | "review_findings_record", sent: object, node = "one",
+  const call = (name: "review_record" | "review_run_record" | "review_run_read" | "review_findings_record" | "host_reviews", sent: object, node = "one",
     operationId = `op-${operation += 1}`) => {
     const reader = openReviewHistory(options);
     try {
-      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "review_run_read" && { operationId }) } as ReviewHistoryOperation,
+      const reply = dispatchReviewHistoryTool({ name, arguments: sent, ...(name !== "review_run_read" && name !== "host_reviews" && { operationId }) } as ReviewHistoryOperation,
         { ...reader, write: (request) => writer.writeWithReceipt({ callerNodeId: node, operationId }, request) });
       const body = reply.outcome === "tool-result" ? reply.result.content[0]?.text : undefined;
       return JSON.parse(typeof body === "string" ? body : assert.fail(reply.outcome)) as Record<string, never>;
@@ -3671,4 +3671,87 @@ void test("treats repeating review_findings_record on a pre-upgrade payload with
   assert.equal(repeated.roundKey, initial.roundKey);
   const roundCount = (sql.prepare("SELECT COUNT(*) AS count FROM review_round").get() as { count: number }).count;
   assert.equal(roundCount, 1);
+});
+
+void test("queryLastRounds collapses strictly disjoint split runs on the same headSha into one logical round and fails closed on overlap, missing files, or new headSha", (context) => {
+  const { sql, call } = storeCalls(context);
+  const repo = "owner/repo";
+  const lastRound = (pr: number, head?: string) => (call("host_reviews", {
+    pullRequests: [{ repository: repo, number: pr, ...(head !== undefined && { head }) }],
+    tickets: [],
+  }).pullRequests as unknown as { round: (ReviewRound & { at: string }) | null }[])[0]!.round!;
+  const recordSplit = (pr: number, runId: string, commit: string, changedFiles: readonly string[], filesNotInPatch: readonly string[], startedAt: string, recordFindings = true) => {
+    const seats = [
+      panelSeat(sol, "VERDICT: SHIP", { startedAt }),
+      panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet", startedAt }),
+    ];
+    assert.equal(call("review_run_record", panelRun({
+      runId, commit, changedFiles: [...changedFiles], filesNotInPatch: [...filesNotInPatch],
+      pullRequest: { repository: repo, number: pr }, seats, setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }],
+    })).status, "recorded");
+    if (recordFindings) {
+      assert.equal(call("review_findings_record", { runId, pr, findings: [] }).status, "recorded");
+    }
+  };
+
+  // 1. Two disjoint split halves A+B on the same headSha count as 1 logical round (both while B is unjudged and after recording findings).
+  const sha1 = "a".repeat(40);
+  recordSplit(101, "pr101-r1a", sha1, ["src/a.ts", "src/b.ts"], ["src/b.ts"], "2026-12-28T10:00:00.000Z");
+  recordSplit(101, "pr101-r1b", sha1, ["src/a.ts", "src/b.ts"], ["src/a.ts"], "2026-12-28T10:05:00.000Z", false);
+  assert.equal(lastRound(101, sha1).number, 1, "disjoint unjudged split B stays in logical round 1");
+  assert.equal(call("review_findings_record", { runId: "pr101-r1b", pr: 101, findings: [] }).status, "recorded");
+  assert.equal(lastRound(101).number, 1, "disjoint A+B counts as 1 logical round without head");
+  assert.equal(lastRound(101, sha1).number, 1, "disjoint A+B counts as 1 logical round with head");
+
+  // 2. Three-way disjoint split A+B+C on the same headSha counts as 1 logical round.
+  const sha3Way = "b".repeat(40);
+  const threeFiles = ["src/a.ts", "src/b.ts", "src/c.ts"];
+  recordSplit(102, "pr102-a", sha3Way, threeFiles, ["src/b.ts", "src/c.ts"], "2026-12-28T10:00:00.000Z");
+  recordSplit(102, "pr102-b", sha3Way, threeFiles, ["src/a.ts", "src/c.ts"], "2026-12-28T10:05:00.000Z");
+  recordSplit(102, "pr102-c", sha3Way, threeFiles, ["src/a.ts", "src/b.ts"], "2026-12-28T10:10:00.000Z");
+  assert.equal(lastRound(102).number, 1, "3-way disjoint split counts as 1 logical round");
+  assert.equal(lastRound(102, sha3Way).number, 1);
+
+  // 3. Overlapping slice on the same headSha counts as 2 rounds (fail closed).
+  const shaOverlap = "c".repeat(40);
+  recordSplit(103, "pr103-a", shaOverlap, threeFiles, ["src/c.ts"], "2026-12-28T10:00:00.000Z");
+  recordSplit(103, "pr103-b", shaOverlap, threeFiles, ["src/a.ts"], "2026-12-28T10:05:00.000Z", false);
+  assert.equal(lastRound(103, shaOverlap).number, 2, "overlapping unjudged slice increments to round 2");
+  assert.equal(call("review_findings_record", { runId: "pr103-b", pr: 103, findings: [] }).status, "recorded");
+  assert.equal(lastRound(103).number, 2, "overlapping recorded slices count as 2 rounds");
+  assert.equal(lastRound(103, shaOverlap).number, 2);
+
+  // 4. Empty or unreadable changed_files_json fails closed as 2 rounds.
+  const shaEmpty = "d".repeat(40);
+  assert.equal(call("review_record", {
+    ...prRound("pr-104-empty-a", 104), repo, targetRef: shaEmpty, changedFiles: [],
+  }).status, "recorded");
+  assert.equal(call("review_record", {
+    ...prRound("pr-104-empty-b", 104), repo, targetRef: shaEmpty, changedFiles: ["src/b.ts"],
+  }).status, "recorded");
+  assert.equal(lastRound(104).number, 2, "empty changedFiles fails closed as 2 rounds");
+
+  const shaCorrupt = "e".repeat(40);
+  const corruptA = call("review_record", {
+    ...prRound("pr-105-corrupt-a", 105), repo, targetRef: shaCorrupt, changedFiles: ["src/a.ts"],
+  }) as Recorded;
+  assert.equal(corruptA.status, "recorded");
+  assert.ok(typeof corruptA.roundKey === "string");
+  assert.equal(call("review_record", {
+    ...prRound("pr-105-corrupt-b", 105), repo, targetRef: shaCorrupt, changedFiles: ["src/b.ts"],
+  }).status, "recorded");
+  assert.equal(lastRound(105).number, 1, "direct disjoint rounds collapse before corruption");
+  sql.prepare("UPDATE review_round SET changed_files_json = '{not-json' WHERE round_key = ?").run(corruptA.roundKey);
+  assert.equal(lastRound(105).number, 2, "unreadable changed_files_json fails closed as 2 rounds");
+
+  // 5. Split R1/R2/R3 across 3 commits count as 3 logical rounds (not 6), and each new headSha increments by 1.
+  for (const [index, char] of (["1", "2", "3"] as const).entries()) {
+    const commit = char.repeat(40);
+    const minute = String(index * 10).padStart(2, "0");
+    const nextMinute = String(index * 10 + 5).padStart(2, "0");
+    recordSplit(106, `pr106-r${index + 1}a`, commit, ["src/a.ts", "src/b.ts"], ["src/b.ts"], `2026-12-28T11:${minute}:00.000Z`);
+    recordSplit(106, `pr106-r${index + 1}b`, commit, ["src/a.ts", "src/b.ts"], ["src/a.ts"], `2026-12-28T11:${nextMinute}:00.000Z`);
+    assert.equal(lastRound(106).number, index + 1);
+    assert.equal(lastRound(106, commit).number, index + 1);
+  }
 });

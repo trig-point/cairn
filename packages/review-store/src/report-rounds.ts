@@ -9,7 +9,7 @@ import { repoDisplaySpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
 import { isPrNumber, roundVerdicts, type RoundVerdict } from "./round/format.ts";
 import { callerSeat, canonicalReviewSeatId } from "./round/payload.ts";
-import { commitRunPullRequestsByKey, countHead, countStoredRuns, pullRequestRunKeys } from "./panel-runs.ts";
+import { commitRunPullRequestsByKey, countHead, countStoredRuns, pullRequestRunKeys, readStoredRuns, type StoredRun } from "./panel-runs.ts";
 
 type Judge = { state: "judged" | "running" | "skipped" | "never asked" } | { state: "failed"; code: string };
 
@@ -404,24 +404,176 @@ export function queryReviewTokens(database: DatabaseSync, { pullRequests, since 
   };
 }
 
+type ReviewedSlice = Readonly<{ files: ReadonlySet<string>; targetBranch?: string; mergeBase?: string }>;
+type RunSliceSource = Pick<StoredRun, "machine" | "runId" | "changedFiles" | "filesNotInPatch" | "targetBranch" | "mergeBase">;
+type LogicalGroup = { commit: string; targetBranch?: string; mergeBase?: string; files: Set<string> | null };
+
+function nonEmptyStrings(value: unknown): readonly string[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.every((entry): entry is string => typeof entry === "string" && entry.length > 0) ? value : null;
+}
+
+function runReviewedSlice(run: Pick<StoredRun, "changedFiles" | "filesNotInPatch" | "targetBranch" | "mergeBase">): ReviewedSlice | null {
+  const changed = nonEmptyStrings(run.changedFiles);
+  const leftOut = nonEmptyStrings(run.filesNotInPatch);
+  if (changed === null || changed.length === 0 || leftOut === null) return null;
+  const excluded = new Set(leftOut);
+  const files = new Set(changed.filter((path) => !excluded.has(path)));
+  if (files.size === 0) return null;
+  return { files, targetBranch: run.targetBranch, mergeBase: run.mergeBase };
+}
+
+function runRefKey(ref: unknown): { machine: string; runId: string; key: string } | null {
+  if (typeof ref !== "object" || ref === null) return null;
+  const { machine, runId } = ref as { machine?: unknown; runId?: unknown };
+  if (typeof machine !== "string" || machine.length === 0 || typeof runId !== "string" || runId.length === 0) return null;
+  return { machine, runId, key: JSON.stringify([machine, runId]) };
+}
+
+function runsReviewedSlice(refs: readonly unknown[], storedByKey: ReadonlyMap<string, RunSliceSource>): ReviewedSlice | null {
+  const files = new Set<string>();
+  let targetBranch: string | undefined;
+  let mergeBase: string | undefined;
+  for (const ref of refs) {
+    const parsed = runRefKey(ref);
+    if (parsed === null) return null;
+    const stored = storedByKey.get(parsed.key);
+    if (stored === undefined) return null;
+    const slice = runReviewedSlice(stored);
+    if (slice === null) return null;
+    if (targetBranch === undefined) {
+      targetBranch = slice.targetBranch;
+      mergeBase = slice.mergeBase;
+    } else if (targetBranch !== slice.targetBranch || mergeBase !== slice.mergeBase) {
+      return null;
+    }
+    for (const file of slice.files) files.add(file);
+  }
+  return files.size === 0 ? null : { files, ...(targetBranch !== undefined && { targetBranch }), ...(mergeBase !== undefined && { mergeBase }) };
+}
+
+function sliceFromDirectChangedFiles(value: unknown): ReviewedSlice | null {
+  const changed = nonEmptyStrings(value);
+  return changed === null || changed.length === 0 ? null : { files: new Set(changed) };
+}
+
+function collectRunRefs(rows: readonly { round_key: string; runs_json: string | null }[]) {
+  const parsedRuns = new Map<string, unknown>();
+  const runRefs: { machine: string; runId: string }[] = [];
+  for (const row of rows) {
+    if (row.runs_json === null) continue;
+    const value = JSON.parse(row.runs_json) as unknown;
+    parsedRuns.set(row.round_key, value);
+    if (!Array.isArray(value)) continue;
+    for (const entry of value) {
+      const ref = runRefKey(entry);
+      if (ref !== null) runRefs.push({ machine: ref.machine, runId: ref.runId });
+    }
+  }
+  return { parsedRuns, runRefs };
+}
+
+function sliceForRoundRow(
+  row: { round_key: string; changed_files_json: string | null },
+  parsedRuns: ReadonlyMap<string, unknown>,
+  storedByKey: ReadonlyMap<string, RunSliceSource>,
+): ReviewedSlice | null {
+  if (parsedRuns.has(row.round_key)) {
+    const runs = parsedRuns.get(row.round_key);
+    if (!Array.isArray(runs)) return null;
+    if (runs.length > 0) return runsReviewedSlice(runs, storedByKey);
+  }
+  return row.changed_files_json === null ? null : sliceFromDirectChangedFiles(JSON.parse(row.changed_files_json));
+}
+
+function readRoundSlices(database: DatabaseSync, rounds: readonly ReportRound[]): Map<string, ReviewedSlice | null> {
+  const slices = new Map<string, ReviewedSlice | null>();
+  if (rounds.length === 0) return slices;
+  const rows = database.prepare(`SELECT round_key,
+      CASE WHEN json_valid(changed_files_json) THEN changed_files_json ELSE NULL END AS changed_files_json,
+      CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.runs') ELSE NULL END AS runs_json
+    FROM review_round WHERE round_key IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify([...new Set(rounds.map(({ key }) => key))])) as
+    { round_key: string; changed_files_json: string | null; runs_json: string | null }[];
+  const { parsedRuns, runRefs } = collectRunRefs(rows);
+  const storedByKey = readStoredRuns(database, runRefs);
+  for (const row of rows) slices.set(row.round_key, sliceForRoundRow(row, parsedRuns, storedByKey));
+  return slices;
+}
+
+function canCollapseInto(group: LogicalGroup, commit: string, slice: ReviewedSlice | null): boolean {
+  if (commit === "" || group.commit !== commit) return false;
+  if (group.files === null || slice === null || slice.files.size === 0) return false;
+  if (group.targetBranch !== slice.targetBranch || group.mergeBase !== slice.mergeBase) return false;
+  for (const file of slice.files) {
+    if (group.files.has(file)) return false;
+  }
+  return true;
+}
+
+function assignLogicalRounds(
+  rounds: readonly Pick<ReportRound, "key" | "commit">[],
+  slices: ReadonlyMap<string, ReviewedSlice | null>,
+): { count: number; numbers: Map<string, number>; lastGroup: LogicalGroup | undefined } {
+  const numbers = new Map<string, number>();
+  let count = 0;
+  let current: LogicalGroup | undefined;
+  for (const round of rounds) {
+    const commit = commitOf(round.commit);
+    const slice = slices.get(round.key) ?? null;
+    if (current !== undefined && canCollapseInto(current, commit, slice)) {
+      for (const file of slice!.files) current.files!.add(file);
+    } else {
+      count += 1;
+      current = {
+        commit,
+        ...(slice?.targetBranch !== undefined && { targetBranch: slice.targetBranch }),
+        ...(slice?.mergeBase !== undefined && { mergeBase: slice.mergeBase }),
+        files: slice === null || slice.files.size === 0 ? null : new Set(slice.files),
+      };
+    }
+    numbers.set(round.key, count);
+  }
+  return { count, numbers, lastGroup: current };
+}
+
+function unjudgedCollapsesInto(
+  lastGroup: LogicalGroup | undefined,
+  commit: string,
+  unjudgedRuns: readonly (RunSliceSource & { commit: string })[],
+): boolean {
+  if (lastGroup === undefined || lastGroup.files === null || unjudgedRuns.length === 0) return false;
+  const group: LogicalGroup = { ...lastGroup, files: new Set(lastGroup.files) };
+  for (const run of unjudgedRuns) {
+    const slice = runReviewedSlice(run);
+    if (run.commit !== commit || !canCollapseInto(group, run.commit, slice)) return false;
+    for (const file of slice!.files) group.files!.add(file);
+  }
+  return true;
+}
+
 /** Each requested commit's round, or the pull request's last recorded round when no commit was requested. */
 export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInput["pullRequests"],
   required: readonly ReviewCompany[] = []): SourceSnapshot<"reviews">["pullRequests"] {
   if (pullRequests.length === 0) return [];
-  const asked = readAskedRounds(database, pullRequests).asked.map(({ repository, number, own }, index) => {
+  const rawAsked = readAskedRounds(database, pullRequests).asked;
+  const slices = readRoundSlices(database, rawAsked.flatMap(({ own }) => own ?? []));
+  const asked = rawAsked.map(({ repository, number, own }, index) => {
     const group = pullRequests[index]!;
     const last = own?.at(-1);
     const exact = group.head === undefined ? undefined : own?.findLast((round) => commitOf(round.commit) === group.head);
-    return { repository, number, count: own?.length ?? 0, last, exact, exactNumber: exact === undefined ? 0 : own!.indexOf(exact) + 1, group };
+    const logical = assignLogicalRounds(own ?? [], slices);
+    return { repository, number, count: logical.count, last, exact,
+      exactNumber: exact === undefined ? 0 : logical.numbers.get(exact.key) ?? 0, lastGroup: logical.lastGroup, group };
   });
   const open = readOpenFindings(database, asked.flatMap(({ last, exact }) => [...new Set([last, exact])].flatMap((round) => round ?? [])));
-  return asked.map(({ repository, number, count, last, exact, exactNumber, group }) => {
+  return asked.map(({ repository, number, count, last, exact, exactNumber, lastGroup, group }) => {
     const typed = (round: ReportRound | undefined, number: number): ReviewRound | null => round === undefined ? null
       : { number, result: round.result ?? "not-recorded", commit: commitOf(round.commit), at: new Date(round.at).toISOString(),
         ...open.get(round.key) as Pick<ReviewRound, "worst" | "touches"> };
     const latest = typed(last, count);
     return { repository, number, round: group.head === undefined ? latest
-      : countedRound(database, { ...group, head: group.head }, latest, typed(exact, exactNumber), count, required) };
+      : countedRound(database, { ...group, head: group.head }, latest, typed(exact, exactNumber), count, lastGroup, required) };
   });
 }
 
@@ -430,7 +582,7 @@ export function queryLastRounds(database: DatabaseSync, pullRequests: ReviewsInp
  * Without a stored run, use the recorded round of that commit if present, or fall back to the last reviewed commit.
  */
 function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead>[1], last: ReviewRound | null, exact: ReviewRound | null, rounds: number,
-  required: readonly ReviewCompany[]): ReviewRound | null {
+  lastGroup: LogicalGroup | undefined, required: readonly ReviewCompany[]): ReviewRound | null {
   let commit = asked.head;
   let counted = countHead(database, asked, required);
   if (!counted.stored) {
@@ -443,29 +595,46 @@ function countedRound(database: DatabaseSync, asked: Parameters<typeof countHead
   const { at } = counted;
   const readAt = at ?? (commit === asked.head ? exact?.at : undefined);
   if (readAt === undefined) return last;
+  const unjudgedStartsNew = counted.unjudged && !unjudgedCollapsesInto(lastGroup, commit, counted.unjudgedRuns);
   return countedReviewRound(counted, commit, readAt, rounds, commit === asked.head ? exact?.number ?? rounds : last?.number ?? rounds,
-    asked.targetBranch !== undefined);
+    asked.targetBranch !== undefined, unjudgedStartsNew);
 }
 
 function countedReviewRound({ count, unjudged, rounds: counted }: ReturnType<typeof countStoredRuns>, commit: string, at: string, rounds: number, number: number,
-  showBranch = true): ReviewRound {
+  showBranch = true, unjudgedStartsNew = unjudged): ReviewRound {
   if (count.result === "not-read") throw new Error(count.missing.join("; "));
   const findings = openFindings(counted.flatMap((round) => round.findings ?? []),
     counted.length > 0 && counted.every((round) => round.findings !== null));
   const lacking = count.result === "no-result" || count.result === "findings-not-recorded"
     ? count.missing.slice(0, REVIEW_MISSING_LIMITS.entries).map((entry) => entry.slice(0, REVIEW_MISSING_LIMITS.characters)) : undefined;
   // A review no round names yet counts as the next one, so that the number is never 0.
-  return { number: Math.max(1, unjudged ? rounds + 1 : number), result: COUNTED_ROUND_RESULTS[count.result], commit,
+  return { number: Math.max(1, unjudgedStartsNew ? rounds + 1 : number), result: COUNTED_ROUND_RESULTS[count.result], commit,
     at, ...findings, ...(lacking && { missing: lacking }), ...(showBranch && count.targetBranch !== undefined && { targetBranch: count.targetBranch }) };
 }
 
-export function mergeDisplayRound(rounds: readonly PullRequestRound[], head: string, counted: ReturnType<typeof countStoredRuns>): ReviewRound | null {
+export function mergeDisplayRound(rounds: readonly PullRequestRound[], head: string, counted: ReturnType<typeof countStoredRuns>,
+  runs: readonly RunSliceSource[] = []): ReviewRound | null {
+  const storedByKey = new Map(runs.map((run) => [JSON.stringify([run.machine, run.runId]), run]));
+  const slices = new Map<string, ReviewedSlice | null>(rounds.map((round) => {
+    const rawRuns = round.payload.runs;
+    if (rawRuns !== undefined) {
+      if (!Array.isArray(rawRuns)) return [round.key, null];
+      if (rawRuns.length > 0) return [round.key, runsReviewedSlice(rawRuns, storedByKey)];
+    }
+    return [round.key, sliceFromDirectChangedFiles(round.payload.changedFiles)];
+  }));
+  const logical = assignLogicalRounds(rounds, slices);
   const index = rounds.findLastIndex(({ commit }) => commit === head);
-  if (counted.at !== undefined) return countedReviewRound(counted, head, counted.at, rounds.length, index < 0 ? rounds.length : index + 1);
+  const exactNumber = index < 0 ? logical.count : logical.numbers.get(rounds[index]!.key) ?? logical.count;
+  if (counted.at !== undefined) {
+    const unjudgedStartsNew = counted.unjudged && !unjudgedCollapsesInto(logical.lastGroup, head, counted.unjudgedRuns);
+    return countedReviewRound(counted, head, counted.at, logical.count, exactNumber, true, unjudgedStartsNew);
+  }
   const position = index < 0 ? rounds.length - 1 : index;
   const round = rounds[position];
   if (round === undefined) return null;
   const { findings } = round.payload;
-  return { number: position + 1, result: round.result ?? "not-recorded", commit: round.commit, at: new Date(round.at).toISOString(),
+  return { number: logical.numbers.get(round.key) ?? position + 1, result: round.result ?? "not-recorded", commit: round.commit,
+    at: new Date(round.at).toISOString(),
     ...openFindings(storedFindingMarks.parse(findings ?? []), findings !== undefined && round.reviewed && round.result !== null) };
 }
