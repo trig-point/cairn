@@ -10,15 +10,17 @@ const aptSettings = [
   { key: "Acquire::Retries", value: "3" },
 ];
 const signals = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
-const processTableArgs = ["-eo", "pgid=,stat="];
+const processTableArgs = ["-eo", "pid=,pgid=,stat="];
 const playwrightArgs = ["--filter", "@cairn/web", "exec", "playwright"];
 const installLimitMinutes = 6;
 const installLimitMs = installLimitMinutes * 60 * 1000;
 const terminateGraceMs = 5_000;
+const groupWaitMs = 10_000;
+const recoveryLimitMs = 60_000;
 
 type LaunchCommand = (command: string, args: string[], options: SpawnOptions) =>
   EventEmitter & Pick<ChildProcess, "pid" | "exitCode" | "signalCode" | "stdout">;
-type RunCommand = (command: string, args: string[], captureStdout?: boolean, limitInstall?: boolean) =>
+type RunCommand = (command: string, args: string[], captureStdout?: boolean, limitMs?: number) =>
   Promise<{ exitCode: number | null; stdout: string; stalled: boolean }>;
 
 function sudo(args: string[], input?: string): string {
@@ -33,13 +35,16 @@ function readUnprivilegedProcessTable(): string {
   });
 }
 
-async function waitForInstallerGroup(pid: number, readProcessTable: () => string): Promise<void> {
+function installerGroupMembers(pid: number, readProcessTable: () => string): string[] {
   const group = String(pid);
-  const hasLiveMember = (line: string) => {
-    const [processGroup, state] = line.trim().split(/\s+/u);
-    return processGroup === group && state !== undefined && !/^[XZ]/u.test(state);
-  };
-  while (readProcessTable().split("\n").some(hasLiveMember)) {
+  return readProcessTable().split("\n").flatMap((line) => {
+    const [processId, processGroup, state] = line.trim().split(/\s+/u);
+    return processId && processGroup === group && state && !/^[XZ]/u.test(state) ? [processId] : [];
+  });
+}
+
+async function waitForInstallerGroup(pid: number, readProcessTable: () => string, stopped: () => boolean): Promise<void> {
+  while (!stopped() && installerGroupMembers(pid, readProcessTable).length > 0) {
     await new Promise<void>((resolve) => setTimeout(resolve, 50));
   }
 }
@@ -96,6 +101,9 @@ export async function installChromium(
   let installer: ReturnType<LaunchCommand> | undefined;
   let cancelled = false;
   let forceStop: ReturnType<typeof setTimeout> | undefined;
+  let groupDeadline: ReturnType<typeof setTimeout> | undefined;
+  let expireGroupWait: ((error: Error) => void) | undefined;
+  const readGroupState = preinstalled ? readProcessTable : () => runSudo(["ps", ...processTableArgs]);
   const signalGroup = (pid: number, signal: "SIGTERM" | "SIGKILL") => {
     try {
       if (preinstalled) process.kill(-pid, signal);
@@ -109,34 +117,53 @@ export async function installChromium(
     const pid = installer.pid;
     signalGroup(pid, "SIGTERM");
     forceStop ??= setTimeout(() => signalGroup(pid, "SIGKILL"), terminateGraceMs);
+    groupDeadline ??= setTimeout(() => {
+      try {
+        const members = installerGroupMembers(pid, readGroupState);
+        expireGroupWait?.(new Error(members.length > 0
+          ? `Chromium installer processes did not exit: ${members.join(", ")}`
+          : `Could not verify Chromium installer process group exit: ${pid}`));
+      } catch (error) {
+        expireGroupWait?.(new Error(`Could not inspect Chromium installer process group: ${pid}`, { cause: error }));
+      }
+    }, groupWaitMs);
   };
-  const runCommand: RunCommand = async (command, args, captureStdout = false, limitInstall = false) => {
+  const runCommand: RunCommand = async (command, args, captureStdout = false, limitMs) => {
     installer = launch(command, args, {
       detached: true, stdio: ["ignore", captureStdout ? "pipe" : "inherit", "inherit"], windowsHide: true,
     });
     const child = installer;
     let stdout = "";
     let stalled = false;
+    let stopped = false;
+    const groupWaitExpired = new Promise<never>((_resolve, reject) => { expireGroupWait = reject; });
     if (captureStdout) child.stdout?.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
-    const timer = limitInstall ? setTimeout(() => {
+    const timer = limitMs === undefined ? undefined : setTimeout(() => {
       stalled = true;
-      console.error(`Chromium install stalled after ${installLimitMinutes} minutes: ${[command, ...args].join(" ")}`);
+      const action = command === "sudo" ? "Chromium package configuration" : "Chromium install";
+      const minutes = limitMs / 60_000;
+      console.error(`${action} stalled after ${minutes} minute${minutes === 1 ? "" : "s"}: ${[command, ...args].join(" ")}`);
       stopInstaller();
-    }, installLimitMs) : undefined;
-    let exitCode: number | null;
+    }, limitMs);
     try {
-      [exitCode] = await once(child, "close") as [number | null, NodeJS.Signals | null];
-      clearTimeout(timer);
-      if ((cancelled || stalled) && child.pid !== undefined) {
-        const readGroupState = preinstalled ? readProcessTable : () => runSudo(["ps", ...processTableArgs]);
-        await waitForInstallerGroup(child.pid, readGroupState);
-      }
+      const completed = async () => {
+        const [exitCode] = await once(child, "close") as [number | null, NodeJS.Signals | null];
+        clearTimeout(timer);
+        if ((cancelled || stalled) && child.pid !== undefined) {
+          await waitForInstallerGroup(child.pid, readGroupState, () => stopped);
+        }
+        return { exitCode: cancelled || stalled ? null : exitCode, stdout, stalled };
+      };
+      return await Promise.race([completed(), groupWaitExpired]);
     } finally {
+      stopped = true;
       clearTimeout(timer);
       clearTimeout(forceStop);
+      clearTimeout(groupDeadline);
       forceStop = undefined;
+      groupDeadline = undefined;
+      expireGroupWait = undefined;
     }
-    return { exitCode: cancelled || stalled ? null : exitCode, stdout, stalled };
   };
   const cancel = () => {
     if (cancelled) return;
@@ -146,9 +173,13 @@ export async function installChromium(
     stopInstaller();
   };
   const install = async (args: string[]) => {
-    const first = await runCommand("pnpm", args, false, true);
+    const first = await runCommand("pnpm", args, false, installLimitMs);
     if (!first.stalled || cancelled) return first.exitCode ?? 1;
-    const second = await runCommand("pnpm", args, false, true);
+    if (!preinstalled) {
+      const recovery = await runCommand("sudo", ["-n", "dpkg", "--configure", "-a"], false, recoveryLimitMs);
+      if (recovery.exitCode !== 0) return recovery.exitCode ?? 1;
+    }
+    const second = await runCommand("pnpm", args, false, installLimitMs);
     return second.exitCode ?? 1;
   };
   // Actions signals the step PID, so workflow callers use exec.
