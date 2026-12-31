@@ -207,6 +207,13 @@ function fleetReply(result: ReviewHistoryResult, operationId: string | undefined
   return Buffer.concat([Buffer.from([replyFleet]), bytes]);
 }
 
+async function updateHoldActive(operation: ReviewHistoryOperation | undefined, judge: LocalReviewJudgeRequest | undefined,
+  read: (() => Promise<boolean>) | undefined): Promise<boolean> {
+  if (judge === undefined && (operation === undefined || operation.name === "review_query")) return false;
+  try { return await read?.() === true; }
+  catch (error) { process.emitWarning(error instanceof Error ? error : String(error)); return true; }
+}
+
 export async function startLocalReviewHistoryListener(paths: LocalPaths, expected: MachineCredential,
   call: (operation: ReviewHistoryOperation) => Promise<ReviewHistoryResult>,
   options: Readonly<{ signal?: AbortSignal; chmodSocket?: Parameters<typeof listenOwnerOnly>[2]; historyBusy?: () => boolean; updateHeld?: () => Promise<boolean>;
@@ -240,7 +247,9 @@ export async function startLocalReviewHistoryListener(paths: LocalPaths, expecte
     const operation = parseLocalReviewHistoryOperation(text);
     const judgeRequest = operation === undefined ? parseLocalReviewJudgeRequest(text) : undefined;
     let reply: Buffer;
-    if ((judgeRequest !== undefined || operation !== undefined && operation.name !== "review_query") && await updateHeld?.()) reply = Buffer.from([replyBusy]);
+    const held = await updateHoldActive(operation, judgeRequest, updateHeld);
+    if (signal?.aborted || closing || socket.destroyed) return;
+    if (held) reply = Buffer.from([replyBusy]);
     else if (judgeRequest !== undefined && judge !== undefined) {
       const waiter = new AbortController();
       const disconnected = () => waiter.abort();

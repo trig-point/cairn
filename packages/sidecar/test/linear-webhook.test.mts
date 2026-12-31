@@ -453,11 +453,13 @@ void test("a signed delivery over loopback is answered, then its project is read
   offline = false;
   messages.length = 0;
   const queued = Promise.withResolvers<() => void>();
+  let opened = false;
   const database = readFileSync(`${statePath}.webhooks`);
-  const restarting = startWithWebhookListener((port) => ({ ...optionsForPort(port), catchUpOnStart: true, afterOpen: (start) => queued.resolve(start) }));
+  const restarting = startWithWebhookListener((port) => ({ ...optionsForPort(port), catchUpOnStart: true, afterOpen: (start) => opened ? start() : queued.resolve(start) }));
   const open = await queued.promise;
   assert.deepEqual(readFileSync(`${statePath}.webhooks`), database);
   assert.deepEqual(messages, []);
+  opened = true;
   open();
   const restarted = await restarting;
   try {
@@ -469,23 +471,51 @@ void test("a signed delivery over loopback is answered, then its project is read
 void test("held tracked work starts no polling or webhook database before open", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async () => {
   const statePath = join(directory, "held-tracked-work");
   const queued = Promise.withResolvers<() => void>();
+  let opened = false;
   let reads = 0;
-  const starting = startWithWebhookListener((port) => ({
+  let blocker: Server | undefined;
+  const occupied = Promise.withResolvers<void>();
+  const retried = Promise.withResolvers<boolean>();
+  let retryStart: (() => void) | undefined;
+  let heldPort = false;
+  let attempts = 0;
+  const starting = startWithWebhookListener((port) => {
+    attempts++;
+    if (!opened) {
+      blocker = createServer();
+      blocker.once("error", occupied.reject);
+      blocker.listen(port, "127.0.0.1", () => occupied.resolve());
+    }
+    return {
     config: { sidecar: { port: 18788, webhooks: { port } }, modelRelay: { port: 18790 }, daemon: { nodeId: "host-node" } } as unknown as CairnConfig,
     statePath, diagnostics: () => {}, quota: new LinearQuota(() => new Date()), catchUpOnStart: true,
-    afterOpen: (start) => queued.resolve(start),
+    afterOpen: (start) => {
+      if (!opened) { queued.resolve(start); return; }
+      let called = false;
+      retryStart = () => { called = true; start(); };
+      retryStart();
+      retried.resolve(called);
+    },
     linearVault: { label: "Linear", read: () => { reads++; return Promise.resolve(undefined); }, takeWriteLock: () => Promise.resolve(undefined), write: async () => {} },
     linearWebhookVault: { label: "Webhooks", read: () => Promise.resolve(undefined), takeWriteLock: () => Promise.resolve(undefined), write: async () => {} },
-  }));
+    };
+  });
   const open = await queued.promise;
   try {
+    await occupied.promise;
+    heldPort = true;
     assert.equal(reads, 0);
     assert.equal(existsSync(`${statePath}.webhooks`), false);
   } finally {
+    opened = true;
     open();
-    const { started } = await starting;
-    try { assert.equal(reads, 1); assert.equal(existsSync(`${statePath}.webhooks`), true); }
-    finally { await started.stop(); }
+    try {
+      const retryRan = heldPort ? await retried.promise : true;
+      if (!retryRan) retryStart?.();
+      const { started } = await starting;
+      try { if (heldPort) { assert.equal(retryRan, true); assert.equal(reads, 2); assert.equal(attempts, 2); assert.equal(existsSync(`${statePath}.webhooks`), true); } }
+      finally { await started.stop(); }
+    } finally { if (blocker?.listening) await new Promise<void>((resolve, reject) => blocker?.close(error => error ? reject(error) : resolve())); }
   }
 });
 

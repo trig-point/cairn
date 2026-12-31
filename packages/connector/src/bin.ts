@@ -44,6 +44,7 @@ import { configuredReviewRoundWriter } from "./review-round-writer.ts";
 import { homedir, hostname } from "node:os";
 import { defaultMachineName, harnessVersionIn } from "@cairn/contract/fleet";
 import { existsSync, realpathSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -53,6 +54,7 @@ import {
   readMachineName,
   readReleaseBuild,
   resolveFleetStatePath,
+  withSystemHome,
   resolveConfigFilePath,
   resolveCorpusSyncPaths,
   resolveDispatchRosterPath,
@@ -268,6 +270,20 @@ export function createConnectorDirectoryListing(
 ): ConnectorDirectoryListing {
   const connectorConfig = requireConnectorConfig(config);
   return new ConnectorDirectoryListing(nodeId, connectorConfig.paths.spawnRoot);
+}
+
+export async function connectorHostUpdateHeld(nodeId: string, releaseBuild: string | undefined, environment: NodeJS.ProcessEnv,
+  diagnostics: (error: unknown) => void): Promise<boolean> {
+  const hold = await readHostUpdateHold(dirname(resolveFleetStatePath(undefined, withSystemHome(environment))), releaseBuild, nodeId, diagnostics, false);
+  if (hold.kind === "none") return false;
+  if (!("decisionPath" in hold)) return true;
+  try {
+    const decision: unknown = JSON.parse(await readFile(hold.decisionPath, "utf8"));
+    return typeof decision !== "object" || decision === null || !("word" in decision) || decision.word !== "open";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") diagnostics(error);
+    return true;
+  }
 }
 
 /**
@@ -1395,8 +1411,8 @@ async function runConnector(
           stateRoot: listenerConfig.paths.stateRoot, credentialPath: listenerConfig.uplink.credentialPath,
         }, expected, operation => connector.callReviewHistory(operation), {
           signal, historyBusy: () => connector.reviewHistoryBusy,
-          updateHeld: async () => (await readHostUpdateHold(dirname(resolveFleetStatePath(undefined)),
-            readReleaseBuild(dirname(fileURLToPath(import.meta.url)), writeDiagnostic), credential.nodeId, error => writeDiagnostic("Host update hold", error))).kind === "hold",
+          updateHeld: () => connectorHostUpdateHeld(credential.nodeId, readReleaseBuild(dirname(fileURLToPath(import.meta.url)), writeDiagnostic),
+            process.env, error => writeDiagnostic("Host update hold", error)),
           judge: (request, waiter) => connector.callLocalReviewJudge(request, waiter),
         }), localStarting.signal);
       }

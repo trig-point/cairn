@@ -83,6 +83,7 @@ void privateFixtureTest("local review history preserves fleet read and record re
   } finally { await listener.close(); }
   const stopped: LocalReviewHistoryResult = { kind: "local-unavailable", reason: "stopped" };
   assert.deepEqual(await requestLocalReviewHistory(paths, query), stopped);
+  await exerciseHostUpdateHold(paths);
 
   // A fresh listener, so no earlier request can still be holding one of its four places.
   const full = await startLocalReviewHistoryListener(paths, credential, () => assert.fail("unexpected dispatch"));
@@ -241,8 +242,7 @@ const skipped = { ok: false, status: "skipped", reason: "operator_requested", me
   judgeRunId: "claimed-run", costUsd: 0, costStatus: "known" } as const;
 const judgeUnavailable = (reason: string, invocationId = judgeRequest.invocationId) => ({ kind: "judge-unavailable", invocationId, reason });
 
-void privateFixtureTest("a host update hold permits queries and rejects writes and judges until open", options, async context => {
-  const paths = await fixture(context);
+async function exerciseHostUpdateHold(paths: Awaited<ReturnType<typeof fixture>>): Promise<void> {
   const database = new DatabaseSync(join(paths.stateRoot, "reviews.db"));
   database.exec("CREATE TABLE writes (value TEXT)");
   const digest = "a".repeat(64), build = "b".repeat(40), journalPath = join(paths.stateRoot, "journal.json");
@@ -250,24 +250,46 @@ void privateFixtureTest("a host update hold permits queries and rejects writes a
   await writeFile(journalPath, JSON.stringify({ version: 1, run: "host-update", id: digest, startedAt: "2026-12-30T00:00:00.000Z", reason: null, direction: "forward",
     steps: [{ name: "start", state: "waiting", at: null, reason: null }], end: null }));
   let judges = 0;
+  let holdFailure = false;
   const result = { outcome: "tool-result", result: { content: [] } } satisfies ReviewHistoryResult;
   const listener = await startLocalReviewHistoryListener(paths, credential, operation => {
     if (operation.name !== "review_query") database.exec("INSERT INTO writes VALUES ('recorded')");
     return Promise.resolve(result);
-  }, { updateHeld: async () => (await readHostUpdateHold(paths.stateRoot, build, credential.nodeId)).kind === "hold", judge: () => { judges++; return Promise.resolve(judgeReply); } });
+  }, { updateHeld: async () => {
+    if (holdFailure) throw new Error("hold read failed");
+    return (await readHostUpdateHold(paths.stateRoot, build, credential.nodeId)).kind === "hold";
+  }, judge: () => { judges++; return Promise.resolve(judgeReply); } });
   try {
     assert.deepEqual(await requestLocalReviewHistory(paths, query), { kind: "fleet", result });
     assert.deepEqual(await requestLocalReviewHistory(paths, record), { kind: "local-unavailable", reason: "busy" });
     assert.deepEqual(await requestLocalReviewHistory(paths, judgeRequest), { kind: "local-unavailable", reason: "busy" });
     assert.equal(database.prepare("SELECT count(*) AS count FROM writes").get()?.count, 0);
     assert.equal(judges, 0);
+    holdFailure = true;
+    assert.deepEqual(await requestLocalReviewHistory(paths, record), { kind: "local-unavailable", reason: "busy" });
+    assert.deepEqual(await requestLocalReviewHistory(paths, judgeRequest), { kind: "local-unavailable", reason: "busy" });
+    holdFailure = false;
     await writeFile(hostUpdateDecisionPath(journalPath), JSON.stringify({ word: "open" }));
     assert.deepEqual(await requestLocalReviewHistory(paths, record), { kind: "fleet", result });
     assert.deepEqual(await requestLocalReviewHistory(paths, judgeRequest), judgeReply);
     assert.equal(database.prepare("SELECT count(*) AS count FROM writes").get()?.count, 1);
     assert.equal(judges, 1);
   } finally { await listener.close(); database.close(); }
-});
+  const stopping = new AbortController();
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<boolean>();
+  let dispatched = 0;
+  const closing = await startLocalReviewHistoryListener(paths, credential, () => { dispatched++; return Promise.resolve(result); }, {
+    signal: stopping.signal, updateHeld: () => { entered.resolve(); return release.promise; },
+  });
+  const pending = requestLocalReviewHistory(paths, record);
+  await entered.promise;
+  stopping.abort();
+  release.resolve(false);
+  await nextTurn();
+  await closing.close();
+  assert.equal((await pending).kind, "delivery-unconfirmed");
+  assert.equal(dispatched, 0);
+}
 const testControl = new OwnedSocket(fakeSocket(), "review control", {
   closeGraceMs: 1_000, onDiagnostic: () => undefined, onLeaked: () => undefined,
 });

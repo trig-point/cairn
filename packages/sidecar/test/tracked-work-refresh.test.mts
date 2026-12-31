@@ -104,7 +104,7 @@ function linearRefresher(store: TrackedWorkStore, source: Source | (() => Source
   });
   const refresher = new TrackedWorkRefresher({ store, policies: NO_POLICIES, registry: new TrackerDriverRegistry(new Map([["linear-work", driver]])), now, schedule, ...quota === undefined ? {} : { quota },
     diagnostics: (message) => diagnostics.push(message) });
-  return { refresher, calls, diagnostics };
+  return { refresher, driver, calls, diagnostics };
 }
 
 const membershipOf = (store: TrackedWorkStore, ref = projectRef()) => store.readObservation(ref, { role: "membership" });
@@ -1699,6 +1699,71 @@ void test("post-open catch-up waits for a connection discovered by reconcile", a
   await run.refresher.stop();
 });
 
+void test("post-open catch-up reads a completed PR with a fresh GitHub reader", async () => {
+  const path = storePath();
+  const prior = mergeSetup({ path });
+  prior.link("finished", [cairnPr(7)]);
+  await prior.poll(0);
+  await prior.refresher.stop();
+  const restarted = mergeSetup({ path, catchUpOnStart: true, status: statusGithub().status });
+  restarted.link("finished", [cairnPr(7)]);
+  await restarted.refresher.start();
+  assert.ok(restarted.calls.some((call) => call.numbers.includes(7)));
+  await restarted.refresher.stop();
+});
+
+void test("post-open catch-up leaves a final merged PR alone", async () => {
+  const path = storePath();
+  const prior = mergeSetup({ path });
+  prior.states.set(cairnPr(10), "merged");
+  prior.link("finished", [cairnPr(10)]);
+  await prior.poll(0);
+  await prior.refresher.stop();
+  const github = statusGithub();
+  const restarted = mergeSetup({ path, catchUpOnStart: true, status: github.status });
+  restarted.link("finished", [cairnPr(10)]);
+  await restarted.refresher.start();
+  assert.deepEqual([restarted.calls, github.sent], [[], []]);
+  await restarted.refresher.stop();
+});
+
+void test("post-open catch-up retries a completed PR after GitHub cooldown", async () => {
+  const path = storePath();
+  const prior = mergeSetup({ path });
+  prior.link("finished", [cairnPr(8)]);
+  await prior.poll(0);
+  await prior.refresher.stop();
+  const github = statusGithub((_asked, sends) => sends === 1 ? new Response("slow down", { status: 429, headers: { "retry-after": "2400" } }) : new Map());
+  const restarted = mergeSetup({ path, catchUpOnStart: true, status: github.status });
+  restarted.link("finished", [cairnPr(8)]);
+  await restarted.refresher.start();
+  assert.equal(github.sent.length, 1);
+  await restarted.poll(41);
+  assert.equal(github.sent.length, 2);
+  await restarted.refresher.stop();
+});
+
+void test("post-open catch-up includes projects discovered by an initiative", async () => {
+  const github = statusGithub();
+  const run = mergeSetup({ catchUpOnStart: true, status: github.status });
+  assert.equal(run.store.registerInitiative({ initiativeRef: projectRef("linear-work", "a1b2c3d4e5f6"), tier: "now" }).kind, "registered");
+  Object.assign(run.driver, { readInitiative: () => Promise.resolve({ outcome: "read", name: "Setup", cost: NO_COST,
+    projects: [{ slugId: "bbbbbbbbbbbb", id: PROJECT_UUID, finished: false }] }) });
+  run.link("active", [cairnPr(9)], X, "started", "bbbbbbbbbbbb");
+  await run.refresher.start();
+  assert.deepEqual(github.sent, [[cairnPr(9)]]);
+  await run.refresher.stop();
+});
+
+void test("starting after a connection is reconciled keeps one polling timer", async () => {
+  const run = mergeSetup();
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map()), new Map());
+  run.refresher.reconcile(new TrackerDriverRegistry(new Map([["linear-work", run.driver]])), NO_POLICIES);
+  await run.refresher.start();
+  assert.equal(run.pending.filter((timer) => timer.delayMs === 15 * MINUTE).length, 1);
+  await run.refresher.stop();
+});
+
 void test("post-open status reads ask for a closed linked PR only once", async () => {
   const github = statusGithub(() => new Map([[cairnPr(1), "CLOSED"]]));
   const run = mergeSetup({ catchUpOnStart: true, status: github.status });
@@ -1924,6 +1989,28 @@ const removeLikeTheRoute = (store: TrackedWorkStore, refresher: TrackedWorkRefre
   store.remove(itemId);
   refresher.cancelItem(itemId);
 };
+
+void test("removing a waiting item clears its post-open catch-up", async () => {
+  const opened = openFastStore(storePath(), { newItemId: () => "same-item" });
+  assert.equal(opened.kind, "opened");
+  if (opened.kind !== "opened") return;
+  const store = opened.store;
+  openedStores.push(store);
+  const itemId = register(store);
+  const waiting = new TrackedWorkRefresher({ store, registry: new TrackerDriverRegistry(new Map()), policies: NO_POLICIES,
+    awaitingConnections: true, catchUpOnStart: true, now: () => NOW, schedule: steppedSchedule().schedule });
+  await waiting.start();
+  removeLikeTheRoute(store, waiting, itemId);
+  assert.equal(register(store), itemId);
+  const seeded = linearRefresher(store, completedSource([[issue("a", "completed", { completedAt: X }), { attachments: [pr(1)] }]]));
+  await seeded.refresher.start();
+  await seeded.refresher.stop();
+  seeded.calls.length = 0;
+  waiting.reconcile(new TrackerDriverRegistry(new Map([["linear-work", seeded.driver]])), NO_POLICIES);
+  await waiting.idle();
+  assert.deepEqual(askedIds(seeded.calls, "IssueLinks"), []);
+  await waiting.stop();
+});
 
 void test("CAI-5522: a project removed while the reader awaits the vault sends no GitHub request and leaves a surviving project's retry wait alone", async () => {
   let lookups = 0;
