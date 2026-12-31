@@ -1,3 +1,15 @@
+export const VERIFICATION_STEP_KINDS = [
+  "review_round",
+  "test_step",
+  "risk_check",
+  "repair_check",
+  "design_decision_check",
+  "adapter_verification",
+  "operator_acknowledgement",
+  "repo_recon_receipt",
+  "research_fanout_receipt",
+] as const;
+
 export const EVIDENCE_CLASSES = [
   "run_trace",
   "panel_verdict",
@@ -7,12 +19,13 @@ export const EVIDENCE_CLASSES = [
   "seed_adjudication",
   "fidelity_event",
   "forge_audit_event",
+  ...VERIFICATION_STEP_KINDS,
 ] as const;
 
 export type EvidenceClass = (typeof EVIDENCE_CLASSES)[number];
 
 export const IDENTITY_ROLES = [
-  "producerKind", "producerId", "invocationId", "panelRunId", "seatId",
+  "producerKind", "producerId", "invocationId", "panelRunId", "seatId", "operatorId",
 ] as const;
 
 export type IdentityRole = (typeof IDENTITY_ROLES)[number];
@@ -55,6 +68,15 @@ export const EVIDENCE_CLASS_DECLARATIONS: Readonly<
   seed_adjudication: declare("seed_adjudication", 30 * DAY_MS, BASE_IDENTITY_ROLES),
   fidelity_event: declare("fidelity_event", 14 * DAY_MS, BASE_IDENTITY_ROLES),
   forge_audit_event: declare("forge_audit_event", 14 * DAY_MS, BASE_IDENTITY_ROLES),
+  review_round: declare("review_round", 90 * DAY_MS, BASE_IDENTITY_ROLES),
+  test_step: declare("test_step", 7 * DAY_MS, BASE_IDENTITY_ROLES),
+  risk_check: declare("risk_check", 7 * DAY_MS, BASE_IDENTITY_ROLES),
+  repair_check: declare("repair_check", 7 * DAY_MS, BASE_IDENTITY_ROLES),
+  design_decision_check: declare("design_decision_check", 30 * DAY_MS, BASE_IDENTITY_ROLES),
+  adapter_verification: declare("adapter_verification", 7 * DAY_MS, BASE_IDENTITY_ROLES),
+  operator_acknowledgement: declare("operator_acknowledgement", 90 * DAY_MS, Object.freeze([...BASE_IDENTITY_ROLES, "operatorId"])),
+  repo_recon_receipt: declare("repo_recon_receipt", 7 * DAY_MS, BASE_IDENTITY_ROLES),
+  research_fanout_receipt: declare("research_fanout_receipt", 7 * DAY_MS, BASE_IDENTITY_ROLES),
 });
 
 function isMemberOf<Member extends string>(

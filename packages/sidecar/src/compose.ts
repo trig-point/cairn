@@ -89,6 +89,7 @@ import { hostUpdate, updateCommands } from "./update-command.ts";
 import { ProvenBuilds } from "./proven-build.ts";
 import { SessionTicketStore } from "./session-ticket-store.ts";
 import { ReadinessStartStore, resumeTicketLookup } from "./readiness-start-store.ts";
+import { VerificationPacketsStore } from "./verification-packets-store.ts";
 import { ReadinessOpenPullsStore } from "./readiness-open-pulls-store.ts";
 import { ReadinessOpenPullsLoop } from "./readiness-open-pulls.ts";
 import type { ReadPullNow } from "./tracked-work-read-pull.ts";
@@ -730,6 +731,7 @@ export type ComposedSidecar = SidecarHandle &
     readFleetOccupancy(maxLoadAgeMs?: number): FleetOccupancyReport;
     readUsageSnapshot(): UsageSnapshot;
     bulkMoves: BulkMoves | undefined;
+    verificationPackets(): Pick<VerificationPacketsStore, "append" | "readForSubject"> | undefined;
     /**
      * Applies the machine registry of `nextConfig`, or of the config this sidecar was composed from
      * when none is given. Only the registry is re-read: every other key still needs a restart.
@@ -2942,6 +2944,14 @@ async function composeStartedSidecar(
     removedBeforeRetries.forEach(retries.current.removeMachine);
     removedBeforeRetries.clear();
   });
+  let verificationPacketsStore: VerificationPacketsStore | undefined;
+  defer(() => {
+    try {
+      verificationPacketsStore = new VerificationPacketsStore(statePath);
+    } catch (error) {
+      diagnostics(new Error("Verification packet store unavailable", { cause: error }));
+    }
+  });
   const stopResetNews = startAfterOpen(() => startResetNews(resetNews, options.resetNewsIO?.schedule));
   const opened = hold === undefined ? Promise.resolve() : pollUpdateHoldOpen(hold, holdStopping.signal, undefined, diagnostics).then(async () => {
     for (const start of deferred) { if (holdStopping.signal.aborted) return; await start(); }
@@ -2964,6 +2974,7 @@ async function composeStartedSidecar(
     invalidateLaneAdmissionConfig,
     readFleetOccupancy: readOccupancy,
     readUsageSnapshot,
+    verificationPackets: () => shuttingDown ? undefined : verificationPacketsStore,
     close(): Promise<void> {
       closePromise ??= (async () => {
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
@@ -3034,6 +3045,7 @@ async function composeStartedSidecar(
           turnCheckpoint.close();
           starts.close();
           readinessOpenPulls.close();
+          verificationPacketsStore?.close();
           liftedStops.close();
           sessionTickets.close();
           pinnedSizes.close();
