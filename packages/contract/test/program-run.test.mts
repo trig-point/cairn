@@ -354,3 +354,81 @@ void test("writeRunJournalAtomically retries replacement while the target is hel
   assert.deepEqual(fullWaits, [20, 40, 80, 140, 220]);
   assert.equal(JOURNAL_REPLACE_DELAYS_MS.length, 5);
 });
+
+void test("host update holds follow the pointer, journal, build and decision", async context => {
+  const { HOST_UPDATE_HOLD_FILE_NAME, readHostUpdateHold, hostUpdateDecisionPath } = await import("../src/host-state-list.ts");
+  const root = await mkdtemp(join(tmpdir(), "host-update-hold-"));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const digest = "a".repeat(64), targetSha = "b".repeat(40), nodeId = "host";
+  const journalPath = join(root, "journal.json"), pointerPath = join(root, HOST_UPDATE_HOLD_FILE_NAME);
+  const pointer = { digest, journalPath, targetSha, nodeId };
+  const journal = { version: 1, run: "host-update", id: digest, startedAt: START, reason: null, direction: "forward",
+    steps: [{ name: "start", state: "waiting", at: null, reason: null }], end: null };
+  const read = (build: string | undefined = targetSha) => readHostUpdateHold(root, build, nodeId, () => {});
+  assert.deepEqual(await read(), { kind: "none" });
+  await writeFile(pointerPath, "{");
+  assert.ok("unreadableReason" in await read());
+  await writeFile(pointerPath, JSON.stringify(pointer));
+  assert.ok("unreadableReason" in await read());
+  await writeFile(journalPath, "{");
+  assert.ok("unreadableReason" in await read());
+  for (const run of [{ ...journal, id: "wrong", end: "completed" }, { ...journal, run: "role-move", end: "completed" }]) {
+    await writeFile(journalPath, JSON.stringify(run));
+    assert.ok("unreadableReason" in await read("unknown"));
+  }
+  await writeFile(journalPath, JSON.stringify({ ...journal, end: "completed" }));
+  assert.deepEqual(await read("unknown"), { kind: "none" });
+  assert.deepEqual(await readHostUpdateHold(root, undefined, nodeId), { kind: "none" });
+  await writeFile(journalPath, JSON.stringify(journal));
+  assert.deepEqual(await read("c".repeat(40)), { kind: "none" });
+  assert.ok("unreadableReason" in await read("unknown"));
+  assert.ok("unreadableReason" in await readHostUpdateHold(root, undefined, nodeId));
+  const decision = hostUpdateDecisionPath(journalPath);
+  for (const bytes of [JSON.stringify({ word: "go back" }), "{"]) {
+    await writeFile(decision, bytes);
+    assert.equal((await read()).kind, "hold");
+  }
+  await writeFile(decision, JSON.stringify({ word: "open" }));
+  assert.deepEqual(await read(), { kind: "none" });
+  await assert.rejects(readFile(pointerPath), { code: "ENOENT" });
+});
+
+void test("polling releases repaired, removed, ended and open host update holds", async context => {
+  const { HOST_UPDATE_HOLD_FILE_NAME, readHostUpdateHold, pollUpdateHoldOpen, hostUpdateDecisionPath } = await import("../src/host-state-list.ts");
+  const root = await mkdtemp(join(tmpdir(), "host-update-poll-"));
+  const controller = new AbortController();
+  context.after(() => { controller.abort(); return rm(root, { recursive: true, force: true }); });
+  const digest = "a".repeat(64), targetSha = "b".repeat(40), nodeId = "host";
+  const journalPath = join(root, "journal.json"), pointerPath = join(root, HOST_UPDATE_HOLD_FILE_NAME);
+  const pointer = JSON.stringify({ digest, journalPath, targetSha, nodeId });
+  const journal = { version: 1, run: "host-update", id: digest, startedAt: START, reason: null, direction: "forward",
+    steps: [{ name: "start", state: "waiting", at: null, reason: null }], end: null };
+  const read = () => readHostUpdateHold(root, targetSha, nodeId, () => {});
+  for (const initial of ["readable", "pointer", "journal"] as const) {
+    for (const release of ["remove", "end", "open"] as const) {
+      await writeFile(pointerPath, initial === "pointer" ? "{" : pointer);
+      await writeFile(journalPath, initial === "journal" ? "{" : JSON.stringify(journal));
+      await rm(hostUpdateDecisionPath(journalPath), { force: true });
+      const hold = await read();
+      assert.equal(hold.kind, "hold");
+      if (hold.kind !== "hold") throw new Error("Expected a hold");
+      let reads = 0;
+      const observed = { ...hold, reread: async () => {
+        reads += 1;
+        if (reads === 1) {
+          await writeFile(pointerPath, pointer);
+          await writeFile(journalPath, JSON.stringify(journal));
+          await writeFile(hostUpdateDecisionPath(journalPath), JSON.stringify({ word: "go back" }));
+        } else if (reads === 2) {
+          await writeFile(hostUpdateDecisionPath(journalPath), "{");
+        } else if (release === "remove") await rm(pointerPath);
+        else if (release === "end") await writeFile(journalPath, JSON.stringify({ ...journal, end: "stayed" }));
+        else await writeFile(hostUpdateDecisionPath(journalPath), JSON.stringify({ word: "open" }));
+        return hold.reread();
+      } };
+      await pollUpdateHoldOpen(observed, controller.signal, 1, () => {});
+      assert.equal(reads, 3, `${initial} ${release}`);
+      if (release === "open") await assert.rejects(readFile(pointerPath), { code: "ENOENT" });
+    }
+  }
+});
