@@ -73,10 +73,10 @@ void test("mutating commands recheck when a move opens after CLI admission", asy
   for (const args of CHANGING.filter(([action]) => action !== "a-new-subcommand")) {
     const { environment } = await machine(context);
     const { recordPath } = resolveHostRecordPaths(environment);
-    await mkdir(dirname(recordPath), { recursive: true });
+    await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
     const command = args[1] === "add" ? args.map(value => value === "not-a-url" ? new URL("/v1", "https://127.0.0.1").href : value) : args;
     const lines: string[] = [];
-    const print = context.mock.method(process.stdout, "write", (chunk: string) => { lines.push(chunk.trim()); return true; });
+    const print = context.mock.method(process.stdout, "write", (chunk: string | Uint8Array) => { lines.push((typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8")).trim()); return true; });
     try {
       const code = await runModelGatewayCli(["model-gateway", ...command], new AbortController().signal, {
         environment,
