@@ -1,7 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { isIP } from "node:net";
 import { APP_KEY_PREFIX, APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
-import type { AppSurfaceStore } from "./store.ts";
 
 const suffix = /[A-Za-z0-9_-]/u;
 const keyPattern = new RegExp(`^${APP_KEY_PREFIX}([a-f0-9]{32})_([A-Za-z0-9_-]{43})$(?![\\s\\S])`, "u");
@@ -11,7 +10,12 @@ const invalidKey = { ok: false, status: APP_SURFACE_HTTP_ERRORS.invalid_api_key,
 const rateLimited = { ok: false, status: APP_SURFACE_HTTP_ERRORS.rate_limited, code: "rate_limited" } as const;
 const unknownDigest = Buffer.alloc(32);
 
-export function mintAppKey(store: Pick<AppSurfaceStore, "addKey">, appId: string, label: string, now: Date, expiresAt?: Date) {
+export type AppKeyRecord = {
+  keyId: string; appId: string; label: string; secretSha256: string; createdAt: string; expiresAt: string | null;
+};
+export type DailyTurnCount = { kind: "counted" } | { kind: "limit" } | { kind: "unavailable"; error: unknown };
+
+export function mintAppKey(store: { addKey(key: AppKeyRecord): boolean }, appId: string, label: string, now: Date, expiresAt?: Date) {
   const keyId = randomBytes(16).toString("hex");
   const secret = randomBytes(32).toString("base64url");
   const record = { keyId, appId, label, createdAt: now.toISOString(), expiresAt: expiresAt?.toISOString() ?? null };
@@ -59,7 +63,10 @@ function clientIp({ socketIp, verifiedAppAccess }: ClientAddress) {
 }
 
 /** Share one verifier across both listeners and their app routes. */
-export function createAppAuth(store: Pick<AppSurfaceStore, "getKey" | "countTurn">, limits: { failures: Window; requests: Window }) {
+export function createAppAuth(store: {
+  getKey(keyId: string): (AppKeyRecord & { revokedAt: string | null }) | null;
+  countTurn(appId: string, limit: number, now: Date): DailyTurnCount;
+}, limits: { failures: Window; requests: Window }) {
   const failures = buckets(limits.failures);
   const requests = buckets(limits.requests);
   return {

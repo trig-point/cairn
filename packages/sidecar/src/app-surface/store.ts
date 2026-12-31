@@ -5,7 +5,7 @@ import { APP_SURFACE_SQLITE_SUFFIX } from "@cairn/contract/host-state-list";
 import { inspectNativeFile, isPrivateNativeReading, securePrivateDirectory } from "@cairn/host-service";
 import { askTransaction as inTransaction } from "../ask-transaction.ts";
 import { openWalStore } from "../director-inbox.ts";
-import { carriesSecret } from "./auth.ts";
+import { carriesSecret, type AppKeyRecord, type DailyTurnCount } from "./auth.ts";
 
 const schema = `
 CREATE TABLE corpus_sections (
@@ -57,7 +57,6 @@ type Section = {
   sectionId: string; name: string; allowedPrefixesJson: string; includedPathsJson: string;
   excludedPrefixesJson: string; createdAt: string; updatedAt: string;
 };
-type Key = { keyId: string; appId: string; label: string; secretSha256: string; createdAt: string; expiresAt: string | null };
 type Owner = [appId: string, appUserId: string, conversationId: string];
 type Conversation = {
   conversationId: string; appId: string; appUserId: string; definitionVersion: number; grantVersion: number;
@@ -130,14 +129,14 @@ function storeOperations(db: DatabaseSync) {
         AND grantVersion = coalesce(?, grantVersion) ORDER BY definitionVersion DESC, grantVersion DESC LIMIT 1`).get(
         appId, definitionVersion ?? null, grantVersion ?? null) as Definition | undefined) ?? null;
     },
-    addKey(key: Key) {
+    addKey(key: AppKeyRecord) {
       return db.prepare(`INSERT INTO app_keys SELECT ?, ?, ?, ?, ?, NULL, ?
         WHERE EXISTS (SELECT 1 FROM app_definitions WHERE appId = ?)`).run(
         key.keyId, key.appId, key.label, key.secretSha256, key.createdAt, key.expiresAt, key.appId).changes !== 0;
     },
-    getKey: (keyId: string) => (db.prepare("SELECT * FROM app_keys WHERE keyId = ?").get(keyId) as (Key & { revokedAt: string | null }) | undefined) ?? null,
+    getKey: (keyId: string) => (db.prepare("SELECT * FROM app_keys WHERE keyId = ?").get(keyId) as (AppKeyRecord & { revokedAt: string | null }) | undefined) ?? null,
     listKeys: (appId: string) => db.prepare("SELECT keyId, appId, label, createdAt, revokedAt, expiresAt FROM app_keys WHERE appId = ?").all(appId) as
-      (Omit<Key, "secretSha256"> & { revokedAt: string | null })[],
+      (Omit<AppKeyRecord, "secretSha256"> & { revokedAt: string | null })[],
     revokeKey: (appId: string, keyId: string, at: string) =>
       db.prepare("UPDATE app_keys SET revokedAt = ? WHERE appId = ? AND keyId = ? AND revokedAt IS NULL").run(at, appId, keyId).changes !== 0,
     getConversation,
@@ -213,20 +212,18 @@ function storeOperations(db: DatabaseSync) {
         return { kind: "recorded" as const, responseJson };
       });
     },
-    countTurn(appId: string, limit: number, now: Date) {
-      if (!Number.isSafeInteger(limit) || limit <= 0) return { kind: "limit" as const };
+    countTurn(appId: string, limit: number, now: Date): DailyTurnCount {
+      if (!Number.isSafeInteger(limit) || limit <= 0) return { kind: "limit" };
       try {
         // The check and increment must share one SQLite write.
         const result = db.prepare(`INSERT INTO app_daily_usage SELECT ?, ?, 1
           WHERE EXISTS (SELECT 1 FROM app_definitions WHERE appId = ?)
           ON CONFLICT (appId, utcDay) DO UPDATE SET turnCount = turnCount + 1 WHERE turnCount < ?`).run(
           appId, now.toISOString().slice(0, 10), appId, limit);
-        return { kind: result.changes === 0 ? "limit" as const : "counted" as const };
+        return { kind: result.changes === 0 ? "limit" : "counted" };
       } catch (error) {
-        return { kind: "unavailable" as const, error };
+        return { kind: "unavailable", error };
       }
     },
   };
 }
-
-export type AppSurfaceStore = Awaited<ReturnType<typeof openAppSurfaceStore>>;
