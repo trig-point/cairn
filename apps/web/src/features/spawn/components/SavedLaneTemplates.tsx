@@ -23,12 +23,12 @@ type SavedLaneTemplatesPanelProps = SavedLaneTemplatesProps & Readonly<{
 function TemplateRowContent({ template }: Readonly<{ template: SavedLaneTemplate }>): React.JSX.Element {
   return (
     <>
-      <span className="flex items-center gap-2 font-medium text-ink">
+      <span className="flex min-w-0 items-center gap-2 font-medium text-ink">
         <span className="truncate">{template.id}</span>
-        {template.orchestrator === true ? <RoleMark role="orchestrator" /> : null}
+        {template.orchestrator === true ? <span className="shrink-0"><RoleMark role="orchestrator" /></span> : null}
       </span>
-      <span className="flex items-center gap-2 text-step--1 text-ink-2">
-        {template.agentName === undefined || template.agentName === template.id ? null : <span>{template.agentName}</span>}
+      <span className="flex min-w-0 items-center gap-2 text-step--1 text-ink-2">
+        {template.agentName === undefined || template.agentName === template.id ? null : <span className="truncate">{template.agentName}</span>}
         {template.machine === undefined ? null : <span>{template.machine}</span>}
         {template.kind === undefined ? null : <span className="text-ink-3">{template.kind}</span>}
       </span>

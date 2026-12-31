@@ -4,6 +4,7 @@ import {
   UNLINKABLE_PARENT_REASON,
   advanceActionStage,
   isGroupLeader,
+  isValidAgentName,
   savedLaneTemplateSchema,
   walkFleetGroupingParent,
   type ActionStage,
@@ -384,8 +385,9 @@ export function draftFromTemplate(template: SavedLaneTemplate): SpawnDraft {
 /** The template a Save would write from the form; undefined until it has a type and a folder. */
 export function templateFromDraft(id: string, draft: SpawnDraft): SavedLaneTemplate | undefined {
   const optional = (value: string) => value.trim() === "" ? undefined : value.trim();
+  const agentName = committedAgentName(normalizeAgentNameInput(draft.name)).slice(0, AGENT_NAME_MAX_LENGTH).replace(/-+$/u, "");
   const fields = {
-    id: optional(id), agentName: optional(draft.name), kind: optional(draft.kind), folder: optional(draft.workingDirectory),
+    id: optional(id), agentName: isValidAgentName(agentName) ? agentName : undefined, kind: optional(draft.kind), folder: optional(draft.workingDirectory),
     machine: optional(draft.machine), model: optional(draft.model), effort: optional(draft.effort),
     bypass: draft.bypass === true ? true : undefined,
     orchestrator: draft.orchestrator === true ? true : undefined,

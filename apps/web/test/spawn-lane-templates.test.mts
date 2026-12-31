@@ -90,6 +90,20 @@ void test("saved orchestrator templates keep the agent name and show its role", 
   assert.equal((markup.match(/>plain</gu) ?? []).length, 1);
 });
 
+void test("saving a template normalizes or omits an unusable agent name", () => {
+  const draft = { ...emptySpawnDraft, kind: "codex", workingDirectory: "/dev" };
+  assert.deepEqual(templateFromDraft("setup", { ...draft, name: "---" }),
+    { id: "setup", kind: "codex", folder: "/dev" });
+  assert.deepEqual(templateFromDraft("setup", { ...draft, name: "twill-" }),
+    { id: "setup", agentName: "twill", kind: "codex", folder: "/dev" });
+});
+
+void test("template card keeps long names contained and the role shield visible", () => {
+  const markup = render({ templates: [{ id: "long-template-name", agentName: "long-agent-name", orchestrator: true }], isLoading: false, isError: false });
+  assert.match(markup, /class="flex min-w-0 items-center gap-2 font-medium text-ink"><span class="truncate">long-template-name<\/span><span class="shrink-0"><span class="role-mark"/u);
+  assert.match(markup, /class="flex min-w-0 items-center gap-2 text-step--1 text-ink-2"><span class="truncate">long-agent-name<\/span>/u);
+});
+
 void test("a template saved with bypass on starts with bypass on, and one saved without bypass still loads with it off", () => {
   const saved = templateFromDraft("risky", { ...emptySpawnDraft, kind: "codex", workingDirectory: "/dev", bypass: true });
   assert.deepEqual(saved, { id: "risky", kind: "codex", folder: "/dev", bypass: true });
