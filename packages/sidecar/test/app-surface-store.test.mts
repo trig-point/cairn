@@ -83,7 +83,7 @@ void test("app state keeps ownership, event counters, and pending purges across 
   const probe = new DatabaseSync(path);
   try {
     assert.equal(probe.prepare("SELECT count(*) AS count FROM idempotency_keys").get()?.count, 0);
-    probe.exec("CREATE TRIGGER reject_orphan AFTER INSERT ON app_definitions BEGIN INSERT INTO event_sequences VALUES ('missing', 1); END");
+    probe.exec("CREATE TRIGGER reject_orphan AFTER INSERT ON app_definitions BEGIN INSERT INTO event_sequences (conversationId, lastEventId) VALUES ('missing', 1); END");
     assert.throws(() => store.addDefinition({ ...definition, appId: "other" }), /FOREIGN KEY/u);
     probe.exec("BEGIN IMMEDIATE");
     assert.deepEqual(store.readEvents(owner, 0), null);
