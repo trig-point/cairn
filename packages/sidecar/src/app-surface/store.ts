@@ -144,9 +144,11 @@ function storeOperations(db: DatabaseSync) {
       return db.prepare(`SELECT workerNodeId FROM conversations JOIN purge_tombstones USING (conversationId, appId, workerNodeId)
         WHERE conversations.appId = ? AND appUserId = ? AND conversationId = ? AND deletedAt IS NOT NULL AND completedAt IS NULL`).get(...owner)?.workerNodeId as string | undefined;
     },
-    recoverTurns(at: string) {
-      db.prepare(`UPDATE conversations SET lastTurnJson = json_object('turnId', activeTurnId, 'status', 'failed', 'finishedAt', ?),
-        activeTurnId = NULL, updatedAt = ? WHERE activeTurnId IS NOT NULL`).run(at, at);
+    recoverTurns(at: string): void {
+      const orphaned = db.prepare("SELECT appId, appUserId, conversationId, activeTurnId AS turnId FROM conversations WHERE activeTurnId IS NOT NULL").all() as
+        { appId: string; appUserId: string; conversationId: string; turnId: string }[];
+      for (const { appId, appUserId, conversationId, turnId } of orphaned) this.appendEvent([appId, appUserId, conversationId],
+        JSON.stringify({ type: "turn_done", turnId, reason: "failed" }), at, undefined, { turnId, status: "failed" });
     },
     listConversations: (appId: string, appUserId: string) => db.prepare(
       "SELECT * FROM conversations WHERE appId = ? AND appUserId = ? AND deletedAt IS NULL ORDER BY createdAt, conversationId").all(appId, appUserId) as Conversation[],

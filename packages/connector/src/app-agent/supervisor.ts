@@ -152,7 +152,7 @@ function startWorkerTurn(worker: Worker, chat: Chat, input: Input, clock: Clock,
     delete worker.active; bridge.stop(); clearDeadline();
     if (reason === "completed" || reason === "tool_ended_turn") chat.resume = true;
     if (!worker.controller.signal.aborted && reason !== "stopped") worker.clearIdle = clock.at(clock.now() + limits.idleStopMs, () => worker.controller.abort());
-    chat.busy = false; completed.resolve(reason);
+    if (worker === chat.worker) chat.busy = false; completed.resolve(reason);
     if (output !== "") emit({ type: "text_delta", turnId, delta: scrub(output) });
     emit({ type: "turn_done", turnId, reason });
   }
@@ -329,8 +329,8 @@ export function createAppAgentSupervisor(options: Options) {
   return {
     uplinkLost(conversations: readonly string[]) {
       if (retireUplink !== undefined || conversations.length === 0) return;
-      const workers = conversations.flatMap(id => { const chat = chats.get(id); return chat?.busy ? [chat.worker] : []; });
-      const retire = () => { cancel(); retireUplink = undefined; workers.forEach(worker => worker?.controller.abort()); };
+      const busy = conversations.map(id => chats.get(id)).filter(chat => chat?.busy);
+      const retire = () => { cancel(); retireUplink = undefined; for (const chat of busy) if (chat !== undefined) { chat.stops++; chat.worker?.controller.abort(); } };
       const cancel = clock.at(clock.now() + (options.uplinkLossLeaseMs ?? 5_000), retire);
       retireUplink = retire;
     },

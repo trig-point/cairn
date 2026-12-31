@@ -165,12 +165,17 @@ await withSharedPowerShell(async () => {
     } finally { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; }
   });
   await test("idle workers resume their pinned session and host move releases a warm route", ceiling, async context => {
-    const { supervisor, input, events, step, opened, released } = await fixture(context);
+    const closing = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>(); let pause = false;
+    const { supervisor, input, events, step, opened, released } = await fixture(context, "warm", { async closeBridge(close) {
+      if (pause) { closing.resolve(); await resume.promise; pause = false; } await close();
+    } });
     try {
       assert.equal(await (await supervisor.startTurn(input)).completed, "completed");
       const first = output(events.splice(0)); assert.equal(first.resumed, false);
       assert.equal(await (await supervisor.startTurn(input)).completed, "completed");
-      assert.equal(output(events.splice(0)).pid, first.pid); step(definition.limits.idleStopMs);
+      assert.equal(output(events.splice(0)).pid, first.pid); pause = true;
+      const refused = assert.rejects(supervisor.startTurn({ ...input, questions: true }), /Claude worker failed/u);
+      await closing.promise; supervisor.uplinkLost([input.conversationId]); supervisor.uplinkRestored(); resume.resolve(); await refused;
       assert.equal(await (await supervisor.startTurn({ ...input, questions: true })).completed, "completed");
       const changed = output(events.splice(0)); assert.match(changed.allowed, /ask_user/u);
       assert.equal(await (await supervisor.startTurn(input)).completed, "completed");

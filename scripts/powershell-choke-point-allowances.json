@@ -1545,7 +1545,7 @@
         "endProcesses"
       ],
       "arguments": "launch",
-      "reason": "ActionExecutor: hands out a PowerShell value; a parameter reaches a PowerShell launch"
+      "reason": "ActionExecutor: hands out a PowerShell value; a parameter reaches an expression the rule cannot follow"
     },
     "packages/connector/src/actions/launch-flags.ts#codexMcpRegistrationReader": {
       "value": [

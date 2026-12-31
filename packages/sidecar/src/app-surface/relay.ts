@@ -7,7 +7,7 @@ import type { openAppSurfaceStore } from "./store.ts";
 type Store = Awaited<ReturnType<typeof openAppSurfaceStore>>;
 type Owner = Parameters<Store["getConversation"]>;
 type Envelope = ReturnType<typeof schemas.eventEnvelope.parse>;
-type Active = { owner: Owner; nodeId: string; leg: object; turnId: string; generation: number;
+type Active = { owner: Owner; nodeId: string; leg: object; turnId: string; generation: number; failed?: true;
   redact: ReturnType<typeof createStreamSecretRedactor>; grants: readonly string[] };
 type Start = Extract<AppAgentRequest, { action: "app-agent.turn.start" }>;
 type Command = Exclude<AppAgentRequest, Start> | { action: Start["action"]; payload: Omit<Start["payload"], "definition" | "workerGeneration"> };
@@ -18,8 +18,7 @@ function merge<Entry extends { path: string }>(entries: Map<string, Entry>, inco
 }
 export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer, canonicalNodeId: string | undefined,
   budgetMs: number, onDiagnostic: (error: unknown) => void) {
-  store.recoverTurns(new Date().toISOString());
-  const turns = new Map<string, Active>(), subscribers = new Set<(envelope: Envelope) => void>();
+  const turns = new Map<string, Active>(), subscribers = new Set<(envelope: Envelope) => void>(); store.recoverTurns(new Date().toISOString());
   function commit(active: Active, event: AppAgentEvent["event"]) {
     const createdAt = new Date().toISOString(), conversationId = active.owner[2], eventId = store.appendEvent(active.owner, JSON.stringify(event), createdAt, undefined,
       event.type === "turn_done" ? { turnId: active.turnId, status: event.reason } : undefined);
@@ -28,34 +27,28 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
       try { subscriber({ conversationId, eventId, createdAt, turnId: active.turnId, event }); } catch (error) { onDiagnostic(error); }
     }
   }
-  function flush(active: Active) {
-    const delta = active.redact.flush(); if (delta !== "") commit(active, { type: "text_delta", turnId: active.turnId, delta });
-  }
+  function text(active: Active, delta: string) { if (delta !== "") commit(active, { type: "text_delta", turnId: active.turnId, delta }); }
   function finish(active: Active) {
-    try { flush(active); } catch (error) { onDiagnostic(error); }
-    try { commit(active, { type: "turn_done", turnId: active.turnId, reason: "failed" }); }
-    catch (error) { onDiagnostic(error); turns.delete(active.owner[2]); }
+    try { text(active, active.redact.flush()); } catch (error) { onDiagnostic(error); }
+    try { commit(active, { type: "turn_done", turnId: active.turnId, reason: "failed" }); } catch (error) { active.failed = true; onDiagnostic(error); }
   }
-  function current(leg: object, frame: Pick<AppAgentEvent, "conversationId" | "nodeId" | "turnId" | "workerGeneration">) {
+  function current(leg: object, frame: AppAgentEvent | AppAgentCorpus) {
     const active = turns.get(frame.conversationId);
-    return active?.leg === leg && active.nodeId === frame.nodeId && active.turnId === frame.turnId && active.generation === frame.workerGeneration ? active : undefined;
+    return active?.leg === leg && !active.failed && active.nodeId === frame.nodeId && active.turnId === frame.turnId && active.generation === frame.workerGeneration ? active : undefined;
   }
   const app = {
     store,
     subscribe(subscriber: (envelope: Envelope) => void) { subscribers.add(subscriber); return () => subscribers.delete(subscriber); },
     async dispatch(owner: Owner, command: Command) {
-      const chat = store.getConversation(...owner);
-      const nodeId = chat?.workerNodeId ?? (command.action === "app-agent.purge" ? store.purgeNode(owner) : undefined);
+      const chat = store.getConversation(...owner), nodeId = chat?.workerNodeId ?? (command.action === "app-agent.purge" ? store.purgeNode(owner) : undefined);
       if (nodeId === undefined || command.payload.conversationId !== owner[2]) throw appAgentRefusal(404, "not_found");
       const route = uplink.appAgentRoute(nodeId, command.action, budgetMs);
       if (command.action !== "app-agent.turn.start") return route.send(command);
-      const saved = chat === null ? null : store.getDefinition(chat.appId, chat.definitionVersion, chat.grantVersion);
-      if (saved === null) throw appAgentRefusal(409, "definition_mismatch");
-      const definition = schemas.appDefinition.parse(JSON.parse(saved.definitionJson));
-      const { turnId } = command.payload;
-      const prior = turns.has(owner[2]) ? null : chat?.activeTurnId ?? null;
-      if (!store.updateTurn(owner, prior, turnId, JSON.stringify({ turnId, status: "running", finishedAt: null }), new Date().toISOString()))
-        throw appAgentRefusal(409, "turn_in_progress");
+      const saved = chat === null ? null : store.getDefinition(chat.appId, chat.definitionVersion, chat.grantVersion); if (saved === null) throw appAgentRefusal(409, "definition_mismatch");
+      const definition = schemas.appDefinition.parse(JSON.parse(saved.definitionJson)), { turnId } = command.payload, prior = turns.get(owner[2]);
+      if (prior?.failed) finish(prior);
+      const started = store.updateTurn(owner, null, turnId, JSON.stringify({ turnId, status: "running", finishedAt: null }), new Date().toISOString());
+      if (!started) throw appAgentRefusal(409, "turn_in_progress");
       const active: Active = { owner, nodeId, leg: route.leg, turnId, generation: randomInt(1, 2 ** 48 - 1),
         grants: definition.corpusGrants.map(grant => grant.sectionId), redact: createStreamSecretRedactor() };
       turns.set(owner[2], active);
@@ -63,22 +56,16 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
         const result = await route.send({ action: command.action, payload: { ...command.payload, definition, workerGeneration: active.generation } });
         if ("code" in result && turns.get(owner[2]) === active) finish(active);
         return result;
-      } catch (error) {
-        if (turns.get(owner[2]) === active) finish(active);
-        throw error;
-      }
+      } catch (error) { if (turns.get(owner[2]) === active) finish(active); throw error; }
     },
     event(leg: object, frame: AppAgentEvent) {
       const active = current(leg, frame), { event } = frame;
       if (active === undefined || ("turnId" in event && event.turnId !== undefined && event.turnId !== frame.turnId)) return;
       try {
         if (store.getConversation(...active.owner)?.activeTurnId !== frame.turnId) return;
-        if (event.type === "text_delta") {
-          const delta = active.redact.push(event.delta);
-          if (delta !== "") commit(active, { ...event, delta });
-        } else {
-          if (event.type === "turn_done") flush(active);
-          commit(active, event);
+        if (event.type === "text_delta") text(active, active.redact.push(event.delta));
+        else {
+          if (event.type === "turn_done") text(active, active.redact.flush()); commit(active, event);
         }
       } catch (error) {
         onDiagnostic(error); finish(active);
@@ -89,13 +76,12 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
     async corpus(leg: object, frame: AppAgentCorpus): Promise<CorpusReadResult> {
       const active = current(leg, frame); if (active === undefined) return notFound;
       const stillActive = () => current(leg, frame) === active && store.getConversation(...active.owner)?.activeTurnId === frame.turnId;
-      const hits = new Map<string, ReturnType<typeof schemas.corpusSearchResponse.parse>["hits"][number]>(),
-        docs = new Map<string, ReturnType<typeof schemas.corpusListResponse.parse>["docs"][number]>();
+      const hits = new Map<string, ReturnType<typeof schemas.corpusSearchResponse.parse>["hits"][number]>(), docs = new Map<string, ReturnType<typeof schemas.corpusListResponse.parse>["docs"][number]>();
       let answered = false, searchMode: ReturnType<typeof schemas.corpusSearchResponse.parse>["searchMode"] = "keyword-only";
       for (const section of store.listSections().filter(saved => stillActive() && active.grants.includes(saved.sectionId))) {
         const result = await uplink.readCorpusSection(active.nodeId, canonicalNodeId === undefined ? undefined : {
-          canonicalNodeId, allowedPrefixes: JSON.parse(section.allowedPrefixesJson) as string[],
-          includedPaths: JSON.parse(section.includedPathsJson) as string[], excludedPrefixes: JSON.parse(section.excludedPrefixesJson) as string[],
+          canonicalNodeId, allowedPrefixes: JSON.parse(section.allowedPrefixesJson) as string[], includedPaths: JSON.parse(section.includedPathsJson) as string[],
+          excludedPrefixes: JSON.parse(section.excludedPrefixesJson) as string[],
         }, frame.request);
         if (!stillActive()) return notFound;
         if (result.outcome !== "answered" || result.isError) continue;

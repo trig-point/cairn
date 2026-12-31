@@ -1072,10 +1072,8 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       const outcome = this.authority?.dispatch(nodeId, {
         sessionKey: { nodeId, sessionId: request.payload.conversationId }, ownerId: "app-surface", epoch: 0,
       }, request.action, request.payload, { deadline: Deadline.after(budgetMs, monotonicNowMs), mutation: true, expectedLeg: leg });
-      if (outcome?.kind === "dispatched") {
-        const { settlement } = await outcome.settled;
-        if (settlement.outcome === "ok") return settlement.result;
-      }
+      const reply = outcome?.kind === "dispatched" ? (await outcome.settled).settlement : undefined;
+      if (reply?.outcome === "ok") return reply.result;
       if (leg.closed || this.connections.get(nodeId)?.leg !== leg) throw appAgentRefusal(503, "worker_node_offline");
       throw appAgentRefusal(503, "claude_route_unavailable");
     } };

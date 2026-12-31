@@ -785,12 +785,10 @@ void test("the host remembers from the hello which connector can take a Google s
 });
 
 void test("app agent uplink pins controls, scopes corpus reads and persists redacted events before delivery", context => withSharedPowerShell(async () => {
-  const root = await mkdtemp(join(tmpdir(), "app-relay-"));
-  const store = await openAppSurfaceStore(join(root, "private", "fleet"));
+  const root = await mkdtemp(join(tmpdir(), "app-relay-")), store = await openAppSurfaceStore(join(root, "private", "fleet"));
   context.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   const at = "2026-12-30T12:00:00.000Z", owner: [string, string, string] = ["app", "user", "chat"];
-  const [appId, appUserId, conversationId] = owner, times = { createdAt: at, updatedAt: at };
-  const definition = { appId, definitionVersion: 1, grantVersion: 1, ...times };
+  const [appId, appUserId, conversationId] = owner, times = { createdAt: at, updatedAt: at }, definition = { appId, definitionVersion: 1, grantVersion: 1, ...times };
   assert.ok(store.addDefinition({ ...definition, definitionJson: JSON.stringify({ appId, definitionVersion: definition.definitionVersion,
     name: "Fixture", kind: "claude", model: "model", effort: "low", systemPrompt: "fixed", tools: [],
     corpusGrants: [{ sectionId: "granted", access: "read" }], limits: { maxToolCalls: 4, turnTimeoutMs: 1000,
@@ -801,15 +799,14 @@ void test("app agent uplink pins controls, scopes corpus reads and persists reda
   await withBoundedUplinkFixture(register => world(register, {}, null), async ({ memory, sidecar }) => {
     assert.ok(store.updateTurn(owner, null, "orphan", null, at));
     const errors: unknown[] = [], events: string[] = [], app = createAppAgentRelay(store, sidecar.server, CANONICAL.nodeId, 5_000, error => { errors.push(error); });
-    assert.equal(store.getConversation(...owner)?.activeTurnId, null);
-    let commitsBeforeDelivery = true;
-    app.subscribe(envelope => {
-      const saved = store.readEvents(owner, 0);
-      commitsBeforeDelivery &&= saved?.kind === "events" && saved.events.some(row => row.eventId === envelope.eventId);
+    const replay = store.readEvents(owner, 0); assert.ok(replay?.kind === "events");
+    assert.deepEqual([JSON.parse(replay.events[0]!.eventJson), store.getConversation(...owner)?.activeTurnId], [{ type: "turn_done", turnId: "orphan", reason: "failed" }, null]);
+    let commitsBeforeDelivery = true; app.subscribe(envelope => {
+      const saved = store.readEvents(owner, 0); commitsBeforeDelivery &&= saved?.kind === "events" && saved.events.some(row => row.eventId === envelope.eventId);
       events.push(JSON.stringify(envelope.event));
     });
-    const start = (turnId: string) => app.dispatch(owner, { action: "app-agent.turn.start",
-      payload: { conversationId, turnId, questions: true, text: "hello" } });
+    const start = (turnId: string) => app.dispatch(owner,
+      { action: "app-agent.turn.start", payload: { conversationId, turnId, questions: true, text: "hello" } });
     const canonical = dialLeg(memory, CANONICAL, { corpusSectionRead: true, onFrame(frame, leg) {
       if (frame.type === "corpus.section.list") leg.send({ type: "connector.corpus.serve.reply",
         requestId: frame.requestId, result: { outcome: "answered", isError: false, text: '{"docs":[]}' } });
@@ -818,8 +815,7 @@ void test("app agent uplink pins controls, scopes corpus reads and persists reda
       await assert.rejects(start("turn"), { status: 503, code });
       if (code === "worker_node_offline") becomeControl(dialLeg(memory, MEMBER));
     }
-    let workerGeneration = 0;
-    const connect = () => {
+    let workerGeneration = 0; const connect = () => {
       const leg = dialLeg(memory, MEMBER, { appAgent: true, onFrame(frame, peer) {
         if (frame.type === "connector.fence") peer.send({ type: "connector.fence.ack", fence: frame.fence, legId: "worker-leg", daemonGeneration: 1 });
         if (frame.type !== "connector.action.request") return;
@@ -835,32 +831,28 @@ void test("app agent uplink pins controls, scopes corpus reads and persists reda
     const member = connect(); assert.deepEqual(await start("turn"), { accepted: true });
     const fenced = { nodeId: MEMBER.nodeId, conversationId, turnId: "turn", workerGeneration }, emit = (leg: RawLeg, event: Extract<ConnectorToSidecarFrame, { type: "connector.app-agent.event" }>["event"],
       fence = fenced) => leg.send({ type: "connector.app-agent.event", ...fence, event });
-    const done = { type: "turn_done", turnId: "turn", reason: "completed" } as const;
-    emit(member, { ...done, turnId: "unrelated" }); assert.equal(member.isClosed(), false);
+    const done = { type: "turn_done", turnId: "turn", reason: "completed" } as const; emit(member, { ...done, turnId: "unrelated" }); assert.equal(member.isClosed(), false);
     member.send({ type: "connector.app-agent.corpus", requestId: "read", ...fenced, request: { type: "corpus.section.list", arguments: {} } });
     assert.equal((await member.nextRead("read")).result.outcome, "answered");
     assert.deepEqual(canonical.received.filter(frame => frame.type === "corpus.section.list").map(frame => [frame.scope?.allowedPrefixes, frame.arguments]), [[["granted"], {}]]);
-    emit(member, { type: "tool_call", turnId: "turn", callId: "call", name: "tool", args: {}, expiresAt: at });
-    await app.dispatch(owner, { action: "app-agent.tool.result", payload: { conversationId, turnId: "turn", callId: "call", response: { ok: true, result: "ok" } } });
-    emit(member, { type: "question", turnId: "turn", questionId: "question", prompt: "Choose", mode: "single", options: [], allowFreeText: true, expiresAt: at });
-    await app.dispatch(owner, { action: "app-agent.question.answer", payload: { conversationId, turnId: "turn", questionId: "question", response: { freeText: "answer" } } });
+    emit(member, { type: "tool_call", turnId: "turn", callId: "call", name: "tool", args: {}, expiresAt: at }); await app.dispatch(owner, { action: "app-agent.tool.result", payload: { conversationId, turnId: "turn", callId: "call", response: { ok: true, result: "ok" } } });
+    emit(member, { type: "question", turnId: "turn", questionId: "question", prompt: "Choose", mode: "single", options: [], allowFreeText: true, expiresAt: at }); await app.dispatch(owner, { action: "app-agent.question.answer", payload: { conversationId, turnId: "turn", questionId: "question", response: { freeText: "answer" } } });
     for (const delta of [APP_KEY_PREFIX + "abc ", APP_KEY_PREFIX, "abc"]) emit(member, { type: "text_delta", turnId: "turn", delta });
     for (const patch of [{ workerGeneration: workerGeneration + 1 }, { nodeId: CANONICAL.nodeId }]) emit(member, done, { ...fenced, ...patch });
     assert.equal(store.getConversation(...owner)?.activeTurnId, "turn");
     member.socket.close(1000, "test loss"); await member.closed;
-    const rejoined = connect(); emit(rejoined, done);
-    assert.equal(store.getConversation(...owner)?.activeTurnId, null);
+    const rejoined = connect(); emit(rejoined, done); assert.equal(store.getConversation(...owner)?.activeTurnId, null);
     assert.equal(rejoined.received.some(frame => frame.type === "connector.action.request"), false);
-    const expected = store.readEvents(owner, 0); assert.ok(commitsBeforeDelivery && expected?.kind === "events");
-    assert.deepEqual(expected.events.map(event => event.eventJson), events);
-    assert.deepEqual(events.map(event => (JSON.parse(event) as { type: string }).type), ["tool_call", "question", "text_delta", "text_delta", "turn_done"]);
-    assert.equal(events.filter(event => event.includes("[REDACTED]")).length, 2);
-    assert.equal(events.some(event => event.includes(APP_KEY_PREFIX) || event.includes("abc")), false);
+    const expected = store.readEvents(owner, replay.events[0]!.eventId); assert.ok(commitsBeforeDelivery && expected?.kind === "events");
+    assert.deepEqual(expected.events.map(event => event.eventJson), events); assert.deepEqual(events.map(event => (JSON.parse(event) as { type: string }).type), ["tool_call", "question", "text_delta", "text_delta", "turn_done"]);
+    assert.deepEqual([events.filter(event => event.includes("[REDACTED]")).length, events.some(event => event.includes(APP_KEY_PREFIX) || event.includes("abc"))], [2, false]);
     assert.deepEqual(JSON.parse(events.at(-1)!), { ...done, reason: "failed" });
-    await start("second");
-    emit(rejoined, { type: "error", turnId: "second", code: "internal_error", message: APP_KEY_PREFIX + "abc" }, { ...fenced, turnId: "second", workerGeneration });
+    await start("second"); emit(rejoined, { type: "error", turnId: "second", code: "internal_error", message: APP_KEY_PREFIX + "abc" }, { ...fenced, turnId: "second", workerGeneration });
     assert.deepEqual([rejoined.isClosed(), errors.length, store.getConversation(...owner)?.activeTurnId], [false, 1, null]);
-    assert.ok(store.deleteConversation(owner, "deleted", at));
-    assert.deepEqual(await app.dispatch(owner, { action: "app-agent.purge", payload: { conversationId } }), { accepted: true });
+    await start("third"); const append = store.appendEvent.bind(store); store.appendEvent = () => { throw new Error("fixture write failed"); };
+    rejoined.socket.close(1000, "test loss"); await rejoined.closed; store.appendEvent = append;
+    connect(); await start("fourth"); const recovered = store.readEvents(owner, 0);
+    assert.ok(recovered?.kind === "events" && recovered.events.some(event => event.eventJson === JSON.stringify({ ...done, turnId: "third", reason: "failed" })));
+    assert.ok(store.deleteConversation(owner, "deleted", at)); assert.deepEqual(await app.dispatch(owner, { action: "app-agent.purge", payload: { conversationId } }), { accepted: true });
   }, "app-agent control and event relay");
 }));
