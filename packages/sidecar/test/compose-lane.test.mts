@@ -1263,8 +1263,13 @@ void test("the composed host serves review settings on the lane socket and reche
   const undone = await write({ revision: saved.revision, undo: true });
   assert.equal(undone.status, "not-set");
   assert.deepEqual(undone.previous?.document, document);
-  const reset = await write({ revision: undone.revision, document: null });
+  const restored = await write({ revision: undone.revision, undo: true });
+  assert.partialDeepStrictEqual(restored, { status: "fresh", document });
+  assert.equal(restored.status, "fresh");
+  const reset = await write({ revision: restored.revision, document: null });
   assert.equal(reset.status, "not-set");
+  assert.deepEqual(reset.previous?.document, document);
+  assert.partialDeepStrictEqual(await read(), { status: "not-set", revision: reset.revision });
   const next = lane.messages.find(message => message.type === "agent.state" && message.paneId === successor.pane_id);
   assert.ok(next?.type === "agent.state" && next.sessionId && next.occurrenceId && designation.result.designation);
   const reassigned = await exchange(browser, { type: "operator.ask.request", requestId: "review-settings-successor",

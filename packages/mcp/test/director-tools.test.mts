@@ -260,7 +260,9 @@ void test("lane model settings write sends the pane and change and reports an un
 
 const REVIEW_SETTINGS_READ = {name: "review_model_settings_read", arguments: {}};
 const reviewSettingsWrite = (input: Record<string, unknown>) => ({name: "review_model_settings_write", arguments: input});
-const reviewSettingsReply = (answer: ReviewModelSettingsAnswer) => ({type: "review-model-settings.result", answer: JSON.stringify(answer)});
+const reviewSettingsReply = (answer: ReviewModelSettingsAnswer | string) => ({
+	type: "review-model-settings.result", answer: typeof answer === "string" ? answer : JSON.stringify(answer),
+});
 
 void test("review model settings read, save, undo and reset work through the shared MCP server", async context => {
 	const document = defaultReviewModelSettings();
@@ -324,6 +326,27 @@ void test("review model settings carries structured host refusals through MCP", 
 		answer = response;
 		await attempt(director.client, change);
 	}
+});
+
+void test("review model settings reports unsupported hosts and unconfirmed writes as structured refusals", async context => {
+	const change = reviewSettingsWrite({revision: REVIEW_MODEL_SETTINGS_UNSET, document: null});
+	const unknown = await host(context, () => ({type: "error", code: "unknown-message-type", message: "Unknown request"}));
+	const malformed = await host(context, () => reviewSettingsReply("{broken"));
+	const dropped = await host(context, () => ({}), {closeOnRequest: 1011});
+	for (const [port, code, error] of [
+		[unknown.port, "denied", "Nothing changed. Update Cairn on the host."],
+		[malformed.port, "unconfirmed", "Could not confirm the review model settings change"],
+		[dropped.port, "unconfirmed", "Could not confirm the review model settings change"],
+	] as const) {
+		const {client} = await machine(context, port);
+		const result = await client.callTool(change);
+		assert.equal(result.isError, true);
+		assert.deepEqual(result.structuredContent, {status: "refused", code, error});
+	}
+	const {client} = await machine(context, unknown.port, {});
+	const local = await client.callTool(change);
+	assert.equal(local.isError, true);
+	assert.partialDeepStrictEqual(local.structuredContent, {status: "refused", code: "denied"});
 });
 
 void test("each call sends the pane ID and the contract's operation over the lane socket and answers in one line", async context => {

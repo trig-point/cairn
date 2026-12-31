@@ -100,11 +100,15 @@ void test("undo restores a prior document or unset across restarts, even after o
   const restored = (await open().write({ revision: firstUndo.revision, undo: true }, author)).body;
   assert.partialDeepStrictEqual(restored, { status: "fresh", document });
   assert.equal(restored.status, "fresh");
+  const current = await open().read();
+  assert.equal(current.status, "fresh");
+  assert.ok(current.notOffered.some(row => row.provider === "codex"));
+  assert.deepEqual(restored.notOffered, current.notOffered);
   const reset = (await open().write({ revision: restored.revision, document: null }, author)).body;
   assert.partialDeepStrictEqual(reset, { status: "not-set", previous: { document }, savedBy: author() });
   assert.equal(reset.status, "not-set");
   assert.partialDeepStrictEqual(await open().read(), { status: "not-set", revision: reset.revision, previous: { document } });
-  assert.equal(discovery, 1);
+  assert.equal(discovery, 3);
   await writeFile(path, "{broken");
   const broken = await open().read();
   assert.equal(broken.status, "unreadable");

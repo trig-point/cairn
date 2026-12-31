@@ -11,7 +11,7 @@ import {promisify} from "node:util";
 import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
 import {laneModelSettingsWriteSchema, reviewModelSettingsToolInput, type LaneModelSettingsAnswer} from "@cairn/contract";
 import {requestReviewModelSettings} from "@cairn/connector";
-import {reviewModelSettingsToolResult, reviewModelSettingsWriteResult} from "./review-model-settings.ts";
+import {reviewModelSettingsToolResult, reviewModelSettingsUnconfirmed, reviewModelSettingsWriteResult} from "./review-model-settings.ts";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
 import {
@@ -244,25 +244,26 @@ const isSharedToolServer = (environment: NodeJS.ProcessEnv): boolean => environm
 
 /** Every call that names its session's pane goes through here, and says whether what it does can be undone. */
 async function askAsSession(request: (paneId: string) => ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>,
-	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS,
+	noAnswer: LocalCode, {undoable, refuse = failure}: {readonly undoable: boolean; readonly refuse?: (code: LocalCode) => ReturnType<typeof line>},
+	options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS,
 	isReply?: (reply: ServerMessage) => boolean) {
 	const caller = callerPane(options.environment);
-	if ("refusal" in caller) return failure(caller.refusal);
+	if ("refusal" in caller) return refuse(caller.refusal);
 	const shared = isSharedToolServer(options.environment);
-	if (shared && !undoable) return failure("pane-proof-needed");
+	if (shared && !undoable) return refuse("pane-proof-needed");
 	const link = await connectHost(options, MAX_REPLY_BYTES, PANE_CHECK_MILLISECONDS + replyMilliseconds);
-	if (typeof link === "string") return failure(link);
+	if (typeof link === "string") return refuse(link);
 	try {
 		// Last before the send, because the pane can change hands while the connection opens.
 		const refused = shared ? undefined : await options.checkPane(caller.paneId);
 		if (refused !== undefined) {
 			if ("cause" in refused) console.error("[cairn-mcp] pane not checked:", refused.cause);
-			return failure(refused.refusal);
+			return refuse(refused.refusal);
 		}
 		return answerWith(await sendAndWait(link.connection, request(caller.paneId), link.signal, isReply));
 	} catch (error) {
 		console.error("[cairn-mcp] no answer to a director request:", error instanceof Error ? error.name : typeof error);
-		return failure(noAnswer);
+		return refuse(noAnswer);
 	} finally { link.connection.close("terminate"); }
 }
 
@@ -1211,7 +1212,11 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	}, input => askAsSession(paneId => ({
 		type: "review-model-settings.request", requestId: randomUUID(),
 		operation: {op: "write", paneId, change: JSON.stringify(input)},
-	}), reviewModelSettingsWriteResult, "change-unconfirmed", {undoable: true}, options));
+	}), reviewModelSettingsWriteResult, "change-unconfirmed", {
+		undoable: true,
+		refuse: code => code === "change-unconfirmed" || code === "host-unreachable" ? reviewModelSettingsUnconfirmed()
+			: reviewModelSettingsToolResult({status: "refused", code: "denied", error: FAILURE[code]}),
+	}, options));
 	const [add, setOrchestrator, , , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("design_decision", {
 		roles: EVERY_AGENT,
