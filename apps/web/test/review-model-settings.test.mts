@@ -10,7 +10,7 @@ type Write = Readonly<{ method: string; body: Record<string, unknown> }>;
 const defaults = defaultReviewModelSettings();
 const offers = { codex: ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-custom-2", "gpt-custom-9"],
   claude: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-7"], gemini: ["gemini-4-neon"], muse: ["muse-ember-1.1"] };
-interface Host { models: LaunchModels; advanceOnRefusal?: (() => void) | undefined; doc: ReviewModelSettings | null; previousDoc: ReviewModelSettings | null | undefined; revision: string; counter: number; writes: Write[]; refuseNext: string | undefined; offerMissing: boolean; readFails?: boolean }
+interface Host { gateway?: ReadonlySet<string>; models: LaunchModels; advanceOnRefusal?: (() => void) | undefined; doc: ReviewModelSettings | null; previousDoc: ReviewModelSettings | null | undefined; revision: string; counter: number; writes: Write[]; refuseNext: string | undefined; offerMissing: boolean; readFails?: boolean }
 const newHost = (models: LaunchModels = offers): Host => ({ models, doc: null, previousDoc: undefined, revision: "unset", counter: 0, writes: [], refuseNext: undefined, offerMissing: false });
 type Row = ReviewModelSettings["full"][number];
 function rows(document: ReviewModelSettings, list: keyof ReviewModelSettings): Row[] {
@@ -18,7 +18,7 @@ function rows(document: ReviewModelSettings, list: keyof ReviewModelSettings): R
 }
 const listKeys = Object.keys(defaults) as (keyof ReviewModelSettings)[];
 function offered(host: Host, { provider, model, effort }: Row): boolean | undefined {
-  if (provider === "gateway") return defaults.full.some((row) => row.provider === provider && row.model === model) ? undefined : false;
+  if (provider === "gateway") return defaults.full.some((row) => row.provider === provider && row.model === model) ? host.gateway?.has(model) : false;
   if (provider === "gemini" && GEMINI_HELIUM_MODELS.some((variant) => variant === model)) return true;
   return host.models[provider]?.some((entry) => entry === model || (provider === "gemini" && entry === `${model}-${effort}`));
 }
@@ -37,7 +37,8 @@ function answer(host: Host): object {
   const previous = host.previousDoc === undefined ? null : { document: host.previousDoc, savedBy: "Operator", savedAt: READ_AT };
   if (host.doc === null) return { status: "not-set", revision: host.revision, readAt: READ_AT, previous };
   return { status: "fresh", document: host.doc, revision: host.revision, readAt: READ_AT, savedAt: READ_AT, savedBy: "Operator", previous,
-    notOffered: host.offerMissing ? [{ provider: "codex", model: "gpt-6.2-sol", effort: "xhigh" }, { provider: "claude", ...host.doc.conventions }] : [] };
+    notOffered: [...(host.offerMissing ? [{ provider: "codex", model: "gpt-6.2-sol", effort: "xhigh" }, { provider: "claude", ...host.doc.conventions }] : []),
+      ...host.doc.full.filter((row) => row.provider === "gateway" && offered(host, row) === false).map(({ provider, model, effort }) => ({ provider, model, effort }))] };
 }
 async function handle(route: Route, host: Host): Promise<void> {
   const request = route.request();
@@ -246,6 +247,7 @@ void test("provider switches skip missing offers and preserve a repair across li
     host.models = { ...offers, codex: offers.codex.filter((model) => model !== gone.model) };
     const saved = { ...defaults, full: [...defaults.full, gone], cheap: [...defaults.cheap, gone] };
     host.doc = saved;
+    host.previousDoc = undefined;
     host.revision = revisionOf(++host.counter);
     await page.reload();
     await mount(page, host.models);
@@ -254,7 +256,32 @@ void test("provider switches skip missing offers and preserve a repair across li
     await review(page).getByRole("status").waitFor();
     assert.equal(await fullSwitch.isChecked(), false);
     assert.equal(await review(page).getByRole("status").innerText(), "gpt-custom-9 not offered for Cheap review");
+    host.previousDoc = saved;
+    host.revision = revisionOf(++host.counter);
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await review(page).getByRole("button", { name: "Undo" }).waitFor();
+    assert.equal(await review(page).getByRole("status").innerText(), "Review models changed elsewhere");
+    assert.equal(await fullSwitch.isChecked(), false);
     await changeAndSaved(page, () => cheap.getByRole("switch", { name: `Cheap review row ${saved.cheap.length} on` }).click());
     assert.deepEqual([host.doc?.full.at(-1)?.on, host.doc?.cheap.at(-1)?.on], [false, false]);
+  } finally { await close(); }
+});
+
+
+void test("Gateway switches skip a saved model the host says is unavailable", async () => {
+  const host = newHost();
+  const gatewayRows = defaults.full.filter(({ provider }) => provider === "gateway");
+  const gone = gatewayRows.find(({ model }) => model === "ember-1");
+  assert.ok(gone);
+  host.gateway = new Set(gatewayRows.filter((row) => row !== gone).map(({ model }) => model));
+  host.doc = { ...defaults, cheap: [...defaults.cheap, gone] };
+  host.revision = revisionOf(++host.counter);
+  const { page, close } = await openHostPage(host);
+  try {
+    const cheap = list(page, "Cheap review");
+    await cheap.getByRole("combobox", { name: "Cheap review row 2 provider" }).selectOption("gateway");
+    assert.equal(await cheap.getByRole("combobox", { name: "Cheap review row 2 model" }).inputValue(), "glm-5.4");
+    await review(page).getByRole("status").filter({ hasText: "Saved" }).waitFor();
+    assert.equal(host.doc?.cheap[1]?.model, "glm-5.4");
   } finally { await close(); }
 });

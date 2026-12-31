@@ -84,10 +84,12 @@ export function createReviewController(request: ReviewTransport) {
   }
   function applyLoaded(fresh: NonNullable<ReturnType<typeof readSnapshot>>): void {
     const recovered = pending !== undefined && fresh.revision !== pending.change.revision && sameDocument(fresh.saved, pending.target);
-    if (fresh.revision !== state.revision) previous = recovered && pending && "undo" in pending.change ? undefined : fresh.previous;
+    const revisionChanged = fresh.revision !== state.revision;
+    if (revisionChanged) previous = recovered && pending && "undo" in pending.change ? undefined : fresh.previous;
     const changed = pending !== undefined && undoStale(pending.change, fresh.revision);
     if (recovered || changed) pending = undefined;
-    update({ ...fresh, phase: "ready", ...(!recovered && !changed && (dirty() || pending !== undefined) ? {} : {
+    const preserveDraft = !recovered && !changed && (dirty() || pending !== undefined);
+    update({ ...fresh, phase: "ready", ...(preserveDraft ? { notice: revisionChanged ? changedElsewhere : state.notice } : {
       displayed: fresh.saved ?? defaults, issues: [], notice: recovered ? "Saved" : changed ? changedElsewhere
         : fresh.saved === null ? "Not saved yet" : undefined }) });
   }

@@ -20,11 +20,11 @@ export function chooseReviewProvider(document: ReviewModelSettings, list: Review
   provider: ReviewModelProvider, feeds: readonly MachineFeed[], saved: ReviewModelSettings | null, notOffered: readonly ReviewNotOffered[]) {
   const on = document[list][index]?.on ?? false;
   const known = [...defaults[list], ...(saved?.[list] ?? [])].filter((row) => row.provider === provider);
-  const reportsProvider = provider !== "gateway" && feeds.some((feed) => feed.launchModels?.[provider] !== undefined);
+  const searchOtherModels = provider === "gateway" || feeds.some((feed) => feed.launchModels?.[provider] !== undefined);
   const preferred = [...known, ...defaults.full.filter((row) => row.provider === provider)];
   const models = [...new Set([...preferred.map(({ model }) => model), ...reviewModelChoices(provider, document, feeds)])];
   const efforts = models.map((model) => reviewEffortChoices(provider, model, feeds).map((effort) => ({ model, effort })));
-  const choices = reportsProvider ? [...preferred, ...efforts.flatMap((entries) => entries.slice(0, 1)), ...efforts.flat()] : known;
+  const choices = searchOtherModels ? [...preferred, ...efforts.flatMap((entries) => entries.slice(0, 1)), ...efforts.flat()] : known;
   let fallback: { next: ReviewModelSettings; parsed: ReturnType<typeof parseReview> } | undefined;
   for (const { model, effort } of choices) {
     if (document[list].some((row) => row.provider === provider && row.model === model &&
