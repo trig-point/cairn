@@ -673,8 +673,15 @@ async function planOver(set: SavedSet, folder: string, host: Host, stopped: Plan
   // A file that the first run did not know came since.
   const found = { ...Object.fromEntries([...all.back, ...all.extra].filter(({ entry }) => !isHostOnly(entry)).map(({ live }) => [live, [null, null, null, null]])), ...earlier.found };
   const kept = new Map(Object.entries(earlier.kept ?? {})), lines = [...earlier.lines];
+  const originals = new Map(set.files.map(({ live, liveDigests }) => [live, liveDigests?.[0]]));
+  // A migrated store can match the saved contents while holding different bytes; its bytes are still kept beside.
+  const migrated = [...all.back, ...all.extra].filter(({ entry, live }) => {
+    if (entry.kind !== "sqlite" || !existsSync(live)) return false;
+    const now = sha256(live);
+    return now !== savedDigest(set, live, folder) && now !== originals.get(live);
+  }).map(({ live }) => live);
   const changed = new Set([...stopped?.step === undefined ? since : changedSinceStop(set, { ...stopped, found }, folder),
-    ...[...all.back, ...all.extra].filter((file) => !kept.has(file.live) && goesUnread(set, folder, file)).map(({ live }) => live)]);
+    ...migrated, ...[...all.back, ...all.extra].filter((file) => !kept.has(file.live) && goesUnread(set, folder, file)).map(({ live }) => live)]);
   const keep = (live: string): void => {
     named.add(live);
     const own = nextKeptPath(live);
@@ -929,10 +936,13 @@ type InTheWay = Readonly<{ since: ReadonlySet<string>; goOver?: true; refusal?: 
 
 /** What was changed since the save, or since the earlier run stopped. Only the options go over it, and never over what cannot be compared. */
 async function inTheWay(set: SavedSet, folder: string, system: HostSystem | undefined, earlier: Plan | undefined, replaceChanged: boolean, fromUpdateHold = false): Promise<InTheWay> {
-  if (earlier?.step === undefined) {
+  // A plan with no step stopped before its begun step was saved, so --from-update-hold may not treat it as a first run.
+  if (earlier === undefined || earlier.step === undefined && !fromUpdateHold) {
     const { files, lines, unclear } = await changesSince(set, folder);
     // A held candidate may have opened its stores before rollback, so its first-run changes may go over; nothing unclear may.
-    if (unclear.length === 0 && (lines.length === 0 || replaceChanged || fromUpdateHold)) {
+    // A changed fleet registry may not: restoring the saved list could let a removed machine connect again.
+    const fleetChanged = lines.some((line) => line.startsWith("Restore blocked by changes in fleet-registry"));
+    if (unclear.length === 0 && !(fromUpdateHold && fleetChanged) && (lines.length === 0 || replaceChanged || fromUpdateHold)) {
       return { since: files, ...(replaceChanged || fromUpdateHold && lines.length > 0 ? { goOver: true as const } : {}) };
     }
     const says = [...lines, ...missingFiles(set).map(({ live }) => `${live} was deleted since. The saved one would come back.`), ...unclear];
@@ -940,6 +950,8 @@ async function inTheWay(set: SavedSet, folder: string, system: HostSystem | unde
       : { code: RESTORE_REFUSED_EXIT_CODE, says, wayOn: `Stop every program that uses it and run this again. If it stays, get help, and delete neither that file nor "${folder}".` } };
   }
   const since = new Set<string>();
+  // Both options with a plan that never began: the first-run guards for unclear stores and the fleet registry still apply.
+  if (replaceChanged && earlier.step === undefined) return inTheWay(set, folder, system, undefined, replaceChanged, fromUpdateHold);
   if (replaceChanged) return { since, goOver: true };
   const changed = [...otherRelease(set, earlier, system) ? ["the current release"] : [], ...changedSinceStop(set, earlier, folder)];
   return changed.length === 0 ? { since } : { since, refusal: { code: RESTORE_INTERRUPTED_CHANGED_EXIT_CODE, says: [`Changed since this restore stopped: ${changed.join(", ")}`] } };

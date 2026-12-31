@@ -196,6 +196,7 @@ function requireNoTakeOver(values: Readonly<Record<string, string | boolean | un
 }
 
 function validateHostStateOptions(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  if (values["update-hold"] === true && values.check === true) throw new UsageError("--update-hold cannot be used with --check");
   const writePath = values["write-host-state"];
   if (typeof writePath === "string") {
     if (values.check !== true) throw new UsageError("--write-host-state requires --check");

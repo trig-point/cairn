@@ -176,6 +176,39 @@ void test("held host readiness fails closed when access verification is not on o
   });
 });
 
+void test("held readiness refuses an empty source revision file", readinessOptions, async () => {
+  await readinessFixture(async (inputs) => {
+    await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
+    await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "source-sha.txt"), "\n");
+    const result = await checkHostReadiness({ ...inputs, services: [], updateHold: true });
+    assert.equal(result.ready, false);
+    if (!result.ready) assert.match(result.reason, /source revision is empty/u);
+  });
+});
+
+void test("held readiness names a source revision mismatch", readinessOptions, async (context) => {
+  await readinessFixture(async (inputs) => {
+    const server = createServer((request, response) => request.url === "/source-sha.txt"
+      ? response.end("other-release\n")
+      : response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "local" })));
+    context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
+    await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "source-sha.txt"), "held-release\n");
+    const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port: (server.address() as { port: number }).port } };
+    let stop = () => {};
+    let retries = 0;
+    const clock = { now: () => 0, schedule: (callback: () => void) => { stop = callback; return () => {}; },
+      wait: (_milliseconds: number, signal: AbortSignal) => signal.aborted ? Promise.resolve()
+        : new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })) };
+    const waitForRetry = () => { retries += 1; if (retries >= 3) stop(); return Promise.resolve(); };
+    const result = await checkHostReadiness({ ...inputs, config, services: [], updateHold: true, clock, waitForRetry });
+    assert.equal(result.ready, false);
+    if (!result.ready) assert.match(result.reason, /source revision mismatch/u);
+  });
+});
+
 void test("host readiness uses the numeric IPv6 authority and passphrase for its feed", readinessOptions, async (context) => {
   await readinessFixture(async (inputs) => {
     const server = createServer((request, response) => response.end(request.url === "/" ? "index" : ""));

@@ -42,7 +42,7 @@ import {
 import { inspectHostCredential, publishHostCredential } from "./host-install-materials.ts";
 import { createWindowsConfigWriteOperations, secureWindowsPrivateDirectories, WindowsPrivatePublicationError } from "./windows-private-publication.ts";
 import {
-  applyServicePlan, digest, HERDR_ADDITION_KEPT, HostServiceFailure, isHerdrService, markApplicationPending, planService, readInstallRecord, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, waitForServiceRestart, writeInstallRecord,
+  applyServicePlan, digest, HERDR_ADDITION_KEPT, HostServiceFailure, isHerdrService, markApplicationPending, planService, readInstallRecord, savedServiceOwnsDefinitions, serviceOperationLabel, ServiceReplacementBlocked, verifyPlannedAntigravity, waitForServiceRestart, writeInstallRecord,
   ROLLBACK_INPUTS_UNVERIFIED, ROLLBACK_TARGET_INCOMPATIBLE,
   type InstallRecord, type ServicePlan,
 } from "./host-install-record.ts";
@@ -961,12 +961,13 @@ async function applyHostServices(manager: ServiceManager, plans: readonly Servic
   }
   const clock = context.clock ?? admissionClock;
   for (const plan of plans) {
-    if (plan.operation === "skip") continue;
-    // Held for an update: notify is recorded with its definitions but never started or restarted.
+    // Held for an update: notify is recorded with its definitions but never started or restarted,
+    // even when its definitions are unchanged and the plan would otherwise skip.
     if (isHeldNotification(updateHold, plan)) {
-      await recordHeldNotification(plan, record, paths, context);
+      await recordHeldNotification(manager, plan, record, paths, context);
       continue;
     }
+    if (plan.operation === "skip") continue;
     if (isHerdrService(serviceName(plan.spec.target))) requireHerdrConsent(plan, consent);
     const confirm = await confirmSidecarRestart(manager, plan, record, paths.configPath, context);
     const { beforeStop, outer, inner } = serviceRestartProgress(context, plan, checkHerdrRestart);
@@ -991,12 +992,21 @@ function isHeldNotification(updateHold: boolean, plan: ServicePlan): boolean {
   return updateHold && isNotificationService(plan.spec);
 }
 
-/** Records a held notify plan's definitions without applying them, so no restart is owed and nothing starts. */
-async function recordHeldNotification(plan: ServicePlan, record: InstallRecord, paths: HostPaths, context: HostInstallContext): Promise<void> {
+/** Records a held notify plan's definitions without applying them, stops a copy that is already running, and owes no restart. */
+async function recordHeldNotification(manager: ServiceManager, plan: ServicePlan, record: InstallRecord, paths: HostPaths, context: HostInstallContext): Promise<void> {
   const name = serviceName(plan.spec.target);
   const saved = record.services[name] ?? (record.services[name] = { target: plan.spec.target, recorded: null, pending: null, adopted: plan.adopted, appliedDigest: null });
+  const inspection = await manager.inspect(plan.spec.target);
+  if (inspection.status === "present") {
+    if (!savedServiceOwnsDefinitions(saved, inspection.definitions)) throw new Error("held notification service is not owned; refusing to stop it");
+    const removed = await manager.remove(plan.spec.target);
+    if (removed.outcome !== "removed") throw new Error(`held notification service could not be stopped (${removed.outcome})`);
+    saved.recorded = null;
+    saved.appliedDigest = null;
+  }
   saved.pending = plan.definitions;
   saved.adopted = plan.adopted;
+  record.pendingRestarts = record.pendingRestarts.filter((pending) => pending !== name);
   await writeInstallRecord(paths.recordPath, record, context.writeOperations);
 }
 

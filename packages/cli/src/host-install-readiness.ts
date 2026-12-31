@@ -63,6 +63,14 @@ export function heldHealthProblem(body: unknown): string | undefined {
   if (health.accessVerification !== "on" && health.accessVerification !== "local") return "sidecar access verification is not on or local";
   return health.status === "ok" ? undefined : "sidecar is not ready";
 }
+
+/** Why a held answer does not prove this release, or undefined when it does. */
+function heldHttpProblem(healthStatus: number, revisionStatus: number, revisionText: string, expected: string, problem: string | undefined): string | undefined {
+  if (problem !== undefined) return problem;
+  if (revisionStatus !== 200) return `source revision ${revisionStatus}`;
+  if (revisionText !== expected) return `source revision mismatch (expected ${expected}, got ${revisionText})`;
+  return healthStatus === 200 ? undefined : `health ${healthStatus}`;
+}
 export type HostReadiness = (inputs: ReadinessInputs) => Promise<FeedReadiness>;
 
 export const checkHostReadiness: HostReadiness = async (inputs) => {
@@ -126,6 +134,7 @@ async function waitHeldHttp(inputs: ReadinessInputs, signal: AbortSignal): Promi
   let expected: string;
   try { expected = (await readFile(revisionPath, "utf8")).trim(); }
   catch (error) { return `sidecar source revision is missing or unreadable at ${revisionPath} (${(error as Error).name})`; }
+  if (expected === "") return `sidecar source revision is empty at ${revisionPath}`;
   const origin = sidecarLoopbackOrigin(config.sidecar);
   let lastProblem = "no answer yet";
   while (!signal.aborted) {
@@ -137,9 +146,10 @@ async function waitHeldHttp(inputs: ReadinessInputs, signal: AbortSignal): Promi
       let body: unknown;
       try { body = await health.json(); }
       catch (error) { body = { unreadable: (error as Error).name }; }
-      const problem = heldHealthProblem(body);
-      if (health.status === 200 && revision.status === 200 && (await revision.text()).trim() === expected && problem === undefined) return undefined;
-      lastProblem = problem ?? `health ${health.status}, source revision ${revision.status}`;
+      const revisionText = revision.status === 200 ? (await revision.text()).trim() : "";
+      const problem = heldHttpProblem(health.status, revision.status, revisionText, expected, heldHealthProblem(body));
+      if (problem === undefined) return undefined;
+      lastProblem = problem;
     } catch (error) { if (signal.aborted) break; lastProblem = (error as Error).name; }
     await (inputs.waitForRetry ?? ((retrySignal) => (inputs.clock ?? admissionClock).wait(100, retrySignal)))(signal);
   }

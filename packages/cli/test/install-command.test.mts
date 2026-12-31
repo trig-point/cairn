@@ -167,6 +167,8 @@ void test("--update-hold is a host flag named in install help", () => {
     { role: "host", nodeId: "host-node", nodeIdDefaulted: true, overwrite: false, updateHold: true });
   assert.throws(() => parseInstallArguments(["install", "--role", "member", "--update-hold"], "member-node"),
     { name: "UsageError", message: /host options cannot be given to a member/u });
+  assert.throws(() => parseInstallArguments(["install", "--role", "host", "--update-hold", "--check"], "host-node"),
+    { name: "UsageError", message: /--update-hold cannot be used with --check/u });
   assert.ok(USAGE.split("\n").some((line) => /^\s*cairn install --role host\b/u.test(line) && line.includes("[--update-hold]")), USAGE);
 });
 

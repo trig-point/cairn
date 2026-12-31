@@ -1147,6 +1147,49 @@ cases.push(suite.test("a restore from an update hold still refuses unclear, dama
   }
 }));
 
+cases.push(suite.test("a restore from an update hold still refuses when an earlier restore stopped before its begun step", async (context) => {
+  const each = smallHost(context, ["tracked-work"]), { live, link, lines, folder, host: saved } = each;
+  assert.equal(await saveHostState(saved, folder), 0);
+  assert.equal(await restoreHostState(stopping(each, 1, false).host, folder), 1);
+  assert.ok(existsSync(join(folder, "restore-plan.json")), lines.join("\n"));
+  writeFileSync(live("install-record"), "{}");
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, false, true), 3);
+  assert.match(lines.join("\n"), /Changed since this restore stopped/u);
+  assert.deepEqual([readFileSync(live("install-record"), "utf8"), link.release], ["{}", "cairn-old"]);
+}));
+
+cases.push(suite.test("a restore from an update hold still refuses a fleet registry changed since the save", async (context) => {
+  const { paths, live, link, lines, folder, host: saved } = host(context);
+  const config = (corpus: object) => JSON.stringify({ corpus });
+  writeFileSync(live("config"), config({}));
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  writeFileSync(paths.fleetStatePath, registry([], 2));
+  writeFileSync(live("config"), config({ canonicalNodeId: "host-a" }));
+  link.release = "cairn-new";
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, false, true), 2);
+  assert.match(lines.join("\n"), /Restore blocked by changes in fleet-registry\./u);
+  assert.deepEqual([readFileSync(paths.fleetStatePath, "utf8"), readFileSync(live("config"), "utf8"), link.release, existsSync(join(folder, "restore-plan.json"))],
+    [registry([], 2), config({ canonicalNodeId: "host-a" }), "cairn-new", false]);
+}));
+
+cases.push(suite.test("a restore from an update hold keeps the bytes of a migrated store whose contents match the saved one", async (context) => {
+  const { live, lines, folder, host: saved } = host(context);
+  const config = (corpus: object) => JSON.stringify({ corpus });
+  writeFileSync(live("config"), config({}));
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  const asks = live("operator-asks");
+  run(asks, "CREATE TABLE migrated (one); DROP TABLE migrated;");
+  const migrated = readFileSync(asks);
+  writeFileSync(live("config"), config({ canonicalNodeId: "host-a" }));
+  lines.length = 0;
+  assert.equal(await restoreHostState(saved, folder, false, true), 0, lines.join("\n"));
+  assert.ok(lines.includes(`${asks} was changed since. It is kept as ${asks}.changed-1`), lines.join("\n"));
+  assert.ok(readFileSync(`${asks}.changed-1`).equals(migrated));
+  assert.deepEqual(query(asks, "SELECT id FROM asks"), []);
+}));
+
 cases.push(suite.test("host-state leaves scoped markers on disk and disarms a restored pending web key", async context => {
   const { live, folder, host, lines } = smallHost(context, ["local-person-check"]);
   const path = live("local-person-check");
