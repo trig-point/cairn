@@ -3019,10 +3019,7 @@ async function composeStartedSidecar(
     notices: {
       reports: reportPrompts, asks, machineName: machineNameFor,
       inbox: {
-        accepts: target => {
-          const owner = noticesInbox.destination(target);
-          return owner !== undefined && owner !== "direct";
-        },
+        accepts: target => typeof noticesInbox.destination(target) === "object",
         withdraw: id => inbox.hostInbox.withdrawHostNotice(id).kind === "withdrawn",
       },
       parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),

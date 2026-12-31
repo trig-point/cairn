@@ -297,7 +297,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   const labelOf = (row: Row): string => `${name(row)} on ${machineName(row.nodeId)}`;
 
   function withdraw(stop: Stop): Stop {
-    const asks = options.notices?.asks;
+    const { asks, inbox } = options.notices ?? {};
+    if (stop.inboxNoticeId !== undefined) return inbox?.withdraw(stop.inboxNoticeId) === true ? { ...stop, inboxNoticeId: undefined, told: "sent" } : stop;
     if (typeof stop.told !== "object" || asks === undefined) return stop;
     if (asks.openAskIds().includes(stop.told.askId)) {
       asks.withdrawCommandAsk(stop.told.askId);
@@ -313,6 +314,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   }
 
   function receiverReady(target: NoticeTarget): boolean {
+    if (options.notices?.inbox?.accepts(target)) return true;
     const row = rowOf(target.nodeId, target.sessionId);
     if (row?.occurrenceId !== target.occurrenceId || !presentForInput(row)) return false;
     const status = options.feed.locateOccurrence(row.nodeId, row.occurrenceId)?.agentStatus;
@@ -343,8 +345,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       if (!save(key, stop)) return;
     }
     const parent = typeof stop.told === "object" ? { kind: "none" as const } : ports.parentOf(row);
-    if (parent.kind === "wait" || (parent.kind === "found"
-      && !ports.inbox?.accepts(parent.target) && !receiverReady(parent.target))) return;
+    if (parent.kind === "wait" || (parent.kind === "found" && !receiverReady(parent.target))) return;
     const text = noticeText(row, stop, turn);
     if (parent.kind === "none") {
       if (typeof stop.told === "object" && stop.told.posted) return;
@@ -380,8 +381,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
           || latest?.occurrenceId !== row.occurrenceId || !reachable(latest) || latest.lastTurn?.error === undefined) return false;
         const destination = ports.parentOf(latest);
         return destination.kind === "found" && destination.target.nodeId === parent.target.nodeId
-          && destination.target.occurrenceId === parent.target.occurrenceId
-          && (ports.inbox?.accepts(parent.target) === true || receiverReady(parent.target));
+          && destination.target.occurrenceId === parent.target.occurrenceId && receiverReady(parent.target);
       },
       beforeDispatch: inboxId => { if (!markSent(inboxId)) throw new Error("API error notice could not be saved"); },
       written: () => undefined,
@@ -578,13 +578,9 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
 
   function retireAsk(key: string): void {
     const stop = stops!.get(key);
-    if (stop === undefined) return;
-    try {
-      const id = stop.inboxNoticeId;
-      if (id !== undefined && options.notices?.inbox?.withdraw(id) === true) {
-        save(key, { ...stop, inboxNoticeId: undefined, told: "sent" });
-      } else if (typeof stop.told === "object") save(key, withdraw(stop));
-    } catch (error: unknown) { options.log(`API error: notice could not be withdrawn (${codeOf(error)})`); }
+    if (stop === undefined || (stop.inboxNoticeId === undefined && typeof stop.told !== "object")) return;
+    try { save(key, withdraw(stop)); }
+    catch (error: unknown) { options.log(`API error: ask could not be withdrawn (${codeOf(error)})`); }
   }
 
   function reply(nodeId: string, sessionId: string, at: number): void {

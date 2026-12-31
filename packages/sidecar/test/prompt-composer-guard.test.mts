@@ -159,7 +159,7 @@ const laneState = (name: string): AgentStateMessage => ({ type: "agent.state", a
   paneId: name, occurrenceId: `occurrence-${name}`, sessionId: `session-${name}`, parentAgentId: null, questionId: null,
   role: "lane", parentRef: { kind: "name", node: NODE_ID, value: "orch" }, state: "running" });
 
-function noticeReportPath(screen = "", questionOpen = false, online = true, getRoster: FeedConsumer["getRoster"] = () => [], pane?: Pane, onDispatch?: () => void) {
+function noticeReportPath(screen = "", questionOpen = false, online = true, getRoster: FeedConsumer["getRoster"] = () => [], pane?: Pane, onDispatch?: () => void, inbox?: ConstructorParameters<typeof ReportPrompts>[0]["inbox"]) {
   const { remote, payloads } = remotePort({ outcome: "ok", onDispatch });
   const clock = pane?.clock ?? new SteppedClock();
   const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
@@ -174,7 +174,7 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
     feed: { locateSession: () => gone || pane?.offFeed ? undefined : noticeTarget, locateOccurrence: () => gone || pane?.offFeed ? undefined : { ...noticeTarget, paneId: PANE_ID, agentKind: pane?.kind },
       rosterGenerationFor: () => pane?.offFeed ? undefined : 1, onRosterComplete: () => () => undefined, getRoster,
       subscribe: (listener: () => void) => { feedChanged = listener; return () => undefined; } } as never,
-    leases, input: handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane),
+    ...(inbox && { inbox }), leases, input: handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane),
     diagnostics: (line) => logs.push(String(line)), now: clock.clock, timer: clock.timer,
   });
   return { reports, payloads, leases, logs, clock, reads: () => reads,
@@ -220,6 +220,13 @@ void test("a notice that is no longer wanted when its busy pane frees is not typ
   leases.release({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, held.epoch, "claim-1");
   await drainMicrotasks();
   assert.deepEqual([payloads, settled, leases.heldLeases().length], [[], ["not-written"], 0]);
+  let reads = 0, stored = 0;
+  const rerouted = noticeReportPath("", false, true, undefined, undefined, undefined, () => ({
+    destination: () => reads < 2 ? "direct" : { kind: "orchestrator", ref: { kind: "session", node: NODE_ID, value: SESSION_ID } }, report: () => assert.fail(),
+    notice: () => { if (++reads <= 2) return false; stored += 1; return true; },
+  }));
+  rerouted.reports.submitNotice(noticeTarget, noticeText); await drainMicrotasks();
+  assert.deepEqual([stored, rerouted.payloads], [1, []]);
   assert.match(logs.at(-1) ?? "", /^notice not sent: no longer wanted: /u);
 });
 
@@ -513,7 +520,9 @@ void test("a held report ends as not sent only after 30 minutes, and its sender 
 void test("a waiting report can be cancelled between two tries and while its target is off the feed", hang, async () => {
   for (const moment of ["the line is empty, another sender has the agent", "the target is off the feed"] as const) {
     const pane = restingPane("claude", readPromptFixture("claude-mac-typed-suggestion-ansi.txt"));
-    const { reports, payloads, clock, leases } = noticeReportPath("", false, true, () => [], pane);
+    const { reports, payloads, clock, leases } = noticeReportPath("", false, true, () => [], pane, undefined,
+      () => ({ destination: () => "direct", report: () => assert.fail(), notice: () => undefined }));
+    reports.submitNotice(noticeTarget, noticeText);
     const replies: ServerMessage[] = [];
     const context = { ...senderContext, send: (reply: ServerMessage) => { replies.push(reply); } };
     reports.submit(reportMessage, context);
@@ -528,7 +537,7 @@ void test("a waiting report can be cancelled between two tries and while its tar
     await drainMicrotasks();
     assert.equal(reports.release({ type: "lease.release", requestId: "release-1", nodeId: NODE_ID, sessionId: SESSION_ID, epoch: granted.epoch }, context), true, moment);
     assert.match(JSON.stringify(replies.at(-1)), /Report canceled/u, moment);
-    assert.deepEqual(payloads, [], moment);
+    assert.deepEqual(payloads, [], moment); reports.close();
   }
 });
 

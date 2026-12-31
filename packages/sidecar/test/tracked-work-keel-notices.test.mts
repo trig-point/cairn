@@ -9,7 +9,7 @@ import type { NotReportingMachine } from "@cairn/contract/tracked-work-page";
 import { planResolver } from "../src/tracked-work-plan-reading.ts";
 import { parseDescriptionWait } from "../src/tracked-work-readiness.ts";
 import type { TicketAskState } from "../src/operator-asks.ts";
-import type { NoticeDelivery, NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
+import type { NoticeReceipts, NoticeTarget } from "../src/router/report-prompts.ts";
 import type { TrackerDriver } from "../src/tracked-work-drivers.ts";
 import { TrackerDriverRegistry } from "../src/tracked-work-drivers.ts";
 import { KEEL_NOTICE_STARTUP_GRACE_MS, KeelNotices } from "../src/tracked-work-keel-notices.ts";
@@ -130,7 +130,7 @@ const BUILDER = withOccurrence(agent({ id: "builder", ticket: "CAI-1", parent: "
 const BOSS_TARGET: NoticeTarget = { nodeId: "m5", sessionId: "s", occurrenceId: "occ-boss" };
 const DIRECTOR: NoticeTarget = { nodeId: "host", sessionId: "director", occurrenceId: "occ-director" };
 
-type Sent = Readonly<{ target: NoticeTarget; text: string; receipts: NoticeReceipts; delivery: NoticeDelivery | undefined }>;
+type Sent = Readonly<{ target: NoticeTarget; text: string; receipts: NoticeReceipts }>;
 
 /** A project of a directed crew with nothing to announce; its plan repository makes unnamed projects there directed. */
 function directedSibling(store: TrackedWorkStore, projectId = "directed"): string {
@@ -155,7 +155,7 @@ function harness(store: TrackedWorkStore, initial: Partial<FleetReading> = {}, w
   const notices = new KeelNotices({
     store,
     reports: { submitNotice: (target, text, receipts, delivery) => {
-      sent.push({ target, text, receipts: receipts!, delivery });
+      assert.equal(delivery, "orchestrators"); sent.push({ target, text, receipts: receipts! });
       if (writesAtOnce) { receipts!.written(); receipts!.settled("written"); }
     } },
     fleet: () => { counts.fleet += 1; return state.fleet; },
@@ -214,7 +214,6 @@ void test("CAI-6167: a project's ready tickets go to its orchestrator in one not
   run.evaluate();
   assert.equal(run.sent.length, 1);
   assert.deepEqual(run.sent[0]!.target, BOSS_TARGET);
-  assert.equal(run.sent[0]!.delivery, "orchestrators");
   assert.equal(run.sent[0]!.text, "Automated notice: ready tickets with no lane and no open pull request: CAI-2 \"Ticket CAI-2\" (Board project-1, 6 hours), "
     + "CAI-3 \"Ticket CAI-3\" (Board project-1, 6 hours)." + CREW_ASK);
   assert.equal(run.counts.director, 0);

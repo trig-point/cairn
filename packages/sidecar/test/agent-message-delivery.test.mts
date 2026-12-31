@@ -707,31 +707,11 @@ void test("a pinned inbox failure expires and later offline mail settles its rep
   await tick();
   assert.partialDeepStrictEqual(store.answered(mail), { state: "given-up" });
   const notices = hostInbox.openEntries({ ref: { kind: "cairn", node: lane.node, value: lane.cairnAgentId } }, "lanes");
-  assert.equal(notices.kind, "open");
-  assert.partialDeepStrictEqual(notices.entries, [{ entry: { kind: "notice" } }]);
+  assert.partialDeepStrictEqual(notices, { kind: "open", entries: [{ entry: { kind: "notice", text: "Message expires to orch was not delivered: it was not delivered within 24 hours." } }] });
+  assert.deepEqual(world.typed, []);
   const next = message("next", { text: DONE_TEXT }, { byParent: true });
   assert.equal((await delivery.submit(next)).state, "delivered");
   assert.deepEqual(world.events.slice(-2), ["queued next lane-o rest", "settled next written"]);
-});
-
-void test("a pending message failure goes to its orchestrator sender's Lanes box", async context => {
-  const { world, agent, start, stop, tick, path, hostInbox } = host(context, undefined, true);
-  agent(lane);
-  world.role = "orchestrator";
-  world.may = { refused: "the recipient cannot be reached" };
-  const mail = message("failed");
-  stop();
-  const seed = new AgentMessageStore(path, () => world.now);
-  seed.accept(mail);
-  seed.toldPending(mail.id);
-  seed.close();
-  start();
-  await tick();
-  await tick();
-  const result = hostInbox.openEntries({ ref: { kind: "cairn", node: lane.node, value: lane.cairnAgentId } }, "lanes");
-  assert.equal(result.kind, "open");
-  assert.partialDeepStrictEqual(result.entries, [{ entry: { kind: "notice", text: "Message failed to orch was not delivered: the recipient cannot be reached." } }]);
-  assert.deepEqual(world.typed, []);
 });
 
 void test("a held message takes the normal typing path once the target is proven a lane", async context => {

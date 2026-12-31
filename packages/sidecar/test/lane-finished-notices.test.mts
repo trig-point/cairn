@@ -40,8 +40,7 @@ type Checkpoint = Readonly<{ path: string; wall: { ms: number }; logs: string[] 
 function world({ parentListed = true, parentRole = "orchestrator", settleNotices = true, checkpoint, subscribed = true, reopens = true, messageSources, messageWaiting, readApiErrorTurn, reader, storeNotice }:
   { parentListed?: boolean; parentRole?: "orchestrator" | "director"; settleNotices?: boolean; checkpoint?: Checkpoint; subscribed?: boolean; reopens?: boolean;
     messageSources?: readonly ReportAttemptSource[]; messageWaiting?: () => boolean;
-    readApiErrorTurn?: () => "pending" | "stopped" | "fine"; reader?: ScriptedPaneReader;
-    storeNotice?: (text: string, delivery: NoticeDelivery | undefined) => void } = {}) {
+    readApiErrorTurn?: () => "pending" | "stopped" | "fine"; reader?: ScriptedPaneReader; storeNotice?: (text: string, delivery: NoticeDelivery | undefined) => void } = {}) {
   const laneSource = new ScriptedFeedSource(LANE_NODE);
   const parentSource = new ScriptedFeedSource(PARENT_NODE);
   let listAt = START;
@@ -1136,8 +1135,7 @@ void test("a returning lane's lower counter sorts after its last completion", ()
 });
 
 void test("turn notices replace the pending row across restart and a lower completion sequence", context => {
-  const checkpoint = checkpointAt(context);
-  const owner = { ref: { kind: "session", node: PARENT_NODE, value: JSON.stringify(["claude", "session-orch"]) } } as const;
+  const checkpoint = checkpointAt(context), owner = { ref: { kind: "session", node: PARENT_NODE, value: JSON.stringify(["claude", "session-orch"]) } } as const;
   const binding = { cairn_agent_id: "8fd90661-cb05-4b40-9bd2-79b9741e4890", cairn_agent_id_status: "bound" } as const;
   const run = (steps: (live: World) => void) => {
     const db = openInbox(join(checkpoint.path, "..", "inbox.sqlite"));
@@ -1146,14 +1144,11 @@ void test("turn notices replace the pending row across restart and a lower compl
       assert.ok(typeof delivery === "object" && "noticeKind" in delivery);
       assert.equal(inbox.upsertNotice(owner, { ...delivery, text }).kind, "stored");
     } });
-    try {
-      steps(live);
-      return inbox.openEntries(owner, "lanes");
-    } finally { live.close(); db.close(); }
+    try { steps(live); return inbox.openEntries(owner, "lanes"); }
+    finally { live.close(); db.close(); }
   };
   const expected = (generation: number, sequence: number) => ({ kind: "open", entries: [{ entry: {
-    subjectLaneRef: { kind: "cairn", node: LANE_NODE, value: binding.cairn_agent_id }, completionIdentity: { generation, sequence },
-  } }] });
+    subjectLaneRef: { kind: "cairn", node: LANE_NODE, value: binding.cairn_agent_id }, completionIdentity: { generation, sequence } } }] });
   assert.partialDeepStrictEqual(run(live => { live.list(turn(499), binding); live.list(turn(500), binding); }), expected(0, 500));
   assert.partialDeepStrictEqual(run(live => {
     live.list({ ...turn(0), agent_status: "idle" }, binding); live.list({ ...busy, completion_seq: 0 }, binding); live.list(turn(2), binding);

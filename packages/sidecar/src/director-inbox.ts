@@ -876,7 +876,7 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
     withdrawHostNotice: (id: string) => transaction(db => {
       db.prepare("DELETE FROM inbox_entries WHERE id = ? AND acked_at IS NULL AND json_extract(record, '$.source') = 'host'").run(id);
       db.prepare("DELETE FROM entries WHERE id = ? AND unread = 1 AND json_extract(record, '$.hostNotice') = 1").run(id);
-      db.prepare("DELETE FROM inbox_notices WHERE kind = ? AND entry_id = ? AND NOT EXISTS (SELECT 1 FROM inbox_entries WHERE id = ?)").run(id, id, id);
+      db.prepare("DELETE FROM inbox_notices WHERE entry_id = ? AND NOT EXISTS (SELECT 1 FROM inbox_entries WHERE id = ?)").run(id, id);
       return { kind: "withdrawn" } as const;
     }),
     upsertNotice: (owner: HostInboxOwner, notice: HostInboxNoticeKey & { text: string }): NoticeResult =>
@@ -971,18 +971,8 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
   return entryResult(entry);
 }
 
-export function inboxHoldsTarget(feed: Pick<FeedConsumer, "getRoster">, recipient: AgentRoleRef,
-  { nodeId, sessionId, occurrenceId }: QueuedReport["target"]): boolean {
-  const rows = feed.getRoster({ completedOnly: true })
-    .filter(row => row.nodeId === nodeId && row.message.occurrenceId === occurrenceId && row.message.sessionId === sessionId)
-    .map(row => ({ ...row.message, nodeId: row.nodeId }));
-  return resolveFleetParentRef(rows, fleetParentRefFromWire(recipient)) !== undefined;
-}
-
 export function announceStored(attempts: ReportAttemptSource, { id, text, report, sendId = id.slice(0, 8) }:
-  Omit<Pick<DirectorInboxMessage, "id" | "text" | "report">, "report"> & {
-    report?: (Pick<QueuedReport, "sender" | "target"> & { senderNodeId?: string }) | undefined; sendId?: string;
-  }): void {
+  { id: string; text: string; sendId?: string; report?: (Pick<QueuedReport, "sender" | "target"> & { senderNodeId?: string }) | undefined }): void {
   const senderNodeId = report?.sender?.nodeId ?? report?.senderNodeId;
   if (report === undefined || senderNodeId === undefined) return;
   const attemptId = randomUUID();
@@ -1001,6 +991,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
    * It does not check the sender's crew or right to write: the caller does.
    */
   postMessage(message: DirectorInboxMessage): Result;
+  holds(owner: AgentRoleRef, target: QueuedReport["target"]): boolean;
   postResetNotice(key: string, node: string, text: string, confirmation?: boolean): boolean;
   findMessage(id: string, sender: AgentRoleRef | undefined, text: string, question: boolean, identity?: MessageIdentity): "same" | "differs" | undefined;
   open(): void;
@@ -1029,6 +1020,13 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   const listeners = new Set<(change: "changed" | "read") => void>();
   // Memory only: after a restart a repeat announces again.
   const announced = new Set<string>();
+
+  const holds = (director: AgentRoleRef, { nodeId, sessionId, occurrenceId }: QueuedReport["target"]) => {
+    const rows = options.feed.getRoster({ completedOnly: true })
+      .filter(row => row.nodeId === nodeId && row.message.occurrenceId === occurrenceId && row.message.sessionId === sessionId)
+      .map(row => ({ ...row.message, nodeId: row.nodeId }));
+    return resolveFleetParentRef(rows, fleetParentRefFromWire(director)) !== undefined;
+  };
 
   /** Posting goes by the sender's role, never by who the named director is. */
   function checkPoster(node: string, paneId: string): Refusal | { kind: "poster"; ref: AgentRoleRef; director: AgentRoleRef; crew: string | undefined } {
@@ -1145,7 +1143,6 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         }
       });
     },
-    // Reset notices keep their existing director entry and confirmation flow.
     postResetNotice(key, node, text, confirmation = false) {
       if (closed) return false;
       let stored;
@@ -1196,6 +1193,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       if (stored === "stored") for (const listener of listeners) listener("changed");
       return stored !== "refused";
     },
+    holds,
     postMessage(message) {
       let result: Result;
       try {
@@ -1218,7 +1216,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       for (const listener of listeners) listener("changed");
       // A repeat announces again: the host may have stopped between storing and answering.
       if (options.attempts !== undefined && message.report !== undefined && !announced.has(message.id)
-        && (message.report.target.occurrenceId === undefined || inboxHoldsTarget(options.feed, result.entry.director, message.report.target))) {
+        && (message.report.target.occurrenceId === undefined || holds(result.entry.director, message.report.target))) {
         announced.add(message.id);
         announceStored(options.attempts, message);
       }
