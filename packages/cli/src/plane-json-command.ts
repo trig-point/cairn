@@ -1,12 +1,13 @@
 import { settleWindowsHome } from "@cairn/contract/corpus-home-policy";
 
-type PlaneJsonCommand = "director" | "ruling" | "lane parent";
+type PlaneJsonCommand = "director" | "ruling" | "lane parent" | "agent inbox";
 type PlaneJsonIo = Readonly<{
   stdin: NodeJS.ReadStream; environment: NodeJS.ProcessEnv;
   print(text: string): Promise<void>; warn(line: string): void;
 }>;
 
 async function loadCommand(command: PlaneJsonCommand): Promise<(args: readonly string[], io: PlaneJsonIo) => Promise<number>> {
+  if (command === "agent inbox") return (await import("./agent-inbox.ts")).runAgentInboxCommand;
   if (command === "director") return (await import("./director-command.ts")).runDirectorCommand;
   if (command === "ruling") return (await import("./ruling-command.ts")).runRulingCommand;
   const [{ runLaneParentCommand }, { connectLanePlane }] = await Promise.all([import("./lane-parent.ts"), import("./lane-set-parent.ts")]);

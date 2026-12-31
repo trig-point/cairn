@@ -8,9 +8,11 @@ import { approachBriefLimit, type SeatProcessGate } from "@cairn/critic-harness"
 import { holdsKey } from "@cairn/corpus-core/secret-shapes";
 import type { CachedReading, Finding, designDecisionReadings } from "./design-decision-readings-store.ts";
 import type { readDesignDecisionsInForce, CheckedDesignDecision } from "./design-decision-store.ts";
-const versions = { prompt: 1, reader: 1 };
-const flightMs = 120_000;
+import { DESIGN_START_WAIT_MS, type DecisionStop, type StartReading } from "./design-decision-start.ts";
+const versions = { prompt: 1, reader: 2 };
+const flightMs = DESIGN_START_WAIT_MS * 2;
 const backgroundLimit = 4;
+const complianceSlots = 2, retainedStopLimit = 100;
 const retryMs = 5 * 60_000;
 const modelId = (name: string) => name.trim().toLowerCase().replace(/^.*\//u, "").replace(/-(?:fast|priority|flex)$/u, "");
 const knownModels = new Set([...Object.values(BUILT_IN_LAUNCH_MODELS).flat(), ...repairSeats.map(seat => seat.model)].map(modelId));
@@ -90,7 +92,26 @@ export function designDecisionCompliance(options: Readonly<{
   const { diagnostics, cache, drain = work => work } = options, inventory = options.inventory ?? installation, run = options.run ?? runReviewSeat;
   const flights = new Map<string, Promise<Reading>>(), shutdown = new AbortController(), now = options.now ?? Date.now;
   const backoff = new Map<string, { version: string; until: number }>();
-  let warming = false, cursor = 0, stopping: Promise<unknown> | undefined;
+  const queue: { key: string; background: boolean; run: () => void; cancel: () => void }[] = [];
+  const waiters = new Map<string, number>(), proofs = new WeakMap<Reading, CachedReading>(), retainedStops = new Map<string, CachedReading>();
+  let running = 0, backgroundRunning = 0, warming = false, cursor = 0, stopping: Promise<unknown> | undefined;
+  function dispatch() {
+    while (running < complianceSlots) {
+      const urgent = queue.findIndex(job => !job.background);
+      const next = urgent >= 0 ? urgent : backgroundRunning < complianceSlots - 1 ? 0 : -1;
+      if (next < 0 || queue[next] === undefined) return;
+      running += 1; queue.splice(next, 1)[0]!.run();
+    }
+  }
+  function pooled(key: string, background: boolean, work: () => Promise<Reading>): Promise<Reading> {
+    const result = Promise.withResolvers<Reading>();
+    const job = { key, background, cancel: () => result.resolve(notRead("Caller stopped waiting")), run: () => {
+      if (job.background) backgroundRunning += 1;
+      void work().then(result.resolve, result.reject).finally(() => { running -= 1; if (job.background) backgroundRunning -= 1; dispatch(); });
+    } };
+    queue.push(job); dispatch();
+    return result.promise;
+  }
   function snapshot(): Snapshot | undefined {
     const result = options.decisions();
     if (result.kind === "unreadable") return undefined;
@@ -115,6 +136,9 @@ export function designDecisionCompliance(options: Readonly<{
     const current = snapshot();
     if (current?.decisions.length === 0) return { reasons, advisories };
     const textHash = hash([ticket.title, ticket.description ?? ""]);
+    const partial = retainedStops.get(ticketKey(ticket));
+    if (current !== undefined && ticket.description !== undefined && partial?.textHash === textHash &&
+      partial.decisionsHash === current.decisionsHash && eligible(partial.models, inventory(), [])) return project(partial, current);
     const cached = current === undefined || ticket.description === undefined ? undefined
       : cachedReading(ticket, textHash, frame(ticket.title, ticket.description), current, inventory(), []);
     if (current === undefined || cached === undefined) return { reasons, advisories: ["Design decisions not read"] };
@@ -131,14 +155,16 @@ export function designDecisionCompliance(options: Readonly<{
       ? [`Cached conflict with ${reason.decisionId}: ${reason.line}`] : [])];
   }
   function project({ findings: cached, textHash }: CachedReading, current: Snapshot) {
-    const reasons: StartReason[] = [], advisories: string[] = [];
+    const reasons: DecisionStop[] = [], advisories: string[] = [];
     const findings = live(cached, current);
     const evidenceHash = hash([textHash, findings.flatMap(finding => finding.kind === "against" && finding.holds
       ? [JSON.stringify([finding.decisionId, finding.normalizedLine])] : []).sort()]);
     for (const finding of findings) {
-      if (finding.kind === "against" && finding.holds) reasons.push({ kind: "design-decision",
-        decisionId: finding.decisionId, line: finding.line, holds: true, evidenceHash });
-      else if (finding.kind === "against") advisories.push(`${finding.decisionId}: Decision receipt unconfirmed`);
+      if (finding.kind === "against" && finding.holds) {
+        const decision = current.decisions.find(({ entry }) => entry.id === finding.decisionId)!;
+        reasons.push({ kind: "design-decision", decisionId: finding.decisionId, line: finding.line, holds: true,
+          evidenceHash, words: comparedQuote(decision.entry.words) === "" ? decision.replacement! : decision.entry.words, saidAt: decision.entry.saidAt });
+      } else if (finding.kind === "against") advisories.push(`${finding.decisionId}: Decision receipt unconfirmed`);
       else if (finding.kind === "not-sure") advisories.push(`${finding.decisionId}: Models disagree`);
       else if (finding.kind === "not-clear") advisories.push(`${finding.decisionId}: Conflict unclear`);
     }
@@ -179,7 +205,7 @@ export function designDecisionCompliance(options: Readonly<{
         }
         try {
           const [second] = await ask(models[1], [decision]);
-          findings.push(second?.verdict === "against" && ground(framed.lines, second.quote) === line
+          findings.push(second?.verdict === "against" && ground(framed.lines, second.quote) !== undefined
             ? { decisionId, kind: "against", line: line.raw, normalizedLine: line.normalized }
             : { decisionId, kind: "not-sure" });
         } catch (error) { diagnostics(error instanceof SyntaxError ? new Error("Invalid model JSON") : error); failed = true; }
@@ -201,18 +227,25 @@ export function designDecisionCompliance(options: Readonly<{
     const models = cached?.models ?? choose(installed, authors);
     if (models === undefined) return notRead("Two independent models were not available");
     const result = cached ? { findings: cached.findings, failed: false } : await check(framed, current, models, installed, deadline, signal);
-    if (shutdown.signal.aborted || ticket.lifetime?.aborted) return notRead("Reading stopped");
+    if (shutdown.signal.aborted) return notRead("Reading stopped");
     const latest = snapshot(); if (latest === undefined) return notRead("Design decisions could not be read");
     if (latest.decisionsHash !== current.decisionsHash) return retry && !signal.aborted
       ? evaluate(ticket, framed, textHash, latest, authors, signal, deadline, false) : notRead("Design decisions changed during the reading");
     if (!eligible(models, inventory(), authors)) return notRead("Model eligibility changed during the reading");
     const findings = live(result.findings, latest);
-    if (result.failed) return notRead("Some decisions could not be read", findings);
-    const persisted = cached?.updatedAt === ticket.updatedAt || cache.put(key, { textHash, decisionsHash: latest.decisionsHash,
-      updatedAt: ticket.updatedAt, models, findings: result.findings });
-    return { kind: findings.some(finding => finding.holds) ? "against" : "clear", findings, ...persisted ? {} : { uncached: true } };
+    const proof = { textHash, decisionsHash: latest.decisionsHash, updatedAt: ticket.updatedAt, models, findings: result.findings };
+    const persisted = !result.failed && (cached?.updatedAt === ticket.updatedAt || cache.put(key, proof));
+    if (persisted) retainedStops.delete(key);
+    else if (proof.findings.some(finding => finding.kind === "against")) {
+      retainedStops.set(key, proof);
+      if (retainedStops.size > retainedStopLimit) retainedStops.delete(retainedStops.keys().next().value!);
+    }
+    const answer: Reading = result.failed ? notRead("Some decisions could not be read", findings)
+      : { kind: findings.some(finding => finding.holds) ? "against" : "clear", findings, ...persisted ? {} : { uncached: true } };
+    proofs.set(answer, proof);
+    return answer;
   }
-  async function read(ticket: Ticket, signal: AbortSignal, excludeAuthorModels: readonly string[] = []): Promise<Reading> {
+  async function read(ticket: Ticket, signal: AbortSignal, excludeAuthorModels: readonly string[] = [], background = false): Promise<Reading> {
     if (signal.aborted || shutdown.signal.aborted || ticket.lifetime?.aborted) return notRead("Caller stopped waiting");
     const current = snapshot();
     if (current === undefined) return notRead("Design decisions could not be read");
@@ -222,11 +255,32 @@ export function designDecisionCompliance(options: Readonly<{
     if (holdsKey(ticket.title + "\n" + (ticket.description ?? "")) || framed.lines.some(line => holdsKey(line.normalized))) return notRead("Ticket text contains a key");
     const authors = excludeAuthorModels.filter(model => model !== "person").map(modelId).sort();
     if (authors.some(model => !knownModels.has(model))) return notRead("The author model could not be identified");
-    const textHash = hash([ticket.title, ticket.description ?? ""]), key = JSON.stringify([ticketKey(ticket), textHash, current.decisionsHash, authors, Boolean(ticket.lifetime)]);
-    const pending = flights.get(key) ?? Promise.resolve().then(() => evaluate(ticket, framed, textHash, current, authors, AbortSignal.any([shutdown.signal, AbortSignal.timeout(flightMs), ...ticket.lifetime ? [ticket.lifetime] : []])))
-      .catch((error): Reading => { diagnostics(error); return notRead("Reading failed"); }).finally(() => flights.delete(key));
-    flights.set(key, pending);
-    return await waitFor(signal, pending) ?? notRead("Caller stopped waiting");
+    const textHash = hash([ticket.title, ticket.description ?? ""]), key = JSON.stringify([ticketKey(ticket), textHash, current.decisionsHash, authors]);
+    const cached = cachedReading(ticket, textHash, framed, current, inventory(), authors);
+    const limit = AbortSignal.any([shutdown.signal, AbortSignal.timeout(flightMs)]);
+    const run = () => limit.aborted ? Promise.resolve(notRead("Reading stopped"))
+      : evaluate(ticket, framed, textHash, current, authors, limit);
+    let pending = flights.get(key);
+    if (pending === undefined) {
+      pending = (cached === undefined ? pooled(key, background, run) : run())
+        .catch((error): Reading => { diagnostics(error); return notRead("Reading failed"); }).finally(() => { if (flights.get(key) === pending) flights.delete(key); });
+      flights.set(key, pending);
+    } else if (!background) {
+      const queued = queue.find(job => job.key === key);
+      if (queued !== undefined) { queued.background = false; dispatch(); }
+    }
+    waiters.set(key, (waiters.get(key) ?? 0) + 1);
+    try {
+      return await waitFor(ticket.lifetime === undefined ? signal : AbortSignal.any([signal, ticket.lifetime]), pending) ?? notRead("Caller stopped waiting");
+    } finally {
+      const remaining = waiters.get(key)! - 1;
+      if (remaining > 0) waiters.set(key, remaining);
+      else {
+        waiters.delete(key);
+        const index = queue.findIndex(job => job.key === key);
+        if (index >= 0) { flights.delete(key); queue.splice(index, 1)[0]!.cancel(); }
+      }
+    }
   }
   async function preRead(candidates: readonly TicketRef[], fetch: (ref: TicketRef, readTicket: (ticket: Ticket, lifetime: AbortSignal) => Promise<Reading>) => Promise<Reading | undefined>, signal: AbortSignal) {
     if (warming || signal.aborted || shutdown.signal.aborted || candidates.length === 0) return;
@@ -243,14 +297,24 @@ export function designDecisionCompliance(options: Readonly<{
         if (cached?.decisionsHash === current.decisionsHash && eligible(cached.models, installed, []) &&
             (cached.updatedAt === ref.updatedAt || Date.parse(cached.updatedAt) >= Date.parse(ref.updatedAt))) continue;
         backoff.set(key, { version, until: now() + retryMs + flightMs });
-        const result = models && await fetch(ref, (ticket, lifetime) => read({ ...ticket, lifetime }, signal));
+        const result = models && await fetch(ref, (ticket, lifetime) => read({ ...ticket, lifetime }, signal, [], true));
         if (result && result.kind !== "not-read" && !result.uncached) backoff.delete(key);
         else backoff.set(key, { version, until: now() + retryMs });
       }
     } catch (error) { diagnostics(error); }
     finally { warming = false; }
   }
-  return { read, stops, cachedAdvice, preRead, stop() {
+  function startResult(ticket: TicketRef, result: Reading, currentConnection: () => boolean): StartReading {
+    const proof = proofs.get(result);
+    if (result.kind === "not-read" && !proof?.findings.some(finding => finding.kind === "against")) return result;
+    if (proof === undefined) return { kind: "clear" };
+    return { kind: "read", issue: { connectionId: ticket.connectionId, issueId: ticket.issueId }, current: () => {
+      const latest = snapshot();
+      return !shutdown.signal.aborted && currentConnection() && latest?.decisionsHash === proof.decisionsHash && eligible(proof.models, inventory(), [])
+        ? project(proof, latest).reasons : [];
+    } };
+  }
+  return { read, startResult, hasDecisions: () => snapshot()?.decisions.length !== 0, stops, cachedAdvice, preRead, stop() {
     shutdown.abort(); return stopping ??= drain(Promise.allSettled(flights.values()));
   } };
 }

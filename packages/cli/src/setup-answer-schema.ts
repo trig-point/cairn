@@ -18,19 +18,29 @@ export interface SetupDestination {
   corpusRepository?: string;
   modelGatewayMachine: string | null;
 }
-export interface SetupAnswers {
+type CommonAnswers = {
   version: 1;
-  role: "host" | "member";
   nodeId: string;
   machineName?: string;
   agents: SetupAgent[];
   gatewayKinds: ModelBalancerId[];
   gatewayClientPorts?: GatewayClientPorts;
-  destination: SetupDestination;
   corpus?: { authoringRoot: string; databasePath: string };
   scheduledReviewRepository?: string;
-  cloudflare?: { domain: string; browserHostname: string; uplinkHostname: string; relayHostname?: string; webhookHostname?: string; allowedEmail: string };
-}
+};
+type CloudflareAnswers = { domain: string; browserHostname: string; uplinkHostname: string; relayHostname?: string; webhookHostname?: string; allowedEmail: string };
+type LocalDestination = Pick<SetupDestination, "hostNodeId" | "reviewResearchHost"> & {
+  modelGatewayMachine: null;
+  uplinkUrl?: never;
+  browserOrigin?: never;
+  corpusRepository?: never;
+  reviewDataHost?: never;
+};
+export type SetupAnswers = CommonAnswers & (
+  | { role: "member"; hostMode?: never; destination: SetupDestination; cloudflare?: never }
+  | { role: "host"; hostMode?: "web-address"; destination: SetupDestination; cloudflare?: CloudflareAnswers }
+  | { role: "host"; hostMode: "local"; destination: LocalDestination; cloudflare?: never; gatewayClientPorts?: never; gatewayKinds: [] }
+);
 type SetupNames = Pick<NonNullable<SetupAnswers["cloudflare"]>, "browserHostname" | "uplinkHostname" | "relayHostname" | "webhookHostname">;
 /** Every hostname setup routes; only the browser hostname gets an Access app, so an app on any other one conflicts. */
 export function setupHostnames(names: SetupNames): string[] {
@@ -96,8 +106,17 @@ export function retainGatewayClientPorts(answers: SetupAnswers, previous: SetupA
     ? parseSetupAnswers({ ...answers, gatewayClientPorts: { ...previous.gatewayClientPorts, ...answers.gatewayClientPorts } }) : answers;
 }
 
+function parseLocalAnswers(value: Record<string, unknown>): SetupAnswers {
+  const destination = setupObject(value.destination, ["hostNodeId", "reviewResearchHost", "modelGatewayMachine"]);
+  requireSetup(destination.hostNodeId === value.nodeId && node(destination.reviewResearchHost)
+    && destination.modelGatewayMachine === null, "Invalid local host destination.");
+  requireSetup(value.cloudflare === undefined && value.gatewayClientPorts === undefined && value.scheduledReviewRepository === undefined
+    && Array.isArray(value.gatewayKinds) && value.gatewayKinds.length === 0, "Invalid local host options.");
+  return { ...value, destination } as unknown as SetupAnswers;
+}
+
 export function parseSetupAnswers(raw: unknown, print?: (line: string) => void): SetupAnswers {
-  const value = setupObject(raw, ["version", "role", "nodeId", "machineName", "agents", "gatewayKinds", "gatewayClientPorts", "destination", "cloudflare", "corpus", "scheduledReviewRepository"]);
+  const value = setupObject(raw, ["version", "role", "hostMode", "nodeId", "machineName", "agents", "gatewayKinds", "gatewayClientPorts", "destination", "cloudflare", "corpus", "scheduledReviewRepository"]);
   requireSetup(value.version === 1 && (value.role === "host" || value.role === "member") && node(value.nodeId), "Invalid setup identity.");
   requireSetup(value.machineName === undefined || machineNameSchema.safeParse(value.machineName).success, "Invalid machine name.");
   requireSetup(agents(value.agents, false), "Choose at least one installed agent.");
@@ -109,6 +128,8 @@ export function parseSetupAnswers(raw: unknown, print?: (line: string) => void):
       requireSetup(typeof path === "string" && path.trim() === path && isAbsolute(path) && !path.includes("\0"), `Invalid corpus.${key}.`);
     }
   }
+  if (value.role === "host" && value.hostMode === "local") return parseLocalAnswers(value);
+  requireSetup(value.hostMode === undefined || (value.role === "host" && value.hostMode === "web-address"), "Invalid host mode.");
   const rawDestination = setupObject(value.destination, ["hostNodeId", "uplinkUrl", "browserOrigin", "reviewResearchHost", "reviewDataHost", "corpusRepository", "modelGatewayMachine", "publicationMarker"]);
   const selectedDestination = { ...rawDestination };
   if (value.role === "host" && Object.hasOwn(selectedDestination, "corpusRepository")) {
@@ -132,5 +153,5 @@ export function parseSetupAnswers(raw: unknown, print?: (line: string) => void):
       "Gateway client ports must be integers from 1024 to 65535.");
     requireSetup(new Set(Object.values(ports)).size === Object.keys(ports).length, "Gateway client ports must differ.");
   }
-  return { ...value, destination, ...(repository === undefined ? {} : { scheduledReviewRepository: repository.data }) } as unknown as SetupAnswers;
+  return { ...value, destination, ...(value.role === "host" ? { hostMode: "web-address" } : {}), ...(repository === undefined ? {} : { scheduledReviewRepository: repository.data }) } as unknown as SetupAnswers;
 }

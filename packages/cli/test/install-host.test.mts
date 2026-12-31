@@ -1602,7 +1602,7 @@ void test("first install without --local or domain still requires cloudflared", 
   const context = { ...fixture.context, host: { ...fixture.context.host, resolveCli: resolveWithoutCloudflared } };
   const outcome = await runInstall({ role: "host", nodeId: request.nodeId, overwrite: false }, context);
   assert.equal(outcome.status, "refused");
-  assert.match(outcome.reason, /cannot resolve cloudflared; CLI status is present only, never logged in/u);
+  assert.match(outcome.reason, /cannot resolve cloudflared; CLI status is present only, never logged in\. Use --local/u);
 }));
 
 void test("a web-address host install writes no hostMode and keeps its full service list", launchdOnly, async () => sandbox(async (fixture) => {

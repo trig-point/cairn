@@ -610,13 +610,17 @@
       "kind": "part",
       "name": "Web server",
       "technology": "node:http, ws",
-      "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTTP serves pages, settings, reads, images, profiles, moves, stops and workflow changes. Without Access, both require direct loopback. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers can see and cancel key recovery. Leases and confirmations use the sign-in ID. The operator authorizes starts. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "description": "Serves the page files, /healthz, settings and repository routes, /ws and the external app API.",
+      "details": "HTTP and WebSocket share a port and require direct loopback without Access. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). Static HTML has a CSP. /ws checks access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers manage key recovery, leases and confirmations. The operator authorizes starts and manages app sections, definitions and keys in Settings. Apps use a separate Access audience and scoped keys to check capabilities and read corpus sections via the host connector.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/sidecar.ts",
           "symbol": "export async function startSidecar("
+        },
+        {
+          "path": "packages/sidecar/src/app-surface/http.ts",
+          "symbol": "export function mountAppSurface("
         },
         {
           "path": "packages/sidecar/src/static-web.ts",
@@ -2548,11 +2552,19 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Reads work, PRs, decisions, sends messages, closes agents",
+      "label": "Work, PRs, decisions, messages, inbox, agent stops",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
           "symbol": "await openPlaneConnectionWithRetry("
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"agent_inbox_read\""
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"agent_inbox_ack\""
         },
         {
           "path": "packages/host-service/src/plane-client.ts",
@@ -2719,6 +2731,27 @@
         {
           "path": "packages/sidecar/src/agent-message.ts",
           "symbol": "export function agentMessageDisposition("
+        }
+      ]
+    },
+    {
+      "id": "cli-agent-inbox",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn agent inbox read and ack over /lane",
+      "pointers": [
+        {
+          "path": "packages/cli/src/agent-inbox.ts",
+          "symbol": "type: \"agent.inbox.request\""
+        },
+        {
+          "path": "packages/cli/src/agent-inbox.ts",
+          "symbol": "message.type === \"agent.inbox.result\""
+        },
+        {
+          "path": "packages/sidecar/src/director-inbox.ts",
+          "symbol": "function dispatchAgentInbox("
         }
       ]
     },

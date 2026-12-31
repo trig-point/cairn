@@ -87,9 +87,10 @@ function readAssertionCookie(cookieHeader: string | undefined): string | undefin
 }
 
 export function createAccessAssertionVerifier(
-  options: AccessVerifierOptions & { operatorEmail?: string },
+  options: Omit<AccessVerifierOptions, "keySet"> & { keySet?: AccessVerifierOptions["keySet"]; operatorEmail?: string; excludedAudienceTag?: string | undefined },
 ): AccessAssertionVerifier {
-  const verifyToken = createAccessTokenVerifier(options);
+  const { keySet, ...config } = options;
+  const verifyToken = createAccessTokenVerifier(keySet === undefined ? config : { ...config, keySet });
   return {
     async verify(headers: IncomingHttpHeaders): Promise<AccessVerificationOutcome> {
       const assertion = readAccessAssertion(headers);
@@ -97,7 +98,8 @@ export function createAccessAssertionVerifier(
         return { kind: "absent" };
       }
       const payload = await verifyToken(assertion);
-      if (payload === undefined) return { kind: "invalid" };
+      if (payload === undefined || (options.excludedAudienceTag !== undefined &&
+        (Array.isArray(payload.aud) ? payload.aud : [payload.aud]).includes(options.excludedAudienceTag))) return { kind: "invalid" };
       const { email } = payload;
       const service = payload.type === "app" && typeof payload.common_name === "string"
         && payload.common_name.length > 0 && typeof payload.exp === "number"

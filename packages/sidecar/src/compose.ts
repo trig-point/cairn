@@ -1,6 +1,7 @@
 import { createAppAgentRelay } from "./app-surface/relay.ts";
-import { openAppSurfaceStore } from "./app-surface/store.ts";
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
+import { openAppSurfaceStore } from "./app-surface/store.ts";
+import { mountAppSurface } from "./app-surface/http.ts";
 import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
@@ -2118,6 +2119,20 @@ async function composeStartedSidecar(
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     starts,
     startStops: liftedStops,
+    readDecisionStart: (key, signal) => trackedWork.access?.readDecisionStart?.(key, signal) ?? Promise.resolve({ kind: "clear" }),
+    resumeTicket: resumeTicketLookup(sessionTickets, reservations),
+    decisionNotice: (parent, source, key, late, wanted) => {
+      const [orchestrator, other] = consumer.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
+        parent.kind === "grouped" ? nodeId === parent.parentNode && message.agentId === parent.parentAgentId
+          : nodeId === source?.machine && message.name === source.agent && message.role === "orchestrator");
+      const target = other !== undefined || orchestrator?.message.sessionId == null ? undefined : {
+        nodeId: orchestrator.nodeId, sessionId: orchestrator.message.sessionId, occurrenceId: orchestrator.message.occurrenceId };
+      const director = directorPane(), text = late ? `${key} started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator.`
+        : `${key} can't start because it conflicts with an operator decision. Change the ticket or bring the proposed change to the operator.`;
+      const receipts = wanted === undefined ? undefined : { wanted, written: () => undefined, settled: () => undefined };
+      for (const pane of new Set([target, director?.nodeId === target?.nodeId && director?.sessionId === target?.sessionId ? target : director]))
+        if (pane !== undefined) reportPrompts.submitNotice(pane, text, receipts);
+    },
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -2776,8 +2791,15 @@ async function composeStartedSidecar(
 
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
+  let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
+  const loadStore = () => appStore ??= openAppSurfaceStore(statePath);
+  const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
+      appSurface: mountAppSurface({
+        loadStore, canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
+        readCorpusSection: uplink?.readCorpusSection.bind(uplink),
+      }),
       localSignIns: {
         path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME),
         personCheckPath: join(cairnStateDirectory, PERSON_CHECK_FILE_NAME), onDiagnostic: diagnostics,
@@ -2841,6 +2863,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    await closeAppStore();
     agentMessages?.close();
     inbox.close();
     workflowChanges.close();
@@ -2947,7 +2970,7 @@ async function composeStartedSidecar(
     address: sidecar.address,
     async openAppAgentRelay() {
       if (uplink === undefined || shuttingDown) return undefined;
-      return appAgent ??= openAppSurfaceStore(statePath)
+      return appAgent ??= loadStore()
         .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
         .catch(error => { appAgent = undefined; throw error; });
     },
@@ -3015,7 +3038,7 @@ async function composeStartedSidecar(
           removeGatewayKeyReadiness()?.();
           const startsStopped = onboardingStarts?.stop();
           await uplink?.close();
-          (await appAgent)?.store.close();
+          await appAgent?.catch(diagnostics); await closeAppStore();
           // Before the start store closes, or a start cut off here could not record how far it came.
           await startsStopped;
           router.close();
@@ -3711,7 +3734,7 @@ function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => Tracked
   }));
 }
 
-function composedSpawnHandler(options: Readonly<{
+function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHandler>[0], "readDecisionStart" | "resumeTicket" | "decisionNotice"> & Readonly<{
   starts: ReadinessStartStore;
   startStops: LiftedStopStore;
   reservations: LaneReservations | undefined;
@@ -3773,6 +3796,7 @@ function composedSpawnHandler(options: Readonly<{
   const handler = new SpawnHandler({
     starts: options.starts,
     startStops: options.startStops,
+    readDecisionStart: options.readDecisionStart!, resumeTicket: options.resumeTicket!, decisionNotice: options.decisionNotice!,
     ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {

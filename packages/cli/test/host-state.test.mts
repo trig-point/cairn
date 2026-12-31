@@ -1,4 +1,4 @@
-import { MERGE_STOPS_SWITCH_TABLE } from "@cairn/contract/lifted-stops";
+import { MERGE_STOPS_SWITCH_TABLE, liftSchema } from "@cairn/contract/lifted-stops";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import assert from "node:assert/strict";
@@ -423,6 +423,27 @@ cases.push(suite.test("undo keeps live lifts and both stops switches across the 
   assert.equal(await restoreHostState(saved, folder + "-reverse"), 0, lines.join("\n"));
   assert.deepEqual(query(stops, "SELECT * FROM lifts ORDER BY id"), [{ id: 1 }, { id: 2 }]);
   assert.deepEqual(query(stops, "SELECT * FROM start_stops_switch ORDER BY rowid"), [{ enabled: 1 }, { enabled: 0 }]);
+}));
+cases.push(suite.test("update undo and re-upgrade preserve readable design refusals and lift revocations", async context => {
+  const { live, lines, folder, host: saved, link } = host(context), starts = live("readiness-starts"), stops = live("lifted-stops");
+  run(starts, "CREATE TABLE readiness_starts (reasons TEXT NOT NULL); PRAGMA user_version = 1;");
+  run(stops, "CREATE TABLE lifts (record TEXT NOT NULL) STRICT");
+  link.release = "cairn-8a8d58b";
+  assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
+  link.release = "cairn-new";
+  run(starts, `INSERT INTO readiness_starts VALUES ('[{"kind":"wait","where":"description","words":"Use the proxy conflicts with use the direct API","decisionId":"muse"}]')`);
+  const lift = { id: "lift", subject: { kind: "start", connectionId: "work", issueId: "muse" }, ticket: "CAI-7618", by: "operator", why: "Approved", at: "2026-12-30T00:00:00Z",
+    reasons: [{ reason: { kind: "design-decision", decisionId: "muse", line: "use the direct API", evidenceHash: "proof" }, text: "Use the proxy" }] };
+  run(stops, `INSERT INTO lifts VALUES ('${JSON.stringify(lift)}')`);
+  assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
+  assert.equal(link.release, "cairn-8a8d58b");
+  assert.deepEqual(query(starts, `SELECT user_version, json_extract(reasons, '$[0].kind') AS kind, json_extract(reasons, '$[0].words') AS words FROM readiness_starts, pragma_user_version`),
+    [{ user_version: 1, kind: "wait", words: "Use the proxy conflicts with use the direct API" }]);
+  assert.equal(await saveHostState(saved, folder + "-again"), 0, lines.join("\n"));
+  run(stops, `UPDATE lifts SET record = json_set(record, '$.takenBack', json('{"by":"operator","at":"2026-12-31T00:00:00Z"}'))`);
+  link.release = "cairn-new";
+  assert.deepEqual(query(starts, "SELECT json_extract(reasons, '$[0].decisionId') AS decision FROM readiness_starts"), [{ decision: "muse" }]);
+  assert.deepEqual(liftSchema.parse(JSON.parse(String(query(stops, "SELECT record FROM lifts")[0]?.record))), { ...lift, takenBack: { by: "operator", at: "2026-12-31T00:00:00Z" } });
 }));
 cases.push(suite.test("a saved set holds every file on the list, and the tasks, variables and release link", async (context) => {
   const { live, lines, folder, host: saved } = host(context);

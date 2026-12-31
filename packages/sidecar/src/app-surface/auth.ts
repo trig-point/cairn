@@ -56,7 +56,7 @@ function buckets({ max, milliseconds }: Window, evictOldest = false) {
     },
   };
 }
-type ClientAddress = { socketIp?: string; verifiedAppAccess?: { connectingIp: string | string[] | undefined } };
+type ClientAddress = { socketIp?: string | undefined; verifiedAppAccess?: { connectingIp: string | string[] | undefined } };
 function clientIp({ socketIp, verifiedAppAccess }: ClientAddress) {
   const forwarded = verifiedAppAccess?.connectingIp;
   if (typeof forwarded === "string" && isIP(forwarded)) return forwarded;

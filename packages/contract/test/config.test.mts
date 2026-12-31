@@ -74,6 +74,8 @@ const expectedIdentityBearingConfigPaths = [
   "sidecar.access.teamDomain",
   "sidecar.access.audienceTag",
   "sidecar.access.operatorEmail",
+  "sidecar.appAccess.teamDomain",
+  "sidecar.appAccess.audienceTag",
   "sidecar.fleet.machines",
   "sidecar.fleetDefaults.path",
   "sidecar.githubActions.repository",
@@ -317,6 +319,7 @@ function withReviewGateway(adapter: unknown, key: "reviewGateway" | "yoAdapter",
   return { ...input, connector: { ...input.connector, yoAdapter, [key]: adapter } } as CairnConfigInput;
 }
 
+const appAudienceTag = "1234".repeat(16);
 void test("identity-bearing schema fields have no fallback defaults", () => {
   assert.notEqual(expectedIdentityBearingConfigPaths.length, 0);
   assert.deepEqual(identityBearingConfigPaths, expectedIdentityBearingConfigPaths);
@@ -350,7 +353,9 @@ void test("identity-bearing schema fields have no fallback defaults", () => {
       assert.equal(configSchema.safeParse(withoutConfigPath(relayInput, configPath)).success, false, `${configPath} must remain required`);
       continue;
     }
-    const result = configSchema.safeParse(withoutConfigPath(validConfigInput(), configPath));
+    const input = validConfigInput();
+    if (configPath.startsWith("sidecar.appAccess.")) input.sidecar.appAccess = { teamDomain: input.sidecar.access!.teamDomain, audienceTag: appAudienceTag };
+    const result = configSchema.safeParse(withoutConfigPath(input, configPath));
     if (configPath === "sidecar.access.operatorEmail") {
       assert.equal(result.success, true);
       assert.equal(result.data.sidecar.access?.operatorEmail, undefined);
@@ -362,6 +367,18 @@ void test("identity-bearing schema fields have no fallback defaults", () => {
     }
     assert.equal(result.success, false, `${configPath} must remain required`);
   }
+});
+
+void test("app Access requires a separate audience and rejects unknown config fields", () => {
+  const input = validConfigInput().sidecar;
+  const schema = configSchema.shape.sidecar;
+  const appAccess = { teamDomain: input.access!.teamDomain, audienceTag: appAudienceTag };
+  assert.equal(schema.parse(input).appAccess, undefined);
+  assert.deepEqual(schema.parse({ ...input, appAccess }).appAccess, appAccess);
+  assert.equal(schema.safeParse({ ...input, appAccess: { ...appAccess, operatorEmail: "operator@example.test" } }).success, false);
+  assert.equal(schema.safeParse({ ...input, appAccess: { ...appAccess, audienceTag: input.access!.audienceTag } }).success, false);
+  assert.equal(schema.safeParse({ ...input, access: undefined, appAccess }).success, false);
+  assert.equal(schema.safeParse({ ...input, hostMode: "local", appAccess }).success, false);
 });
 
 void test("a config file that still names a remote seat worker loads", () => {
@@ -1556,11 +1573,15 @@ void test("HOST_INSTALL_COMPLETION defines exact completion requirements for eve
       requiredServices: ["sidecar", "herdr", "connector"],
       requiresCloudflared: false,
       requiresCloudflareCleanup: false,
+      requiredSetupParts: ["install", "agents"],
+      expectedAccessVerification: "local",
     },
     "web-address": {
       requiredServices: ["sidecar", "herdr", "connector", "tunnel"],
       requiresCloudflared: true,
       requiresCloudflareCleanup: true,
+      requiredSetupParts: ["install", "connect", "agents"],
+      expectedAccessVerification: "on",
     },
   } as const;
   assert.deepEqual(Object.keys(HOST_INSTALL_COMPLETION).sort(), ["local", "web-address"]);

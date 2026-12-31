@@ -36,6 +36,7 @@ import { INSTALL_OPTIONS } from "./install-command.ts";
 import { createDashboardBrowser } from "./dashboard-browser.ts";
 import { REVOKE_USAGE, runRevokeCommand } from "./revoke-command.ts";
 import { AGENT_COMMAND_USAGE } from "./agent-command.ts";
+import { AGENT_INBOX_USAGE } from "./agent-inbox.ts";
 import { AGENT_SEND_USAGE, runAgentSendCommand } from "./agent-send.ts";
 import { LANE_START_USAGE, runAgentCommand, runLaneStartCommand } from "./lane-start.ts";
 import { runLaneDirectCommand } from "./lane-direct.ts";
@@ -69,6 +70,7 @@ import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 export const USAGE = [
   "usage:",
   "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--update-hold] [--expect-host-state <absolute path>]",
+  "  cairn install --role host --local [--node-id <id>] [--sidecar-port <port>] [--update-hold]",
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
@@ -90,6 +92,7 @@ export const USAGE = [
   "  cairn agent report",
   AGENT_COMMAND_USAGE,
   AGENT_SEND_USAGE,
+  AGENT_INBOX_USAGE,
   PROFILE_USAGE,
   USAGE_COMMAND_HELP,
   ASK_USAGE,
@@ -587,6 +590,11 @@ async function runInstallCli(argumentList: readonly string[]): Promise<number> {
   let phases: InstallPhases | undefined;
   let exitCode = EXIT_REFUSED;
   try {
+    if (argumentList[0] === "install" && argumentList.at(-1) === "--help") {
+      process.stdout.write(`${USAGE}\n`);
+      exitCode = 0;
+      return exitCode;
+    }
     let request: ParsedInstallRequest;
     try {
       request = parseInstallArguments(argumentList, defaultNodeId());

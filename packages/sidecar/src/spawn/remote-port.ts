@@ -538,6 +538,7 @@ export class RemoteSpawnPort implements DaemonSpawnPort {
         () => {
           requester.checkPlacement?.();
           this.requireManagedRoute(nodeId, requester);
+          requester.checkDecision?.();
           requester.reservation?.beforeStart(options);
           launch?.arm(options.cairnAgentId);
         },

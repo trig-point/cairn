@@ -45,9 +45,9 @@ async function fixture(context: TestContext, role: "host" | "member", platform: 
   context.after(() => rm(root, { recursive: true, force: true }));
   observed = []; runTools = false; selectedPlatform = platform; present.clear(); installs.length = 0;
   const answers: SetupAnswers = {
-    version: 1, role, nodeId: role, agents, gatewayKinds: role === "host" && gateway !== null ? ["claude"] : [],
+    version: 1, nodeId: role, agents, gatewayKinds: role === "host" && gateway !== null ? ["claude"] : [],
     destination: { hostNodeId: "host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "host", corpusRepository: recorded.testInputs.corpusRepository, modelGatewayMachine: gateway },
-    ...(role === "host" ? { cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email, ...(gateway === null ? {} : { relayHostname: `relay.${recorded.zone.name}` }) } } : {}),
+    ...(role === "host" ? { role, cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email, ...(gateway === null ? {} : { relayHostname: `relay.${recorded.zone.name}` }) } } : { role }),
   };
   const file = join(root, "answers.json");
   await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });

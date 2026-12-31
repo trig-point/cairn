@@ -119,7 +119,7 @@ await test("CAI-6940 a refused install in the gateway step fails setup though th
   assert.deepEqual([refused, result.exitCode, result.reason], [true, 1, "fixture refusal"]);
 });
 
-const gatewayMember: SetupAnswers = { ...answers, role: "member", nodeId: "gateway-member", gatewayKinds: [], destination: { ...answers.destination, modelGatewayMachine: "gateway-member" } };
+const gatewayMember: SetupAnswers = { version: 1, agents: answers.agents, role: "member", nodeId: "gateway-member", gatewayKinds: [], destination: { ...answers.destination, modelGatewayMachine: "gateway-member" } };
 /** The member's gateway step with its real wait and stand-ins for the installer, the gateway's reading and the key's probe. */
 async function memberGateway(testContext: TestContext, readings: SetupCheck[], look: (count: number) => GatewayKeyReading, outcome: InstallOutcome = { status: "written", configPath: "/fixture", role: "member", nodeId: "gateway-member" }) {
   const context = { ...await scratchContext(testContext), answers: gatewayMember }, lines: string[] = [], clock = new SteppedAdmissionClock();

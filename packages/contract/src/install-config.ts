@@ -82,16 +82,22 @@ export const HOST_INSTALL_COMPLETION = {
     requiredServices: ["sidecar", "herdr", "connector"],
     requiresCloudflared: false,
     requiresCloudflareCleanup: false,
+    requiredSetupParts: ["install", "agents"],
+    expectedAccessVerification: "local",
   },
   "web-address": {
     requiredServices: ["sidecar", "herdr", "connector", "tunnel"],
     requiresCloudflared: true,
     requiresCloudflareCleanup: true,
+    requiredSetupParts: ["install", "connect", "agents"],
+    expectedAccessVerification: "on",
   },
 } as const satisfies Record<HostInstallMode, {
   readonly requiredServices: readonly ("sidecar" | "herdr" | "connector" | "tunnel")[];
   readonly requiresCloudflared: boolean;
   readonly requiresCloudflareCleanup: boolean;
+  readonly requiredSetupParts: readonly ("install" | "connect" | "agents")[];
+  readonly expectedAccessVerification: "local" | "on";
 }>;
 
 export type HostCompletion = (typeof HOST_INSTALL_COMPLETION)[HostInstallMode];

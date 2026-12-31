@@ -15,13 +15,13 @@ import { createWindowsTaskServiceManager, type ServiceManager } from "@cairn/hos
 import { createCairnLaunchdManager } from "./install-launchd.ts";
 import { keptHerdrLine, recordedHerdr, type HerdrVersionReader } from "./recorded-herdr.ts";
 
-type ToolSelection = Readonly<{ role: "host" | "member"; agents: readonly SetupAgent[] }>;
+type ToolSelection = Readonly<{ role: "host" | "member"; hostMode?: "local" | "web-address"; agents: readonly SetupAgent[] }>;
 type ToolStepContext<Answers> = Readonly<{ answers: Answers; platform: NodeJS.Platform; environment: NodeJS.ProcessEnv }>;
 /** A failed announcement, an unrecorded write or a line left behind stays the step's answer: a later check would find a working tool and pass it. */
 type ToolInstallCheck = SetupToolCheck & Readonly<{ announcementFailed?: true; unrecorded?: true; lineLeft?: true }>;
 
 export function selectedSetupTools(answers: ToolSelection): SetupTool[] {
-  return ["herdr", ...(answers.role === "host" ? ["cloudflared" as const] : [])];
+  return ["herdr", ...(answers.role === "host" && answers.hostMode !== "local" ? ["cloudflared" as const] : [])];
 }
 
 export type SetupToolOptions = Readonly<{ restartHerdr?: boolean; print?: (line: string) => void; manager?: (context: SetupToolContext) => Pick<ServiceManager, "inspect">;

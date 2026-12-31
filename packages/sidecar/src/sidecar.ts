@@ -76,6 +76,8 @@ import { openLocalSignIns, type LocalSignIn, type LocalSignInOptions, type Local
 import { personCheckEnabled, requirePersonForCaller, servePersonCheck, webPersonCaller, type PersonWriteCheck } from "./person-check-http.ts";
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
 import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
+import { APP_PATH, APP_SETTINGS_PATH, appError, appHeaders, parseRequestTarget, type MountAppSurface } from "./app-surface/request.ts";
+import { APP_KEY_PREFIX } from "@cairn/contract/app-surface";
 
 export const SIDECAR_VERSION = "0.1.0";
 
@@ -176,6 +178,7 @@ export type StartSidecarOptions = Readonly<{
   /** Whether lanes are served; /healthz answers 503 while this is false. Absent means always. */
   readReady?: () => boolean;
   afterOpen?: ((start: () => void) => void) | undefined;
+  appSurface?: MountAppSurface | undefined;
   readUpdateHold?: () => { unreadableReason?: string } | undefined;
 }>;
 
@@ -203,6 +206,7 @@ export async function startSidecar(
       withoutAuthenticator: validatedConfig.localPersonCheckWithoutAuthenticator,
       origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
+  const appSurface = options.appSurface?.(appAccessVerifier(validatedConfig, options.accessKeySet), accessVerifier, validatedConfig.allowedOrigins);
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
   const laneModelSettings = options.laneModelSettings === undefined ? undefined
@@ -314,9 +318,16 @@ export async function startSidecar(
     if (!servePersonCheck(request, response, accessVerifier, localHost, reportSignIn)) handleRequest(request, response);
   });
   const serve = (request: IncomingMessage, response: ServerResponse): void => {
+    const target = parseRequestTarget(request);
+    if (target === null) return appError(response, "not_found");
+    const { path } = target;
     const hold = options.readUpdateHold?.();
-    if (hold !== undefined) {
-      const path = requestPath(request.url);
+    if (path === APP_PATH || path.startsWith(`${APP_PATH}/`)) {
+      if (appSurface !== undefined && hold === undefined) return appSurface.app(request, response, target);
+      return appError(response, request.method === "OPTIONS" ? "method_not_allowed" : "not_found");
+    }
+    if (hold !== undefined) return serveHeld(hold);
+    function serveHeld(hold: { unreadableReason?: string }) {
       const build = options.build ?? RELEASE_BUILD_UNKNOWN;
       response.setHeader("cache-control", "no-store");
       if (request.method === "GET" && directLoopbackRequest(request)) {
@@ -330,6 +341,11 @@ export async function startSidecar(
       return sendJson(response, 503, { error: "The host is still starting" });
     }
     if (!accessConfigured && serveLocalRequest(request, response, local.host?.origin())) return;
+    if ((path === "/api/settings" || path.startsWith("/api/settings/")) &&
+        request.headers.authorization?.toLowerCase().startsWith(`bearer ${APP_KEY_PREFIX}`) === true) return appError(response, "invalid_api_key");
+    if (path === APP_SETTINGS_PATH || path.startsWith(`${APP_SETTINGS_PATH}/`)) {
+      return appSurface === undefined ? appError(response, "not_found") : appSurface.settings(request, response, path);
+    }
     serveSignIn(request, response);
   };
   let closing = false;
@@ -521,6 +537,7 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
         ? null
         : config.authToken.reveal(),
     ...(config.access === undefined ? {} : { access: config.access }),
+    ...(config.appAccess === undefined ? {} : { appAccess: config.appAccess }),
     ...(config.webBuildDirectory === undefined ? {} : { webBuildDirectory: config.webBuildDirectory }),
   };
   const validationResult = configSchema.shape.sidecar.safeParse(rawConfig);
@@ -708,10 +725,7 @@ async function handleHttpRequest(
     return;
   }
   if (requestPath(request.url) !== SIDECAR_HEALTHZ_PATH) {
-    if (requestPath(request.url) === SIDECAR_WEBSOCKET_PATH) {
-      sendJson(response, 404, { error: "not found" });
-      return;
-    }
+    if (parseRequestTarget(request)?.path === SIDECAR_WEBSOCKET_PATH) return sendJson(response, 404, { error: "not found" });
     await staticWeb(request, response);
     return;
   }
@@ -742,12 +756,9 @@ async function handleUpgrade(
   closing: () => boolean,
 ): Promise<void> {
   socket.on("error", () => undefined);
+  if (parseRequestTarget(request)?.path !== SIDECAR_WEBSOCKET_PATH) return rejectUpgrade(socket, 404, "WebSocket path not found");
   if (accessVerifier === undefined && !directLoopbackRequest(request, { originCheckedSeparately: true, exactAuthority: true })) {
     rejectUpgrade(socket, 403, "Loopback only");
-    return;
-  }
-  if (requestPath(request.url) !== SIDECAR_WEBSOCKET_PATH) {
-    rejectUpgrade(socket, 404, "WebSocket path not found");
     return;
   }
   if (closing()) {
@@ -809,6 +820,9 @@ function recordUpgradeAuth(
   }
 }
 
+function appAccessVerifier({ appAccess, access }: SidecarConfig, keySet: StartSidecarOptions["accessKeySet"]) {
+  return appAccess && createAccessAssertionVerifier({ ...appAccess, excludedAudienceTag: access?.audienceTag, keySet });
+}
 function buildAccessVerifier(
   config: SidecarConfig,
   { accessKeySet: keySet, personWebOrigin, localSignIns }: StartSidecarOptions,
@@ -821,6 +835,7 @@ function buildAccessVerifier(
     teamDomain: access.teamDomain,
     audienceTag: access.audienceTag,
     ...(access.operatorEmail === undefined ? {} : { operatorEmail: access.operatorEmail }),
+    ...(config.appAccess === undefined ? {} : { excludedAudienceTag: config.appAccess.audienceTag }),
     ...(keySet === undefined ? {} : { keySet }),
   });
   if (personWebOrigin === undefined) return verifier;
@@ -879,8 +894,9 @@ function rejectUpgrade(socket: Duplex, statusCode: number, message: string): voi
   const statusText = statusCode === 400 ? "Bad Request" : statusCode === 403 ? "Forbidden"
     : statusCode === 503 ? "Service Unavailable" : "Not Found";
   const payload = JSON.stringify({ error: message });
+  const headers = Object.entries(appHeaders).map(([name, value]) => `${name}: ${value}\r\n`).join("");
   socket.end(
-    `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
+    `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: application/json\r\n${headers}Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
   );
 }
 
