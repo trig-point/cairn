@@ -1036,9 +1036,9 @@ const firstMerged = { pullRequestsOf: mergedFor("CAI-1") };
 void test("CAI-8032: In Review tickets with merged pull requests and no lane read Ready to deploy, never In progress", () => {
   const held = [member("CAI-1", "review"), member("CAI-2", "review"), member("CAI-3", "review"), member("CAI-4", "todo", [blockedBy("CAI-1")])];
   assert.deepEqual(statusOf(held, { pullRequestsOf: mergedFor("CAI-1", "CAI-2", "CAI-3") }), { word: "ready-to-deploy" });
-  const withFree = [member("CAI-1", "review"), member("CAI-9", "todo")];
-  assert.deepEqual(statusOf(withFree, firstMerged),
+  assert.deepEqual(statusOf([member("CAI-1", "review"), member("CAI-9", "todo")], firstMerged),
     { word: "idle", reason: "Ready tickets waiting for a lane" }, "a free ticket beside a merged one is buildable, so nothing waits only on a deploy");
+  assert.equal(reasonOf([member("CAI-1", "review", [blockedBy("CAI-50")])], firstMerged), "Waits for CAI-50", "a merged ticket can still have a blocker");
 });
 
 void test("CAI-8032: an In Review ticket with no lane, open pull request or merged pull request reads Idle with its reason", () => {
@@ -1083,6 +1083,8 @@ void test("CAI-8032: a ticket waiting on its description reads Blocked, unless i
   assert.deepEqual(statusOf([{ ...described, category: "started" as const, workflowStateId: "doing", workflowStateName: "doing" }]),
     { word: "idle", reason: "Ready tickets waiting for a lane" });
   assert.deepEqual(statusOf([described], { plan: planFor("CAI-1", "a plan event") }), { word: "blocked", reason: "Waits for: a plan event" });
+  assert.equal(reasonOf([member("CAI-1", "todo")], { plan: planOf(["1.1", "PER-1", [], EVENT], ["1.2", "CAI-1", ["1.1"]]),
+    outsideTickets: () => answeredAt(0, "unstarted") }), "Waits for: a vendor reply", "a named outside task explains its dependent's wait");
 });
 
 void test("CAI-8032: a project that has not begun reads In progress with an unknown lane or a confirmed open pull request", () => {
@@ -1137,6 +1139,10 @@ void test("CAI-8032 R4: a ready outside plan task still waits on its Linear hold
   ] as const;
   assert.deepEqual(cases.map(([holds]) => reasonOf([member("CAI-1", "review")], { plan: planOf(["1.1", "PER-1"]),
     pullRequestsOf: () => mergedPr("pr-CAI-1"), outsideTickets: () => outsideTickets(holds) })), cases.map(([, reason]) => reason));
+  const older = projectHolding("first-owner", [member("PER-1", "todo")]);
+  const newer = evidence([{ ...member("PER-1", "todo"), descriptionWait: "new delivery" }]);
+  assert.equal(reasonOf([member("CAI-1", "review")], { ...firstMerged, plan: planOf(["1.1", "PER-1"]), others: [older,
+    { item: item("new-owner"), evidence: { ...newer, membership: [aged(newer.membership[0]!, 1, { at: 1 })] } }] }), "Waits for: new delivery");
 });
 
 void test("CAI-8032 R4: an explained edge cannot name the blocker in an unexplained cycle", () => {
@@ -1154,7 +1160,8 @@ void test("CAI-8032 R4: a Linear blocker supplies its current name when the plan
   const alias = { ...blockedBy("uuid-1"), identifier: "NEW-1" };
   const answer = answeredAt(0, "started").get("PER-1")!.answer!;
   const outsideTickets = (): OutsideEntries => new Map([["OLD-1", { failure: null, answer: { ...answer, ticket: { ...answer.ticket!, key: "NEW-1" } } }]]);
-  assert.equal(reasonOf([member("CAI-2", "todo", [alias])], { plan: planOf(["1.1", "OLD-1"], ["1.2", "CAI-2", ["1.1"]]), outsideTickets }), "Waits for NEW-1");
+  const setup = { plan: planOf(["1.1", "OLD-1"], ["1.2", "CAI-2", ["1.1"]]), outsideTickets };
+  for (const blockers of [[alias], []]) assert.equal(reasonOf([member("CAI-2", "todo", blockers)], setup), "Waits for NEW-1");
 });
 
 void test("the Blocked reason names you first, then the ticket at the end of the chain, then the event", () => {
@@ -1211,7 +1218,7 @@ void test("a chain of links and plan tasks is followed to its end, and an earlie
     ["a plan task, then a link", [[waiting, second], { plan: planOf(["1.1", "CAI-1"], ["1.2", "CAI-2", ["1.1"]]) }], "Waits for CAI-50"],
     ["a task without a ticket that waits for an event", behind(null), "Waits for: a vendor reply"],
     ["through a finished task", [[member("CAI-1", "todo"), member("CAI-90", "done"), second], { plan: planOf(["1.1", "CAI-1", [], EVENT], ["1.2", "CAI-90", ["1.1"]], ["1.3", "CAI-2", ["1.2"]]) }], "Waits for: a vendor reply"],
-    ["a ticket another project holds", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later")]), "Waits for CAI-70"],
+    ["a ticket another project holds", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later")]), "Waits for: a vendor reply"],
     ["one that a newer read elsewhere shows closed", behind("CAI-70", [projectHolding("owner", [member("CAI-70", "todo")], "later"), readAt(1, "done")]), "idle"],
     ["one that another project's old read shows open", [[second], { ...behind("CAI-70", [readAt(-10, "todo")])[1], policyFor: () => ({ ...policy, staleAfterMs: 5 * 60_000 }) }], "idle"],
     ["a ticket nobody has read", behind("CAI-70"), "idle"],

@@ -201,7 +201,8 @@ export function buildKeelTicketResolver(items: readonly KeelItem[], now: number,
       const matches = holders.get(issueKeyOf(issueRef));
       if (matches === undefined) return { where: "outside" };
       if (matches.some((holder) => holder.item.itemId === item.itemId)) return { where: "own" };
-      const holder = matches.find((match) => !sameProject(match.item, item));
+      const readAt = ({ membership }: TicketHolder) => "latest" in membership && membership.confirmed !== null ? Date.parse(membership.confirmed.readAt) : -Infinity;
+      const holder = matches.filter((match) => !sameProject(match.item, item)).sort((left, right) => readAt(right) - readAt(left))[0];
       return holder === undefined ? { where: "own" } : { where: "tracked", holder };
     },
     namedElsewhere: new Set((membersByItem.get(item.itemId) ?? []).map(({ issueRef }) => issueKeyOf(issueRef))

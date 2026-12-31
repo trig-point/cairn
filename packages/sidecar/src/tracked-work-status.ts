@@ -40,7 +40,9 @@ type WorkNode = Readonly<{ kind: "active" | "pr-uncertain" | "deploy" }>
   | Held | Readonly<{ kind: "movable"; stalledReview: boolean }>;
 
 export type PlanHolds = Readonly<{
+  /** The outside event each named ticket waits for, by `refKey`; the first task that has one. */
   events: ReadonlyMap<string, string>;
+  /** The confirmed open earlier tasks of each ticket that is not started, by `refKey`. */
   tickets: ReadonlyMap<string, readonly EarlierTask[]>;
   tasks: ReadonlyMap<string, WorkNode>;
 }>;
@@ -81,7 +83,8 @@ export function projectStatus(input: StatusInput): ProjectStatus {
     case "missing":
       return { word: "missing", reason: missingReason(result.decidedAtStep, input.evidence) };
     case "not-started":
-      return hasActiveLane(assignments) || hasOpenPullRequest(input)
+      return hasActiveLane(assignments) || mergeEvidence(input.evidence).evidenceOpen
+        || (confirmedMembers(input.evidence) ?? []).some((member) => countedOpenPr(member, input.now, input.pullRequestsOf?.(member.issueRef)))
         ? { word: "in-progress", blocked, needYou } : { word: "not-started", ...needs };
     case "in-progress":
     case "in-review":
@@ -104,11 +107,10 @@ function startedStatus(input: StatusInput, needs: Readonly<{ needYou?: number }>
   if (work.some(({ kind }) => kind === "active" || kind === "pr-uncertain")) return inProgress;
 
   const disconnected = notConnected.length === 0 ? {} : { notConnected };
-  if (nodes.size === 0 || work.some(({ kind }) => kind === "movable")) {
-    const reason = work.some((node) => node.kind === "movable" && node.stalledReview) ? "In review with no lane or open PR"
-      : nodes.size > 0 ? "Ready tickets waiting for a lane" : "No active lane or open PR";
-    return { word: "idle", reason, ...(blocked === 0 ? {} : { blocked }), ...needs, ...disconnected };
-  }
+  const idleReason = nodes.size === 0 ? "No active lane or open PR"
+    : work.some((node) => node.kind === "movable" && node.stalledReview) ? "In review with no lane or open PR"
+    : work.some(({ kind }) => kind === "movable") ? "Ready tickets waiting for a lane" : null;
+  if (idleReason !== null) return { word: "idle", reason: idleReason, ...(blocked === 0 ? {} : { blocked }), ...needs, ...disconnected };
   const reason = remainingHold(nodes);
   return reason === null ? { word: "ready-to-deploy", ...needs } : { word: "blocked", reason, ...needs, ...disconnected };
 }
@@ -121,9 +123,6 @@ const countedOpenPr = (member: Member, now: number, reads: ReturnType<StartedPrR
     const status = confirmedPrStatus(row);
     return status?.snapshot.state === "open" && (member.category === "started" || now - Date.parse(status.readAt) <= PR_STATUS_MAX_AGE_MS);
   }) === true;
-const hasOpenPullRequest = (input: StatusInput): boolean => mergeEvidence(input.evidence).evidenceOpen
-  || (confirmedMembers(input.evidence) ?? []).some((member) => countedOpenPr(member, input.now, input.pullRequestsOf?.(member.issueRef)));
-
 const prReadUncertain = (reads: TicketPrReads | undefined): boolean =>
   reads !== undefined && (reads.latest === "failed" || reads.latest === "refused" || reads.confirmed === null
     || reads.confirmed.pullRequests.some(({ row }) => !("latest" in row) || row.latest.outcome === "failed"));
@@ -135,8 +134,8 @@ function memberNode(input: StatusInput, member: Member, key: string, mergedRead:
   if (countedOpenPr(member, input.now, reads)) return { kind: "active" };
   if ((member.category === "started" || inReview) && prReadUncertain(input.pullRequestReadOf?.(member.issueRef))) return { kind: "pr-uncertain" };
   const ask = asked.has(key);
-  if (inReview && !ask && (mergedRead || reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged"))) return { kind: "deploy" };
   const blockers = openWaits(plan.tickets.get(key) ?? [], member.blockedBy, blockerState, members, readAt);
+  if (inReview && !ask && blockers.length === 0 && (mergedRead || reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "merged"))) return { kind: "deploy" };
   const event = member.category === "started" ? undefined : plan.events.get(key) ?? member.descriptionWait ?? undefined;
   return heldOrMovable(ask, blockers, event, inReview);
 }
@@ -222,7 +221,7 @@ export function planHolds(input: FreshInput, reading: PlanReading | null, blocke
     const key = issueKeyOf(issue);
     const holder = doubled || members.has(refKey(issue)) ? undefined : tracked.get(key);
     if (holder !== undefined && (!isCurrent(holder.item) || !blockerState(holder.member, -Infinity).open)) return [];
-    return [{ task, ticket, key: refKey(issue), name: ticket }];
+    return [{ task, ticket, key: refKey(issue), name: members.get(refKey(issue))?.identifier ?? holder?.member.identifier ?? answers?.get(key)?.answer?.ticket?.key ?? ticket }];
   };
   // A finished task that itself waits for an open one leaves later tasks waiting too, so the open task behind it is the one to name.
   const openBefore = (from: ResolvedTask): EarlierTask[] => {
@@ -234,7 +233,7 @@ export function planHolds(input: FreshInput, reading: PlanReading | null, blocke
   const events = new Map<string, string>();
   const tickets = new Map<string, EarlierTask[]>();
   const unnamed = new Set(snapshot.tasks.filter(({ name }) => name === null).map(({ task }) => taskKey(task)));
-  const outsideNode = (issue: ExternalRef, name: string, earlier: readonly Wait[], event: string | undefined, waiting: boolean): WorkNode | undefined => {
+  const outsideNode = (issue: ExternalRef, task: string, name: string, earlier: readonly Wait[], event: string | undefined, waiting: boolean): WorkNode | undefined => {
     const holder = tracked.get(issueKeyOf(issue));
     if (holder !== undefined && (!isCurrent(holder.item) || !blockerState(holder.member, -Infinity).open)) return undefined;
     const answer = answers?.get(issueKeyOf(issue))?.answer;
@@ -246,9 +245,8 @@ export function planHolds(input: FreshInput, reading: PlanReading | null, blocke
     const wait = event ?? description ?? undefined;
     if (wait === undefined && blockers.length === 0 && (waiting || linked === undefined || description === undefined)) return undefined;
     // An outside ticket still has to move after its project dependencies clear.
-    if (wait === undefined && blockers.length > 0 && blockers.every((blocker) => members.has(blocker.key) || unnamed.has(blocker.key))) {
-      blockers.push({ key: refKey(issue), name: holder?.member.identifier ?? answer?.ticket?.key ?? name });
-    }
+    const waitsOnProject = blockers.length > 0 && blockers.every((blocker) => members.has(blocker.key) || unnamed.has(blocker.key));
+    if (wait === undefined && waitsOnProject) blockers.push({ key: taskKey(task), name: holder?.member.identifier ?? answer?.ticket?.key ?? name });
     return heldOrMovable(false, blockers, wait);
   };
   snapshot.tasks.forEach((entry) => {
@@ -266,8 +264,8 @@ export function planHolds(input: FreshInput, reading: PlanReading | null, blocke
     }
     if (!waiting && state !== "ready") return;
     const node = name === null ? heldOrMovable(false, openWaits(earlier, [], blockerState, members, -Infinity), event)
-      : issue === null ? undefined : outsideNode(issue, name, earlier, event, waiting);
-    if (node !== undefined) tasks.set(taskKey(task), node);
+      : issue === null ? undefined : outsideNode(issue, task, name, earlier, event, waiting);
+    if (node !== undefined) tasks.set(key ?? taskKey(task), node);
   });
   return { events, tickets, tasks };
 }
