@@ -3,7 +3,7 @@ import { loadConfig, resolveFleetStatePath, type CairnConfig, type ConfigEnviron
 import { systemRetryClock } from "@cairn/contract/connect-retry";
 import { readRegistrySnapshot } from "@cairn/contract/fleet-revocation";
 import { isSameMove, readHostStanding, readRecordEntries, readRunningMove, UnreadableHostFile } from "@cairn/contract/host-record";
-import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, programRunSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, saveReceivedMoveEnd } from "@cairn/contract/program-run";
+import { heardRemoteMoveProgram, journalMatchesMove, moveProgramReportSchema, programRunSeenAt, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, readRoleMoveDecision, ROLE_MOVE_RUN, saveReceivedMoveEnd, type ProgramRun } from "@cairn/contract/program-run";
 import { isGatewayPrepare, isMoveReplaced, moveAnswerMessageSchema, movePlanDigest, permitsGatewayStep, readHostMove, readMoveAnswer, readMoveMachines,
   readMoveQuestion, readMoveYes, readSavedMoveView, saveMoveAnswer, writeHostMove, type GatewayStepCall, type MoveQuestion } from "@cairn/contract/host-move";
 import { describeLockRefusal, protectInstallLock, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
@@ -120,14 +120,19 @@ async function stepIsCurrent({ request, action }: GatewayStepCall, nodeId: strin
   if (request.phase !== "pre-open") return journal.run.recordAt === request.recordAt;
   const previous = entries.findLast(entry => entry.role === "gateways");
   if (request.number !== (previous?.number ?? 0) + 1) return false;
+  return preOpenStepIsCurrent(request, action, journal.run, entries, goingBack, environment);
+}
+
+async function preOpenStepIsCurrent(request: GatewayStepCall["request"], action: GatewayStepCall["action"],
+  run: ProgramRun, entries: readonly HostRecordEntry[], goingBack: boolean, environment: ConfigEnvironment): Promise<boolean> {
   if (isGatewayPrepare(request.step)) {
-    const pair = journal.run.gatewayPair;
-    return (action === "cancel" || !goingBack) && request.recordAt === journal.run.startedAt && pair?.old === request.old && pair.destination === request.destination
+    const pair = run.gatewayPair;
+    return (action === "cancel" || !goingBack) && request.recordAt === run.startedAt && pair?.old === request.old && pair.destination === request.destination
       && entries.findLast(entry => entry.role === "gateways" && entry.outcome === "done")?.machine === pair.old;
   }
   const [view, yes, shown] = await Promise.all([readSavedMoveView(environment), readMoveYes(environment), readHostMove(environment)]);
-  return view?.accepted === true && view.runId === journal.run.id && view.at === request.recordAt && yes?.at === view.at
-    && Date.parse(view.at) >= Date.parse(journal.run.startedAt)
+  return view?.accepted === true && view.runId === run.id && view.at === request.recordAt && yes?.at === view.at
+    && Date.parse(view.at) >= Date.parse(run.startedAt)
     && view.plan.role === "gateways" && view.plan.from.nodeId === request.old && view.plan.to.nodeId === request.destination
     && shown !== undefined && yes.digest === movePlanDigest(view.plan) && yes.digest === movePlanDigest(shown.plan);
 }
