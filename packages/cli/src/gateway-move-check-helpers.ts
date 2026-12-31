@@ -29,7 +29,7 @@ async function readSaved(path: string): Promise<CheckRecord | undefined> {
       (saved.helper !== undefined && (typeof saved.helper.name !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/u.test(saved.helper.name) ||
         typeof saved.helper.owner !== "string" || !/^[a-f0-9]{64}$/u.test(saved.helper.owner)))) throw new Error("Invalid check helper record.");
     return saved;
-  } catch (error) { throw new UnreadableHostFile(path, error instanceof SyntaxError ? "Invalid JSON." : "Invalid check helper record."); }
+  } catch (error) { throw new UnreadableHostFile(path, new Error("Invalid check helper record.", { cause: error })); }
 }
 
 async function removeHelper(adapter: ModelGatewayDockerAdapter, helper: NonNullable<CheckRecord["helper"]>): Promise<void> {
