@@ -129,6 +129,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         repositoryRuleset: { enforcement: "ACTIVE" }, parameters: { requiredStatusChecks } }] } } } };
     return Response.json({ data: { repository } });
   };
+  const rulesets = () => options.plan === "paid" ? Response.json([])
+    : Response.json({ message: options.plan === "free" ? "Upgrade to GitHub Pro or make this repository public to enable this feature." : "Forbidden" }, { status: 403 });
   const github = new GitHubMergeReader({ now, refreshIntervalMs: 120_000,
     access: async () => {
       if (++accesses === 2 && options.holdAccess) {
@@ -140,8 +142,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
     },
     fetchRequest: async (url, init) => {
       const address = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
-      if (address.endsWith("/rulesets")) return options.plan === "paid" ? Response.json([])
-        : Response.json({ message: options.plan === "free" ? "Upgrade to GitHub Pro or make this repository public to enable this feature." : "Forbidden" }, { status: 403 });
+      if (address.endsWith("/rulesets")) return rulesets();
       if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
       if (address.includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
       if (address.includes("/compare/")) return Response.json({ base_commit: { sha: address.split("/compare/")[1]?.split("...")[0] },

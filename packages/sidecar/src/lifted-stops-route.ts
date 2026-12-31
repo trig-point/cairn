@@ -442,6 +442,26 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     return undefined;
   }
 
+  async function switchMergeStops(request: IncomingMessage, response: ServerResponse, verifier: AccessAssertionVerifier | undefined): Promise<void> {
+    const allowed = origin === undefined ? [] : [origin];
+    if (request.method !== "POST" || !await savesCredentialsFromPage(request, allowed, verifier)) {
+      return replySettings(response, 403, { error: "Request refused" });
+    }
+    const sent = mergeStopsSwitchRequestSchema.safeParse(await readSettingsJson(request));
+    if (!sent.success) return replySettings(response, 400, { error: "Give a repository and whether merge stops are on or off" });
+    const { repository, enabled } = sent.data;
+    const target = await options.mergeSwitchTarget?.(repository, enabled);
+    if (target === undefined) return replySettings(response, 503, { error: "GitHub repository could not be read" });
+    if ("error" in target) return replySettings(response, 409, { error: target.error });
+    const fields = { repositoryId: target.repositoryId, enabled };
+    const checked = await checkPersonRequest(request, verifier, SWITCH_MERGE_STOPS, fields, async (live) => {
+      if (!live()) return replySettings(response, 403, personWriteRefusal);
+      store.setMergeStops(fields.repositoryId, enabled);
+      replySettings(response, 200, { mergeStops: fields });
+    }, allowed);
+    if (!personCheckCompleted(checked)) replySettings(response, 403, personWriteRefusal);
+  }
+
   async function handle(request: IncomingMessage, response: ServerResponse, url: Readonly<{ path: string; query: URLSearchParams }>, verifier: AccessAssertionVerifier | undefined): Promise<void> {
     const identity = await verifier?.verify(request.headers);
     const access = identity?.kind === "identity" ? identity.operatorAccess : undefined;
@@ -453,23 +473,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
       const handled = handleGet(url, response);
       if (handled !== undefined) return handled;
     }
-    if (request.method === "POST" && url.path === MERGE_STOPS_SWITCH_API_PATH &&
-      await savesCredentialsFromPage(request, origin === undefined ? [] : [origin], verifier)) {
-      const sent = mergeStopsSwitchRequestSchema.safeParse(await readSettingsJson(request));
-      if (!sent.success) return replySettings(response, 400, { error: "Give a repository and whether merge stops are on or off" });
-      const { repository, enabled } = sent.data;
-      const target = await options.mergeSwitchTarget?.(repository, enabled);
-      if (target === undefined) return replySettings(response, 503, { error: "GitHub repository could not be read" });
-      if ("error" in target) return replySettings(response, 409, { error: target.error });
-      const fields = { repositoryId: target.repositoryId, enabled };
-      const checked = await checkPersonRequest(request, verifier, SWITCH_MERGE_STOPS, fields, async (live) => {
-        if (!live()) return replySettings(response, 403, personWriteRefusal);
-        store.setMergeStops(fields.repositoryId, enabled);
-        replySettings(response, 200, { mergeStops: fields });
-      }, origin === undefined ? [] : [origin]);
-      if (!personCheckCompleted(checked)) replySettings(response, 403, personWriteRefusal);
-      return;
-    }
+    if (url.path === MERGE_STOPS_SWITCH_API_PATH) return switchMergeStops(request, response, verifier);
     // A computer without a web address can't lift or switch start stops.
     if (request.method === "POST" && verifier?.localSignIn !== true && origin !== undefined && request.headers.origin === origin) {
       const guard: Guard = async (action, fields, save) => {

@@ -6,6 +6,11 @@ import { githubLimitEnd, namesRateLimit, readGitHubBody, SECONDARY_LIMIT_MINIMUM
 export type GitHubRestResource = "actions" | "branches" | "contents" | "rulesets";
 export type GitHubRestReply = Readonly<{ body: unknown }> | Readonly<{ failure: string; error?: unknown }>;
 
+function refusalMessage(refusal: Awaited<ReturnType<typeof readGitHubBody>>): unknown {
+  if ("text" in refusal) return refusal.text;
+  return "body" in refusal ? (refusal.body as { message?: unknown } | null)?.message : undefined;
+}
+
 export class GitHubRest {
   readonly #fetch: typeof fetch;
   readonly #now: () => Date;
@@ -38,7 +43,7 @@ export class GitHubRest {
           if (signal.aborted) assumeLimit();
           else {
             const refusal = await readGitHubBody(response);
-            const message = "text" in refusal ? refusal.text : "body" in refusal ? (refusal.body as { message?: unknown } | null)?.message : undefined;
+            const message = refusalMessage(refusal);
             limited ||= "error" in refusal || namesRateLimit(message);
             planLimited = typeof message === "string" && /^Upgrade to GitHub (?:Pro|Team|Enterprise)(?:,? or make this repository public)? to enable this feature\.?$/iu.test(message);
             if (!planLimited || limited) this.#pauseAfter(owner, resource, response, limited);

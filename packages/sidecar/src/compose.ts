@@ -2742,8 +2742,7 @@ async function composeStartedSidecar(
       liftedStops: createLiftedStopsRoute({
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons,
         readPull: () => readPullForStops, waitingPulls: waitingPullRequests,
-        mergeSwitchTarget: github === undefined ? undefined : (repository, enabled) => mergeSwitchTarget(github, repository, enabled,
-          AbortSignal.any([lookupsStopping.signal, AbortSignal.timeout(PULL_REQUEST_READ_DEADLINE_MS)])),
+        mergeSwitchTarget: mergeSwitchLookup(github, lookupsStopping.signal),
         onDiagnostic: diagnostics,
       }),
       workflowChanges: composeWorkflowChanges({
@@ -3560,6 +3559,12 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   });
   reservations?.onAttemptProof((attemptId, outcome) => { starts.settled(attemptId, outcome); });
   return starts;
+}
+
+function mergeSwitchLookup(github: GitHubMergeReader | undefined, stopping: AbortSignal) {
+  if (github === undefined) return undefined;
+  return (repository: string, enabled: boolean) => mergeSwitchTarget(github, repository, enabled,
+    AbortSignal.any([stopping, AbortSignal.timeout(PULL_REQUEST_READ_DEADLINE_MS)]));
 }
 
 function composeStopsPullReader(
