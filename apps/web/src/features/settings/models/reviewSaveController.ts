@@ -1,9 +1,9 @@
 import {
   REVIEW_MODEL_SETTINGS_PATH, REVIEW_MODEL_SETTINGS_UNSET, defaultReviewModelSettings, reviewModelSettingsAnswerSchema,
-  reviewModelSettingsSchema, type ReviewModelSettings, type ReviewModelSettingsAnswer, type ReviewModelSettingsWrite,
+  type ReviewModelSettings, type ReviewModelSettingsAnswer, type ReviewModelSettingsWrite,
 } from "@cairn/contract";
 import { NOT_SAVED, SAVE_UNCONFIRMED } from "../saveOutcome.ts";
-import { reviewIssueText, REVIEW_LISTS, type ReviewNotOffered } from "./reviewModel.ts";
+import { parseReview, reviewIssues, REVIEW_LISTS, type ReviewNotOffered } from "./reviewModel.ts";
 
 type ReviewTransport = (change?: ReviewModelSettingsWrite) => Promise<ReviewModelSettingsAnswer>;
 const defaults = defaultReviewModelSettings();
@@ -51,11 +51,12 @@ export function createReviewController(request: ReviewTransport) {
   let state: ReviewState = { phase: "loading", saved: null, displayed: null, revision: REVIEW_MODEL_SETTINGS_UNSET,
     notOffered: [], saving: false, notice: undefined, canUndo: false, canRetry: false, issues: [] };
   let previous: ReviewModelSettings | null | undefined;
+  let pending: { change: ReviewModelSettingsWrite; target: ReviewModelSettings | null } | undefined;
   let generation = 0;
   const listeners = new Set<() => void>();
   function update(patch: Partial<ReviewState>): void {
     state = { ...state, ...patch, canUndo: previous !== undefined };
-    state = { ...state, canRetry: !state.saving && state.issues.length === 0 && dirty() };
+    state = { ...state, canRetry: !state.saving && pending !== undefined };
     for (const listener of listeners) listener();
   }
   const dirty = (): boolean => state.displayed !== null && !sameDocument(state.displayed, state.saved ?? defaults);
@@ -69,12 +70,15 @@ export function createReviewController(request: ReviewTransport) {
       update(state.phase === "ready" ? { notice: readError } : { phase: "unreadable", notice: readError });
       return;
     }
-    if (fresh.revision !== state.revision) previous = fresh.previous;
-    update({ ...fresh, phase: "ready", ...(dirty() ? {} : { displayed: fresh.saved ?? defaults, issues: [],
-      notice: fresh.saved === null ? "Not saved yet" : undefined }) });
+    const recovered = pending !== undefined && fresh.revision !== pending.change.revision && sameDocument(fresh.saved, pending.target);
+    if (fresh.revision !== state.revision) previous = pending && recovered && "undo" in pending.change ? undefined : fresh.previous;
+    if (recovered) pending = undefined;
+    update({ ...fresh, phase: "ready", ...(!recovered && (dirty() || pending !== undefined) ? {} : {
+      displayed: fresh.saved ?? defaults, issues: [], notice: recovered ? "Saved" : fresh.saved === null ? "Not saved yet" : undefined }) });
   }
   async function write(change: ReviewModelSettingsWrite, target: ReviewModelSettings | null): Promise<void> {
     generation += 1;
+    pending = undefined;
     update({ displayed: target ?? defaults, saving: true, notice: undefined, issues: [] });
     const answer = await request(change);
     const refused = answer.status === "refused" && answer.code !== "unconfirmed";
@@ -87,21 +91,22 @@ export function createReviewController(request: ReviewTransport) {
       return;
     }
     if (fresh !== undefined && fresh.revision !== state.revision) previous = fresh.previous;
-    update({ ...fresh, saving: false,
-      ...(refused && (!conflict || "undo" in change || change.document === null) ? { displayed: (fresh === undefined ? state.saved : fresh.saved) ?? defaults } : {}),
+    const rollback = refused && (!conflict || "undo" in change || target === null);
+    pending = rollback ? undefined : { change, target };
+    update({ ...fresh, saving: false, displayed: rollback ? (fresh ?? state).saved ?? defaults : state.displayed,
       notice: conflict ? "Review models changed elsewhere" : !refused ? SAVE_UNCONFIRMED
         : answer.field === "model" ? "Model not offered" : NOT_SAVED });
   }
-  function edit(next: ReviewModelSettings): void {
+  function edit(next: ReviewModelSettings, parsed = parseReview(next)): void {
     if (state.phase !== "ready" || state.saving) return;
-    const parsed = reviewModelSettingsSchema.safeParse(next);
+    pending = undefined;
     if (parsed.success) void write({ revision: state.revision, document: parsed.data }, parsed.data);
-    else update({ displayed: next, issues: [...new Set(parsed.error.issues.map(reviewIssueText))], notice: undefined });
+    else update({ displayed: next, issues: reviewIssues(parsed.error.issues), notice: undefined });
   }
-  return { getSnapshot: (): ReviewState => state, load, edit,
+  return { getSnapshot: (): ReviewState => state, load, edit, warn: (notice: string) => update({ notice }),
     undo: () => state.phase === "ready" && !state.saving && previous !== undefined ? write({ revision: state.revision, undo: true }, previous) : undefined,
     reset: () => state.phase === "ready" && !state.saving && state.saved !== null ? write({ revision: state.revision, document: null }, null) : undefined,
-    retry: () => state.displayed !== null && state.issues.length === 0 && dirty() && !state.saving
-      ? write({ revision: state.revision, document: state.displayed }, state.displayed) : undefined,
+    retry: () => pending !== undefined && !state.saving
+      ? write({ ...pending.change, revision: state.revision }, "undo" in pending.change ? previous ?? null : pending.target) : undefined,
     subscribe: (listener: () => void): (() => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
 }

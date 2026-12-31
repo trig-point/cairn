@@ -1,8 +1,6 @@
-import {
-  defaultReviewModelSettings, type reviewModelSettingsSchema, type ReviewModelProvider, type ReviewModelSettings,
-} from "@cairn/contract";
+import { defaultReviewModelSettings, reviewModelSettingsSchema, type ReviewModelProvider, type ReviewModelSettings } from "@cairn/contract";
 import type { MachineFeed } from "../../../shared/fleet/model.ts";
-import { isModelNotOffered, providerEffortChoices, providerModelChoices } from "./model.ts";
+import { PROVIDER_LABELS, isModelNotOffered, providerEffortChoices, providerModelChoices } from "./model.ts";
 
 export type ReviewListKey = "full" | "cheap" | "fast" | "approach" | "crucible";
 export type ReviewRow = ReviewModelSettings["full"][number];
@@ -12,22 +10,41 @@ export const REVIEW_LISTS: readonly Readonly<{ key: ReviewListKey; label: string
   { key: "full", label: "Full review" }, { key: "cheap", label: "Cheap review" }, { key: "fast", label: "Fast review" },
   { key: "approach", label: "Approach check" }, { key: "crucible", label: "Crucible" },
 ];
-export const REVIEW_PROVIDERS: readonly ReviewModelProvider[] = ["codex", "claude", "gemini", "muse", "gateway"];
-export const REVIEW_PROVIDER_LABELS: Readonly<Record<ReviewModelProvider, string>> = {
-  codex: "Codex", claude: "Claude", gemini: "Gemini", muse: "Muse", gateway: "Gateway" };
+export const REVIEW_PROVIDER_LABELS = { ...PROVIDER_LABELS, gateway: "Gateway" };
+export const REVIEW_PROVIDERS = Object.keys(REVIEW_PROVIDER_LABELS) as ReviewModelProvider[];
 const GATEWAY_EFFORTS = ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-
 const defaults = defaultReviewModelSettings();
-export function defaultReviewRow(provider: ReviewModelProvider, list: ReviewListKey, rows: readonly ReviewRow[]): ReviewRow {
-  const choices = [...defaults[list], ...defaults.full].filter((row) => row.provider === provider);
-  return choices.find((choice) => !rows.some((row) => row.provider === provider && row.model === choice.model)) ?? choices[0]!;
+export const parseReview = (document: ReviewModelSettings) => reviewModelSettingsSchema.safeParse(document);
+
+export function chooseReviewProvider(document: ReviewModelSettings, list: ReviewListKey, index: number,
+  provider: ReviewModelProvider, feeds: readonly MachineFeed[]) {
+  const on = document[list][index]?.on ?? false;
+  const preferred = [...defaults[list], ...defaults.full].filter((row) => row.provider === provider);
+  const models = [...new Set([...preferred.map(({ model }) => model), ...reviewModelChoices(provider, document, feeds)])];
+  const choices = models.flatMap((model) => reviewEffortChoices(provider, model, feeds).map((effort) => ({ model, effort })));
+  let fallback: { next: ReviewModelSettings; parsed: ReturnType<typeof parseReview> } | undefined;
+  for (const { model, effort } of [...preferred, ...models.flatMap((model) => choices.find((choice) => choice.model === model) ?? []), ...choices]) {
+    if (document[list].some((row) => row.provider === provider && row.model === model &&
+      (row.effort === effort || (on && row.on)))) continue;
+    const next = replaceRow(document, list, index, { provider, model, effort, on });
+    const parsed = parseReview(next);
+    if (parsed.success) return { next, parsed };
+    if (parsed.error.issues.every((issue) => issue.path[0] !== list || issue.path[1] !== index)) fallback ??= { next, parsed };
+  }
+  return fallback;
 }
 
-type Issue = NonNullable<ReturnType<typeof reviewModelSettingsSchema.safeParse>["error"]>["issues"][number];
-export function reviewIssueText(issue: Issue): string {
+type Issue = NonNullable<ReturnType<typeof parseReview>["error"]>["issues"][number];
+export function reviewIssues(issues: readonly Issue[]): readonly string[] {
+  return [...new Set(issues.filter((issue) => issue.message !== "Review model and effort must fit a 64-character seat ID" ||
+    !issues.some((other) => other.code === "invalid_format" && other.path.every((key, index) => key === issue.path[index])))
+    .map(reviewIssueText))];
+}
+
+function reviewIssueText(issue: Issue): string {
+  const label = REVIEW_LISTS.find(({ key }) => key === issue.path[0])?.label;
   const floor = issue.code === "custom" ? issue.params : undefined;
   if (floor !== undefined) {
-    const label = REVIEW_LISTS.find(({ key }) => key === floor.list)?.label;
     const count = Number(floor.required);
     if (floor.field === "outside-gateway") return `${label} needs ${count} models outside Gateway and Muse`;
     if (floor.field === "outside-gateway-companies") return `${label} needs ${count} companies outside Gateway and Muse`;
@@ -35,7 +52,7 @@ export function reviewIssueText(issue: Issue): string {
     return `${label} needs at least ${count} ${floor.field === "companies" ? "companies" : "models"}`;
   }
   switch (issue.message) {
-    case "Duplicate review model": return "Already in this list";
+    case "Duplicate review model": return `Already in ${label}`;
     case "Choose a pinned Claude model": return "Choose a versioned Claude model";
     case "Put Gemini effort in the effort field": return "Choose Gemini effort separately";
     case "Review model and effort must fit a 64-character seat ID": return "Shorten the model name";

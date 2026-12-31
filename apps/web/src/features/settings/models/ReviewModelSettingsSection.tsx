@@ -4,72 +4,75 @@ import type { MachineFeed } from "../../../shared/fleet/model.ts";
 import { Button } from "../../../shared/ui/button.tsx";
 import { NOT_OFFERED_LABEL } from "./model.ts";
 import {
-  REVIEW_LISTS, REVIEW_PROVIDERS, REVIEW_PROVIDER_LABELS, appendRow, defaultReviewRow, isReviewRowNotOffered,
+  REVIEW_LISTS, REVIEW_PROVIDERS, REVIEW_PROVIDER_LABELS, appendRow, chooseReviewProvider, isReviewRowNotOffered, type parseReview,
   replaceRow, reviewEffortChoices, reviewModelChoices, withoutRow, type ReviewListKey, type ReviewNotOffered, type ReviewRow,
 } from "./reviewModel.ts";
 import { createHttpReviewTransport, createReviewController } from "./reviewSaveController.ts";
 
 const controlClass = "min-h-11 pointer-coarse:min-h-[44px] min-w-0 border border-border-strong bg-bg px-2.5 py-1.5 text-step--1 text-ink outline-accent aria-disabled:opacity-60";
 
-function ActionButton({ label, ariaLabel, disabled, busy, onClick }: Readonly<{
-  label: string; ariaLabel?: string; disabled?: boolean; busy?: boolean; onClick: () => void;
+function ActionButton({ label, ariaLabel, busy, onClick }: Readonly<{
+  label: string; ariaLabel?: string; busy: boolean; onClick: () => void;
 }>): React.JSX.Element {
-  return (
-    <Button type="button" variant="outline" size="sm" className="min-h-11 min-w-11 px-2.5 aria-disabled:opacity-60"
-      aria-label={ariaLabel} aria-disabled={busy === true ? true : undefined} disabled={disabled} onClick={() => { if (!busy) onClick(); }}>{label}</Button>);
+  return <Button type="button" variant="outline" size="sm" className="min-h-11 min-w-11 px-2.5"
+    aria-label={ariaLabel} disabled={busy} onClick={onClick}>{label}</Button>;
 }
 
-type EditFn = (next: ReviewModelSettings) => void;
-
-function adjustedEffort(provider: ReviewModelProvider, model: string, effort: string, feeds: readonly MachineFeed[]): string {
+type EditFn = (next: ReviewModelSettings, parsed?: ReturnType<typeof parseReview>) => void;
+function preferredEffort(provider: ReviewModelProvider, model: string, effort: string, feeds: readonly MachineFeed[]): string {
   const choices = reviewEffortChoices(provider, model, feeds);
-  return choices.some((entry) => entry === effort) ? effort : (choices[0] ?? effort);
+  return choices.includes(effort) ? effort : choices[0] ?? effort;
+}
+function ModelInput({ label, provider, model, busy, commit }: Readonly<{
+  label: string; provider: ReviewModelProvider; model: string; busy: boolean; commit: (model: string) => void;
+}>): React.JSX.Element {
+  return <input key={`${provider}:${model}`} aria-label={label} className={`${controlClass} min-w-[10rem] flex-1 font-mono`} list={`review-model-options-${provider}`}
+    defaultValue={model} readOnly={busy} spellCheck={false}
+    onBlur={(event) => { if (!busy && globalThis.document.hasFocus()) commit(event.currentTarget.value.trim()); }}
+    onKeyDown={(event) => {
+      if (!busy && event.key === "Enter") { event.preventDefault(); commit(event.currentTarget.value.trim()); }
+      if (event.key === "Escape") event.currentTarget.value = model;
+    }} />;
 }
 
-function ReviewRowControl({ listLabel, list, index, row, document, feeds, serverNotOffered, busy, onEdit }: Readonly<{
+function ReviewRowControl({ listLabel, list, index, row, document, feeds, serverNotOffered, busy, onEdit, warn }: Readonly<{
   listLabel: string; list: ReviewListKey; index: number; row: ReviewRow; document: ReviewModelSettings;
-  feeds: readonly MachineFeed[]; serverNotOffered: readonly ReviewNotOffered[]; busy: boolean; onEdit: EditFn;
+  feeds: readonly MachineFeed[]; serverNotOffered: readonly ReviewNotOffered[]; busy: boolean; onEdit: EditFn; warn: (message: string) => void;
 }>): React.JSX.Element {
-  const identity = `${row.provider}\0${row.model}\0${row.effort}`;
-  const [draftModel, setDraftModel] = useState(row.model); const [lastIdentity, setLastIdentity] = useState(identity);
-  if (identity !== lastIdentity) { setLastIdentity(identity); setDraftModel(row.model); }
-  const rowNumber = String(index + 1);
-  const effortChoices = reviewEffortChoices(row.provider, draftModel.trim() || row.model, feeds);
-  const notOffered = isReviewRowNotOffered({ ...row, model: draftModel.trim() || row.model }, feeds, serverNotOffered);
-  const commitModel = (): void => {
-    if (busy) return;
-    const trimmed = draftModel.trim();
-    if (trimmed === row.model) { setDraftModel(row.model); return; }
-    onEdit(replaceRow(document, list, index, { ...row, model: trimmed, effort: adjustedEffort(row.provider, trimmed, row.effort, feeds) }));
-  };
-  return (
-    <li className="grid gap-1.5 border-t border-border py-3">
+  const title = `${listLabel} row ${index + 1}`;
+  const effortChoices = reviewEffortChoices(row.provider, row.model, feeds);
+  const notOffered = isReviewRowNotOffered(row, feeds, serverNotOffered);
+  return <li className="grid gap-1.5 border-t border-border py-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="w-5 shrink-0 font-mono text-step--1 text-ink-3">{rowNumber}</span>
-        <select aria-label={`${listLabel} row ${rowNumber} provider`} className={`${controlClass} w-28 shrink-0`} value={row.provider} aria-disabled={busy || undefined}
-          onChange={(event) => { if (!busy) { const provider = event.currentTarget.value as ReviewModelProvider; onEdit(replaceRow(document, list, index, { ...defaultReviewRow(provider, list, document[list]), on: row.on })); } }}>
+        <span className="w-5 shrink-0 font-mono text-step--1 text-ink-3">{index + 1}</span>
+        <select aria-label={`${title} provider`} className={`${controlClass} w-28 shrink-0`} value={row.provider} aria-disabled={busy || undefined}
+          onChange={(event) => {
+            if (busy) return;
+            const provider = event.currentTarget.value as ReviewModelProvider;
+            const choice = chooseReviewProvider(document, list, index, provider, feeds);
+            if (choice === undefined) warn(`No available ${REVIEW_PROVIDER_LABELS[provider]} model for ${listLabel}`);
+            else onEdit(choice.next, choice.parsed);
+          }}>
           {REVIEW_PROVIDERS.map((provider) => <option key={provider} value={provider}>{REVIEW_PROVIDER_LABELS[provider]}</option>)}
         </select>
-        <input aria-label={`${listLabel} row ${rowNumber} model`} className={`${controlClass} min-w-[10rem] flex-1 font-mono`} list={`review-model-options-${row.provider}`}
-          value={draftModel} readOnly={busy} aria-disabled={busy || undefined} spellCheck={false}
-          onChange={(event) => { if (!busy) setDraftModel(event.currentTarget.value); }} onBlur={() => { if (globalThis.document.hasFocus()) commitModel(); }}
-          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commitModel(); } else if (event.key === "Escape") setDraftModel(row.model); }} />
-        <select aria-label={`${listLabel} row ${rowNumber} effort`} className={`${controlClass} w-28 shrink-0`} value={row.effort} aria-disabled={busy || undefined} disabled={effortChoices.length === 0}
-          onChange={(event) => { if (!busy) onEdit(replaceRow(document, list, index, { ...row, model: draftModel.trim() || row.model, effort: event.currentTarget.value })); }}>
+        <ModelInput label={`${title} model`} provider={row.provider} model={row.model} busy={busy} commit={(model) => {
+          if (model !== row.model) onEdit(replaceRow(document, list, index, { ...row, model,
+            effort: preferredEffort(row.provider, model, row.effort, feeds) }));
+        }} />
+        <select aria-label={`${title} effort`} className={`${controlClass} w-28 shrink-0`} value={row.effort} aria-disabled={busy || undefined} disabled={effortChoices.length === 0}
+          onChange={(event) => { if (!busy) onEdit(replaceRow(document, list, index, { ...row, effort: event.currentTarget.value })); }}>
           {effortChoices.some((effort) => effort === row.effort) ? null : <option value={row.effort} disabled>{row.effort}</option>}
           {effortChoices.map((effort) => <option key={effort} value={effort}>{effort}</option>)}
         </select>
         <label className="inline-flex min-h-11 pointer-coarse:min-h-[44px] cursor-pointer items-center gap-2 text-step--1 text-ink has-[:disabled]:opacity-60 has-[[aria-disabled=true]]:opacity-60">
-          <input type="checkbox" role="switch" aria-label={`${listLabel} row ${rowNumber} on`} checked={row.on} aria-disabled={busy || undefined}
+          <input type="checkbox" role="switch" aria-label={`${title} on`} checked={row.on} aria-disabled={busy || undefined}
             onChange={() => { if (!busy) onEdit(replaceRow(document, list, index, { ...row, on: !row.on })); }} /><span>On</span>
         </label>
-        <ActionButton label="Remove" ariaLabel={`Remove ${listLabel} row ${rowNumber}`} busy={busy} onClick={() => { if (!busy) onEdit(withoutRow(document, list, index)); }} />
+        <ActionButton label="Remove" ariaLabel={`Remove ${title}`} busy={busy} onClick={() => onEdit(withoutRow(document, list, index))} />
       </div>
       {notOffered ? <p className="m-0 pl-0 text-step--1 text-caution sm:pl-7">{NOT_OFFERED_LABEL}</p> : null}
-    </li>
-  );
+    </li>;
 }
-
 
 function AddRowForm({ listLabel, list, document, feeds, busy, onEdit, onCancel }: Readonly<{
   listLabel: string; list: ReviewListKey; document: ReviewModelSettings; feeds: readonly MachineFeed[]; busy: boolean; onEdit: EditFn; onCancel: () => void;
@@ -82,8 +85,7 @@ function AddRowForm({ listLabel, list, document, feeds, busy, onEdit, onCancel }
   const submit = (event: FormEvent<HTMLFormElement>): void => { event.preventDefault();
     if (!busy && model.trim() !== "" && effectiveEffort !== "") {
       onEdit(appendRow(document, list, { provider, model: model.trim(), effort: effectiveEffort, on: true })); onCancel(); } };
-  return (
-    <form onSubmit={submit} className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+  return <form onSubmit={submit} className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
       <select aria-label={`New ${listLabel} provider`} className={`${controlClass} w-28 shrink-0`} value={provider} aria-disabled={busy || undefined}
         onChange={(event) => { if (!busy) setProvider(event.currentTarget.value as ReviewModelProvider); }}>
         {REVIEW_PROVIDERS.map((entry) => <option key={entry} value={entry}>{REVIEW_PROVIDER_LABELS[entry]}</option>)}
@@ -95,45 +97,30 @@ function AddRowForm({ listLabel, list, document, feeds, busy, onEdit, onCancel }
         onChange={(event) => { if (!busy) setEffort(event.currentTarget.value); }}>
         {effortChoices.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
       </select>
-      <div className="flex items-center gap-2">
-        <Button type="submit" size="sm" className="min-h-11 min-w-11 px-2.5 aria-disabled:opacity-60" aria-disabled={busy || undefined} disabled={model.trim() === "" || effectiveEffort === ""}>Add</Button>
-        <ActionButton label="Cancel" busy={busy} onClick={onCancel} />
-      </div>
-    </form>
-  );
+      <Button type="submit" size="sm" className="min-h-11 min-w-11 px-2.5 aria-disabled:opacity-60" aria-disabled={busy || undefined} disabled={model.trim() === "" || effectiveEffort === ""}>Add</Button>
+      <ActionButton label="Cancel" busy={busy} onClick={onCancel} />
+    </form>;
 }
 
 function ConventionsControl({ document, feeds, serverNotOffered, busy, onEdit }: Readonly<{
   document: ReviewModelSettings; feeds: readonly MachineFeed[]; serverNotOffered: readonly ReviewNotOffered[]; busy: boolean; onEdit: EditFn;
 }>): React.JSX.Element {
   const current = document.conventions;
-  const [draftModel, setDraftModel] = useState(current.model); const [lastModel, setLastModel] = useState(current.model);
-  if (current.model !== lastModel) { setLastModel(current.model); setDraftModel(current.model); }
-  const effortChoices = reviewEffortChoices("claude", draftModel.trim() || current.model, feeds);
-  const commitModel = (): void => {
-    if (busy) return;
-    const trimmed = draftModel.trim();
-    if (trimmed === current.model) { setDraftModel(current.model); return; }
-    onEdit({ ...document, conventions: { model: trimmed, effort: adjustedEffort("claude", trimmed, current.effort, feeds) } });
-  };
-  return (
-    <section aria-label="Conventions" className="grid gap-2 border-t border-border pt-4">
+  const effortChoices = reviewEffortChoices("claude", current.model, feeds);
+  return <section aria-label="Conventions" className="grid gap-2 border-t border-border pt-4">
       <h3 className="m-0 text-step-0 font-semibold text-ink">Conventions</h3>
-      <p className="m-0 text-step--1 text-ink-2">One Claude model and effort for document conventions.</p>
       <div className="flex flex-wrap items-center gap-2">
-        <input aria-label="Conventions model" className={`${controlClass} min-w-[10rem] flex-1 font-mono`} list="review-model-options-claude"
-          value={draftModel} readOnly={busy} aria-disabled={busy || undefined} spellCheck={false}
-          onChange={(event) => { if (!busy) setDraftModel(event.currentTarget.value); }} onBlur={() => { if (globalThis.document.hasFocus()) commitModel(); }}
-          onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); commitModel(); } else if (event.key === "Escape") setDraftModel(current.model); }} />
+        <ModelInput label="Conventions model" provider="claude" model={current.model} busy={busy} commit={(model) => {
+          if (model !== current.model) onEdit({ ...document, conventions: { model, effort: preferredEffort("claude", model, current.effort, feeds) } });
+        }} />
         <select aria-label="Conventions effort" className={`${controlClass} w-28 shrink-0`} value={current.effort} aria-disabled={busy || undefined} disabled={effortChoices.length === 0}
-          onChange={(event) => { if (!busy) onEdit({ ...document, conventions: { model: draftModel.trim() || current.model, effort: event.currentTarget.value } }); }}>
+          onChange={(event) => { if (!busy) onEdit({ ...document, conventions: { model: current.model, effort: event.currentTarget.value } }); }}>
           {effortChoices.some((effort) => effort === current.effort) ? null : <option value={current.effort} disabled>{current.effort}</option>}
           {effortChoices.map((effort) => <option key={effort} value={effort}>{effort}</option>)}
         </select>
       </div>
       {isReviewRowNotOffered({ ...current, provider: "claude", on: true }, feeds, serverNotOffered) ? <p className="m-0 text-step--1 text-caution">{NOT_OFFERED_LABEL}</p> : null}
-    </section>
-  );
+    </section>;
 }
 
 export function ReviewModelSettingsSection({ accessToken, feeds }: Readonly<{
@@ -141,16 +128,13 @@ export function ReviewModelSettingsSection({ accessToken, feeds }: Readonly<{
 }>): React.JSX.Element {
   const controller = useMemo(() => createReviewController(createHttpReviewTransport(accessToken)), [accessToken]);
   const state = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
-  useEffect(() => { void controller.load(); }, [controller]);
   useEffect(() => { const onFocus = (): void => { void controller.load(); };
+    onFocus();
     window.addEventListener("focus", onFocus); return () => window.removeEventListener("focus", onFocus); }, [controller]);
   const [addingList, setAddingList] = useState<ReviewListKey | undefined>(undefined);
-  const displayed = state.displayed;
-  const busy = state.saving;
+  const { displayed, saving: busy } = state;
   const statusText = state.phase === "loading" ? "Loading review model settings" : state.notice;
-  const onEdit: EditFn = (next) => controller.edit(next);
-  return (
-    <section aria-busy={busy || state.phase === "loading"} className="grid grid-cols-[minmax(0,1fr)] gap-5 border border-border-strong p-5 sm:p-7" aria-labelledby="review-models-heading">
+  return <section aria-busy={busy || state.phase === "loading"} className="grid grid-cols-[minmax(0,1fr)] gap-5 border border-border-strong p-5 sm:p-7" aria-labelledby="review-models-heading">
       <div className="sticky top-0 z-10 grid gap-2 border-b border-border bg-bg py-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="review-models-heading" className="m-0 text-step-1 font-semibold">Review models</h2>
@@ -162,27 +146,26 @@ export function ReviewModelSettingsSection({ accessToken, feeds }: Readonly<{
         </div>
         <p className="m-0 text-step--1 text-ink-2">Models that review changes and check approaches. Changes save at once.</p>
         {statusText === undefined ? null : <p className={`m-0 text-step--1 ${state.phase === "unreadable" ? "text-caution" : "text-ink-2"}`} role="status">{statusText}</p>}
+        {state.issues.length > 0 ? <ul role="alert" className="m-0 text-step--1 text-caution">{state.issues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
       </div>
-      {state.phase === "unreadable" ? <div><ActionButton label="Try again" busy={busy} onClick={() => { void controller.load(); }} /></div> : null}
+      {state.phase === "unreadable" ? <ActionButton label="Try again" busy={busy} onClick={() => { void controller.load(); }} /> : null}
       {state.phase === "ready" && displayed !== null ? (
         <>
           {REVIEW_PROVIDERS.map((provider) => (
             <datalist key={provider} id={`review-model-options-${provider}`}>{reviewModelChoices(provider, displayed, feeds).map((name) => <option key={name} value={name} />)}</datalist>))}
-          {state.issues.length > 0 ? <ul role="alert" className="m-0 text-step--1 text-caution">{state.issues.map((issue) => <li key={issue}>{issue}</li>)}</ul> : null}
           {REVIEW_LISTS.map(({ key, label }) => (
               <section key={key} aria-label={label} className="grid gap-2">
                 <h3 className="m-0 text-step-0 font-semibold text-ink">{label}</h3>
                 <ol className="m-0 grid list-none p-0">{displayed[key].map((row, index) => (
                   <ReviewRowControl key={`${key}:${String(index)}`} listLabel={label} list={key} index={index} row={row} document={displayed}
-                    feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onEdit={onEdit} />))}</ol>
+                    feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onEdit={controller.edit} warn={controller.warn} />))}</ol>
                 {addingList === key
-                  ? <AddRowForm listLabel={label} list={key} document={displayed} feeds={feeds} busy={busy} onEdit={onEdit} onCancel={() => setAddingList(undefined)} />
-                  : <div><ActionButton label="Add row" busy={busy} onClick={() => setAddingList(key)} /></div>}
+                  ? <AddRowForm listLabel={label} list={key} document={displayed} feeds={feeds} busy={busy} onEdit={controller.edit} onCancel={() => setAddingList(undefined)} />
+                  : <ActionButton label="Add row" busy={busy} onClick={() => setAddingList(key)} />}
               </section>
           ))}
-          <ConventionsControl document={displayed} feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onEdit={onEdit} />
+          <ConventionsControl document={displayed} feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onEdit={controller.edit} />
         </>
       ) : null}
-    </section>
-  );
+    </section>;
 }
