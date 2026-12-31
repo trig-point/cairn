@@ -61,6 +61,10 @@ function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAsser
     const definition = readAppDefinition(store, credential.appId);
     if (definition === null) return appError(response, "invalid_api_key");
     if (conversation) return conversations(request, response, { path, query }, store, definition, credential.keyId, accessExpiresAt);
+    return serveCorpus(request, response, path, query, method, store, definition, credential.keyId);
+  }
+  async function serveCorpus(request: IncomingMessage, response: ServerResponse, path: string, query: string, method: string | undefined,
+    store: Store, definition: NonNullable<ReturnType<typeof readAppDefinition>>, keyId: string) {
     const { appId, limits, corpusGrants } = definition;
     const maxBodyBytes = Math.min(limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes);
     if (path === capabilitiesPath) {
@@ -83,7 +87,7 @@ function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAsser
     const snapshot = sections();
     if (snapshot.length === 0) return appError(response, "not_found");
     const result = await readSections(snapshot, canonicalNodeId, read, scope => readCorpusSection(appId, scope, read));
-    if (store.getKey(credential.keyId)?.revokedAt !== null) return appError(response, "invalid_api_key");
+    if (store.getKey(keyId)?.revokedAt !== null) return appError(response, "invalid_api_key");
     if (JSON.stringify(readAppDefinition(store, appId)) !== JSON.stringify(definition) ||
         JSON.stringify(sections()) !== JSON.stringify(snapshot)) return appError(response, "not_found");
     return typeof result === "string" ? appError(response, result) : appReply(response, 200, result);

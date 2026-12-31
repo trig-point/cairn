@@ -35,8 +35,7 @@ async function fixture(context: TestContext) {
   const now = new Date(), at = now.toISOString(), reports: string[] = [];
   const seed = (appId: string, maxConcurrentTurns = definition.limits.maxConcurrentTurns) => {
     assert.ok(store.addDefinition({ appId, definitionVersion: definition.definitionVersion, definitionJson: JSON.stringify({ ...definition, appId, limits: { ...definition.limits, maxConcurrentTurns } }), createdAt: at, updatedAt: at }));
-    const credential = mintAppKey(store, appId, "test", now);
-    assert.ok(credential);
+    const credential = mintAppKey(store, appId, "test", now); assert.ok(credential);
     return { authorization: `Bearer ${credential.key}` };
   };
   const key = seed(definition.appId), otherKey = seed("another-app", 2), thirdKey = seed("third-app");
@@ -46,8 +45,7 @@ async function fixture(context: TestContext) {
     transportFactory: memory.transportFactory,
   });
   const authority = new MachineAuthorityRegistry({ sendOnControlLeg: (nodeId, frame) => uplink.sendOnControlLeg(nodeId, frame) });
-  uplink.useAuthority(authority);
-  authority.bindDispatcher(uplink.actionDispatcher as unknown as AuthorityDispatcherPort);
+  uplink.useAuthority(authority); authority.bindDispatcher(uplink.actionDispatcher as unknown as AuthorityDispatcherPort);
   const relay = createAppAgentRelay(store, uplink, undefined, TEST_HANG_CEILING_MILLISECONDS, error => assert.fail(String(error)));
   const startPayloads: Array<{ conversationId: string; turnId: string; workerGeneration: number; contextNote?: string | undefined }> = [];
   const accepted = new Map<string, string>();
@@ -59,9 +57,7 @@ async function fixture(context: TestContext) {
   };
   const connect = (appAgent: boolean) => {
     peer?.close(1000, "replace fixture peer");
-    const socket = memory.dialRawLeg(worker.secret);
-    assert.ok(socket);
-    peer = socket;
+    const socket = memory.dialRawLeg(worker.secret); assert.ok(socket); peer = socket;
     socket.onMessage(text => {
       const frame = parseSidecarFrame(text);
       const send = (body: object) => socket.send(JSON.stringify(body));
@@ -128,7 +124,6 @@ await withSharedPowerShell(async () => {
     assert.deepEqual(await flags(mounted), activeFlags);
     assert.deepEqual(schemas.conversationList.parse(await (await mounted(base)).json()).conversations, []);
   });
-
   await test("turns pin definitions and enforce idempotency and worker and turn quotas", async context => {
     const world = await fixture(context), call = await world.start(true, { workers: 2, hourlyTurns: 2, dailyTurns: 3 });
     world.connect(true);
@@ -171,8 +166,7 @@ await withSharedPowerShell(async () => {
     const stream = async (path: string, headers: Record<string, string> = {}) => {
       const response = await call(path + "?stream=1", undefined, headers);
       assert.equal(response.status, 200); assert.equal(response.headers.get("content-type"), "text/event-stream");
-      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
-      context.after(() => reader.cancel());
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader(); context.after(() => reader.cancel());
       let buffer = "";
       return async () => {
         while (!buffer.includes("\n\n")) {
@@ -189,12 +183,11 @@ await withSharedPowerShell(async () => {
     const otherFrame = await stream(other + "/events", world.otherKey);
     await expectError(await call(third + "/events?stream=1", undefined, world.thirdKey), 429, "rate_limited");
     await expectError(await call(eventPath, undefined, { accept: "text/event-stream", authorization: "Bearer invalid", "last-event-id": "1" }), 401, "invalid_api_key");
-    world.tick();
-    assert.equal(await otherFrame(), ": heartbeat"); assert.equal(await frame(), ": heartbeat");
+    world.tick(); assert.equal(await otherFrame(), ": heartbeat"); assert.equal(await frame(), ": heartbeat");
     for (const delta of [APP_KEY_PREFIX, "abc"]) world.emit({ type: "text_delta", delta, turnId });
     world.emit({ type: "turn_done", turnId, reason: "completed" });
-    const { events } = schemas.eventsResponse.parse(await (await call(eventPath + "?afterEventId=2")).json());
-    assert.equal(events.length, 2); assert.deepEqual(events[0]?.event, { type: "text_delta", turnId, delta: "[REDACTED]" });
+    const { events } = schemas.eventsResponse.parse(await (await call(eventPath + "?afterEventId=2")).json()); assert.equal(events.length, 2);
+    assert.deepEqual(events[0]?.event, { type: "text_delta", turnId, delta: "[REDACTED]" });
     for (const event of events) {
       const [id, type, data] = (await frame()).split("\n");
       assert.deepEqual([id, type], [`id: ${event.eventId}`, `event: ${event.event.type}`]);
@@ -205,7 +198,6 @@ await withSharedPowerShell(async () => {
     await expectError(await call(eventPath + "?afterEventId=1"), 410, "cursor_expired");
     await expectError(await call(eventPath + "?afterEventId=-1"), 400, "validation_failed");
   });
-
   await test("app callbacks require both IDs and body limits and forward connector outcomes", async context => {
     const world = await fixture(context), call = await world.start(true);
     await expectError(await call(base, {}), 503, "worker_node_offline");
