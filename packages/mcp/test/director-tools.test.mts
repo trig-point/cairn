@@ -330,6 +330,18 @@ void test("an internal host error reading lifted stops says the host did not ans
 		{text: "[no-answer] The host did not answer the request.", isError: true});
 });
 
+void test("machines_read returns a bare JSON array with the host's webAddress", async context => {
+	const machines = [
+		{name: "member", connected: true, disk: "Not read"},
+		{name: "host", connected: true, disk: "Not read", webAddress: false},
+	];
+	const sidecar = await host(context, () => result({kind: "machines", machines}));
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "machines_read", arguments: {}});
+	assert.equal(answer.isError, false);
+	assert.deepEqual(JSON.parse(answer.text), machines);
+});
+
 void test("a machines or paid-key read that fails says nothing about a change", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
@@ -936,6 +948,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		assert.equal(tools.find(tool => tool.name === "director_agent_stop")?.annotations?.destructiveHint, stopVisible ? true : undefined);
 		assert.equal(registrar.describe().split(". Hidden: ")[1]?.includes("director_agent_stop"), !stopVisible, String(kind));
 		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /Omit number to read the repository's kept openPullRequests/u);
+		if (kind === "director") assert.match(tools.find(tool => tool.name === "machines_read")?.description ?? "", /false when no public HTTPS browser origin is resolved/u);
 	}
 });
 

@@ -22,7 +22,7 @@ export type {
   ServiceTarget,
   VerifiedAntigravityPaths,
 } from "./service.ts";
-export { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, type MoveEntry, type MoveReference, type RecordCopies, type RecordCopy, type RoleMoveParts } from "./move-record.ts";
+export { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey, roleMoveSteps, withMoveRecordSave, type MoveEntry, type MoveReference, type RecordCopies, type RecordCopy, type RoleMoveParts } from "./move-record.ts";
 export {
   isRoleMoveServiceDefinition, resolveRoleMoveLockPath, ROLE_MOVE_INTERVAL_SECONDS, ROLE_MOVE_SERVICE_NAME,
   roleMoveServiceSpec, roleMoveServiceTarget, type RoleMoveServiceOptions,

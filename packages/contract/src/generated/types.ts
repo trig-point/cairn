@@ -2463,6 +2463,7 @@ export type TrackedWorkDirectorResultMessage = {
       build?: string | undefined;
       update?: string | undefined;
       disk: string;
+      webAddress?: boolean | undefined;
     }>;
   } | {
     kind: "error";

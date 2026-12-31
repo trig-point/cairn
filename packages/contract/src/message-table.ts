@@ -2730,7 +2730,7 @@ export const wireMessageTable = {
           } } },
           machines: { machines: { kind: "array", items: { kind: "object", fields: {
             name: nonEmptyStringField, nodeId: { ...nonEmptyStringField, optional: true }, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
-            update: { ...nonEmptyStringField, optional: true }, disk: nonEmptyStringField,
+            update: { ...nonEmptyStringField, optional: true }, disk: nonEmptyStringField, webAddress: { kind: "boolean", optional: true },
           } } } },
           error: {
             code: { kind: "enum", values: [

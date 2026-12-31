@@ -6281,6 +6281,23 @@ void test("a member install on the machine the gateways left goes through and ca
   } finally { await fixture.close(); }
 });
 
+void test("gateway stop during an open move is busy under the install lock and never restarts after a failed stop", async (context) => {
+  const gateway = await stoppable(context);
+  await recordOpenMove(HELD_MOVE, gateway.context.environment);
+  const held = await tryTakeRunLock(gateway.paths.lockPath);
+  assert.equal(held.kind, "held");
+  try {
+    assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1);
+    assert.ok(gateway.output.includes("Model gateway is busy."));
+    assert.deepEqual(gatewayStops(gateway), []);
+  } finally { held.lock.release(); }
+  gateway.adapter.endings.set("codex-lb", { exitCode: 143 });
+  assert.equal(await runModelGatewayStopCommand(["stop", "--yes"], gateway.context), 1);
+  assert.deepEqual(gatewayStops(gateway), [ALL_GATEWAYS]);
+  assert.deepEqual(upNow(gateway), []);
+  assert.equal(gateway.adapter.calls.some(({ argumentsList }) => argumentsList[1] === "start"), false);
+});
+
 void test("gateway stop during a move leaves a server that is still closing unnamed and says to run stop again", async (t) => {
   const gateway = await stoppable(t);
   gateway.stopTakes(600_000);

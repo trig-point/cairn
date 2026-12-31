@@ -26,6 +26,7 @@ import { SecretValue } from "@cairn/contract/config";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, openLocalPage, VALID_TOKEN, localPageCredentials } from "./helpers.mts";
+import { DIRECTOR_INBOX_SUFFIX } from "@cairn/contract/host-state-list";
 import { HOST_MOVE_FILE_NAME } from "@cairn/contract/host-move";
 import { MOVE_VIEW_API_PATH } from "@cairn/contract/host-move-view";
 import { roleFaultSender } from "@cairn/connector";
@@ -318,6 +319,22 @@ for (const [label, crews] of [["absent", undefined], ["empty", []]] as const) {
     });
   });
 }
+
+void test("host startup verifies the inbox before any message arrives", async () => {
+  await withFleetWorld(async world => {
+    const config = fleetConfig({ uplinkPort: 0, statePath: world.statePath, machines: [],
+      daemonSocketUrl: world.daemonSocketUrl, withConnector: false, withFleetUplink: true });
+    const path = world.statePath + DIRECTOR_INBOX_SUFFIX;
+    const composed = await composeSidecar(world, config);
+    try { assert.equal((await readFile(path)).subarray(0, 15).toString(), "SQLite format 3"); } finally { await composed.close(); }
+    await writeFile(path, "not a database");
+    const restarted = await composeSidecar(world, config, { onDiagnostic: error => world.diagnostics.push(error) });
+    try {
+      assert.ok(world.diagnostics.some(error => /not a database/u.test(String(error))));
+      assert.equal(await readFile(path, "utf8"), "not a database");
+    } finally { await restarted.close(); }
+  });
+});
 
 async function settle(milliseconds: number): Promise<void> {
   await new Promise((resolveSettle) => setTimeout(resolveSettle, milliseconds));

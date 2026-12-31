@@ -187,7 +187,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
     closeInbox: () => inbox.close(),
     postMessage: (message: DirectorInboxMessage) => inbox.postMessage(message),
     postResetNotice: (key: string, text: string, confirmation?: boolean) => inbox.postResetNotice(key, host, text, confirmation),
-    findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false) => inbox.findMessage(id, sender, text, question),
+    findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false, identity?: DirectorInboxMessage["identity"]) => inbox.findMessage(id, sender, text, question, identity),
     openEntries: () => inbox.openEntries(director) };
 }
 
@@ -678,11 +678,16 @@ void test("a stored message is one unread entry with its text and sender, also w
   assert.deepEqual(postMessage({ ...sent, text: "another" }), { kind: "error", code: "conflict", detail: "Entry ID already used" });
   assert.deepEqual([findMessage(sent.id, sent.sender, sent.text), findMessage(sent.id, sent.sender, "another"), findMessage("unknown", sent.sender, sent.text)],
     ["same", "differs", undefined]);
-  const question = { ...message("Answer needed.\nCan you check?"), question: true };
+  const identity = { senderKey: "pane-key", written: "--parent" };
+  const question = { ...message("Answer needed.\nCan you check?"), question: true, identity };
   assert.equal(postMessage(question).kind, "entry");
   reopen();
   assert.equal(findMessage(question.id, question.sender, question.text, true), "same");
   assert.equal(findMessage(question.id, question.sender, question.text), "differs");
+  await request({ action: "ack", id: question.id }, "entry", member);
+  assert.equal(findMessage(question.id, question.sender, question.text, true, identity), "same");
+  assert.equal(findMessage(sent.id, sent.sender, sent.text, false, identity), "same");
+  assert.equal(findMessage(sent.id, sent.sender, sent.text, false, { ...identity, written: "other" }), "differs");
 });
 
 void test("a message over the limit, or too large once quoted, is refused with its own words and blocks no reading", { timeout }, async context => {

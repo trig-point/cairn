@@ -1,13 +1,13 @@
-import { machineUpdateLine, type MachineUpdateRun } from "@cairn/contract";
+import { machineUpdateLine, type MachineUpdateRun, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { RELEASE_BUILD_NOT_REPORTED } from "@cairn/contract/fleet";
 import type { AttributedAgentFeedStatusMessage } from "./feed/types.ts";
 import { diskLine, type DiskRow } from "./fleet-disks.ts";
 
-export type DirectorMachine = Readonly<{ name: string; nodeId?: string; connected: boolean; build?: string; update?: string; disk: string }>;
+export type DirectorMachine = Extract<TrackedWorkDirectorResultMessage["result"], { kind: "machines" }>["machines"][number];
 
 /** The fleet as the page is sent it: the same feed statuses and update runs. */
 export function directorMachines(statuses: readonly AttributedAgentFeedStatusMessage[], runs: readonly MachineUpdateRun[] | undefined,
-  savedBuild: (nodeId: string) => string | undefined, disks: readonly DiskRow[]): DirectorMachine[] | undefined {
+  savedBuild: (nodeId: string) => string | undefined, disks: readonly DiskRow[], host: Readonly<{ nodeId: string; webAddress: boolean }>): DirectorMachine[] | undefined {
   if (runs === undefined) return undefined;
   const nameOf = ({ nodeId, message }: AttributedAgentFeedStatusMessage): string => message.machineName ?? nodeId;
   const names = statuses.map(nameOf);
@@ -21,6 +21,7 @@ export function directorMachines(statuses: readonly AttributedAgentFeedStatusMes
     const update = machineUpdateLine(message, runs.find(run => run.nodeId === nodeId));
     return {
       name,
+      ...(nodeId === host.nodeId ? { webAddress: host.webAddress } : {}),
       ...(names.indexOf(name) === names.lastIndexOf(name) ? {} : { nodeId }),
       connected: message.status === "feed-available",
       ...(build === undefined ? {} : { build }),
