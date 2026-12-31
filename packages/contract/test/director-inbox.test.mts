@@ -67,7 +67,7 @@ void test("agent inbox validates page entries and per-ID acknowledgement results
   const parse = (result: unknown) => parseServerMessage({ ...reply, type: "agent.inbox.result", result });
   const message = { id, seq: 1, recipientRef: director, box: "lanes", priority: "normal", text: "Report", postedAt,
     readAt: postedAt, ackedAt: null, wakeProblem: null, kind: "message", source: "agent", senderRef: sender,
-    senderName: "Writer", senderMachine: "member", question: false };
+    senderName: "Writer", senderMachine: sender.node, question: false };
   const page = { kind: "entries", entries: [message], hasMore: true, nextCursor: "next" };
   assert.deepEqual(parse(page), { ...reply, type: "agent.inbox.result", result: page });
   assert.throws(() => parse({ ...page, entries: [{ ...message, seq: 0 }] }), /seq/);
