@@ -258,7 +258,7 @@ async function assertSetupPermit(permit: string | undefined, path: string, clock
   }
   assert.match(permit, /^[\w-]{43}$/u);
   const stored = await readFile(path, "utf8");
-  assert.deepEqual(JSON.parse(stored).setup, { expiresAt: clock + PERSON_CHECK_SETUP_MS, hash: createHash("sha256").update(permit).digest("base64url") });
+  assert.deepEqual((JSON.parse(stored) as { setup: unknown }).setup, { expiresAt: clock + PERSON_CHECK_SETUP_MS, hash: createHash("sha256").update(permit).digest("base64url") });
   assert.equal(stored.includes(permit), false);
 }
 
