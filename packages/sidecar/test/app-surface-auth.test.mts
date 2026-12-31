@@ -3,12 +3,13 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { withSharedPowerShell } from "@cairn/host-service";
 import { appUserIdHeader, carriesSecret, createAppAuth, createStreamSecretRedactor, mintAppKey } from "../src/app-surface/auth.ts";
 import { openAppSurfaceStore } from "../src/app-surface/store.ts";
 
-void test("app credentials share an app budget while revocation stays scoped and durable", async (context) => {
+void test("app credentials share an app budget while revocation stays scoped and durable", (context) => withSharedPowerShell(async () => {
   const directory = await mkdtemp(join(tmpdir(), "app-auth-"));
-  const state = join(directory, "fleet");
+  const state = join(directory, "private", "fleet");
   let store = await openAppSurfaceStore(state);
   context.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
   const now = new Date("2026-12-30T12:00:00Z");
@@ -23,16 +24,23 @@ void test("app credentials share an app budget while revocation stays scoped and
   const client = (lastOctet: number) => ({
     socketIp: [127, 0, 0, 1].join("."), verifiedAppAccess: { connectingIp: [192, 0, 2, lastOctet].join(".") },
   });
-  const auth = createAppAuth(store, limits);
+  let reads = 0;
+  const auth = createAppAuth({ ...store, getKey: (id) => { reads += 1; return store.getKey(id); } }, limits);
   const invalid = { ok: false, status: 401, code: "invalid_api_key" };
   const header = `Bearer ${first.key}`;
-  assert.deepEqual(auth.verify(undefined, client(1), now), invalid);
-  assert.deepEqual(auth.verify(`Bearer ${expired.key}`, client(1), now), invalid);
   const forged = header.slice(0, -2) + (header.endsWith("AA") ? "BB" : "AA");
   assert.deepEqual(auth.verify(forged, client(1), now), invalid);
-  assert.deepEqual(auth.verify(header, client(1), now), invalid);
-  assert.deepEqual(auth.verify(header, client(2), now), { ok: true, appId, keyId: first.keyId });
-  assert.deepEqual(auth.verify(`Bearer ${second.key}`, client(2), now), { ok: false, status: 429, code: "rate_limited" });
+  assert.deepEqual(auth.verify(`Bearer ${second.key}`, client(1), now), invalid);
+  assert.equal(reads, 1);
+  assert.deepEqual(auth.verify(header, client(2), now), invalid);
+  for (let index = 0; index <= 4096; index += 1) {
+    auth.verify(forged.replace(first.keyId, index.toString(16).padStart(32, "0")), { socketIp: [10, 0, index >> 8, index & 255].join(".") }, now);
+  }
+  assert.deepEqual(auth.verify(`Bearer ${second.key}`, client(3), now), { ok: true, appId, keyId: second.keyId });
+  assert.deepEqual(auth.verify(`Bearer ${expired.key}`, client(4), now), invalid);
+  const fresh = new Date(now.getTime() + limits.failures.milliseconds);
+  assert.deepEqual(auth.verify(header, client(2), fresh), { ok: true, appId, keyId: first.keyId });
+  assert.deepEqual(auth.verify(`Bearer ${second.key}`, client(5), fresh), { ok: false, status: 429, code: "rate_limited" });
   assert.equal(store.revokeKey("other", first.keyId, at), false);
   assert.equal(store.revokeKey(appId, first.keyId, at), true);
   store.close();
@@ -42,7 +50,7 @@ void test("app credentials share an app budget while revocation stays scoped and
   assert.deepEqual(createAppAuth(store, limits).verify(header, client(2), now), invalid);
   assert.equal(appUserIdHeader("a!"), "a!");
   for (const header of [undefined, [], "", "has space", "ends\n", "a".repeat(129)]) assert.equal(appUserIdHeader(header), null);
-});
+}));
 
 void test("stream redaction covers every split in scoped and worker secrets and flushes plain text", () => {
   const prefix = ["hwapp", "v1", ""].join("_");

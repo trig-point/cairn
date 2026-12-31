@@ -2,7 +2,7 @@ import { lstatSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { APP_SURFACE_SQLITE_SUFFIX } from "@cairn/contract/host-state-list";
-import { inspectNativeFile, isPrivateNativeReading, securePrivateDirectory } from "@cairn/host-service";
+import { inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, securePrivateDirectory } from "@cairn/host-service";
 import { askTransaction as inTransaction } from "../ask-transaction.ts";
 import { openWalStore } from "../director-inbox.ts";
 import { carriesSecret, type AppKeyRecord, type DailyTurnCount } from "./auth.ts";
@@ -49,7 +49,6 @@ CREATE TABLE app_daily_usage (
   appId TEXT NOT NULL, utcDay TEXT NOT NULL, turnCount INTEGER NOT NULL CHECK (turnCount > 0), PRIMARY KEY (appId, utcDay)
 ) STRICT;
 PRAGMA user_version = 1;`;
-
 type Definition = {
   appId: string; definitionVersion: number; grantVersion: number; definitionJson: string; createdAt: string; updatedAt: string;
 };
@@ -68,24 +67,40 @@ type Tombstone = { conversationId: string; appId: string; workerNodeId: string; 
 type EventRow = { eventId: number; eventJson: string; createdAt: string };
 const owned = "appId = ? AND appUserId = ? AND conversationId = ? AND deletedAt IS NULL";
 
+function checkedJson(json: string, extraSecrets?: readonly string[], kind = "response") {
+  const values: unknown[] = [JSON.parse(json) as unknown];
+  for (const value of values) {
+    if (typeof value === "string" && carriesSecret(value, extraSecrets)) throw new Error(`App surface ${kind} contains a secret`);
+    if (value !== null && typeof value === "object") for (const [key, child] of Object.entries(value)) values.push(key, child);
+  }
+  if (carriesSecret(json, extraSecrets)) throw new Error(`App surface ${kind} contains a secret`);
+  return json;
+}
+
 export async function openAppSurfaceStore(statePath: string) {
   const path = resolve(statePath + APP_SURFACE_SQLITE_SUFFIX);
-  await securePrivateDirectory(dirname(path));
+  const directory = dirname(path);
+  await securePrivateDirectory(directory);
+  const privatePath = async (file: string, kind: "file" | "directory") => {
+    const stat = lstatSync(file, { bigint: true });
+    return (kind === "directory" ? stat.isDirectory() : stat.isFile() && stat.nlink === 1n) && (process.platform === "win32"
+      ? isPrivateNativeReading(await inspectNativeFile(file, kind), file, nativeHandleIdentity(stat))
+      : (process.getuid === undefined || stat.uid === BigInt(process.getuid())) && (stat.mode & 0o077n) === 0n);
+  };
+  if (!await privatePath(directory, "directory")) throw new Error("App surface SQLite directory must be private");
   for (const file of [path, path + "-wal", path + "-shm", path + "-journal"]) {
-    const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (stat === undefined) continue;
-    if (!stat.isFile() || stat.nlink !== 1 || (process.platform === "win32"
-      ? !isPrivateNativeReading(await inspectNativeFile(file, "file"), file)
-      : stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)) {
-      throw new Error("App surface SQLite files must be private");
-    }
+    if (lstatSync(file, { throwIfNoEntry: false }) && !await privatePath(file, "file")) throw new Error("App surface SQLite files must be private");
   }
   const db = openWalStore(path, "app surface", "");
   try {
+    db.exec("PRAGMA foreign_keys = ON");
+    if (!await privatePath(path, "file")) throw new Error("App surface SQLite file must be private");
     inTransaction(db, () => {
       const version = db.prepare("PRAGMA user_version").get()?.user_version;
       if (version === 0) db.exec(schema);
       else if (version !== 1) throw new Error("Unsupported app surface database version");
+      const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
+      if ([...schema.matchAll(/^CREATE TABLE (\w+)/gmu)].some(match => !tables.has(match[1]))) throw new Error("App surface database is missing tables");
     });
     return storeOperations(db);
   } catch (error) {
@@ -93,7 +108,6 @@ export async function openAppSurfaceStore(statePath: string) {
     throw error;
   }
 }
-
 function storeOperations(db: DatabaseSync) {
   const getConversation = (...owner: Owner) => (db.prepare(`SELECT * FROM conversations WHERE ${owned}`).get(...owner) as Conversation | undefined) ?? null;
   function purge(chat: Conversation, reason: PurgeReason, at: string) {
@@ -113,14 +127,19 @@ function storeOperations(db: DatabaseSync) {
     },
     listSections: () => db.prepare("SELECT * FROM corpus_sections ORDER BY sectionId").all() as Section[],
     deleteSection: (sectionId: string) => db.prepare("DELETE FROM corpus_sections WHERE sectionId = ?").run(sectionId).changes !== 0,
-    addDefinition(definition: Definition, narrowsGrants = false) {
-      inTransaction(db, () => {
+    addDefinition(definition: Definition, narrowsGrants = false, expectedDefinitionVersion?: number) {
+      return inTransaction(db, () => {
+        const current = db.prepare("SELECT definitionVersion, grantVersion FROM app_definitions WHERE appId = ? ORDER BY definitionVersion DESC LIMIT 1").get(definition.appId);
+        if ((expectedDefinitionVersion !== undefined && current?.definitionVersion !== expectedDefinitionVersion) ||
+            (current !== undefined && (definition.definitionVersion <= Number(current.definitionVersion) || definition.grantVersion < Number(current.grantVersion))) ||
+            (narrowsGrants && current?.grantVersion === definition.grantVersion)) return false;
         db.prepare("INSERT INTO app_definitions VALUES (?, ?, ?, ?, ?, ?)").run(
           definition.appId, definition.definitionVersion, definition.grantVersion, definition.definitionJson, definition.createdAt, definition.updatedAt);
-        if (!narrowsGrants) return;
+        if (!narrowsGrants) return true;
         const chats = db.prepare("SELECT * FROM conversations WHERE appId = ? AND grantVersion < ? AND deletedAt IS NULL").all(
           definition.appId, definition.grantVersion) as Conversation[];
         for (const chat of chats) purge(chat, "grant_narrowed", definition.updatedAt);
+        return true;
       });
     },
     listDefinitions: () => db.prepare("SELECT * FROM app_definitions ORDER BY appId, definitionVersion DESC, grantVersion DESC").all() as Definition[],
@@ -177,7 +196,7 @@ function storeOperations(db: DatabaseSync) {
     appendEvent(owner: Owner, eventJson: string, createdAt: string, extraSecrets?: readonly string[]) {
       return inTransaction(db, () => {
         if (getConversation(...owner) === null) return null;
-        if (carriesSecret(eventJson, extraSecrets)) throw new Error("App surface event contains a secret");
+        checkedJson(eventJson, extraSecrets, "event");
         const conversationId = owner[2];
         const sequence = db.prepare(`INSERT INTO event_sequences VALUES (?, 1) ON CONFLICT (conversationId)
           DO UPDATE SET lastEventId = lastEventId + 1 RETURNING lastEventId`).get(conversationId) as { lastEventId: number };
@@ -186,28 +205,26 @@ function storeOperations(db: DatabaseSync) {
       });
     },
     readEvents(owner: Owner, afterEventId: number) {
-      return inTransaction(db, () => {
-        if (getConversation(...owner) === null) return null;
-        const conversationId = owner[2];
-        const cursor = db.prepare("SELECT lastEventId FROM event_sequences WHERE conversationId = ?").get(conversationId);
-        if (afterEventId > 0 && cursor !== undefined && afterEventId <= Number(cursor.lastEventId) &&
-          db.prepare("SELECT 1 FROM conversation_events WHERE conversationId = ? AND eventId = ?").get(conversationId, afterEventId) === undefined) {
-          return { kind: "cursor_expired" as const };
-        }
-        return { kind: "events" as const, events: db.prepare(
-          "SELECT eventId, eventJson, createdAt FROM conversation_events WHERE conversationId = ? AND eventId > ? ORDER BY eventId"
-        ).all(conversationId, afterEventId) as EventRow[] };
-      });
+      const rows = db.prepare(`SELECT events.eventId, events.eventJson, events.createdAt,
+        (? > 0 AND ? <= coalesce(sequence.lastEventId, 0) AND cursor.eventId IS NULL) AS expired
+        FROM (SELECT conversationId FROM conversations WHERE ${owned}) AS chat
+        LEFT JOIN event_sequences AS sequence USING (conversationId)
+        LEFT JOIN conversation_events AS cursor ON cursor.conversationId = chat.conversationId AND cursor.eventId = ?
+        LEFT JOIN conversation_events AS events ON events.conversationId = chat.conversationId AND events.eventId > ?
+        ORDER BY events.eventId`).all(afterEventId, afterEventId, ...owner, afterEventId, afterEventId);
+      if (rows.length === 0) return null;
+      if (rows[0]?.expired === 1) return { kind: "cursor_expired" as const };
+      return { kind: "events" as const, events: rows.flatMap(({ eventId, eventJson, createdAt }) => eventId === null ? [] : [{ eventId, eventJson, createdAt } as EventRow]) };
     },
     sweepEvents: (before: string) => db.prepare("DELETE FROM conversation_events WHERE createdAt < ?").run(before).changes,
-    recordIdempotency(owner: Owner, operation: string, key: string, requestSha256: string, respond: () => string) {
+    recordIdempotency(owner: Owner, operation: string, key: string, requestSha256: string, respond: () => string, extraSecrets?: readonly string[]) {
       return inTransaction(db, () => {
         if (getConversation(...owner) === null) return null;
         const previous = db.prepare(`SELECT requestSha256, responseJson FROM idempotency_keys
           WHERE appId = ? AND appUserId = ? AND conversationId = ? AND operation = ? AND key = ?`).get(...owner, operation, key);
         if (previous !== undefined) return previous.requestSha256 === requestSha256
-          ? { kind: "replay" as const, responseJson: previous.responseJson as string } : { kind: "conflict" as const };
-        const responseJson = respond();
+          ? { kind: "replay" as const, responseJson: checkedJson(previous.responseJson as string, extraSecrets) } : { kind: "conflict" as const };
+        const responseJson = checkedJson(respond(), extraSecrets);
         db.prepare("INSERT INTO idempotency_keys VALUES (?, ?, ?, ?, ?, ?, ?)").run(...owner, operation, key, requestSha256, responseJson);
         return { kind: "recorded" as const, responseJson };
       });

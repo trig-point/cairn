@@ -1,0 +1,5 @@
+[[rules]]
+id = "harborwall-app-api-key"
+description = "Harborwall app API key"
+regex = '''hwapp_v1_[A-Za-z0-9_-]+'''
+keywords = ["hwapp_v1_"]

@@ -1,27 +1,29 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { withSharedPowerShell } from "@cairn/host-service";
 import { HOST_STATE, unlistedHostState } from "@cairn/contract/host-state-list";
 import { openAppSurfaceStore } from "../src/app-surface/store.ts";
 
-void test("app state keeps ownership, event counters, and pending purges across reopen", async (context) => {
+void test("app state keeps ownership, event counters, and pending purges across reopen", (context) => withSharedPowerShell(async () => {
   const directory = await mkdtemp(join(tmpdir(), "app-surface-"));
-  const state = join(directory, "fleet");
+  const state = join(directory, "private", "fleet");
   const path = state + ".app-surface.sqlite";
   const at = "2026-12-30T12:00:00.000Z";
   const later = "2026-12-31T12:00:00.000Z";
   const appId = "app";
   const owner: [string, string, string] = [appId, "user", "chat"];
   let store = await openAppSurfaceStore(state);
-  context.after(async () => { store.close(); await rm(directory, { recursive: true, force: true }); });
+  let closed = false;
+  context.after(async () => { if (!closed) store.close(); await rm(directory, { recursive: true, force: true }); });
   if (process.platform !== "win32") assert.equal((await stat(path)).mode & 0o777, 0o600);
   assert.equal(HOST_STATE.find(entry => entry.name === "app-surface")?.after, "kept");
-  await mkdir(join(directory, "app-agent-chats", "chat"), { recursive: true });
-  assert.deepEqual(unlistedHostState({ fleet: state, connector: directory }), []);
+  await mkdir(join(directory, "private", "app-agent-chats", "chat"), { recursive: true });
+  assert.deepEqual(unlistedHostState({ fleet: state, connector: join(directory, "private") }), []);
   const definition = { appId, definitionVersion: 1, grantVersion: 1, definitionJson: "{}", createdAt: at, updatedAt: at };
   store.addDefinition(definition);
   const chat = { ...definition, conversationId: "chat", appUserId: "user", workerNodeId: "worker", sourceHash: null, metadataJson: null };
@@ -37,6 +39,12 @@ void test("app state keeps ownership, event counters, and pending purges across 
   assert.equal(store.recordIdempotency(owner, "turn", "once", requestHash, write)?.kind, "recorded");
   assert.deepEqual(store.recordIdempotency(owner, "turn", "once", requestHash, repeat), { kind: "replay", responseJson: write() });
   assert.equal(store.recordIdempotency(owner, "turn", "once", "a".repeat(64), repeat)?.kind, "conflict");
+  const workerSecret = 'worker"\\key\n';
+  const escaped = JSON.stringify({ nested: [workerSecret] });
+  assert.throws(() => store.appendEvent(owner, escaped, at, [workerSecret]), /contains a secret/u);
+  assert.throws(() => store.recordIdempotency(owner, "turn", "escaped", requestHash, () => escaped, [workerSecret]), /contains a secret/u);
+  store.recordIdempotency(owner, "turn", "escaped", requestHash, () => escaped);
+  assert.throws(() => store.recordIdempotency(owner, "turn", "escaped", requestHash, repeat, [workerSecret]), /contains a secret/u);
   const keyShape = ["hwapp", "v1", "abc"].join("_");
   assert.throws(() => store.appendEvent(owner, JSON.stringify(keyShape), at), /event contains a secret/u);
   assert.equal(store.appendEvent(owner, "{}", at), 1);
@@ -48,7 +56,9 @@ void test("app state keeps ownership, event counters, and pending purges across 
   assert.deepEqual(store.readEvents(owner, 1), { kind: "cursor_expired" });
   assert.deepEqual(store.countTurn(appId, 1, new Date(at)), { kind: "limit" });
   assert.deepEqual(store.countTurn(appId, 1, new Date(later)), { kind: "counted" });
-  store.addDefinition({ ...definition, grantVersion: 2, updatedAt: later }, true);
+  assert.equal(store.addDefinition({ ...definition, definitionVersion: 2, grantVersion: 2, updatedAt: later }, true, 1), true);
+  assert.equal(store.addDefinition({ ...definition, definitionVersion: 3 }), false);
+  assert.equal(store.addDefinition({ ...definition, definitionVersion: 3, grantVersion: 2 }, false, 1), false);
   assert.equal(store.getConversation(...owner), null);
   store.close();
   store = await openAppSurfaceStore(state);
@@ -59,9 +69,20 @@ void test("app state keeps ownership, event counters, and pending purges across 
   const probe = new DatabaseSync(path);
   try {
     assert.equal(probe.prepare("SELECT count(*) AS count FROM idempotency_keys").get()?.count, 0);
-    probe.exec("DROP TABLE app_daily_usage");
+    probe.exec("CREATE TRIGGER reject_orphan AFTER INSERT ON app_definitions BEGIN INSERT INTO event_sequences VALUES ('missing', 1); END");
+    assert.throws(() => store.addDefinition({ ...definition, appId: "other" }), /FOREIGN KEY/u);
+    probe.exec("BEGIN IMMEDIATE");
+    assert.deepEqual(store.readEvents(owner, 0), null);
+    probe.exec("ROLLBACK; DROP TABLE app_daily_usage");
     assert.equal(store.countTurn(appId, 1, new Date(later)).kind, "unavailable");
   } finally {
     probe.close();
   }
-});
+  store.close();
+  closed = true;
+  await assert.rejects(openAppSurfaceStore(state), /missing tables/u);
+  if (process.platform !== "win32") {
+    await chmod(directory, 0o755);
+    await assert.rejects(openAppSurfaceStore(join(directory, "shared")), /directory must be private/u);
+  }
+}));

@@ -9,12 +9,10 @@ const digest = (secret: string) => createHash("sha256").update(secret).digest();
 const invalidKey = { ok: false, status: APP_SURFACE_HTTP_ERRORS.invalid_api_key, code: "invalid_api_key" } as const;
 const rateLimited = { ok: false, status: APP_SURFACE_HTTP_ERRORS.rate_limited, code: "rate_limited" } as const;
 const unknownDigest = Buffer.alloc(32);
-
 export type AppKeyRecord = {
   keyId: string; appId: string; label: string; secretSha256: string; createdAt: string; expiresAt: string | null;
 };
 export type DailyTurnCount = { kind: "counted" } | { kind: "limit" } | { kind: "unavailable"; error: unknown };
-
 export function mintAppKey(store: { addKey(key: AppKeyRecord): boolean }, appId: string, label: string, now: Date, expiresAt?: Date) {
   const keyId = randomBytes(16).toString("hex");
   const secret = randomBytes(32).toString("base64url");
@@ -29,7 +27,7 @@ export function appUserIdHeader(header: string | string[] | undefined): string |
 }
 
 type Window = { max: number; milliseconds: number };
-function buckets({ max, milliseconds }: Window) {
+function buckets({ max, milliseconds }: Window, evictOldest = false) {
   if (!Number.isSafeInteger(max) || max <= 0 || !Number.isSafeInteger(milliseconds) || milliseconds <= 0) {
     throw new RangeError("Invalid app surface rate limit");
   }
@@ -42,13 +40,17 @@ function buckets({ max, milliseconds }: Window) {
       counts.clear();
       currentWindow = window;
     }
-    return counts.get(key) ?? (counts.size >= maxBuckets ? max : 0);
+    return counts.get(key) ?? (!evictOldest && counts.size >= maxBuckets ? max : 0);
   }
   return {
     blocked: (key: string, now: number) => count(key, now) >= max,
     take(key: string, now: number) {
       const used = count(key, now);
       if (used >= max) return false;
+      if (evictOldest && !counts.has(key) && counts.size >= maxBuckets) {
+        const oldest = counts.keys().next();
+        if (!oldest.done) counts.delete(oldest.value);
+      }
       counts.set(key, used + 1);
       return true;
     },
@@ -67,7 +69,7 @@ export function createAppAuth(store: {
   getKey(keyId: string): (AppKeyRecord & { revokedAt: string | null }) | null;
   countTurn(appId: string, limit: number, now: Date): DailyTurnCount;
 }, limits: { failures: Window; requests: Window }) {
-  const failures = buckets(limits.failures);
+  const ipFailures = buckets(limits.failures, true), keyFailures = buckets(limits.failures, true);
   const requests = buckets(limits.requests);
   return {
     verify(header: string | string[] | undefined, address: ClientAddress, now: Date) {
@@ -75,14 +77,15 @@ export function createAppAuth(store: {
       const keyId = match?.[1];
       const time = now.getTime();
       const ip = clientIp(address);
-      const record = keyId === undefined ? null : store.getKey(keyId);
-      const bucket = `${record?.keyId ?? APP_KEY_PREFIX}|${ip}`;
-      if (failures.blocked(bucket, time)) return invalidKey;
+      const bucket = keyId ?? APP_KEY_PREFIX;
+      if (ipFailures.blocked(ip, time) || keyFailures.blocked(bucket, time)) return invalidKey;
+      const found = keyId === undefined ? null : store.getKey(keyId);
+      const record = found?.revokedAt === null && (found.expiresAt === null || Date.parse(found.expiresAt) > time) ? found : null;
       const expected = record === null ? unknownDigest : Buffer.from(record.secretSha256, "hex");
       const matches = timingSafeEqual(digest(match?.[2] ?? ""), expected);
-      if (!matches || record === null || record.revokedAt !== null ||
-          (record.expiresAt !== null && !(Date.parse(record.expiresAt) > time))) {
-        failures.take(bucket, time);
+      if (!matches || record === null) {
+        ipFailures.take(ip, time);
+        keyFailures.take(bucket, time);
         return invalidKey;
       }
       if (!requests.take(record.appId, time)) return rateLimited;
