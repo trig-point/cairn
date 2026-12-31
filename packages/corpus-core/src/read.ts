@@ -49,8 +49,8 @@ import {readHtmlFile} from "./html-file.ts";
 import {type HtmlDocument} from "./html-document.ts";
 import {formatProvenanceLine, readProvenance, type DocProvenance} from "./read-provenance.ts";
 import {redactPinnedSecrets, redactSecrets} from "./redact.ts";
-import {getBm25Index, scoreBm25, tokenize} from "./search.ts";
-import {denseRank, getLastVecBuildStats, getVecIndex, rrfFuseScored, type DenseHit, type VecBuildStats, type VecIndex} from "./hybrid.ts";
+import {getBm25Index, scoreBm25, tokenize, type SearchCorpus} from "./search.ts";
+import {defaultSearchEmbedding, denseRank, getLastVecBuildStats, getVecIndex, rrfFuseScored, type DenseHit, type SearchEmbedding, type VecBuildStats, type VecIndex} from "./hybrid.ts";
 import {duplicatesOfText, nearDuplicatesScan, type DupHit, type DupPair} from "./dedupe.ts";
 import {
 	suggestLabelsForDoc,
@@ -144,8 +144,9 @@ export type SearchDocsResult = SearchHit[] & {
 };
 
 type HybridOutcome =
-	| {hits: SearchHit[]; searchMode: "hybrid"; keywordOnlyReason: null}
-	| {hits: SearchHit[]; searchMode: "keyword-only"; keywordOnlyReason: DenseUnavailableReason};
+	| {hits: RankedSearchHit[]; searchMode: "hybrid"; keywordOnlyReason: null}
+	| {hits: RankedSearchHit[]; searchMode: "keyword-only"; keywordOnlyReason: DenseUnavailableReason};
+type RankedSearchHit = SearchHit & {score: number};
 
 /** Read after the fallback, so it names the failure the fallback just recorded. The fallback
  *  covers an index cached before the dense switch flipped back on; it still says keyword-only. */
@@ -223,10 +224,8 @@ function lexicalHit(
 	return {matchedIn, snippet};
 }
 
-/** BM25 keyword ranking: the degrade-to fallback (used directly when the dense
- *  layer is unavailable). Index built over the WHOLE corpus (corpus-global idf),
- *  then scoped and top-`limit`'d so scoping never distorts term statistics. */
-function searchBm25(corpus: Corpus, req: SearchRequest, limit: number): SearchHit[] {
+/** BM25 ranks against the supplied corpus view before applying request filters. */
+function searchBm25(corpus: SearchCorpus, req: SearchRequest, limit: number): RankedSearchHit[] {
 	const index = getBm25Index(corpus);
 	const qTokens = new Set(tokenize(req.query));
 	const lineMatches = (line: string) => tokenize(line).some((t) => qTokens.has(t));
@@ -242,8 +241,8 @@ function searchBm25(corpus: Corpus, req: SearchRequest, limit: number): SearchHi
 	}
 	scored.sort((a, b) => b.score - a.score || b.hit.mtimeMs - a.hit.mtimeMs);
 	const top = scored.slice(0, limit);
-	logSearch(req.query, "bm25", top.map((s) => ({path: s.hit.path, score: s.score})));
-	return top.map((s) => labelHit(corpus, s.hit));
+	if (corpus.scopeFingerprint === undefined) logSearch(req.query, "bm25", top.map((s) => ({path: s.hit.path, score: s.score})));
+	return top.map(({hit, score}) => ({...labelHit(corpus, hit), score}));
 }
 
 function awaitWithin<Value>(
@@ -286,9 +285,10 @@ function awaitWithin<Value>(
  *  unavailable. A semantic-only hit (no lexical token overlap) gets its snippet
  *  from the best-matching chunk so the result still explains itself. */
 async function searchHybrid(
-	corpus: Corpus,
+	corpus: SearchCorpus,
 	req: SearchRequest,
 	limit: number,
+	embedding: SearchEmbedding,
 ): Promise<HybridOutcome> {
 	const index = getBm25Index(corpus);
 	const qTokens = new Set(tokenize(req.query));
@@ -300,9 +300,9 @@ async function searchHybrid(
 
 	let waitExpired = false;
 	const denseWork = (async (): Promise<{vec: VecIndex; dense: DenseHit[]} | null> => {
-		const vec = await getVecIndex(corpus);
+		const vec = await getVecIndex(corpus, embedding.passages);
 		if (waitExpired || !vec) return null;
-		const dense = await denseRank(vec, req.query);
+		const dense = await denseRank(vec, req.query, embedding.query, corpus.scopeFingerprint !== undefined);
 		if (waitExpired || !dense) return null;
 		return {vec, dense};
 	})();
@@ -319,11 +319,9 @@ async function searchHybrid(
 
 	const denseByPath = new Map(dense.map((d) => [vec.docs[d.docIdx].path, d]));
 	const fused = rrfFuseScored([bm25Paths, dense.map((d) => vec.docs[d.docIdx].path)]);
-	const rrfScore = new Map(fused.map((e) => [e.path, e.score]));
-
 	const docByPath = new Map(corpus.docs.map((d) => [d.path, d]));
-	const hits: SearchHit[] = [];
-	for (const path of fused.map((e) => e.path)) {
+	const hits: RankedSearchHit[] = [];
+	for (const {path, score} of fused) {
 		if (hits.length >= limit) break;
 		const doc = docByPath.get(path);
 		if (!doc || !inScope(doc, req)) continue;
@@ -336,9 +334,9 @@ async function searchHybrid(
 			const clipped = chunk.length > MAX_SNIPPET_CHARS ? `${chunk.slice(0, MAX_SNIPPET_CHARS)}…` : chunk;
 			snippet = redactSecrets(clipped).text;
 		}
-		hits.push(labelHit(corpus, {path: doc.path, h1: doc.h1, suffix: doc.suffix, mtimeMs: doc.mtimeMs, matchedIn, snippet}));
+		hits.push({...labelHit(corpus, {path: doc.path, h1: doc.h1, suffix: doc.suffix, mtimeMs: doc.mtimeMs, matchedIn, snippet}), score});
 	}
-	logSearch(req.query, "hybrid", hits.map((h) => ({path: h.path, score: rrfScore.get(h.path) ?? 0})));
+	if (corpus.scopeFingerprint === undefined) logSearch(req.query, "hybrid", hits);
 	return {hits, searchMode: "hybrid", keywordOnlyReason: null};
 }
 
@@ -379,17 +377,32 @@ function searchRegex(corpus: Corpus, req: SearchRequest, limit: number): SearchH
 	return top.map((s) => labelHit(corpus, s.hit));
 }
 
+function searchLimit(limit: number | undefined): number {
+	return Math.max(1, Math.min(limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT));
+}
+
+export async function searchSectionCorpus(corpus: SearchCorpus, query: string, limit?: number, embedding?: SearchEmbedding) {
+	const hits = embedding === undefined
+		? {hits: searchBm25(corpus, {query}, searchLimit(limit)), searchMode: "keyword-only" as const}
+		: await searchHybrid(corpus, {query}, searchLimit(limit), embedding);
+	return {hits: hits.hits, searchMode: hits.searchMode};
+}
+
 export async function searchDocs(req: SearchRequest): Promise<SearchDocsResult> {
 	if (typeof req.query !== "string" || req.query.trim().length === 0) {
 		throw new ReadError("INVALID_PATH", "search query is empty");
 	}
 	const corpus = await loadCorpus(req.corpus, true);
 	assertCorpusComplete(corpus);
-	const limit = Math.max(1, Math.min(req.limit ?? DEFAULT_SEARCH_LIMIT, MAX_SEARCH_LIMIT));
+	const limit = searchLimit(req.limit);
 	const search = req.regex
 		? {hits: searchRegex(corpus, req, limit), searchMode: "regex" as const, keywordOnlyReason: null}
-		: await searchHybrid(corpus, req, limit);
-	const hits = search.hits as SearchDocsResult;
+		: await searchHybrid(corpus, req, limit, defaultSearchEmbedding);
+	const hits = search.hits.map((hit) => {
+		const unranked: SearchHit & {score?: number} = {...hit};
+		delete unranked.score;
+		return unranked;
+	}) as SearchDocsResult;
 	hits.corpusFreshness = corpus.freshness;
 	hits.snapshotCommit = null;
 	hits.searchMode = search.searchMode;
