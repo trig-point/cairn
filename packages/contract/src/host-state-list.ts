@@ -11,6 +11,7 @@ import { PERSON_CHECK_FILE_NAME, PERSON_CHECK_LATCH_FILE_NAME, PERSON_CHECK_WEB_
 import { LANE_MODEL_SETTINGS_CACHE_PREFIX, LANE_MODEL_SETTINGS_FILE_NAME } from "./lane-model-settings.ts";
 import { SETUP_PROBE_DIRECTORY } from "./protocol.ts";
 import { CONFIG_FILE_NAME, HOST_CUTOVER_SUFFIX } from "./config.ts";
+import { MUSE_LIMITS_FILE } from "./fleet/gemini-usage.ts";
 import { GITHUB_ACCESS_VAULT_DIRECTORY, LINEAR_CONNECTIONS_VAULT_DIRECTORY, LINEAR_WEBHOOKS_VAULT_DIRECTORY } from "./vault-directories.ts";
 
 /** Everything on a host that an update can change. A way back after a failed update decides about each of these. */
@@ -330,7 +331,7 @@ export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: s
     config: ["grafana-cloud.env", "review/adapter.json"],
     account: [`${REVIEW_ADMISSION_DIRECTORY}/${FLEET_REVIEW_TOKEN_FILE_NAME}`],
   }),
-  ...leftAlone("Muse account limit readings and refusals.", { connector: ["muse-limits.json"] }),
+  ...leftAlone("Muse account limit readings and refusals.", { connector: [MUSE_LIMITS_FILE] }),
   ...leftAlone("Google account limit readings and refusals; deleting it lifts a refusal.", { connector: ["google-limits.json"] }),
 ];
 

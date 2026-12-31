@@ -4,7 +4,7 @@ import { museReadingSchema } from "@cairn/contract/fleet";
 import { assertCliproxyDebugSafe, cliproxyDeadline, CliproxyReadError, verifiedTarget } from "./cliproxy-management.ts";
 export { openMuseDocker } from "./cliproxy-muse-docker.ts";
 import { inspectInstalledGemini } from "./cliproxy-record.ts";
-const IMAGE = "node@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202";
+export const CLIPROXY_MUSE_IMAGE = "node@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202";
 const HEX = /^[a-f0-9]{64}$/u;
 const NAMESPACE = /^net:\[\d+\]$/u;
 const PROBE_MS = 12_000;
@@ -112,7 +112,7 @@ export async function openCliproxyMuseUsage(docker: Docker, record: Install, sig
   if (!target.running) throw new CliproxyReadError("Muse gateway is stopped.", "container-stopped");
   const verify = () => verifiedTarget(adapter, target.id, target.name, target.image, signal, target.startedAt);
   if (!await verify()) throw new CliproxyReadError("Muse gateway run changed.", "container-identity-mismatch");
-  const image = await docker(["image", "inspect", "--format", "{{.Id}}", IMAGE], "", signal);
+  const image = await docker(["image", "inspect", "--format", "{{.Id}}", CLIPROXY_MUSE_IMAGE], "", signal);
   if (image.exitCode !== 0 || !/^sha256:[a-f0-9]{64}$/u.test(image.stdout.trim())) return "helper-unavailable" as const;
   const ns = await docker(["exec", target.id, "readlink", "/proc/self/ns/net"], "", signal), network = ns.stdout.trim();
   if (ns.exitCode !== 0 || !NAMESPACE.test(network) || !await verify()) return "failed" as const;
@@ -123,7 +123,7 @@ export async function openCliproxyMuseUsage(docker: Docker, record: Install, sig
         "--security-opt", "no-new-privileges", "--log-driver", "none", "--ulimit", "core=0:0",
         "--network", selector ? `container:${target.id}` : "none",
         "--mount", `type=volume,src=${target.volume},dst=/data,volume-nocopy,readonly`,
-        "--entrypoint", "/usr/bin/env", IMAGE, "-i", "/usr/local/bin/node", "--input-type=module", "-"],
+        "--entrypoint", "/usr/bin/env", CLIPROXY_MUSE_IMAGE, "-i", "/usr/local/bin/node", "--input-type=module", "-"],
       helper(selector, network, deadline), AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, deadline - Date.now()))]));
       return result.exitCode === 0 && Buffer.byteLength(result.stdout) <= OUTPUT_BYTES ? JSON.parse(result.stdout) as unknown : undefined;
     } catch (error) {
