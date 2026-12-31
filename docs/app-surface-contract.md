@@ -40,8 +40,8 @@ must enforce it in addition to standard JSON Schema `maxLength` validation.
 ## Photo attachments
 
 The v1 schemas describe photos, but uploads are gated until worker delivery
-and idle purge are deployed. Until then, capabilities report `images: false`,
-omit `limits.images`, and the turns endpoint rejects image submissions.
+and idle purge are deployed. Until then, capabilities report `images: false`
+and omit `limits.images`. Turn requests with photos are rejected.
 
 To opt in after rollout, import a new `definitionVersion` with `appDefinition.images`.
 Set `maxCount` to at most four, `maxBytes` to at most 1 MiB decoded per image,
