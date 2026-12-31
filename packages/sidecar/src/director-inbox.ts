@@ -818,6 +818,11 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
     openEntries: (owner: HostInboxOwner, box: HostInboxBox) => transaction(db => ({
       kind: "open" as const, entries: inboxRows(db, keysJson(db, owner), box, true).map(itemFrom),
     })),
+    unreadMessage: (owner: HostInboxOwner, entryId: string) => run(db => ({
+      kind: "checked" as const,
+      unread: db.prepare(`SELECT 1 FROM inbox_entries WHERE id = ? AND recipient IN ${forKeys}
+        AND read_at IS NULL AND acked_at IS NULL`).get(entryId, keysJson(db, owner)) !== undefined,
+    })),
     openEntriesForWake: (owner: HostInboxOwner) => {
       const db = store();
       return inTransaction(db, () => inboxRows(db, keysJson(db, owner), null, true).map(row => {

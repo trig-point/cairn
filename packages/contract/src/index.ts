@@ -320,7 +320,7 @@ export * from "./receipt.ts";
 export { DIRECTOR_MESSAGE_MAX_BYTES, type DirectorEntryBody, type DirectorMessage } from "./director-inbox.ts";
 export { DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS, DIRECTOR_RESET_NOTICE_SENDER } from "./director-inbox.ts";
 export {
-  HOST_INBOX_LIMITS, inboxJsonBytes, hostInboxEntrySchema,
+  HOST_INBOX_LIMITS, inboxJsonBytes, hostInboxEntrySchema, liveFaultSchema,
   type HostInboxBox, type HostInboxEntry, type HostInboxPriority, type HostInboxUrgent, type TurnCompletionIdentity,
 } from "./director-inbox.ts";
 export {

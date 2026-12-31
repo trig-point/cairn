@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { MESSAGE_KEPT_MS } from "@cairn/contract";
+import { MESSAGE_KEPT_MS, supportedAgentKindFor, type AgentMessageResultMessage } from "@cairn/contract";
 import type { fleetParentRefToWire, PromptSender, ServerMessage } from "@cairn/contract";
 import { readCompletionReport } from "@cairn/contract/fleet";
 
@@ -126,6 +126,44 @@ export class AgentMessageDelivery {
     this.#now = options.now ?? Date.now;
     this.#unsubscribe = [options.leases.onLeaseEvent(() => { this.wake(); }), options.feed.onRosterComplete(() => { this.wake(); }),
       options.feed.subscribe(() => { this.wake(); })];
+  }
+
+  public async urgentPrompt(message: NewAgentMessage, text: string, unread: () => boolean): Promise<NonNullable<AgentMessageResultMessage["urgentPrompt"]>> {
+    const { input, leases } = this.#options;
+    const found = this.#find(message);
+    if (typeof found !== "object" || "gone" in found || found.working || supportedAgentKindFor(found.agentKind) === undefined) return "pending";
+    const { nodeId, sessionId, occurrenceId, terminalId } = found;
+    const key = { nodeId, sessionId };
+    const canDispatch = () => {
+      if (this.#closing.signal.aborted || !unread()) return false;
+      const current = this.#find(message);
+      return typeof current === "object" && !("gone" in current) && !current.working && current.nodeId === nodeId
+        && current.sessionId === sessionId && current.occurrenceId === occurrenceId && current.terminalId === terminalId
+        && current.agentKind === found.agentKind;
+    };
+    if (this.#access(nodeId, sessionId) === undefined || !canDispatch()
+      || await input.occupiedLine({ ...key, occurrenceId }, { atRest: true, strict: true }) !== undefined || !canDispatch()) return "pending";
+    const access = this.#access(nodeId, sessionId);
+    if (access === undefined) return "pending";
+    const requestId = randomUUID();
+    const ownerId = `agent.message.${requestId}`;
+    const lease = leases.claim(key, ownerId, requestId, access);
+    if (lease.type !== "lease.granted") return "pending";
+    let sent = false;
+    let refused = false;
+    try {
+      const answer = await input.handleClientMessage(
+        { type: "session.prompt", requestId, ...key, occurrenceId, epoch: lease.epoch, prompt: text },
+        ownerId, undefined, undefined, this.#closing.signal, "automation", undefined,
+        () => { sent = true; }, () => { refused = true; },
+        { receiptOnly: true, observeWireSend: true, canDispatch, requireIdleComposer: true, expectedTerminalId: terminalId,
+          sender: { kind: "automation" } },
+      );
+      if (answer.type === "prompt.delivered") return "typed";
+      return !sent || refused || (answer.type === "error" && NOTHING_TYPED.has(answer.code)) ? "pending" : "unconfirmed";
+    } finally {
+      leases.release(key, ownerId, lease.epoch, requestId);
+    }
   }
 
   /** Once at the host's start: what was cut off is never typed again. */
@@ -276,7 +314,7 @@ export class AgentMessageDelivery {
     this.#tries.set(message.targetKey, run);
   }
 
-  #find(message: SavedAgentMessage): Lookup {
+  #find(message: Pick<NewAgentMessage, "target">): Lookup {
     const target = agentOf(message.target);
     const { feed } = this.#options;
     const roster = feed.getRoster({ completedOnly: true });

@@ -3,6 +3,7 @@ import type {
   DirectorStatus,
   DirectorEntryBody,
   HostInboxEntry,
+  LiveFault,
 } from "../director-inbox.ts";
 import type {
   MergeCheckAnswer,
@@ -2729,6 +2730,7 @@ export type AgentMessageRequestMessage = {
     kind: "cairn" | "session" | "pane";
     value: string;
   };
+  urgent?: LiveFault | undefined;
 };
 
 export type AgentCompactRequestMessage = {
@@ -4040,6 +4042,7 @@ export type AgentMessageResultMessage = {
     machine: string;
   } | undefined;
   unsearched?: Array<string> | undefined;
+  urgentPrompt?: "typed" | "pending" | "unconfirmed" | undefined;
 };
 
 export type AgentCompactResultMessage = {

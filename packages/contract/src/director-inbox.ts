@@ -23,6 +23,12 @@ const boxSchema = z.enum(HOST_INBOX_BOXES);
 const prioritySchema = z.enum(["director", "normal"]);
 const stableRef = z.object({ kind: z.enum(["cairn", "session"]), node: nonEmpty, value: nonEmpty });
 const urgentSchema = z.object({ kind: nonEmpty, reason: nonEmpty });
+export const liveFaultSchema = z.strictObject({
+  kind: z.literal("live-fault"),
+  reason: z.string().max(DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS)
+    .regex(/^(?=.*\S)[^\u0000-\u001f\u007f-\u009f\u2028\u2029]+(?![\s\S])/u),
+});
+export type LiveFault = z.infer<typeof liveFaultSchema>;
 const completionSchema = z.object({ generation: z.int().nonnegative(), sequence: z.int().nonnegative() });
 export type HostInboxBox = z.infer<typeof boxSchema>;
 export type HostInboxPriority = z.infer<typeof prioritySchema>;
