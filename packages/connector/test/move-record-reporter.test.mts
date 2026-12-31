@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
+import { MOVE_SEAL_KEY_BYTES } from "@cairn/contract/host-move";
 import type { HostRecordEntry } from "@cairn/contract/host-record";
 import { readRecordEntries, saveRecordCopy } from "@cairn/contract/host-record";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
@@ -62,12 +65,27 @@ void test("a heartbeat cannot write while a rollback reason is being saved", asy
 void test("a receiver makes a new memory-only key on a new request or restart", async (context) => {
   const { environment, member } = await machine(context);
   const ask = { question: 1, save: null, makeKey: true } as const;
-  const before = (await member.answer(ask)).receiverKey;
-  assert.match(before ?? "", /^[a-f0-9]{64}$/u);
-  assert.ok(member.receiverKey(before!)?.privateKey);
-  assert.equal((await member.answer(ask)).receiverKey, before);
+  const [first, repeated] = await Promise.all([member.answer(ask), member.answer(ask)]);
+  const before = first.receiverKey;
+  assert.ok(before && /^[a-f0-9]{64}$/u.test(before));
+  assert.equal(repeated.receiverKey, before);
+  const key = await member.receiverKey(before);
+  assert.ok(key);
+  const stop = new AbortController();
+  const stopped = new Error("Read the receiver's public key.");
+  let publicKey: Buffer | undefined;
+  await assert.rejects(key.receive({
+    record: { role: "gateways", number: 1, outcome: "open", receiverKey: before }, signal: stop.signal,
+    dial: () => Promise.resolve({ received: Readable.from([]), close: () => undefined, send: bytes => {
+      publicKey = bytes;
+      stop.abort(stopped);
+      return Promise.resolve();
+    } }),
+  }, ["image"], environment.HOME, () => assert.fail("No payload was sent.")), stopped);
+  assert.equal(publicKey?.length, MOVE_SEAL_KEY_BYTES);
+  assert.equal(createHash("sha256").update(publicKey).digest("hex"), before);
   const restarted = createMoveRecordReporter(environment);
-  assert.equal(restarted.receiverKey(before!), undefined);
+  assert.equal(await restarted.receiverKey(before), undefined);
   const after = (await restarted.answer(ask)).receiverKey;
   assert.notEqual(after, before);
   assert.notEqual((await restarted.answer({ ...ask, question: 2 })).receiverKey, after);

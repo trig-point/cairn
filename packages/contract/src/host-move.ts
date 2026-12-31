@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import { machineRoleSchema, recordNumberSchema } from "./fleet/role-number.ts";
-import { movePlanSchema, type MovePlan } from "./host-move-view.ts";
+import { customCodexImageIdSchema, movePlanSchema, type MovePlan } from "./host-move-view.ts";
 import { hostRecordEntrySchema, type HostRecordEntry, keyFingerprintSchema, readHostFile, readRunningMove, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
 import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, ROLE_MOVE_RUN } from "./program-run.ts";
 
@@ -28,7 +28,17 @@ const hostMoveSchema = z.strictObject({
 });
 /** `digest` names the plan that was on the screen; `by` and `how` go into the record's entry. */
 const moveYesSchema = z.strictObject({ version: z.literal(1), digest: digestSchema, by: z.string().min(1), how: z.enum(["button", "terminal"]), at: z.iso.datetime() });
-const moveViewFileSchema = z.strictObject({ version: z.literal(1), plan: movePlanSchema, at: z.iso.datetime(), runId: z.string().min(1), accepted: z.literal(true).optional() });
+const moveViewFileSchema = z.strictObject({ version: z.literal(1), plan: movePlanSchema, at: z.iso.datetime(),
+  runId: z.string().min(1), accepted: z.literal(true).optional(), imageReceiverKey: keyFingerprintSchema.optional() });
+
+export const preOpenImageTransferSchema = z.strictObject({
+  role: z.literal("gateways"), number: recordNumberSchema, outcome: z.literal("pre-open"),
+  receiverKey: keyFingerprintSchema, planDigest: digestSchema, imageId: customCodexImageIdSchema,
+});
+export type PreOpenImageTransfer = z.infer<typeof preOpenImageTransferSchema>;
+export const preOpenImagePipeKey = ({ planDigest, receiverKey }: Pick<PreOpenImageTransfer, "planDigest" | "receiverKey">): string =>
+  `image:${planDigest}:${receiverKey}`;
+export const preOpenImageItem = (image: PreOpenImageTransfer): string => `codex-lb-image-${image.imageId.slice("sha256:".length)}`;
 export type HostMove = Omit<z.infer<typeof hostMoveSchema>, "version">;
 export type MoveYes = Omit<z.infer<typeof moveYesSchema>, "version">;
 export type SavedMoveView = Omit<z.infer<typeof moveViewFileSchema>, "version">;

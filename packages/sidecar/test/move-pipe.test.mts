@@ -5,14 +5,18 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import { buffer } from "node:stream/consumers";
 import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols } from "@cairn/contract/fleet";
-import { MOVE_PIPE_KEY_HEADER, MOVE_PIPE_PATH } from "@cairn/contract/host-move";
+import { MOVE_PIPE_KEY_HEADER, MOVE_PIPE_PATH, movePlanDigest, preOpenImageItem, preOpenImagePipeKey,
+  saveMoveView, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import { resolveHostRecordPaths, type HostRecordEntry } from "@cairn/contract/host-record";
 import { buildInstallConfig } from "@cairn/contract/install-config";
 import { openProgramRun, readProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
+import { createMoveReceiver, sendMoveItems } from "@cairn/host-service/move-transfer";
 import { loadMovePipeEndpoint, MovePipeRefused, openMovePipe, type MovePipeEnd } from "@cairn/host-service/move-pipe-client";
 import WebSocket from "ws";
 import type { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
@@ -49,7 +53,7 @@ async function configured(root: string, machine: string, port: number): Promise<
   const environment = { HOME: home, XDG_CONFIG_HOME: join(home, "config"), XDG_STATE_HOME: join(home, "state") };
   const config = buildInstallConfig({ role: "member", nodeId: machine, environment, uplinkUrl: `ws://127.0.0.1:${String(port)}/connector` });
   for (const [path, value] of [[resolveConfigFilePath(environment), config], [config.connector!.uplink.credentialPath, { nodeId: machine, secret: secretOf(machine) }]] as const) {
-    await mkdir(dirname(path), { recursive: true });
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
     await writeFile(path, JSON.stringify(value), { mode: 0o600 });
   }
   return environment;
@@ -166,6 +170,58 @@ void test("the two machines of the open move send each other bytes through the h
     assert.equal((await answer).toString(), "written");
     assert.deepEqual(await readdir(folder, { recursive: true }), before);
     assert.ok(!lines.join("\n").includes("made-up-content-marker") && !lines.join("\n").includes(KEY), lines.join("\n"));
+  });
+});
+
+void test("only the approved image attempt can use the pipe before open", async (context) => {
+  await withPipe(context, async ({ dial, environment, record, pass, logged }) => {
+    await record([{ ...ENTRY, number: 6, outcome: "went-back" }]);
+    const reading = await readProgramRun("role-move", environment);
+    assert.equal(reading.kind, "run");
+    const at = reading.run.startedAt;
+    const plan = {
+      role: "gateways", from: { nodeId: "old", name: "old" }, to: { nodeId: "new", name: "new" }, moves: ["codex-lb"],
+      away: { minutes: 1, measuredAt: at }, copyCheckedAt: at, modelCalls: "stop", agents: [], leftovers: [], notReported: [],
+      wayBack: "Keep the old gateway.", waitsForWindowsSignIn: false, madeAt: at, customCodexImage: `sha256:${OTHER_KEY}`,
+    } satisfies Parameters<typeof movePlanDigest>[0];
+    const receiver = await createMoveReceiver();
+    const attempt = { role: "gateways", number: 7, outcome: "pre-open", receiverKey: receiver.fingerprint,
+      planDigest: movePlanDigest(plan), imageId: plan.customCodexImage } as const;
+    const view = { plan, runId: reading.run.id, at, imageReceiverKey: receiver.fingerprint } as const;
+    const key = preOpenImagePipeKey(attempt);
+    await writeHostMove({ plan: view.plan, seenAt: at }, environment);
+    await saveMoveYes({ digest: attempt.planDigest, at, by: "operator", how: "button" }, environment);
+    await saveMoveView(view, environment);
+    await assert.rejects(dial("new", key), MovePipeRefused);
+    await saveMoveView({ ...view, accepted: true, runId: "gateways-6" }, environment);
+    await assert.rejects(dial("new", key), MovePipeRefused);
+    await saveMoveView({ ...view, accepted: true }, environment);
+    await assert.rejects(dial("third", key), MovePipeRefused);
+    await assert.rejects(dial("new", receiver.fingerprint), MovePipeRefused);
+    await assert.rejects(dial("old", preOpenImagePipeKey({ ...attempt, planDigest: KEY })), MovePipeRefused);
+    await assert.rejects(dial("new", preOpenImagePipeKey({ ...attempt, receiverKey: KEY })), MovePipeRefused);
+    await writeHostMove({ plan: { ...view.plan, customCodexImage: `sha256:${KEY}` }, seenAt: at }, environment);
+    await assert.rejects(dial("old", key), MovePipeRefused);
+    await writeHostMove({ plan: view.plan, seenAt: at }, environment);
+
+    const options = (machine: string) => ({ record: attempt, signal: context.signal, dial: (pipeKey: string) => dial(machine, pipeKey) });
+    const payload = Buffer.from("synthetic codex image");
+    await assert.rejects(sendMoveItems(options("old"), [{ name: "gateway-pack", chunks: Readable.from([payload]) }]), /Only the approved image/u);
+    const name = preOpenImageItem(attempt);
+    const receiving = receiver.receive(options("new"), [name], dirname(resolveHostRecordPaths(environment).recordPath),
+      ([item]) => buffer(item!.open()));
+    const sending = sendMoveItems(options("old"), [{ name, chunks: Readable.from([payload]) }]);
+    const [received] = await awaitUplinkOperation(Promise.all([receiving, sending]), "sealed image delivery");
+    assert.deepEqual(received, payload);
+
+    const waiting = await dial("old", key);
+    await record([{ ...ENTRY, receiverKey: receiver.fingerprint }]);
+    await pass(MOVE_PIPE_CHECK_MILLISECONDS);
+    await logged(/old stopped waiting: closed for old/u);
+    assert.equal((await drain(waiting)).error, "The pipe was cut.");
+    await assert.rejects(dial("new", key), MovePipeRefused);
+    const opened = await dial("old", receiver.fingerprint);
+    opened.close();
   });
 });
 
