@@ -118,8 +118,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
       if (store.getConversation(...owner)?.lastTurnJson === chat.lastTurnJson) store.forgetIdempotency(owner, operation, clientMessageId, requestHash);
       return accepted;
     })().finally(() => { pending.delete(turnId); });
-    pending.set(turnId, result);
-    return result;
+    pending.set(turnId, result); return result;
   }
   function stream(response: ServerResponse, store: Store, relay: Relay, owner: Owner, cursor: number, initial: Exclude<ReturnType<typeof readEvents>, string>,
     accessExpiresAt: number, settings: ConversationOptions): Reply | undefined {
@@ -141,8 +140,7 @@ export function createConversationHandler(options: ConversationOptions | undefin
         cursor = event.eventId;
       }
     };
-    response.writeHead(200, { ...appHeaders, "content-type": "text/event-stream" });
-    response.flushHeaders();
+    response.writeHead(200, { ...appHeaders, "content-type": "text/event-stream" }).flushHeaders();
     const flush = () => {
       if (blocked || response.destroyed || response.writableEnded) return;
       if (Date.now() >= accessExpiresAt) { finish(); return; }
@@ -162,16 +160,13 @@ export function createConversationHandler(options: ConversationOptions | undefin
       else write(": heartbeat\n\n");
     });
     response.once("close", () => {
-      cancelHeartbeat();
-      unsubscribe();
-      settings.stopping.removeEventListener("abort", finish);
+      cancelHeartbeat(); unsubscribe(); settings.stopping.removeEventListener("abort", finish);
       const count = streams.get(appId) ?? 1;
       if (count === 1) streams.delete(appId);
       else streams.set(appId, count - 1);
       streamCount--;
     });
-    settings.stopping.addEventListener("abort", finish, { once: true });
-    deliver(initial);
+    settings.stopping.addEventListener("abort", finish, { once: true }); deliver(initial);
     return undefined;
   }
   return async (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget, store: Store, definition: Definition,
