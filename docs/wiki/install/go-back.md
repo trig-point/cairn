@@ -70,7 +70,10 @@ Run the three health checks again.
   `302` leads to the sign-in page. If it is open, close it now, then fix its Cloudflare Access
   application: `Stop-ScheduledTask -TaskPath '\' -TaskName cairn.tunnel`. The `curl.exe` line must no
   longer print `200`. Members disconnect until you start the task again.
-- The sign-in check is off: going back does not help. Look at `sidecar.access` in `config.json`.
+- If the sign-in mode differs, check `sidecar.access` in `config.json`. A watchdog record with no
+  sign-in mode expects `on`. If the host is intentionally local-only and reports `local`, set
+  `deploy.accessVerification` to `"local"` in the JSON file named by `stateFile` in the watchdog
+  machine config before retrying the update.
 - The watchdog cannot check: going back does not help. The alert names what it could not read.
 
 Go back only when Cairn does not work on the new release.

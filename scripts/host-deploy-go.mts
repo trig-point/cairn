@@ -21,7 +21,7 @@ import { WORKFLOW_AUTHOR } from "./build-release-rules.mts";
 import { dispatchReleasePages, publishDeployRelease, releasePagesOutcome, releasePublication } from "./deploy-release.mts";
 import { readMachine, record, watchdogProblems } from "./deploy-watchdog-machine.mts";
 import { isRunJournal, programRunProgress, type JournalDirection, type JournalEnd, type RunJournal } from "../packages/contract/src/run-journal.ts";
-import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, RUN_JOURNAL_FILENAME, RUN_JOB_FILENAME, RECOVERY_INTERVAL_MS, UPDATE_RUN_MS, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, isDeployAccessVerification, JUDGE_WAIT_MS, matchesAccessVerification, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
+import { agentProblems, CLAIMS_DIR, combineRunnerHashes, FORWARD_JOURNAL_STEPS, JOURNAL_DEAD_AFTER_MS, JOURNAL_FILE, RUNS_DIR, STOPPED_SUFFIX, runnerBundleHash, RUN_JOURNAL_FILENAME, RUN_JOB_FILENAME, RECOVERY_INTERVAL_MS, UPDATE_RUN_MS, BACKUP_TASK_PREFIX, EXIT_CODES, herdrFromLauncher, isDeployAccessVerification, JUDGE_WAIT_MS, matchesAccessVerification, parseAgents, parseGo, Refused, RESUME_TASK_NAME, RUN_TASK_MINUTES, SIGN_IN_MODE, signInModeProblem, STAGE, TASK_NAME, type Agent, type Go, type JudgeWait, type Track, type UpdateJournalStep } from "./host-deploy-runner.mts";
 import { isMainModule as sharedIsMainModule } from "./main-module.mts";
 import { KEEP_BUILDS } from "./release-builds.mts";
 import { readSpawnEvidence, type SpawnEvidenceReading } from "./spawn-evidence.mts";
@@ -159,8 +159,6 @@ function limitMinutes(limit: string): number {
   return (Number(days) * 24 + Number(hours)) * 60 + Number(minutes);
 }
 
-const SIGN_IN_PROBLEM = "the current release did not pass the sign-in check";
-
 /** Every reason not to go. An empty list replaces the operator's agent question and "start the cutover now?". */
 export function gateProblems(facts: GateFacts): string[] {
   const problems: string[] = [];
@@ -184,7 +182,8 @@ export function gateProblems(facts: GateFacts): string[] {
   problems.push(...recoveryRegistrationProblems(facts));
   if (deploy?.mode !== "live" || facts.watchdog.expected !== deploy.release) problems.push("watchdog record is not a live deploy");
   else if (facts.served !== deploy.release) problems.push(`served build is ${facts.served ?? "unreadable"}, not the watchdog's live release`);
-  if (!matchesAccessVerification(deploy?.accessVerification, facts.accessVerification)) problems.push(SIGN_IN_PROBLEM);
+  const signInProblem = signInModeProblem(deploy?.accessVerification, facts.accessVerification);
+  if (signInProblem) problems.push(signInProblem);
   if (deploy?.release === facts.target) problems.push("target is already the live release");
   try { herdrFromLauncher(facts.launcher); } catch (error) { if (error instanceof Refused) problems.push(error.message); else throw error; }
   return problems;
@@ -610,12 +609,12 @@ function goProblems(go: Go, now: number): string[] {
 
 /**
  * A go file the runner would refuse stops a dry go too, since the runner could not even read it; any other M5
- * problem except a sign-in mismatch stops only a run, so a dry go still exercises the runner's preflight.
+ * problem except an unread or changed sign-in mode stops only a run, so a dry run still exercises the runner's preflight.
  */
 export function preflight(mode: Go["mode"], gate: string[], go: Go, now: number): { refuse: boolean; problems: string[] } {
   const refusals = goProblems(go, now);
   const problems = [...gate, ...refusals];
-  return { refuse: refusals.length > 0 || gate.includes(SIGN_IN_PROBLEM) || (mode === "run" && problems.length > 0), problems };
+  return { refuse: refusals.length > 0 || gate.some((problem) => problem.startsWith(SIGN_IN_MODE)) || (mode === "run" && problems.length > 0), problems };
 }
 
 type CheckRun = { conclusion: unknown; started_at: unknown };
@@ -775,7 +774,7 @@ $tasks=@{}; Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.*' | ForEach-Object
 $launcher=[string](Get-Content -LiteralPath ((Get-ScheduledTask -TaskPath '\' -TaskName 'cairn.herdr').Actions[0].Arguments.Trim('"')) -Raw)
 ${agents}
 ${SERVED_BUILD}
-try {$health=${DEPLOY_HEALTH_REQUEST}} catch {$health=$_.ErrorDetails.Message|ConvertFrom-Json}
+try{$health=${DEPLOY_HEALTH_REQUEST}}catch{$health=if($detail=$_.ErrorDetails.Message){$detail|ConvertFrom-Json}}
 function Hash($path){ if(Test-Path -LiteralPath $path -PathType Leaf){ "$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)".ToLower() } else { $null } }
 $staged=Hash ${literal(`${STAGE_ROOT_WIN}\\${targetStage}\\cairn-${target}.tar.gz`)}
 $rollback=Hash ${literal(`${STAGE_ROOT_WIN}\\${basename(rollback.stage)}\\cairn-${rollback.release}.tar.gz`)}

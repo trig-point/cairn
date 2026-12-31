@@ -175,7 +175,7 @@ void test("Cairn's sign-in check being off alerts on an address behind sign-in",
   const { machine, world, cycle } = await setup(context, live);
   world.host = { served: release, health: "ok", signIn: "off" };
   await cycle();
-  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn's sign-in check is off"]);
+  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Sign-in mode mismatch (recorded on, read off)"]);
   machine.accessFile = "/access";
   await cycle();
   assert.equal(world.sent.length, 1);
@@ -184,9 +184,12 @@ void test("Cairn's sign-in check being off alerts on an address behind sign-in",
 void test("a host that signs browsers in itself alerts on an address behind sign-in", async (context) => {
   const { machine, world, cycle } = await setup(context, live);
   machine.accessFile = "/access";
+  world.host = { served: release, health: "ok", signIn: null };
+  await cycle();
+  assert.deepEqual(world.sent, []);
   world.host = { served: release, health: "ok", signIn: "local" };
   await cycle();
-  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Cairn's sign-in mode does not match the deploy"]);
+  assert.deepEqual(world.sent.map((sent) => sent.split(".")[0]), ["Sign-in mode mismatch (recorded on, read local)"]);
 });
 
 void test("an unreachable host is called unreachable, and a recovery arms the next alert", async (context) => {

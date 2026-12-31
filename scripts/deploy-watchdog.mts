@@ -14,7 +14,7 @@ import { DISK_NAMES, diskSpaceText } from "../packages/contract/src/machine-disk
 import { REPOSITORY } from "./archive-names.mts";
 import { alertsPath, BLIND, lastCyclePath, readMachine, record, type Machine } from "./deploy-watchdog-machine.mts";
 import { classifyJournal, heldPath, hostJson, isStopped, judgeWaitMs, outcomeRecord, POLL_DEADLINE_MS, pollScript, receiptOutcome, SERVED_BUILD, type JournalReadingInput } from "./host-deploy-go.mts";
-import { JOURNAL_DEAD_AFTER_MS, matchesAccessVerification, type JudgeWait } from "./host-deploy-runner.mts";
+import { hasReadSignInMode, JOURNAL_DEAD_AFTER_MS, signInModeProblem, type JudgeWait } from "./host-deploy-runner.mts";
 import { isMainModule } from "./main-module.mts";
 
 export const UPDATE_WINDOW_MS = POLL_DEADLINE_MS + JOURNAL_DEAD_AFTER_MS * 2;
@@ -27,7 +27,7 @@ type Deploy = { release: string; previous: string; mode: string; goDigest?: stri
 type State = { expected: string; deploy: Deploy | null; accessVerification?: unknown };
 type DiskRow = NonNullable<FleetHealthSnapshotMessage["disks"]>[number];
 /** What one look at the host shows. `served` and `health` come from Cairn's own port on the host. */
-export type HostReading = JournalReadingInput & { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | string | null; wait?: JudgeWait | null };
+export type HostReading = JournalReadingInput & { served?: string; health: "ok" | "unhealthy" | "unanswered"; signIn?: string | null; claimed?: boolean; taskState?: string; receipt?: { outcome?: unknown } | null; disks?: DiskRow[] | string | null; wait?: JudgeWait | null };
 export type AddressReading = { status: number; open: boolean };
 export type Deps = {
   now: () => number;
@@ -182,10 +182,8 @@ async function judgeCairn(machine: Machine, host: HostReading, accepted: string[
   if (served === undefined ? up : !accepted.includes(served)) {
     found.push({ key: "build", what: `Cairn serves the wrong build (${served?.slice(0, 8) ?? "unreadable"})`, release });
   }
-  const signInMatches = matchesAccessVerification(accessVerification, host.signIn);
-  if (up && !signInMatches) {
-    found.push({ key: "sign-in-off", what: host.signIn === "off" ? "Cairn's sign-in check is off" : "Cairn's sign-in mode does not match the deploy", release });
-  }
+  const signInProblem = hasReadSignInMode(host.signIn) ? signInModeProblem(accessVerification, host.signIn) : undefined;
+  if (up && signInProblem) found.push({ key: "sign-in-off", what: signInProblem, release });
   return [...found, ...await judgeAddress(machine, up, release, deps)];
 }
 
@@ -237,7 +235,8 @@ async function look(machine: Machine, state: State, deps: Deps, remembered: Upda
     events: event ? [event] : [],
     conditions,
     unjudged: (key) => disks.stands(key) || (addressUnread && (key === "address" || key === "open"))
-      || (!up && (key === "address" || key === "sign-in-off" || (key === "build" && !isSha(host.served)))),
+      || (key === "sign-in-off" && (!up || !hasReadSignInMode(host.signIn)))
+      || (!up && (key === "address" || (key === "build" && !isSha(host.served)))),
     // A result, an ended journal, or an update that never reached the runner ends the wait.
     settled: outcome !== undefined || journalEnd !== undefined || (!installing && host.claimed === false),
     outcome,

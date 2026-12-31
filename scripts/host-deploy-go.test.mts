@@ -84,7 +84,7 @@ void test("sender gates refuse a changed sign-in mode in explicit and older live
   for (const accessVerification of ["on", undefined] as const) {
     const earlier = { ...watchdog, deploy: { ...watchdog.deploy!, accessVerification } };
     const problems = gateProblems({ ...facts(), watchdog: earlier, accessVerification: "local" });
-    assert.match(problems.join("\n"), /current release did not pass the sign-in check/u);
+    assert.match(problems.join("\n"), /recorded on, read local/u);
     for (const mode of ["dry", "run"] as const) {
       const go = buildGo({ mode, track: "cairn", nodeId: "host-a", now: issuedAt, target, targetStage: "cairn-stage-a226ca4a-ci-20261209", digest,
         watchdog: earlier, rollbackArchiveSha256: "4".repeat(64), agents: [], tasks: { "cairn.herdr": "Running" }, runnerSha256: "d".repeat(64), accessVerification: "local" });
@@ -110,7 +110,7 @@ void test("sender permits a repair when the old release is unhealthy and its sig
     const earlier = { ...watchdog, deploy: { ...watchdog.deploy!, accessVerification } };
     const unhealthy = { ...facts(), watchdog: earlier, health: "unavailable", accessVerification };
     assert.deepEqual(gateProblems(unhealthy), []);
-    assert.match(gateProblems({ ...unhealthy, accessVerification: "off" }).join("\n"), /current release did not pass the sign-in check/u);
+    assert.match(gateProblems({ ...unhealthy, accessVerification: "off" }).join("\n"), new RegExp(`recorded ${accessVerification}, read off`, "u"));
   }
 });
 
@@ -431,6 +431,12 @@ void test("the host facts script reads the launcher as a plain string on both tr
     const script = factsScript(track, "stage", target, watchdog.deploy!);
     assert.match(script, /^\$launcher=\[string\]\(Get-Content -LiteralPath .+ -Raw\)$/mu, track);
   }
+});
+
+void test("the host facts script reads an error body only when the host returned one", () => {
+  const script = factsScript("cairn", "stage", target, watchdog.deploy!);
+  assert.match(script, /catch\s*\{\$health=if\(\$detail=\$_\.ErrorDetails\.Message\)\{\$detail\|ConvertFrom-Json\}\}/u);
+  assert.deepEqual(gateProblems({ ...facts(), accessVerification: undefined }), ["Sign-in mode could not be read"]);
 });
 
 void test("a symlinked path to the script counts as the script, and an unrelated path does not", () => {

@@ -974,6 +974,49 @@ void test("an undispatched not-connected refusal leaves the canary uncertain", (
 });
 
 const decisionFile = (paths: Paths, digest: string) => join(runner.runDir(paths, digest), "decision.json");
+void test("an opened run settles with a warning when the sidecar is unhealthy or unreachable", async (context) => {
+  const outcomes: unknown[] = [];
+  for (const replay of [false, true]) {
+    for (const health of ["unhealthy", undefined] as const) {
+      const go = trackGo("cairn"), { paths, steps, releaseDir } = harness(context, go);
+      const digest = goDigestOf(paths), journal = runner.runJournalPath(paths, digest), fake = fakeIo({ code: 0 }, { notStarted: runner.NOTIFY_TASK });
+      fake.io.releasePaths = { releases: dirname(releaseDir), recordPath: join(paths.root, "install-record.json") };
+      const read = fake.io.loopbackRead;
+      fake.io.loopbackRead = (...args) => existsSync(decisionFile(paths, digest))
+        ? Promise.resolve({ served: health ? target : undefined, health, accessVerification: health ? "on" : undefined })
+        : read(...args).then((reply) => ({ ...reply, held: true }));
+      const activation = replay ? () => runner.recoverUpdate(paths, digest, fake.io)
+        : () => runGo(paths, steps, undefined, { locked: true, io: fake.io });
+      if (replay) {
+        writeJournal(paths, digest, "canary");
+        writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ held: true, go, bin: "bin.js", releaseDir, managedHerdr: "herdr" }));
+        writeFileSync(decisionFile(paths, digest), '{"word":"open","outcome":"DONE"}');
+      } else wire(steps, releaseDir, fake.io, true);
+      const code = await activation().catch((error: unknown) => String(error));
+      const closed = JSON.parse(readFileSync(journal, "utf8")) as RunJournal;
+      const receipt = closed.end === "completed" ? receiptOf(paths) : undefined;
+      outcomes.push([replay, health, code, closed.end, receipt?.outcome, /"notifyActivationWarning":"served stamp or health is wrong/u.test(JSON.stringify(receipt ?? {}))]);
+    }
+  }
+  assert.deepEqual(outcomes, [
+    [false, "unhealthy", 0, "completed", "DONE", true], [false, undefined, 0, "completed", "DONE", true],
+    [true, "unhealthy", 0, "completed", "DONE", true], [true, undefined, 0, "completed", "DONE", true],
+  ]);
+});
+
+void test("close-journal can record a rollback after an open decision", async (context) => {
+  const go = trackGo("cairn"), { paths } = harness(context, go), digest = goDigestOf(paths), { io } = fakeIo();
+  const journal = runner.runJournalPath(paths, digest), result = runner.runResultPath(paths, digest);
+  writeJournal(paths, digest, "canary");
+  writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ held: true, go }));
+  writeFileSync(decisionFile(paths, digest), '{"word":"open","outcome":"DONE"}');
+  writeFileSync(result, '{"outcome":"DONE"}');
+  await runner.closeRunJournal(paths, digest, "went-back", "Restored by hand", pastJournalDeadLimit(), io);
+  assert.match(readFileSync(decisionFile(paths, digest), "utf8"), /"word":"go back"/u);
+  assert.match(readFileSync(result, "utf8"), /"outcome":"ROLLED-BACK"/u);
+  assert.equal((JSON.parse(readFileSync(journal, "utf8")) as RunJournal).end, "went-back");
+});
+
 void test("recovery leaves an open decision unsettled while sign-in differs from the saved mode", async (context) => {
   for (const [before, after, attempted, saved, held] of [
     ["on", "local", false, false, true], ["on", "off", true, false, true], ["local", "on", false, true, true],
@@ -991,8 +1034,8 @@ void test("recovery leaves an open decision unsettled while sign-in differs from
       ...(attempted ? { receipt: { notifyActivationWarning: "earlier warning" } } : {}) }));
     if (saved) writeFileSync(result, JSON.stringify({ outcome: "DONE", notifyActivated: true }));
     const replay = saved ? runGo(paths, undefined, undefined, { io: fake.io }) : runner.recoverUpdate(paths, digest, fake.io);
-    await assert.rejects(replay, /sign-in/u, `${before} to ${after}`);
-    if (held) await assert.rejects(runner.closeRunJournal(paths, digest, "stayed", "Keep the candidate", pastJournalDeadLimit(), fake.io), /sign-in/u);
+    await assert.rejects(replay, /sign-in/iu, `${before} to ${after}`);
+    if (held) await assert.rejects(runner.closeRunJournal(paths, digest, "stayed", "Keep the candidate", pastJournalDeadLimit(), fake.io), /sign-in/iu);
     assert.equal((JSON.parse(readFileSync(journal, "utf8")) as RunJournal).end, null);
     assert.equal(existsSync(result), saved);
     assert.equal(existsSync(join(paths.receipts.run, `${digest}.json`)), false);

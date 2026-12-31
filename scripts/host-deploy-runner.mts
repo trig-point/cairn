@@ -121,6 +121,12 @@ export function isDeployAccessVerification(value: unknown): value is DeployAcces
 export function matchesAccessVerification(before: unknown, after: unknown): boolean {
   return isDeployAccessVerification(after) && after === (before === undefined ? "on" : before);
 }
+export const SIGN_IN_MODE = "Sign-in mode";
+export const hasReadSignInMode = (value: unknown): value is DeployAccessVerification | "off" => isDeployAccessVerification(value) || value === "off";
+export function signInModeProblem(before: unknown, after: unknown): string | undefined {
+  if (!hasReadSignInMode(after)) return `${SIGN_IN_MODE} could not be read`;
+  if (!matchesAccessVerification(before, after)) return `${SIGN_IN_MODE} mismatch (recorded ${String(before === undefined ? "on" : before)}, read ${after})`;
+}
 export type Go = {
   mode: "dry" | "run"; nodeId: string; issuedAt: string; notAfter: string; target: Release; rollback: Release;
   allow: Allowed[]; expectedTasks: string[]; runnerSha256: string; track: Track; accessVerification?: DeployAccessVerification | undefined;
@@ -1196,7 +1202,8 @@ async function preflight({ go, paths, receipt, left, updateFacts, recoverable }:
   const herdrReads = await trackReads(go, String(facts.launcher), receipt, problems, left);
   const current = await loopbackRead(configPath);
   if (current.served !== go.rollback.sha) problems.push("served stamp is not the pinned rollback");
-  if (!matchesAccessVerification(go.accessVerification, current.accessVerification)) problems.push("the current release did not pass the sign-in check");
+  const signInProblem = signInModeProblem(go.accessVerification, current.accessVerification);
+  if (signInProblem) problems.push(signInProblem);
   if (sha256(readFileSync(archiveOf(go.rollback))) !== go.rollback.archiveSha256) problems.push("rollback archive does not match the pin");
   const releases = releasesFolder(process.env.LOCALAPPDATA);
   const rollbackDir = rollbackRelease(releases, stageOf(go.rollback), go.rollback.sha);
@@ -2330,7 +2337,7 @@ const opensHost = (outcome: unknown): outcome is OpenOutcome => outcome === "DON
 function decideUpdate(paths: Pick<Paths, "owned">, digest: string, decision: UpdateDecision, manual = false): void {
   const path = decisionPath(paths, digest), body = JSON.stringify(decision);
   if (manual) {
-    try { if (readDecision(paths, digest)?.word !== "open") replaceFile(path, body); } catch (error) {
+    try { if (decision.word === "go back" || readDecision(paths, digest)?.word !== "open") replaceFile(path, body); } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       console.error(`Replacing a damaged decision: ${message(error)}`);
       replaceFile(path, body);
@@ -2377,7 +2384,10 @@ function releaseHold(paths: Pick<Paths, "owned" | "profile">, digest: string, io
 const notifyHint = `run cairn install --role host --overwrite to activate ${NOTIFY_TASK}`;
 class OpenSignInMismatch extends Error {}
 function requireOpenSignInParity(before: unknown, after: unknown): void {
-  if (!matchesAccessVerification(before, after)) throw new OpenSignInMismatch("The open release did not pass the sign-in check");
+  if (hasReadSignInMode(after)) {
+    const problem = signInModeProblem(before, after);
+    if (problem) throw new OpenSignInMismatch(problem);
+  }
 }
 
 function openActivationProblem(paths: Paths, digest: string, error: unknown): string {
@@ -2385,33 +2395,39 @@ function openActivationProblem(paths: Paths, digest: string, error: unknown): st
   return message(error);
 }
 
-async function checkSavedOpenSignIn(paths: Pick<Paths, "owned" | "profile">, digest: string, read: typeof loopbackRead): Promise<void> {
-  const go = readOptionalJson(runFactsPath(paths, digest))?.go as Partial<Go> | undefined;
-  const current = await read(win32.join(paths.profile, ".config", "cairn", "config.json"));
-  requireOpenSignInParity(go?.accessVerification, current.accessVerification);
+async function checkSavedOpenSignIn(paths: Pick<Paths, "owned" | "profile">, digest: string, read: typeof loopbackRead, receipt: Record<string, unknown>): Promise<void> {
+  try {
+    const go = readOptionalJson(runFactsPath(paths, digest))?.go as Partial<Go> | undefined;
+    const current = await read(win32.join(paths.profile, ".config", "cairn", "config.json"));
+    requireOpenSignInParity(go?.accessVerification, current.accessVerification);
+    if (current.health !== "ok") throw new Error("served stamp or health is wrong");
+  } catch (error) {
+    if (error instanceof OpenSignInMismatch) throw error;
+    console.warn(receipt.notifyActivationWarning = `${message(error)}. To finish, ${notifyHint}.`);
+  }
 }
 
-async function checkSavedResult(paths: Paths, digest: string, read: typeof loopbackRead, outcome: ReceiptOutcome): Promise<void> {
+async function checkSavedResult(paths: Paths, digest: string, read: typeof loopbackRead, outcome: ReceiptOutcome, receipt: Record<string, unknown>): Promise<void> {
   if (opensHost(outcome) && !existsSync(manualRecoveryPath(paths, digest)) && readDecision(paths, digest)?.word === "open") {
-    await checkSavedOpenSignIn(paths, digest, read);
+    await checkSavedOpenSignIn(paths, digest, read, receipt);
   }
 }
 
 async function activateAfterOpen(paths: Paths, digest: string, io: DeployIo, receipt: Record<string, unknown>, replayingOpen = false): Promise<void> {
   const held = isHeldRun(paths, digest, { releasePaths: io.releasePaths });
   if (!held && !replayingOpen) return;
-  const { bin, releaseDir, managedHerdr, go, checkStartedAt, tasks } = readJson(runFactsPath(paths, digest));
-  const savedGo = go as Partial<Go> | undefined;
-  const target = text(savedGo?.target?.sha, SHA, "activation SHA");
-  const accessVerification = savedGo?.accessVerification;
-  const now = io.now(), checkEnd = typeof checkStartedAt === "string" ? Date.parse(checkStartedAt) + CHECK_RUN_MS : now;
-  const deadline = checkEnd > now ? Math.max(checkEnd, now + START_TASKS_MS) : now + CHECK_RUN_MS;
-  const checked = { configPath: win32.join(paths.profile, ".config", "cairn", "config.json") };
-  const ready = await startAndCheck(io, { expectedTasks: [], accessVerification }, checked, [], target, timeBefore(io, deadline, START_TASKS_MS));
-  requireOpenSignInParity(accessVerification, ready.served.accessVerification);
-  if (ready.problem) throw new Error(ready.problem);
-  if (!held || receipt.notifyActivated === true || receipt.notifyActivationWarning !== undefined) return;
   try {
+    const { bin, releaseDir, managedHerdr, go, checkStartedAt, tasks } = readJson(runFactsPath(paths, digest));
+    const savedGo = go as Partial<Go> | undefined;
+    const target = text(savedGo?.target?.sha, SHA, "activation SHA");
+    const accessVerification = savedGo?.accessVerification;
+    const now = io.now(), checkEnd = typeof checkStartedAt === "string" ? Date.parse(checkStartedAt) + CHECK_RUN_MS : now;
+    const deadline = checkEnd > now ? Math.max(checkEnd, now + START_TASKS_MS) : now + CHECK_RUN_MS;
+    const checked = { configPath: win32.join(paths.profile, ".config", "cairn", "config.json") };
+    const ready = await startAndCheck(io, { expectedTasks: [], accessVerification }, checked, [], target, timeBefore(io, deadline, START_TASKS_MS));
+    requireOpenSignInParity(accessVerification, ready.served.accessVerification);
+    if (ready.problem) throw new Error(ready.problem);
+    if (!held || receipt.notifyActivated === true || receipt.notifyActivationWarning !== undefined) return;
     const args = hostInstallArguments(text(bin, /./u, "activation bin"), text(managedHerdr, /./u, "activation Herdr"), []);
     const services = readOptionalJson(releasePaths({ releasePaths: io.releasePaths }, paths).recordPath)?.services;
     const notify = (services as Record<string, unknown> | undefined)?.[NOTIFY_TASK];
@@ -2520,19 +2536,22 @@ async function closeRunJournalUnlocked(
   reason += warning;
   const saveClosed = async (journal: RunJournal): Promise<void> => {
     const open = end === "completed" || end === "stayed";
+    const receipt = options.receipt ?? {};
     if (held && manual) {
-      if (open) await checkSavedOpenSignIn(paths, digest, io.loopbackRead ?? loopbackRead);
+      if (open) await checkSavedOpenSignIn(paths, digest, io.loopbackRead ?? loopbackRead, receipt);
       decideUpdate(paths, digest, open ? { word: "open", outcome: "DONE", reason } : { word: "go back", reason }, true);
     }
     else if (held && readDecision(paths, digest)?.word !== (open ? "open" : "go back")) throw new Error("The held update has no matching decision");
     if (manual && end === "stayed") rmSync(join(paths.owned, `${digest}.stores`, RESTORE_PLAN_FILE), { force: true });
     await saveRunJournal(path, journal);
-    const receipt = options.receipt ?? {};
     if (held) releaseHold(paths, digest, io, receipt);
     if (manual) writeOnce(manualRecoveryPath(paths, digest), new Date().toISOString());
-    if (!manual || (!warning && receipt.holdClearProblem === undefined)) return;
+    if (!manual || (!held && receipt.holdClearProblem === undefined)) return;
     const result = runResultPath(paths, digest), file = join(paths.receipts.run, `${digest}.json`), prior = readOptionalJson(file);
-    const saved = readOptionalJson(result) ?? prior, body = JSON.stringify({ ...saved, mode: "run", reason, digest, ...receipt, outcome: saved?.outcome ?? (open ? "DONE" : "ROLLED-BACK"), notifyActivationWarning: warning.slice(2) || undefined });
+    const saved = readOptionalJson(result) ?? prior;
+    const body = JSON.stringify({ ...saved, mode: "run", reason, digest, ...receipt,
+      outcome: open ? saved?.outcome ?? "DONE" : "ROLLED-BACK", ...(!open && saved && saved.outcome !== "ROLLED-BACK" ? { earlier: saved } : {}),
+      notifyActivationWarning: receipt.notifyActivationWarning ?? (warning.slice(2) || undefined) });
     replaceFile(result, body);
     if (prior) replaceFile(file, body);
   };
@@ -2908,7 +2927,7 @@ async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: nu
       const saved = readFileSync(resultFile, "utf8");
       const parsed = JSON.parse(saved) as { outcome?: unknown; reason?: unknown };
       const outcome: ReceiptOutcome = typeof parsed.outcome === "string" && Object.hasOwn(EXIT_CODES, parsed.outcome) ? parsed.outcome as ReceiptOutcome : "FAILED";
-      await checkSavedResult(paths, digest, io.loopbackRead, outcome);
+      await checkSavedResult(paths, digest, io.loopbackRead, outcome, parsed);
       writeOnce(receiptFile, JSON.stringify({ ...parsed, outcome }));
       const fileIo = { releasePaths: io.releasePaths };
       if (outcome === "ROLLBACK-UNSAFE" && isHeldRun(paths, digest, fileIo)) return { exit: EXIT_CODES[outcome] };
