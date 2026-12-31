@@ -1027,7 +1027,7 @@ void test("the page and its summary name the connections whose webhook Linear tu
   assert.deepEqual([lists(["work", "personal"]), lists([])], [[["personal", "work"], ["personal", "work"]], ["left out", "left out"]]);
 });
 
-void test("CAI-5641: a completed ticket with a live lane enters the summary's members and still appears in the completed slice", (t) => {
+void test("a completed ticket with a live lane stays in the completed slice without an assignment", (t) => {
   const { register, call, store } = harness(t, { ...SEEDED, fleet: () => ({ roster: [agent({ id: "closer", ticket: "CAI-2" })], stamping: new Set(["m5"]), notReporting: new Map() }) });
   const registered = register(registration());
   assert.ok(registered.type === "tracked-work.registered");
@@ -1035,7 +1035,7 @@ void test("CAI-5641: a completed ticket with a live lane enters the summary's me
   seed(store, [done("CAI-2"), done("CAI-3")], new Map([["CAI-2", ["trig-point/cairn#2"]], ["CAI-3", ["trig-point/cairn#3"]]]));
   const summary = summaryOf(call("tracked-work.summary.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId })));
   const detail = summary.selection.kind === "project" ? summary.selection.detail : assert.fail();
-  assert.deepEqual([detail.members?.map(({ identifier }) => identifier), detail.assignments.map(({ lane }) => lane.agentId)], [["CAI-2"], ["closer"]]);
+  assert.deepEqual([detail.members?.map(({ identifier }) => identifier), detail.assignments.map(({ lane }) => lane.agentId)], [[], []]);
   const slice = sliceOf(call("tracked-work.slice.get", JSON.stringify({ directors: { scope: "all" }, project: registered.itemId, list: "completed", revision: detail.completed!.list.revision })));
   assert.ok(slice.kind === "completed");
   assert.deepEqual(slice.rows.map(({ identifier }) => identifier), ["CAI-2", "CAI-3"]);

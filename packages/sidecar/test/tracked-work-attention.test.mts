@@ -268,11 +268,11 @@ void test("finished tickets leave assignments and lane leadership until reopened
   }
 });
 
-void test("CAI-5641: lanes counts each claiming lane once, completed members included, and the orchestrator is the one holding most lanes", () => {
+void test("lanes count each open ticket's claiming lane once and choose the orchestrator holding most lanes", () => {
   const members = [member("CAI-1", "todo"), member("CAI-2", "todo"), member("CAI-3", "done")];
   const lanesFor = (claims: readonly AssignmentClaim[]) => attention(evidenceFor(members), 0, { claims }).lanes;
   const held = [claim("CAI-1", "a", { orchestrator: lane("big") }), claim("CAI-2", "a", { orchestrator: lane("big") }), claim("CAI-3", "b", { orchestrator: lane("big") }), claim("CAI-1", "c", { orchestrator: lane("small") })];
-  assert.deepEqual(lanesFor(held), { inUse: 3, orchestrator: lane("big") }, "lane a on two tickets counts once, and a claim on a completed ticket counts");
+  assert.deepEqual(lanesFor(held), { inUse: 2, orchestrator: lane("big") }, "a lane on two tickets counts once, and a claim on a completed ticket does not count");
   const tied = [claim("CAI-1", "a", { orchestrator: lane("zeta"), startedAt: null }), claim("CAI-2", "b", { orchestrator: lane("alpha"), startedAt: null })];
   assert.deepEqual(lanesFor(tied), lanesFor([...tied].reverse()), "a tie does not depend on the order claims arrive");
   assert.deepEqual(lanesFor([claim("CAI-1", "a", { orchestrator: null }), claim("CAI-2", "a", { live: false })]), { inUse: 1, orchestrator: null }, "a lane with no orchestrator still counts; a lane not live does not");
