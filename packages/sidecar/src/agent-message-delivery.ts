@@ -223,20 +223,7 @@ export class AgentMessageDelivery {
           busy.add(message.targetKey);
           continue;
         }
-        const found = this.#find(message);
-        const pane = typeof found === "object" && !("gone" in found) ? found : undefined;
-        if (agentOf(message.target).inbox === undefined) {
-          // A changed parent can end an unsent message even while the target is away.
-          const may = this.#stillAllowed(message, pane);
-          if (typeof may === "object" || this.#expire(message, found)) continue;
-          if (may !== "yes") {
-            busy.add(message.targetKey);
-            continue;
-          }
-        }
-        if (busy.has(message.targetKey)) continue;
-        busy.add(message.targetKey);
-        if (this.#routeHeld(message, pane) === "direct" && pane !== undefined) this.#start(message, pane);
+        this.#considerHeld(message, busy);
       }
       this.#cancelTick();
       if (open.length === 0) return;
@@ -247,6 +234,23 @@ export class AgentMessageDelivery {
     } catch (error: unknown) {
       this.#options.diagnostics(error);
     }
+  }
+
+  #considerHeld(message: SavedAgentMessage, busy: Set<string>): void {
+    const found = this.#find(message);
+    const pane = typeof found === "object" && !("gone" in found) ? found : undefined;
+    if (agentOf(message.target).inbox === undefined) {
+      // A changed parent can end an unsent message even while the target is away.
+      const may = this.#stillAllowed(message, pane);
+      if (typeof may === "object" || this.#expire(message, found)) return;
+      if (may !== "yes") {
+        busy.add(message.targetKey);
+        return;
+      }
+    }
+    if (busy.has(message.targetKey)) return;
+    busy.add(message.targetKey);
+    if (this.#routeHeld(message, pane) === "direct" && pane !== undefined) this.#start(message, pane);
   }
 
   #routeHeld(message: SavedAgentMessage, found?: Found): "direct" | "wait" | "posted" {

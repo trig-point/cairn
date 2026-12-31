@@ -223,21 +223,11 @@ function senderOf({ options, agents, from }: Send, to: number | undefined, byPar
 }
 
 async function deliver(send: Send, target: MessageAgent, to: number | undefined): Promise<Answer> {
-  const { options, request, unsearched, agents } = send;
+  const { options, request, unsearched } = send;
   const sender = senderOf(send, to, target.byParent);
   const message: NewAgentMessage = { ...request, targetKey: agentMessageTargetKey(target), target, sender };
-  const recipient = to === undefined ? offlineRecipient(options, target)
-    : liveRole(options, agents, to) === "orchestrator" ? stableAgentRef(agents[to]!) : undefined;
-  if (recipient !== undefined) {
-    const answer = postToOrchestrator(options, request, sender, recipient);
-    if (answer.outcome !== "delivered") return answer;
-    try { options.messages!.store.posted(message); } catch (error) { options.diagnostics(error); }
-    const report = reportOf(send, to);
-    if (options.inboxAttempts !== undefined && report !== undefined) {
-      announceStored(options.inboxAttempts, { id: request.id, text: request.text, report });
-    }
-    return { ...answer, target: { name: target.name!, machine: target.node }, unsearched };
-  }
+  const posted = routeInbox(send, message, to);
+  if (posted !== undefined) return posted;
   let outcome: Awaited<ReturnType<AgentMessageDelivery["submit"]>>;
   try {
     outcome = await options.messages!.delivery.submit(message);
@@ -283,6 +273,25 @@ function inboxAnswer(options: InboxRouting, request: AgentMessageRequest, sender
     options.diagnostics(error);
   }
   return undefined;
+}
+
+function routeInbox(send: Send, message: NewAgentMessage, to: number | undefined): Answer | undefined {
+  const { options, request, unsearched, agents } = send;
+  const director = options.director();
+  const role = to === undefined ? "unknown" : liveRole(options, agents, to);
+  if (director !== null && role === "director") return postToDirector(send, director, to!);
+  const target = message.target as MessageAgent;
+  const recipient = to === undefined ? offlineRecipient(options, target)
+    : role === "orchestrator" ? stableAgentRef(agents[to]!) : undefined;
+  if (recipient === undefined) return undefined;
+  const answer = postToOrchestrator(options, request, message.sender as MessageAgent, recipient);
+  if (answer.outcome !== "delivered") return answer;
+  try { options.messages!.store.posted(message); } catch (error) { options.diagnostics(error); }
+  const report = reportOf(send, to);
+  if (options.inboxAttempts !== undefined && report !== undefined) {
+    announceStored(options.inboxAttempts, { id: request.id, text: request.text, report });
+  }
+  return { ...answer, target: { name: target.name!, machine: target.node }, unsearched };
 }
 
 type InboxRouting = Omit<AgentMessageOptions, "messages" | "inboxAttempts">;
@@ -441,7 +450,6 @@ async function byName(send: Send, name: string): Promise<Answer> {
     const unreadFleet = unread(options);
     return { ...refused(reason.includes("writes only") ? withUnread(reason, unreadFleet) : reason), unsearched: unreadFleet };
   }
-  if (director !== null && liveRole(options, agents, to) === "director") return postToDirector(send, director, to);
   return await deliver(send, { node: target.nodeId, agentKind: target.agentKind, sessionId: target.sessionId, name,
     ...(target.cairnAgentIdStatus === "bound" && target.cairnAgentId ? { cairnAgentId: target.cairnAgentId } : {}) }, to);
 }

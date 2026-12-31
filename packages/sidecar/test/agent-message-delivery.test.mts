@@ -48,7 +48,7 @@ function host(context: TestContext, realInput?: (leases: LeaseRegistry) => Pick<
     const store = new AgentMessageStore(path, () => world.now);
     const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: () => () => undefined });
     const feed = {
-      getRoster: (_options?: { completedOnly?: boolean }) => world.agents.filter((each) => world.connected.has(each.node)).map((each) => ({ nodeId: each.node, message: {
+      getRoster: () => world.agents.filter((each) => world.connected.has(each.node)).map((each) => ({ nodeId: each.node, message: {
         occurrenceId: each.occurrenceId, sessionId: each.sessionId, cairnAgentId: each.cairnAgentId, cairnAgentIdStatus: each.identity ?? "bound",
         agentKind: each.kind, state: each.state, background: each.background, name: each.name } }) as never),
       parentRosterUnread: () => false,
