@@ -224,6 +224,21 @@ void test("CAI-5636: open drift and other completed tickets have separate lists"
     otherOpen: createElement(sections.OtherOpenIssues, { detail: onlyOther }) }));
   assert.match(onlyOtherMarkup, /Other tickets<span class="tw-count">2<\/span>/u);
   assert.doesNotMatch(onlyOtherMarkup, /No open tickets/u);
+  const laneTicket = { ...ticket("IDEA-5"), category: "started" as const, keelDrift: true as const };
+  const laneAssignment = { ...worst.assignments[0]!, issueRef: laneTicket.issueRef, task: null };
+  const mixed = { ...owner, members: [drift, laneTicket, backlog], assignments: [laneAssignment], nextStep: null,
+    keelNotes: { notInKeel: [drift.issueRef, laneTicket.issueRef] } };
+  const mixedMarkup = renderToStaticMarkup(createElement(issuesView, { detail: mixed, fleetAgents: null, onOpenTask: () => undefined,
+    otherOpen: createElement(sections.OtherOpenIssues, { detail: mixed }) }));
+  const bannerCount = Number(/(\d+) tickets not in the keel/u.exec(mixedMarkup)?.[1]);
+  const foldCount = Number(/Outside the keel<span class="tw-count">(\d+)<\/span>/u.exec(mixedMarkup)?.[1]);
+  const laneCount = [...mixedMarkup.matchAll(/Unkeeled/gu)].length;
+  assert.deepEqual([bannerCount, foldCount, laneCount], [2, 1, 1]);
+  assert.equal(bannerCount, foldCount + laneCount);
+  assert.match(mixedMarkup, /data-row="IDEA-5"[^>]*>(?:(?!<\/li>).)*Unkeeled/u);
+  for (const identifier of [drift.identifier, laneTicket.identifier, backlog.identifier]) {
+    assert.equal([...mixedMarkup.matchAll(new RegExp(`>${identifier}<`, "gu"))].length, 1, identifier);
+  }
 });
 
 void test("CAI-5636: with no keel, a loaded empty completed list reads No completed issues", () => {
