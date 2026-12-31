@@ -63,6 +63,30 @@ void test("cancelling during the pause delay stops the next request", async () =
   assert.equal(fake.sent.length, 1);
 });
 
+void test("a reached reply fails if cancellation or disconnection has already occurred", async () => {
+  for (const condition of ["cancelled", "closed"] as const) {
+    const controller = new AbortController();
+    const fake = fakePlane({}, request => {
+      assert.equal(request.type, "gateway.pause.request");
+      return [{ type: "gateway.pause.result", requestId: request.requestId, state: "reached", waitingOn: [] }];
+    });
+    const closed = new Error("plane connection closed");
+    let connectionClosed = false;
+    const plane: typeof fake.plane = {
+      ...fake.plane,
+      closedError: () => connectionClosed ? closed : undefined,
+      waitFor: async (match, waitSignal, fromIndex) => {
+        const reply = await fake.plane.waitFor(match, waitSignal, fromIndex);
+        if (condition === "cancelled") controller.abort(new Error("cancelled"));
+        else connectionClosed = true;
+        return reply;
+      },
+    };
+    await assert.rejects(waitForGatewayPause(plane, controller.signal, { clock }),
+      condition === "cancelled" ? /cancelled/ : /plane connection closed/, condition);
+  }
+});
+
 void test("preserves both earlier lists and unlisted machines through the move", async () => {
   const stopped: Extract<GatewayMoveAgentsResultMessage["result"], { kind: "stopped" }> = { kind: "stopped", agents: [], machines: ["still-unlisted"] };
   const fake = fakePlane({}, request => {
