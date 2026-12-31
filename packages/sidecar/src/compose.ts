@@ -1,6 +1,6 @@
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
 import { openAppSurfaceStore } from "./app-surface/store.ts";
-import { mountAppSurface } from "./app-surface/operator-http.ts";
+import { mountAppSurface } from "./app-surface/http.ts";
 import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
@@ -2775,12 +2775,12 @@ async function composeStartedSidecar(
 
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
-  let appStore: Awaited<ReturnType<typeof openAppSurfaceStore>> | undefined;
+  let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
+  const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
-    if (config.sidecar.access ?? config.sidecar.hostMode === "local") appStore = await openAppSurfaceStore(statePath);
     sidecar = await startSidecar(config.sidecar, {
       appSurface: mountAppSurface({
-        store: appStore, canonicalNodeId: config.corpus.canonicalNodeId,
+        loadStore: () => appStore ??= openAppSurfaceStore(statePath), canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
         readCorpusSection: uplink?.readCorpusSection.bind(uplink),
       }),
       localSignIns: {
@@ -2846,7 +2846,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
-    appStore?.close();
+    await closeAppStore();
     agentMessages?.close();
     inbox.close();
     workflowChanges.close();
@@ -3007,7 +3007,7 @@ async function composeStartedSidecar(
         await provenBuilds?.stop();
         stopActionsPoll()?.();
         await sidecar.close().finally(async () => {
-          appStore?.close();
+          await closeAppStore();
           // A map read under way needs the names in Tracked work's store.
           await repositoryMaps?.stop();
           await trackedWork.stop();

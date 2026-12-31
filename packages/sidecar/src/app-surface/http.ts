@@ -1,79 +1,82 @@
+import { CHANGE_APP_DEFINITION, CHANGE_APP_SECTION, IMPORT_APP_DEFINITION, MINT_APP_KEY, REVOKE_APP_KEY } from "@cairn/contract";
+import { checkPersonRequest, personCheckCompleted, personWriteRefusal } from "../person-check-http.ts";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { APP_SURFACE_CONTRACT_VERSION as VERSION, APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS as schemas } from "@cairn/contract/app-surface";
 import { APP_SETTINGS_SCHEMAS } from "@cairn/contract/config";
 import type { AccessAssertionVerifier } from "../access/index.ts";
 import type { CorpusReadResult } from "@cairn/contract/fleet";
 import type { CorpusSectionReadRequest, CorpusSectionReadScope } from "../corpus-read/index.ts";
-import { readSettingsJson, replySettings } from "../settings-http.ts";
-import { carriesSecret, createAppAuth } from "./auth.ts";
+import { readSettingsJson, replySettings, savesCredentialsFromPage, verifySettingsOperator } from "../settings-http.ts";
+import { carriesSecret, createAppAuth, mintAppKey } from "./auth.ts";
 import type { openAppSurfaceStore } from "./store.ts";
-import { APP_PATH, appError, appHeaders, type AppRequestTarget } from "./request.ts";
-const versionPath = `${APP_PATH}/v${VERSION}`;
+import { APP_PATH, APP_SETTINGS_PATH, appError, appReply, type AppRequestTarget, type MountAppSurface } from "./request.ts";
+const versionPath = `${APP_PATH}/v${VERSION}`, capabilitiesPath = `${versionPath}/capabilities`;
 export type AppSurfaceOptions = {
-  store: Awaited<ReturnType<typeof openAppSurfaceStore>>;
+  loadStore: () => Store | Promise<Store>;
+  report?: ((message: string) => void) | undefined;
   canonicalNodeId?: string | undefined;
   readCorpusSection?: ((appId: string, scope: CorpusSectionReadScope, request: CorpusSectionReadRequest) => Promise<CorpusReadResult>) | undefined;
   rateLimits?: Parameters<typeof createAppAuth>[1];
 };
+type Store = Awaited<ReturnType<typeof openAppSurfaceStore>>;
+const oversized = Symbol("oversized app body");
 const defaultRateLimits = { failures: { max: 30, milliseconds: 60_000 }, requests: { max: 120, milliseconds: 60_000 } };
 const conversationRoutesMounted = false;
-const routes = new Map([
-  [`${versionPath}/capabilities`, "GET"], [`${versionPath}/corpus/search`, "POST"],
-  [`${versionPath}/corpus/doc`, "GET"], [`${versionPath}/corpus/list`, "GET"],
-]);
-export function readAppDefinition(store: AppSurfaceOptions["store"], appId: string) {
+const routes = new Map([["capabilities", "GET"], ["corpus/search", "POST"], ["corpus/doc", "GET"], ["corpus/list", "GET"]]
+  .map(([route, method]) => [`${versionPath}/${route}`, method]));
+function readAppDefinition(store: Store, appId: string) {
   const row = store.getDefinition(appId);
-  return row === null ? null : schemas.appDefinition.parse(JSON.parse(row.definitionJson));
+  return row && schemas.appDefinition.parse(JSON.parse(row.definitionJson));
 }
-export function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAssertionVerifier | undefined) {
-  const auth = createAppAuth(options.store, options.rateLimits ?? defaultRateLimits);
+function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAssertionVerifier | undefined) {
+  let auth: ReturnType<typeof createAppAuth> | undefined;
   return (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget) => {
-    for (const [name, value] of Object.entries(appHeaders)) response.setHeader(name, value);
     void serve(request, response, target).catch((error: unknown) => {
-      if (response.headersSent) response.destroy(error instanceof Error ? error : undefined);
-      else if (!response.destroyed) appError(response, "internal_error");
+      options.report?.(`App request failed (${error instanceof Error ? error.name : "unknown"})`);
+      if (!response.destroyed && !response.headersSent) appError(response, "internal_error");
     });
   };
   async function serve(request: IncomingMessage, response: ServerResponse, { path, query }: AppRequestTarget) {
     if (request.method === "OPTIONS") return appError(response, "method_not_allowed");
-    if (access === undefined) return appError(response, "not_found");
-    const identity = await access.verify(request.headers);
-    if (identity.kind !== "anonymous" || (identity.serviceExpiresAt ?? 0) <= Date.now()) return appError(response, "not_found");
+    const identity = await access?.verify(request.headers);
+    if (identity?.kind !== "anonymous" || (identity.serviceExpiresAt ?? 0) <= Date.now()) return appError(response, "not_found");
     if (unsupportedVersion(path, request.headers["x-harborwall-contract-version"])) return appError(response, "unsupported_contract_version");
     const method = routes.get(path);
     if (method === undefined) return appError(response, "not_found");
     if (request.method !== method) return appError(response, "method_not_allowed");
-    const credential = auth.verify(request.headers.authorization, {
-      ...(request.socket.remoteAddress === undefined ? {} : { socketIp: request.socket.remoteAddress }),
-      verifiedAppAccess: { connectingIp: request.headers["cf-connecting-ip"] },
-    }, new Date());
+    const store = await options.loadStore();
+    auth ??= createAppAuth(store, options.rateLimits ?? defaultRateLimits);
+    const credential = auth.verify(request.headers.authorization, { socketIp: request.socket.remoteAddress,
+      verifiedAppAccess: { connectingIp: request.headers["cf-connecting-ip"] } }, new Date());
     if (!credential.ok) return appError(response, credential.code);
-    const definition = readAppDefinition(options.store, credential.appId);
+    const definition = readAppDefinition(store, credential.appId);
     if (definition === null) return appError(response, "invalid_api_key");
-    const { appId, definitionVersion, sourceHash, limits, corpusGrants } = definition;
-    if (path === `${versionPath}/capabilities`) {
+    const { appId, limits, corpusGrants } = definition;
+    const maxBodyBytes = Math.min(limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes);
+    if (path === capabilitiesPath) {
       if (query !== "") return appError(response, "validation_failed");
-      return replySettings(response, 200, schemas.capabilities.parse({
-        contractVersion: VERSION, appId, definitionVersion, sourceHash,
+      return appReply(response, 200, {
+        contractVersion: VERSION, appId, definitionVersion: definition.definitionVersion, sourceHash: definition.sourceHash,
         capabilities: { agent: conversationRoutesMounted, questions: conversationRoutesMounted, toolCallbacks: conversationRoutesMounted,
           stop: conversationRoutesMounted, resume: conversationRoutesMounted, images: false, corpus: corpusGrants.length > 0 },
-        limits: schemas.capabilities.shape.limits.strip().parse(limits),
-      }), carriesSecret);
+        limits: schemas.capabilities.shape.limits.strip().parse({ ...limits, maxBodyBytes }),
+      });
     }
     if (corpusGrants.length === 0) return appError(response, "corpus_not_granted");
-    const maxBytes = Math.min(limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes);
-    if (Number(request.headers["content-length"]) > maxBytes) return appError(response, "payload_too_large");
-    const read = parseRead(path, query, method === "POST" ? await readSettingsJson(request, maxBytes) : undefined);
+    const body = method === "POST" ? await readSettingsJson(request, maxBodyBytes, oversized) : undefined;
+    if (body === oversized) return appError(response, "payload_too_large");
+    const read = parseRead(path, query, body);
     if (read === undefined) return appError(response, "validation_failed");
     const { canonicalNodeId, readCorpusSection } = options;
-    if (canonicalNodeId === undefined || readCorpusSection === undefined) return appError(response, "not_found");
-    const sections = () => options.store.listSections().filter(section => corpusGrants.some(grant => section.sectionId === grant.sectionId));
+    if (canonicalNodeId === undefined || readCorpusSection === undefined) return appError(response, "worker_node_offline");
+    const sections = () => store.listSections().filter(section => corpusGrants.some(grant => section.sectionId === grant.sectionId));
     const snapshot = sections();
-    if (!snapshot.length) return appError(response, "not_found");
+    if (snapshot.length === 0) return appError(response, "not_found");
     const result = await readSections(snapshot, canonicalNodeId, read, scope => readCorpusSection(appId, scope, read));
-    if (JSON.stringify(readAppDefinition(options.store, appId)) !== JSON.stringify(definition) ||
+    if (store.getKey(credential.keyId)?.revokedAt !== null) return appError(response, "invalid_api_key");
+    if (JSON.stringify(readAppDefinition(store, appId)) !== JSON.stringify(definition) ||
         JSON.stringify(sections()) !== JSON.stringify(snapshot)) return appError(response, "not_found");
-    return typeof result === "string" ? appError(response, result) : replySettings(response, 200, result, carriesSecret);
+    return typeof result === "string" ? appError(response, result) : appReply(response, 200, result);
   }
 }
 function unsupportedVersion(path: string, header: string | string[] | undefined) {
@@ -98,11 +101,11 @@ function parseRead(path: string, query: string, body: unknown): CorpusSectionRea
     { ...fields, limit: /^\d+$/u.test(fields.limit) ? Number(fields.limit) : NaN });
   return parsed.success ? { type: "corpus.section.list", arguments: parsed.data } : undefined;
 }
-async function readSections(sections: ReturnType<AppSurfaceOptions["store"]["listSections"]>, canonicalNodeId: string, read: CorpusSectionReadRequest,
+async function readSections(sections: ReturnType<Store["listSections"]>, canonicalNodeId: string, read: CorpusSectionReadRequest,
   relay: (scope: CorpusSectionReadScope) => Promise<CorpusReadResult>): Promise<keyof typeof APP_SURFACE_HTTP_ERRORS | object> {
-  const docs = new Map<string, ReturnType<typeof schemas.corpusListResponse.parse>["docs"][number]>();
-  const hits = new Map<string, ReturnType<typeof schemas.corpusSearchResponse.parse>["hits"][number]>();
-  let searchMode: "hybrid" | "keyword-only" = "hybrid";
+  const docs: ReturnType<typeof schemas.corpusListResponse.parse>["docs"][] = [];
+  const hits: ReturnType<typeof schemas.corpusSearchResponse.parse>["hits"][] = [];
+  let keywordOnly = false;
   for (const section of sections) {
     const result = await relay({ canonicalNodeId, allowedPrefixes: JSON.parse(section.allowedPrefixesJson) as string[],
       includedPaths: JSON.parse(section.includedPathsJson) as string[], excludedPrefixes: JSON.parse(section.excludedPrefixesJson) as string[] });
@@ -113,18 +116,113 @@ async function readSections(sections: ReturnType<AppSurfaceOptions["store"]["lis
     if (result.isError) return "internal_error";
     const value: unknown = JSON.parse(result.text);
     if (read.type === "corpus.section.get") return schemas.corpusDocResponse.parse(value);
-    if (read.type === "corpus.section.list") {
-      schemas.corpusListResponse.parse(value).docs.forEach(doc => docs.set(doc.path, doc));
-    } else {
+    if (read.type === "corpus.section.list") docs.push(schemas.corpusListResponse.parse(value).docs);
+    else {
       const page = schemas.corpusSearchResponse.parse(value);
-      searchMode = page.searchMode === "keyword-only" ? page.searchMode : searchMode;
-      page.hits.forEach(hit => { if (!hits.has(hit.path)) hits.set(hit.path, hit); });
+      keywordOnly ||= page.searchMode === "keyword-only";
+      hits.push(page.hits);
     }
   }
-  switch (read.type) {
-    case "corpus.section.get": return "not_found";
-    case "corpus.section.list": return { docs: [...docs.values()].slice(0, read.arguments.limit) };
-    case "corpus.section.search": return { hits: [...hits.values()].slice(0, read.arguments.limit), searchMode };
-  }
+  if (read.type === "corpus.section.get") return "not_found";
+  return read.type === "corpus.section.list" ? { docs: interleave(docs, read.arguments.limit) }
+    : { hits: interleave(hits, read.arguments.limit), searchMode: keywordOnly ? "keyword-only" : "hybrid" };
+}
+function interleave<Entry extends { path: string }>(pages: Entry[][], limit?: number) {
+  const ranked = pages.flatMap(page => page.map((entry, index) => ({ entry, index }))).sort((left, right) => left.index - right.index);
+  const seen = new Set<string>();
+  return ranked.map(({ entry }) => entry).filter(entry => !seen.has(entry.path) && seen.add(entry.path)).slice(0, limit);
 }
 const corpusRefusals = new Map<string, keyof typeof APP_SURFACE_HTTP_ERRORS>([["NOT_FOUND", "not_found"], ["read-limit-reached", "rate_limited"]]);
+const segment = "[a-z0-9_-]+", resourceId = new RegExp(`^${segment}$`, "u");
+const resource = new RegExp(`^/(sections|apps)(?:/(${segment})(?:/(keys)(?:/(${segment}))?)?)?$`, "u");
+type Reply = [number, object, true?];
+const notFound: Reply = [404, { error: "Not found" }], invalid: Reply = [400, { error: "Invalid request" }];
+const found = (body: object | null | undefined): Reply => body == null ? notFound : [200, body];
+const changed = (ok: boolean): Reply => found(ok ? { saved: true } : null);
+const sectionView = (row: ReturnType<Store["listSections"]>[number]) => ({
+  sectionId: row.sectionId, name: row.name, allowedPrefixes: JSON.parse(row.allowedPrefixesJson) as unknown,
+  includedPaths: JSON.parse(row.includedPathsJson) as unknown, excludedPrefixes: JSON.parse(row.excludedPrefixesJson) as unknown,
+});
+export function mountAppSurface(options: AppSurfaceOptions): MountAppSurface {
+  return (appAccess, operator, origins) => ({ app: createAppSurfaceHandler(options, appAccess), settings: createAppSettingsHandler(options, operator, origins) });
+}
+function createAppSettingsHandler({ loadStore, report }: AppSurfaceOptions, verifier: AccessAssertionVerifier | undefined, origins: readonly string[]) {
+  let writing = false;
+  return (request: IncomingMessage, response: ServerResponse, path: string) => {
+    const reply = ([status, body, mint]: Reply) => replySettings(response, status, body, mint === true ? undefined : carriesSecret);
+    void serve(request, path, () => response.destroyed).then(reply).catch((error: unknown) => {
+      report?.(`App settings request failed (${error instanceof Error ? error.name : "unknown"})`);
+      if (!response.destroyed && !response.headersSent) reply([503, { error: "App settings unavailable" }]);
+    });
+  };
+  async function serve(request: IncomingMessage, path: string, disconnected: () => boolean): Promise<Reply> {
+    const [, collection, id, keys, keyId] = resource.exec(path.slice(APP_SETTINGS_PATH.length)) ?? [];
+    if (collection === undefined) return notFound;
+    const section = collection === "sections";
+    if (section && keys !== undefined) return notFound;
+    const liveOperator = await verifySettingsOperator(request, verifier);
+    if (!liveOperator()) return [403, { error: "Operator sign-in required" }];
+    if (request.method === "GET") return read(await loadStore(), section, id, keys, keyId);
+    const { method } = request, action = actionFor(method, section, id, keys, keyId);
+    if (!action || !id) return [405, { error: "Method not allowed" }];
+    if (!await savesCredentialsFromPage(request, origins, verifier)) return [403, { error: "Origin refused" }];
+    const body = method === "DELETE" ? null : await readSettingsJson(request, APP_SETTINGS_SCHEMAS.maxBodyBytes);
+    if (body === undefined || carriesSecret(JSON.stringify(body))) return invalid;
+    if (writing) return [409, { error: "Another app settings change is in progress" }];
+    writing = true;
+    try {
+      let result: Reply = [403, personWriteRefusal];
+      const checked = await checkPersonRequest(request, verifier, action, { method, path, body }, async live => {
+        const store = await loadStore();
+        if (live() && liveOperator() && !disconnected()) result = write(store, section, id, keyId, action, method, body);
+      }, origins);
+      return personCheckCompleted(checked) ? result : [403, personWriteRefusal];
+    } finally { writing = false; }
+  }
+}
+function actionFor(method: string | undefined, section: boolean, id?: string, keys?: string, keyId?: string) {
+  if (keys !== undefined) return keyId === undefined ? (method === "POST" ? MINT_APP_KEY : undefined)
+    : method === "DELETE" ? REVOKE_APP_KEY : undefined;
+  if (method === "PUT" || method === "DELETE") return section ? CHANGE_APP_SECTION : CHANGE_APP_DEFINITION;
+  return !section && id === "import" && method === "POST" ? IMPORT_APP_DEFINITION : undefined;
+}
+function read(store: Store, section: boolean, id?: string, keys?: string, keyId?: string): Reply {
+  if (section) {
+    const rows = store.listSections().map(sectionView);
+    return id === undefined ? [200, { sections: rows }] : found(rows.find(row => row.sectionId === id));
+  }
+  if (id === undefined) return [200, { apps: [...new Set(store.listDefinitions().map(row => row.appId))].map(appId => readAppDefinition(store, appId)) }];
+  if (keys === undefined) return found(readAppDefinition(store, id));
+  if (store.getDefinition(id) === null) return notFound;
+  const rows = store.listKeys(id); return keyId === undefined ? [200, { keys: rows }] : found(rows.find(row => row.keyId === keyId));
+}
+function write(store: Store, section: boolean, id: string, keyId: string | undefined,
+  action: string, method: string | undefined, body: unknown): Reply {
+  const now = new Date(), at = now.toISOString();
+  if (section) {
+    if (method === "DELETE") return changed(store.deleteSection(id));
+    const parsed = APP_SETTINGS_SCHEMAS.section.safeParse(body);
+    if (!parsed.success) return invalid;
+    const { name, allowedPrefixes, includedPaths, excludedPrefixes } = parsed.data;
+    store.putSection({ sectionId: id, name, allowedPrefixesJson: JSON.stringify(allowedPrefixes), includedPathsJson: JSON.stringify(includedPaths),
+      excludedPrefixesJson: JSON.stringify(excludedPrefixes), createdAt: at, updatedAt: at });
+    return changed(true);
+  }
+  if (action === REVOKE_APP_KEY) return changed(keyId !== undefined && store.revokeKey(id, keyId, at));
+  if (action === MINT_APP_KEY) {
+    const parsed = APP_SETTINGS_SCHEMAS.key.safeParse(body);
+    if (!parsed.success || (parsed.data.expiresAt !== undefined && Date.parse(parsed.data.expiresAt) <= now.getTime())) return invalid;
+    const key = mintAppKey(store, id, parsed.data.label, now, parsed.data.expiresAt === undefined ? undefined : new Date(parsed.data.expiresAt));
+    return key === null ? notFound : [201, key, true];
+  }
+  if (method === "DELETE") return changed(store.deleteApp(id, at));
+  const parsed = schemas.appDefinition.safeParse(body);
+  if (!parsed.success || !resourceId.test(parsed.data.appId) ||
+    (action !== IMPORT_APP_DEFINITION && parsed.data.appId !== id)) return invalid;
+  const { appId, definitionVersion, corpusGrants } = parsed.data;
+  const current = store.getDefinition(appId), previous = readAppDefinition(store, appId);
+  const narrows = previous?.corpusGrants.some(old => !corpusGrants.some(grant => old.sectionId === grant.sectionId)) ?? false;
+  const ok = store.addDefinition({ appId, definitionVersion,
+    definitionJson: JSON.stringify(parsed.data), createdAt: current?.createdAt ?? at, updatedAt: at }, narrows, current?.definitionVersion);
+  return ok ? changed(true) : [409, { error: "Definition version conflict" }];
+}

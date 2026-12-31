@@ -206,12 +206,7 @@ export async function startSidecar(
       withoutAuthenticator: validatedConfig.localPersonCheckWithoutAuthenticator,
       origin: () => local.host?.origin(), address: () => local.host?.address, claim: () => local.host?.claim() ?? Promise.resolve("The host is still starting") });
   const accessVerifier = cloudflareVerifier ?? localSignIns?.verifier;
-  const appSurface = options.appSurface?.(appAccessVerifier(), accessVerifier, validatedConfig.allowedOrigins);
-  function appAccessVerifier() {
-    return validatedConfig.appAccess === undefined ? undefined : createAccessAssertionVerifier({
-      ...validatedConfig.appAccess, excludedAudienceTag: validatedConfig.access?.audienceTag, keySet: options.accessKeySet,
-    });
-  }
+  const appSurface = options.appSurface?.(appAccessVerifier(validatedConfig, options.accessKeySet), accessVerifier, validatedConfig.allowedOrigins);
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
   const laneModelSettings = options.laneModelSettings === undefined ? undefined
@@ -287,7 +282,7 @@ export async function startSidecar(
 
   const verification = accessVerification(accessConfigured, localSignIns);
   const handleRequest = (request: IncomingMessage, response: ServerResponse): void => {
-    const path = requestPath(request);
+    const path = requestPath(request.url);
     if (path === LANE_COUNT_PATH) {
       serveLoopbackReading(request, response, options.readLaneCounts ?? (() => ({ machines: [], total: null })));
       return;
@@ -355,12 +350,6 @@ export async function startSidecar(
   };
   let closing = false;
   const upgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
-    const target = parseRequestTarget(request);
-    if (target?.path !== SIDECAR_WEBSOCKET_PATH) {
-      socket.on("error", () => undefined);
-      rejectUpgrade(socket, 404, "WebSocket path not found", true);
-      return;
-    }
     if (options.readUpdateHold?.() !== undefined) { rejectUpgrade(socket, 503, "The host is still starting"); return; }
     void handleUpgrade(request, socket, head, validatedConfig, webSocketServer, cloudflareVerifier, localSignIns, local.host?.origin(), options.authenticateSetupHost, () => closing);
   };
@@ -590,7 +579,7 @@ function signedInSocket(
 
 /** Answers how a host without local sign-in signs people in, so the page asks every host the same question. */
 function answeredSignInReading(request: IncomingMessage, response: ServerResponse, cloudflareVerifier: AccessAssertionVerifier | undefined, report: ((message: string) => void) | undefined): boolean {
-  if (requestPath(request) !== LOCAL_SIGN_IN_PATH || request.method !== "GET") return false;
+  if (requestPath(request.url) !== LOCAL_SIGN_IN_PATH || request.method !== "GET") return false;
   void Promise.resolve(cloudflareVerifier?.verify(request.headers)).then(identity => {
     const operatorAccess = identity?.kind === "identity" ? identity.operatorAccess : undefined;
     replySettings(response, 200, { mode: cloudflareVerifier === undefined ? "local" : "access", person: operatorAccess !== undefined && isLiveOperator({ operatorAccess }) } satisfies SignInReading);
@@ -633,7 +622,7 @@ function serveLocalRequest(
   origin: string | undefined,
 ): boolean {
   const navigation = loopbackPageNavigation(request);
-  const ownSignInPost = request.method === "POST" && requestPath(request) === LOCAL_SIGN_IN_PATH
+  const ownSignInPost = request.method === "POST" && requestPath(request.url) === LOCAL_SIGN_IN_PATH
     && origin !== undefined && request.headers.origin === origin;
   if (!directLoopbackRequest(request, { pageNavigation: navigation, exactAuthority: true, originCheckedSeparately: ownSignInPost })) {
     replySettings(response, 403, { error: "Loopback only" });
@@ -731,15 +720,12 @@ async function handleHttpRequest(
     sendJson(response, 404, { error: "not found" });
     return;
   }
-  if (request.method === "HEAD" && requestPath(request) === SIDECAR_HEALTHZ_PATH) {
+  if (request.method === "HEAD" && requestPath(request.url) === SIDECAR_HEALTHZ_PATH) {
     sendJson(response, 404, { error: "not found" });
     return;
   }
-  if (requestPath(request) !== SIDECAR_HEALTHZ_PATH) {
-    if (requestPath(request) === SIDECAR_WEBSOCKET_PATH) {
-      sendJson(response, 404, { error: "not found" });
-      return;
-    }
+  if (requestPath(request.url) !== SIDECAR_HEALTHZ_PATH) {
+    if (parseRequestTarget(request)?.path === SIDECAR_WEBSOCKET_PATH) return sendJson(response, 404, { error: "not found" });
     await staticWeb(request, response);
     return;
   }
@@ -770,6 +756,7 @@ async function handleUpgrade(
   closing: () => boolean,
 ): Promise<void> {
   socket.on("error", () => undefined);
+  if (parseRequestTarget(request)?.path !== SIDECAR_WEBSOCKET_PATH) return rejectUpgrade(socket, 404, "WebSocket path not found");
   if (accessVerifier === undefined && !directLoopbackRequest(request, { originCheckedSeparately: true, exactAuthority: true })) {
     rejectUpgrade(socket, 403, "Loopback only");
     return;
@@ -833,6 +820,9 @@ function recordUpgradeAuth(
   }
 }
 
+function appAccessVerifier({ appAccess, access }: SidecarConfig, keySet: StartSidecarOptions["accessKeySet"]) {
+  return appAccess && createAccessAssertionVerifier({ ...appAccess, excludedAudienceTag: access?.audienceTag, keySet });
+}
 function buildAccessVerifier(
   config: SidecarConfig,
   { accessKeySet: keySet, personWebOrigin, localSignIns }: StartSidecarOptions,
@@ -879,8 +869,12 @@ function refuseAssertion(webSocket: WebSocket): void {
   );
 }
 
-function requestPath(request: IncomingMessage): string {
-  return parseRequestTarget(request)?.path ?? "";
+function requestPath(requestTarget: string | undefined): string {
+  if (requestTarget === undefined) {
+    return "";
+  }
+  const queryStart = requestTarget.indexOf("?");
+  return queryStart === -1 ? requestTarget : requestTarget.slice(0, queryStart);
 }
 
 function sendJson(
@@ -896,11 +890,11 @@ function sendJson(
   response.end(payload);
 }
 
-function rejectUpgrade(socket: Duplex, statusCode: number, message: string, harden = false): void {
+function rejectUpgrade(socket: Duplex, statusCode: number, message: string): void {
   const statusText = statusCode === 400 ? "Bad Request" : statusCode === 403 ? "Forbidden"
     : statusCode === 503 ? "Service Unavailable" : "Not Found";
   const payload = JSON.stringify({ error: message });
-  const headers = harden ? Object.entries(appHeaders).map(([name, value]) => `${name}: ${value}\r\n`).join("") : "";
+  const headers = Object.entries(appHeaders).map(([name, value]) => `${name}: ${value}\r\n`).join("");
   socket.end(
     `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: application/json\r\n${headers}Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
   );

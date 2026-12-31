@@ -1,4 +1,4 @@
-import { lstatSync } from "node:fs";
+import { chmodSync, lstatSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { APP_SURFACE_SQLITE_SUFFIX } from "@cairn/contract/host-state-list";
@@ -68,7 +68,10 @@ export async function openAppSurfaceStore(statePath: string) {
       : (process.getuid === undefined || stat.uid === BigInt(process.getuid())) && (stat.mode & 0o077n) === 0n);
   };
   if (!await privatePath(directory, "directory")) throw new Error("App surface SQLite directory must be private");
-  for (const file of [path, path + "-wal", path + "-shm", path + "-journal"]) if (lstatSync(file, { throwIfNoEntry: false }) && !await privatePath(file, "file")) {
+  const files = ["", "-wal", "-shm", "-journal"].map(suffix => path + suffix);
+  const exists = (file: string) => lstatSync(file, { throwIfNoEntry: false }) !== undefined;
+  const existing = new Set(files.filter(exists));
+  for (const file of existing) if (!await privatePath(file, "file")) {
     throw new Error("App surface SQLite files must be private");
   }
   const db = openWalStore(path, "app surface", "");
@@ -83,6 +86,11 @@ export async function openAppSurfaceStore(statePath: string) {
       const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
       if ([...schema.matchAll(/^CREATE TABLE (\w+)/gmu)].some(match => !tables.has(match[1]))) throw new Error("App surface database is missing tables");
     });
+    if (process.platform !== "win32") for (const file of files.filter(file => !existing.has(file) && exists(file))) {
+      const stat = lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1) throw new Error("App surface SQLite file must be private");
+      chmodSync(file, 0o600);
+    }
     return storeOperations(db);
   } catch (error) {
     db.close();
@@ -108,9 +116,10 @@ function storeOperations(db: DatabaseSync) {
     },
     listSections: () => db.prepare("SELECT * FROM corpus_sections ORDER BY sectionId").all() as Section[],
     deleteSection: (sectionId: string) => db.prepare("DELETE FROM corpus_sections WHERE sectionId = ?").run(sectionId).changes !== 0,
-    addDefinition(definition: Definition, narrowsGrants = false, expectedDefinitionVersion?: number) {
+    addDefinition(input: Omit<Definition, "grantVersion"> & { grantVersion?: number }, narrowsGrants = false, expectedDefinitionVersion?: number) {
       return inTransaction(db, () => {
-        const current = db.prepare("SELECT definitionVersion, grantVersion, deletedAt FROM app_definitions WHERE appId = ? ORDER BY definitionVersion DESC LIMIT 1").get(definition.appId);
+        const current = db.prepare("SELECT definitionVersion, grantVersion, deletedAt FROM app_definitions WHERE appId = ? ORDER BY definitionVersion DESC LIMIT 1").get(input.appId);
+        const definition = { ...input, grantVersion: input.grantVersion ?? Number(current?.grantVersion ?? 1) + Number(narrowsGrants) };
         if ((expectedDefinitionVersion !== undefined && (current?.deletedAt !== null || current.definitionVersion !== expectedDefinitionVersion)) ||
             (current !== undefined && (definition.definitionVersion <= Number(current.definitionVersion) || definition.grantVersion < Number(current.grantVersion))) ||
             (narrowsGrants && current?.grantVersion === definition.grantVersion)) return false;

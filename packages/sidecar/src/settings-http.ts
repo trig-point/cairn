@@ -36,8 +36,9 @@ export function bearerMatches(header: string | undefined, token: string): boolea
   return timingSafeEqual(digest(header), digest(`Bearer ${token}`));
 }
 
-export async function readSettingsJson(request: IncomingMessage, maxBytes = 4096): Promise<unknown> {
-  if (request.headers["content-type"] !== "application/json") return undefined;
+export async function readSettingsJson(request: IncomingMessage, maxBytes = 4096, oversized?: symbol): Promise<unknown> {
+  if (Number(request.headers["content-length"]) > maxBytes) return oversized;
+  if (request.headers["content-type"]?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return undefined;
   const deadline = AbortSignal.timeout(7000);
   const stopReading = () => request.destroy();
   deadline.addEventListener("abort", stopReading, { once: true });
@@ -46,7 +47,7 @@ export async function readSettingsJson(request: IncomingMessage, maxBytes = 4096
   try {
     for await (const chunk of request.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
       length += chunk.byteLength;
-      if (length > maxBytes) return undefined;
+      if (length > maxBytes) return oversized;
       chunks.push(chunk);
     }
     try {

@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { posix } from "node:path";
 import { APP_SURFACE_HTTP_ERRORS } from "@cairn/contract/app-surface";
 import type { AccessAssertionVerifier } from "../access/index.ts";
 import { replySettings } from "../settings-http.ts";
@@ -9,27 +10,28 @@ export const appHeaders = { "content-security-policy": "frame-ancestors 'none'",
 const protectedPath = /^\/(?:api\/(?:app|settings)(?:\/|$)|ws(?:\/|$))/iu;
 const requestTargets = new WeakMap<IncomingMessage, ReturnType<typeof splitTarget>>();
 export function parseRequestTarget(request: IncomingMessage) {
-  const prior = requestTargets.get(request);
-  if (prior !== undefined) return prior;
-  const parsed = splitTarget(request.url);
-  requestTargets.set(request, parsed);
-  return parsed;
+  if (!requestTargets.has(request)) requestTargets.set(request, splitTarget(request.url));
+  return requestTargets.get(request) ?? null;
 }
 function splitTarget(target = "") {
-  const mark = target.indexOf("?");
-  const path = mark < 0 ? target : target.slice(0, mark);
-  let decoded: string;
-  try { decoded = decodeURIComponent(path); }
-  catch (error) { if (error instanceof URIError) return null; throw error; }
-  if (!path.startsWith("/") || /%2f|%5c/iu.test(path) || /[\\#%]|\/\/|(?:^|\/)\.{1,2}(?:\/|$)/u.test(decoded) ||
-      [...decoded].some(char => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127) ||
-      (protectedPath.test(decoded) && (decoded !== path || !/^\/(?:api\/(?:app|settings)|ws)(?:\/|$)/u.test(path)))) return null;
-  return { path, query: mark < 0 ? "" : target.slice(mark + 1) };
+  const [path = "", ...query] = target.split("?");
+  for (let decoded = path, pass = 0; pass <= 4; pass++) {
+    const segments = [...decoded].filter(char => char > " " && char.charCodeAt(0) !== 127).join("")
+      .replaceAll("\\", "/").replace(/[#?].*$/u, "").replace(/\/{2,}/gu, "/");
+    if ((protectedPath.test(segments) || protectedPath.test(posix.normalize(segments))) &&
+        (decoded !== path || !protectedPath.test(path) || /[^a-z0-9/_\-.]|\/\/|\/$|\/\.{1,2}(?:\/|$)/u.test(path))) return null;
+    const next = decoded.replace(/%([\da-f]{2})/giu, (_, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+    if (next === decoded) break;
+    decoded = next;
+  }
+  return { path, query: query.join("?") };
 }
-export function appError(response: ServerResponse, code: keyof typeof APP_SURFACE_HTTP_ERRORS) {
+export function appReply(response: ServerResponse, status: number, body: object) {
   for (const [name, value] of Object.entries(appHeaders)) response.setHeader(name, value);
-  replySettings(response, APP_SURFACE_HTTP_ERRORS[code], { error: { code, message: code.replaceAll("_", " ") } }, carriesSecret);
+  replySettings(response, status, body, carriesSecret);
 }
+export const appError = (response: ServerResponse, code: keyof typeof APP_SURFACE_HTTP_ERRORS) =>
+  appReply(response, APP_SURFACE_HTTP_ERRORS[code], { error: { code, message: code.replaceAll("_", " ") } });
 export type AppRequestTarget = NonNullable<ReturnType<typeof parseRequestTarget>>;
 export type MountAppSurface = (appAccess: AccessAssertionVerifier | undefined, operator: AccessAssertionVerifier | undefined, origins: readonly string[]) => {
   app(request: IncomingMessage, response: ServerResponse, target: AppRequestTarget): void;
