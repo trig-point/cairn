@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
+import { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -49,6 +50,7 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
   const authority = new MachineAuthorityRegistry({ sendOnControlLeg: (nodeId, frame) => uplink.sendOnControlLeg(nodeId, frame) });
   uplink.useAuthority(authority); authority.bindDispatcher(uplink.actionDispatcher as unknown as AuthorityDispatcherPort);
   let relay: ReturnType<typeof createAppAgentRelay> | undefined, refuseStart = false, pendingPurgeReplies = 0, peakPurgeReplies = 0;
+  let disconnectOnStart = false;
   const refusal = { purge: false, stop: false };
   const openRelay = () => Promise.resolve(relay ??= createAppAgentRelay(store, uplink, undefined, TEST_HANG_CEILING_MILLISECONDS, error => reports.push(String(error))));
   let replay: Promise<void> | undefined, replayAfterReconnect = false;
@@ -74,6 +76,7 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
       let result: AppAgentResult = { accepted: true };
       if (frame.action === "app-agent.turn.start") {
         startPayloads.push(frame.payload); if (refuseStart) result = { code: "claude_route_unavailable" };
+        if (disconnectOnStart) { socket.close(1000, "fixture disconnected before reply"); return; }
       }
       if (frame.action === "app-agent.tool.result") {
         const { callId, response, turnId } = frame.payload, prior = accepted.get(callId);
@@ -118,9 +121,10 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
           ...(quotas === undefined ? {} : { quotas }) } }),
     });
     release.push(async () => { stopping.abort(); await closeTestSidecar(handle); });
-    return (path: string, body?: unknown, headers?: Record<string, string>, raw?: ReadableStream<Uint8Array>, method = body === undefined && raw === undefined ? "GET" : "POST") =>
+    return (path: string, body?: unknown, headers?: Record<string, string>, raw?: ReadableStream<Uint8Array>,
+      method = body === undefined && raw === undefined ? "GET" : "POST", signal?: AbortSignal) =>
       fetch(`http://127.0.0.1:${handle.address.port}${path}`, {
-        method, signal: AbortSignal.timeout(TEST_HANG_CEILING_MILLISECONDS),
+        method, signal: signal ?? AbortSignal.timeout(TEST_HANG_CEILING_MILLISECONDS),
         headers: { ...(path.startsWith(settings) ? { "cf-access-jwt-assertion": operatorAssertion, origin: ALLOWED_ORIGIN }
           : { "cf-access-jwt-assertion": assertion, "x-harborwall-app-user-id": owner, ...key }),
           ...(body === undefined && raw === undefined ? {} : { "content-type": "application/json" }), ...headers },
@@ -128,6 +132,7 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
       });
   };
   return { start, connect, openRelay, get store() { return store; }, refuseStart: (refuse: boolean) => { refuseStart = refuse; },
+    databasePath: fleet + APP_SURFACE_SQLITE_SUFFIX, disconnectOnStart: () => { disconnectOnStart = true; },
     reopenStore: async (beforeOpen?: (path: string) => void) => {
       relay = undefined; store.close(); beforeOpen?.(fleet + APP_SURFACE_SQLITE_SUFFIX); store = await openAppSurfaceStore(fleet);
     },
@@ -141,6 +146,13 @@ async function fixture(context: TestContext, appTurns = definition.limits.maxCon
 const createChat = async (call: Awaited<ReturnType<Awaited<ReturnType<typeof fixture>>["start"]>>, body: unknown = {}, headers?: Record<string, string>) =>
   base + "/" + schemas.conversation.parse(await (await call(base, body, headers)).json()).conversationId;
 const chatId = (path: string) => path.slice(base.length + 1);
+type ImageSettings = NonNullable<typeof definition.images>;
+const jpeg = { mediaType: "image/jpeg", data: "/9j/" };
+function enablePhotos(world: Awaited<ReturnType<typeof fixture>>, images: ImageSettings) {
+  const at = world.now.toISOString(), photo = { ...definition, definitionVersion: definition.definitionVersion + 1, images };
+  assert.ok(world.store.addDefinition({ appId, definitionVersion: photo.definitionVersion,
+    definitionJson: JSON.stringify(photo), createdAt: at, updatedAt: at }));
+}
 async function connected(context: TestContext, appTurns?: number) {
   const world = await fixture(context, appTurns); world.connect(true);
   return { world, call: await world.start() };
@@ -194,6 +206,163 @@ await withSharedPowerShell(async () => {
     assert.ok(world.store.getKey(old.keyId)?.revokedAt);
     assert.equal(schemas.conversation.parse(await (await call(chat, undefined, replacement)).json()).lastTurn?.status, "stopped");
   });
+  await test("four full-size photos reach the worker through the advertised turn budget", async context => {
+    const world = await fixture(context); world.connect(true);
+    const call = await world.start(undefined, undefined, false, false, true), textChat = await createChat(call);
+    const maxBytes = 1024 * 1024, maxCount = 4;
+    enablePhotos(world, { maxBytes, maxCount, mediaTypes: ["image/jpeg"] });
+    const photoChat = await createChat(call);
+    const { limits } = schemas.capabilities.parse(await (await call("/api/app/v1/capabilities")).json());
+    assert.ok(limits.images);
+    const jpegBytes = Buffer.alloc(maxBytes); jpegBytes.set([255, 216, 255]);
+    const images = Array.from({ length: maxCount }, () => ({ ...jpeg, data: jpegBytes.toString("base64") }));
+    const body = JSON.stringify({ ...request, images }).padEnd(limits.images.maxTurnBodyBytes, " ");
+    const stream = (value: string) => new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(Buffer.from(value)); controller.close(); } });
+    const reply = await call(photoChat + "/turns", undefined, {}, stream(body));
+    assert.equal(reply.status, 202);
+    assert.deepEqual(world.startPayloads[0]?.images, images);
+    const large = "x".repeat(APP_SETTINGS_SCHEMAS.maxBodyBytes + 1);
+    await expectError(await call(textChat + "/turns", { ...request, text: large }), 413, "payload_too_large");
+    await expectError(await call(base, { metadata: { large } }), 413, "payload_too_large");
+    await expectError(await call(photoChat + "/turns", { ...request, text: large }), 413, "payload_too_large");
+    await expectError(await call(photoChat + "/turns", undefined, {}, stream(body + " ")), 413, "payload_too_large");
+  });
+
+  await test("photo turn refusals enforce pinned image limits and the conversation budget", async context => {
+    const world = await fixture(context); world.connect(true);
+    enablePhotos(world, { maxBytes: 3, maxCount: 1, mediaTypes: ["image/jpeg"], maxImagesPerConversation: 1 });
+    const call = await world.start(undefined, undefined, false, false, true);
+    const turns = await createChat(call) + "/turns", full = await createChat(call) + "/turns";
+    const accepted = await call(full, { ...request, images: [jpeg] });
+    assert.equal(accepted.status, 202);
+    const { turnId } = schemas.createTurnResponse.parse(await accepted.json());
+    world.emit({ type: "turn_done", turnId, reason: "completed" });
+    for (const [path, body, status, code] of [
+      [turns, { padding: " ".repeat(APP_SETTINGS_SCHEMAS.maxBodyBytes + 4096) }, 413, "payload_too_large"],
+      [turns, { images: [{ ...jpeg, data: "/9j/AA==" }] }, 413, "payload_too_large"],
+      [turns, { images: [{ ...jpeg, data: "AAAA" }] }, 400, "validation_failed"],
+      [turns, { images: [{ ...jpeg, data: "****" }] }, 400, "validation_failed"],
+      [turns, { images: [jpeg, jpeg] }, 400, "validation_failed"],
+      [turns, { images: [{ mediaType: "image/png", data: "iVBORw0KGgo=" }] }, 400, "validation_failed"],
+      [full, { clientMessageId: "next", images: [jpeg] }, 400, "validation_failed"],
+    ] as const) await expectError(await call(path, { ...request, ...body }), status, code);
+    assert.equal(world.startPayloads.length, 1);
+  });
+
+  await test("an active photo turn replays its turn ID and rejects changed images", async context => {
+    const world = await fixture(context); world.connect(true);
+    enablePhotos(world, { maxBytes: 4, maxCount: 1, mediaTypes: ["image/jpeg"], maxImagesPerConversation: 1 });
+    const call = await world.start(undefined, undefined, false, false, true), chat = await createChat(call), turns = chat + "/turns";
+    const body = { ...request, images: [jpeg] }, accepted = await call(turns, body);
+    assert.equal(accepted.status, 202);
+    const first = schemas.createTurnResponse.parse(await accepted.json()), retry = await call(turns, body);
+    assert.equal(retry.status, 200);
+    assert.deepEqual(await retry.json(), { ...first, idempotent: true });
+    await expectError(await call(turns, { ...body, images: [{ ...jpeg, data: "/9j/AA==" }] }), 409, "idempotency_conflict");
+    assert.equal(world.startPayloads.length, 1);
+  });
+
+  await test("photo turns reject secrets in validated text and context notes", async context => {
+    const world = await fixture(context); world.connect(true);
+    enablePhotos(world, { maxBytes: 3, maxCount: 1, mediaTypes: ["image/jpeg"] });
+    const call = await world.start(undefined, undefined, false, false, true), chat = await createChat(call);
+    for (const field of ["text", "contextNote"]) {
+      await expectError(await call(chat + "/turns", { ...request, images: [jpeg], [field]: APP_KEY_PREFIX + "fixture" }), 400, "validation_failed");
+    }
+    assert.equal(world.startPayloads.length, 0);
+  });
+
+  await test("photo upload slots return after success, refusal and disconnect", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
+    const world = await fixture(context); world.connect(true);
+    enablePhotos(world, { maxBytes: 3, maxCount: 1, mediaTypes: ["image/jpeg"] });
+    const call = await world.start(undefined, undefined, false, false, true), chat = await createChat(call), turns = chat + "/turns";
+    const body = { ...request, images: [jpeg] }, header = "x-test-photo-upload";
+    const reads = new Map<string, { started: () => void; closed: () => void }>();
+    const iterator = IncomingMessage.prototype.iterator;
+    context.mock.method(IncomingMessage.prototype, "iterator", function (this: IncomingMessage, options: Parameters<typeof iterator>[0]) {
+      const marker = this.headers[header];
+      const read = typeof marker === "string" ? reads.get(marker) : undefined;
+      if (read !== undefined) { this.once("close", read.closed); read.started(); }
+      return iterator.call(this, options);
+    });
+    async function hold(marker: string) {
+      const started = Promise.withResolvers<void>(), closed = Promise.withResolvers<void>(), abort = new AbortController();
+      reads.set(marker, { started: started.resolve, closed: closed.resolve });
+      const encoder = new TextEncoder();
+      let stream!: ReadableStreamDefaultController<Uint8Array>;
+      const raw = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; stream.enqueue(encoder.encode("{")); } });
+      context.after(() => abort.abort());
+      const reply = call(turns, undefined, { [header]: marker }, raw, "POST",
+        AbortSignal.any([abort.signal, AbortSignal.timeout(TEST_HANG_CEILING_MILLISECONDS)]));
+      await started.promise;
+      return { closed: closed.promise, reply, abort, finish: (tail: string) => { stream.enqueue(encoder.encode(tail)); stream.close(); } };
+    }
+    const first = await hold("first"), second = await hold("second");
+    await expectError(await call(turns, body), 429, "rate_limited");
+    first.finish(JSON.stringify(body).slice(1));
+    assert.equal((await first.reply).status, 202);
+    const refused = await hold("refused");
+    refused.finish("}");
+    await expectError(await refused.reply, 400, "validation_failed");
+    const disconnected = await hold("disconnected"), rejected = assert.rejects(disconnected.reply, { name: "AbortError" });
+    disconnected.abort.abort();
+    await rejected;
+    await disconnected.closed;
+    assert.equal((await call(turns, body)).status, 200);
+    second.finish("}");
+    await expectError(await second.reply, 400, "validation_failed");
+  });
+
+  await test("image usage survives uncertain delivery and clears on purge, with failed admission refunded", async context => {
+    const world = await fixture(context); world.connect(true);
+    enablePhotos(world, { maxBytes: 3, maxCount: 1, mediaTypes: ["image/jpeg"], maxImagesPerConversation: 1 });
+    const call = await world.start(undefined, undefined, false, false, true), chat = await createChat(call);
+    const db = new DatabaseSync(world.databasePath);
+    context.after(() => db.close());
+    const usage = () => db.prepare("SELECT imageCount, encodedBytes FROM conversation_image_usage WHERE conversationId = ?").get(chatId(chat));
+    const body = { ...request, images: [jpeg] }, turns = chat + "/turns";
+    db.exec(`CREATE TRIGGER ignore_start BEFORE UPDATE OF activeTurnId ON conversations
+      WHEN NEW.activeTurnId IS NOT NULL BEGIN SELECT RAISE(IGNORE); END`);
+    await expectError(await call(turns, body), 409, "turn_in_progress");
+    assert.equal(usage()?.imageCount ?? 0, 0);
+    assert.equal(usage()?.encodedBytes ?? 0, 0);
+    assert.equal(world.startPayloads.length, 0);
+    db.exec("DROP TRIGGER ignore_start");
+    world.disconnectOnStart();
+    await expectError(await call(turns, body), 503, "worker_node_offline");
+    assert.equal(world.startPayloads.length, 1);
+    assert.deepEqual({ ...usage() }, { imageCount: 1, encodedBytes: 4 });
+    assert.equal((await call(chat, undefined, {}, undefined, "DELETE")).status, 200);
+    assert.equal(usage(), undefined);
+  });
+
+  await test("idle photo chats expire using their pinned definition and pre-restart activity", async context => {
+    const world = await fixture(context);
+    const call = await world.start(undefined, undefined, false, false, true);
+    world.connect(true);
+    const text = await createChat(call);
+    enablePhotos(world, { maxBytes: 3, maxCount: 1, mediaTypes: ["image/jpeg"] });
+    const idle = await createChat(call), orphan = await createChat(call), active = await createChat(call);
+    const old = world.now.toISOString();
+    const read = (chat: string) => world.store.getConversation(appId, owner, chatId(chat));
+    const begin = (chat: string) => world.store.updateTurn([appId, owner, chatId(chat)], null, "turn", null, old);
+    assert.equal(begin(orphan), true);
+    world.advanceHour(25);
+    const recent = await createChat(call);
+    await world.reopenStore();
+    world.store.recoverTurns(world.now.toISOString());
+    assert.equal(read(orphan)?.updatedAt, old);
+    assert.equal(read(orphan)?.activeTurnId, null);
+    assert.equal(begin(active), true);
+    assert.equal(world.store.sweepIdleImageConversations(world.now), 2);
+    assert.equal(read(idle), null);
+    assert.equal(read(orphan), null);
+    assert.equal(read(active)?.activeTurnId, "turn");
+    assert.ok(read(text));
+    assert.ok(read(recent));
+    assert.deepEqual(world.store.pendingPurges().map(row => row.reason), ["expired", "expired"]);
+  });
+
   await test("disabled photo turns respect the existing body cap and never dispatch", async context => {
     const { world, call } = await connected(context), chat = await createChat(call);
     const images = [{ mediaType: "image/jpeg", data: "/9j/" }];

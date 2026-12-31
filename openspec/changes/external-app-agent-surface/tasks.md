@@ -32,7 +32,7 @@
 ## 7. Photo Attachments & 24h Idle Session Purge
 
 - [ ] 7.1 Publish additive v1 photo schemas, limits, worker wire and conformance fixtures. Keep photo uploads disabled.
-- [ ] 7.2 Track image budgets per conversation and purge idle conversations pinned to photo-enabled definitions after 24 hours. Replay pending purges when the worker reconnects.
+- [x] 7.2 Track image budgets per conversation and purge idle conversations pinned to photo-enabled definitions after 24 hours. Replay pending purges when the worker reconnects.
 - [ ] 7.3 Deliver validated photo blocks to the worker and open uploads and capability reporting once idle purge and upgraded workers are in place.
 
 ## Keel

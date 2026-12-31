@@ -9,6 +9,21 @@ import { withSharedPowerShell } from "@cairn/host-service";
 import { HOST_STATE, unlistedHostState } from "@cairn/contract/host-state-list";
 import { openAppSurfaceStore } from "../src/app-surface/store.ts";
 
+void test("opening a version 4 database adds image usage without changing the version", context => withSharedPowerShell(async () => {
+  const directory = await mkdtemp(join(tmpdir(), "app-surface-v4-")), state = join(directory, "private", "fleet");
+  context.after(() => rm(directory, { recursive: true, force: true }));
+  const path = state + ".app-surface.sqlite";
+  (await openAppSurfaceStore(state)).close();
+  const probe = new DatabaseSync(path);
+  try {
+    assert.equal(probe.prepare("PRAGMA user_version").get()?.user_version, 4);
+    probe.exec("DROP TABLE IF EXISTS conversation_image_usage");
+    (await openAppSurfaceStore(state)).close();
+    assert.equal(probe.prepare("PRAGMA user_version").get()?.user_version, 4);
+    assert.equal(probe.prepare("SELECT count(*) AS rows FROM conversation_image_usage").get()?.rows, 0);
+  } finally { probe.close(); }
+}));
+
 void test("app state keeps ownership, event counters, and pending purges across reopen", (context) => withSharedPowerShell(async () => {
   const directory = await mkdtemp(join(tmpdir(), "app-surface-"));
   const state = join(directory, "private", "fleet");

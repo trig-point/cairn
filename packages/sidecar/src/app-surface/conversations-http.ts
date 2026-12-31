@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS as schemas } from "@cairn/contract/app-surface";
+import { decodedBase64Length } from "@cairn/contract";
+import { APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS as schemas, resolveImageLimits } from "@cairn/contract/app-surface";
 import { APP_SETTINGS_SCHEMAS } from "@cairn/contract/config";
 import { APP_AGENT_ACTIONS } from "@cairn/contract/fleet";
 import { readSettingsJson } from "../settings-http.ts";
@@ -10,6 +11,8 @@ import { appError, appHeaders, appReply, conversationPath, type AppRequestTarget
 type Relay = ReturnType<typeof createAppAgentRelay>;
 type Store = Relay["store"];
 type Definition = ReturnType<typeof schemas.appDefinition.parse>;
+type Turn = ReturnType<typeof schemas.createTurnRequest.parse>;
+type ImageLimits = ReturnType<typeof resolveImageLimits>;
 type Owner = Parameters<Store["getConversation"]>;
 type Chat = NonNullable<ReturnType<Store["getConversation"]>>;
 type ErrorCode = keyof typeof APP_SURFACE_HTTP_ERRORS;
@@ -29,6 +32,7 @@ export type ConversationOptions = {
   scheduleHeartbeat?: (run: () => void) => () => void;
 };
 const heartbeatMilliseconds = 15_000, hourMilliseconds = 60 * 60_000;
+const photoUploadTimeoutMs = 30_000, maxConcurrentPhotoUploads = 2;
 const oversized = Symbol("oversized conversation body");
 const routes = /^\/([a-z0-9_-]+)(?:\/(events|turns)|\/tool-results\/([a-z0-9_-]+)|\/questions\/([a-z0-9_-]+)\/answer|\/turns\/([a-z0-9_-]+)\/stop)?$/u;
 function view(chat: Chat) {
@@ -39,6 +43,29 @@ function view(chat: Chat) {
 }
 const fitsContext = (note: string | undefined, definition: Definition) =>
   note === undefined || Buffer.byteLength(note) <= definition.limits.maxContextNoteBytes;
+const bodyLimit = (pinned: Definition) => Math.min(pinned.limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes);
+function parseTurn(body: unknown, maxBodyBytes: number, imageLimits?: ImageLimits): Turn | ErrorCode {
+  if (imageLimits !== undefined && body !== null && typeof body === "object" && "images" in body && Array.isArray(body.images)) {
+    if (body.images.length > imageLimits.maxCount) return "validation_failed";
+    for (const image of body.images as unknown[]) {
+      if (image === null || typeof image !== "object" || !("data" in image) || typeof image.data !== "string" ||
+          !("mediaType" in image)) return "validation_failed";
+      const { data, mediaType } = image;
+      if (!imageLimits.mediaTypes.some(type => type === mediaType)) return "validation_failed";
+      const bytes = decodedBase64Length(data);
+      if (bytes === undefined) return "validation_failed";
+      if (bytes > imageLimits.maxBytes) return "payload_too_large";
+    }
+  }
+  const parsed = schemas.createTurnRequest.safeParse(body);
+  if (!parsed.success) return "validation_failed";
+  const { images, text, contextNote = "", clientMessageId } = parsed.data;
+  if (images !== undefined && imageLimits === undefined) return "validation_failed";
+  const fields = [text, contextNote, clientMessageId];
+  if (fields.reduce((bytes, field) => bytes + Buffer.byteLength(field), 0) > maxBodyBytes) return "payload_too_large";
+  if (fields.some(field => carriesSecret(field))) return "validation_failed";
+  return parsed.data;
+}
 const success = (body: object, status = 200): Reply => ({ status, body });
 function hashPayload(value: object) {
   const json = JSON.stringify(value, (_key, entry: unknown) => entry !== null && typeof entry === "object" && !Array.isArray(entry)
@@ -59,16 +86,16 @@ function readEvents(store: Store, owner: Owner, cursor: number) {
 export function createConversationHandler(options: ConversationOptions | undefined, photoUploads: boolean, report?: (message: string) => void) {
   const quotas = { ...defaultQuotas, ...options?.quotas }, now = options?.now ?? (() => new Date());
   const streams = new Map<string, number>(), hours = new Map<string, number>(), pending = new Map<string, Promise<Reply>>();
-  let streamCount = 0, hour = -1;
-  const allowsTurnImages = (definition: Definition, input: ReturnType<typeof schemas.createTurnRequest.parse>) =>
-    input.images === undefined || (photoUploads && definition.images !== undefined);
+  let streamCount = 0, hour = -1, uploads = 0;
+  const turnImageSettings = (definition: Definition, child: string | undefined) =>
+    photoUploads && child === "turns" ? definition.images : undefined;
   function refusal(code: string): ErrorCode {
     if (code === "connector_upgrade_required") { report?.(code); return "worker_node_offline"; }
     return Object.hasOwn(APP_SURFACE_HTTP_ERRORS, code) ? code as ErrorCode : "internal_error";
   }
-  async function dispatch(relay: Relay, owner: Owner, command: Command, keyId?: string) {
+  async function dispatch(relay: Relay, owner: Owner, command: Command, keyId?: string, onSending?: () => void) {
     try {
-      const result = await relay.dispatch(owner, command, keyId);
+      const result = await relay.dispatch(owner, command, keyId, onSending);
       return "code" in result ? refusal(result.code) : result;
     } catch (error) {
       const code = errorCode(error);
@@ -80,10 +107,13 @@ export function createConversationHandler(options: ConversationOptions | undefin
     try { checkWorker(nodeId); return undefined; }
     catch (error) { const code = errorCode(error); if (code === undefined) throw error; return refusal(code); }
   }
-  function submitTurn(settings: ConversationOptions, store: Store, relay: Relay, owner: Owner, chat: Chat, definition: Definition, input: ReturnType<typeof schemas.createTurnRequest.parse>, keyId: string) {
+  function submitTurn(settings: ConversationOptions, store: Store, relay: Relay, owner: Owner, chat: Chat, definition: Definition, input: Turn, keyId: string, imageLimits?: ImageLimits) {
     const { clientMessageId, text, contextNote = chat.contextNote ?? undefined, expectedDefinitionVersion, images } = input;
     const requestHash = createHash("sha256").update(JSON.stringify(input)).digest("hex"), operation = "turn";
     const conversationId = owner[2], turnId = randomUUID(), reply = { conversationId, turnId, idempotent: false };
+    const usage = images === undefined ? undefined : {
+      imageCount: images.length, encodedBytes: images.reduce((bytes, image) => bytes + image.data.length, 0),
+    };
     const at = now(), window = Math.floor(at.getTime() / hourMilliseconds);
     if (window > hour) { hours.clear(); hour = window; }
     const used = hours.get(owner[0]) ?? 0; let denied: ErrorCode | undefined;
@@ -94,10 +124,15 @@ export function createConversationHandler(options: ConversationOptions | undefin
       else if (!fitsContext(contextNote, definition)) denied = "validation_failed";
       else if (appTurns >= definition.limits.maxConcurrentTurns || allTurns >= quotas.workers || used >= quotas.hourlyTurns) denied = "rate_limited";
       else denied = checkNode(settings, chat.workerNodeId);
+      if (denied === undefined && usage !== undefined &&
+          (imageLimits === undefined || !store.reserveImages(conversationId, usage, imageLimits))) denied = "validation_failed";
       if (denied === undefined) {
         const daily = store.countTurn(owner[0], quotas.dailyTurns, at);
         if (daily.kind === "unavailable") report?.("App surface daily turn count unavailable");
-        if (daily.kind !== "counted") denied = "rate_limited";
+        if (daily.kind !== "counted") {
+          if (usage !== undefined) store.releaseImages(conversationId, usage);
+          denied = "rate_limited";
+        }
       }
       return denied === undefined ? JSON.stringify(reply) : null;
     });
@@ -110,15 +145,15 @@ export function createConversationHandler(options: ConversationOptions | undefin
     }
     hours.set(owner[0], used + 1);
     const result = (async (): Promise<Reply> => {
-      let accepted = false;
+      let accepted = false, sending = false;
       try {
         const result = await dispatch(relay, owner, { action: startTurnAction, payload: { conversationId, turnId, text, contextNote, questions: true,
-          ...(images === undefined ? {} : { images }) } }, keyId);
+          ...(images === undefined ? {} : { images }) } }, keyId, () => { sending = true; });
         if (store.getKey(keyId)?.revokedAt !== null) return "invalid_api_key";
         if (store.getConversation(...owner) === null) return "not_found";
         if (typeof result === "string") return result;
         accepted = true; return success(reply, 202);
-      } finally { if (!accepted) store.forgetIdempotency(owner, operation, clientMessageId, requestHash); }
+      } finally { if (!accepted) store.forgetIdempotency(owner, operation, clientMessageId, requestHash, sending ? undefined : usage); }
     })().finally(() => { pending.delete(turnId); });
     pending.set(turnId, result); return result;
   }
@@ -202,15 +237,20 @@ export function createConversationHandler(options: ConversationOptions | undefin
         if (questionId !== undefined && questionTurn === undefined) return "not_found";
         if (stopId !== undefined && stopId !== chat.activeTurnId && stopId !== view(chat).lastTurn?.turnId) return "not_found";
         const pinned = store.getDefinition(chat.appId, chat.definitionVersion, chat.grantVersion); if (pinned === null) return "definition_mismatch";
-        const pinnedDefinition = schemas.appDefinition.parse(JSON.parse(pinned.definitionJson)), body = await readBody(pinnedDefinition);
+        const pinnedDefinition = schemas.appDefinition.parse(JSON.parse(pinned.definitionJson));
+        const imageSettings = turnImageSettings(pinnedDefinition, child);
+        const imageLimits = imageSettings === undefined ? undefined : resolveImageLimits(imageSettings, bodyLimit(pinnedDefinition));
+        const body = await readBody(pinnedDefinition, imageLimits);
         if (typeof body === "string") return body;
         if (callId !== undefined) return submitToolResult(options, owner, callId, body.value);
+        const photoTurn = imageLimits === undefined ? undefined : parseTurn(body.value, bodyLimit(pinnedDefinition), imageLimits);
+        if (typeof photoTurn === "string") return photoTurn;
         const context = await relayContext(options, owner); if (typeof context === "string") return context;
         const { relay, current } = context;
         if (child === "turns") {
-          const parsed = schemas.createTurnRequest.safeParse(body.value);
-          if (!parsed.success || !allowsTurnImages(pinnedDefinition, parsed.data)) return "validation_failed";
-          return submitTurn(options, store, relay, owner, current, pinnedDefinition, parsed.data, keyId);
+          const input = photoTurn ?? parseTurn(body.value, bodyLimit(pinnedDefinition));
+          if (typeof input === "string") return input;
+          return submitTurn(options, store, relay, owner, current, pinnedDefinition, input, keyId, imageLimits);
         }
         if (questionId !== undefined && questionTurn !== undefined) {
           const parsed = schemas.questionAnswerRequest.safeParse(body.value); if (!parsed.success) return "validation_failed";
@@ -277,14 +317,24 @@ export function createConversationHandler(options: ConversationOptions | undefin
       if (typeof page === "string" || !sse) return typeof page === "string" ? page : success({ events: page });
       return relay === undefined ? "worker_node_offline" : stream(response, store, relay, owner, cursor, page, accessExpired, options, keyId);
     }
-    async function readBody(pinned: Definition): Promise<{ value: unknown } | ErrorCode> {
-      const value = await readSettingsJson(request, Math.min(pinned.limits.maxBodyBytes, APP_SETTINGS_SCHEMAS.maxBodyBytes), oversized);
+    async function readBody(pinned: Definition, imageLimits?: ImageLimits): Promise<{ value: unknown } | ErrorCode> {
+      if (imageLimits !== undefined && uploads >= maxConcurrentPhotoUploads) return "rate_limited";
+      const value = imageLimits === undefined ? await readSettingsJson(request, bodyLimit(pinned), oversized) : await readPhotoBody(imageLimits);
       if (value === oversized) return "payload_too_large";
       if (accessExpired()) return "not_found";
       const key = store.getKey(keyId);
       if (key?.revokedAt !== null || (key.expiresAt !== null && Date.parse(key.expiresAt) <= Date.now())) return "invalid_api_key";
       if (response.destroyed || options?.stopping.aborted) return "worker_node_offline";
-      return value !== undefined && carriesSecret(JSON.stringify(value)) ? "validation_failed" : { value };
+      return imageLimits === undefined && value !== undefined && carriesSecret(JSON.stringify(value)) ? "validation_failed" : { value };
+    }
+    async function readPhotoBody(limits: ImageLimits) {
+      uploads++;
+      let released = false;
+      const release = () => { if (!released) { released = true; uploads--; } };
+      request.once("close", release);
+      try {
+        return await readSettingsJson(request, limits.maxTurnBodyBytes, oversized, photoUploadTimeoutMs);
+      } finally { request.off("close", release); release(); }
     }
   };
 }

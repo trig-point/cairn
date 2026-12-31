@@ -1,4 +1,5 @@
 import { randomInt } from "node:crypto";
+import { ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS } from "@cairn/contract";
 import { APP_SURFACE_SCHEMAS as schemas } from "@cairn/contract/app-surface";
 import { APP_AGENT_ACTIONS, type AppAgentCorpus, type AppAgentEvent, type AppAgentRequest, type CorpusReadResult } from "@cairn/contract/fleet";
 import { appAgentRefusal, type ConnectorUplinkServer } from "../connector-uplink/server.ts";
@@ -109,14 +110,16 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
     callbackFence([, , conversationId]: Owner) {
       const active = turns.get(conversationId); return () => fenced(active) || fenced(turns.get(conversationId));
     },
-    async dispatch(owner: Owner, command: Command, keyId?: string) {
+    async dispatch(owner: Owner, command: Command, keyId?: string, onSending?: () => void) {
       if (revoked(keyId)) throw appAgentRefusal(401, "invalid_api_key");
       const chat = store.getConversation(...owner), nodeId = chat?.workerNodeId ?? (command.action === "app-agent.purge" ? store.purgeNode(owner) : undefined);
       if (nodeId === undefined || command.payload.conversationId !== owner[2]) throw appAgentRefusal(404, "not_found");
       const prior = turns.get(owner[2]);
       if (command.action === "app-agent.question.answer" && fenced(prior)) throw appAgentRefusal(409, "question_closed");
       if (command.action === "app-agent.tool.result" && fenced(prior)) throw appAgentRefusal(409, "tool_call_closed");
-      const route = uplink.appAgentRoute(nodeId, command.action, budgetMs);
+      const budget = command.action === "app-agent.turn.start" && command.payload.images !== undefined
+        ? Math.max(budgetMs, ATTACHMENT_PROMPT_DEADLINE_MILLISECONDS) : budgetMs;
+      const route = uplink.appAgentRoute(nodeId, command.action, budget);
       if (command.action !== "app-agent.turn.start") return route.send(command);
       const saved = chat === null ? null : store.getDefinition(chat.appId, chat.definitionVersion, chat.grantVersion); if (saved === null) throw appAgentRefusal(409, "definition_mismatch");
       const definition = schemas.appDefinition.parse(JSON.parse(saved.definitionJson)), { turnId } = command.payload;
@@ -127,6 +130,7 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
         grants: definition.corpusGrants.map(grant => grant.sectionId), redact: createStreamSecretRedactor() };
       turns.set(owner[2], active);
       try {
+        onSending?.();
         const result = await route.send({ action: command.action, payload: { ...command.payload, definition, workerGeneration: active.generation } });
         if ("code" in result && turns.get(owner[2]) === active) finish(active);
         return result;
