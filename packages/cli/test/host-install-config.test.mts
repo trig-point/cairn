@@ -443,6 +443,7 @@ void test("fresh host install requires --local or a domain, keeps local on rerun
   const plain: HostInstallRequest = { role: "host", nodeId: "fixture", overwrite: false };
   const omitted = await planRequest(plain);
   assert.equal(omitted.planned, undefined);
+  assert.ok(omitted.problems.includes("Use --local for setup on this computer only."));
   assert.ok(omitted.problems.includes("missing browserOrigin") && omitted.problems.includes("missing uplinkHostname"), omitted.problems.join("; "));
 
   const localFirst = await planRequest({ ...plain, local: true });

@@ -184,14 +184,47 @@ async function checkAgentsPart(role: "host" | "member", file: string, options: P
   await rm(path);
 }
 
+await test("confirmed local answers finish install and agents without Cloudflare or browser work", { skip: process.platform === "win32" }, async context => {
+  const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-local-"));
+  context.after(() => { runCompletionSteps = false; afterSteps = undefined; return rm(root, { recursive: true, force: true }); });
+  const environment = { ...madeUpEnvironment(root), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) };
+  const file = join(root, "answers.json");
+  const nodeId = "host", port = 9418, lines: string[] = [], browserCalls: string[] = [];
+  const answers: SetupAnswers = { version: 1, role: "host", hostMode: "local", nodeId, agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: nodeId, reviewResearchHost: nodeId, modelGatewayMachine: null } };
+  await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
+  const config = resolveHostInstallPaths(environment, nodeId).configPath;
+  runCompletionSteps = true;
+  afterSteps = async (steps, setupContext) => {
+    const signal = new AbortController().signal, step = steps.find(step => step.id === "setup-answers")!;
+    await step.action(setupContext, {} as SetupHandoffs, signal);
+    await mkdir(dirname(config), { recursive: true });
+    await writeFile(config, JSON.stringify(buildHostInstallConfig({ hostMode: "local", nodeId, reviewResearchHostNodeId: nodeId, environment,
+      repositoryRoot: root, nodeProgram: process.execPath, connectorLabel: "cairn.connector", ports: { sidecar: port } })), { mode: 0o600 });
+  };
+  assert.equal(await runSetupCommand(["--answers", file], { ...OFFLINE, environment, platform: process.platform, repositoryRoot: root,
+    print: line => lines.push(line), readSavedKeys: () => Promise.resolve({ github: "missing", linear: "missing" }),
+    hostInstallArguments: () => assert.fail("Cloudflare arguments requested"),
+    browser: { open: address => { browserCalls.push(address); return Promise.resolve(true); }, highlight: text => text },
+  }), 0, lines.join("\n"));
+  assert.deepEqual(Object.keys((await readSetupParts({ environment, platform: process.platform })).parts), ["install", "agents"]);
+  assert.deepEqual(await readSavedSetupAnswers(environment, process.platform), answers);
+  assert.ok(observed.includes("host-install") && observed.includes("setup-mcp-codex"));
+  assert.doesNotMatch(observed.join("\n"), /cloudflare|connect|host-reachability|permit/u);
+  assert.deepEqual(browserCalls, []);
+  for (const line of ["Run cairn open.", "A phone or a second computer needs a web address."]) assert.ok(lines.includes(line), lines.join("\n"));
+  assert.equal(lines.filter(line => line.includes(`http://localhost:${port}/settings#`)).length, 2, lines.join("\n"));
+  assert.doesNotMatch(lines.join("\n"), /--join/u);
+});
+
 for (const role of ["host", "member"] as const) for (const platform of ["darwin", "win32"] as const) {
   await test(`default ${platform} ${role} command runs its install and applicable corpus steps with no Mac signing or Screen Recording stop`, { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {
     const root = await darwinPrivateTempDirectory(join(tmpdir(), "setup-command-flows-"));
     context.after(() => { afterSteps = undefined; return rm(root, { recursive: true, force: true }); });
     const answers: SetupAnswers = {
-      version: 1, role, nodeId: role === "host" ? "test-host" : "test-member", agents: ["codex"], gatewayKinds: [],
+      version: 1, nodeId: role === "host" ? "test-host" : "test-member", agents: ["codex"], gatewayKinds: [],
       destination: { hostNodeId: "test-host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "test-host", corpusRepository: recorded.testInputs.corpusRepository, modelGatewayMachine: null },
-      ...(role === "host" ? { cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email } } : {}),
+      ...(role === "host" ? { role, cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email } } : { role }),
     };
     const file = join(root, "answers.json");
     await writeFile(file, JSON.stringify({ answers, confirmed: true }), { mode: 0o600 });
@@ -444,7 +477,7 @@ async function keyLineSetup(context: import("node:test").TestContext, role: "hos
   context.after(() => { documents.clear(); return rm(root, { recursive: true, force: true }); });
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"), CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) };
   const plain = hostAnswers();
-  const base: SetupAnswers = gateway === undefined ? plain : { ...plain, gatewayKinds: ["claude"], destination: { ...plain.destination, modelGatewayMachine: gateway }, cloudflare: { ...plain.cloudflare!, relayHostname: `relay.${recorded.zone.name}` } };
+  const base: ReturnType<typeof hostAnswers> = gateway === undefined ? plain : { ...plain, gatewayKinds: ["claude"], destination: { ...plain.destination, modelGatewayMachine: gateway }, cloudflare: { ...plain.cloudflare!, relayHostname: `relay.${recorded.zone.name}` } };
   const answers: SetupAnswers = role === "host" ? base : { version: 1, role, nodeId: "member", agents: ["codex"], gatewayKinds: [], destination: base.destination };
   const file = join(root, "answers.json"), lines: string[] = [];
   documents.set(file, { answers, confirmed: true });
@@ -482,7 +515,7 @@ for (const { machine, address, last, kinds, key } of [
   if (expected.length > 0) assert.deepEqual(lines.slice(-expected.length), expected);
 });
 
-function hostAnswers(): SetupAnswers {
+function hostAnswers(): Extract<SetupAnswers, { role: "host"; hostMode?: "web-address" }> {
   return { version: 1, role: "host", nodeId: "host", agents: ["codex"], gatewayKinds: [],
     destination: { hostNodeId: "host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "host", corpusRepository: recorded.testInputs.corpusRepository, modelGatewayMachine: null },
     cloudflare: { domain: recorded.zone.name, browserHostname: recorded.dns.name, uplinkHostname: `uplink.${recorded.zone.name}`, allowedEmail: recorded.policy.include[0]!.email.email } };

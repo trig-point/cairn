@@ -319,6 +319,7 @@ void test("a just-adopted member plans the same config and digest the handoff wr
   const resolved = resolveMemberContext(fixture.context);
   const gateway = { kind: "client" as const, relayUrl: "wss://localhost:18443", gatewayNodeId: "host-node", balancers: ["codex" as const] };
   const answers = parseSetupAnswers({ ...handoffRequest(fixture.root).answers, gatewayClientPorts: { codex: 23455 } });
+  assert.equal(answers.role, "member");
   const config = adoptedMemberConfig(structuredClone(legacy), fixture.paths, resolved.repositoryRoot, resolved.nodeProgram!, gateway, "host-node", answers.gatewayClientPorts);
   assert.equal(config.connector?.modelGateway?.codex?.port, 23455);
   const job = (label: string, program: string) => ({ label, plistPath: `/fixture/${label}.plist`, plistDigest: "0".repeat(64), program, pid: 4416, birth: "darwin:1:1", startedAt: "2026-11-25T00:00:00Z" });

@@ -141,7 +141,9 @@ await test("setup check shows machine-only progress and stops progress before co
     const asked = Promise.withResolvers<void>();
     const confirmation = Promise.withResolvers<boolean>();
     const running = runSetupCheck({ ...world.context, machineOnly, interactive: true,
-      answers: { ...world.context.answers, cloudflare: { domain: recorded.dns.name, browserHostname: recorded.dns.name, uplinkHostname: recorded.dns.name, allowedEmail: "fixture@example.invalid" } },
+      answers: { ...world.context.answers, role: "host", hostMode: "web-address", destination: {
+        hostNodeId: "host", uplinkUrl: recorded.testInputs.uplinkUrl, reviewResearchHost: "host", modelGatewayMachine: null,
+      }, cloudflare: { domain: recorded.dns.name, browserHostname: recorded.dns.name, uplinkHostname: recorded.dns.name, allowedEmail: "fixture@example.invalid" } },
       print: line => { world.lines.push(line); events.push(`print:${line}`); }, signal: new AbortController().signal, stamp: () => stamp,
       browser: { open: () => Promise.resolve(true), highlight: text => text },
       confirm: () => { asked.resolve(); return confirmation.promise; },
