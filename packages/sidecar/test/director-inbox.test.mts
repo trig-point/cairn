@@ -1402,8 +1402,9 @@ void test("agent inbox pages order both boxes and bind cursors to an owner and s
   assert.equal(first.hasMore, true);
   assert.ok(first.nextCursor);
   const database = new DatabaseSync(inboxPath, { readOnly: true });
-  context.after(() => database.close());
-  assert.deepEqual(database.prepare("SELECT read_at FROM inbox_entries ORDER BY seq").all().map(row => row.read_at), [null, null, null, null, now]);
+  try {
+    assert.deepEqual(database.prepare("SELECT read_at FROM inbox_entries ORDER BY seq").all().map(row => row.read_at), [null, null, null, null, now]);
+  } finally { database.close(); }
 
   const cursor = first.nextCursor;
   const invalid = { kind: "error", code: "invalid", detail: "Invalid inbox cursor" };
