@@ -382,7 +382,7 @@ void test("recorded findings publish in order and a failed publisher keeps the r
   assert.equal(publications.length, 1);
   assert.match(publications[0]!.markdown, /sonnet .* HOLD \| HOLD/u);
   const correction = { ...operation, operationId: "correction", arguments: { ...operation.arguments,
-    declinedHolds: [{ reviewer: "sonnet", reason: "The source already checks it" }] } } as const;
+    declinedHolds: [{ reviewer: "sonnet", reason: "The source already checks it" }] } } satisfies ReviewHistoryOperation;
   const correctedKey = await record(correction);
   assert.notEqual(correctedKey, initialKey);
   assert.equal(publications.length, 1);
