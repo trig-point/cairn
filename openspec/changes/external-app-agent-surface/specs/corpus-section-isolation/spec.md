@@ -2,7 +2,12 @@
 
 ### Requirement: Operator-defined corpus sections enforce fail-closed allowlist isolation
 
-The host corpus reader SHALL enforce operator-defined `CorpusSectionDefinition` records strictly on `canonicalNodeId` behind `CorpusSectionPort`. Every app definition SHALL default to zero corpus grants (`corpusGrants: []`). V1 app corpus access SHALL be read-only and Markdown-only (`.md`), exposing only scoped `search`, `get`, and `list` operations without `regex`, `logSearch`, `includeStatus`, `backlinks`, `graph`, `topics`, `find_duplicates`, `suggest_bridges`, `suggest_labels`, `knowledge_*`, or `index_status`. Path matching SHALL use segment-boundary, case-folded normalized POSIX prefixes with precedence: built-in reserved roots (`_inbox`, `_topics`, `_knowledge`, `_agent-profiles`) and host `corpus.protectedPrefixes` override section `excludedPrefixes`, which override section `allowedPrefixes` and `includedPaths`. If `corpus.protectedPrefixes` is unset or a section's allowlist is empty, all reads SHALL fail closed.
+The host corpus reader SHALL enforce operator-defined `CorpusSectionDefinition` records strictly on `canonicalNodeId` behind `CorpusSectionPort`. Every app definition SHALL default to zero corpus grants (`corpusGrants: []`). V1 app corpus access SHALL be read-only and Markdown-only (`.md`), exposing only scoped `search`, `get`, and `list` operations without `regex`, `logSearch`, `includeStatus`, `backlinks`, `graph`, `topics`, `find_duplicates`, `suggest_bridges`, `suggest_labels`, `knowledge_*`, or `index_status`. Path matching SHALL use segment-boundary, case-folded normalized POSIX prefixes with precedence: built-in reserved roots (`_inbox`, `_topics`, `_knowledge`, `_agent-profiles`) and configured protected prefixes override section `excludedPrefixes`, which override section `allowedPrefixes` and `includedPaths`. Task `2.2` SHALL take a required `protectedPrefixes` input on `CorpusSectionScope` without reading the config schema. Task `3.1` SHALL add optional `protectedPrefixes: string[]` under `corpus` in the strict config schema, default unset. App corpus reads SHALL fail closed while the setting is unset or the section allowlist is empty.
+
+#### Scenario: App corpus reads with unset protected prefixes
+
+- **WHEN** an app with a section grant requests a corpus read before the operator configures protected prefixes
+- **THEN** the host returns `NOT_FOUND` without invoking the scoped reader
 
 #### Scenario: Directory symlink inside an allowed section points to a protected document
 
@@ -16,8 +21,8 @@ The host corpus reader SHALL enforce operator-defined `CorpusSectionDefinition` 
 
 #### Scenario: Section grant is narrowed or withdrawn during a warm conversation
 
-- **WHEN** the operator narrows or removes a corpus section grant on an app definition
-- **THEN** the effective grant version increments, fencing active turns and replay on affected conversations and queueing affected transcripts for purge
+- **WHEN** the operator narrows or removes an app definition’s `corpusGrants`, narrows a referenced `CorpusSectionDefinition` through its `allowedPrefixes`, `includedPaths`, or `excludedPrefixes`, or adds a protected prefix in the host config
+- **THEN** the effective grant version increments and overrides the pinned `definitionVersion`, fencing active turns and replay on affected conversations and queueing affected transcripts for purge
 
 #### Scenario: App sends regex or oversized query to scoped search
 

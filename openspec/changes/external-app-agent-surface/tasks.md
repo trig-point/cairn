@@ -4,29 +4,29 @@
 
 ## 2. Wire Contract & Corpus Sectioning
 
-- [ ] 2.1 Publish `@cairn/contract` app-surface v1 schemas, standalone JSON Schemas, HTTP error table, permissive conformance fixtures, and `docs/app-surface-contract.md` (with BYOK parity guide) (est. ~450 lines incl. tests/fixtures/docs)
-- [ ] 2.2 Implement read-only V1 `CorpusSectionPort` in `@cairn/corpus-core` (`section-scope.ts`, `.md`-only, no `regex`, post-`realpath` scope check, `(bodies, scopeFingerprint)` BM25/vector cache isolation, case-folded segment-boundary precedence, uniform `NOT_FOUND`, seam test) (est. ~450 lines incl. tests)
+- [ ] 2.1 Publish `@cairn/contract` app-surface v1 schemas (including contract version and `unsupported_contract_version`), standalone JSON Schemas, HTTP error table, permissive conformance fixtures, and `docs/app-surface-contract.md` (with BYOK parity guide) (est. ~450 lines incl. tests/fixtures/docs)
+- [ ] 2.2 Implement read-only V1 `CorpusSectionPort` in `@cairn/corpus-core` (`section-scope.ts`, `.md`-only, no `regex`, post-`realpath` scope check, `(bodies, scopeFingerprint)` BM25/vector cache isolation, case-folded segment-boundary precedence, uniform `NOT_FOUND`, seam test). Require explicit `protectedPrefixes` input on `CorpusSectionScope` without a config schema dependency (est. ~450 lines incl. tests)
 
 ## 3. Host Corpus Relay, Sidecar Store & MCP Bridge
 
-- [ ] 3.1 Add host-side required-scope corpus read relay on `canonicalNodeId` and update `cairn-architecture.json` (est. ~420 lines incl. tests)
+- [ ] 3.1 Add host-side required-scope corpus read relay on `canonicalNodeId` and update `cairn-architecture.json`. Add optional `protectedPrefixes: string[]` under `corpus` in `packages/contract/src/config-schema.ts`, default unset, with app corpus reads denied until configured (est. ~420 lines incl. tests)
 - [ ] 3.2 Add sidecar `${statePath}.app-surface.sqlite` store, scoped key auth, `HOST_STATE` (`kept` and `HOST_STATE_LEFT_ALONE`), `hwapp_v1_` secret redactors/gitleaks, and update `cairn-architecture.json` (est. ~480 lines incl. tests)
-- [ ] 3.3 Implement connector local stdio MCP tool bridge (`tool_call`, `ask_user`, scoped corpus tools, single-suspension queue/timeout/idempotency, private Unix socket / `windows-private-pipe.ts` IPC) (est. ~460 lines incl. tests)
+- [ ] 3.3 Implement connector local stdio MCP tool bridge (`tool_call`, `ask_user`, scoped corpus tools through an injected `CorpusToolPort`, single-suspension queue/timeout/idempotency, private Unix socket / `windows-private-pipe.ts` IPC) (est. ~460 lines incl. tests)
 
 ## 4. Operator Routes, App-Only Listener & Worker Supervisor
 
-- [ ] 4.1 Add SQLite-locked sidecar operator routes (`/api/settings/app-surface/*` with registered person-check actions and scoped mint `carriesSecret`), `/api/app/v1/capabilities`, `/api/app/v1/corpus/*`, separate `appAccess` audience verification, and `/api/app/` intercept before `staticWeb` (est. ~480 lines incl. tests)
-- [ ] 4.2 Add opt-in app-only TLS listener serving ONLY `/api/app/v1/*` (keeping `sidecar.bindHost` loopback-only in `hostMode: "local"`) and update `cairn-architecture.json` (est. ~380 lines incl. tests)
+- [ ] 4.1 Add SQLite-locked sidecar operator routes (`/api/settings/app-surface/*` with registered person-check actions and scoped mint `carriesSecret`), `/api/app/v1/capabilities`, `/api/app/v1/corpus/*`, strict `appAccess` config and dedicated audience verification, `400 unsupported_contract_version` for unsupported versions, and `/api/app/` intercept before `staticWeb` (est. ~480 lines incl. tests)
+- [ ] 4.2 Add opt-in `appListener` app-only TLS listener serving ONLY `/api/app/v1/*` (keeping `sidecar.bindHost` loopback-only in `hostMode: "local"`) and update `cairn-architecture.json` (est. ~380 lines incl. tests)
 - [ ] 4.3 Implement connector sandboxed headless Claude worker supervisor (`fleetGateway.countedRoute`, cross-platform `reviewMachinePolicy` + `checkCheckoutStartup`, per-chat `CLAUDE_CONFIG_DIR`, idle stop/`--resume`, Windows Job Object tree kill, real-turn isolation test) and update `cairn-architecture.json` (est. ~490 lines incl. tests)
 
 ## 5. Fleet Uplink Streaming Relay
 
-- [ ] 5.1 Add short fenced `app-agent` uplink actions (turn start, tool result, question answer, stop, and purge), unsolicited connector app-agent event relay, uplink-loss lease self-termination, `workerNodeId` pinning, and update `cairn-architecture.json` (est. ~470 lines incl. tests)
+- [ ] 5.1 Add short fenced `app-agent` uplink actions (turn start, tool result, question answer, stop, and purge), unsolicited connector app-agent event relay, uplink-loss lease self-termination, wire the `CorpusToolPort` over uplink to task `3.1`, add `workerNodeId` pinning, and update `cairn-architecture.json` (est. ~470 lines incl. tests)
 
 ## 6. Conversations, Revocation/Purge Cascade & Settings UI
 
-- [ ] 6.1 Add sidecar `/api/app/v1/conversations/*` HTTP, incremental poll, and SSE routes (idempotent turns, `definitionVersion` pinning, `endTurn`, heartbeats, expired-cursor response, `400 unsupported_contract_version`) (est. ~480 lines incl. tests)
-- [ ] 6.2 Add key revocation cascade (separate from key rotation), grant-narrowing turn/replay fencing, offline `DELETE` `purge_pending` tombstone replay on `workerNodeId` reconnect, operator purge, and retention sweep (est. ~440 lines incl. tests)
+- [ ] 6.1 Add sidecar `/api/app/v1/conversations/*` HTTP, incremental poll, and SSE routes behind a fail-closed activation gate (disabled by default in production, JSON `404` until task `6.2`). Include idempotent turns, `definitionVersion` pinning, `endTurn`, heartbeats, and an expired-cursor response (est. ~480 lines incl. tests)
+- [ ] 6.2 Add key revocation cascade (separate from key rotation), grant-narrowing turn/replay fencing, offline `DELETE` `purge_pending` tombstone replay on `workerNodeId` reconnect, operator purge, and retention sweep. Enable the conversation routes after the cascade, fencing, and offline purge replay are in place (est. ~440 lines incl. tests)
 - [ ] 6.3 Add Harborwall Web `Settings -> External Apps` UI (corpus sections, C1 app definitions & JSON import, copy-once key mint with unpinned-key warning, key revoke, active conversation inspection/stop/purge) (est. ~480 lines incl. tests)
 
 ## Keel

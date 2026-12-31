@@ -17,3 +17,13 @@ The connector SHALL expose only pinned app callback tools, optional `ask_user`, 
 
 - **WHEN** the connector loses its uplink while a worker is executing a turn
 - **THEN** the worker self-terminates when its local uplink-loss lease expires, the sidecar settles the interrupted turn once without replaying model requests, and stale post-reconnect frames from the old `workerGeneration` are rejected
+
+#### Scenario: Worker calls a scoped corpus tool
+
+- **WHEN** an authorized worker calls a scoped corpus tool through the bridge
+- **THEN** the bridge invokes the injected `CorpusToolPort`. Task `5.1` connects that port over uplink to task `3.1`’s relay without adding a build dependency to task `3.3`.
+
+#### Scenario: App key appears in a worker event
+
+- **WHEN** a worker event contains a full token matching `hwapp_v1_[A-Za-z0-9_-]{16,}`
+- **THEN** the sidecar redacts it before committing the event to SQLite and can replay the redacted event over SSE. Non-mint HTTP and SSE responses still pass through the exit-byte `carriesSecret` guard.
