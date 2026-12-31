@@ -56,7 +56,7 @@ export type CheckNewMachineInputs = Readonly<{
 export async function checkNewMachine(inputs: CheckNewMachineInputs): Promise<GatewayMoveCheck> {
   const found: Found = { refusals: [], leftovers: [], requiredBytes: inputs.source.containers
     .reduce((sum, container) => sum + container.imageBytes + 2 * container.volumeBytes, GATEWAY_MOVE_HEADROOM_BYTES) };
-  try { await withGatewayCheckHelpers(inputs.environment, inputs.adapter, helpers => checkInto(inputs, found, helpers)); }
+  try { await withGatewayCheckHelpers(inputs.environment, inputs.adapter, found.refusals, helpers => checkInto(inputs, found, helpers)); }
   catch (error) { found.refusals.push(failedStep("The check of the new machine", error, inputs.signal)); }
   noteStop("The check of the new machine", inputs.signal, found.refusals);
   return found;
@@ -154,21 +154,24 @@ async function probeEngine(inputs: CheckNewMachineInputs, requiredBytes: number,
     }
     const free = parseFreeBytes(await helperOutput(adapter, ["run", "--rm", "--network", "none", "--entrypoint", "df", CLIPROXY_CURL_IMAGE, "-Pk", "/"], "Docker could not read free disk space.", signal ?? new AbortController().signal, [], helpers));
     if (free < requiredBytes) refusals.push(refusal("engine-disk", `The new machine's Docker needs ${gigabytes(requiredBytes)} free.`));
-    for (const container of source.containers) {
-      for (const { hostPort } of container.ports) {
-        signal?.throwIfAborted();
-        // A port the connector frees cannot be published yet.
-        if (freedPorts.includes(hostPort)) continue;
-        const holder = await portProblem(container.kind, hostPort);
-        if (holder !== undefined) refusals.push(refusal("port-taken", `Port ${hostPort}, which ${gatewayName(container.kind)} needs, is not free (${holder})`));
-        else await probePort(inputs, `${namePrefix}-probe-${randomUUID()}`, hostPort, refusals, helpers);
+    // A port the connector frees cannot be published yet.
+    const ports = source.containers.flatMap(({ kind, ports }) => ports.filter(({ hostPort }) => !freedPorts.includes(hostPort))
+      .map(({ hostPort }) => ({ kind, hostPort })));
+    for (const [index, { kind, hostPort }] of ports.entries()) {
+      signal?.throwIfAborted();
+      const holder = await portProblem(kind, hostPort);
+      if (holder !== undefined) refusals.push(refusal("port-taken", `Port ${hostPort}, which ${gatewayName(kind)} needs, is not free (${holder})`));
+      else if (!await probePort(inputs, `${namePrefix}-probe-${randomUUID()}`, hostPort, refusals, helpers)) {
+        const unchecked = ports.slice(index + 1).map(({ hostPort }) => hostPort);
+        if (unchecked.length > 0) refusals.push(refusal("ports-unchecked", `Ports not checked: ${unchecked.join(", ")}.`));
+        break;
       }
     }
     return free;
   }
 }
 
-async function probePort({ adapter, signal, clock = moveClock }: CheckNewMachineInputs, name: string, port: number, refusals: GatewayMoveRefusal[], helpers: CheckHelpers): Promise<void> {
+async function probePort({ adapter, signal, clock = moveClock }: CheckNewMachineInputs, name: string, port: number, refusals: GatewayMoveRefusal[], helpers: CheckHelpers): Promise<boolean> {
   const nonce = randomUUID();
   await helpers.save(name);
   try {
@@ -178,13 +181,13 @@ async function probePort({ adapter, signal, clock = moveClock }: CheckNewMachine
       refusals.push(/port is already allocated|address already in use|ports are not available/iu.test(started.stderr ?? "")
         ? refusal("port-taken", `Port ${port} is not free in the new machine's Docker.`)
         : refusal("probe-failed", `Docker could not publish port ${port} on the new machine.`));
-      return;
+    } else if (!await answersOnLoopback(port, nonce, clock, clock.now() + PROBE_CEILING_MILLISECONDS, () => signal?.throwIfAborted())) {
+      refusals.push(refusal("port-unreachable", `The new machine cannot reach a port its Docker publishes on 127.0.0.1:${port}.`));
     }
-    if (await answersOnLoopback(port, nonce, clock, clock.now() + PROBE_CEILING_MILLISECONDS, () => signal?.throwIfAborted())) return;
-    refusals.push(refusal("port-unreachable", `The new machine cannot reach a port its Docker publishes on 127.0.0.1:${port}.`));
-  } finally {
-    await helpers.removeContainer();
+  } catch (error) {
+    refusals.push(failedStep(`Checking port ${port}`, error, signal));
   }
+  return helpers.removeContainer();
 }
 
 /** What the plan shows and the yes screen asks about. It holds names and sizes, never a value. */

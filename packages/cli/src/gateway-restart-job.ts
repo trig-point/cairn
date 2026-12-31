@@ -29,10 +29,13 @@ function readAttempt(payload: string): GatewayRestartState["attempt"] {
   return gatewayRestartAttemptSchema.parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
 }
 
-export async function withGatewayRestartLock(environment: ConfigEnvironment, work: () => Promise<number>): Promise<number> {
+export async function withGatewayRestartLock(environment: ConfigEnvironment, work: () => Promise<number>, busy?: (command: string) => void): Promise<number> {
   const path = resolveInstallLockPath(environment);
   const held = await tryTakeRunLock(path, "ending a gateway restart");
-  if (held.kind === "busy") return GATEWAY_RESTART_BUSY_EXIT;
+  if (held.kind === "busy") {
+    busy?.(held.holder?.command ?? "Another command");
+    return GATEWAY_RESTART_BUSY_EXIT;
+  }
   if (held.kind !== "held") throw new Error(describeLockRefusal(held));
   try { await protectInstallLock(path); return await work(); }
   finally { held.lock.release(); }

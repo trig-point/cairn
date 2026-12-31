@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
-import { readFile, writeFile } from "node:fs/promises";
-import { resolveProgramRunPath } from "@cairn/contract/program-run";
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import { openProgramRun, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { createServer, type Server } from "node:net";
 import { resolve as absolute } from "node:path";
@@ -13,7 +13,8 @@ import { test, finishTests } from "./support/shared-test-powershell.mts";
 import { preOpenImageItem } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
-import { createWindowsConfigWriteOperations } from "@cairn/host-service";
+import { resolveInstallLockPath } from "@cairn/contract/install-config";
+import { createWindowsConfigWriteOperations, tryTakeRunLock } from "@cairn/host-service";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
@@ -231,8 +232,15 @@ void test("the new machine is checked", async (t) => {
     } finally { process.env.HOME = home; }
   });
   await t.test("a probe that cannot be removed is named, and ends by itself", async () => {
-    const result = await check({ answers: [[/^image inspect/u, { exitCode: 1, stderr: "Error: No such image: helper" }], [/^rm --force/u, () => Promise.reject(new Error("made up"))]] });
-    assert.ok(result.refusals.some((entry) => entry.message.includes("cairn-move-probe-")));
+    const result = await check({ publishes: false, inputs: { source: source(2455, { ports: [
+      { hostPort: 2455, containerPort: 2455 }, { hostPort: 2456, containerPort: 2456 },
+    ] }) }, answers: [[/^image inspect/u, { exitCode: 1, stderr: "Error: No such image: helper" }],
+      [/^run --detach/u, { exitCode: 1, stderr: "port is already allocated" }], [/^rm --force/u, broken]] });
+    assert.deepEqual(codes(result), ["port-taken", "cleanup-failed", "ports-unchecked"]);
+    assert.equal(result.engineFreeBytes, PLENTY * 1024);
+    assert.match(result.refusals[1]!.message, /cairn-move-probe-/u);
+    assert.match(result.refusals[2]!.message, /2456/u);
+    assert.equal(result.asked.filter(line => line.startsWith("run --detach")).length, 1);
     assert.ok(result.asked.some((line) => /^run --detach --rm --init .*--entrypoint timeout \S+ \d+ sh -c /u.test(line)));
     assert.equal(result.asked.some((line) => line.startsWith("image rm")), false);
   });
@@ -430,12 +438,22 @@ void test("a stop during the last cleaning reads as stopped", async (t) => {
     assert.deepEqual(codes(result), ["stopped"]);
   });
   await t.test("checking the new machine", async () => {
-    const stop = new AbortController();
-    const { adapter } = docker([[/^info/u, { stdout: "new-engine" }], [/--entrypoint df/u, df(PLENTY)],
-      [/^image inspect/u, { exitCode: 1, stderr: "Error: No such image: helper" }], [/^image rm/u, () => { stop.abort(); return {}; }]]);
-    const from = source(2455);
-    const result = await checkNewMachine({ environment: process.env, source: from, adapter, signal: stop.signal, platform: "linux", freedPorts: [2455], portProblem: () => Promise.resolve(undefined) });
-    assert.deepEqual(codes(result), ["stopped"]);
+    for (const [workFails, removalFails, stopped] of [[false, false, true], [true, true, false], [false, true, true]]) {
+      const stop = new AbortController();
+      const { adapter } = docker([[/^info/u, { stdout: "new-engine" }], [/--entrypoint df/u, df(PLENTY)],
+        [/^image inspect/u, { exitCode: 1, stderr: "Error: No such image: helper" }],
+        [/^pull/u, () => workFails ? Promise.reject(new Error("pull failed first")) : {}],
+        [/^image rm/u, () => { if (stopped) stop.abort(); return { exitCode: removalFails ? 1 : 0 }; }]]);
+      const result = await checkNewMachine({ environment: process.env, source: source(2455), adapter, signal: stop.signal,
+        platform: "linux", freedPorts: [2455], portProblem: () => Promise.resolve(undefined) });
+      assert.deepEqual(codes(result), [stopped ? "stopped" : "docker-failed"]);
+      const message = result.refusals[0]!.message;
+      if (workFails) assert.ok(message.includes("pull failed first"));
+      if (removalFails) {
+        assert.ok(message.includes(CLIPROXY_CURL_IMAGE));
+        await unlink(resolveProgramRunPath(GATEWAY_CHECK_HELPERS, process.env));
+      }
+    }
   });
 });
 
@@ -456,17 +474,20 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
     ["du", false, "owned"], ["df", false, "owned"], ["port", false, "owned"],
     ["du", true, "owned"], ["df", true, "owned"], ["port", true, "owned"],
     ["port", false, "foreign"], ["df", true, "unreadable"], ["du", true, "damaged"], ["df", true, "engine-changed"],
-    ["image", false, "owned"], ["image", true, "owned"], ["image", true, "remove-failed"], ["image", true, "still-present"],
+    ["image", false, "owned"], ["image", true, "owned"], ["image", true, "remove-failed"], ["image", true, "still-present"], ["both", true, "inspect-rejected"],
   ] as const) {
     const name = `leftover-${probe}`;
-    const image = probe === "image";
+    const image = probe === "image" || probe === "both";
+    const helper = probe !== "image";
+    let dockerUnreadable = state === "unreadable";
     let exists = true;
-    const saved = { engine: "new-engine", ...(image ? { image: CLIPROXY_CURL_IMAGE } : { helper: { name, owner: ID } }) };
+    const saved = { engine: "new-engine", ...(image ? { image: CLIPROXY_CURL_IMAGE } : {}), ...(helper ? { helper: { name, owner: ID } } : {}) };
     await writeConfigFileAtomically(path, JSON.stringify(saved), { replaceExisting: true }, writes);
     if (state === "damaged") await writeFile(path, "{");
+    if (dockerUnreadable) await openProgramRun({ run: ROLE_MOVE_RUN, id: "gateways-1", steps: ["prepare"] }, environment, writes);
     const fake = docker([
       [/^container inspect .*leftover-/u, () => !exists ? { exitCode: 1, stderr: "No such container" }
-        : state === "unreadable" ? { exitCode: 1, stderr: "Docker unavailable" }
+        : dockerUnreadable ? { exitCode: 1, stderr: "Docker unavailable" }
         : { stdout: `${state === "foreign" ? "other" : ID}|${ID}|running|no` }],
       [/^rm --force/u, () => { exists = false; return {}; }],
       [/^image rm/u, () => {
@@ -476,21 +497,43 @@ void test("gateway checks recover saved helpers and refuse unreadable or foreign
       }],
       [/^image inspect [^-]/u, async () => {
         assert.deepEqual(JSON.parse(await readFile(path, "utf8")), saved);
+        if (state === "inspect-rejected") throw new Error("Inspect failed");
         return exists ? {} : { exitCode: 1, stderr: "No such image" };
       }],
       [/^info/u, { stdout: state === "engine-changed" ? "other-engine" : "new-engine" }], [/--entrypoint df/u, df(PLENTY)],
     ]);
     const warnings: string[] = [];
-    const success = throughEnd ? await runRoleMoveCommand(["end"], { environment, platform: "linux", checkDocker: fake.adapter,
-      print: () => undefined, warn: line => { warnings.push(line); } }) === 0
+    const progress: string[] = [];
+    const end = () => runRoleMoveCommand(["end"], { environment, platform: "linux", checkDocker: fake.adapter,
+      progress: { isTerminal: false, write: line => { progress.push(line); } },
+      now: () => Date.now() + 3_600_000, print: () => undefined, warn: line => { warnings.push(line); } });
+    const success = throughEnd ? await end() === 0
       : (await checkNewMachine({ environment, source: source(2455), adapter: fake.adapter, platform: "linux",
         freedPorts: [2455], portProblem: () => Promise.resolve(undefined) })).refusals.length === 0;
     assert.equal(success, state === "owned", `${probe} ${state}`);
-    assert.equal(fake.asked.includes(`rm --force ${ID}`), !image && state === "owned");
+    assert.equal(fake.asked.includes(`rm --force ${ID}`), helper && (state === "owned" || state === "inspect-rejected"));
     assert.equal(fake.asked.includes(`image rm ${CLIPROXY_CURL_IMAGE}`), image);
     if (state === "owned") await assert.rejects(readFile(path), { code: "ENOENT" });
     else assert.ok(await readFile(path, "utf8"));
     if (state === "damaged") assert.match(warnings.join("\n"), /gateway-check-helpers\.json/u);
+    if (state === "inspect-rejected") assert.ok(warnings.some(line => line.includes(CLIPROXY_CURL_IMAGE) && line.includes(name)));
+    if (state === "unreadable") {
+      assert.notEqual((await readProgramRun(ROLE_MOVE_RUN, environment)).kind, "run");
+      assert.ok(warnings.some(line => line.includes(path) && line.includes(name) && line.includes("run cairn role-move end again")));
+      assert.ok(progress.some(line => line.includes("removing gateway check helpers")));
+      const held = await tryTakeRunLock(resolveInstallLockPath(environment), "checking gateway move");
+      assert.equal(held.kind, "held");
+      try {
+        assert.equal(await end(), 1);
+        assert.match(warnings.at(-1) ?? "", /checking gateway move is running/u);
+        const checked = await checkNewMachine({ environment, source: source(2455), adapter: fake.adapter, platform: "linux",
+          portProblem: () => Promise.resolve(undefined) });
+        assert.match(checked.refusals[0]!.message, /checking gateway move is running/u);
+      } finally { held.lock.release(); }
+      dockerUnreadable = false;
+      assert.equal(await end(), 0);
+      await assert.rejects(readFile(path), { code: "ENOENT" });
+    }
     if (state === "engine-changed") {
       assert.ok(warnings.some(line => line.includes(path) && line.includes("Switch back") && line.includes("delete")));
     }

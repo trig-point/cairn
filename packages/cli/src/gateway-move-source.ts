@@ -68,7 +68,7 @@ export async function readOldGateway(inputs: ReadOldGatewayInputs): Promise<Gate
   const containers: GatewayMoveContainer[] = [];
   let engineId = "";
   try {
-    await withGatewayCheckHelpers(inputs.environment, inputs.adapter, async helpers => {
+    await withGatewayCheckHelpers(inputs.environment, inputs.adapter, refusals, async helpers => {
       engineId = await dockerText(inputs.adapter, ["info", "--format", "{{.ID}}"], "read the engine's ID", inputs.signal);
       await readGateways(inputs, containers, refusals, helpers);
     });

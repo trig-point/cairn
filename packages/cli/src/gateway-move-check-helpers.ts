@@ -6,9 +6,9 @@ import { resolveProgramRunPath } from "@cairn/contract/program-run";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations, describeLockRefusal, protectInstallLock, tryTakeRunLock } from "@cairn/host-service";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
-import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
+import { removeThrowaway, refusal, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { gatewayMoveOwnership, removeOwnedContainer } from "./gateway-move-plan.ts";
-import type { HelperJournal } from "./gateway-move-volume.ts";
+import { withStays, type HelperJournal } from "./gateway-move-volume.ts";
 import { createConfiguredGatewayDockerAdapter } from "./gateway-docker-endpoint.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
@@ -47,17 +47,21 @@ async function engineName(adapter: ModelGatewayDockerAdapter): Promise<string> {
 }
 
 async function removeSaved(path: string, adapter: ModelGatewayDockerAdapter, saved: CheckRecord): Promise<void> {
-  const name = saved.helper?.name ?? saved.image ?? path;
+  const name = [saved.helper?.name, saved.image].filter(Boolean).join(", ") || path;
   if (await engineName(adapter).catch((error: unknown) => { throw new Error(`Could not check ${name} in Docker.`, { cause: error }); }) !== saved.engine) {
     throw new Error(`Could not check ${name}: the Docker engine changed. Switch back to the recorded Docker engine, or delete ${path} if that engine no longer exists.`);
   }
-  if (saved.helper !== undefined) await removeHelper(adapter, saved.helper);
+  if (saved.helper !== undefined) await removeHelper(adapter, saved.helper).catch((error: unknown) => {
+    if (!(error instanceof Error) || saved.image === undefined) throw error;
+    throw new Error(`${error.message} Image ${saved.image} is still recorded.`, { cause: error });
+  });
   if (saved.image !== undefined) {
     const refusals: GatewayMoveRefusal[] = [];
     await removeThrowaway(adapter, ["image", "rm", saved.image], `image ${saved.image}`, refusals);
-    const inspect = await (adapter.runCleanup ?? adapter.run)(["image", "inspect", saved.image], "capture", AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS));
+    const inspect = await (adapter.runCleanup ?? adapter.run)(["image", "inspect", saved.image], "capture", AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS))
+      .catch((error: unknown) => { throw new Error(`Could not confirm removal of ${name}.`, { cause: error }); });
     if (refusals.length > 0 || inspect.exitCode === 0 || !/\bno such image\b/iu.test(inspect.stderr ?? "")) {
-      throw new Error(`Could not confirm removal of image ${saved.image}.`);
+      throw new Error(`Could not confirm removal of ${name}.`);
     }
   }
   await removeHostFile(path);
@@ -68,16 +72,22 @@ export async function removeGatewayCheckHelpers(environment: NodeJS.ProcessEnv, 
   const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, environment);
   const saved = await readSaved(path);
   if (saved === undefined) return false;
-  await removeSaved(path, adapter ?? createConfiguredGatewayDockerAdapter(platform, environment), saved);
+  try { await removeSaved(path, adapter ?? createConfiguredGatewayDockerAdapter(platform, environment), saved); }
+  catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`${detail} Start Docker on the recorded engine and run cairn role-move end again. If that engine is gone for good, delete ${path}.`, { cause: error });
+  }
   return true;
 }
-export type CheckHelpers = HelperJournal & Readonly<{ savePull(): Promise<void>; removeContainer(): Promise<void> }>;
+export type CheckHelpers = HelperJournal & Readonly<{ savePull(): Promise<void>; removeContainer(): Promise<boolean> }>;
 
 export async function withGatewayCheckHelpers<Result>(environment: NodeJS.ProcessEnv, adapter: ModelGatewayDockerAdapter,
-  work: (helpers: CheckHelpers) => Promise<Result>): Promise<Result> {
+  refusals: GatewayMoveRefusal[], work: (helpers: CheckHelpers) => Promise<Result>): Promise<Result> {
   const lock = resolveInstallLockPath(withSystemHome(environment));
   const held = await tryTakeRunLock(lock, "checking gateway move");
-  if (held.kind !== "held") throw new Error(describeLockRefusal(held));
+  if (held.kind !== "held") throw new Error(held.kind === "busy"
+    ? `${held.holder?.command ?? "Another command"} is running.`
+    : describeLockRefusal(held));
   try {
     await protectInstallLock(lock);
     const path = resolveProgramRunPath(GATEWAY_CHECK_HELPERS, environment);
@@ -90,18 +100,40 @@ export async function withGatewayCheckHelpers<Result>(environment: NodeJS.Proces
       await writeConfigFileAtomically(path, JSON.stringify(record), { replaceExisting: true, flushFolder: true }, writes());
       saved = record;
     };
+    let cleanupFailed = false;
     const removeContainer = async () => {
-      if (saved?.helper === undefined) return;
-      await removeHelper(adapter, saved.helper);
+      if (saved?.helper === undefined) return true;
+      try { await removeHelper(adapter, saved.helper); return true; }
+      catch (error) {
+        cleanupFailed = true;
+        const detail = error instanceof Error ? error.message : String(error);
+        refusals.push(refusal("cleanup-failed", saved.image === undefined ? detail : `${detail} Image ${saved.image} is still recorded.`));
+        return false;
+      }
     };
+    let firstError: { error: unknown } | undefined;
     try {
       return await work({
         sourceId, removeContainer,
-        async save(name) { await removeContainer(); await save({ ...saved, helper: { name, owner: sourceId } }); },
-        savePull: () => save({ ...saved, image: CLIPROXY_CURL_IMAGE }),
+        async save(name) {
+          if (!await removeContainer()) throw new Error("The previous gateway check helper could not be removed.");
+          await save({ helper: { name, owner: sourceId } });
+        },
+        savePull: () => save({ image: CLIPROXY_CURL_IMAGE }),
       });
+    } catch (error) {
+      firstError = { error };
+      throw error;
     } finally {
-      if (saved !== undefined) await removeSaved(path, adapter, saved);
+      if (saved !== undefined && !cleanupFailed) {
+        try { await removeSaved(path, adapter, saved); }
+        catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          const original = firstError?.error;
+          if (firstError === undefined) throw withStays(detail, [], error);
+          throw withStays(original instanceof Error ? original.message : String(original), [refusal("cleanup-failed", detail)], original);
+        }
+      }
     }
   } finally { held.lock.release(); }
 }

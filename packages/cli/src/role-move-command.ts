@@ -790,12 +790,19 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
         ? await removeMoveServiceForEnd(context, manager, ifRegistered)
         : endWithoutService(warn, ifRegistered);
       if (!serviceRemoval.ok) return 1;
-      const helpersRemoved = await removeGatewayCheckHelpers(environment, context.platform ?? process.platform, context.checkDocker);
       const restartRemoved = await removeRestartJobForEnd(context, manager);
       const own = run === undefined ? undefined : ownEntry(run, entries);
       if (recovery !== undefined) await writeRecovery(context, recovery, lost);
       if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
-      await clearEndedMove(context, entries, lost ? undefined : run, damaged, serviceRemoval.removed || helpersRemoved || restartRemoved || recovery !== undefined);
+      const cleared = await clearEndedMove(context, lost ? undefined : run, damaged);
+      const waiting = { print: context.print, elapsed: true, heartbeat: true, progress: context.progress };
+      try {
+        const helpersRemoved = await installWait(waiting, "removing gateway check helpers", context.progressClock ?? installProgressClock,
+          () => removeGatewayCheckHelpers(environment, context.platform ?? process.platform, context.checkDocker));
+        context.print(cleared || serviceRemoval.removed || restartRemoved || recovery !== undefined || helpersRemoved ? "Ended." : "No move is running.");
+      } finally {
+        if (!lost && run !== undefined) for (const line of leftBehind(run, entries)) context.print(line);
+      }
       return 0;
     };
     return await finishMoveEnd(context, finish);
@@ -805,13 +812,11 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
 }
 
 async function finishMoveEnd({ environment, warn }: Context, finish: () => Promise<number>): Promise<number> {
-  const ended = await withGatewayRestartLock(environment, finish);
-  if (ended !== GATEWAY_RESTART_BUSY_EXIT) return ended;
-  warn("Can't end it: a gateway restart or install is running.");
-  return 1;
+  const ended = await withGatewayRestartLock(environment, finish, command => warn(`Can't end it: ${command} is running.`));
+  return ended === GATEWAY_RESTART_BUSY_EXIT ? 1 : ended;
 }
 
-async function clearEndedMove({ environment, print }: Context, entries: Entries, run: ProgramRun | undefined, damaged: boolean, ended: boolean): Promise<void> {
+async function clearEndedMove({ environment, print }: Context, run: ProgramRun | undefined, damaged: boolean): Promise<boolean> {
   if (run !== undefined) for (const line of describe(run)) print(line);
   const yes = await removeMoveYes(environment);
   const plan = await removeHostMove(environment);
@@ -824,8 +829,7 @@ async function clearEndedMove({ environment, print }: Context, entries: Entries,
   const archived = damaged ? await archiveDamagedProgramRun(ROLE_MOVE_RUN, environment) : undefined;
   if (archived !== undefined) print(`Damaged journal kept at ${archived}.`);
   const journal = damaged ? archived !== undefined : await removeProgramRun(ROLE_MOVE_RUN, environment);
-  print(yes || plan || view || journal || ended ? "Ended." : "No move is running.");
-  if (run !== undefined) for (const line of leftBehind(run, entries)) print(line);
+  return yes || plan || view || journal;
 }
 
 function endWithoutService(warn: Context["warn"], refusal: string | undefined) {
