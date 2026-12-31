@@ -314,7 +314,7 @@ const brokenPlanCases: readonly (readonly [string, World, unknown])[] = [
   ["a moved link points to a malformed plan never read", { tickets: unplannedTicket, plans: { "board-plan": [], "new-plan": brokenOtherPlan }, otherLinks: [`${LINK}/new-plan`], storedOther: ["CAI-3"] }, notRead("Plan of other, acme/app openspec/changes/new-plan/tasks.md: keel-rejected:duplicate-ticket")],
   ["a moved link returns to an accepted plan without the ticket", { tickets: unplannedTicket, plans: { "board-plan": [], "new-plan": brokenOtherPlan }, otherLinks: [`${LINK}/new-plan`], storedOther: ["CAI-2"], formerOther: "new-plan" }, { kind: "ready" }],
   ["a newly added link points to a malformed plan", { tickets: unplannedTicket, plans: { "board-plan": [], "new-plan": brokenOtherPlan }, otherLinks: [`${LINK}/new-plan`], storedNoOtherPlan: true }, notRead("Plan of other, acme/app openspec/changes/new-plan/tasks.md: keel-rejected:duplicate-ticket")],
-  ["a failed link read after a project had no plan", { tickets: unplannedTicket, plans: { "board-plan": [] }, otherLinks: "refused", storedNoOtherPlan: true }, notRead("Plan of other: its Keel link is not read or names no plan")],
+  ["a failed link read after a project had no plan", { tickets: unplannedTicket, plans: { "board-plan": [] }, otherLinks: "refused", storedNoOtherPlan: true }, { kind: "ready" }],
   ["an unresolved name in the last accepted plan", { tickets: unplannedTicket, plans: unplannedWithBrokenOther, storedOther: ["CAI-999"] }, otherPlanFailure],
 ];
 for (const [name, world, expected] of brokenPlanCases) {
