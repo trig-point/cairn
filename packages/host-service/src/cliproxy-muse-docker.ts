@@ -61,6 +61,9 @@ export async function openMuseDocker(signal: AbortSignal, configured: string | u
   return {
     run: (args: string[], input: string, bound: AbortSignal) =>
       wsl(["docker", "--config", config, "--host", socket, ...args], input, bound),
-    close: () => wsl(["rm", "-rf", "--", config], "", AbortSignal.timeout(4000)),
+    close: async () => {
+      const result = await wsl(["rm", "-rf", "--", config], "", AbortSignal.timeout(4000));
+      if (result.exitCode !== 0) throw new Error("WSL Docker configuration cleanup failed.");
+    },
   };
 }

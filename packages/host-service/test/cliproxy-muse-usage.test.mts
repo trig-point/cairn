@@ -73,10 +73,15 @@ void test("Muse rejects remote Docker and pins a local endpoint with a clean con
   assert.equal(await openMuseDocker(signal(), "ssh://remote", "darwin", {}, launch), undefined);
   assert.equal(await openMuseDocker(signal(), undefined, "darwin", { DOCKER_CONTEXT: "remote" }, launch), undefined);
   assert.equal(events.length, 1);
-  const wsl: typeof launch = (program, args) => Promise.resolve(program === "docker" ? { exitCode: 1, stdout: "" }
-    : { exitCode: 0, stdout: args.includes("printenv") ? "Ubuntu" : args.includes("mktemp") ? "/tmp/cairn-muse-docker.ABCDEFGH" : "ssh://remote" });
-  assert.equal(await openMuseDocker(signal(), undefined, "win32", {}, wsl), undefined, "WSL remote context");
   const endpoint = "unix:///var/run/docker.sock";
+  let contextHost = "ssh://remote";
+  const wsl: typeof launch = (program, args) => Promise.resolve(program === "docker" || args.includes("rm") ? { exitCode: 1, stdout: "" }
+    : { exitCode: 0, stdout: args.includes("printenv") ? "Ubuntu" : args.includes("mktemp") ? "/tmp/cairn-muse-docker.ABCDEFGH" : contextHost });
+  assert.equal(await openMuseDocker(signal(), undefined, "win32", {}, wsl), undefined, "WSL remote context");
+  contextHost = endpoint;
+  const localWsl = await openMuseDocker(signal(), undefined, "win32", {}, wsl);
+  assert.ok(localWsl);
+  await assert.rejects(localWsl.close(), /WSL Docker configuration cleanup failed/u);
   const docker = await openMuseDocker(signal(), undefined, "darwin",
     { DOCKER_HOST: endpoint, DOCKER_CONFIG: "/old", DOCKER_TLS_VERIFY: "1", DOCKER_CERT_PATH: "/old", WSLENV: "TOKEN/u" }, launch);
   assert.ok(docker);
