@@ -69,8 +69,7 @@ const mergeCheckReasonSchema = z.looseObject({ kind: z.string().min(1), missing:
 export const mergeCheckJudgmentSchema = z.looseObject({ answer: z.enum(["may-merge", "waits"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
   reasons: z.array(mergeCheckReasonSchema) });
 export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("repository-not-connected") }),
-  z.strictObject({ kind: z.literal("not-read"), reason: z.string().min(1) }),
+  z.strictObject({ kind: z.literal("repository-not-connected") }), z.strictObject({ kind: z.literal("not-read"), reason: z.string().min(1) }),
   z.strictObject({
     kind: z.literal("reading"), repository: githubRepositoryNameSchema, repositoryId: z.int().positive(), pr: githubPullRequestRequestSchema.shape.number,
     state: z.literal("OPEN"), headSha: z.string().regex(/^[a-f0-9]{40}$/u), targetBranch: z.string().min(1),

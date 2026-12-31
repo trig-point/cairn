@@ -135,11 +135,11 @@ export type RepositorySources = Readonly<{ fleet: () => FleetReading; tracked: (
  * Whether a lookup may read this repository, given as a normalized key: a live agent was started in it, or a project
  * tracked on a connected workspace names it as its Keel source or in a completed ticket's current pull request link.
  */
-export function allowsRepository(repository: string, sources: RepositorySources): boolean {
+export function allowsRepository(repository: string, sources: RepositorySources, currentOnly = false): boolean {
   const names = storedRepositoryNames(sources.tracked()?.store());
   const same = (other: string) => {
     const key = normalizeRepositoryKey(other);
-    return key !== undefined && names.first(key) === names.first(repository);
+    return key !== undefined && (currentOnly ? key === repository && names.present(key) === key : names.first(key) === names.first(repository));
   };
   if (sources.fleet().roster.some(({ message }) => message.githubRepo !== undefined && same(message.githubRepo))) return true;
   const access = sources.tracked();
@@ -463,7 +463,7 @@ function wirePullReading(reading: FreshPullReading): PullRequestReadAnswer {
 export function createTrackedWorkDispositions(
   access: TrackedWorkAccess | undefined,
   options: Readonly<{ now?: () => number; monotonicNow?: () => number; diagnostics?: (message: unknown) => void; fleet?: () => FleetReading; asks?: () => readonly TicketAsk[] | undefined; freeLanes?: () => FreeLanes; onKeelSource?: (repository: string) => void; onOrchestratorNamed?: ((agent: AttributedAgentStateMessage, changed: boolean, director?: RoleSetter) => BoardOrchestratorRoleOutcome) | undefined; checkDirector?: (context: RouterHandlerContext, paneId: string) => DirectorCheck; directedCrews?: () => string[]; paidAgents?: () => PaidAgent[]; starts?: Pick<ReadinessStartStore, "read">; machines?: () => DirectorMachine[] | undefined; directorWait?: (() => DirectorWait) | undefined; board?: AfterSources; stateEnvironment?: ConfigEnvironment; openPullRequests?: (repository: string) => OpenPullRequests | undefined;
-    knownRepository?: (repository: string, repositoryId?: number) => Promise<boolean>; mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
+    knownRepository?: (repository: string, repositoryId?: number | null) => Promise<boolean>; mergeCheck?: Readonly<{ read: ReadPullNow; github: Pick<GitHubMergeReader, "keyFor"> }> | undefined }> = {},
 ): Pick<RouterDispositionTable, "tracked-work.page.get" | "tracked-work.summary.get" | "tracked-work.slice.get" | "tracked-work.may-start.get" | "tracked-work.pull-request.get" | "tracked-work.pull-request.merge-check" | "tracked-work.register" | "tracked-work.remove" | "tracked-work.orchestrator.set" | "tracked-work.director.request" | "tracked-work.board-setting.request"> {
   const now = options.now ?? Date.now;
   const monotonicNow = options.monotonicNow ?? (() => performance.now());
@@ -546,26 +546,23 @@ export function createTrackedWorkDispositions(
     if (!allowed()) return context.send(denied(requestId));
     if (overLaneBudget(context)) return context.send(tooSoon(requestId));
     const unavailable = (reason: string): MergeCheckAnswer => ({ kind: "not-read", reason: pullRequestReasonText(reason) });
-    const ports = options.mergeCheck, meter = meterFor(context);
-    const keyName = repository.toLowerCase(), owner = keyName.split("/")[0]!;
-    const connected = async (id?: number) => meter(() => repositoryAllowed(keyName)) || await options.knownRepository?.(keyName, id) === true;
+    const ports = options.mergeCheck, meter = meterFor(context), keyName = repository.toLowerCase(), owner = keyName.split("/")[0]!;
+    const connected = async (id?: number | null) => meter(() => repositoryAllowed(keyName, true)) || await options.knownRepository?.(keyName, id) === true;
     const disconnected = { kind: "repository-not-connected" } as const;
     const reply = (answer: MergeCheckAnswer) => context.send(allowed() ? { type: "tracked-work.pull-request.merge-check.result", requestId, answer } : denied(requestId));
     if (!githubPullRequestRequestSchema.safeParse({ repository, number }).success) return reply(unavailable("Invalid pull request"));
     if (ports === undefined) return reply(unavailable("GitHub reader is not configured"));
     try {
-      if (!await connected()) return reply(disconnected);
-      if (!allowed()) return context.send(denied(requestId));
+      if (!await connected() || !allowed()) return reply(disconnected);
       const key = await ports.github.keyFor(owner);
       if (!allowed()) return context.send(denied(requestId));
       if (key.kind !== "ready") return reply(key.kind === "refused" ? disconnected : unavailable(key.reason));
       const result = await ports.read(repository, number, meter, undefined, headSha);
+      const pending = result.kind === "reading" ? result.mergeCheck : undefined;
+      if (!await connected(pending?.repositoryId ?? null)) return reply(disconnected);
       const latest = await ports.github.keyFor(owner);
       if (latest.kind !== "ready" || latest.generation !== key.generation) return reply(unavailable("GitHub access changed"));
-      const pending = result.kind === "reading" ? result.mergeCheck : undefined;
-      if (!await connected(pending?.repositoryId)) return reply(disconnected);
-      if (!allowed()) return context.send(denied(requestId));
-      if (pending) return reply(pending.read());
+      if (pending) return reply(allowed() ? pending.read() : disconnected);
       return reply(result.kind === "not-read" && result.reason === GITHUB_NO_ACCESS ? disconnected :
         unavailable(result.kind === "not-read" ? result.reason : "Pull request changed or could not be verified"));
     } catch (error) {
@@ -606,12 +603,12 @@ export function createTrackedWorkDispositions(
   }
 
   /** Uses the same repository gate as the other host lookups; an unreadable store denies rather than leaking. */
-  function repositoryAllowed(repository: string): boolean {
+  function repositoryAllowed(repository: string, currentOnly = false): boolean {
     const key = normalizeRepositoryKey(repository);
     if (key === undefined) return false;
     try {
       const fleetReading = readFleet();
-      return allowsRepository(key, { fleet: () => fleetReading ?? NO_FLEET, tracked: () => access });
+      return allowsRepository(key, { fleet: () => fleetReading ?? NO_FLEET, tracked: () => access }, currentOnly);
     } catch (error) {
       diagnostics(`Tracked work repository check failed: ${error instanceof Error ? error.message : String(error)}`);
       return false;

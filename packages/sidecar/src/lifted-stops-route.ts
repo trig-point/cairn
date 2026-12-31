@@ -455,8 +455,7 @@ export function createLiftedStopsRoute(options: Options): LiftedStopsRoute {
     const checked = await checkPersonRequest(request, verifier, SWITCH_MERGE_STOPS, fields, (live) => {
       if (!live()) return Promise.resolve(replySettings(response, 403, personWriteRefusal));
       store.setMergeStops(fields.repositoryId, fields.enabled, target.repository);
-      replySettings(response, 200, { mergeStops: fields });
-      return Promise.resolve();
+      return Promise.resolve(replySettings(response, 200, { mergeStops: fields }));
     }, allowed);
     if (!personCheckCompleted(checked)) replySettings(response, 403, personWriteRefusal);
   }

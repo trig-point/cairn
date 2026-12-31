@@ -1156,8 +1156,8 @@ void test("only a local operator can confirm merge stops for the same repository
     assert.equal(question.outcome, "challenge");
     return { [PERSON_CHECK_PROOF_HEADER]: JSON.stringify({ id: question.id, response: key.assertion(question.options.challenge) }) };
   };
-  assert.equal(await set("owner/first", true, { authorization: `Bearer ${VALID_TOKEN}` }), 403);
-  assert.deepEqual([await set("owner/first", true), await set("owner/first", true, await ask(false))], [403, 403]);
+  assert.deepEqual([await set("owner/first", true, { authorization: `Bearer ${VALID_TOKEN}` }),
+    await set("owner/first", true), await set("owner/first", true, await ask(false))], [403, 403, 403]);
   assert.equal(await set("owner/first", true, await ask(true)), 200);
   assert.equal(await set("owner/second", false, { authorization: `Bearer ${VALID_TOKEN}` }), 403);
   assert.deepEqual([store.mergeStops(42), await set("owner/second", false, await ask(false))], [true, 200]);

@@ -3613,10 +3613,9 @@ function composeReadinessStarts(statePath: string, sessionTickets: SessionTicket
   return starts;
 }
 
-async function knownMergeRepository(store: ArchitectureStore | undefined, stops: LiftedStopStore, key: string, id?: number) {
+async function knownMergeRepository(store: ArchitectureStore | undefined, stops: LiftedStopStore, key: string, id?: number | null) {
   const names = await store?.list();
-  return names?.kind !== "unreadable" && (names?.moved.has(key) === true ||
-    names?.repositories.some(({ repository }) => repository === key) === true || stops.hasMergeStops(key, id));
+  return names?.kind !== "unreadable" && (names?.repositories.some(({ repository }) => repository === key) === true || id !== null && stops.hasMergeStops(key, id));
 }
 const mergeSwitchLookup = (github: GitHubMergeReader | undefined, stopping: AbortSignal) => github &&
   ((repository: string, enabled: boolean) => mergeSwitchTarget(github, repository, enabled, AbortSignal.any([stopping, AbortSignal.timeout(PULL_REQUEST_READ_DEADLINE_MS)])));

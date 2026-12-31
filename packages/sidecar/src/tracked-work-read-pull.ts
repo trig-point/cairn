@@ -213,8 +213,7 @@ function finalCheckFacts(head: VerifiedHead, checks: Fact<ReadinessChecks>): Fac
   const { mergeable, inQueue } = head.value;
   if (mergeable === "CONFLICTING") return read({ answer: "conflict" }, head.readAt);
   const current = { ...checks.value };
-  delete current.inQueue;
-  delete current.conflictUnknown;
+  delete current.inQueue; delete current.conflictUnknown;
   return read({ ...current, ...(inQueue && { inQueue: true }), ...(mergeable !== "MERGEABLE" && { conflictUnknown: true }) }, head.readAt);
 }
 
@@ -412,10 +411,9 @@ export function createReadPullNow(options: Options): ReadPullNow {
         const lifts = runMetered(() => options.lifts?.list(subject));
         if (lifts === undefined) return notRead("Lifted stops could not be read");
         const judged = judge(verified, lifts);
-        const mayMerge = refusal === undefined ? judged.answer : readinessWait(refusal, judged.answer.factsAt);
         return { kind: "reading", repository: identity.repository, repositoryId: identity.repositoryId, pr: number,
           state: "OPEN", headSha: verified.value.head, targetBranch: subject.targetBranch, ...enforcement, designDecision,
-          mayMerge, rawReasons: [...judged.rawReasons], keptAnswer: runMetered(() => merge.kept(subject)) };
+          mayMerge: refusal === undefined ? judged.answer : readinessWait(refusal, judged.answer.factsAt), rawReasons: [...judged.rawReasons], keptAnswer: runMetered(() => merge.kept(subject)) };
       } } };
     };
     const finish = async (facts: Extract<Awaited<ReturnType<typeof initial>>, { kind: "facts" }>) => {
