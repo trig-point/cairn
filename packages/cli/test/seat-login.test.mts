@@ -153,7 +153,9 @@ socket.once("data", () => { socket.destroy(); });
   }
 
   // A preparation gate refuses an API seat's optional tools, so reaching its credential shows it got the Git gate.
-  const apiRoute = { CAIRN_REVIEW_GATEWAY_BASE_URL: "http://127.0.0.1:9/v1", CAIRN_REVIEW_GATEWAY_HEADER_FILE: join(scratch, "absent-header") };
+  const absentHeader = join(scratch, "absent-header");
+  writeFileSync(absentHeader, "", { mode: 0o600 });
+  const apiRoute = { CAIRN_REVIEW_GATEWAY_BASE_URL: "http://127.0.0.1:9/v1", CAIRN_REVIEW_GATEWAY_HEADER_FILE: absentHeader };
   const priorRoute = Object.keys(apiRoute).map(name => [name, process.env[name]] as const);
   Object.assign(process.env, apiRoute);
   const api = await run("api-seat-beside-pool", undefined, "sonnet,qwen3.8");
