@@ -402,7 +402,8 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
       ...(input.freeLanes === undefined ? {} : { freeLanes: input.freeLanes }),
       ...(numbers === undefined ? {} : { numbers }),
     },
-    selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item), blockerStateOf(selected.item)),
+    selected: selected === undefined ? undefined : selectedProject(selected, input, resolveKeelTickets(selected.item), blockerStateOf(selected.item),
+      derived.flatMap(({ attention }) => attention.assignments)),
   };
 }
 
@@ -767,7 +768,7 @@ type Selected = Selection & Readonly<{ derived: Derived; blockerState: BlockerSt
 
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
 function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: ResolvePlan, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, roundOf: RoundField, names: RepositoryNames, tickets?: KeelTickets,
-  statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt">, answers = NO_ANSWERS, rows?: RowReads, newest: ReadonlyMap<string, NewestRead> = new Map(), blockerLookup?: BlockerLookup): Selection {
+  statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt" | "pullRequestsOf">, answers = NO_ANSWERS, rows?: RowReads, newest: ReadonlyMap<string, NewestRead> = new Map(), blockerLookup?: BlockerLookup): Selection {
   const present = confirmedMembers(evidence);
   const links = indexRows(evidence.links);
   const merges = indexRows(evidence.merges);
@@ -793,7 +794,7 @@ function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: Resol
     item, present, delivery, startedNoAccess, names, byRef: new Map((present ?? []).map((member) => [refKey(member.issueRef), member])),
     startedPrRows: new Map(started.map(({ issueRef, rows }) => [refKey(issueRef), rows.slice(0, MAX_MEMBER_PULL_REQUESTS)])),
     keelNotMerged: snapshot === null ? keelNotMerged(item, evidence) : undefined,
-    resolvedTickets: placed.tracked, ...keelView(snapshot, judged, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answers, rowVerdicts(item, evidence, snapshot, judged, placed, answers, rows, newest), tickets?.namedElsewhere),
+    resolvedTickets: placed.tracked, ...keelView(snapshot, judged, freeLanes?.kind === "known" ? freeLanes.count : null, worked, placed, answers, rowVerdicts(item, evidence, snapshot, judged, placed, answers, rows, newest), tickets?.namedElsewhere, blockerLookup, statuses),
     keelLink: keelLinkUnreadable(item, newestConfirmed(evidence.project)) ? { keelLinkUnreadable: true } : {},
     blockerLookup,
   };
@@ -810,10 +811,10 @@ function keelNotMerged(item: TrackedItem, evidence: ItemEvidence): ProjectDetail
 /** "No lane" needs a machine that reports, and no connected machine whose list of lanes is missing or old. */
 const lanesKnown = ({ fleetReporting, notReporting = [] }: PageInput): boolean => fleetReporting === true && !notReporting.some(({ reason }) => ROSTER_NOT_CURRENT.has(reason));
 
-function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, blockerState: BlockerState): Selected {
+function selectedProject(derived: Derived, input: PageInput, tickets: KeelTickets, blockerState: BlockerState, assignments: Attention["assignments"]): Selected {
   const resolve = planResolver(input.items, input.outsideTickets)(derived.item);
   const newest = newestReads(railOrder(input.items), derived.item.itemId);
-  const selection = selectProject(derived.item, derived.evidence, resolve, input.freeLanes, lanesKnown(input) ? derived.attention.assignments : null,
+  const selection = selectProject(derived.item, derived.evidence, resolve, input.freeLanes, lanesKnown(input) ? assignments : null,
     reviewRounds(input.reviews, input.evaluatedAt, input.prStatusOf), namesOfReviews(input.reviews), tickets, input, outsideAnswersOf(input, derived.item.projectRef.connectionId),
     rowReads(input, derived.item.projectRef.connectionId, blockerState), newest, blockerLookupOf(input.items, newest, input.outsideTickets, derived.item));
   const { ready, order } = orderInputOf(derived, input, selection, input.readyWaits?.get(derived.item.itemId));
@@ -1030,23 +1031,22 @@ const wholeKeys = (keys: readonly string[]): string => {
   return line.length <= KEEL_WAITS_FOR_MAX ? line : line.slice(0, line.lastIndexOf(", ", KEEL_WAITS_FOR_MAX));
 };
 
-/**
- * Local lane and PR claims can only warn about local members. A resolved prerequisite can still change whether a
- * task has an open-prerequisite warning.
- */
 function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember[] | null, freeLanes: number | null, worked: ReadonlySet<string> | null,
-  placed: PlacedTickets, answers: OutsideAnswers, rows: ReturnType<typeof rowVerdicts>, namedElsewhere?: ReadonlySet<IssueKey>): Pick<Selection, "keel" | "taskMapping" | "notInKeel"> {
+  placed: PlacedTickets, answers: OutsideAnswers, rows: ReturnType<typeof rowVerdicts>, namedElsewhere?: ReadonlySet<IssueKey>, blockerLookup?: BlockerLookup,
+  statuses?: Pick<PageInput, "startedPrReads" | "pullRequestsOf">): Pick<Selection, "keel" | "taskMapping" | "notInKeel"> {
   if (snapshot === null) return { keel: null, taskMapping: [], notInKeel: [] };
   const { plan, planned, states, gaps } = planTaskStates(snapshot, present, placed, answers.categories, answers.unread);
   const byIdentifier = new Map((present ?? []).map((member) => [member.identifier.toUpperCase(), member]));
   const byRef = new Map((present ?? []).map((member) => [refKey(member.issueRef), member]));
   const hasWork = (member: PresentMember, claims: ReadonlySet<string>): boolean => {
-    const pending = new Set([refKey(member.issueRef)]);
-    for (const key of pending) {
-      const current = byRef.get(key);
+    const pending = new Map([[refKey(member.issueRef), member.issueRef]]);
+    for (const [key, issueRef] of pending) {
+      const current = byRef.get(key) ?? blockerLookup?.(issueRef)?.member;
       if (current === undefined || !isOpen(current.category)) continue;
       if (claims.has(key)) return true;
-      for (const blocker of current.blockedBy) pending.add(refKey(blocker.issueRef));
+      const reads = statuses?.pullRequestsOf?.(issueRef) ?? statuses?.startedPrReads?.get(key);
+      if (reads?.some(({ row }) => confirmedPrStatus(row)?.snapshot.state === "open")) return true;
+      for (const blocker of current.blockedBy) pending.set(refKey(blocker.issueRef), blocker.issueRef);
     }
     return false;
   };
@@ -1372,7 +1372,7 @@ function resume(cursor: string, now: number, rows: number, binding: (index: numb
 }
 
 /** Where a blocker outside this project lives: a tracked project by item ID, or an untracked Linear project by address. */
-type BlockerPlace = Readonly<{ projectName: string | null; projectItemId?: string; projectUrl?: string; title?: string | null; url?: string | null }>;
+type BlockerPlace = Readonly<{ projectName: string | null; projectItemId?: string; projectUrl?: string; title?: string | null; url?: string | null; member?: PresentMember }>;
 type BlockerLookup = (issueRef: ExternalRef) => BlockerPlace | undefined;
 
 const httpsUrl = (url: string | undefined): string | undefined =>
@@ -1392,7 +1392,7 @@ function blockerLookupOf(items: PageInput["items"], newest: ReadonlyMap<string, 
     const held = newest.get(refKey(issueRef));
     const holder = held === undefined ? undefined : byItemId.get(held.itemId);
     if (held !== undefined && holder !== undefined && !sameProject(asking, holder.item)) {
-      return { projectName: holder.name, projectItemId: held.itemId, title: held.member.title, url: httpsUrl(held.member.url) ?? null };
+      return { projectName: holder.name, projectItemId: held.itemId, title: held.member.title, url: httpsUrl(held.member.url) ?? null, member: held.member };
     }
     if (held !== undefined && holder !== undefined) return undefined;
     const outside = outsideByConnection.get(issueRef.connectionId)
