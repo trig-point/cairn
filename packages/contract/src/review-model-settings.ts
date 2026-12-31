@@ -203,7 +203,6 @@ const choice = z.strictObject({ model, effort });
 const row = choice.extend({ provider: providerSchema, on: z.boolean() });
 type ReviewModelRow = z.infer<typeof row>;
 const lists = z.enum(["full", "cheap", "fast", "approach", "crucible"]);
-const reviewLists = lists.options.filter((list) => list !== "approach" && list !== "crucible");
 type ReviewList = z.infer<typeof lists>;
 const floors: Readonly<Record<ReviewList, readonly [models: number, companies: number]>> = {
   full: [5, 3], cheap: [3, 2], fast: [2, 2], approach: [3, 2], crucible: [3, 2],
@@ -271,35 +270,13 @@ function validateList(list: ReviewList, rows: ReviewModelRow[], context: z.Refin
   }
 }
 
-const retiredReviewRow = (entry: ReviewModelRow) => entry.provider === "gemini" &&
-  resolveSeatIdentity("review", entry.provider, entry.model, entry.effort)?.id === retiredPaidGemini;
 const rows = z.array(row);
-const settingsShape = z.strictObject({
+export const reviewModelSettingsSchema = z.strictObject({
   full: rows, cheap: rows, fast: rows, approach: rows, crucible: rows, conventions: choice,
-});
-export const reviewModelSettingsSchema = settingsShape.superRefine((settings, context) => {
+}).superRefine((settings, context) => {
   validateChoice("claude", settings.conventions, context, ["conventions"]);
   for (const list of lists.options) validateList(list, settings[list], context);
 });
-
-// Undo can lower a list below its save floor without corrupting its stored history.
-const restoredSettings = settingsShape.superRefine((settings, context) => {
-  const candidate = { ...settings };
-  let enabledRetired = false;
-  for (const list of reviewLists) {
-    const validation = reviewModelSettingsSchema.safeParse(candidate);
-    if (!validation.success && validation.error.issues.some((issue) => issue.path[0] === list)) {
-      candidate[list] = candidate[list].map((entry) => {
-        if (entry.on || !retiredReviewRow(entry)) return entry;
-        enabledRetired = true;
-        return { ...entry, on: true };
-      });
-    }
-  }
-  if (!enabledRetired || !reviewModelSettingsSchema.safeParse(candidate).success)
-    context.addIssue({ code: "custom", message: "Invalid restored review settings" });
-});
-const readableSettings = z.union([reviewModelSettingsSchema, restoredSettings]);
 
 const savedRevision = z.string().regex(/^[a-f0-9]{64}$/u);
 const revision = z.union([z.literal(REVIEW_MODEL_SETTINGS_UNSET), savedRevision]);
@@ -309,11 +286,11 @@ export const reviewSettingsUsedSchema = z.discriminatedUnion("source", [
   z.strictObject({ source: z.literal("default"), revision: z.literal(REVIEW_MODEL_SETTINGS_UNSET), readAt: z.iso.datetime({ offset: true }) }),
 ]);
 export type ReviewSettingsUsed = z.infer<typeof reviewSettingsUsedSchema>;
-const saved = z.strictObject({ document: readableSettings.nullable(), savedBy: z.string(), savedAt: z.iso.datetime() });
+const saved = z.strictObject({ document: reviewModelSettingsSchema.nullable(), savedBy: z.string(), savedAt: z.iso.datetime() });
 const previous = saved.nullable();
 export const reviewModelSettingsFileSchema = saved.extend({ saveId: z.uuid(), previous });
 const fresh = saved.extend({
-  document: readableSettings, previous, status: z.literal("fresh"), revision: savedRevision, readAt: z.iso.datetime(),
+  document: reviewModelSettingsSchema, previous, status: z.literal("fresh"), revision: savedRevision, readAt: z.iso.datetime(),
   notOffered: z.array(row.omit({ on: true })),
 });
 const unset = z.strictObject({ status: z.literal("not-set"), revision, readAt: z.iso.datetime(), previous, savedBy: saved.shape.savedBy.optional(), savedAt: saved.shape.savedAt.optional() });
@@ -329,17 +306,11 @@ export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.optional() }),
 ]);
 const writableSettings = reviewModelSettingsSchema.superRefine((settings, context) => {
-  for (const list of reviewLists) settings[list].forEach((entry, index) => {
-    if (entry.on && retiredReviewRow(entry))
+  for (const list of ["full", "cheap", "fast"] as const) settings[list].forEach((entry, index) => {
+    if (entry.on && entry.provider === "gemini" && resolveSeatIdentity("review", entry.provider, entry.model, entry.effort)?.id === retiredPaidGemini)
       context.addIssue({ code: "custom", path: [list, index], message: "This paid Gemini reviewer is retired" });
   });
 });
-
-export function disableRetiredReviewRows(settings: z.infer<typeof reviewModelSettingsSchema>) {
-  const restored = { ...settings };
-  for (const list of reviewLists) restored[list] = settings[list].map((entry) => retiredReviewRow(entry) ? { ...entry, on: false } : entry);
-  return restored;
-}
 export const reviewModelSettingsSaveSchema = z.strictObject({ revision, document: writableSettings.nullable() });
 export const reviewModelSettingsUndoSchema = z.strictObject({ revision, undo: z.literal(true) });
 export const reviewModelSettingsWriteSchema = z.union([reviewModelSettingsSaveSchema, reviewModelSettingsUndoSchema]);
