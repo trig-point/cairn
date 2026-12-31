@@ -32,8 +32,8 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [x] 4.1 CAI-7520: one function answers "may this merge?" for one commit from the facts of 1.2, 1.8, 2.4, 4.8 and 4.9
 - [x] 4.2 CAI-7521: the answer takes the review level from the review service (the answer of CAI-5069), decides whether it means a quick or a full review, and checks that this much review is stored. The command and the MCP tool of 2.4 show the ledger's answer from here on
 - [ ] 4.3 CAI-7522: the board shows the answer with its reasons, including without Linear and for pull requests without a ticket, and says for each repository whether GitHub requires the ledger's check. The list of covered repositories and their open pull requests comes from 4.1 (learning-orch)
-- [ ] 4.10 CAI-8000: the host answers the dedicated merge-check message, checks GitHub plan capability and live app ID, and stores per-repository merge stops behind `requirePersonFor` (split from 4.4 to stay under the 600-line ceiling)
-- [ ] 4.11 CAI-7975: the ledger enforces a configurable per-repository PR size ceiling (default 600 changed non-generated lines) that fails closed unless explicitly lifted by the operator
+- [x] 4.10 CAI-8000: the host answers the dedicated merge-check message, checks GitHub plan capability and live app ID, and stores per-repository merge stops behind `requirePersonFor` (split from 4.4 to stay under the 600-line ceiling)
+- [x] 4.11 CAI-7975: the ledger enforces a configurable per-repository PR size ceiling (default 600 changed non-generated lines) that fails closed unless explicitly lifted by the operator
 - [ ] 4.4 CAI-7528: a Cairn command merges one pull request: it asks the ledger right before and, where the stops are on, merges only with "may merge". Where GitHub's plan can't require a check, the operator switches the stops on for that repository in Cairn
 - [ ] 4.5 CAI-7529: agent-config's merge script calls that command, and its lane check leaves to the host what the host decides about a start. Until then the switch of 3.3 stays off on our machines, or the lane check would still refuse a start the operator has let through
 - [ ] 4.6 CAI-7533: on the board, the step to merge follows the ledger's answer wherever the stops are on, and the operator lifts a stop beside the pull request. A failed check that isn't required stays visible beside the answer (learning-orch)
@@ -76,8 +76,8 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 - [x] 9.1 CAI-7645: a design decision of the operator is an entry on the host, written by the agent that hears it, with their words, the receipt for them, what it covers and what proves it
 - [x] 9.5 CAI-7674: another way than the one decided is a question to the operator, and only their answer changes or ends the entry
-- [ ] 9.6 CAI-7997: shared seat-login and approach-seat runner in `@cairn/connector` for repair and compliance (split from 9.2 to stay under the 600-line ceiling)
-- [ ] 9.7 CAI-7998: two-model design-decision compliance reader, disposable readings cache, background pre-read, and 25-ticket benchmark (split from 9.2)
+- [x] 9.6 CAI-7997: shared seat-login and approach-seat runner in `@cairn/connector` for repair and compliance (split from 9.2 to stay under the 600-line ceiling)
+- [x] 9.7 CAI-7998: two-model design-decision compliance reader, disposable readings cache, background pre-read, and 25-ticket benchmark (split from 9.2)
 - [ ] 9.8 CAI-7999: local operator lift proof for Stops, non-blocking readings projection, and nobody-builds design-decision notices (split from 9.2)
 - [ ] 9.2 CAI-7646: a ticket that goes against a design decision can't start until the operator has answered, from the first day. Before it goes live it catches the Muse case of Dec 27 and lets twenty other tickets pass. The director hears when nobody builds a decision any more. Depends on 6.1 and waits for CAI-7584
 - [x] 9.3 CAI-7647: agent-config's rule: an agent writes a design decision down when it hears it, and going another way is a question to the operator
@@ -99,6 +99,11 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [x] 11.1 CAI-7704: the host answers which running agent works on a pull request. Cairn's own `gh` names the lane that opens one, and a command and an MCP tool do it otherwise
 - [x] 11.2 CAI-7705: the board shows "No lane" on an open pull request that nobody works on, and asks for no second lane where an agent was named
 - [x] 11.3 CAI-7688: a review starts only for a pull request that an agent works on, and the round keeps the answer
+
+## 12. Inconclusive state, sealed verification packets, and universal adapters
+
+- [ ] 12.1 CAI-8006: first-class inconclusive ledger state requiring operator intervention whenever proof drops below threshold or relies only on inference, explicit scope and assumptions record on every verdict, and sealed self-contained verification packets per ledger step (update OpenSpec, run approach check, and split under the 600-line ceiling before building)
+- [ ] 12.2 CAI-8008: strict language-agnostic universal adapter and driver contracts across stacks with zero Harborwall-only assumptions in the core ledger schema (update OpenSpec, run approach check, and split under the 600-line ceiling before building)
 
 ## Keel
 
@@ -172,7 +177,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "10.8", "ticket": "CAI-7683", "noPr": null, "dependsOn": ["10.4"], "complexity": "judgment", "gate": "none" },
     { "task": "11.1", "ticket": "CAI-7704", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "11.2", "ticket": "CAI-7705", "noPr": null, "dependsOn": ["11.1"], "complexity": "standard", "gate": "none" },
-    { "task": "11.3", "ticket": "CAI-7688", "noPr": null, "dependsOn": ["1.1", "11.1"], "complexity": "judgment", "gate": "none" }
+    { "task": "11.3", "ticket": "CAI-7688", "noPr": null, "dependsOn": ["1.1", "11.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.1", "ticket": "CAI-8006", "noPr": null, "dependsOn": ["4.4", "9.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.2", "ticket": "CAI-8008", "noPr": null, "dependsOn": ["12.1"], "complexity": "judgment", "gate": "none" }
   ]
 }
 ```
