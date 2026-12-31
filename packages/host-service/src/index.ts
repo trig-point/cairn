@@ -26,13 +26,14 @@ export { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey
 export {
   isRoleMoveServiceDefinition, resolveRoleMoveLockPath, ROLE_MOVE_INTERVAL_SECONDS, ROLE_MOVE_SERVICE_NAME,
   roleMoveServiceSpec, roleMoveServiceTarget, type RoleMoveServiceOptions,
+  GATEWAY_RESTART_REGISTER, GATEWAY_RESTART_SERVICE_NAME, GATEWAY_RESTART_WORKER, roleMoveServiceAction,
 } from "./role-move-service.ts";
 export {
   DEFAULT_ROLE_MOVE_STEPS, ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_START_COMMAND, roleMoveId, runRoleMove,
   type RoleMoveRequest, type RoleMoveRunOptions, type RoleMoveRunOutcome, type RoleMoveStepFactory, type RoleMoveStepRegistry,
 } from "./role-move-runner.ts";
 export { askGatewayStep, askReceiverKey, exchangeMoveRecord, remoteRecordCopy } from "./move-record-remote.ts";
-export { readRunningInstall } from "./running-install.ts";
+export { readRunningInstall, withMoveInstallLocks } from "./running-install.ts";
 export { agreedEntry, hostYesPort, waitForYesStep, type ShownPlan, type YesClock, type YesPort } from "./move-yes.ts";
 export { continueProgramRun, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
 export { serviceName, servicePathLead } from "./service.ts";

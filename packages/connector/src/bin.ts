@@ -2,6 +2,8 @@
 import { createAppAgentRelay } from "./app-agent/relay.ts";
 import { corpusToolsReader } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { GATEWAY_STEP_LIMIT_MILLISECONDS } from "@cairn/contract/host-move";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
@@ -128,7 +130,7 @@ import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import { GatewayLeftoverLook } from "./model-gateway/leftover-look.ts";
 import { finishFleetGatewayChange } from "./fleet-gateway-change.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
-import { AGY_PATH_KEY } from "@cairn/host-service";
+import { AGY_PATH_KEY, GATEWAY_RESTART_REGISTER } from "@cairn/host-service";
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { agyProblem } from "./gemini-launch-env.ts";
 import { EnvironmentProbe, type EnvironmentProbeOptions } from "./environment-probe.ts";
@@ -1347,8 +1349,21 @@ async function runConnector(
     operationStoreClose: () => closeOperationStore(connector),
     relayClose: () => closeLocalListeners(), gatewayStop: () => modelGateway?.stop(), codexStop: () => codexAppServer.stop() });
   let githubRelayRoute: Readonly<{ port: number; access: string }> | undefined;
+  const restartConnector = randomUUID();
   const moveRecords = followMoveRecords({ environment: process.env, uplinkUrl: listenerConfig.uplink.url, credential,
-    signal: localStarting.signal, log: writeDiagnostic, controlConnected: () => connector.controlConnected() });
+    signal: localStarting.signal, log: writeDiagnostic, controlConnected: () => connector.controlConnected(), restartConnector,
+    async runGatewayStep(request, signal) {
+      if (request.step !== "restart") throw new Error("This gateway move step is unavailable.");
+      const cli = fileURLToPath(new URL("../../cli/dist/bin.js", import.meta.url));
+      const attempt = { request, connector: restartConnector, expiresAt: Date.now() + GATEWAY_STEP_LIMIT_MILLISECONDS };
+      const payload = Buffer.from(JSON.stringify(attempt)).toString("base64url");
+      await new Promise<void>((resolve, reject) => {
+        execFile(process.execPath, [cli, "role-move", GATEWAY_RESTART_REGISTER, payload], { signal, windowsHide: true },
+          (error, _stdout, stderr) => { if (error) reject(new Error(stderr.trim() || error.message, { cause: error })); else resolve(); });
+      });
+      return "detached";
+    },
+  });
   const connector = await buildConnector(config, (error) => {
     shutdown.arm(true);
     budget.attempt(() => writeLine(process.stderr, `${error.name}: ${error.message}`));

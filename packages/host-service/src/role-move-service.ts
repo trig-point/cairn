@@ -8,6 +8,10 @@ import type { ServiceDefinition, ServiceSpec, ServiceTarget } from "./service.ts
 
 const ROLE_MOVE_SERVICE_SUFFIX = "role-move";
 export const ROLE_MOVE_SERVICE_NAME = `${HOST_INSTALL_SERVICE_PREFIX}${ROLE_MOVE_SERVICE_SUFFIX}`;
+export const GATEWAY_RESTART_SERVICE_NAME = `${HOST_INSTALL_SERVICE_PREFIX}gateway-restart`;
+export const GATEWAY_RESTART_REGISTER = "restart-register";
+export const GATEWAY_RESTART_WORKER = "restart-worker";
+export const roleMoveServiceAction = (name: string): string => name === GATEWAY_RESTART_SERVICE_NAME ? GATEWAY_RESTART_WORKER : "run";
 export const ROLE_MOVE_INTERVAL_SECONDS = 60;
 
 export type RoleMoveServiceOptions = Readonly<{
@@ -16,16 +20,13 @@ export type RoleMoveServiceOptions = Readonly<{
   nodeProgram: string;
   /** Built `cairn` CLI entry point. */
   cliPath: string;
-  role: MoveReference["role"];
-  targetMachine: string;
-  number: number;
   homeDirectory: string;
   configHome?: string;
   stateHome?: string;
   logPath?: string;
   releaseLink?: string;
   intervalSeconds?: number;
-}>;
+} & ({ role: MoveReference["role"]; targetMachine: string; number: number } | { restartPayload: string })>;
 
 export function roleMoveServiceTarget(platform: NodeJS.Platform, name = ROLE_MOVE_SERVICE_NAME): ServiceTarget {
   return platform === "win32" ? { kind: "windows-task", taskName: name.toLowerCase() } : { kind: "launchd", label: name };
@@ -47,7 +48,7 @@ export function roleMoveServiceSpec(options: RoleMoveServiceOptions): ServiceSpe
   return {
     target: options.target,
     program: options.nodeProgram,
-    arguments: [
+    arguments: "restartPayload" in options ? [options.cliPath, "role-move", GATEWAY_RESTART_WORKER, options.restartPayload] : [
       options.cliPath, "role-move", "run",
       "--role", options.role,
       "--to", options.targetMachine,
@@ -66,7 +67,7 @@ export function roleMoveServiceSpec(options: RoleMoveServiceOptions): ServiceSpe
 }
 
 /** Whether a live service definition launches Cairn's `role-move run` command. */
-export function isRoleMoveServiceDefinition(definitions: readonly ServiceDefinition[], kind: ServiceTarget["kind"]): boolean {
+export function isRoleMoveServiceDefinition(definitions: readonly ServiceDefinition[], kind: ServiceTarget["kind"], name = ROLE_MOVE_SERVICE_NAME): boolean {
   const words = kind === "launchd" ? recordedProgramArguments(definitions, kind) : recordedLaunchCommand(definitions, kind);
-  return words !== undefined && words.length >= 4 && words[2] === "role-move" && words[3] === "run";
+  return words !== undefined && words.length >= 4 && words[2] === "role-move" && words[3] === roleMoveServiceAction(name);
 }

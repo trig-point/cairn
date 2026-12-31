@@ -1,12 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 import { MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import type { ConfigEnvironment } from "@cairn/contract/config";
+import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols, type EndedMove, type MachineCredential } from "@cairn/contract/fleet";
-import { gatewayStepGrantSchema, permitsGatewayStep, type GatewayStepCall, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
+import { GATEWAY_STEP_LIMIT_MILLISECONDS, gatewayRestartPath, readGatewayRestart, gatewayStepGrantSchema, permitsGatewayStep, type GatewayStepCall, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from "@cairn/contract/host-record";
 import { followEndedMove } from "@cairn/contract/program-run";
-import { describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock, withMoveRecordSave } from "@cairn/host-service";
+import { createWindowsConfigWriteOperations, describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock, withMoveRecordSave } from "@cairn/host-service";
 
 import { createMoveReceiver } from "@cairn/host-service/move-transfer";
 
@@ -79,10 +80,9 @@ export function createMoveRecordReporter(environment: ConfigEnvironment) {
   };
 }
 
-type GatewayStepHandler = (request: GatewayStepRequest, signal: AbortSignal) => Promise<void>;
-const GATEWAY_STEP_LIMIT_MILLISECONDS = 30 * 60_000;
+type GatewayStepHandler = (request: GatewayStepRequest, signal: AbortSignal) => Promise<void | "detached">;
 
-function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined) {
+export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean) {
   let job: { request: GatewayStepRequest; result: GatewayStepResult; stop: AbortController } | undefined;
   async function permitted(request: GatewayStepRequest): Promise<boolean> {
     return !lifetime.aborted && permitsGatewayStep(request, nodeId, await readRecordEntries(environment));
@@ -94,6 +94,28 @@ function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, 
         const denied = (message: string): Answer => ({ question, entries: [...entries], stepResult: { status: "failed", reason: message } });
         if (stepCall === undefined || run === undefined) return denied("Gateway move steps are unavailable here.");
         const { request, action } = stepCall;
+        const saved = connector !== undefined && (request.step === "restart" || job?.request.step === "restart")
+          ? await readGatewayRestart(environment) : undefined;
+        if (job?.request.step === "restart" && saved?.result.status === "failed" && isDeepStrictEqual(job.request, saved.attempt.request)) {
+          job.result = saved.result;
+        }
+        if (permitsGatewayStep(request, nodeId, entries) && saved !== undefined) {
+          if (isDeepStrictEqual(saved.attempt.request, request)) {
+            if (saved.result.status === "done") {
+              if (saved.attempt.connector === connector || !controlConnected()) {
+                return { question, entries: [...entries], stepResult: { status: "running" } };
+              }
+              const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+              await confirmConfigFileSurvives(gatewayRestartPath(environment), writes);
+              if (!controlConnected()) return denied("The replacement connector lost its control link.");
+            }
+            return { question, entries: [...entries], stepResult: saved.result };
+          }
+          if (saved.result.status === "running" || (saved.attempt.request.runStartedAt === request.runStartedAt
+            && saved.attempt.request.number === request.number && saved.attempt.request.attempt >= request.attempt)) {
+            return denied("Another gateway restart attempt owns this job.");
+          }
+        }
         if (action === "cancel" && job !== undefined && isDeepStrictEqual(job.request, request)) {
           return { question, entries: [...entries], stepResult: job.result.status === "running" && !job.stop.signal.aborted ? { status: "ready" } : job.result };
         }
@@ -126,7 +148,7 @@ function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, 
         signal.throwIfAborted();
         return run(request, signal);
       }).then(
-        () => settle({ status: "done" }),
+        (result) => { if (result !== "detached") settle({ status: "done" }); },
         (error: unknown) => settle({ status: "failed", reason: reason(error) }),
       );
     },
@@ -136,13 +158,13 @@ function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, 
 /** Without a control link, look for questions the heartbeat cannot deliver. */
 export function followMoveRecords(options: {
   environment: ConfigEnvironment; uplinkUrl: string; credential: MachineCredential; signal: AbortSignal;
-  log: (message: string) => void; controlConnected: () => boolean; clock?: RetryClock; runGatewayStep?: GatewayStepHandler;
+  log: (message: string) => void; controlConnected: () => boolean; clock?: RetryClock; runGatewayStep?: GatewayStepHandler; restartConnector?: string;
 }) {
   const { environment, uplinkUrl, credential, signal, log, controlConnected, clock = systemRetryClock } = options;
   const url = new URL(MOVE_RECORD_PATH, uplinkUrl).href;
   const protocols = machineSubprotocols(credential.secret);
   const reporter = createMoveRecordReporter(environment);
-  const steps = gatewayStepParticipant(environment, credential.nodeId, signal, options.runGatewayStep);
+  const steps = gatewayStepParticipant(environment, credential.nodeId, signal, options.runGatewayStep, options.restartConnector, controlConnected);
   const isParticipant = async () => {
     const move = await readRunningMove(environment);
     return move?.machine === credential.nodeId || move?.previousMachine === credential.nodeId;

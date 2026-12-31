@@ -9,11 +9,12 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { resolveConfigFilePath, resolveFleetStatePath, resolveMachineReportsPath } from "@cairn/contract/config";
 import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
+import { gatewayRestartPath, readGatewayRestart, HOST_MOVE_FILE_NAME, HOST_MOVE_VIEW_FILE_NAME, HOST_MOVE_YES_FILE_NAME, MOVE_ANSWER_FILE_NAME, MOVE_QUESTION_FILE_NAME, movePlanDigest, readHostMove, readMoveYes, removeHostMove, removeMoveYes, saveMoveYes, writeHostMove } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { readGatewayMoveRefusal, readHostStanding, readRecordEntries, recordFirstHost, recordMoveOutcome, recordOpenMove, resolveHostRecordPaths, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { endMoveByHand, openProgramRun, readProgramRun, readRoleMoveDecision, resolveProgramRunPath, ROLE_MOVE_RUN, saveProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import {
+  GATEWAY_RESTART_REGISTER, GATEWAY_RESTART_SERVICE_NAME, GATEWAY_RESTART_WORKER,
   continueRoleMove, createLaunchdServiceManager, localRecordCopy, MachineNotReached, resolveRoleMoveLockPath,
   ROLE_MOVE_RUN_COMMAND, ROLE_MOVE_SERVICE_NAME, roleMoveServiceSpec, roleMoveServiceTarget, roleMoveSteps,
   runRoleMove, tryTakeRunLock, waitForYesStep, type MoveEntry, type RoleMoveParts, type RoleMoveRequest, type RoleMoveStepRegistry,
@@ -1535,4 +1536,55 @@ void test("status treats a present but disabled or unloaded move job as absent w
     manager, steps: commandDummySteps(environment), print: () => undefined, warn: (line) => { warnings.push(line); },
   }), 1);
   assert.match(warnings.join("\n"), /no program behind it.*cairn role-move end/u);
+});
+
+void test("the gateway restart job confirms services before self-removal and end removes an interrupted job", async (context) => {
+  const { environment, root, manager, warnings } = await serviceSetup(context);
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true, mode: 0o700 });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId: "new" } }), { mode: 0o600 });
+  const opened = await recordOpenMove({ ...MOVE, at: at(60) }, environment);
+  const launchd = createLaunchdServiceManager({ platform: "darwin", userId: 501, agentsDirectory: join(root, "agents") });
+  let definitions: readonly ServiceDefinition[] | undefined;
+  let restarted = 0;
+  const supervised: ServiceManager = { ...manager,
+    async register(spec) {
+      assert.deepEqual(spec.target, roleMoveServiceTarget("darwin", GATEWAY_RESTART_SERVICE_NAME));
+      assert.equal((await readGatewayRestart(environment))?.result.status, "running");
+      const rendered = await launchd.render(spec);
+      assert.equal(rendered.status, "rendered");
+      definitions = rendered.definitions;
+      return manager.register(spec);
+    },
+    inspect: target => Promise.resolve(target.kind === "launchd" && target.label === GATEWAY_RESTART_SERVICE_NAME && definitions !== undefined
+      ? { status: "present", name: target.label, definitions, loaded: true, running: false } : { status: "absent", name: "absent" }),
+    async removeSelf(target) {
+      assert.equal((await readGatewayRestart(environment))?.result.status, "done");
+      return supervised.remove(target, definitions);
+    },
+    remove(target, expected) {
+      assert.deepEqual(target, roleMoveServiceTarget("darwin", GATEWAY_RESTART_SERVICE_NAME));
+      assert.deepEqual(expected, definitions);
+      definitions = undefined;
+      return manager.remove(target, expected);
+    },
+  };
+  const command = (...args: string[]) => runRoleMoveCommand(args, { environment, platform: "darwin", manager: supervised,
+    cliPath: join(root, "cli.js"), print: () => undefined, warn: line => { warnings.push(line); },
+    restartGateways: () => { restarted++; return Promise.resolve({ status: "running", services: ["connector"] }); },
+  });
+  const payload = (attempt: number) => Buffer.from(JSON.stringify({ connector: "7c812a83-3f63-4a7a-8345-1b91fe430e67",
+    expiresAt: Date.parse("2099-01-01T00:00:00Z"), request: { step: "restart", phase: "open", attempt, number: opened.number,
+      runStartedAt: opened.at, recordAt: opened.at, old: "old", destination: "new" } })).toString("base64url");
+  assert.equal(await command(GATEWAY_RESTART_REGISTER, payload(1)), 0, warnings.join("\n"));
+  assert.equal(restarted, 0);
+  assert.equal(await command(GATEWAY_RESTART_WORKER, payload(1)), 0, warnings.join("\n"));
+  assert.equal(restarted, 1);
+  assert.equal(definitions, undefined);
+  assert.equal(await command(GATEWAY_RESTART_REGISTER, payload(2)), 0, warnings.join("\n"));
+  await recordMoveOutcome(opened, "went-back", environment);
+  assert.equal(await command("end"), 0, warnings.join("\n"));
+  assert.equal(definitions, undefined);
+  assert.equal(restarted, 1);
+  assert.equal(existsSync(gatewayRestartPath(environment)), false);
 });

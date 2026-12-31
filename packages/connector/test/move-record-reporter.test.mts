@@ -2,17 +2,18 @@ import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import test, { type TestContext } from "node:test";
-import { MOVE_SEAL_KEY_BYTES } from "@cairn/contract/host-move";
+import { gatewayRestartPath, MOVE_SEAL_KEY_BYTES, type GatewayRestartState } from "@cairn/contract/host-move";
 import type { HostRecordEntry } from "@cairn/contract/host-record";
 import { readRecordEntries, saveRecordCopy } from "@cairn/contract/host-record";
 import { resolveInstallLockPath } from "@cairn/contract/install-config";
-import { resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
-import { createMoveRecordReporter, followMoveEnd } from "../src/move-record-reporter.ts";
+import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { createWindowsConfigWriteOperations, resolveRoleMoveLockPath, tryTakeRunLock } from "@cairn/host-service";
+import { createMoveRecordReporter, followMoveEnd, gatewayStepParticipant } from "../src/move-record-reporter.ts";
 
 async function machine(context: TestContext) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "cairn-move-member-")));
@@ -126,4 +127,35 @@ void test("a remote open respects the install lock and cannot reopen a local rol
   } finally { held.lock.release(); }
   assert.match((await member.answer({ question: 4, save: open, entries: [open] })).failed ?? "", /went-back/u);
   assert.deepEqual(await readRecordEntries(environment), [backed]);
+});
+
+void test("gateway restart needs the exact durable result and an admitted replacement connector", async (context) => {
+  const { environment } = await machine(context);
+  const entry = { role: "gateways", number: 2, machine: "new", previousMachine: "old", outcome: "open",
+    how: "button", by: "operator", at: "2026-12-29T12:00:00Z" } as const;
+  await saveRecordCopy([entry], entry, environment);
+  const request = { step: "restart", phase: "open", attempt: 2, number: entry.number, recordAt: entry.at,
+    runStartedAt: entry.at, old: "old", destination: "new" } as const;
+  const original = "7c812a83-3f63-4a7a-8345-1b91fe430e67";
+  const replacement = "3e7e56a0-af2c-4357-9ebf-7443d372853d";
+  let admitted = false;
+  const participant = (connector: string) => gatewayStepParticipant(environment, "new", new AbortController().signal,
+    () => Promise.reject(new Error("Polling cannot start a restart.")), connector, () => admitted);
+  const ask = { question: 1, save: null, stepCall: { action: "poll", request } } as const;
+  const path = gatewayRestartPath(environment);
+  const writes = process.platform === "win32" ? createWindowsConfigWriteOperations() : undefined;
+  const persist = (state: GatewayRestartState) =>
+    writeConfigFileAtomically(path, JSON.stringify(state), { replaceExisting: true, flushFolder: true }, writes);
+  const attempt = { request, connector: original, expiresAt: Date.parse("2099-01-01T00:00:00Z") };
+  const next = participant(replacement);
+  assert.equal((await next.answer(ask)).stepResult?.status, "failed");
+  await persist({ version: 1, attempt: { ...attempt, request: { ...request, attempt: 1 } }, result: { status: "done" } });
+  assert.equal((await next.answer(ask)).stepResult?.status, "failed");
+  await persist({ version: 1, attempt, result: { status: "done" } });
+  assert.equal((await next.answer(ask)).stepResult?.status, "running");
+  admitted = true;
+  assert.equal((await participant(original).answer(ask)).stepResult?.status, "running");
+  assert.equal((await next.answer(ask)).stepResult?.status, "done");
+  await writeFile(path, "{");
+  assert.match((await next.answer(ask)).failed ?? "", /gateway-restart\.json/u);
 });
