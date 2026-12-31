@@ -74,4 +74,7 @@ void test("what a way back leaves alone keeps its Cairn folder paths", () => {
   for (const expected of ["state:.cairn-corpus-*", "home:.codex/.cairn-profile", "home:.cache/cairn", "home:.cairn/setup-check", "config:config.json.local-cutover.*.tmp", "state:review-model-settings-*.json"]) {
     assert.ok(paths.includes(expected), expected);
   }
+  for (const path of ["lane-model-settings-*.json.lock*", "review-model-settings-*.json.lock*"]) {
+    assert.ok(HOST_STATE_LEFT_ALONE.some(entry => entry.root === "state" && entry.path === path && entry.why === "A lock."), path);
+  }
 });

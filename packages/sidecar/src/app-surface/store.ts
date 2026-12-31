@@ -10,6 +10,8 @@ import { openWalStore } from "../director-inbox.ts";
 import { carriesSecret, type AppKeyRecord, type DailyTurnCount } from "./auth.ts";
 
 const protectionSchema = "CREATE TABLE corpus_protection (id INTEGER PRIMARY KEY CHECK (id = 1), prefixes TEXT NOT NULL) STRICT; PRAGMA user_version = 4;";
+const imageUsageSchema = `CREATE TABLE IF NOT EXISTS conversation_image_usage (
+  conversationId TEXT PRIMARY KEY REFERENCES conversations, imageCount INTEGER NOT NULL, encodedBytes INTEGER NOT NULL) STRICT;`;
 const schema = `
 CREATE TABLE corpus_sections (
   sectionId TEXT PRIMARY KEY, name TEXT NOT NULL, allowedPrefixesJson TEXT NOT NULL, includedPathsJson TEXT NOT NULL, excludedPrefixesJson TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL) STRICT;
@@ -48,9 +50,11 @@ type Conversation = { conversationId: string; appId: string; appUserId: string; 
 type PurgeReason = "deleted" | "expired" | "grant_narrowed" | "app_deleted";
 type Tombstone = { conversationId: string; appId: string; workerNodeId: string; reason: PurgeReason; createdAt: string };
 type EventRow = { eventId: number; eventJson: string; createdAt: string };
+type ImageUsage = { imageCount: number; encodedBytes: number };
 const owned = "appId = ? AND appUserId = ? AND conversationId = ? AND deletedAt IS NULL";
 const definitionFields = "appId, definitionVersion, grantVersion, definitionJson, createdAt, updatedAt";
 const eventSweepIntervalMilliseconds = 60 * 60_000, eventRetentionMilliseconds = 24 * eventSweepIntervalMilliseconds;
+const imageSweepIntervalMilliseconds = 15 * 60_000, imageIdleMilliseconds = 24 * 60 * 60_000;
 const grants = (definition: Definition) => APP_SURFACE_SCHEMAS.appDefinition.parse(JSON.parse(definition.definitionJson)).corpusGrants;
 const prefixes = (json: string) => JSON.parse(json) as string[];
 const covered = (path: string, rules: readonly string[]) => rules.some(rule => path === rule || path.startsWith(rule + "/"));
@@ -92,6 +96,7 @@ export function migrateAppSurface(db: DatabaseSync): void {
     } else if (version !== 4) throw new Error("Unsupported app surface database version");
     const tables = new Set(db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(row => row.name));
     if ([...schema.matchAll(/^CREATE TABLE (\w+)/gmu)].some(match => !tables.has(match[1]))) throw new Error("App surface database is missing tables");
+    db.exec(imageUsageSchema);
   });
 }
 
@@ -128,7 +133,7 @@ export async function openAppSurfaceStore(statePath: string) {
   }
 }
 function storeOperations(db: DatabaseSync) {
-  let turnsRecovered = false, nextEventSweep = 0;
+  let turnsRecovered = false, nextEventSweep = 0, nextImageSweep = 0;
   const getConversation = (...owner: Owner) => (db.prepare(`SELECT * FROM conversations WHERE ${owned}`).get(...owner) as Conversation | undefined) ?? null;
   function purge(chat: Conversation, reason: PurgeReason, at: string) {
     db.prepare(`UPDATE conversations SET deletedAt = ?, updatedAt = ?, activeTurnId = NULL, lastTurnJson = NULL, metadataJson = NULL, contextNote = NULL
@@ -136,6 +141,11 @@ function storeOperations(db: DatabaseSync) {
     db.prepare("INSERT INTO purge_tombstones VALUES (?, ?, ?, ?, ?, NULL)").run(chat.conversationId, chat.appId, chat.workerNodeId, reason, at);
     db.prepare("DELETE FROM idempotency_keys WHERE appId = ? AND appUserId = ? AND conversationId = ?").run(chat.appId, chat.appUserId, chat.conversationId);
     db.prepare("DELETE FROM conversation_events WHERE conversationId = ?").run(chat.conversationId);
+    db.prepare("DELETE FROM conversation_image_usage WHERE conversationId = ?").run(chat.conversationId);
+  }
+  function releaseImages(conversationId: string, { imageCount, encodedBytes }: ImageUsage) {
+    db.prepare("UPDATE conversation_image_usage SET imageCount = imageCount - ?, encodedBytes = encodedBytes - ? WHERE conversationId = ?")
+      .run(imageCount, encodedBytes, conversationId);
   }
   const readProtection = () => db.prepare("SELECT prefixes FROM corpus_protection WHERE id = 1").get() as { prefixes: string } | undefined;
   function narrow(sectionId: string | null, at: string) {
@@ -211,10 +221,10 @@ function storeOperations(db: DatabaseSync) {
     },
     recoverTurns(at: string): void {
       if (turnsRecovered) return;
-      const orphaned = db.prepare("SELECT appId, appUserId, conversationId, activeTurnId AS turnId FROM conversations WHERE activeTurnId IS NOT NULL").all() as
-        { appId: string; appUserId: string; conversationId: string; turnId: string }[];
-      for (const { appId, appUserId, conversationId, turnId } of orphaned) this.appendEvent([appId, appUserId, conversationId],
-        JSON.stringify({ type: "turn_done", turnId, reason: "failed" }), at, undefined, { turnId, status: "failed" });
+      const orphaned = db.prepare("SELECT * FROM conversations WHERE activeTurnId IS NOT NULL AND deletedAt IS NULL").all() as
+        (Conversation & { activeTurnId: string })[];
+      for (const { appId, appUserId, conversationId, activeTurnId: turnId, updatedAt } of orphaned) this.appendEvent([appId, appUserId, conversationId],
+        JSON.stringify({ type: "turn_done", turnId, reason: "failed" }), at, undefined, { turnId, status: "failed" }, updatedAt);
       turnsRecovered = true;
     },
     listConversations: (appId: string, appUserId: string) => db.prepare(
@@ -269,13 +279,13 @@ function storeOperations(db: DatabaseSync) {
       "UPDATE purge_tombstones SET completedAt = ? WHERE appId = ? AND workerNodeId = ? AND conversationId = ? AND completedAt IS NULL"
     ).run(at, appId, workerNodeId, conversationId).changes !== 0,
     appendEvent(owner: Owner, eventJson: string, createdAt: string, extraSecrets?: readonly string[],
-      terminal?: { turnId: string; status: "completed" | "tool_ended_turn" | "stopped" | "failed" }) {
+      terminal?: { turnId: string; status: "completed" | "tool_ended_turn" | "stopped" | "failed" }, updatedAt = createdAt) {
       return inTransaction(db, () => {
         if (getConversation(...owner) === null) return null;
         const canonical = checkedJson(eventJson, extraSecrets, "event");
         if (terminal !== undefined && db.prepare(`UPDATE conversations SET activeTurnId = NULL, lastTurnJson = ?, updatedAt = ?
           WHERE ${owned} AND activeTurnId = ?`).run(JSON.stringify({ ...terminal, finishedAt: createdAt }),
-          createdAt, ...owner, terminal.turnId).changes === 0) return null;
+          updatedAt, ...owner, terminal.turnId).changes === 0) return null;
         const conversationId = owner[2];
         const sequence = db.prepare(`INSERT INTO event_sequences (conversationId, lastEventId) VALUES (?, 1) ON CONFLICT (conversationId)
           DO UPDATE SET lastEventId = lastEventId + 1 RETURNING lastEventId`).get(conversationId) as { lastEventId: number };
@@ -305,6 +315,38 @@ function storeOperations(db: DatabaseSync) {
       this.sweepEvents(new Date(time - eventRetentionMilliseconds).toISOString());
       nextEventSweep = time + eventSweepIntervalMilliseconds;
     },
+    sweepIdleImageConversations(now: Date) {
+      const time = now.getTime();
+      if (time < nextImageSweep) return 0;
+      const at = now.toISOString(), before = new Date(time - imageIdleMilliseconds).toISOString();
+      this.recoverTurns(at);
+      const expired = inTransaction(db, () => {
+        const chats = db.prepare(`SELECT chat.*, definition.definitionJson FROM conversations AS chat
+          JOIN app_definitions AS definition USING (appId, definitionVersion, grantVersion)
+          WHERE chat.deletedAt IS NULL AND chat.activeTurnId IS NULL AND chat.updatedAt < ?
+            AND definition.deletedAt IS NULL
+            AND CASE WHEN json_valid(definitionJson) THEN json_type(definitionJson, '$.images') = 'object' ELSE 0 END`)
+          .all(before) as (Conversation & { definitionJson: string })[];
+        let count = 0;
+        for (const chat of chats) {
+          const pinned = APP_SURFACE_SCHEMAS.appDefinition.safeParse(JSON.parse(chat.definitionJson));
+          if (!pinned.success || pinned.data.images === undefined) continue;
+          purge(chat, "expired", at); count++;
+        }
+        return count;
+      });
+      nextImageSweep = time + imageSweepIntervalMilliseconds;
+      return expired;
+    },
+    reserveImages(conversationId: string, usage: ImageUsage, limits: { maxImagesPerConversation: number; maxEncodedImageBytesPerConversation: number }) {
+      return db.prepare(`INSERT INTO conversation_image_usage SELECT ?, ?, ? WHERE ? <= ? AND ? <= ?
+        ON CONFLICT (conversationId) DO UPDATE SET imageCount = imageCount + excluded.imageCount, encodedBytes = encodedBytes + excluded.encodedBytes
+        WHERE imageCount + excluded.imageCount <= ? AND encodedBytes + excluded.encodedBytes <= ?`).run(
+        conversationId, usage.imageCount, usage.encodedBytes, usage.imageCount, limits.maxImagesPerConversation,
+        usage.encodedBytes, limits.maxEncodedImageBytesPerConversation, limits.maxImagesPerConversation,
+        limits.maxEncodedImageBytesPerConversation).changes !== 0;
+    },
+    releaseImages,
     recordIdempotency(owner: Owner, operation: string, key: string, requestSha256: string, respond: () => string | null, extraSecrets?: readonly string[]) {
       return inTransaction(db, () => {
         if (getConversation(...owner) === null) return null;
@@ -319,9 +361,12 @@ function storeOperations(db: DatabaseSync) {
         return { kind: "recorded" as const, responseJson };
       });
     },
-    forgetIdempotency(owner: Owner, operation: string, key: string, hash: string) {
-      db.prepare(`DELETE FROM idempotency_keys WHERE appId = ? AND appUserId = ? AND conversationId = ?
-        AND operation = ? AND key = ? AND requestSha256 = ?`).run(...owner, operation, key, hash);
+    forgetIdempotency(owner: Owner, operation: string, key: string, hash: string, unusedImages?: ImageUsage) {
+      inTransaction(db, () => {
+        const deleted = db.prepare(`DELETE FROM idempotency_keys WHERE appId = ? AND appUserId = ? AND conversationId = ?
+          AND operation = ? AND key = ? AND requestSha256 = ?`).run(...owner, operation, key, hash);
+        if (deleted.changes !== 0 && unusedImages !== undefined) releaseImages(owner[2], unusedImages);
+      });
     },
     countTurn(appId: string, limit: number, now: Date): DailyTurnCount {
       if (!Number.isSafeInteger(limit) || limit <= 0) return { kind: "limit" };

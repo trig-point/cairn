@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { CONNECTOR_SUPERVISOR_EXECUTABLES, type CairnConfig, type ConfigEnvironment } from "@cairn/contract/config";
 import { HOST_INSTALL_SERVICE_PREFIX } from "@cairn/contract/install-config";
-import { isRoleMoveServiceDefinition, LAUNCH_DAEMONS_DIRECTORY, launchdStartMissing, parseWindowsTaskName, ROLE_MOVE_SERVICE_NAME, roleMoveServiceTarget, serviceName, type WindowsTaskName, type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceTarget, type ToolRunner } from "@cairn/host-service";
+import { GATEWAY_RESTART_SERVICE_NAME, isRoleMoveServiceDefinition, LAUNCH_DAEMONS_DIRECTORY, launchdStartMissing, parseWindowsTaskName, ROLE_MOVE_SERVICE_NAME, roleMoveServiceTarget, serviceName, type WindowsTaskName, type ServiceDefinition, type ServiceInspection, type ServiceManager, type ServiceTarget, type ToolRunner } from "@cairn/host-service";
 import type { InstallRecord } from "./host-install-record.ts";
 import { SNAPSHOT_PRODUCER_LABEL, windowsLauncherPath, type UninstallService } from "./uninstall-legacy-corpus.ts";
 import type { RetainedOwnership } from "./uninstall-state.ts";
@@ -136,6 +136,8 @@ async function qualifyRetainedDefinitions(retained: RetainedOwnership, target: S
   }
 }
 
+const MOVE_SERVICES = [ROLE_MOVE_SERVICE_NAME, GATEWAY_RESTART_SERVICE_NAME];
+
 function ownedRoleMoveDefinitions(
   name: string,
   target: ServiceTarget,
@@ -144,7 +146,7 @@ function ownedRoleMoveDefinitions(
   launchers: string,
   parsed: WindowsTaskName | undefined,
 ): readonly ServiceDefinition[] | undefined {
-  if (name !== ROLE_MOVE_SERVICE_NAME || actual.status !== "present" || !isRoleMoveServiceDefinition(actual.definitions, target.kind)) return undefined;
+  if (!MOVE_SERVICES.includes(name) || actual.status !== "present" || !isRoleMoveServiceDefinition(actual.definitions, target.kind, name)) return undefined;
   if (target.kind === "launchd") {
     return actual.definitions.length === 1 && actual.definitions[0]!.path === join(agents, `${name}.plist`) ? actual.definitions : undefined;
   }
@@ -160,8 +162,8 @@ function ownedRoleMoveDefinitions(
 
 function withRoleMoveTarget(inputs: ServiceInputs, targets: Map<string, ServiceTarget>): Map<string, ServiceTarget> {
   const result = new Map(targets);
-  if ((inputs.platform === "darwin" || inputs.platform === "win32") && !retainedJob(inputs, ROLE_MOVE_SERVICE_NAME) && !result.has(ROLE_MOVE_SERVICE_NAME)) {
-    result.set(ROLE_MOVE_SERVICE_NAME, roleMoveServiceTarget(inputs.platform, ROLE_MOVE_SERVICE_NAME));
+  if (inputs.platform === "darwin" || inputs.platform === "win32") {
+    for (const name of MOVE_SERVICES) if (!retainedJob(inputs, name) && !result.has(name)) result.set(name, roleMoveServiceTarget(inputs.platform, name));
   }
   return result;
 }

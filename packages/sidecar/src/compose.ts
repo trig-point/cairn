@@ -2277,6 +2277,7 @@ async function composeStartedSidecar(
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
+  const wake = { current: undefined as ReturnType<typeof directorInboxWake> | undefined };
   const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts, hosted: configuredUplink !== undefined };
   const noticesInbox = reportInbox(messageRouting);
   const agentMessageMachines = messageFleet.machines;
@@ -2646,7 +2647,8 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
-      "agent.message.request": agentMessageDisposition({ ...messageRouting, messages: agentMessages }),
+      "agent.message.request": agentMessageDisposition({ ...messageRouting, messages: agentMessages,
+        tryUrgent: (ref, id) => wake.current?.tryUrgent(ref, id) ?? Promise.resolve("pending") }),
       "agent.compact.request": agentCompactDisposition(compactPresses),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
@@ -2876,9 +2878,15 @@ async function composeStartedSidecar(
     void openAppAgentRelay().then(relay => relay?.purgePending(nodeId)).catch(diagnostics);
   };
   const stopAppPurgeReplay = machineAuthority.onFenceAcknowledged(replayAppPurges);
-  const sweepAppEvents = () => {
-    if (!shuttingDown) void appStore?.then(store => store.sweepExpiredEvents(new Date())).catch(diagnostics);
+  const sweepAppEvents = async (startup = false) => {
+    if (shuttingDown) return;
+    const store = await (uplink !== undefined && startup && appStore === undefined && existsSync(statePath + APP_SURFACE_SQLITE_SUFFIX) ? loadStore() : appStore);
+    if (store === undefined || shuttingDown) return;
+    const now = new Date();
+    store.sweepExpiredEvents(now);
+    if (uplink !== undefined && store.sweepIdleImageConversations(now) > 0) (await openAppAgentRelay())?.fence();
   };
+  const sweepAndReplayAppPurges = (startup = false) => sweepAppEvents(startup).catch(diagnostics).then(() => replayAppPurges());
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
@@ -3009,15 +3017,14 @@ async function composeStartedSidecar(
     if (view.kind === "readable" && view.open === undefined) uplink?.broadcastModelGateway();
   }));
   const loadTimer = startAfterOpen(() => setInterval(() => {
-    sweepAppEvents();
-    replayAppPurges();
+    void sweepAndReplayAppPurges();
     recoverLaneReservations();
     updates.checkMove();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
     starts.drain();
   }, loadInterval).unref());
-  void afterOpen(() => { sweepAppEvents(); replayAppPurges(); });
+  void afterOpen(() => { void sweepAndReplayAppPurges(true); });
   const stopActionsPoll = startAfterOpen(() => actionsActivity.start());
   void afterOpen(() => {
     provenBuilds?.start();
@@ -3030,7 +3037,7 @@ async function composeStartedSidecar(
     director: () => directorNoticeTarget(consumer, readDesignatedDirector()),
     reports: reportPrompts, diagnostics,
   }));
-  const inboxWake = startAfterOpen(() => directorInboxWake({
+  defer(() => { wake.current = directorInboxWake({
     inbox, asks, feed: consumer,
     ...(configuredUplink === undefined ? {} : { orchestrators: {
       inbox: inbox.hostInbox,
@@ -3044,7 +3051,7 @@ async function composeStartedSidecar(
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId),
     sendLimitMs: config.input.deliveryTimeoutMilliseconds,
     timer: options.fenceReadinessTimer, diagnostics,
-  }));
+  }); });
   defer(() => { retries.current = apiErrorRetries({
     enabled: config.sidecar.continueAfterApiError === true,
     path: `${statePath}.api-error-retries.json`,
@@ -3119,7 +3126,7 @@ async function composeStartedSidecar(
         stopReviewStamps()?.();
         laneFinishedNotices()?.close();
         reviewLine()?.close();
-        inboxWake()?.close();
+        wake.current?.close();
         stopResetNews()?.();
         retries.current?.close();
         compactPresses.close();

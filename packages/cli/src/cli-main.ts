@@ -1,3 +1,4 @@
+import { restartGatewayRoleServices } from "./gateway-role-restart.ts";
 import { signedInGithub } from "./uninstall-legacy-corpus.ts";
 import { eraseUninstallVaults } from "@cairn/sidecar/credential-vault";
 import { gitGlobalConfig, windowsUserPath } from "./uninstall-bootstrap.ts";
@@ -16,7 +17,7 @@ import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-s
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
 import { HOST_INSTALL_CHECK_USAGE, runInstallCommand, type InstallRequest, type ParsedInstallRequest } from "./install.ts";
 import { installCommandResult } from "./install-command-result.ts";
-import { bindInstallProgress, installPhases, installTiming, type InstallPhases } from "./install-progress.ts";
+import { bindInstallProgress, installPhases, installProgressClock, installTiming, installWait, type InstallPhases } from "./install-progress.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { runSignHerdrCommand, SIGN_HERDR_USAGE } from "./herdr-signing/sign-herdr.ts";
 import { parseAdmitArguments, readAdmitInput, AdmitUsageError } from "./admit-arguments.ts";
@@ -356,6 +357,23 @@ async function runBackup(argumentList: readonly string[]): Promise<number> {
 }
 
 async function reviewPanel(args: string[]): Promise<number> {
+  if (args[0] === "model-settings") {
+    const started = process.hrtime.bigint();
+    let exitCode = EXIT_USAGE;
+    try {
+      if (args.length > 2 || (args[1] !== undefined && args[1] !== "--json")) {
+        process.stderr.write("usage: cairn review-panel model-settings [--json]\n");
+        return exitCode;
+      }
+      const { readReviewModelSettings } = await import("@cairn/connector");
+      const answer = await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true },
+        "reading review model settings", installProgressClock,
+        endLine => readReviewModelSettings(process.env, line => { endLine(); process.stderr.write(`${line}\n`); }));
+      process.stdout.write(`${JSON.stringify(answer, null, args[1] === "--json" ? 0 : 2)}\n`);
+      exitCode = answer.status === "unreadable" || answer.status === "refused" ? 1 : 0;
+      return exitCode;
+    } finally { await emitCommandRun("review-panel-model-settings", started, exitCode, process.env); }
+  }
   if (args[0] === "ship") {
     const { runShipReviewCommand } = await import("./review-panel/ship-review.ts");
     return runShipReviewCommand(args.slice(1));
@@ -384,10 +402,13 @@ function runAgentVerb(verb: "command" | "send", args: readonly string[], signal:
 }
 
 function runRoleMoveCli(args: readonly string[]): Promise<number> {
+  const runtime = { environment: process.env, platform: process.platform, repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)) };
   return runRoleMoveCommand(args, {
-    environment: process.env,
-    platform: process.platform,
-    repositoryRoot: fileURLToPath(new URL("../../../", import.meta.url)),
+    ...runtime,
+    restartGateways: () => restartGatewayRoleServices({
+      ...runtime, runningNodeVersion: process.version, progress: bindInstallProgress(),
+      docker: createConfiguredGatewayDockerAdapter(process.platform, process.env),
+    }),
     nodeProgram: process.execPath,
     progress: bindInstallProgress(),
     print: line => { process.stdout.write(`${line}\n`); },

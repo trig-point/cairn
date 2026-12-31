@@ -245,7 +245,7 @@
       "name": "cairn CLI",
       "technology": "Node.js command",
       "description": "Setup, install, lane start, lane copies, review panel and the other commands people and agents run.",
-      "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups.",
+      "details": "Setup defaults to this computer on a fresh install and confirms saved answers on update. After interactive local setup finishes, it uses cairn open to request a one-time sign-in code and open the browser. A fresh interactive local setup can also print a five-minute permit for enrolling the first device key. The CLI manages services, fleet membership, lanes, tracked work, PRs, reviews, agents, moves, corpus and backups. It reads review model settings from the host or a saved local copy.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -271,7 +271,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local reads. Writes get a secret scan and may need approval. Agents read guides and lane model settings, save decisions, find PR owners and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage, role, crew and gateway changes, repo renames and CLI repairs. Directors save lane settings. Agents read review model settings and the named director can save, reset or undo them. director_agent_stop checks the local pane and closes crew agents over /lane.",
+      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local reads. Writes get a secret scan and may need approval. Agents read guides and lane settings, save decisions, find PR owners and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage, role, crew and gateway changes, repo renames and CLI repairs. Directors save lane settings. Agents read review settings from the host or a local copy, and the named director can save, reset or undo them. director_agent_stop checks the local pane and closes crew agents over /lane.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -410,7 +410,7 @@
       "name": "Host update runner",
       "technology": "Node.js, Task Scheduler",
       "description": "Updates the Windows host and rolls back on failure.",
-      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress in the update journal outside the releases and stores. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
+      "details": "A Windows sign-in task and a minute task wake the runner. The runner holds one SQLite lock and records progress and live time in the update journal outside the releases and stores. It repeats interrupted preparation within the remaining time. Before stopping services for a restore, it asks the saved target CLI whether the restore can begin. It keeps the minute task enabled while an update or sign-in restore is waiting to retry. Before stopping the host, it makes online SQLite backups and rehearses the candidate sidecar against them in isolation.",
       "parent": "cairn",
       "pointers": [
         {
@@ -422,10 +422,10 @@
     {
       "id": "role-move",
       "kind": "program",
-      "name": "Role move program",
+      "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite journal lock. The CLI and web server request rollback. The CLI ends waits. A decision lock serializes requests and record writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages items in private state with per-item AES-GCM keys held only in memory. It verifies the final receipt.",
+      "details": "The runner wakes every 60 seconds under launchd or Task Scheduler and holds a SQLite lock. The CLI and web request rollback under a decision lock. The runner reports to the new host and removes its job after outcome confirmation. The receiver stages sealed items in private state. A separately scheduled, fixed-name participant job restarts role services under the install locks, saves an attempt-bound result, and removes itself. End and uninstall clear abandoned jobs. Only a replacement connector with an admitted control link confirms restart success.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -439,6 +439,10 @@
         {
           "path": "packages/host-service/src/role-move-service.ts",
           "symbol": "export function roleMoveServiceSpec("
+        },
+        {
+          "path": "packages/cli/src/gateway-restart-job.ts",
+          "symbol": "export async function runGatewayRestart("
         },
         {
           "path": "packages/host-service/src/move-transfer.ts",
@@ -587,14 +591,18 @@
       "id": "cairn-config",
       "kind": "store",
       "name": "Cairn config",
-      "technology": "JSON file per machine",
-      "description": "Ports, paths, machine credentials and features; every Cairn process loads it.",
-      "details": "Cairn config is one JSON file per machine, at cairn/config.json under the user's config directory, written with owner-only permissions. It sets ports and allowed origins, the tunnel hostnames, the corpus folder, Linear connections, notification settings, model relay settings and the machine's fleet details. Linear keys and webhook secrets stay in files that the config points to. Every Cairn process loads and validates it with the same schema, and install writes it.",
+      "technology": "JSON and SQLite files per machine",
+      "description": "Config and saved model settings on each machine.",
+      "details": "Cairn config is one JSON file per machine, at cairn/config.json under the user's config directory, written with owner-only permissions. It sets ports, origins, hostnames, the corpus folder, Linear connections, notification and model relay settings, and fleet details. Linear keys and webhook secrets stay in files that the config points to. Each machine keeps copies of lane and review model settings in its state folder, with a lock for writes. The shared reader uses them when the host does not answer.",
       "parent": "cairn",
       "pointers": [
         {
           "path": "packages/contract/src/config.ts",
           "symbol": "export async function loadConfig("
+        },
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "async function saveCopy("
         }
       ]
     },
@@ -619,7 +627,7 @@
       "name": "Web server",
       "technology": "node:http, ws, node:https",
       "description": "Serves web, health, settings, repositories, /ws, app routes and /api/reviews/model-settings.",
-      "details": "HTTP and /ws share a port, loopback-only without Access. /healthz shows version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. The operator authorizes starts. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Operators list, stop and purge worker conversations. The sidecar replays pending purges and sweeps events after 24 hours.",
+      "details": "HTTP and /ws share a port, loopback-only without Access. /healthz shows version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. The operator authorizes starts. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Operators list, stop and purge worker conversations. Replays pending purges. Expires events and idle photo chats after 24h.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -1182,6 +1190,45 @@
         {
           "path": "apps/web/src/features/person-check/ConfirmPerson.tsx",
           "symbol": "function ConfirmPerson("
+        }
+      ]
+    },
+    {
+      "id": "cli-model-settings-host",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "Reads review model settings from the host",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "type: \"review-model-settings.request\""
+        }
+      ]
+    },
+    {
+      "id": "cli-model-settings-copies",
+      "from": "cli",
+      "to": "cairn-config",
+      "kind": "file",
+      "label": "Saves and reads review model settings",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "async function saveCopy("
+        }
+      ]
+    },
+    {
+      "id": "mcp-model-settings-copies",
+      "from": "mcp-server",
+      "to": "cairn-config",
+      "kind": "file",
+      "label": "Saves and reads lane and review model settings",
+      "pointers": [
+        {
+          "path": "packages/connector/src/model-settings-reader.ts",
+          "symbol": "async function saveCopy("
         }
       ]
     },
@@ -2074,7 +2121,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Confirm move records and exchange gateway step results",
+      "label": "Confirm move records, gateway steps and reconnected restarts",
       "pointers": [
         {
           "path": "packages/connector/src/move-record-reporter.ts",
@@ -2654,7 +2701,7 @@
           "symbol": "registrar.registerTool(\"review_model_settings_write\""
         },
         {
-          "path": "packages/connector/src/review-model-settings.ts",
+          "path": "packages/connector/src/model-settings-reader.ts",
           "symbol": "type: \"review-model-settings.request\""
         },
         {

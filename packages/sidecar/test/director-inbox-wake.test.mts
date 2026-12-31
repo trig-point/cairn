@@ -30,7 +30,7 @@ const start = Date.parse("2026-12-17T14:00:00.000Z");
 type Operation = DirectorInboxRequestMessage["operation"];
 type Result = DirectorInboxResultMessage["result"];
 type Port = Parameters<DaemonInputPort["submitPrompt"]>;
-type Send = (validator: Port[3]) => Promise<void>;
+type Send = (validator: Port[3], late?: Port[4]) => Promise<void>;
 const written: Send = validator => { validator.onWriteSent?.(); return Promise.resolve(); };
 const refusedByConnector: Send = () => Promise.reject(Object.assign(new Error("the input line holds a draft"), { nothingTyped: true }));
 const brokeAfterSending: Send = validator => { validator.onWriteSent?.(); return Promise.reject(new Error("socket closed")); };
@@ -41,8 +41,8 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   const source = new ScriptedFeedSource(node);
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: timeout });
   source.open(1);
-  const status = (agentStatus: "idle" | "working" | "blocked", other: "idle" | "working" = "idle") => {
-    source.emit(agentList([rawAgent("orch", { agent_status: "idle" }), rawAgent("director", { agent_status: agentStatus }), rawAgent("other", { agent_status: other })]));
+  const status = (agentStatus: "idle" | "working" | "blocked", other: "idle" | "working" = "idle", orch: "idle" | "working" = "idle") => {
+    source.emit(agentList([rawAgent("orch", { agent_status: orch }), rawAgent("director", { agent_status: agentStatus }), rawAgent("other", { agent_status: other })]));
   };
   status("idle");
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
@@ -91,12 +91,18 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       leases: registry, occurrenceLocator: feed,
       locator: { locate: (nodeId, sessionId) => feed.locateSession(nodeId, sessionId) },
       port: {
-        submitPrompt: async (...[, , text, validator, , , options]: Port) => {
+        submitPrompt: async (...[, , text, validator, late, , options]: Port) => {
           assert.equal(validator.admit().kind, "ok");
-          await port.send(validator);
+          await port.send(validator, late);
           typed.push({ at: clock - start, text, options });
         },
       } as Partial<DaemonInputPort> as DaemonInputPort,
+      promptSender: {
+        mintDeliveryId: () => randomUUID().replaceAll("-", ""),
+        recordDelivery: delivery => delivery.sender.kind === "automation" ? "failed" : identities.recordDelivery(delivery),
+        recordImages: () => false,
+        deleteDelivery: deliveryId => identities.deleteDelivery(deliveryId),
+      },
       observer: { readRecent: () => Promise.resolve("") },
       readScreen: () => {
         const meanwhile = port.onScreenRead;
@@ -149,6 +155,9 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
       input: { handleClientMessage: input.handleClientMessage.bind(input), occupiedLine: (target, guard) => {
         if (target.sessionId !== "session-orch") return input.occupiedLine(target, guard);
         orchestrator.checks.push(guard);
+        const meanwhile = port.onScreenRead;
+        port.onScreenRead = undefined;
+        meanwhile?.();
         return Promise.resolve(undefined);
       } }, sendLimitMs: timeout, now: () => clock, timer, diagnostics: error => { failures.push(error); },
     });
@@ -186,10 +195,12 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
   };
   const host = () => instance.inbox.hostInbox;
   const owner = { ref: poster };
-  const mail = (box: HostInboxBox, question = false) => {
-    assert.equal(host().send(owner, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question },
-      { box, priority: "normal", senderName: "Other", senderMachine: node }).kind, "committed");
+  const mail = (box: HostInboxBox, question = false, urgent?: { kind: "live-fault"; reason: string }) => {
+    const result = host().send(owner, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question, ...(urgent && { urgent }) },
+      { box, priority: "normal", senderName: "Other", senderMachine: node, ...(urgent && { senderRole: "director", senderRelation: "your" }) });
+    assert.equal(result.kind, "committed");
     orchestrator.changed();
+    return result.receipt.entryId;
   };
   const notice = (sequence: number, subjectLaneRef = successor) => {
     const completionIdentity = { generation: 1, sequence };
@@ -197,7 +208,7 @@ async function fixture(context: TestContext, enableOrchestrator = false) {
     orchestrator.changed();
   };
   const readBox = (box: HostInboxBox) => { assert.equal(host().read(owner, box).kind, "page"); orchestrator.changed(); };
-  return { advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host,
+  return { tryUrgent: (id: string) => instance.wake.tryUrgent(poster, id), advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, mail, notice, readBox, host,
     claims: () => claims, wakeReads: () => wakeReads, designate, restart: () => { instance.close(); instance = open(); } };
 }
 
@@ -645,4 +656,110 @@ void test("acknowledging the last item after a refused wake frees the next Lanes
   assert.deepEqual(times(fake.typed), []);
   await fake.advance(1);
   assert.deepEqual(times(fake.typed), [30_000]);
+});
+
+const fault = { kind: "live-fault", reason: "Service stopped" } as const;
+
+void test("unread urgent mail wakes a busy orchestrator once when it becomes idle", { timeout }, async context => {
+  const { advance, mail, status, typed, orchestrator, host, port } = await fixture(context, true);
+  status("idle", "idle", "working");
+  const entryId = mail("orchestrators", true, fault);
+  await advance(0);
+  assert.equal(typed.length, 0);
+  port.send = validator => {
+    const open = host().openEntries({ ref: poster }, "orchestrators");
+    assert.equal(open.kind, "open");
+    assert.partialDeepStrictEqual(open.entries[0]?.entry, { urgentAttempt: { status: "unconfirmed" } });
+    return written(validator);
+  };
+  status("idle");
+  await advance(0);
+  assert.equal(typed.length, 1);
+  port.send = written;
+  assert.match(typed[0]!.text, /your-director name=Other .*answer=needed/u);
+  assert.ok(typed[0]!.text.includes(`cairn agent inbox ack ${entryId}`));
+  orchestrator.cairnRef = true;
+  orchestrator.changed();
+  await advance(14_999);
+  assert.equal(typed.length, 1);
+  const second = mail("orchestrators", false, fault);
+  await advance(0);
+  assert.equal(typed.length, 2);
+  assert.ok(typed[1]!.text.includes(second));
+});
+
+void test("read or acknowledged urgent mail cancels the wake before typing", { timeout }, async context => {
+  const { advance, mail, status, typed, readBox, host, orchestrator, port, tryUrgent } = await fixture(context, true);
+  status("idle", "idle", "working");
+  const read = mail("lanes", false, fault);
+  const acknowledged = mail("orchestrators", false, fault);
+  await advance(0);
+  port.question = true;
+  status("idle");
+  assert.equal(await tryUrgent(read), "pending");
+  await advance(0);
+  assert.equal(typed.length, 0);
+  readBox("lanes");
+  assert.equal(host().ack({ ref: poster }, [{ store: "orchestrator", id: acknowledged }]).kind, "acks");
+  orchestrator.changed();
+  port.question = false;
+  status("idle");
+  await advance(0);
+  assert.equal(typed.length, 0);
+  port.onScreenRead = () => { readBox("lanes"); };
+  assert.equal(await tryUrgent(mail("lanes", false, fault)), "pending");
+  assert.equal(typed.length, 0);
+});
+
+void test("urgent attempts report one guarded result and keep ordinary mail on schedule", { timeout }, async context => {
+  const { advance, mail, typed, orchestrator, tryUrgent, port, restart, host, readBox, inboxPath } = await fixture(context, true);
+  orchestrator.capable = false;
+  const entryId = mail("orchestrators", false, fault);
+  assert.equal(await tryUrgent(entryId), "pending");
+  await advance(0);
+  assert.equal(typed.length, 0);
+  const entry = (id: string) => host().openEntriesForWake({ ref: poster }).find(item => item.entry.id === id)?.entry;
+  assert.partialDeepStrictEqual(entry(entryId), { wakeProblem: "Connector cannot check the idle composer" });
+  orchestrator.capable = true;
+  await advance(60_000);
+  assert.deepEqual(times(typed), [60_000]);
+  let confirm: Port[4], refuse: Port[3]["onLateNotTyped"];
+  port.send = (validator, late) => { confirm = late; return brokeAfterSending(validator); };
+  const uncertain = mail("orchestrators", false, fault);
+  assert.equal(await tryUrgent(uncertain), "unconfirmed");
+  confirm?.();
+  assert.partialDeepStrictEqual(entry(uncertain), { urgentAttempt: { status: "typed" } });
+  const late = mail("orchestrators", false, fault);
+  port.send = validator => { refuse = validator.onLateNotTyped; return brokeAfterSending(validator); };
+  assert.equal(await tryUrgent(late), "unconfirmed");
+  refuse?.();
+  port.send = brokeAfterSending;
+  assert.equal(await tryUrgent(late), "unconfirmed");
+  refuse?.();
+  assert.partialDeepStrictEqual(entry(late), { urgentAttempt: { status: "unconfirmed" } });
+  port.send = written;
+  await advance(0);
+  assert.deepEqual(times(typed), [60_000]);
+  restart();
+  await advance(0);
+  assert.equal(typed.filter(prompt => prompt.text.includes("cairn agent inbox ack")).length, 1);
+  assert.ok(typed[0]!.text.includes(entryId));
+  readBox("orchestrators");
+  const beforeNormal = typed.length;
+  port.send = refusedByConnector;
+  const refused = mail("orchestrators", false, fault);
+  assert.equal(await tryUrgent(refused), "pending");
+  port.send = written;
+  mail("lanes");
+  await advance(15_000);
+  assert.equal(typed.length, beforeNormal + 1);
+  assert.match(typed.at(-1)!.text, /Inbox waiting/u);
+  await advance(45_000);
+  assert.ok(typed.at(-1)!.text.includes(refused));
+  const database = new DatabaseSync(inboxPath);
+  try {
+    database.exec("CREATE TRIGGER block_attempt BEFORE UPDATE OF record ON inbox_entries BEGIN SELECT raise(ABORT, 'cannot save attempt'); END");
+    assert.equal(await tryUrgent(mail("orchestrators", false, fault)), "pending");
+    assert.ok(typed.at(-1)!.text.includes(refused));
+  } finally { database.close(); }
 });

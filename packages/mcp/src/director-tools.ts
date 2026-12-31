@@ -10,7 +10,7 @@ import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
 import {laneModelSettingsWriteSchema, reviewModelSettingsToolInput, type LaneModelSettingsAnswer} from "@cairn/contract";
-import {requestReviewModelSettings} from "@cairn/connector";
+import {readReviewModelSettings} from "@cairn/connector";
 import {reviewModelSettingsToolResult, reviewModelSettingsUnconfirmed, reviewModelSettingsWriteResult} from "./review-model-settings.ts";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
@@ -1201,8 +1201,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Read fleet review model settings",
 		description: "Reads the host's model settings for reviews, approach checks, crucibles and conventions.",
 		annotations: {readOnlyHint: true},
-	}, async () => reviewModelSettingsToolResult(await requestReviewModelSettings(options.environment, {op: "read"},
-		{report: console.error, ...(options.clock === undefined ? {} : {clock: options.clock})})));
+	}, async () => reviewModelSettingsToolResult(await readReviewModelSettings(options.environment, console.error, options.clock)));
 	registrar.registerTool("review_model_settings_write", {
 		roles: ROLES,
 		hideFromOtherRoles: true,
