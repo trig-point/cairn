@@ -612,7 +612,7 @@ void test("section reads require a capable canonical leg and relay only the save
     assert.deepEqual(await sidecar.server.readCorpusSection(MEMBER.nodeId, undefined, request), refused);
     assert.deepEqual(await sidecar.server.readCorpusSection(MEMBER.nodeId, { ...scope, allowedPrefixes: [] }, request), refused);
     assert.deepEqual(await call(), ANSWERED);
-    const sent = host.received.filter((frame) => frame.type === "corpus.section.search");
+    const sent = host.received.filter((frame) => frame.type === request.type);
     assert.equal(sent.length, 1);
     assert.deepEqual(sent[0]?.scope, scope);
     assert.deepEqual(sent[0]?.arguments, { query: "relay" });
