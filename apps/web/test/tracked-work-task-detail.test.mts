@@ -85,7 +85,7 @@ void test("a ticket opened without a keel task shows Unkeeled, its title and lin
   const request = { kind: "ticket", issueRef: { connectionId: "linear-personal", externalId: "CAI-3931" } } as const;
   const view = taskDetail(detail, request);
   assert.ok(view);
-  assert.equal(taskDetail({ ...detail, keel: null }, request)?.keel, null);
+  assert.equal(taskDetail({ ...detail, keel: null, members: detail.members?.map((member) => ({ ...member, keelDrift: undefined })) ?? null }, request)?.keel, null);
   assert.equal(view.title, "Flake: Windows backup tests hit the 150-second file limit");
   const markup = renderToStaticMarkup(createElement(TaskDetailBody, { view }));
   assert.match(markup, /<dt[^>]*>Keel task<\/dt><dd[^>]*>Unkeeled<\/dd>/u);
@@ -102,6 +102,15 @@ void test("a ticket opened without a keel task shows Unkeeled, its title and lin
   const taskView = taskDetail(finishedTask, { kind: "task", task: "9.8" }) ?? assert.fail("no finished task");
   assert.equal(taskView.lane, null);
   assert.doesNotMatch(renderToStaticMarkup(createElement(TaskDetailBody, { view: taskView })), /<dt[^>]*>Lane<\/dt>/u);
+});
+
+void test("a ticket panel shows Unkeeled only when the host flags drift", () => {
+  const original = detail.members!.find((member) => member.keelDrift) ?? assert.fail("the sample has drift");
+  const issueRef = { connectionId: "linear", externalId: "IDEA-1" };
+  const ticket = { ...original, issueRef, identifier: "IDEA-1" };
+  const request = { kind: "ticket", issueRef } as const;
+  assert.equal(taskDetail({ ...detail, members: [{ ...ticket, keelDrift: true }] }, request)?.keel, "Unkeeled");
+  assert.equal(taskDetail({ ...detail, members: [{ ...ticket, keelDrift: undefined }] }, request)?.keel, null);
 });
 
 void test("a task's own lanes win over its ticket's lanes and all of them are listed", () => {

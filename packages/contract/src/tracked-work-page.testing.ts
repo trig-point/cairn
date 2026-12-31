@@ -104,7 +104,13 @@ export function trackedWorkSamplePage(project: string | null = null): TrackedWor
 }
 
 /** The Web V1 worst case (304 keel tasks), converted once from the design fixture; `webV1SampleSource` lists what is invented. */
-export const webV1WorstCasePage: TrackedWorkPage = trackedWorkPageSchema.parse(webV1Sample.page);
+const worstCaseBase = trackedWorkPageSchema.parse(webV1Sample.page);
+if (worstCaseBase.selection.kind !== "project" || worstCaseBase.selection.detail.members === null) throw new Error("The sample has no project members");
+const worstCaseDetail = worstCaseBase.selection.detail;
+const issueKey = ({ connectionId, externalId }: PageMember["issueRef"]) => JSON.stringify([connectionId, externalId]);
+const drift = new Set(worstCaseDetail.keelNotes.notInKeel.map(issueKey));
+export const webV1WorstCasePage: TrackedWorkPage = { ...worstCaseBase, selection: { ...worstCaseBase.selection, detail: { ...worstCaseDetail,
+  members: worstCaseDetail.members!.map((member) => drift.has(issueKey(member.issueRef)) ? { ...member, keelDrift: true } : member) } } };
 export const webV1SampleSource = { designSource: webV1Sample.designSource, real: webV1Sample.real, invented: webV1Sample.invented };
 
 /** One member of the real-size Web V1 project as its membership and PR link reads give it; `minute` is its completion. */

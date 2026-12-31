@@ -14,13 +14,17 @@ let links!: { AskLink: unknown };
 let mergeWords!: Readonly<Record<string, string>>;
 let stageWords!: Readonly<Record<string, string>>;
 let hasOtherOpen!: (detail: ProjectDetail) => boolean;
-let outsideKeel!: (detail: ProjectDetail) => { openUnassigned: readonly { identifier: string }[] };
+let outsideKeel!: (detail: ProjectDetail) => { openUnassigned: readonly { identifier: string }[]; otherUnassigned: readonly { identifier: string }[] };
+let issuesView!: typeof import("../src/features/tracked-work/issues/IssuesView.tsx").IssuesView;
 
 before(async function loadSections() {
   let model: { MERGE_WORDS: typeof mergeWords; STAGE_WORDS: typeof stageWords; outsideKeel: typeof outsideKeel; hasOtherOpen: typeof hasOtherOpen };
-  [sections, links, model] = await loadWebSsrModules([
+  const loaded = await loadWebSsrModules([
     "/src/features/tracked-work/IssuesBottom.tsx", "/src/features/tracked-work/issues/links.tsx", "/src/features/tracked-work/issuesBottomModel.ts",
-  ]) as [typeof sections, typeof links, typeof model];
+    "/src/features/tracked-work/issues/IssuesView.tsx",
+  ]) as [typeof sections, typeof links, typeof model, { IssuesView: typeof issuesView }];
+  [sections, links, model] = loaded;
+  issuesView = loaded[3].IssuesView;
   mergeWords = model.MERGE_WORDS;
   stageWords = model.STAGE_WORDS;
   ({ outsideKeel, hasOtherOpen } = model);
@@ -185,7 +189,7 @@ void test("CAI-5481: every merge state has exactly one word, written out here by
   });
 });
 
-void test("CAI-5636: with a keel, open and completed tickets outside it sit under Outside the keel", () => {
+void test("CAI-5636: open drift and other completed tickets have separate lists", () => {
   const worst = selected(webV1WorstCasePage);
   assert.ok(worst.keel !== null);
   assert.match(text(sections.OtherOpenIssues, { detail: worst }), / Outside the keel 116 /u);
@@ -193,15 +197,46 @@ void test("CAI-5636: with a keel, open and completed tickets outside it sit unde
   assert.ok(first);
   const done = { ...first, issueRef: { ...first.issueRef, externalId: "CAI-5636" }, identifier: "CAI-5636", category: "completed" as const };
   const completed = { ...worst, members: [...worst.members ?? [], done] };
-  assert.match(text(sections.CompletedIssues, { detail: completed }), / Outside the keel \d+ /u);
+  assert.match(text(sections.CompletedIssues, { detail: completed }), / Other completed tickets \d+ /u);
 
-  const crossProject = { ...first, identifier: "CAI-6187", issueRef: { ...first.issueRef, externalId: "CAI-6187" },
-    category: "unstarted", inAnotherKeel: true } as const;
-  const stillOutside = { ...crossProject, identifier: "CAI-6188", issueRef: { ...crossProject.issueRef, externalId: "CAI-6188" }, inAnotherKeel: undefined };
-  const summary = { members: [crossProject, stillOutside], keelNotes: { notInKeel: 1 } };
-  const owner = { ...worst, members: summary.members, taskMapping: [], assignments: [], keelNotes: { notInKeel: [] } };
-  assert.deepEqual(outsideKeel(owner).openUnassigned.map(({ identifier }) => identifier), [stillOutside.identifier]);
-  assert.equal(outsideKeel(owner).openUnassigned.length, summary.keelNotes.notInKeel);
+  const ticket = (identifier: string) => ({ ...first, identifier, issueRef: { ...first.issueRef, externalId: identifier }, title: `Ticket ${identifier}`,
+    url: `${new URL(first.url).origin}/issue/${identifier}`, category: "unstarted" as const, keelDrift: undefined });
+  const drift = { ...ticket("IDEA-1"), keelDrift: true as const };
+  const backlog = { ...ticket("IDEA-2"), category: "backlog" as const };
+  const blocker = ticket("IDEA-3");
+  const crossProject = { ...ticket("IDEA-4"), inAnotherKeel: true as const };
+  const owner = { ...worst, members: [drift, backlog, blocker, crossProject], taskMapping: [], assignments: [], keelNotes: { notInKeel: [drift.issueRef] },
+    keel: { ...worst.keel, tasks: [] }, readyTickets: [{ issueRef: backlog.issueRef, identifier: backlog.identifier, task: null, since: webV1WorstCasePage.readAt }] };
+  assert.deepEqual(outsideKeel(owner).openUnassigned.map(({ identifier }) => identifier), [drift.identifier]);
+  assert.deepEqual(outsideKeel(owner).otherUnassigned.map(({ identifier }) => identifier), [backlog.identifier, blocker.identifier, crossProject.identifier]);
+  const otherOpen = createElement(sections.OtherOpenIssues, { detail: owner });
+  const markup = renderToStaticMarkup(createElement(issuesView, { detail: owner, fleetAgents: null, onOpenTask: () => undefined, otherOpen }));
+  assert.match(markup, /1 ticket not in the keel/u);
+  assert.match(markup, /Outside the keel<span class="tw-count">1<\/span>/u);
+  assert.match(markup, /Other tickets<span class="tw-count">3<\/span>/u);
+  for (const identifier of [drift.identifier, backlog.identifier, blocker.identifier, crossProject.identifier]) {
+    assert.equal([...markup.matchAll(new RegExp(`>${identifier}<`, "gu"))].length, 1, identifier);
+  }
+  const onlyOther = { ...owner, members: [backlog, blocker], keelNotes: { notInKeel: [] } };
+  const onlyOtherMarkup = renderToStaticMarkup(createElement(issuesView, { detail: onlyOther, fleetAgents: null, onOpenTask: () => undefined,
+    otherOpen: createElement(sections.OtherOpenIssues, { detail: onlyOther }) }));
+  assert.match(onlyOtherMarkup, /Other tickets<span class="tw-count">2<\/span>/u);
+  assert.doesNotMatch(onlyOtherMarkup, /No open tickets/u);
+  const laneTicket = { ...ticket("IDEA-5"), category: "started" as const, keelDrift: true as const };
+  const laneAssignment = { ...worst.assignments[0]!, issueRef: laneTicket.issueRef, task: null };
+  const mixed = { ...owner, members: [drift, laneTicket, backlog], assignments: [laneAssignment], nextStep: null,
+    keelNotes: { notInKeel: [drift.issueRef, laneTicket.issueRef] } };
+  const mixedMarkup = renderToStaticMarkup(createElement(issuesView, { detail: mixed, fleetAgents: null, onOpenTask: () => undefined,
+    otherOpen: createElement(sections.OtherOpenIssues, { detail: mixed }) }));
+  const bannerCount = Number(/(\d+) tickets not in the keel/u.exec(mixedMarkup)?.[1]);
+  const foldCount = Number(/Outside the keel<span class="tw-count">(\d+)<\/span>/u.exec(mixedMarkup)?.[1]);
+  const laneCount = [...mixedMarkup.matchAll(/Unkeeled/gu)].length;
+  assert.deepEqual([bannerCount, foldCount, laneCount], [2, 1, 1]);
+  assert.equal(bannerCount, foldCount + laneCount);
+  assert.match(mixedMarkup, /data-row="IDEA-5"[^>]*>(?:(?!<\/li>).)*Unkeeled/u);
+  for (const identifier of [drift.identifier, laneTicket.identifier, backlog.identifier]) {
+    assert.equal([...mixedMarkup.matchAll(new RegExp(`>${identifier}<`, "gu"))].length, 1, identifier);
+  }
 });
 
 void test("CAI-5636: with no keel, a loaded empty completed list reads No completed issues", () => {
@@ -209,7 +244,7 @@ void test("CAI-5636: with no keel, a loaded empty completed list reads No comple
   const control = { rows: [], open: true, ready: true, loaded: true, fetching: false, failed: false, more: false, show: () => undefined, hide: () => undefined, load: () => undefined };
   const paging = { summary: { completed: null }, completed: control };
   assert.match(text(sections.CompletedIssues, { detail: noKeel, paging }), /No completed issues $/u);
-  assert.match(text(sections.CompletedIssues, { detail: selected(webV1WorstCasePage), paging }), /No completed issues outside the keel $/u);
+  assert.match(text(sections.CompletedIssues, { detail: selected(webV1WorstCasePage), paging }), /No other completed tickets $/u);
 });
 
 void test("CAI-5714: an asked Todo ticket or keel task reads Needs you with its ask, a closed one shows only under Asks, and Asks says not set up until read", () => {
