@@ -1,3 +1,4 @@
+import type { AidbReviewPublication } from "./aidb-pr-review.ts";
 import type { historySchema, revision5Schema } from "./schema.ts";
 
 export type ReviewRecordResult =
@@ -40,6 +41,9 @@ export type RoundKey = HistoryKey<"review_round">[0];
 export type HistoryKeyPrefix<Table extends HistoryTable> = Prefix<HistoryKey<Table>>;
 
 export interface HistoryRound {
+  readonly runId?: string;
+  readonly reviewServiceVersion?: string;
+  readonly aidbReview?: AidbReviewPublication;
   readonly round: HistoryRow<"review_round">;
   readonly events: readonly HistoryRow<"review_event">[];
   readonly seats: readonly HistoryRow<"review_seat">[];

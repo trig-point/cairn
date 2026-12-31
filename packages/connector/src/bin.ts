@@ -722,7 +722,13 @@ export async function buildConnector(
   const admissionService = reviewAdmissionService(credential.nodeId);
   const reviewCapacity = installedReviewCapacityPublisher(admissionService,
     connectorConfig.uplink.keepaliveIntervalMilliseconds, onDiagnostic);
+  const reviewCorpusRoot = config.corpus.canonicalNodeId === credential.nodeId && publication.options.corpusPublisher !== undefined
+    ? config.corpus.authoringRoot : undefined;
   const reviewHistoryHost = await configureReviewHistoryHost({
+    publishReview: reviewCorpusRoot === undefined ? undefined : async ({ path, markdown }) => {
+      const { publishStoredPrReview } = await import("@cairn/corpus-core");
+      return (await publishStoredPrReview(reviewCorpusRoot, path, markdown)).contentSha256;
+    },
     config, nodeId: credential.nodeId, environment, localReader: corpusReader,
     relayRead: (request, signal) => connector.relayCorpusRead(request, signal),
     riskAccess: {

@@ -45,6 +45,7 @@ for (const [name, reviewer] of Object.entries(REVIEWERS)) {
 }
 
 /** The reviewer a seat ID or a reviewer's own name stands for. */
+export const reviewSeatIdentity = (id: string) => bySeat.get(id) ?? (Object.hasOwn(REVIEWERS, id) ? REVIEWERS[id] : undefined);
 const reviewerOf = (id: string) => bySeat.get(id)?.name ?? (Object.hasOwn(REVIEWERS, id) ? id : undefined);
 const soloVoters = new Set(reviewPanelRoster.filter((seat) => seat.whenAlone)
   .flatMap(({ id }) => id === GEMINI_HYDROGEN_SEAT ? GEMINI_HELIUM_MODEL : reviewerOf(id) ?? []));
