@@ -651,8 +651,7 @@ function withAsks(attention: Attention, evidence: ItemEvidence, joined: readonly
   const asks = joined.filter(({ issueRef }) => members.has(refKey(issueRef)));
   const asked = new Set(asks.map(({ issueRef }) => refKey(issueRef)));
   const assignments = attention.assignments.map((assignment) => {
-    const member = members.get(refKey(assignment.issueRef));
-    const needsYou = member !== undefined && isOpen(member.category) && asked.has(refKey(assignment.issueRef));
+    const needsYou = asked.has(refKey(assignment.issueRef));
     return needsYou ? { ...assignment, claim: { ...assignment.claim, rowState: "needs-you" as const } } : assignment;
   });
   const questions = assignments.filter(({ claim }) => claim.rowState === "needs-you").map(({ issueRef }) => refKey(issueRef));

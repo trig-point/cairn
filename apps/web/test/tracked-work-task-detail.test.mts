@@ -91,6 +91,17 @@ void test("a ticket opened without a keel task shows Unkeeled, its title and lin
   assert.match(markup, /<dt[^>]*>Keel task<\/dt><dd[^>]*>Unkeeled<\/dd>/u);
   assert.equal(view.ticket?.identifier, "CAI-3931");
   assert.deepEqual(view.parts, []);
+  const finished = { ...detail, readyTickets: [], assignments: [], members: detail.members!.map((entry) =>
+    entry.issueRef.externalId === request.issueRef.externalId ? { ...entry, category: "completed" as const } : entry) };
+  const finishedView = taskDetail(finished, request) ?? assert.fail("no finished ticket");
+  assert.equal(finishedView.lane, null);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(TaskDetailBody, { view: finishedView })), /<dt[^>]*>Lane<\/dt>/u);
+  const mappedRef = detail.taskMapping.find(({ task }) => task === "9.8")?.issueRef ?? assert.fail("no mapped ticket");
+  const finishedTask = { ...detail, readyTickets: [], assignments: [], members: detail.members!.map((entry) =>
+    entry.issueRef.externalId === mappedRef.externalId ? { ...entry, category: "completed" as const } : entry) };
+  const taskView = taskDetail(finishedTask, { kind: "task", task: "9.8" }) ?? assert.fail("no finished task");
+  assert.equal(taskView.lane, null);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(TaskDetailBody, { view: taskView })), /<dt[^>]*>Lane<\/dt>/u);
 });
 
 void test("a task's own lanes win over its ticket's lanes and all of them are listed", () => {

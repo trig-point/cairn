@@ -564,7 +564,7 @@ void test("the page keeps open assignments and asks when a lane's other tickets 
     ["dropped", "first", ["A-1"], 1, active, ["A-2"]],
     ["todo", "first", ["A-1", "A-3"], 2, finished, ["A-2"]],
     ["dropped", "second", ["B-1"], 1, active, []],
-    ["dropped", "third", [], 0, null, []],
+    ["dropped", "third", [], 0, finished, []],
   ] as const;
   for (const [state, projectId, assignments, count, orchestrator, asks] of cases) {
     const built = read(state, projectId);

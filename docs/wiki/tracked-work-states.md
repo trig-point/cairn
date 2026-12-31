@@ -159,7 +159,7 @@ Newest comes first. A line under the list says how many rows did not fit. "No ti
 
 ## Where Needs you comes from
 
-- **Lane questions.** Every read with lanes set up maps a question lane to Needs you, whoever reads the page, signed-in automation included.
+- **Lane questions.** Every read with lanes set up maps a question lane on an open ticket to Needs you, no matter who reads the page, including signed-in automation. The project count also includes an open ask on a finished ticket.
 - **Asks.** Only an ask posted with `--ticket` links to a ticket; the page never reads a key from an ask's title or body. Asks posted without it stay in the Asks list on the Asks page and never reach a row.
 - **Who sees asks.** Only a live operator's read opens the ask store (`readAsks`, `packages/sidecar/src/tracked-work-read.ts`). Signed-in automation gets no asks, no ask-driven Needs you, and "Asks" stays in Not set up.
 - **Asks not set up.** "Asks" leaves Not set up once the ask store is read, even when it has no ticketed asks (`tracked-work-page.ts`). With no ask store, or a read that fails (the failure is logged), it stays Not set up, "Blocked by" says "Asks not set up" instead of "No asks", and question lanes still read Needs you.
