@@ -20,7 +20,6 @@ export { createCredentialDirectory, credentialOwnerRoot, writeOwnerCredential } 
 export { credentialEndpoint, currentCredentialBoot, privateCredentialDirectory, verifyCredentialAncestors, verifyPrivateAccess } from "./seat-credential.ts";
 export type { ReviewSetUpVariable } from "./seat-credential.ts";
 export type { ReviewSeatTools, UnavailableSeatTool } from "./seat-tools.ts";
-export type { ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 export { readReviewCredentials, recordReviewCredentials } from "./review-credentials.ts";
 export { findPatchRefusal, launchSignedInReviewSeat, removeEndedSeatScratch, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, signedInReviewSeatPins } from "./seat-signed-in.ts";
 export type { SignedInReviewSeatInput } from "./seat-signed-in.ts";
@@ -41,8 +40,8 @@ export type { CalibrationLaunch } from "./review-admission/calibration-processes
 export { validCalibrationThresholds } from "./review-admission/calibration-recovery.ts";
 export { takeReservationLock } from "./review-admission/reservation-lock.ts";
 export { launchNeonReviewSeat, neonReviewEffort } from "./seat-neon.ts";
-export { defaultReviewPanelSeats, optInReviewSeatIds, pausedSeatIds, refusePausedSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
-export type { ReviewPanelSeat, ReviewProfileInput } from "./review-admission/profile.ts";
+export { defaultReviewPanelSeats, formatReviewSeatDisplayName, optInReviewSeatIds, pausedSeatIds, refusePausedSeats, reviewPanelRoster, reviewPanelProfile } from "./review-admission/profile.ts";
+export type { ReviewPanelSeat, ReviewProfileInput, ReviewSeatDisplayNameInput } from "./review-admission/profile.ts";
 export { resolveQualifiedMuse, resolveReviewExecutable, resolveWindowsReviewGit, reviewLauncherFingerprint } from "./review-launcher.ts";
 export { readMuseContributorMode, viewProgram } from "./seat-cli-profile.ts";
 export { checkCheckoutStartup, reviewMachinePolicy } from "./seat-cli-profile.ts";

@@ -27,6 +27,8 @@ const distributionName = (name: unknown): name is string => typeof name === "str
 const unixSocket = (address: unknown): address is string => typeof address === "string" && /^unix:\/\/\/[^"\p{Cc}]+$/u.test(address);
 const distroArgs = (distribution: string): string[] => ["--distribution", distribution, "--exec"];
 const unsetDockerEnvironment = ["env", "-u", "DOCKER_HOST", "-u", "DOCKER_CONTEXT"];
+export const keptWslDockerArguments = ({ distribution, socket }: WslDocker): string[] =>
+  [...distroArgs(distribution), ...unsetDockerEnvironment, "docker", "--host", socket];
 export const keptWslDockerCommand = ({ distribution, socket }: WslDocker): string =>
   `wsl.exe --distribution ${quoted(distribution, "win32")} --exec ${unsetDockerEnvironment.join(" ")} docker --host ${quoted(socket, "win32")}`;
 export const keptWslRemoval = [`schtasks.exe /Change /TN '${TASK_PATH}' /Disable`, `schtasks.exe /End /TN '${TASK_PATH}'`, `schtasks.exe /Delete /TN '${TASK_PATH}' /F`];
@@ -49,7 +51,7 @@ async function gatewayDistribution(runtime: KeptWslRuntime, program: string, con
   const endpoint = await runtime.run(program, [...prefix, "docker", "context", "inspect"]);
   const socket = dockerSocket(endpoint, distribution);
   // The default distribution and Docker context can both change after discovery.
-  const inspect = await runtime.run(program, [...prefix, ...unsetDockerEnvironment, "docker", "--host", socket,
+  const inspect = await runtime.run(program, [...keptWslDockerArguments({ distribution, socket }),
     "container", "inspect", "--format", "{{.Id}}", ...containers.map(({ name }) => name)]);
   if (inspect.exitCode !== 0 || !isDeepStrictEqual(inspect.stdout.trim().split(/\r?\n/u), containers.map(({ id }) => id))) {
     throw new Error(`Docker in ${distribution} does not hold the recorded gateway containers`);
@@ -76,12 +78,12 @@ async function linuxHolderRunning(runtime: KeptWslRuntime, program: string, dist
     const fields = /^\s*(\d+)\s+(\d+)\s+(.*)$/u.exec(line);
     return fields === null ? [] : [{ pid: fields[1], parent: fields[2], args: fields[3] }];
   });
-  const launcher = rows.find(({ args }) => args === `sh -c ${HOLDER_SCRIPT} ${KEPT_WSL_TASK}`);
-  return launcher !== undefined && rows.some(({ args, parent }) => parent === launcher.pid && args === "sleep infinity");
+  const launchers = rows.filter(({ args }) => args === `sh -c ${HOLDER_SCRIPT} ${KEPT_WSL_TASK}`);
+  return launchers.length === 1 && rows.some(({ args, parent }) => parent === launchers[0]?.pid && args === "sleep infinity");
 }
 
 async function confirmTask(runtime: KeptWslRuntime, manager: ReturnType<KeptWslRuntime["manager"]>, program: string,
-  docker: WslDocker, expected: readonly ServiceDefinition[]): Promise<KeptWslTask> {
+  docker: WslDocker, expected: readonly ServiceDefinition[], wait = true): Promise<KeptWslTask> {
   const clock = runtime.clock ?? admissionClock;
   const deadline = clock.now() + WSL_HOLDER_START_MILLISECONDS;
   const signal = AbortSignal.timeout(WSL_HOLDER_START_MILLISECONDS);
@@ -102,9 +104,14 @@ async function confirmTask(runtime: KeptWslRuntime, manager: ReturnType<KeptWslR
         return { name: KEPT_WSL_TASK, ...docker, definitions: task.definitions };
       }
     }
+    if (!wait) break;
     await clock.wait(Math.max(0, Math.min(START_POLL_MS, deadline - clock.now())), signal);
   } while (!signal.aborted && clock.now() < deadline);
   throw new Error(`task ${KEPT_WSL_TASK} did not start its WSL process in ${docker.distribution}`);
+}
+
+export async function verifyKeptWslHolder(runtime: KeptWslRuntime, folder: string, saved: KeptWslTask): Promise<void> {
+  await confirmTask(runtime, runtime.manager(folder), runtime.program(), saved, saved.definitions, false);
 }
 
 async function startTask(manager: ReturnType<KeptWslRuntime["manager"]>, spec: ServiceSpec, expected: readonly ServiceDefinition[]): Promise<boolean> {

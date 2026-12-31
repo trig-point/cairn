@@ -2,6 +2,7 @@ import { MODEL_BALANCER_IDS, type ModelBalancerId } from "@cairn/contract/config
 import { gatewayKeyName, type GatewayKeyRemoval, type GatewayKeysReconcileActionResult } from "@cairn/contract/fleet";
 import { systemClock } from "@cairn/model-relay";
 import { BalancerKeyAdmin, type BalancerKeyAdminOptions, type MachineKeySweep } from "./balancer-keys.ts";
+import { installedGeminiKeys } from "./gemini-keys.ts";
 
 type RemovedMachineKey = Readonly<{ name: string; proof: "refused" | "absent" }>;
 type GatewayKeyRemovalState =
@@ -10,7 +11,9 @@ type GatewayKeyRemovalState =
   | Readonly<{ state: "unreadable" | "unconfirmed"; reason: string; keys: readonly string[] }>;
 export type AllMachineKeysRemoval = Readonly<{ complete: boolean; gateways: Readonly<Record<ModelBalancerId, GatewayKeyRemovalState>> }>;
 export type RemoveAllMachineKeysOptions = Omit<BalancerKeyAdminOptions, "clock" | "keyRecords">
-  & Required<Pick<BalancerKeyAdminOptions, "keyRecords">> & Readonly<{ limitMilliseconds: number; dockerHost?: string; clock?: BalancerKeyAdminOptions["clock"] }>;
+  & Required<Pick<BalancerKeyAdminOptions, "keyRecords">> & Readonly<{
+    limitMilliseconds: number; dockerHost?: string; clock?: BalancerKeyAdminOptions["clock"]; recordPath?: string;
+  }>;
 
 export const KEYLESS_GATEWAY_REASON = "lets requests in without a key";
 
@@ -20,8 +23,10 @@ export const KEYLESS_GATEWAY_REASON = "lets requests in without a key";
  * emptied before the connector starts.
  */
 export async function removeAllMachineKeys(options: RemoveAllMachineKeysOptions): Promise<AllMachineKeysRemoval> {
-  const { limitMilliseconds, clock, dockerHost, ...settings } = options;
-  const sweep = await new BalancerKeyAdmin({ ...settings, clock: clock ?? systemClock }).removeAllMachineKeys(limitMilliseconds, dockerHost !== undefined);
+  const { limitMilliseconds, clock, dockerHost, recordPath, ...settings } = options;
+  const findGemini = recordPath === undefined ? settings.findGemini : installedGeminiKeys(settings.docker, recordPath);
+  const sweep = await new BalancerKeyAdmin({ ...settings, ...(findGemini === undefined ? {} : { findGemini }),
+    clock: clock ?? systemClock }).removeAllMachineKeys(limitMilliseconds, dockerHost !== undefined);
   const gateways = {
     claude: gatewayState("claude", sweep, options),
     codex: gatewayState("codex", sweep, options),

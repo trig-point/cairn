@@ -2718,6 +2718,31 @@ void test("CAI-5522: a removal acknowledged, then a disconnect before the fresh 
   assert.equal(view.last.selection.kind, "none", "no detail for the removed project");
 });
 
+void test("removing the final project clears both cached source indicators before a refresh timeout", async (context) => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  let now = 0;
+  const tracked = connectedTrackedWork(() => now);
+  const sample = trackedWorkSamplePage();
+  assert.ok(sample.selection.kind === "project");
+  const gone = sample.selection.detail.itemId;
+  const connected = { state: "connected", oldestConfirmedAt: sample.readAt, lastReadAt: sample.readAt, failedOrUnread: 0 } as const;
+  const page = { ...sample, rail: sample.rail.filter(({ itemId }) => itemId === gone), sources: { linear: connected, github: connected } };
+  assert.equal(page.rail.length, 1);
+  tracked.deliver(trackedReply(tracked.requestId(), page));
+  const removal = tracked.reader.remove(gone);
+  const { requestId } = lastSent(tracked.sent, "tracked-work.remove");
+  tracked.deliver(JSON.stringify({ type: "tracked-work.removed", requestId, removed: true, itemIds: [gone] }));
+  assert.deepEqual(await removal, [gone]);
+  now = TRACKED_WORK_REQUEST_DEADLINE_MS;
+  context.mock.timers.tick(TRACKED_WORK_REQUEST_DEADLINE_MS);
+  const view = tracked.reader.read();
+  assert.ok(view.kind === "failed" && view.failure === "transient" && view.last !== null);
+  assert.deepEqual(view.last.rail, []);
+  assert.equal(view.last.selection.kind, "none");
+  const empty = { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 };
+  assert.deepEqual(view.last.sources, { linear: empty, github: empty });
+});
+
 void test("CAI-5428: naming an orchestrator reads the page again once saved or unanswered, and a refusal or a lost connection before sending reads nothing", async (context) => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const tracked = connectedTrackedWork();

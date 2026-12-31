@@ -6,11 +6,13 @@ import type { GoogleAccount } from "@cairn/host-service/cliproxy-google";
 import type { CliproxyInstance } from "@cairn/host-service/cliproxy-install";
 import type { CliproxyManagement } from "@cairn/host-service/cliproxy-management";
 import { transportDebugEnabled } from "@cairn/host-service";
+import type { createMuseLimits } from "./muse-limits.ts";
 import type { GoogleLimitsOptions } from "./google-limits.ts";
 
 type Open = (signal: AbortSignal, remaining: () => number) =>
   Promise<(CliproxyManagement & Readonly<{ instance?: CliproxyInstance }>) | undefined>;
 export type GoogleAccountsPort = Readonly<{
+  museUsage?: ReturnType<typeof createMuseLimits>;
   list(signal: AbortSignal): Promise<ProviderAccountsResult>;
   usage(signal: AbortSignal, limits?: boolean, resetAccountIds?: boolean): Promise<ProviderAccountsResult>;
   write(request: ProviderAccountsWrite, signal: AbortSignal): Promise<ProviderAccountsResult>;
@@ -72,9 +74,9 @@ function json(body: string): Record<string, unknown> {
  * The Google accounts of the Gemini balancer this machine's gateway installed. A handle is an HMAC of the balancer's file
  * name under a key that lives as long as this process. One sign-in is held at a time, and only fixed words are logged.
  */
-export function createGoogleAccounts({ open, onDiagnostic, limits, now = Date.now, clock = () => performance.now(),
+export function createGoogleAccounts({ open, onDiagnostic, limits, museUsage, now = Date.now, clock = () => performance.now(),
   pause = (milliseconds: number) => new Promise<void>((resolve) => { setTimeout(resolve, milliseconds); }) }: Readonly<{
-  open: Open; onDiagnostic: (message: string) => void; limits?: GoogleLimitsOptions; now?: () => number; clock?: () => number; pause?: (milliseconds: number) => Promise<void>;
+  open: Open; onDiagnostic: (message: string) => void; limits?: GoogleLimitsOptions; museUsage?: ReturnType<typeof createMuseLimits>; now?: () => number; clock?: () => number; pause?: (milliseconds: number) => Promise<void>;
 }>): GoogleAccountsPort {
   const handleKey = randomBytes(32);
   let attempt: Attempt | undefined;
@@ -269,6 +271,7 @@ export function createGoogleAccounts({ open, onDiagnostic, limits, now = Date.no
   }
 
   return {
+    ...(museUsage === undefined ? {} : { museUsage }),
     list: (signal) => run("list", signal, list),
     usage: (signal, ask = false, resetAccountIds = false) => run("usage", signal, (current) => usage(current, ask, resetAccountIds)),
     write: (request, signal) => alone(() => run(request.op, signal,

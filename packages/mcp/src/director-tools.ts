@@ -1293,7 +1293,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Read the fleet's machines",
 		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, update, how the machine's last update from the web app and its offer stand, and disk, its free space, marked low below the host's limit. ${FOR_WHOM} ` +
 			"Updated doesn't say that the machine has the host's build. No update field means there is nothing to tell. " +
-			"nodeId is given where two machines share a name.",
+			"nodeId is given where two machines share a name. " +
+			"On the host entry, webAddress is true when a public HTTPS browser origin is resolved and false when no public HTTPS browser origin is resolved. Older hosts and member entries omit it.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "machines"}, {undoable: true}, options));
 	registrar.registerTool("role_move_read", {
@@ -1326,7 +1327,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "A limit shown by a CLI is one account of a pool; this reads the whole pool. " +
 			"Returns a summary, the same as cairn usage, then the snapshot as JSON, the same as cairn usage --json: " +
 			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read; " +
-			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state. Includes reset news when available.",
+			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state. Includes both Muse Code windows or why they were not read, and reset news when available.",
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
 	registrar.registerTool("gateway_keys_read", {

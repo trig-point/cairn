@@ -20,12 +20,13 @@ import {
   type FleetHealthSnapshotMessage,
   type BalancerMachines,
   type ServerMessage,
+  type UsageGetMessage,
 } from "@cairn/contract";
 import { TRACKED_WORK_SLICE_FRAME_MAX_BYTES, TRACKED_WORK_SUMMARY_FRAME_MAX_BYTES } from "@cairn/contract/tracked-work-page";
 import WebSocket, { type RawData } from "ws";
 import { MAX_IN_FLIGHT_FRAMES_PER_SESSION } from "../input/index.ts";
 import {
-  encodeUsageSnapshot, geminiUsageSchema, LANE_MESSAGE_TYPES, MAX_USAGE_SNAPSHOT_BYTES, PROVIDER_USAGE_VERSION, withLaneSender, type GeminiUsage, type UsageSnapshot,
+  encodeUsageSnapshot, geminiUsageSchema, museUsageSchema, type MuseUsage, LANE_MESSAGE_TYPES, MAX_USAGE_SNAPSHOT_BYTES, PROVIDER_USAGE_VERSION, withLaneSender, type GeminiUsage, type UsageSnapshot,
 } from "@cairn/contract/fleet";
 import { isWebSpawnConnection, logWebSpawn, spawnLogRequestId, spawnLogTarget } from "./spawn-log.ts";
 import { serverMessageForPeer } from "./agent-state-version.ts";
@@ -98,6 +99,7 @@ export type MessageRouterOptions = Readonly<{
   readUsageSnapshot?: () => UsageSnapshot;
   /** Added to the snapshot; its failure or absence leaves the rest of the reply as it is. */
   readGeminiUsage?: (asked?: Readonly<{ limits: boolean }>) => GeminiUsage;
+  readMuseUsage?: () => MuseUsage;
   /** Override for the usage snapshot byte cap, used to verify oversized replies without dropping Gemini. */
   maxUsageSnapshotBytes?: number;
   /** Sent beside the snapshot, and left out like Gemini's part when it fails. */
@@ -531,6 +533,41 @@ export class MessageRouter {
     }
   }
 
+  private museUsage(): MuseUsage | undefined {
+    try {
+      if (this.options.readMuseUsage === undefined) return undefined;
+      const parsed = museUsageSchema.safeParse(this.options.readMuseUsage());
+      if (parsed.success) return parsed.data;
+      this.diagnostics(`usage: Muse read failed (${parsed.error.name})`);
+    } catch (error) {
+      this.diagnostics(`usage: Muse read failed (${error instanceof Error ? error.name : "unknown"})`);
+    }
+    return { status: "unavailable", reason: "failed" };
+  }
+
+  private usageSnapshot(read: UsageSnapshot, request: UsageGetMessage): ServerMessage {
+    const { requestId } = request;
+    const maxBytes = this.options.maxUsageSnapshotBytes ?? MAX_USAGE_SNAPSHOT_BYTES;
+    // Older clients reject unknown members in the encoded snapshot.
+    if (read.resetNews !== undefined && request.resetNews !== true) {
+      read = { ...read };
+      delete read.resetNews;
+    } else if (read.resetNews !== undefined && request.museResetNews !== true) {
+      read = { ...read, resetNews: { ...read.resetNews, announced: read.resetNews.announced.filter(provider => provider !== "musecode") } };
+    }
+    const base = encodeUsageSnapshot(read, maxBytes);
+    if (base === undefined) return { type: "error", code: "internal", requestId, message: "Usage snapshot unavailable" };
+    const limits = request.limits === true;
+    const gemini = this.geminiUsage(limits);
+    const withGemini = gemini === undefined ? read : { ...read, gemini };
+    const snapshot = gemini === undefined ? base : encodeUsageSnapshot(withGemini, maxBytes);
+    if (snapshot === undefined) return { type: "error", requestId, code: "reply-over-cap", message: "Usage reply too large" };
+    const muse = limits && request.museUsage === true ? this.museUsage() : undefined;
+    const withMuse = muse === undefined ? snapshot : encodeUsageSnapshot({ ...withGemini, muse }, maxBytes) ?? snapshot;
+    const balancers = this.balancerMachines();
+    return { type: "usage.snapshot", requestId, snapshot: withMuse, ...(balancers === undefined ? {} : { balancers }) };
+  }
+
   private readUsageReply(
     frame: Record<string, unknown>, requestId: string | undefined, canReply: () => boolean, allowLimits: boolean,
   ): ServerMessage {
@@ -548,27 +585,8 @@ export class MessageRouter {
       return { type: "error", code: "not-implemented", requestId, message: "Usage unavailable" };
     }
     try {
-      const maxBytes = this.options.maxUsageSnapshotBytes ?? MAX_USAGE_SNAPSHOT_BYTES;
-      const snapshotRead = canReply() ? this.options.readUsageSnapshot() : undefined;
-      // Older clients reject unknown members in the encoded snapshot.
-      let read = snapshotRead;
-      if (read?.resetNews !== undefined && request.data.resetNews !== true) {
-        read = { ...read };
-        delete read.resetNews;
-      } else if (read?.resetNews !== undefined && request.data.museResetNews !== true) {
-        read = { ...read, resetNews: { ...read.resetNews, announced: read.resetNews.announced.filter(provider => provider !== "musecode") } };
-      }
-      const base = read === undefined ? undefined : encodeUsageSnapshot(read, maxBytes);
-      if (read !== undefined && base !== undefined) {
-        const gemini = this.geminiUsage(request.data.limits === true);
-        const snapshot = gemini === undefined ? base : encodeUsageSnapshot({ ...read, gemini }, maxBytes);
-        if (snapshot === undefined) {
-          return { type: "error", requestId: request.data.requestId, code: "reply-over-cap", message: "Usage reply too large" };
-        }
-        const balancers = this.balancerMachines();
-        return { type: "usage.snapshot", requestId: request.data.requestId, snapshot,
-          ...(balancers === undefined ? {} : { balancers }) };
-      }
+      const read = canReply() ? this.options.readUsageSnapshot() : undefined;
+      if (read !== undefined) return this.usageSnapshot(read, request.data);
     } catch {
       // A failed snapshot read can carry source data in its exception.
     }

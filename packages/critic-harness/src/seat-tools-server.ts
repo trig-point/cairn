@@ -16,7 +16,7 @@ const { discovery, scratch } = payload === undefined
   ? { discovery: discoverSeatTools(root, undefined), scratch: root }
   : JSON.parse(payload) as { discovery: SeatToolDiscovery; scratch: string };
 const stopped = new AbortController();
-const dependencies = seatToolDependencies(discovery, scratch, stopped.signal, scratch, true);
+const dependencies = seatToolDependencies(discovery, scratch, stopped.signal, true);
 const runtime = dependencies.buildToolRuntime(root, false);
 const offered = seatToolList(discovery, false);
 const offeredNames = new Set(offered.map(({ function: tool }) => tool.name));
@@ -41,7 +41,7 @@ function shutdown(): void {
   closing = true;
   stopped.abort();
   runtime.close();
-  void dependencies.closeSemantic().finally(() => process.exit(0));
+  void dependencies.closeReader().finally(() => process.exit(0));
 }
 server.onclose = shutdown;
 process.stdin.once("end", shutdown);

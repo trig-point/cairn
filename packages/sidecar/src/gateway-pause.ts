@@ -2,9 +2,9 @@ import { DEFAULT_CONNECTOR_UPLINK_MAX_BUDGET_MILLISECONDS, DEFAULT_UPLINK_MAXIMU
 
 /**
  * One send to the gateway machine. No answer ends its hold, an "ok" can hide a write that still runs: a move waits up to
- * about a minute, and the gateways' stop before the copy ends whatever outlives that. `end(true)`: it never left.
+ * about a minute, and the gateways' stop before the copy ends whatever outlives that. `end(true)` confirms no work remains.
  */
-export type GatewayWrite = Readonly<{ left(): void; end(neverLeft?: true): void }>;
+export type GatewayWrite = Readonly<{ left(): void; end(confirmedEnded?: true): void }>;
 /** "unread": the host record can't be read, so it can't be said that no move is running. */
 export type GatewaysPaused = boolean | "unread";
 export type GatewayPauseState = Readonly<{ state: "none" | "waiting" | "reached"; waitingOn: string[] }>;
@@ -51,7 +51,7 @@ export class GatewayPause {
     if (paused) return undefined;
     return {
       left: () => { held.until = this.#now() + actionMilliseconds + this.#transit; },
-      end: (neverLeft) => { if (neverLeft || held.until === Infinity) this.#held.delete(held); },
+      end: (confirmedEnded) => { if (confirmedEnded || held.until === Infinity) this.#held.delete(held); },
     };
   }
 

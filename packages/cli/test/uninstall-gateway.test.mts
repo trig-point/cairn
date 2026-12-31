@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 import { registerDarwinFixtureDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { decideKeeping } from "../src/kept-gateways.ts";
+import { inspectKeptGatewayObjects } from "../src/kept-gateway-inspection.ts";
 import type { KeptWslRuntime } from "../src/uninstall-wsl-holder.ts";
 import { loadReceipt, removeRecordedWindowsHolder, type ReplayContext } from "../src/uninstall-receipt.ts";
 import { wslHolderSpec } from "../src/setup-readiness-runtime.ts";
@@ -16,11 +18,12 @@ import { createWindowsConfigWriteOperations, runScript, securePrivateDirectory }
 import { absentCorpusSyncServiceManager } from "./support/corpus-sync-service-manager.mts";
 import { NO_LAUNCHD_JOBS } from "./support/fake-launchd.mts";
 import { runInstallCommand, runUninstallCommand } from "./support/isolated-install-commands.mts";
-import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { gatewayKeyName, GATEWAY_KEY_PLACEHOLDER_PREFIX, MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_IMAGES, MODEL_GATEWAY_VOLUME_NAMES, TEAMCLAUDE_PLACEHOLDER_ACCOUNT } from "@cairn/contract/fleet";
+import { CAIRN_CREATED_LABEL, GATEWAY_MOVE_LABEL, previousGatewayName } from "../src/model-gateway-record.ts";
 import type { InstallRecord } from "../src/install-shared-types.ts";
 import { createLoggedDockerAdapter } from "../src/setup-command-runner.ts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
-import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
+import { CODEX_LB_IMAGE, createModelGatewayDockerAdapter, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.ts";
 import { BALANCER_SIGN_OUT, discoverGateway, previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
@@ -746,7 +749,7 @@ async function wslKeepFixture(fixture: Fixture, failure?: WslFailure, contextSha
     running = false;
     savedDefinition = definitions.map(({ path, text }) => ({ path, text: text.replace("Task/Settings/Enabled=dHJ1ZQ==", "Task/Settings/Enabled=ZmFsc2U=") }));
   };
-  return { definitions, distro, socket, events, folder, name, replay, setProblem, disableTask, oldExists: () => oldExists, neutralExists: () => exists };
+  return { definitions, distro, socket, events, folder, name, replay, runtime, setProblem, disableTask, oldExists: () => oldExists, neutralExists: () => exists };
 }
 
 void test("WSL uninstall confirms the new holder before removing the old task and saves its definition and removal commands", async () => sandbox(async (fixture) => {
@@ -935,7 +938,7 @@ void test("a config that can't be read is named instead of a Docker that is gone
 }));
 
 void test("an install refuses while gateways are kept", async () => scratchHome(async ({ home, environment }) => {
-  await mkdir(join(home, ".kept-model-gateways"));
+  await mkdir(join(home, ".kept-model-gateways"), { mode: 0o700 });
   const result = await runInstallCommand({ role: "host", nodeId: "host" } as never, { environment, platform: "darwin" } as never);
   assert.equal(result.status, "refused", JSON.stringify(result));
   assert.match(JSON.stringify(result), /holds kept model gateways/u);
@@ -960,5 +963,153 @@ void test("on Windows, the kept folder is written and read back with the real ca
   assert.ok(output.some((line) => line.startsWith("  Model gateways kept by an earlier uninstall.")), output.join("\n"));
   assert.deepEqual([host.containers.size, host.volumes.size], [1, 1]);
 }));
+
+const keptReading = {
+  name: "teamclaude", id: "a".repeat(64), image: TEAMCLAUDE_IMAGE, imageId: `sha256:${"b".repeat(64)}`,
+  volume: "teamclaude-data", ports: [3456], created: false, running: true, restart: "always",
+};
+const FIXTURE_CA = "fixture CA";
+const fixtureCa = { name: "teamclaude-ca.pem", sha256: createHash("sha256").update(FIXTURE_CA).digest("hex") };
+
+void test("install checks kept container identity even when Cairn did not create it", async () => scratchHome(async ({ home, environment }) => {
+  const folder = join(home, ".kept-model-gateways");
+  await mkdir(folder, { mode: 0o700 });
+  const file = join(folder, "kept.json");
+  const fixture = { version: 1, kinds: ["claude"], containers: [keptReading], volumes: [{ name: keptReading.volume, created: false }],
+    files: [fixtureCa], receiptImages: [] };
+  await put(join(folder, fixtureCa.name), FIXTURE_CA);
+  await put(file, JSON.stringify(fixture));
+  const mount = { Type: "volume", Name: keptReading.volume };
+  const container = { id: keptReading.id, imageId: keptReading.imageId, running: true, mounts: [mount], label: "1" };
+  const helper = { ...container, id: "d".repeat(64), running: false };
+  const codex = { ...keptReading, name: "codex-lb", image: CODEX_LB_IMAGE, id: "e".repeat(64), volume: "codex-lb-data" };
+  const codexReading = { ...container, id: codex.id, mounts: [{ ...mount, Name: codex.volume }] };
+  let endpoint = MOVED_HOST;
+  let listed = "";
+  let inspectExit = 0;
+  const calls: (readonly string[])[] = [];
+  const docker = createModelGatewayDockerAdapter("win32", (program, request) => {
+    assert.equal(program, "docker");
+    if (request[0] === "context") return Promise.resolve({ exitCode: 0, stdout: JSON.stringify({ Endpoints: { docker: { Host: endpoint } } }) });
+    assert.deepEqual(request.slice(0, 2), ["--host", "unix:///run/docker-fixture"]);
+    const args = request.slice(2);
+    calls.push(args);
+    if (args[0] === "info") return Promise.resolve({ exitCode: 0, stdout: "28.0.0" });
+    if (args[0] === "container" && args[1] === "inspect") return Promise.resolve({ exitCode: inspectExit,
+      stdout: JSON.stringify(args.at(-1) === codex.name ? codexReading : args.at(-1) === "teamclaude-login" ? helper : container) });
+    if (args[0] === "container" && args[1] === "ls") return Promise.resolve({ exitCode: 0, stdout: listed });
+    if (args[0] === "volume" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: "1" });
+    return Promise.resolve({ exitCode: 1, stdout: "" });
+  });
+  const check = async (given = environment) => {
+    const outcome = await runInstallCommand({ role: "host", nodeId: "host", overwrite: false }, { environment: given, platform: "darwin", docker } as never);
+    assert.equal(outcome.status, "refused");
+    return outcome.reason;
+  };
+  assert.match(await check({ ...environment, DOCKER_HOST: MOVED_HOST }), /Select a local Docker engine/u);
+  assert.equal(calls.length, 0);
+  assert.match(await check(), /Docker endpoint is not confirmed local/u);
+  assert.equal(calls.length, 0);
+  endpoint = "unix:///run/docker-fixture";
+  await writeFile(file, JSON.stringify({ ...fixture, containers: [...fixture.containers, codex],
+    volumes: [...fixture.volumes, { name: codex.volume, created: false }] }));
+  assert.match(await check(), /holds kept model gateways/u);
+  await writeFile(file, JSON.stringify({ ...fixture, containers: [keptReading, { ...keptReading, name: "teamclaude-login", id: helper.id }] }));
+  assert.match(await check(), /holds kept model gateways/u);
+  helper.id = "e".repeat(64);
+  assert.match(await check(), /teamclaude-login changed container ID/u);
+  await writeFile(file, JSON.stringify(fixture));
+  for (const [change, message] of [
+    [{ id: "c".repeat(64) }, /changed container ID/u],
+    [{ imageId: `sha256:${"c".repeat(64)}` }, /changed image ID/u],
+    [{ mounts: [{ ...mount, Type: "bind" }] }, /changed volume/u],
+    [{ running: false }, /Run: docker start 'teamclaude'/u],
+  ] as const) {
+    Object.assign(container, { id: keptReading.id, imageId: keptReading.imageId, mounts: [mount], running: true }, change);
+    assert.match(await check(), message);
+  }
+  inspectExit = 1;
+  assert.match(await check(), /teamclaude is missing/u);
+  listed = keptReading.name;
+  assert.match(await check(), /Docker could not verify teamclaude/u);
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(([resource, action]) => resource === "info" || (resource === "container" || resource === "volume") && (action === "inspect" || action === "ls")));
+}));
+
+void test("install fails closed for kept SSH Docker and externally owned Gemini", async () => scratchHome(async ({ home, environment }) => {
+  const folder = join(home, ".kept-model-gateways");
+  await mkdir(folder, { mode: 0o700 });
+  const file = join(folder, "kept.json");
+  const endpoint = MOVED_HOST;
+  const check = async () => {
+    const outcome = await runInstallCommand({ role: "host", nodeId: "host", overwrite: false }, { environment, platform: "darwin", docker: {
+      ...ABSENT_DOCKER, run: () => assert.fail("Docker must not run for an unsupported takeover"),
+    } } as never);
+    assert.equal(outcome.status, "refused");
+    return outcome.reason;
+  };
+  const manifest = { version: 1, kinds: ["claude"], containers: [keptReading], volumes: [{ name: keptReading.volume, created: false }],
+    files: [fixtureCa], receiptImages: [] };
+  await put(join(folder, fixtureCa.name), FIXTURE_CA);
+  await put(file, JSON.stringify({ ...manifest, dockerHost: endpoint }));
+  assert.equal(await check(), `Nothing changed. Takeover cannot verify old machine keys at ${endpoint}.`);
+  await writeFile(file, JSON.stringify({ ...manifest, kinds: ["gemini"],
+    containers: [{ ...keptReading, name: "cliproxyapi", volume: "cliproxyapi-data", image: MODEL_GATEWAY_IMAGES.gemini.reference }],
+    volumes: [{ name: "cliproxyapi-data", created: false }] }));
+  assert.equal(await check(), "Nothing changed. Takeover cannot verify old machine keys for the externally owned Gemini container cliproxyapi.");
+}));
+
+void test("kept WSL inspection uses the saved distribution and socket", async () => sandbox(async fixture => {
+  const { runtime, distro, socket, folder, name, definitions, replay, setProblem } = await wslKeepFixture(fixture);
+  await replay();
+  const expected = ["--distribution", distro, "--exec", "env", "-u", "DOCKER_HOST", "-u", "DOCKER_CONTEXT", "docker", "--host", socket];
+  const calls: string[] = [];
+  const check = () => inspectKeptGatewayObjects({ version: 1, kinds: ["claude"], containers: [keptReading],
+    volumes: [{ name: keptReading.volume, created: false }], files: [fixtureCa], receiptImages: [],
+    wslHolder: { name: name as "kept-model-gateways-wsl", distribution: distro, socket, definitions },
+  }, "win32", ABSENT_DOCKER, {}, folder, (program, args) => {
+    assert.equal(program, "wsl.exe");
+    assert.deepEqual(args.slice(0, expected.length), expected);
+    const [resource, action] = args.slice(expected.length);
+    calls.push(`${resource} ${action}`);
+    const stdout = resource === "info" ? "28.0.0" : resource === "volume" ? "1" : JSON.stringify({
+      ...keptReading, mounts: [{ Type: "volume", Name: keptReading.volume }], label: "1",
+    });
+    return Promise.resolve({ exitCode: 0, stdout });
+  }, runtime);
+  setProblem("confirm");
+  assert.equal((await check()).kind, "refused");
+  assert.deepEqual(calls, []);
+  setProblem("linux");
+  assert.equal((await check()).kind, "refused");
+  assert.deepEqual(calls, []);
+  setProblem();
+  assert.equal((await check()).kind, "verified");
+  assert.deepEqual(calls, ["info --format", "container inspect", "volume inspect"]);
+}));
+
+void test("kept gateways use permanent names across the product rename", async () => {
+  assert.deepEqual(MODEL_GATEWAY_CONTAINER_NAMES, { claude: "teamclaude", codex: "codex-lb", gemini: "cliproxyapi" });
+  assert.deepEqual(MODEL_GATEWAY_VOLUME_NAMES, { claude: "teamclaude-data", codex: "codex-lb-data", gemini: "cliproxyapi-data" });
+  assert.deepEqual([...Object.values(MODEL_GATEWAY_CONTAINER_NAMES), ...Object.values(MODEL_GATEWAY_VOLUME_NAMES)].map(previousGatewayName),
+    ["teamclaude-previous", "codex-lb-previous", "cliproxyapi-previous", "teamclaude-data-previous", "codex-lb-data-previous", "cliproxyapi-data-previous"]);
+  assert.equal(CAIRN_CREATED_LABEL, "cairn.created=1");
+  assert.equal(GATEWAY_MOVE_LABEL, "cairn.move");
+  assert.equal(gatewayKeyName("node", "ab".repeat(32)), "cairn-node-abababababab");
+  assert.equal(GATEWAY_KEY_PLACEHOLDER_PREFIX, "cairn--placeholder-");
+  assert.equal(TEAMCLAUDE_PLACEHOLDER_ACCOUNT, "cairn-placeholder");
+  const sources = [
+    ["../src/model-gateway-install.ts", 'name: `${teamClaude.name}-login`'],
+    ["../src/kept-gateways.ts", '".kept-model-gateways"'],
+    ["../src/uninstall-wsl-holder.ts", '"kept-model-gateways-wsl"'],
+    ["../src/codex-lb-logins.ts", 'username: "cairn-settings"'],
+    ["../../host-service/src/cliproxy-record.ts", 'index .Config.Labels "cairn.created"'],
+    ["../../host-service/src/cliproxy-endpoints.ts", 'name: "cairn-auto-guard"'],
+    ["../../connector/src/model-gateway/client-key.ts", 'prefix: "cairn-gw-"'],
+    ["../../connector/src/model-gateway/scripts/teamclaude-keys.ts", '"cairn-placeholder-"'],
+    ["../../connector/src/uplink/teamclaude-usage.ts", '`cairn-placeholder-${'],
+  ] as const;
+  for (const [path, literal] of sources) assert.ok((await readFile(new URL(path, import.meta.url), "utf8")).includes(literal), path);
+});
 
 await finishTests();

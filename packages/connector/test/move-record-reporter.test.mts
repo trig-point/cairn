@@ -87,3 +87,20 @@ void test("a member reports a named install, a clear machine, and an unreadable 
   await mkdir(path);
   assert.match(((await member.answer({ question: 3, save: null })).installing as { failed: string }).failed, /lock/u);
 });
+
+void test("a remote open respects the install lock and cannot reopen a local rollback", async (context) => {
+  const { environment, member } = await machine(context);
+  const open = { role: "gateways", number: 2, machine: "new", previousMachine: "old", outcome: "open",
+    how: "button", by: "operator", at: "2026-12-29T12:00:00Z" } as const;
+  const backed = { ...open, outcome: "went-back" } as const;
+  const held = await tryTakeRunLock(resolveInstallLockPath(environment), "cairn model-gateway update");
+  assert.equal(held.kind, "held");
+  try {
+    assert.match((await member.answer({ question: 1, save: open, entries: [open] })).failed ?? "", /update is running/u);
+    assert.deepEqual(await readRecordEntries(environment), []);
+    assert.deepEqual(await member.answer({ question: 2, save: open, entries: [backed] }), { question: 2, entries: [backed] });
+    assert.match((await member.answer({ question: 3, save: open, entries: [open] })).failed ?? "", /update is running/u);
+  } finally { held.lock.release(); }
+  assert.match((await member.answer({ question: 4, save: open, entries: [open] })).failed ?? "", /went-back/u);
+  assert.deepEqual(await readRecordEntries(environment), [backed]);
+});

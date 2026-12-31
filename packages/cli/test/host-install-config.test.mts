@@ -60,7 +60,7 @@ async function setupPlan(context: TestContext, docker: ModelGatewayDockerAdapter
   };
   const plan = (webhookHostname?: string, installOnly = false, gatewayClaudePort?: number) => planRequest(request(webhookHostname, installOnly, gatewayClaudePort));
   const save = async (planned: NonNullable<Awaited<ReturnType<typeof plan>>["planned"]>, config: object = planned.config) => {
-    await mkdir(dirname(paths.configPath), { recursive: true });
+    await mkdir(dirname(paths.configPath), { recursive: true, mode: 0o700 });
     await mkdir(dirname(paths.publisherConfigPath), { recursive: true });
     await writeFile(paths.configPath, `${JSON.stringify(config, null, 2)}\n`);
     await writeFile(paths.publisherConfigPath, planned.publisherText);

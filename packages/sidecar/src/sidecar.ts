@@ -76,7 +76,8 @@ import { openLocalSignIns, type LocalSignIn, type LocalSignInOptions, type Local
 import { personCheckEnabled, requirePersonForCaller, servePersonCheck, webPersonCaller, type PersonWriteCheck } from "./person-check-http.ts";
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
 import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
-import { APP_PATH, APP_SETTINGS_PATH, appError, appHeaders, parseRequestTarget, type MountAppSurface } from "./app-surface/request.ts";
+import { APP_PATH, APP_SETTINGS_PATH, appError, appHeaders, isConversationPath, parseRequestTarget, type MountAppSurface } from "./app-surface/request.ts";
+import { createAppListener } from "./app-surface/app-listener.ts";
 import { APP_KEY_PREFIX } from "@cairn/contract/app-surface";
 
 export const SIDECAR_VERSION = "0.1.0";
@@ -100,6 +101,7 @@ export type SidecarAddress = Readonly<{
 
 export type SidecarHandle = Readonly<{
   address: SidecarAddress;
+  appAddress?: SidecarAddress | undefined;
   close(): Promise<void>;
 }>;
 
@@ -187,6 +189,10 @@ export async function startSidecar(
   options: StartSidecarOptions = {},
 ): Promise<SidecarHandle> {
   const validatedConfig = validateConfig(config);
+  const appTls = await createAppListener(validatedConfig.appListener, options.appSurface !== undefined, (request, response, target) => {
+    if (appSurface === undefined || (request.method !== "OPTIONS" && options.readUpdateHold?.() !== undefined)) return appError(response, "not_found");
+    appSurface.appTls(request, response, target);
+  });
   const configuredToken =
     !validatedConfig.authToken.isConfigured()
       ? undefined
@@ -323,8 +329,8 @@ export async function startSidecar(
     const { path } = target;
     const hold = options.readUpdateHold?.();
     if (path === APP_PATH || path.startsWith(`${APP_PATH}/`)) {
-      if (appSurface !== undefined && hold === undefined) return appSurface.app(request, response, target);
-      return appError(response, request.method === "OPTIONS" ? "method_not_allowed" : "not_found");
+      if (appSurface !== undefined && (hold === undefined || request.method === "OPTIONS")) return appSurface.app(request, response, target);
+      return appError(response, request.method === "OPTIONS" && !isConversationPath(path) ? "method_not_allowed" : "not_found");
     }
     if (hold !== undefined) return serveHeld(hold);
     function serveHeld(hold: { unreadableReason?: string }) {
@@ -370,22 +376,48 @@ export async function startSidecar(
   await reportSignInOff(local.host, options.localSignIns);
 
   let closePromise: Promise<void> | undefined;
+  const appAddress = await bindAppListener(appTls, close);
+
+  function close(): Promise<void> {
+    closing = true;
+    closePromise ??= (async () => {
+      const operatorClosed = async () => {
+        await local.host?.pending();
+        const results = await Promise.allSettled([closeServers(server, webSocketServer, local.host?.second()), localSignIns?.close()]);
+        const failure = results.find(result => result.status === "rejected");
+        if (failure !== undefined) throw failure.reason;
+      };
+      const results = await Promise.allSettled([appTls?.close(), operatorClosed()]);
+      const errors = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, "Sidecar listeners failed to close");
+    })();
+    return closePromise;
+  }
   return {
     address: {
       host: boundAddress.address,
       port: boundAddress.port,
     },
-    close(): Promise<void> {
-      closing = true;
-      closePromise ??= localSignIns === undefined ? closeServers(server, webSocketServer)
-        : (async () => {
-          await local.host?.pending();
-          const servers = closeServers(server, webSocketServer, local.host?.second());
-          await Promise.all([servers, localSignIns.close()]);
-        })();
-      return closePromise;
-    },
+    appAddress,
+    close,
   };
+}
+
+async function bindAppListener(listener: Awaited<ReturnType<typeof createAppListener>>, rollback: () => Promise<void>) {
+  if (listener === undefined) return undefined;
+  const { server, port, bindHost } = listener;
+  server.on("upgrade", (_request, socket) => rejectUpgrade(socket, 404, "Not found"));
+  try {
+    await listen(server, port, bindHost);
+    const address = server.address();
+    if (address === null || typeof address === "string") throw new Error("App listener did not bind to a TCP address");
+    return { host: address.address, port: address.port };
+  } catch (error) {
+    try { await rollback(); }
+    catch (closeError) { throw new AggregateError([error, closeError], "App listener startup and rollback failed", { cause: closeError }); }
+    throw error;
+  }
 }
 
 export type BrowserSocketOptions = Readonly<{
@@ -538,6 +570,7 @@ function validateConfig(config: SidecarConfig): SidecarConfig {
         : config.authToken.reveal(),
     ...(config.access === undefined ? {} : { access: config.access }),
     ...(config.appAccess === undefined ? {} : { appAccess: config.appAccess }),
+    ...(config.appListener === undefined ? {} : { appListener: config.appListener }),
     ...(config.webBuildDirectory === undefined ? {} : { webBuildDirectory: config.webBuildDirectory }),
   };
   const validationResult = configSchema.shape.sidecar.safeParse(rawConfig);
@@ -895,13 +928,15 @@ function rejectUpgrade(socket: Duplex, statusCode: number, message: string): voi
     : statusCode === 503 ? "Service Unavailable" : "Not Found";
   const payload = JSON.stringify({ error: message });
   const headers = Object.entries(appHeaders).map(([name, value]) => `${name}: ${value}\r\n`).join("");
+  socket.on("error", () => socket.destroy());
   socket.end(
     `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: application/json\r\n${headers}Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
+    () => socket.destroy(),
   );
 }
 
 async function listen(
-  server: ReturnType<typeof createServer>,
+  server: Server | import("node:https").Server,
   port: number,
   host: string,
 ): Promise<void> {

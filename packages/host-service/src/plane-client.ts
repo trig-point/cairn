@@ -264,7 +264,8 @@ async function askUsageOnce(
   });
   const combined = AbortSignal.any([signal, questionAbort.signal]);
   try {
-    plane.send({ type: "usage.get", requestId, version: PROVIDER_USAGE_VERSION, resetNews: true, museResetNews: true, ...(limits ? { limits: true } : {}) });
+    plane.send({ type: "usage.get", requestId, version: PROVIDER_USAGE_VERSION, resetNews: true, museResetNews: true,
+      ...(limits ? { limits: true, museUsage: true } : {}) });
     const reply = await plane.waitFor(
       message => "requestId" in message && message.requestId === requestId ? message : undefined,
       combined,
@@ -297,9 +298,13 @@ function usagePollPause(started: number, intervalMs: number, until: number, afte
   return pause >= left ? undefined : pause;
 }
 
+function limitsReading(snapshot: UsageSnapshot): boolean {
+  return isGeminiLimitsReading(snapshot.gemini) || (snapshot.muse?.status === "unavailable" && snapshot.muse.reason === "reading");
+}
+
 /**
  * Reads account usage over one open plane connection. With `limits: true`, asks up to once a second
- * (5 s per question, 20 s total) until Gemini limits settle, returning the last good snapshot.
+ * (5 s per question, 20 s total) until Gemini and Muse limits settle, returning the last good snapshot.
  */
 export async function readPlaneUsageOnConnection(
   plane: PlaneConnection, signal: AbortSignal, options: UsageReadOptions = {},
@@ -319,7 +324,7 @@ export async function readPlaneUsageOnConnection(
     const outcome = await askUsageOnce(plane, true, signal, Math.min(questionMs, until - started));
     if (outcome.ok) {
       lastGood = outcome.snapshot;
-      if (!isGeminiLimitsReading(outcome.snapshot.gemini)) return outcome;
+      if (!limitsReading(outcome.snapshot)) return outcome;
     } else {
       lastFailure = outcome;
       // Only a per-question timeout on an open connection retries; refusals and closes settle at once.

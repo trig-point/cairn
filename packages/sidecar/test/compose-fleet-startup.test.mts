@@ -26,6 +26,7 @@ import { SecretValue } from "@cairn/contract/config";
 import { GITHUB_WEB_ORIGIN } from "@cairn/contract/config-values";
 import { TrackedWorkStore, trackedWorkStorePath } from "../src/tracked-work-store.ts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, openLocalPage, VALID_TOKEN, localPageCredentials } from "./helpers.mts";
+import { DIRECTOR_INBOX_SUFFIX } from "@cairn/contract/host-state-list";
 import { HOST_MOVE_FILE_NAME } from "@cairn/contract/host-move";
 import { MOVE_VIEW_API_PATH } from "@cairn/contract/host-move-view";
 import { roleFaultSender } from "@cairn/connector";
@@ -318,6 +319,22 @@ for (const [label, crews] of [["absent", undefined], ["empty", []]] as const) {
     });
   });
 }
+
+void test("host startup verifies the inbox before any message arrives", async () => {
+  await withFleetWorld(async world => {
+    const config = fleetConfig({ uplinkPort: 0, statePath: world.statePath, machines: [],
+      daemonSocketUrl: world.daemonSocketUrl, withConnector: false, withFleetUplink: true });
+    const path = world.statePath + DIRECTOR_INBOX_SUFFIX;
+    const composed = await composeSidecar(world, config);
+    try { assert.equal((await readFile(path)).subarray(0, 15).toString(), "SQLite format 3"); } finally { await composed.close(); }
+    await writeFile(path, "not a database");
+    const restarted = await composeSidecar(world, config, { onDiagnostic: error => world.diagnostics.push(error) });
+    try {
+      assert.ok(world.diagnostics.some(error => /not a database/u.test(String(error))));
+      assert.equal(await readFile(path, "utf8"), "not a database");
+    } finally { await restarted.close(); }
+  });
+});
 
 async function settle(milliseconds: number): Promise<void> {
   await new Promise((resolveSettle) => setTimeout(resolveSettle, milliseconds));
@@ -708,13 +725,16 @@ void test("the lane turn checkpoint sits beside the fleet state, and a machine r
     });
     await first.close();
     const path = `${world.statePath}.turn-completions.sqlite`;
-    const seed = new TurnCheckpointStore({ path });
-    const agent = { key: JSON.stringify(["session", "session-lane"]), completionSeq: 10, stateSeq: 11, sawWorking: true };
-    // machine-c was never in the fleet, like a machine whose delete failed before the sidecar restarted.
-    for (const nodeId of [world.rowA.nodeId, world.rowB.nodeId, "machine-c"]) {
-      assert.equal(seed.write([{ nodeId, machine: { mode: "sequence", highWater: 11, lastSeenMs: Date.now() }, upserts: [agent], deletes: [], replace: false }]), "written");
-    }
-    seed.close();
+    const seed = new TurnCheckpointStore({ path, onDiagnostic: (message, error) => world.diagnostics.push(`${message}: ${String(error)}`) });
+    const completionIdentity = { generation: 0, sequence: 10 };
+    const agent = { key: JSON.stringify(["session", "session-lane"]), completionSeq: 10, stateSeq: 11, sawWorking: true, completionIdentity };
+    const machine = { mode: "sequence", highWater: 11, lastSeenMs: Date.now(), generation: completionIdentity.generation } as const;
+    try {
+      // machine-c was never in the fleet, like a machine whose delete failed before the sidecar restarted.
+      for (const nodeId of [world.rowA.nodeId, world.rowB.nodeId, "machine-c"]) {
+        assert.equal(seed.write([{ nodeId, machine, upserts: [agent], deletes: [], replace: false }]), "written", world.diagnostics.join("\n"));
+      }
+    } finally { seed.close(); }
 
     const afterRemovalWhileDown = await composeSidecar(world, world.configWith([world.rowA]), {
       onDiagnostic: (message) => world.diagnostics.push(message),

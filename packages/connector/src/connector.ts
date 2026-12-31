@@ -2434,9 +2434,9 @@ export class FleetConnector {
     return { ...(legacy === undefined ? {} : { launchModels: legacy }), ...(codexModelEfforts === undefined ? {} : { codexModelEfforts }) };
   }
 
-  private advertisedGeminiHello(control: boolean): { geminiKind?: true } {
+  private advertisedGeminiHello(control: boolean): Pick<ConnectorHelloFrame, "geminiKind" | "museUsage"> {
     if (!control) return {};
-    return { geminiKind: true };
+    return { geminiKind: true, ...(this.options.providerAccounts?.gemini?.museUsage === undefined ? {} : { museUsage: true }) };
   }
 
   private managedStartHello(control: boolean, supported: boolean) {

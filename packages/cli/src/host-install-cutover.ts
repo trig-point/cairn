@@ -66,8 +66,7 @@ export async function rollbackHostCutover(paths: HostPaths, operations: ConfigWr
   record.tunnelDigest = saved.tunnelDigest;
   await writeInstallRecord(paths.recordPath, record, operations);
   await restoreConfig();
-  await restartPlane(local, saved.config, record);
-  await unlink(path);
+  await restartPlane(local, saved.config, record).then(() => unlink(path));
 }
 export const restoreCutoverConfig = async (path: string, prior: string, published: string, operations: ConfigWriteOperations | undefined): Promise<void> =>
   (await checkFile(path, prior, digest(published), operations))();

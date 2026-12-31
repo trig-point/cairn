@@ -84,7 +84,7 @@ export function setupGatewayTools(context: SetupDockerContext, signal: AbortSign
       const result = await adapter.run(args, mode, inner === undefined ? signal : AbortSignal.any([signal, inner]));
       signal.throwIfAborted();
       return result;
-    }, runCleanup: (args, mode, inner) => (adapter.runCleanup ?? adapter.run)(args, mode, inner), ...(adapter.runWithInput === undefined ? {} : { runWithInput: (args, input, inner, output) => adapter.runWithInput!(args, input, inner === undefined ? signal : AbortSignal.any([signal, inner]), output) }) },
+    }, runCleanup: (args, mode, inner) => (adapter.runCleanup ?? adapter.run)(args, mode, inner), ...(adapter.runWithInput === undefined ? {} : { runWithInput: (args, input, inner, output, mode) => adapter.runWithInput!(args, input, inner === undefined ? signal : AbortSignal.any([signal, inner]), output, mode) }) },
   };
 }
 

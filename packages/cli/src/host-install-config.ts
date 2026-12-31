@@ -648,7 +648,7 @@ function applyWebhookHostname(config: CairnConfigInput, request: HostInstallRequ
 }
 
 export const checkCutoverDirectories = (paths: HostPaths, problems: string[], platform: NodeJS.Platform, localToWeb = true) =>
-  localToWeb && platform !== "win32" ? checkSecretDirectories(paths, problems, true) : Promise.resolve();
+  localToWeb && platform !== "win32" && process.platform !== "win32" ? checkSecretDirectories(paths, problems, true) : Promise.resolve();
 export async function checkSecretDirectories(paths: HostPaths, problems: string[], includeConfig = false): Promise<void> {
   for (const path of [paths.cairnState, dirname(paths.credentialPath), dirname(paths.keyPath), ...(includeConfig ? [dirname(paths.configPath)] : [])]) {
     try {

@@ -31,6 +31,7 @@ import { SpawnRelay } from "./spawn-relay.ts";
 import { fleetMachines } from "./spawn-relay-fleet.ts";
 import { HostUpdateNotice } from "./host-update-notice.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type AgentConfigHead, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
+import { createMuseUsage } from "./connector-uplink/muse-usage.ts";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
 import { createGatewayAccountRefusal, createGatewayStartRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
@@ -234,7 +235,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, hiddenPanes, mayStillType } from "./agent-message.ts";
+import { agentMessageDisposition, hiddenPanes, mayStillType, routeHeldMessage } from "./agent-message.ts";
 import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
@@ -2255,18 +2256,29 @@ async function composeStartedSidecar(
     reports: reportPrompts,
     diagnostics,
   });
-  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => agentMessageMachines(),
+  const inboxAttempts = new ReportAttemptSource(diagnostics);
+  const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
+    path: statePath + DIRECTOR_INBOX_SUFFIX,
+    hosted: configuredUplink !== undefined, feed: consumer,
+    identities: senderIdentity, asks: { readDirectorDesignation: () => asks.readDirectorDesignation(),
+      postInboxAsk: (...args) => asks.postInboxAsk(...args) }, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
+    attempts: inboxAttempts, onError: error => diagnostics(error),
+  });
+  void afterOpen(() => { inbox.open(); });
+  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+    savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
-  const agentMessageMachines = () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)];
+  const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts };
+  const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    routeHeld: message => routeHeldMessage(messageRouting, message),
     mayWrite: (message, target) => mayStillType(messageFleet, message, target),
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId), diagnostics,
     machines: agentMessageMachines, afterOpen: defer,
   });
-  const inboxAttempts = new ReportAttemptSource(diagnostics);
   // A message between agents counts as its lane's report, however the host delivers it.
   const { messageSources, messageWaiting } = laneMessages(agentMessages, inboxAttempts);
   void afterOpen(() => { laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources, reservations, leases, input: inputHandler, port: killPort,
@@ -2413,12 +2425,6 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { askRuns.resume(); updates.resume(); });
   const receiptChecks = { database: asks.openDatabase, identities: senderIdentity, onError: (error: unknown) => diagnostics(error) };
-  const inbox = directorInboxDisposition({
-    path: statePath + DIRECTOR_INBOX_SUFFIX,
-    hosted: configuredUplink !== undefined, feed: consumer,
-    identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
-    attempts: inboxAttempts, onError: error => diagnostics(error),
-  });
   const geminiUsageAction = "balancer.accounts";
   const dispatchGeminiUsage: Parameters<typeof createGeminiUsage>[0]["dispatch"] = async (request) => {
     const gatewayNodeId = config.modelRelay!.gatewayNodeId;
@@ -2445,6 +2451,36 @@ async function composeStartedSidecar(
     },
     dispatch: dispatchGeminiUsage,
   });
+  const readMuseUsage = createMuseUsage(
+    () => {
+      const relay = config.modelRelay;
+      return relay?.balancers.includes("gemini") === true && uplink?.supportsMuseUsage(relay.gatewayNodeId) === true
+        ? relay.gatewayNodeId : undefined;
+    },
+    async (nodeId, request, budgetMs) => {
+      const deadline = Deadline.after(budgetMs, monotonicNowMs);
+      const held = await gatewayPause.begin("muse-usage", budgetMs);
+      if (held === undefined) return { status: "unavailable", reason: "moving" };
+      let ended: true | undefined;
+      try {
+        if (uplink?.supportsMuseUsage(nodeId) !== true) return { status: "unavailable", reason: "not-in-gateway" };
+        const outcome = machineAuthority.dispatch(
+          nodeId,
+          { sessionKey: { nodeId, sessionId: "muse-usage" }, ownerId: "sidecar-muse-usage", epoch: 0 },
+          geminiUsageAction, request, { deadline, mutation: false, onSent: held.left },
+        );
+        if (outcome.kind === "refused") return { status: "unavailable", reason: "unreachable" };
+        const { settlement } = await outcome.settled;
+        if (settlement.cause === "reply" && settlement.outcome === "ok") ended = true;
+        if (settlement.outcome === "ok") return settlement.result;
+        diagnostics(`muse usage: action ${settlement.outcome} (${settlement.cause})`);
+        return { status: "muse-usage", muse: { status: "unavailable", reason: "failed" } };
+      } finally {
+        held.end(ended);
+      }
+    },
+    diagnostics,
+  );
   const resetNews = new ResetNews({
     ...options.resetNewsIO,
     path: `${statePath}${RESET_NEWS_SUFFIX}`,
@@ -2600,7 +2636,7 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
-      "agent.message.request": agentMessageDisposition({ ...messageFleet, messages: agentMessages, inbox, diagnostics }),
+      "agent.message.request": agentMessageDisposition({ ...messageRouting, messages: agentMessages }),
       "agent.compact.request": agentCompactDisposition(compactPresses),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
@@ -2690,7 +2726,8 @@ async function composeStartedSidecar(
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
             : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: paidRecord! } : { paidKey }) }]),
-        machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build, readDisks()),
+        machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build, readDisks(),
+          { nodeId: hostNodeId, webAddress: publicPageOrigin !== undefined }),
         diagnostics, fleet: readLanes,
         board: { sessions: sessionTickets, fleet: readLanes },
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
@@ -2712,6 +2749,7 @@ async function composeStartedSidecar(
     readUsageSnapshot,
     readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
     readGeminiUsage,
+    readMuseUsage,
     readFleetHealth: createFleetHealthReader({
       hostNodeId,
       corpusNodeId: config.corpus.canonicalNodeId,
@@ -2803,13 +2841,26 @@ async function composeStartedSidecar(
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
   let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
-  const loadStore = () => appStore ??= openAppSurfaceStore(statePath);
+  const loadStore = () => appStore ??= openAppSurfaceStore(statePath).catch((error: unknown) => {
+    appStore = undefined;
+    throw error;
+  });
+  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
+  async function openAppAgentRelay() {
+    if (uplink === undefined || shuttingDown) return undefined;
+    return appAgent ??= loadStore()
+      .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
+      .catch(error => { appAgent = undefined; throw error; });
+  }
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
       appSurface: mountAppSurface({
         loadStore, canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
         readCorpusSection: uplink?.readCorpusSection.bind(uplink),
+        ...(uplink === undefined ? {} : { conversations: { openRelay: openAppAgentRelay, workerNodeId: hostNodeId,
+          checkWorker: nodeId => { uplink.appAgentRoute(nodeId, "app-agent.turn.start", config.input.deliveryTimeoutMilliseconds); },
+          stopping: holdStopping.signal } }),
       }),
       localSignIns: {
         path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME),
@@ -2980,15 +3031,10 @@ async function composeStartedSidecar(
   }, error => { if (!holdStopping.signal.aborted) throw error; });
   void opened.catch(diagnostics);
   let closePromise: Promise<void> | undefined;
-  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   return {
     address: sidecar.address,
-    async openAppAgentRelay() {
-      if (uplink === undefined || shuttingDown) return undefined;
-      return appAgent ??= loadStore()
-        .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
-        .catch(error => { appAgent = undefined; throw error; });
-    },
+    appAddress: sidecar.appAddress,
+    openAppAgentRelay,
     connectorUplink: uplink,
     bulkMoves,
     pendingJoins,

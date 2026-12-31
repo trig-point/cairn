@@ -193,7 +193,8 @@ async function readCheckedRecord(path: string, text: string): Promise<InstallRec
 }
 
 /** Nothing unfinished moves along, so it has to be finished on this machine first. */
-export function needFinished({ modelGateway }: InstallRecord, balancers: readonly ModelBalancerId[]): void {
+export function needFinished({ modelGateway, keptGatewayRestore }: InstallRecord, balancers: readonly ModelBalancerId[]): void {
+  need(keptGatewayRestore?.phase !== "pending", "Finish the pending gateway takeover before moving gateways.");
   const unfinished = modelGateway?.unfinished ?? [], missing = Object.keys(modelGateway?.missingImages ?? {});
   need(unfinished.length === 0, `The sign-in or setup of ${unfinished.join(", ")} is not finished. Run: ${GATEWAY_LOGIN_COMMAND}`);
   need(missing.length === 0, `A gateway container is missing: ${missing.join(", ")}. Run cairn install on this machine first.`);
@@ -213,6 +214,7 @@ function leaveGateway(planning: Planning, record: InstallRecord): void {
     keepMoved(record, dockerHost, mergedResources(earlier, record.modelGateway.resources));
   }
   delete record.modelGateway;
+  delete record.keptGatewayRestore;
 }
 
 function keepMoved(record: InstallRecord, dockerHost: string | undefined, resources: readonly ModelGatewayResourceRecord[]): void {

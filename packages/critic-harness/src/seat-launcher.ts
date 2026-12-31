@@ -300,7 +300,7 @@ async function runHarness(
   gitCommand?: string,
 ): Promise<ReviewSeatResult> {
   let scratch: string | undefined;
-  let closeSemantic: (() => Promise<void>) | undefined;
+  let closeReader: (() => Promise<unknown>) | undefined;
   let usage: UsageRecord | null = null;
   const preparation = reviewPreparation(input.preparationGate ?? input.gitGate, signal);
   try {
@@ -310,8 +310,8 @@ async function runHarness(
       promptFile = join(scratch, "prompt.txt");
       writeFileSync(promptFile, input.input.prompt, { flag: "wx", mode: 0o600 });
     }
-    const { closeSemantic: settleSemantic, ...toolDependencies } = seatToolDependencies(toolDiscovery, scratch, signal, scratchRoot);
-    closeSemantic = settleSemantic;
+    const { closeReader: settleReader, ...toolDependencies } = seatToolDependencies(toolDiscovery, scratch, signal);
+    closeReader = settleReader;
     const dependencies = defaultCriticDependencies({
       providerUrls: input.providerUrls,
       fetchProvider,
@@ -349,8 +349,8 @@ async function runHarness(
       ? { ...artifacts(null, usage), status: "no_output", reason: "Seat stopped", timedOut }
       : { ...artifacts(null, usage), status: "harness_error", reason: "Seat harness failed" };
   } finally {
-    try { await closeSemantic?.(); }
-    catch { process.emitWarning("Could not remove the private semantic search index."); }
+    try { await closeReader?.(); }
+    catch { process.emitWarning("Could not close the review file reader."); }
     try {
       if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true, maxRetries: 3 });
     } catch {

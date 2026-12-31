@@ -13,6 +13,7 @@ const run = (fields: Partial<MachineUpdateRun>): MachineUpdateRun =>
 const status = (nodeId: string, fields: object): AttributedAgentFeedStatusMessage =>
   ({ nodeId, message: { type: "agent.feed.status", status: "feed-available", machineName: "desk", ...fields } });
 const noBuild = (): undefined => undefined;
+const localHost = { nodeId: "host", webAddress: false };
 
 void test("each machine's update line is the one its status and latest run stand for", () => {
   const member = { updateCommand: "install" };
@@ -37,10 +38,10 @@ void test("each machine's update line is the one its status and latest run stand
     ["host held back", { hostUpdate: { build: BUILD, updateFirst: ["one"], unchecked: ["two"] } }, undefined, "Update one first, two not checked"],
   ];
   for (const [name, fields, latest, update] of cases) {
-    assert.deepEqual(directorMachines([status("node", fields)], latest === undefined ? [] : [latest], noBuild, []),
+    assert.deepEqual(directorMachines([status("node", fields)], latest === undefined ? [] : [latest], noBuild, [], localHost),
       [{ name: "desk", connected: true, ...(update === undefined ? {} : { update }), disk: "Not read" }], name);
   }
-  assert.equal(directorMachines([], undefined, noBuild, []), undefined, "runs that cannot be read are not reported as none");
+  assert.equal(directorMachines([], undefined, noBuild, [], localHost), undefined, "runs that cannot be read are not reported as none");
 });
 
 void test("each machine has its own build, connection and run, and a shared name carries the node ID", () => {
@@ -49,11 +50,24 @@ void test("each machine has its own build, connection and run, and a shared name
   const saved = new Map([["on", "older"], ["off", "saved"], ["silent", RELEASE_BUILD_NOT_REPORTED]]);
   assert.deepEqual(directorMachines(
     [status("on", live), status("off", { status: "feed-unavailable", harness: { freshness: "stale", report } }), status("silent", { machineName: "laptop" })],
-    [run({ nodeId: "off" })], nodeId => saved.get(nodeId), []), [
+    [run({ nodeId: "off" })], nodeId => saved.get(nodeId), [], localHost), [
     { name: "desk", nodeId: "on", connected: true, build: "live", disk: "Not read" },
     { name: "desk", nodeId: "off", connected: false, build: "saved", update: "Updating", disk: "Not read" },
     { name: "laptop", connected: true, disk: "Not read" },
   ]);
+});
+
+void test("only the host row carries webAddress even when unique names omit node IDs", () => {
+  const member = status("member", { machineName: "member" });
+  const host = status(localHost.nodeId, { machineName: "desk" });
+  const memberRow = { name: "member", connected: true, disk: "Not read" };
+  for (const webAddress of [true, false]) {
+    assert.deepEqual(directorMachines([member, host], [], noBuild, [], { ...localHost, webAddress }), [
+      memberRow,
+      { name: "desk", connected: true, disk: "Not read", webAddress },
+    ]);
+  }
+  assert.deepEqual(directorMachines([member], [], noBuild, [], localHost), [memberRow]);
 });
 
 void test("each machine's disks are judged by the host's limit, and an old, missing or failed reading is not read", () => {
@@ -72,5 +86,5 @@ void test("each machine's disks are judged by the host's limit, and an old, miss
   assert.deepEqual(rows[0], { nodeId: "good", name: "desk", use: "state", ageMs: 100, expiresInMs: 900,
     space: { ...space(300), limitBytes: 20 * gigabyte, low: false, recovered: true } });
   assert.deepEqual(rows.at(-1), { nodeId: "away", name: "away", use: "state", ageMs: 0, expiresInMs: 0 });
-  assert.equal(directorMachines([status("low", {})], [], noBuild, rows)?.[0]?.disk, diskLine(rows, "low"));
+  assert.equal(directorMachines([status("low", {})], [], noBuild, rows, localHost)?.[0]?.disk, diskLine(rows, "low"));
 });
