@@ -16,6 +16,8 @@ import {connectBundle, createHostReadRelay, report, scratchPublisher} from "./sm
 const EXPECTED: readonly [string, readonly string[]][] = [
 	["account_usage_read", []],
 	["agent_command", ["agent", "command"]],
+	["agent_inbox_ack", ["ids"]],
+	["agent_inbox_read", []],
 	["agent_send", ["text"]],
 	["agents_not_back_dismiss", ["machine", "agentId"]],
 	["agents_not_back_read", []],

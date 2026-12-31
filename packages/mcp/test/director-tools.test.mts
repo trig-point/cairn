@@ -67,7 +67,7 @@ const DIRECTOR_TOOLS = [
 	"tracked_work_starts_read",
 ];
 /** Listed for every agent. */
-const EVERY_AGENT_TOOLS = ["agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read"];
+const EVERY_AGENT_TOOLS = ["agent_inbox_ack", "agent_inbox_read", "agent_send", "design_decision", "receipt_check", "workflow_change", "pull_request_agent", "review_findings_record", "lane_model_settings_read"];
 const FIRST_SETTING = {sequence: 0, listed: [], limit: 1, operatorFromRound: 4, unreadable: [], setAt: null, setBy: null};
 const SETTING = {...FIRST_SETTING, sequence: 1, listed: ["item-1"], projects: ["item-1"], skipped: [], setAt: "2026-12-25T10:00:00.000Z", setBy: {kind: "host-command"}, previous: FIRST_SETTING};
 const USAGE = {name: "account_usage_read", arguments: {}};
@@ -1613,4 +1613,66 @@ void test("canceling director_agent_stop after sending closes the connection wit
 	await closed;
 	assert.equal(sidecar.connections.length, 1);
 	assert.equal(sidecar.connections[0].frames.filter(frame => frame.type === "agent.kill").length, 1);
+});
+
+void test("agent inbox tools use the caller pane over /lane and return page and per-ID results", async context => {
+	const page = {kind: "entries", hasMore: true, nextCursor: "next-page", entries: [{
+		kind: "notice", source: "host", id: "entry-1", seq: 1, box: "orchestrators", priority: "normal", text: "Review ready",
+		recipientRef: {kind: "session", node: "member", value: "reader"},
+		subjectLaneRef: {kind: "session", node: "member", value: "lane"},
+		noticeKind: "review", completionIdentity: {generation: 1, sequence: 1},
+		postedAt: "2026-12-24T10:00:00.000Z", readAt: null, ackedAt: null, wakeProblem: null,
+	}]};
+	const acked = {kind: "acked", results: [
+		{id: "entry-1", status: "acked"}, {id: "entry-2", status: "already-acked"}, {id: "entry-3", status: "not-found"},
+	]};
+	const sidecar = await host(context, frame => frame.type !== "agent.inbox.request" ? undefined : ({
+		type: "agent.inbox.result", requestId: frame.requestId,
+		result: (frame.operation as {action: string}).action === "read" ? page : acked,
+	}));
+	const checked: string[] = [];
+	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE}, paneId => {
+		checked.push(paneId);
+		return Promise.resolve(undefined);
+	});
+	const read = {box: "orchestrators", cursor: "first-page"};
+	const ack = {ids: ["entry-1", "entry-2", "entry-3"]};
+	for (const [action, args, expected] of [["read", read, page], ["ack", ack, acked]] as const) {
+		const answer = await call({name: `agent_inbox_${action}`, arguments: args});
+		assert.equal(answer.isError, false, answer.text);
+		assert.deepEqual(JSON.parse(answer.text), expected);
+	}
+	assert.deepEqual(checked, [PANE, PANE]);
+	assert.deepEqual(sidecar.connections.map(connection => connection.path), ["/lane", "/lane"]);
+	assert.deepEqual(sidecar.connections.flatMap(connection => connection.frames)
+		.filter(frame => frame.type === "agent.inbox.request").map(({paneId, operation}) => ({paneId, operation})), [
+		{paneId: PANE, operation: {action: "read", ...read}},
+		{paneId: PANE, operation: {action: "ack", ...ack}},
+	]);
+});
+
+void test("agent inbox tools reject recipient, invalid box, cursor and ID arrays before connecting", async context => {
+	const sidecar = await host(context, () => undefined);
+	const {call} = await machine(context, sidecar.port);
+	for (const [action, args] of [
+		["read", {recipient: "other"}], ["ack", {ids: ["entry-1"], recipient: "other"}],
+		["read", {box: "director"}], ["read", {cursor: ""}],
+		["ack", {}], ["ack", {ids: []}], ["ack", {ids: [""]}], ["ack", {ids: Array(129).fill("entry-1")}],
+	] as const) {
+		const answer = await call({name: `agent_inbox_${action}`, arguments: args});
+		assert.equal(answer.isError, true);
+		assert.match(answer.text, /invalid arguments/iu);
+	}
+	assert.deepEqual(sidecar.connections, []);
+});
+
+void test("shared MCP refuses both agent inbox tools with the CLI fallback before connecting", async context => {
+	const sidecar = await host(context, () => undefined);
+	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
+	for (const [action, args] of [["read", {}], ["ack", {ids: ["entry-1"]}]] as const) {
+		const answer = await call({name: `agent_inbox_${action}`, arguments: args});
+		assert.equal(answer.isError, true);
+		assert.match(answer.text, new RegExp(`\\[pane-proof-needed\\].*cairn agent inbox ${action}`, "u"));
+	}
+	assert.deepEqual(sidecar.connections, []);
 });
