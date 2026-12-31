@@ -25,7 +25,7 @@ import { storedRepositoryNames } from "../src/repository-names.ts";
 import { readReviewTokens } from "../src/host-review-reads.ts";
 import { REVIEW_TOKENS_BATCH, SWEEP_TICKS_PER_INTERVAL } from "../src/tracked-work-limits.ts";
 import { connectionPolicy, keyFileSource, reconcileLinearConnections } from "../src/tracked-work-linear-connections.ts";
-import { LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
+import { HOURLY_REQUEST_BUDGET, LinearQuota, POINTS_BUDGET } from "../src/tracked-work-linear-quota.ts";
 import { decodeTrackedWorkSummary, encodeTrackedWorkPage } from "@cairn/contract/tracked-work-page";
 import { buildTrackedWorkPage } from "../src/tracked-work-page.ts";
 import { confirmFailure, loadStartedPrReads, ticketPrReads } from "../src/tracked-work-pr-status.ts";
@@ -2214,8 +2214,8 @@ function lostReadSetup() {
     schedule: steppedSchedule().schedule, diagnostics: () => {} });
   return { store, holder, reader, refresh: () => refresher.refreshItem(itemId) };
 }
-const CONNECTED = { state: "connected", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 0 } as const;
-const LOST = { state: "partial", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 2 } as const;
+const CONNECTED = { state: "connected", oldestConfirmedAt: NOW.toISOString(), lastReadAt: NOW.toISOString(), failedOrUnread: 0 } as const;
+const LOST = { state: "partial", oldestConfirmedAt: NOW.toISOString(), lastReadAt: null, failedOrUnread: 2 } as const;
 
 void test("CAI-5691: Linear reads lost to a busy begin count as failed attempts on the page, after the lock too, until a read is accepted", async () => {
   const { store, holder, refresh } = lostReadSetup();
@@ -2256,7 +2256,7 @@ void test("CAI-5691: a first Linear read lost to a busy store leaves the source 
   holder.exec("BEGIN IMMEDIATE");
   await refresh();
   holder.exec("ROLLBACK");
-  assert.deepEqual(routeSources(store, NOW).linear, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 2 });
+  assert.deepEqual(routeSources(store, NOW).linear, { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 2 });
 });
 
 void test("CAI-5691: an open PR's merge read lost at commit counts as a failed GitHub attempt on the page", async () => {
@@ -2270,7 +2270,7 @@ void test("CAI-5691: an open PR's merge read lost at commit counts as a failed G
   await poll(60);
   holder?.exec("ROLLBACK");
   const later = new Date(NOW.getTime() + 60 * MINUTE);
-  assert.deepEqual(routeSources(store, later), { linear: { ...CONNECTED, oldestConfirmedAt: later.toISOString() }, github: { state: "partial", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 1 } });
+  assert.deepEqual(routeSources(store, later), { linear: { ...CONNECTED, oldestConfirmedAt: later.toISOString(), lastReadAt: later.toISOString() }, github: { state: "partial", oldestConfirmedAt: NOW.toISOString(), lastReadAt: null, failedOrUnread: 1 } });
 });
 
 const linearSources = (store: TrackedWorkStore, itemId: string, evaluatedAt: Date) => buildTrackedWorkPage({
@@ -2296,7 +2296,7 @@ void test("a membership read the shared quota refuses records a failed attempt t
   await refresher.refreshItem(itemId);
   const unread = stored(membershipOf(store));
   assert.deepEqual([unread.latest.outcome, unread.latest.failure, calls.length], ["failed", "rate-limited", 0]);
-  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: null, failedOrUnread: 2 });
+  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 2 });
   clock = new Date(NOW.getTime() + 120_000);
   await refresher.refreshItem(itemId);
   assert.equal(stored(membershipOf(store)).latest.outcome, "read");
@@ -2306,7 +2306,29 @@ void test("a membership read the shared quota refuses records a failed attempt t
   const refused = stored(membershipOf(store));
   assert.deepEqual([refused.latest.outcome, refused.latest.failure, calls.length - sent], ["failed", "rate-limited", 0]);
   assert.deepEqual([memberIds(refused.lastGood?.snapshot), memberIds(refused.confirmed?.snapshot ?? undefined)], [["a", "b"], ["a", "b"]]);
-  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: clock.toISOString(), failedOrUnread: 2 });
+  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: clock.toISOString(), lastReadAt: null, failedOrUnread: 2 });
+});
+
+void test("a shared Linear budget refusal leaves the last-read time unchanged as coverage goes stale", async () => {
+  const store = openStore();
+  const itemId = register(store);
+  let clock = NOW;
+  const quota = new LinearQuota(() => clock);
+  const { refresher, calls } = linearRefresher(store, completedSource([done("a", X)]), undefined, () => clock, quota);
+  await refresher.refreshItem(itemId);
+  const before = linearSources(store, itemId, clock);
+  assert.equal(before.lastReadAt, NOW.toISOString());
+  clock = new Date(NOW.getTime() + 20 * MINUTE);
+  for (let count = 0; count < HOURLY_REQUEST_BUDGET; count += 1) {
+    const admission = quota.admit();
+    if ("spend" in admission) quota.settle(admission.spend, 1);
+  }
+  const sent = calls.length;
+  await refresher.refreshItem(itemId);
+  assert.equal(calls.length, sent);
+  assert.equal(stored(membershipOf(store)).latest.failure, "hourly-request-budget");
+  const after = linearSources(store, itemId, clock);
+  assert.deepEqual([after.state, after.failedOrUnread, after.lastReadAt], ["stale", 2, before.lastReadAt]);
 });
 
 void test("a link sweep the shared quota refuses records a failed attempt the page counts, and keeps the last good links", async () => {
@@ -2341,9 +2363,9 @@ void test("a link sweep the shared quota refuses records a failed attempt the pa
   assert.deepEqual([refused?.latest.outcome, refused?.latest.failure], ["failed", "rate-limited"]);
   assert.deepEqual(fake.calls.slice(sent).map((call) => call.name).includes("IssueLinks"), false);
   assert.deepEqual(refused?.lastGood?.snapshot?.links.map((link) => link.prRef.externalId), ["trig-point/cairn#2641"]);
-  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 1 });
+  assert.deepEqual(linearSources(store, itemId, clock), { state: "partial", oldestConfirmedAt: NOW.toISOString(), lastReadAt: clock.toISOString(), failedOrUnread: 1 });
   const at = (ms: number) => linearSources(store, itemId, new Date(NOW.getTime() + ms));
-  assert.deepEqual([at(4_725_000).state, at(4_725_001)], ["partial", { state: "stale", oldestConfirmedAt: NOW.toISOString(), failedOrUnread: 1 }]);
+  assert.deepEqual([at(4_725_000).state, at(4_725_001)], ["partial", { state: "stale", oldestConfirmedAt: NOW.toISOString(), lastReadAt: clock.toISOString(), failedOrUnread: 1 }]);
 });
 
 void test("CAI-5426: a keel source is read on each membership interval, a failed read keeps the accepted keel, and a keel 404 leaves the merge reads running", async () => {
@@ -3451,7 +3473,7 @@ void test("a Settings connection's key reaches no diagnostic or store row when L
  * Starts tracked work on one config connection whose key file is missing, with a stored item on it and one on
  * `gone-work`, which neither config nor the vault names. `logged` settles once a diagnostic starts with the prefix.
  */
-async function startWith(name: string, vault: CredentialVault, options: Readonly<{ keelNotices?: Parameters<typeof startTrackedWork>[0]["keelNotices"]; ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean; github?: GitHubMergeReader; linearWebhookVault?: CredentialVault }> = {}) {
+async function startWith(name: string, vault: CredentialVault, options: Readonly<{ keelNotices?: Parameters<typeof startTrackedWork>[0]["keelNotices"]; ownerAccess?: (owner: string) => Promise<OwnerAccess>; schedule?: ReturnType<typeof steppedSchedule>["schedule"]; configWork?: boolean; hostMode?: CairnConfig["sidecar"]["hostMode"]; fetchRequest?: typeof fetch; configKeyPath?: string; configNamesNoWorkspace?: boolean; github?: GitHubMergeReader; linearWebhookVault?: CredentialVault }> = {}) {
   const statePath = join(directory, `${name}.json`);
   const seeded = TrackedWorkStore.open(trackedWorkStorePath(statePath));
   if (seeded.kind !== "opened") return assert.fail(seeded.kind);
@@ -3462,11 +3484,11 @@ async function startWith(name: string, vault: CredentialVault, options: Readonly
   const messages: string[] = [];
   const waiters: { prefix: string; settle: () => void }[] = [];
   const logged = (prefix: string) => (messages.some((message) => message.startsWith(prefix)) ? Promise.resolve() : new Promise<void>((settle) => { waiters.push({ prefix, settle }); }));
-  const { configWork = true, configKeyPath = join(directory, "absent.key"), configNamesNoWorkspace = false, ownerAccess, ...startOptions } = options;
+  const { configWork = true, configKeyPath = join(directory, "absent.key"), configNamesNoWorkspace = false, hostMode, ownerAccess, ...startOptions } = options;
   const github = ownerAccess === undefined ? undefined : new GitHubMergeReader({ access: ownerAccess, refreshIntervalMs: 3_600_000 });
   const connection = { tokenPath: configKeyPath, reviewStates: {}, pullRequestConnectionId: "github-work", refreshIntervalSeconds: 900, ...configNamesNoWorkspace ? {} : { workspace: "config-ws" } };
-  // Startup reads only sidecar.linear and sidecar.webhooks; a webhook block with no port reads the webhook vault and opens no listener.
-  const config = { sidecar: { linear: { connections: configWork ? { "config-work": connection } : {} }, ...options.linearWebhookVault === undefined ? {} : { webhooks: {} } } } as unknown as CairnConfig;
+  // A webhook block with no port reads the webhook vault and opens no listener.
+  const config = { sidecar: { hostMode, linear: { connections: configWork ? { "config-work": connection } : {} }, ...options.linearWebhookVault === undefined ? {} : { webhooks: {} } } } as unknown as CairnConfig;
   const started = await startTrackedWork({ config, statePath, quota: new LinearQuota(() => NOW), linearVault: vault, ...startOptions, ...github === undefined ? {} : { github }, diagnostics: (message) => {
     const text = String(message);
     messages.push(text);
@@ -3553,6 +3575,33 @@ void test("a start with only Settings connections builds the merge reader from t
   await run.started.stop();
   assert.equal(sent, 2);
   assert.deepEqual(adopted, [true, [{ connectionId: "settings-work", workspace: "settings-ws" }]]);
+});
+
+void test("local Settings poll every five minutes and a GitHub backlog can finish in one read", async () => {
+  const fetchRequest = githubFetch({ calls: [], states: new Map(), failing: new Set(), limited: new Set(), unauthorized: new Set(),
+    onSend: () => {}, keel: { asked: [], reply: () => assert.fail("no keel was asked for") } });
+  const github = new GitHubMergeReader({ access: () => Promise.resolve(READY), refreshIntervalMs: REQUEST_TIMEOUT_MS,
+    caps: { aliasesPerCall: 1 }, now: () => NOW, fetchRequest });
+  const answer = Promise.withResolvers<string | undefined>();
+  const run = await startWith("startup-local", vaultOf(() => answer.promise), { github, configWork: false, hostMode: "local" });
+  const refs = Array.from({ length: 11 }, (_, index) => ({ connectionId: "github-work", externalId: cairnPr(index + 1) }));
+  const readBacklog = async () => {
+    const { sends, reads } = await github.readMerges(refs, new AbortController().signal);
+    assert.equal(sends.length, refs.length);
+    assert.deepEqual([...reads.values()].map(({ result }) => result.outcome), refs.map(() => "read"));
+  };
+  try {
+    await readBacklog();
+    answer.resolve(JSON.stringify(settingsRows));
+    await run.logged(readOf("gone-work"));
+    const policy = run.access.policyFor("settings-work");
+    assert.deepEqual(policy.derive.refreshIntervalMs, { project: 300_000, membership: 300_000 });
+    assert.equal(policy.staleAfterMs, 375_000);
+    await readBacklog();
+  } finally {
+    answer.resolve(undefined);
+    await run.started.stop();
+  }
 });
 
 void test("startup returns before the Settings vault answers, then adds the vault's connections to the config ones", async () => {

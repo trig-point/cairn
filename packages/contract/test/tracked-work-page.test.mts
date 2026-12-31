@@ -33,6 +33,7 @@ import {
   decodeTrackedWorkSlice,
   decodeTrackedWorkSliceRequest,
   decodeTrackedWorkSummary,
+  decodeTrackedWorkSummaryTolerant,
   encodeTrackedWorkSliceRequest,
   decodeTrackedWorkPageRequest,
   encodeTrackedWorkPageRequest,
@@ -417,13 +418,32 @@ const statuses = (input: SourceEvidence) => deriveSourceStatuses(input, freshnes
 
 void test("CAI-5410: with zero scopes, or only unread ones, a source is not read yet with no time", () => {
   assert.deepEqual(statuses({ items: [], links: [], merges: [] }), {
-    linear: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 },
-    github: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 },
+    linear: { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 },
+    github: { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 },
   });
   const unread = { outcome: "unread" } as const;
   assert.deepEqual(statuses({ items: [{ project: unread, membership: unread }], links: [], merges: [] }).linear,
-    { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 2 });
-  assert.deepEqual(statuses(evidence()).github, { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+    { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 2 });
+  assert.deepEqual(statuses(evidence()).github, { state: "connected", oldestConfirmedAt: at(50), lastReadAt: at(50), failedOrUnread: 0 });
+});
+
+void test("the last read is the newest current confirmation, including absence", () => {
+  const base = evidence([1, 2, 3, 4]);
+  const [old, absent, failed, refused] = base.merges;
+  assert.ok(old && absent && failed && refused);
+  const [item] = base.items;
+  assert.ok(item);
+  const absence = { ...attempt(at(52), 2), outcome: "absent", snapshot: null } as const;
+  const newer = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "open" }, at(56));
+  const sources = statuses({ ...base,
+    items: [{ ...item, project: readRow({ role: "project" }, project, at(10)) }],
+    merges: [old, { ...absent, observation: { ...absent.observation, latest: { ...absence, failure: null }, confirmed: absence } },
+      { ...failed, observation: failedLater(newer, at(57)) }, { ...refused, observation: refusedLater(newer) }],
+  });
+  assert.deepEqual(sources, {
+    linear: { state: "stale", oldestConfirmedAt: at(10), lastReadAt: at(45), failedOrUnread: 0 },
+    github: { state: "partial", oldestConfirmedAt: at(50), lastReadAt: at(52), failedOrUnread: 1 },
+  });
 });
 
 void test("CAI-5410: a source whose reads all failed before any confirmation is partial with no time", () => {
@@ -431,8 +451,8 @@ void test("CAI-5410: a source whose reads all failed before any confirmation is 
   assert.ok(item);
   const failed = { project: neverConfirmed(item.project, at(55)), membership: neverConfirmed(item.membership, at(55)) };
   assert.deepEqual(statuses({ items: [failed], links: [], merges: [] }), {
-    linear: { state: "partial", oldestConfirmedAt: null, failedOrUnread: 2 },
-    github: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 },
+    linear: { state: "partial", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 2 },
+    github: { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 },
   });
 });
 
@@ -443,20 +463,20 @@ void test("CAI-6641: refused reads beside good ones leave the source connected w
   const [good, stale, never] = base.merges;
   const old = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "open" }, at(0));
   const merges = [good!, { ...stale!, observation: refusedLater(old) }, { ...never!, observation: { ...refusedLater(old), confirmed: null, lastGood: null } }];
-  assert.deepEqual(statuses({ ...base, merges }).github, { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "connected", oldestConfirmedAt: at(50), lastReadAt: at(50), failedOrUnread: 0 });
 });
 
 void test("CAI-6641: a source with nothing but refused reads is not read yet, with no time and nothing to count", () => {
   const base = evidence([1, 2]);
   const merges = base.merges.map((row) => ({ ...row, observation: refusedLater(row.observation) }));
-  assert.deepEqual(statuses({ ...base, merges }).github, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 });
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 });
 });
 
 void test("CAI-6641: a real failure beside a refused read still makes the source partial and counts once", () => {
   const base = evidence([1, 2, 3]);
   const [good, refused, broken] = base.merges;
   const merges = [good!, { ...refused!, observation: refusedLater(refused!.observation) }, { ...broken!, observation: failedLater(broken!.observation, at(58)) }];
-  assert.deepEqual(statuses({ ...base, merges }).github, { state: "partial", oldestConfirmedAt: at(50), failedOrUnread: 1 });
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "partial", oldestConfirmedAt: at(50), lastReadAt: at(50), failedOrUnread: 1 });
 });
 
 void test("CAI-5410: failed or unread reads beside successes make a partial source that keeps the oldest shown confirmation", () => {
@@ -465,8 +485,8 @@ void test("CAI-5410: failed or unread reads beside successes make a partial sour
   assert.ok(item);
   const input = { ...base, items: [{ ...item, project: failedLater(item.project, at(58)) }], merges: base.merges.slice(0, 1) };
   assert.deepEqual(statuses(input), {
-    linear: { state: "partial", oldestConfirmedAt: at(40), failedOrUnread: 1 },
-    github: { state: "partial", oldestConfirmedAt: at(50), failedOrUnread: 1 },
+    linear: { state: "partial", oldestConfirmedAt: at(40), lastReadAt: at(45), failedOrUnread: 1 },
+    github: { state: "partial", oldestConfirmedAt: at(50), lastReadAt: at(50), failedOrUnread: 1 },
   });
 });
 
@@ -475,8 +495,8 @@ void test("CAI-5410: one old confirmation makes the source stale and is the time
   const [item] = base.items;
   assert.ok(item);
   const input = { ...base, items: [{ ...item, project: readRow({ role: "project" }, project, at(10)) }] };
-  assert.deepEqual(statuses(input).linear, { state: "stale", oldestConfirmedAt: at(10), failedOrUnread: 0 });
-  assert.deepEqual(statuses(base).linear, { state: "connected", oldestConfirmedAt: at(40), failedOrUnread: 0 });
+  assert.deepEqual(statuses(input).linear, { state: "stale", oldestConfirmedAt: at(10), lastReadAt: at(45), failedOrUnread: 0 });
+  assert.deepEqual(statuses(base).linear, { state: "connected", oldestConfirmedAt: at(40), lastReadAt: at(45), failedOrUnread: 0 });
 });
 
 void test("CAI-5733: a merged PR's old merge read never dates a source that also has a failed read", () => {
@@ -485,9 +505,9 @@ void test("CAI-5733: a merged PR's old merge read never dates a source that also
   assert.ok(first && second);
   const merged = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "merged", deliveredRevision: "abc123" }, at(1));
   const input = { ...base, merges: [{ ...first, observation: merged }, { ...second, observation: neverConfirmed(second.observation, at(58)) }] };
-  assert.deepEqual(statuses(input).github, { state: "partial", oldestConfirmedAt: null, failedOrUnread: 1 });
+  assert.deepEqual(statuses(input).github, { state: "partial", oldestConfirmedAt: null, lastReadAt: at(1), failedOrUnread: 1 });
   const closed = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "closed-unmerged" }, at(1));
-  assert.deepEqual(statuses({ ...base, merges: [{ ...first, observation: closed }, second] }).github, { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+  assert.deepEqual(statuses({ ...base, merges: [{ ...first, observation: closed }, second] }).github, { state: "connected", oldestConfirmedAt: at(50), lastReadAt: at(50), failedOrUnread: 0 });
 });
 
 void test("CAI-5733: a source with a failed read still says stale when a read that can go stale is past its limit", () => {
@@ -495,7 +515,7 @@ void test("CAI-5733: a source with a failed read still says stale when a read th
   const [item] = base.items;
   assert.ok(item);
   const oldProjectFailedMembership = { ...item, project: readRow({ role: "project" }, project, at(10)), membership: failedLater(item.membership, at(58)) };
-  assert.deepEqual(statuses({ ...base, items: [oldProjectFailedMembership] }).linear, { state: "stale", oldestConfirmedAt: at(10), failedOrUnread: 1 });
+  assert.deepEqual(statuses({ ...base, items: [oldProjectFailedMembership] }).linear, { state: "stale", oldestConfirmedAt: at(10), lastReadAt: at(45), failedOrUnread: 1 });
 });
 
 void test("CAI-5733: a stale open PR dates the source and keeps its failed count beside an old merged PR and a never confirmed one", () => {
@@ -505,7 +525,7 @@ void test("CAI-5733: a stale open PR dates the source and keeps its failed count
   const mergedRead = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "merged", deliveredRevision: "abc123" }, at(1));
   const openRead = readRow(mergeScope("CAI-1"), { repositoryRef: repository, state: "open" }, at(10));
   const merges = [{ ...merged, observation: mergedRead }, { ...open, observation: openRead }, { ...unconfirmed, observation: neverConfirmed(unconfirmed.observation, at(58)) }];
-  assert.deepEqual(statuses({ ...base, merges }).github, { state: "stale", oldestConfirmedAt: at(10), failedOrUnread: 1 });
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "stale", oldestConfirmedAt: at(10), lastReadAt: at(10), failedOrUnread: 1 });
 });
 
 void test("CAI-5733: a PR confirmed missing still ages the source beside an old merged PR", () => {
@@ -516,7 +536,7 @@ void test("CAI-5733: a PR confirmed missing still ages the source beside an old 
   const absence = { ...attempt(at(10), 2), outcome: "absent", snapshot: null } as const;
   const absentRead = { ...missing.observation, latest: { ...absence, failure: null }, confirmed: absence };
   const merges = [{ ...merged, observation: mergedRead }, { ...missing, observation: absentRead }];
-  assert.deepEqual(statuses({ ...base, merges }).github, { state: "stale", oldestConfirmedAt: at(10), failedOrUnread: 0 });
+  assert.deepEqual(statuses({ ...base, merges }).github, { state: "stale", oldestConfirmedAt: at(10), lastReadAt: at(10), failedOrUnread: 0 });
 });
 
 void test("CAI-5279: an item's own refresh interval decides whether its project and membership reads are stale", () => {
@@ -547,7 +567,7 @@ void test("CAI-5410: a PR confirmed missing counts as confirmed at its absence, 
   const absence = { ...attempt(at(50), 2), outcome: "absent", snapshot: null } as const;
   const missing = { ...snapshotAt, latest: { ...absence, failure: null }, confirmed: absence };
   assert.deepEqual(statuses({ ...base, merges: [{ ...merge, observation: missing }] }).github,
-    { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+    { state: "connected", oldestConfirmedAt: at(50), lastReadAt: at(50), failedOrUnread: 0 });
 });
 
 void test("CAI-5410: a project confirmed gone counts only its project read, whatever membership, links and merges it kept", () => {
@@ -557,9 +577,29 @@ void test("CAI-5410: a project confirmed gone counts only its project read, what
   const absence = { ...attempt(at(55), 2), outcome: "absent", snapshot: null } as const;
   const gone = { ...item.project, latest: { ...absence, failure: null }, confirmed: absence };
   assert.deepEqual(statuses({ ...base, items: [{ ...item, project: gone }] }), {
-    linear: { state: "connected", oldestConfirmedAt: at(55), failedOrUnread: 0 },
-    github: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 },
+    linear: { state: "connected", oldestConfirmedAt: at(55), lastReadAt: at(55), failedOrUnread: 0 },
+    github: { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 },
   });
+});
+
+void test("both board codecs keep last-read times and strip unknown keys from every source status", () => {
+  const variants = [
+    { state: "connected", oldestConfirmedAt: at(40), lastReadAt: at(50), failedOrUnread: 0 },
+    { state: "stale", oldestConfirmedAt: at(10), lastReadAt: at(50), failedOrUnread: 0 },
+    { state: "partial", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 1 },
+    { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 },
+  ];
+  for (const status of variants) {
+    const frame = { ...sample, selection: { kind: "none" }, sources: { linear: status, github: { ...status, futureField: at(55) } } };
+    const json = JSON.stringify(frame);
+    assert.equal(decodeTrackedWorkPage(json).ok, false);
+    assert.equal(decodeTrackedWorkSummary(json).ok, false);
+    for (const decode of [decodeTrackedWorkPageTolerant, decodeTrackedWorkSummaryTolerant]) {
+      const decoded = decode(json);
+      assert.ok(decoded.ok, decoded.ok ? "" : decoded.detail);
+      assert.deepEqual(decoded.value.sources, { linear: status, github: status });
+    }
+  }
 });
 
 void test("CAI-5559: an older reader skips a section and fields a newer server adds, and still refuses a bad known value", () => {
@@ -612,10 +652,10 @@ void test("CAI-5426: a keel read counts as a GitHub read, a failed attempt makes
   const status = (keel?: Observation<"keel">) => statuses({ ...base, items: [{ ...base.items[0]!, ...keel === undefined ? {} : { keel } }] });
   const github = [status(), status(accepted), status(failedAfter), status({ outcome: "unread" })].map((result) => result.github);
   assert.deepEqual(github, [
-    { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 },
-    { state: "connected", oldestConfirmedAt: at(40), failedOrUnread: 0 },
-    { state: "partial", oldestConfirmedAt: at(40), failedOrUnread: 1 },
-    { state: "partial", oldestConfirmedAt: at(50), failedOrUnread: 1 },
+    { state: "connected", oldestConfirmedAt: at(50), lastReadAt: at(50), failedOrUnread: 0 },
+    { state: "connected", oldestConfirmedAt: at(40), lastReadAt: at(50), failedOrUnread: 0 },
+    { state: "partial", oldestConfirmedAt: at(40), lastReadAt: at(50), failedOrUnread: 1 },
+    { state: "partial", oldestConfirmedAt: at(50), lastReadAt: at(50), failedOrUnread: 1 },
   ]);
   assert.deepEqual(status(failedAfter).linear, status().linear);
 });
@@ -625,7 +665,7 @@ void test("CAI-5735: a keel read that failed with keel-not-found leaves the GitH
   const keelFailed = (failure: string): Observation<"keel"> => ({ scope, latest: { ...attempt(at(55)), outcome: "failed", failure }, confirmed: null, lastGood: null });
   const base = evidence([1]);
   const github = (failure: string) => statuses({ ...base, items: [{ ...base.items[0]!, keel: keelFailed(failure) }] }).github;
-  assert.deepEqual(github("keel-not-found"), { state: "connected", oldestConfirmedAt: at(50), failedOrUnread: 0 });
+  assert.deepEqual(github("keel-not-found"), { state: "connected", oldestConfirmedAt: at(50), lastReadAt: at(50), failedOrUnread: 0 });
   assert.deepEqual([github("keel-truncated"), github("forbidden")].map(({ state }) => state), ["partial", "partial"]);
 });
 
@@ -638,7 +678,7 @@ void test("CAI-5735: a keel that was accepted once and then fails with keel-not-
     confirmed: { ...times, outcome: "read", snapshot }, lastGood: { ...times, snapshot },
   };
   const base = evidence([1]);
-  assert.deepEqual(statuses({ ...base, items: [{ ...base.items[0]!, keel: archived }] }).github, { state: "partial", oldestConfirmedAt: at(40), failedOrUnread: 1 });
+  assert.deepEqual(statuses({ ...base, items: [{ ...base.items[0]!, keel: archived }] }).github, { state: "partial", oldestConfirmedAt: at(40), lastReadAt: at(50), failedOrUnread: 1 });
 });
 
 void test("CAI-5779: free lanes is known with a nonnegative safe count or unknown with none, and a part is uppercase letters or absent", () => {

@@ -150,7 +150,7 @@ void test("CAI-5279: a director-scoped page marks directors not set up and count
   const director = page(items, { directors: { scope: "director", director: { name: "tracker", node: "m5" } }, project: "a" });
   assert.deepEqual([director.rail, director.selection], [[], { kind: "missing" }]);
   assert.equal(director.notSetUp?.includes("directors"), true);
-  assert.deepEqual(director.sources.linear, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 });
+  assert.deepEqual(director.sources.linear, { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 0 });
   assert.equal(encodeTrackedWorkPage(director).ok, true);
   const all = page(items);
   assert.equal(all.notSetUp?.includes("directors"), false);
@@ -719,7 +719,7 @@ void test("CAI-5426: a project with no keel source, or no accepted keel read, sh
   for (const body of [noSource, unread, otherChange]) assert.deepEqual([body.keel, body.taskMapping, body.keelNotes.notInKeel], [null, [], []]);
   const sources = (rows: ItemEvidence["keel"], entry: TrackedItem) => page([{ item: entry, evidence: withKeel(members, rows) }]);
   assert.equal(sources([], item("a")).sources.github.failedOrUnread, 0);
-  assert.deepEqual(sources([], keeled).sources.github, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 1 });
+  assert.deepEqual(sources([], keeled).sources.github, { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 1 });
   assert.equal(sources([], keeled).notSetUp?.includes("keel"), true);
 });
 
@@ -729,9 +729,24 @@ void test("CAI-5426: a failed keel attempt keeps the last accepted keel and coun
   const members = [member("CAI-1", "done")];
   const built = page([{ item: keeled, evidence: withKeel(members, [failedLater]) }]);
   assert.equal(detail(built).keel?.tasks.length, KEEL_SNAPSHOT.tasks.length);
-  assert.deepEqual(built.sources.github, { state: "partial", oldestConfirmedAt: iso(0), failedOrUnread: 1 });
+  assert.deepEqual(built.sources.github, { state: "partial", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 1 });
   assert.equal(built.notSetUp?.includes("keel"), false);
   assert.equal(page([{ item: keeled, evidence: withKeel(members, [accepted]) }]).sources.github.state, "connected");
+});
+
+void test("missing credentials suppress last-read times even with stored coverage", () => {
+  const rows = { ...evidence([member("CAI-1", "done")], [["CAI-1", []]]), keel: [row(keelScope, KEEL_SNAPSHOT)] };
+  const unavailable = <Role extends "project" | "membership">(stored: StoredObservation<Role>): StoredObservation<Role> =>
+    ({ ...stored, latest: { ...stored.latest, outcome: "failed", failure: "credential-unreadable", readAt: iso(1), sequence: 2 } });
+  const withoutLinear = { ...rows, project: rows.project.map(unavailable), membership: rows.membership.map(unavailable) };
+  const input = { request: ALL, evaluatedAt: T0, policyFor: () => policy, neglectWindowMs: new Map(), claims: [] };
+  const available = buildTrackedWorkPage({ ...input, items: [{ item: keeled, evidence: rows }], mergeReader: true }).sources;
+  const missing = buildTrackedWorkPage({ ...input, items: [{ item: keeled, evidence: withoutLinear }], mergeReader: false }).sources;
+  assert.deepEqual([available.linear.lastReadAt, available.github.lastReadAt], [iso(0), iso(0)]);
+  assert.deepEqual(missing, {
+    linear: { state: "partial", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 2 },
+    github: { state: "connected", oldestConfirmedAt: iso(0), lastReadAt: null, failedOrUnread: 0 },
+  });
 });
 
 void test("CAI-5735: a keel read that found no tasks.md names its change on the page and the summary, leaves GitHub connected, and no other failure does", () => {
