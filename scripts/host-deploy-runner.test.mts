@@ -23,7 +23,7 @@ import type { InstallRecord } from "../packages/cli/src/install-shared-types.ts"
 import type { RecordedService } from "../packages/cli/src/install-shared-types.ts";
 import { FIRST_ANSWER_CEILING_MS } from "./bootstrap-checkout.mts";
 import { judgeLeaseMilliseconds } from "../packages/review-store/src/judge-owner.ts";
-import { adoptHeld, applyWatchdogPlan, outcomeRecord } from "./host-deploy-go.mts";
+import { adoptHeld, applyWatchdogPlan, outcomeRecord, settleUpdate } from "./host-deploy-go.mts";
 import * as runner from "./host-deploy-runner.mts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
@@ -974,6 +974,33 @@ void test("an undispatched not-connected refusal leaves the canary uncertain", (
 });
 
 const decisionFile = (paths: Paths, digest: string) => join(runner.runDir(paths, digest), "decision.json");
+void test("closing an unopened damaged run as stayed leaves settlement to the served build", async (context) => {
+  const cases = await Promise.all((["on", "local"] as const).map(async (accessVerification) => {
+    const go = trackGo("cairn"), { paths } = harness(context, go), digest = goDigestOf(paths), { io } = fakeIo();
+    writeJournal(paths, digest, "preflight");
+    const journal = runner.runJournalPath(paths, digest);
+    writeFileSync(journal, "{");
+    const reading = { served: rollback, health: "ok", accessVerification };
+    io.loopbackRead = () => Promise.resolve(reading);
+    await runner.closeRunJournal(paths, digest, "stayed", "Old release still serving", pastJournalDeadLimit(), io);
+    const file = join(paths.receipts.run, `${digest}.json`), receipt = existsSync(file) ? receiptOf(paths) : null;
+    const settled = settleUpdate({ phase: "takeover", mode: "run", nowMs: 0,
+      deploy: { release: target, previous: rollback, stage: go.target.stage, previousStage: go.rollback.stage, mode: "installing", goDigest: digest, accessVerification },
+      sender: { ok: true, folder: paths.root, beforeBytes: Buffer.alloc(0), before: { expected: rollback, deploy: null } },
+      host: { unread: false, reading: { ...reading, taskState: "Ready", journal: JSON.parse(readFileSync(journal, "utf8")) as RunJournal, receipt } } });
+    return [receipt, settled.record, existsSync(join(runner.runDir(paths, digest), "sign-in-mismatch.txt"))];
+  }).map((check) => check.catch((error: unknown) => String(error))));
+  assert.deepEqual(cases, [[null, "restore", false], [null, "restore", false]]);
+});
+
+void test("manual went-back publishes a receipt even when none existed", async (context) => {
+  const { paths } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
+  writeJournal(paths, digest, "install");
+  await runner.closeRunJournal(paths, digest, "went-back", "Restored", pastJournalDeadLimit(), fakeIo().io);
+  assert.ok(existsSync(join(paths.receipts.run, `${digest}.json`)), "public receipt was not written");
+  assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
+});
+
 void test("an opened run settles with a warning when the sidecar is unhealthy or unreachable", async (context) => {
   const outcomes: unknown[] = [];
   for (const replay of [false, true]) {
@@ -4070,6 +4097,7 @@ void test("manual recovery can end one of multiple interrupted journals and repe
   writeJournal(fresh.paths, held, "install");
   writeFileSync(join(mkdirSync(dirname(plan), { recursive: true })!, runner.RESTORE_PLAN_FILE), "{}");
   runner.publishHold(fresh.paths, held, parseGo(goBytesOf(fresh.paths), Date.now()), fake.io);
+  writeFileSync(decisionFile(fresh.paths, held), '{"word":"open","outcome":"DONE"}');
   await runner.closeRunJournal(fresh.paths, held, "stayed", "Verified", pastJournalDeadLimit(), fake.io);
   assert.deepEqual([await runGo(fresh.paths, fresh.steps), (JSON.parse(readFileSync(runner.runJournalPath(fresh.paths, held), "utf8")) as RunJournal).end], [0, "stayed"]);
   writeFileSync(fresh.paths.go, encode({ ...trackGo("cairn"), issuedAt: new Date(Date.now() - 1000).toISOString() }));

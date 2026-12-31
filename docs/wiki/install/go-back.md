@@ -172,6 +172,11 @@ Use the same window.
    if (Get-ScheduledTask -TaskPath '\' | Where-Object { $_.TaskName -in 'Cairn-deploy-runner','Cairn-deploy-resume' -and $_.State -eq 'Running' }) {
      throw 'Wait for the update and recovery tasks to finish, then retry this step.'
    }
+   ```
+
+   Once both tasks are idle, run the block below.
+
+   ```powershell
    $list    = "$runner\private\$digest.stopped.json"
 if (Test-Path $list) {
     $before = (Get-Content $list -Raw | ConvertFrom-Json).tasks

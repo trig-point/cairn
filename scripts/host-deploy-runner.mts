@@ -2337,10 +2337,14 @@ function readDecision(paths: Pick<Paths, "owned">, digest: string): UpdateDecisi
   throw new SyntaxError("The update decision is damaged");
 }
 const opensHost = (outcome: unknown): outcome is OpenOutcome => outcome === "DONE" || outcome === "RESUME-UNCONFIRMED" || outcome === "EXTERNAL-OUTAGE";
-function decideUpdate(paths: Pick<Paths, "owned">, digest: string, decision: UpdateDecision, manual = false): void {
+function decideUpdate(paths: Pick<Paths, "owned">, digest: string, decision: UpdateDecision, manual = false): OpenOutcome | undefined {
   const path = decisionPath(paths, digest), body = JSON.stringify(decision);
+  let earlier: UpdateDecision | undefined;
   if (manual) {
-    try { if (decision.word === "go back" || readDecision(paths, digest)?.word !== "open") replaceFile(path, body); } catch (error) {
+    try {
+      earlier = readDecision(paths, digest);
+      if (decision.word === "go back" || earlier?.word !== "open") replaceFile(path, body);
+    } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
       console.error(`Replacing a damaged decision: ${message(error)}`);
       replaceFile(path, body);
@@ -2348,6 +2352,7 @@ function decideUpdate(paths: Pick<Paths, "owned">, digest: string, decision: Upd
   } else writeOnce(path, body);
   const recorded = readDecision(paths, digest);
   if (recorded?.word !== decision.word || (!manual && "outcome" in recorded && "outcome" in decision && recorded.outcome !== decision.outcome)) throw new Error("The update decision conflicts with this transition");
+  return earlier?.word === "open" ? earlier.outcome : undefined;
 }
 function requireOutcomeDecision(paths: Pick<Paths, "owned">, digest: string, outcome: ReceiptOutcome, reason: string | undefined, receipt: Record<string, unknown>, held = true): void {
   if (!held) return;
@@ -2386,7 +2391,8 @@ function releaseHold(paths: Pick<Paths, "owned" | "profile">, digest: string, io
 }
 const notifyHint = `run cairn install --role host --overwrite to activate ${NOTIFY_TASK}`;
 class OpenSignInMismatch extends Error {}
-function checkOpenSettlement(paths: Pick<Paths, "owned">, digest: string, reading?: Awaited<ReturnType<typeof loopbackRead>>): void {
+function checkOpenSettlement(paths: Pick<Paths, "owned" | "profile">, digest: string, io: Pick<DeployIo, "releasePaths">, reading?: Awaited<ReturnType<typeof loopbackRead>>): void {
+  if (!isHeldRun(paths, digest, io) && readDecision(paths, digest)?.word !== "open") return;
   const path = join(runDir(paths, digest), "sign-in-mismatch.txt");
   if (reading === undefined) {
     if (existsSync(path)) throw new OpenSignInMismatch(readFileSync(path, "utf8") || "The saved sign-in mismatch is unreadable");
@@ -2410,28 +2416,28 @@ function openActivationProblem(paths: Paths, digest: string, error: unknown): st
   return message(error);
 }
 
-async function checkSavedOpenSignIn(paths: Pick<Paths, "owned" | "profile">, digest: string, read: typeof loopbackRead, receipt: Record<string, unknown>): Promise<void> {
+async function checkSavedOpenSignIn(paths: Pick<Paths, "owned" | "profile">, digest: string, io: Pick<DeployIo, "releasePaths"> & Partial<Pick<DeployIo, "loopbackRead">>, receipt: Record<string, unknown>): Promise<void> {
   try {
-    const current = await read(win32.join(paths.profile, ".config", "cairn", "config.json"));
-    checkOpenSettlement(paths, digest, current);
+    const current = await (io.loopbackRead ?? loopbackRead)(win32.join(paths.profile, ".config", "cairn", "config.json"));
+    checkOpenSettlement(paths, digest, io, current);
     if (current.health !== "ok" || !hasReadSignInMode(current.accessVerification)) throw new Error("served stamp or health is wrong");
   } catch (error) {
     if (error instanceof OpenSignInMismatch) throw error;
     console.warn(receipt.notifyActivationWarning = `${message(error)}. To finish, ${notifyHint}.`);
   }
-  checkOpenSettlement(paths, digest);
+  checkOpenSettlement(paths, digest, io);
 }
 
-async function checkSavedResult(paths: Paths, digest: string, read: typeof loopbackRead, outcome: ReceiptOutcome, receipt: Record<string, unknown>): Promise<void> {
+async function checkSavedResult(paths: Paths, digest: string, io: DeployIo, outcome: ReceiptOutcome, receipt: Record<string, unknown>): Promise<void> {
   if (opensHost(outcome) && !existsSync(manualRecoveryPath(paths, digest)) && readDecision(paths, digest)?.word === "open") {
-    await checkSavedOpenSignIn(paths, digest, read, receipt);
+    await checkSavedOpenSignIn(paths, digest, io, receipt);
   }
 }
 
 async function activateAfterOpen(paths: Paths, digest: string, io: DeployIo, receipt: Record<string, unknown>, replayingOpen = false): Promise<void> {
   const held = isHeldRun(paths, digest, { releasePaths: io.releasePaths });
   if (!held && !replayingOpen) return;
-  const observe = (reading: Awaited<ReturnType<typeof loopbackRead>>) => checkOpenSettlement(paths, digest, reading);
+  const observe = (reading: Awaited<ReturnType<typeof loopbackRead>>) => checkOpenSettlement(paths, digest, io, reading);
   try {
     const { bin, releaseDir, managedHerdr, go, checkStartedAt, tasks } = readJson(runFactsPath(paths, digest));
     const savedGo = go as Partial<Go> | undefined;
@@ -2457,7 +2463,7 @@ async function activateAfterOpen(paths: Paths, digest: string, io: DeployIo, rec
     if (error instanceof UpdateChildBusy || error instanceof OpenSignInMismatch) throw error;
     console.warn(receipt.notifyActivationWarning = `${message(error)}. To finish, ${notifyHint}.`);
   } finally {
-    checkOpenSettlement(paths, digest);
+    checkOpenSettlement(paths, digest, io);
   }
 }
 async function installAfterOpen(paths: Paths, digest: string, io: DeployIo, args: string[], cwd: string, deadline: number): Promise<void> {
@@ -2553,12 +2559,13 @@ async function closeRunJournalUnlocked(
   const saveClosed = async (journal: RunJournal): Promise<void> => {
     const open = end === "completed" || end === "stayed";
     const receipt = options.receipt ?? {};
-    if (manual && open) await checkSavedOpenSignIn(paths, digest, io.loopbackRead ?? loopbackRead, receipt);
+    let earlierOutcome: OpenOutcome | undefined;
+    if (manual && open) await checkSavedOpenSignIn(paths, digest, io, receipt);
     if (manual && (held || end === "went-back")) {
-      decideUpdate(paths, digest, open ? { word: "open", outcome: "DONE", reason } : { word: "go back", reason }, true);
+      earlierOutcome = decideUpdate(paths, digest, open ? { word: "open", outcome: "DONE", reason } : { word: "go back", reason }, true);
     }
     else if (held && readDecision(paths, digest)?.word !== (open ? "open" : "go back")) throw new Error("The held update has no matching decision");
-    if (open) checkOpenSettlement(paths, digest);
+    if (open) checkOpenSettlement(paths, digest, io);
     if (manual && end === "stayed") rmSync(join(paths.owned, `${digest}.stores`, RESTORE_PLAN_FILE), { force: true });
     await saveRunJournal(path, journal);
     if (held) releaseHold(paths, digest, io, receipt);
@@ -2566,8 +2573,10 @@ async function closeRunJournalUnlocked(
     if (!manual) return;
     const result = runResultPath(paths, digest), file = join(paths.receipts.run, `${digest}.json`), prior = readOptionalJson(file);
     const saved = readOptionalJson(result) ?? prior;
+    const outcome = open ? saved?.outcome ?? earlierOutcome : "ROLLED-BACK";
+    if (outcome === undefined) return;
     const body = JSON.stringify({ ...saved, mode: "run", reason, digest, ...receipt,
-      outcome: open ? saved?.outcome ?? "DONE" : "ROLLED-BACK", ...(!open && saved && saved.outcome !== "ROLLED-BACK" ? { earlier: saved } : {}),
+      outcome, ...(!open && saved?.outcome !== "ROLLED-BACK" ? { earlier: saved } : {}),
       notifyActivationWarning: receipt.notifyActivationWarning ?? (warning.slice(2) || undefined) });
     replaceFile(result, body);
     mkdirSync(paths.receipts.run, { recursive: true });
@@ -2946,7 +2955,7 @@ async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: nu
       const saved = readFileSync(resultFile, "utf8");
       const parsed = JSON.parse(saved) as { outcome?: unknown; reason?: unknown };
       const outcome: ReceiptOutcome = typeof parsed.outcome === "string" && Object.hasOwn(EXIT_CODES, parsed.outcome) ? parsed.outcome as ReceiptOutcome : "FAILED";
-      await checkSavedResult(paths, digest, io.loopbackRead, outcome, parsed);
+      await checkSavedResult(paths, digest, io, outcome, parsed);
       writeOnce(receiptFile, JSON.stringify({ ...parsed, outcome }));
       const fileIo = { releasePaths: io.releasePaths };
       if (outcome === "ROLLBACK-UNSAFE" && isHeldRun(paths, digest, fileIo)) return { exit: EXIT_CODES[outcome] };
