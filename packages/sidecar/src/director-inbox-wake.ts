@@ -99,7 +99,16 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     const key = ownerKey(recipient.ref);
     const existing = states.get(key);
     if (existing !== undefined && existing.recipient.kind !== recipient.kind) existing.cancel();
-    const state = (existing?.recipient.kind === recipient.kind ? existing : undefined) ?? {
+    let state = existing?.recipient.kind === recipient.kind ? existing : undefined;
+    if (state === undefined && recipient.kind === "orchestrator" && recipient.provenAlias !== undefined) {
+      const aliasKey = ownerKey(recipient.provenAlias);
+      const aliased = aliasKey === key ? undefined : states.get(aliasKey);
+      if (aliased?.recipient.kind === "orchestrator") {
+        states.delete(aliasKey);
+        state = aliased;
+      }
+    }
+    state ??= {
       recipient, active: true, reads: 0, sending: false, cancel: () => {}, schedules: new Map<string, Schedule>(),
       promptedAt: -Infinity, unread: 0, marked: false, retryAt: -Infinity,
     };
@@ -130,7 +139,10 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     }
     storeFault = false;
     if (recipient.kind === "orchestrator") updateSchedules(entries, state);
-    if (entries.length === 0) clearUnread(state);
+    if (entries.length === 0) {
+      clearUnread(state);
+      if (recipient.kind === "orchestrator") state.retryAt = -Infinity;
+    }
     return entries;
   }
 
@@ -140,7 +152,10 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       const previous = state.schedules.get(entry.key);
       // An open notice retains its wait when SQLite replaces its row with a new unread version.
       const read = entry.readAt !== undefined && entry.readAt !== previous?.readAt;
-      if (read && previous !== undefined) state.reads += 1;
+      if (read && previous !== undefined) {
+        state.reads += 1;
+        state.retryAt = -Infinity;
+      }
       schedules.set(entry.key, previous !== undefined && !read ? previous
         : { due: entry.due, readAt: entry.readAt, retryAt: -Infinity });
     }
@@ -233,7 +248,7 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
       for (const [key, state] of states) {
         if (state.active) { look(state); continue; }
         state.cancel();
-        if (cancelDiscovery === undefined && state.recipient.kind === "orchestrator") states.delete(key);
+        if (cancelDiscovery === undefined && state.recipient.kind === "orchestrator" && state.schedules.size === 0) states.delete(key);
       }
     });
   }
@@ -360,7 +375,10 @@ export function directorInboxWake(options: DirectorInboxWakeOptions): Readonly<{
     }),
     options.asks.onDirectorChange(request),
     options.feed.subscribe(({ nodeId }) => { onNode(nodeId); }),
-    options.feed.onRosterComplete(onNode),
+    options.feed.onRosterComplete(nodeId => {
+      onNode(nodeId);
+      if (orchestrators !== undefined) request();
+    }),
     options.authority.onFenceAcknowledged(onNode),
     ...(orchestrators === undefined ? [] : [orchestrators.onChange(request)]),
   ];
