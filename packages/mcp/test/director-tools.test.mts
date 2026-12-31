@@ -420,7 +420,7 @@ void test("the usage read sends no pane ID and returns the summary, then the sna
 	assert.match(answer.text, /Codex reset announced · WhenAIReset not read · Data from SI Resets: https:\/\/si-resets.com\//u);
 	assert.deepEqual(JSON.parse(lines.at(-1)!), snapshot);
 	const request = sidecar.connections[0]?.frames.at(-1);
-	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true, resetNews: true});
+	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true, museUsage: true, resetNews: true});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
 });
 

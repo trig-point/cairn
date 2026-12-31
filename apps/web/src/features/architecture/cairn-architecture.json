@@ -271,7 +271,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local host reads. Writes get a secret scan and may need approval. Topicless writes ask the host for topics. Agents read guides, save decisions, find PR owners, read lane model settings, and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage and Google limits, role, crew and gateway changes, repo renames, CLI repairs, ready tickets and PR reads. Directors save lane settings. director_agent_stop checks the local pane and closes crew agents over /lane.",
+      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local host reads. Writes get a secret scan and may need approval. Topicless writes ask the host for topics. Agents read guides, save decisions, find PR owners, read lane model settings, and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage with Google and Muse limits, role, crew and gateway changes, repo renames, CLI repairs, ready tickets and PR reads. Directors save lane settings. director_agent_stop checks the local pane and closes crew agents over /lane.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -684,7 +684,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests read Gemini limits on a separate host clock. Oversized snapshots fail with reply-over-cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export.",
+      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests can ask for Gemini and Muse limits. The host ages each reading and omits Muse if adding it would exceed the snapshot cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -694,6 +694,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/gemini-usage.ts",
           "symbol": "export function createGeminiUsage("
+        },
+        {
+          "path": "packages/sidecar/src/connector-uplink/muse-usage.ts",
+          "symbol": "export function createMuseUsage("
         },
         {
           "path": "packages/sidecar/src/kill/agent-permission.ts",
@@ -2454,6 +2458,10 @@
         {
           "path": "packages/connector/src/uplink/codex-lb-usage.ts",
           "symbol": "export function createCodexLbUsageReader("
+        },
+        {
+          "path": "packages/connector/src/uplink/muse-limits.ts",
+          "symbol": "export function createMuseLimits("
         },
         {
           "path": "packages/connector/src/uplink/codex-lb-accounts.ts",

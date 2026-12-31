@@ -536,11 +536,13 @@ export class MessageRouter {
   private museUsage(): MuseUsage | undefined {
     try {
       if (this.options.readMuseUsage === undefined) return undefined;
-      return museUsageSchema.safeParse(this.options.readMuseUsage()).data ?? { status: "unavailable", reason: "failed" };
+      const parsed = museUsageSchema.safeParse(this.options.readMuseUsage());
+      if (parsed.success) return parsed.data;
+      this.diagnostics(`usage: Muse read failed (${parsed.error.name})`);
     } catch (error) {
       this.diagnostics(`usage: Muse read failed (${error instanceof Error ? error.name : "unknown"})`);
-      return { status: "unavailable", reason: "failed" };
     }
+    return { status: "unavailable", reason: "failed" };
   }
 
   private usageSnapshot(read: UsageSnapshot, request: UsageGetMessage): ServerMessage {
@@ -560,7 +562,7 @@ export class MessageRouter {
     const withGemini = gemini === undefined ? read : { ...read, gemini };
     const snapshot = gemini === undefined ? base : encodeUsageSnapshot(withGemini, maxBytes);
     if (snapshot === undefined) return { type: "error", requestId, code: "reply-over-cap", message: "Usage reply too large" };
-    const muse = limits ? this.museUsage() : undefined;
+    const muse = limits && request.museUsage === true ? this.museUsage() : undefined;
     const withMuse = muse === undefined ? snapshot : encodeUsageSnapshot({ ...withGemini, muse }, maxBytes) ?? snapshot;
     const balancers = this.balancerMachines();
     return { type: "usage.snapshot", requestId, snapshot: withMuse, ...(balancers === undefined ? {} : { balancers }) };

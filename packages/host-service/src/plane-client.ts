@@ -264,7 +264,8 @@ async function askUsageOnce(
   });
   const combined = AbortSignal.any([signal, questionAbort.signal]);
   try {
-    plane.send({ type: "usage.get", requestId, version: PROVIDER_USAGE_VERSION, resetNews: true, museResetNews: true, ...(limits ? { limits: true } : {}) });
+    plane.send({ type: "usage.get", requestId, version: PROVIDER_USAGE_VERSION, resetNews: true, museResetNews: true,
+      ...(limits ? { limits: true, museUsage: true } : {}) });
     const reply = await plane.waitFor(
       message => "requestId" in message && message.requestId === requestId ? message : undefined,
       combined,

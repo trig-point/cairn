@@ -2234,7 +2234,7 @@ export class ActionExecutor {
       if (reading === undefined || reading === "not-installed") return { status: "muse-usage", muse: { status: "not-installed" } };
       const muse = typeof reading === "object" && reading.measuredAt !== null
         ? { status: "available" as const, ...reading, measuredAt: reading.measuredAt }
-        : { status: "unavailable" as const, reason: typeof reading === "object" || reading === "reading" ? "failed" as const : reading };
+        : { status: "unavailable" as const, reason: typeof reading === "object" ? "failed" as const : reading };
       return { status: "muse-usage", muse };
     }
     // The contract lets each of these name only the balancer that has it.

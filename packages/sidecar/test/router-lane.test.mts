@@ -188,20 +188,32 @@ void test("usage.get limits is refused from browsers, omitted without the flag e
 void test("Muse demand stays off browser and count reads and settles a rejected connector operation separately", async () => {
   const sent: unknown[] = [];
   let gateway = "gateway";
+  let now = 0, busy = true;
+  const diagnostics: string[] = [];
   const measuredAt = usage.evaluatedAt;
   const muse = { status: "available", measuredAt, fiveHour: { percentUsed: 0, resetAt: null }, weekly: "not-reported" } as const;
   const readMuseUsage = createMuseUsage(() => gateway, (nodeId, request, budgetMs) => {
     sent.push([nodeId, request, budgetMs]);
-    if (nodeId === "destination") return Promise.resolve({ status: "muse-usage", muse });
+    if (nodeId === "destination") return Promise.resolve({ status: "muse-usage",
+      muse: busy ? { status: "unavailable", reason: "reading" } : muse });
+    if (nodeId === "other") return Promise.resolve({ status: "unavailable", reason: "not-in-gateway" });
     return Promise.reject(new Error("old connector"));
-  }, () => ({ wallMs: Date.parse(measuredAt), monotonicMs: 0 }));
+  }, message => diagnostics.push(message), () => ({ wallMs: Date.parse(measuredAt), monotonicMs: now }));
+  let invalid = false;
   const router = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
-    readUsageSnapshot: () => usage, readMuseUsage });
+    diagnostics: (message: unknown) => diagnostics.push(String(message)),
+    readUsageSnapshot: () => usage,
+    readMuseUsage: () => invalid ? { ...muse, stale: { fiveHour: false, weekly: false }, measuredAt: "invalid" } : readMuseUsage() });
   const browser = connect(router, undefined, { operatorAccess: TEST_OPERATOR_ACCESS });
   const lane = connect(router, LANE_NODE_ID, { laneCredentialCurrent: () => true, revoked: new AbortController().signal });
-  const limits = { ...usageGet, limits: true };
+  const limits = { ...usageGet, limits: true, museUsage: true };
   sendUsage(browser, limits);
   sendUsage(lane);
+  sendUsage(lane, { ...usageGet, museUsage: true });
+  sendUsage(lane, { ...usageGet, limits: true });
+  const legacy = lane.sentFrames.at(-1);
+  assert.equal(legacy?.type, "usage.snapshot");
+  assert.deepEqual(JSON.parse(legacy.snapshot), usage);
   assert.deepEqual(sent, []);
   const read = () => {
     sendUsage(lane, limits);
@@ -212,9 +224,15 @@ void test("Muse demand stays off browser and count reads and settles a rejected 
   assert.deepEqual(read().muse, { status: "unavailable", reason: "reading", limitsReading: true });
   await flushDispatch();
   assert.deepEqual(read(), { ...usage, muse: { status: "unavailable", reason: "failed" } });
+  assert.deepEqual(diagnostics, ["muse usage: read failed (Error)"]);
   assert.deepEqual(sent, [["gateway", { balancer: "gemini", op: "muse-usage", limits: true }, 18_000]]);
   gateway = "destination";
   assert.equal(read().muse?.status, "unavailable");
+  await flushDispatch();
+  assert.deepEqual(read().muse, { status: "unavailable", reason: "reading", limitsReading: true });
+  busy = false;
+  now += 1_000;
+  read();
   await flushDispatch();
   assert.deepEqual(read().muse, { ...muse, stale: { fiveHour: false, weekly: false } });
   const limited = new MessageRouter({ dispositions: recordingTable([]), nodeIdDefault: "host",
@@ -224,6 +242,13 @@ void test("Muse demand stays off browser and count reads and settles a rejected 
   const reply = tightLane.sentFrames.at(-1);
   assert.equal(reply?.type, "usage.snapshot");
   assert.deepEqual(JSON.parse(reply.snapshot), usage);
+  gateway = "other";
+  read();
+  await flushDispatch();
+  assert.deepEqual(read().muse, { status: "not-installed" });
+  invalid = true;
+  assert.deepEqual(read(), { ...usage, muse: { status: "unavailable", reason: "failed" } });
+  assert.match(diagnostics.at(-1) ?? "", /usage: Muse read failed \(ZodError\)/u);
 });
 
 void test("the balancers' machines travel beside the snapshot, and a failed read leaves the snapshot as it is", () => {

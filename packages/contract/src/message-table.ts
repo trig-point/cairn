@@ -2257,6 +2257,7 @@ export const wireMessageTable = {
       limits: { kind: "literal", value: true, optional: true },
       resetNews: { kind: "literal", value: true, optional: true },
       museResetNews: { kind: "literal", value: true, optional: true },
+      museUsage: { kind: "literal", value: true, optional: true },
     },
   },
   "usage.snapshot": {

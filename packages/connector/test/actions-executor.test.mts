@@ -6443,21 +6443,23 @@ void test("a Codex profile saved before the pane setting resumes with one --no-d
 
 void test("Muse usage requires limits and sends nothing while gateways move", async () => {
   let probes = 0, moving = true;
+  let reading = true;
   const unused = () => Promise.reject(new Error("unused"));
   const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { gemini: {
     list: unused, usage: unused, write: unused, signIn: unused,
-    museUsage: () => { probes += 1; return Promise.resolve("no-account"); },
+    museUsage: () => { probes += 1; return Promise.resolve(reading ? "reading" : "no-account"); },
   } }, gatewaysMoving: () => Promise.resolve(moving) } });
   const payload = { balancer: "gemini", op: "muse-usage", limits: true } as const;
   assert.equal(providerAccountsRequestSchema.safeParse({ balancer: "gemini", op: "muse-usage" }).success, false);
-  for (const id of ["moving", "ready"]) {
+  for (const [id, calls] of [["moving", 0], ["reading", 1], ["no-account", 2]] as const) {
     world.executor.receive(actionRequest("balancer.accounts", payload, id), world.link);
     await flushActionWork();
     const reply = replies(world.link).at(-1);
     assert.equal(reply?.outcome, "ok");
     assert.deepEqual(reply.result, moving ? { status: "unavailable", reason: "moving" }
-      : { status: "muse-usage", muse: { status: "unavailable", reason: "no-account" } });
-    assert.equal(probes, moving ? 0 : 1);
+      : { status: "muse-usage", muse: { status: "unavailable", reason: id } });
+    assert.equal(probes, calls);
+    if (!moving) reading = false;
     moving = false;
   }
 });
