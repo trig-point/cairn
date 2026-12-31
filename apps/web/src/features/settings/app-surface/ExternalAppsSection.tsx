@@ -139,11 +139,10 @@ function ExternalAppsEditor(): React.JSX.Element {
     const userId = purgeUserId.trim();
     if (confirming !== `purge:${appId}:${userId}`) { setConfirming(`purge:${appId}:${userId}`); setNotice(undefined); return; }
     const body = userId === "" ? { appId } : { appId, appUserId: userId };
-    void run(async () => { try {
+    void run(async () => {
       const result = await write("POST", `${BASE}/conversations/purge`, PURGE_APP_CONVERSATIONS, `Confirm purging conversations for ${appId} ${userId === "" ? "for ALL users" : `for user ${userId} only`}.`, body) as { deleted?: unknown } | null;
-      setConfirming(undefined); if (!Number.isInteger(result?.deleted)) throw new Error("The server returned a purge result in an unexpected format, so no count was shown. Check the server and try again.");
-      return result;
-    } finally { await refresh(conversationsKey).catch((error: unknown) => { console.warn(error); }); }
+      setConfirming(undefined); await refresh(conversationsKey).catch((error: unknown) => { console.warn(error); });
+      if (!Number.isInteger(result?.deleted)) throw new Error("The server returned a purge result in an unexpected format, so no count was shown. Check the server and try again."); return result;
     }, (result) => `Purged ${(result as { deleted: number }).deleted} conversations. Worker transcript cleanup is queued and finishes in the background.`);
   }
   const sectionRows = sections.isError ? [] : sections.data ?? []; const appRows = apps.isError ? [] : apps.data ?? []; const conversationRows = conversations.isError ? [] : conversations.data ?? [];

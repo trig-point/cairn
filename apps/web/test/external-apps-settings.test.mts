@@ -191,8 +191,8 @@ void test("key revoke, conversation stop, and purge call the exact endpoints and
   const purgeForm = section.getByRole("form", { name: "Purge conversations" }); state.faults.personMessage = "Confirm on this device";
   await purgeForm.getByLabel("App ID").fill("nowapp"); await purgeForm.getByLabel("App user ID (optional)").fill("user-1");
   await purgeForm.getByRole("button", { name: "Purge conversations" }).click(); await purgeForm.getByText(/only conversations for user user-1 of nowapp/u).waitFor();
-  await purgeForm.getByRole("button", { name: "Confirm purge" }).click(); await tab.getByRole("dialog").getByText(/for user user-1 only/u).waitFor();
-  await tab.getByRole("button", { name: "Cancel" }).click(); state.faults.personMessage = undefined;
+  const conversationsBeforePurgeCancel = conversationGets.length; await purgeForm.getByRole("button", { name: "Confirm purge" }).click(); await tab.getByRole("dialog").getByText(/for user user-1 only/u).waitFor();
+  await tab.getByRole("button", { name: "Cancel" }).click(); state.faults.personMessage = undefined; await section.getByText("Confirm on this device", { exact: true }).waitFor(); assert.equal(conversationGets.length, conversationsBeforePurgeCancel);
   await purgeForm.getByLabel("App user ID (optional)").fill(""); await purgeForm.getByRole("button", { name: /purge/iu }).click();
   await purgeForm.getByText(/ALL users of nowapp/u).waitFor(); assert.equal(writes.filter((write) => write.path === "/conversations/purge").length, 0);
   assert.equal(await section.getByText("No active conversations", { exact: true }).count(), 0);
