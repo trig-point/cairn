@@ -81,7 +81,12 @@ function matches(body: unknown, reading: Reading): boolean {
 }
 
 async function merge(args: ReturnType<typeof parse>, context: Context, io: Runtime): Promise<number> {
-  let reading: Reading | undefined;
+  const wait = <Result>(label: string, operation: () => Promise<Result>) =>
+    installWait({ progress: context.progress, elapsed: true, heartbeat: true }, label, admissionClock, operation);
+  const deadline = io.now() + DECISION_LIFETIME_NS;
+  const ledger = await wait("Reading the merge ledger", () => readLedger(context, args))
+    .catch((error: unknown) => ({ kind: "failed" as const, error }));
+  const reading = ledger.kind === "reading" ? ledger : undefined;
   const finish = (result: Outcome, message: string): number => {
     const reasons = reading?.mayMerge.reasons ?? [];
     const stops = reading?.stops ?? null;
@@ -96,13 +101,7 @@ async function merge(args: ReturnType<typeof parse>, context: Context, io: Runti
     }
     return result.outcome === "merged" ? 0 : result.outcome === "refused" ? 1 : 2;
   };
-  const wait = <Result>(label: string, operation: () => Promise<Result>) =>
-    installWait({ progress: context.progress, elapsed: true, heartbeat: true }, label, admissionClock, operation);
-  const deadline = io.now() + DECISION_LIFETIME_NS;
-  const ledger = await wait("Reading the merge ledger", () => readLedger(context, args))
-    .catch((error: unknown) => ({ kind: "failed" as const, error }));
-  if (ledger.kind !== "reading") return finish(refused, LEDGER_UNREAD);
-  reading = ledger;
+  if (reading === undefined) return finish(refused, LEDGER_UNREAD);
   if (reading.repository !== args.repository || reading.pr !== args.number || reading.headSha !== args.headSha ||
     reading.state !== "OPEN" || reading.stops === "not-read" || reading.designDecision !== "none") return finish(refused, LEDGER_UNREAD);
   if (reading.stops === "on" && reading.mayMerge.answer !== "may-merge") return finish(refused, "The ledger says to wait");

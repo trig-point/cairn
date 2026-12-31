@@ -27,6 +27,7 @@ type CommandOptions = Readonly<{
   windows?: { launcher: string; git: string; systemRoot: string; entry: string };
 }>;
 class LaneCommandError extends Error {}
+class MergeDecisionExpired extends LaneCommandError {}
 const TOKEN_READ_LIMIT_MS = 10_000;
 const NOT_HTTPS_ORIGIN = "Use an HTTPS GitHub or GitHub relay origin.";
 const NO_REPOSITORY = "No GitHub repository here. Run gh in a checkout, set CAIRN_GITHUB_REPO to <owner>/<name>, "
@@ -86,6 +87,18 @@ async function readToken(owner: string, options: CommandOptions, progressOutput:
     const key = await loadSpawnRelayKey(options.credentialPath, options.stateRoot);
     return await readTokenBeforeDeadline(owner, (signal, deadlineAt) => readGitHubTokenViaRelay(options.socketPath, key, owner, signal, deadlineAt), clock, missingHint);
   } finally { stopProgress(); }
+}
+
+function requireMergeDecisionFresh(deadline: string | undefined, clock: TokenReadClock, cause?: unknown): void {
+  if (deadline !== undefined && (!/^\d+$/u.test(deadline) || (clock.monotonicNow ?? process.hrtime.bigint)() >= BigInt(deadline))) {
+    throw new MergeDecisionExpired("Merge decision expired.", { cause });
+  }
+}
+
+function githubCliFailure(error: unknown, output: Writable): number {
+  const known = error instanceof LaneCommandError || error instanceof GitHubWorktreeRefusal;
+  output.write((known ? error.message : "GitHub token unavailable.") + "\n");
+  return error instanceof MergeDecisionExpired ? GITHUB_MERGE_EXPIRED_EXIT : 1;
 }
 
 /**
@@ -177,17 +190,12 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
       const commandsEnvironment = await prepareChildCommands(bin, options);
       const disabled = options.windows === undefined ? "/usr/bin/false" : "false.exe";
       const deadline = environment[GITHUB_MERGE_DEADLINE_ENV];
-      const expired = () => deadline !== undefined &&
-        (!/^\d+$/u.test(deadline) || (clock.monotonicNow ?? process.hrtime.bigint)() >= BigInt(deadline));
-      if (expired()) return GITHUB_MERGE_EXPIRED_EXIT;
-      let token: string;
-      try {
-        token = await readToken(owner, options, output.stderr, clock, recorded === undefined ? PUBLIC_REPOSITORY_HINT : "");
-      } catch (error) {
-        if (expired()) return GITHUB_MERGE_EXPIRED_EXIT;
+      requireMergeDecisionFresh(deadline, clock);
+      const token = await readToken(owner, options, output.stderr, clock, recorded === undefined ? PUBLIC_REPOSITORY_HINT : "").catch((error: unknown) => {
+        requireMergeDecisionFresh(deadline, clock, error);
         throw error;
-      }
-      if (expired()) return GITHUB_MERGE_EXPIRED_EXIT;
+      });
+      requireMergeDecisionFresh(deadline, clock);
       const child = spawn(options.executable, [command, ...checkedArguments], { env: {
         HOME: home, GH_CONFIG_DIR: config, ...commandsEnvironment,
         ...(options.windows === undefined ? {} : windowsGitHubCliVariables(home, environment)),
@@ -213,8 +221,6 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
         output.stderr.write("GitHub command cleanup failed.\n"));
     }
   } catch (error) {
-    const known = error instanceof LaneCommandError || error instanceof GitHubWorktreeRefusal;
-    output.stderr.write((known ? error.message : "GitHub token unavailable.") + "\n");
-    return 1;
+    return githubCliFailure(error, output.stderr);
   }
 }

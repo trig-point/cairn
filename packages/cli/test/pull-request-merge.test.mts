@@ -4,7 +4,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { type MergeCheckAnswer } from "@cairn/contract";
+import { GITHUB_WEB_ORIGIN, type MergeCheckAnswer } from "@cairn/contract";
 import { resolveConfigFilePath } from "@cairn/contract/config";
 import { LANE_UPLINK_PATH, machineSubprotocols } from "@cairn/contract/fleet";
 import { buildHostInstallConfig, buildInstallConfig } from "@cairn/contract/install-config";
@@ -168,7 +168,7 @@ void test("merge separates definite refusals from unread or uncertain GitHub out
 void test("merge rejects invalid operands and options before any connection", bounds, async context => {
   const { run } = await fixture(context);
   for (const args of [["merge"], ["merge", "acme/app", "0", head], ["merge", "acme/app", "1e2", head],
-    ["merge", "https://github.com/acme/app", "42", head], ["merge", "acme/app", "42", head.toUpperCase()],
+    ["merge", `${GITHUB_WEB_ORIGIN}/acme/app`, "42", head], ["merge", "acme/app", "42", head.toUpperCase()],
     ["merge", "acme/app", "42", head, "--method", "unknown"], ["merge", "acme/app", "42", head, "--delete-branch"]]) {
     const result = await run(verdict, { args });
     assert.equal(result.code, 64);
