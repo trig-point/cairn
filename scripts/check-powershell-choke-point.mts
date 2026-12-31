@@ -117,14 +117,27 @@ function classifyCarrier(carrier: Collected["carriers"][number], next: Allowance
 }
 
 /** The allowance file the analyzer implies, keeping the hand-written shared-module entries. */
-function derive(allowances: Allowances, reports: Collected[]): Allowances {
+function derive(allowances: Allowances, reports: Collected[], original = allowances, conflicts = new Set<string>()): Allowances {
   const shared = (key: string): boolean => SHARED_MODULES.includes(fileOf(key));
   const kept = (record: Record<string, Entry>): Record<string, Entry> => Object.fromEntries(Object.entries(record).filter(([key]) => shared(key)));
   const next: Allowances = { guarded: kept(allowances.guarded), internal: kept(allowances.internal), barrels: {}, files: {} };
   for (const report of reports) {
     if (report.sites.length > 0 && !SHARED_MODULES.includes(report.file)) next.files[report.file] = { count: report.sites.length, reason: siteReason(report.sites) };
     for (const pin of report.pins) if (pin.origin !== undefined) next.barrels[pin.key] = pin.origin;
-    for (const carrier of report.carriers) if (!shared(carrier.key)) classifyCarrier(carrier, next);
+    for (const carrier of report.carriers) {
+      if (shared(carrier.key)) continue;
+      const previous = original.guarded[carrier.key];
+      if (previous !== undefined && !carrier.material && carrier.launches === undefined && !carrier.stores) {
+        next.guarded[carrier.key] = previous;
+        conflicts.add(carrier.key);
+      } else classifyCarrier(carrier, next);
+    }
+  }
+  for (const category of ["guarded", "internal", "files"] as const) {
+    for (const [key, entry] of Object.entries(next[category])) {
+      const previous = original[category][key];
+      if (previous !== undefined && JSON.stringify({ ...entry, reason: "" }) === JSON.stringify({ ...previous, reason: "" })) entry.reason = previous.reason;
+    }
   }
   return { guarded: sorted(next.guarded), internal: sorted(next.internal), barrels: sorted(next.barrels), files: sorted(next.files) };
 }
@@ -134,7 +147,8 @@ export async function check(root: string, write: boolean): Promise<{ problems: s
   let allowances = JSON.parse(readFileSync(path, "utf8")) as Allowances;
   const files = scopeFiles(root);
   if (write) {
-    allowances = await generateAllowances(allowances, async (entries) => (await lint(root, entries, files)).reports);
+    allowances = await generateAllowances(allowances, async (entries) => (await lint(root, entries, files)).reports,
+      (key) => console.error(`powershell choke point: ${key}: proof says internal, file says guarded; review classification`));
     writeFileSync(path, `${JSON.stringify(allowances, null, 2)}\n`);
   }
   const { results } = await lint(root, allowances, files);
@@ -145,13 +159,16 @@ export async function check(root: string, write: boolean): Promise<{ problems: s
   return { problems, output };
 }
 
-export async function generateAllowances(seed: Allowances, scan: (entries: Allowances) => Collected[] | Promise<Collected[]>): Promise<Allowances> {
+export async function generateAllowances(seed: Allowances, scan: (entries: Allowances) => Collected[] | Promise<Collected[]>, onConflict?: (key: string) => void): Promise<Allowances> {
   let allowances = derive(seed, []);
+  const conflicts = new Set<string>();
   for (let previous = "", pass = 0; JSON.stringify(allowances) !== previous; pass += 1) {
     if (pass === 50) throw new Error("the allowance file did not settle after 50 passes");
     previous = JSON.stringify(allowances);
-    allowances = derive(allowances, await scan(allowances));
+    conflicts.clear();
+    allowances = derive(allowances, await scan(allowances), seed, conflicts);
   }
+  for (const key of conflicts) onConflict?.(key);
   return allowances;
 }
 

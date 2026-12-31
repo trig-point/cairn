@@ -81,6 +81,71 @@ void it("regenerates the guarded export and caller count for an overloaded nativ
   assert.equal(generated.files[caller]?.count, 1);
 });
 
+void describe("regenerating disputed classifications", () => {
+  const wrapper = "packages/demo/src/wrapper.ts";
+  const caller = "packages/demo/src/caller.ts";
+  const added = "packages/demo/src/added.ts";
+  const key = `${wrapper}#make`;
+  const guarded = { value: [""], result: [], arguments: "launch" as const, reason: "existing guarded export" };
+  const internal = { reason: "make starts PowerShell inside and hands callers data only" };
+  const carrier = { key, material: false, value: [], result: [], stores: false };
+  const report = (file: string, sites: Collected["sites"], carriers: Collected["carriers"] = []): Collected => ({ file, sites, carriers, pins: [] });
+
+  void it("keeps a guarded export when the proof calls it internal", async () => {
+    const conflicts: string[] = [];
+    const generated = await generateAllowances({ guarded: { [key]: guarded }, internal: {}, barrels: {}, files: {} }, (entries) => [
+      report(wrapper, [{ what: "runScript", where: "make" }], [carrier]),
+      report(caller, entries.guarded[key] === undefined ? [] : [{ what: "make", where: "start" }]),
+      report(added, [{ what: "runScript", where: "start" }]),
+    ], (entry) => conflicts.push(entry));
+    assert.deepEqual(generated.guarded[key], guarded);
+    assert.equal(generated.internal[key], undefined);
+    assert.equal(generated.files[caller]?.count, 1);
+    assert.deepEqual(generated.files[added], { count: 1, reason: "runScript in start" });
+    assert.deepEqual(conflicts, [key]);
+  });
+
+  void it("keeps an internal export when the proof calls it internal", async () => {
+    const conflicts: string[] = [];
+    const generated = await generateAllowances({ guarded: {}, internal: { [key]: internal }, barrels: {}, files: {} }, () => [
+      report(wrapper, [{ what: "runScript", where: "make" }], [carrier]),
+    ], (entry) => conflicts.push(entry));
+    assert.deepEqual(generated.internal[key], internal);
+    assert.equal(generated.guarded[key], undefined);
+    assert.deepEqual(conflicts, []);
+  });
+
+  void it("keeps callers counted and adds a new reach using the rule", async () => {
+    const nativeFile = "packages/host-service/src/native-file.ts";
+    const seed = {
+      guarded: { [`${nativeFile}#inspectNativeFile`]: { ...launcher, arguments: "data" as const }, [key]: guarded },
+      internal: {}, barrels: {}, files: {},
+    };
+    const linter = new Linter();
+    const generated = await generateAllowances(seed, (entries) => {
+      collected.length = 0;
+      const config = {
+        files: ["**/*.ts"],
+        languageOptions: { parser: typescriptEslint.parser },
+        plugins: { cairn: { rules: { "powershell-choke-point": rule } } },
+        rules: { "cairn/powershell-choke-point": ["error", {
+          ...entries, shared: [nativeFile], packages: { "@cairn/host-service/native-file": nativeFile, "@cairn/demo/wrapper": wrapper },
+        }] },
+      } satisfies Linter.Config;
+      const nativeImport = 'import { inspectNativeFile } from "@cairn/host-service/native-file";';
+      linter.verify(`${nativeImport} export function make(manager: { register(): void }) {
+        inspectNativeFile("path", "file"); return { install: () => { manager.register(); } };
+      }`, config, wrapper);
+      linter.verify('import { make } from "@cairn/demo/wrapper"; make(manager);', config, caller);
+      linter.verify(`${nativeImport} inspectNativeFile("path", "file");`, config, added);
+      return collected;
+    });
+    assert.deepEqual(generated.guarded[key], guarded);
+    assert.equal(generated.files[caller]?.count, 1);
+    assert.deepEqual(generated.files[added], { count: 1, reason: "inspectNativeFile in module scope" });
+  });
+});
+
 void describe("check-powershell-choke-point runner", () => {
   const root = mkdtempSync(join(tmpdir(), "choke-point-"));
   after(() => rmSync(root, { recursive: true, force: true }));
