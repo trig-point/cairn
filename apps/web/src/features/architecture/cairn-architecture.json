@@ -422,10 +422,10 @@
     {
       "id": "role-move",
       "kind": "program",
-      "name": "Role move program",
+      "name": "Role move programs",
       "technology": "Node.js, 60-second OS service",
       "description": "Runs a host or gateway move from its journal outside the plane and removes its own job at the end.",
-      "details": "Runs every 60 seconds under launchd or Task Scheduler, with a SQLite journal lock. The CLI and web server request rollback. The CLI ends waits. A decision lock serializes requests and record writes. After a host switch, the worker sends heartbeats to the new host, using the fleet address if the connector points at the old listener. It waits for outcome confirmation before removing its job. macOS unlinks before bootout. Windows removes the task without stopping it. The receiver stages items in private state with per-item AES-GCM keys held only in memory. It verifies the final receipt.",
+      "details": "The runner wakes every 60 seconds under launchd or Task Scheduler and holds a SQLite lock. The CLI and web request rollback under a decision lock. The runner reports to the new host and removes its job after outcome confirmation. The receiver stages sealed items in private state. A separately scheduled, fixed-name participant job restarts role services under the install locks, saves an attempt-bound result, and removes itself. End and uninstall clear abandoned jobs. Only a replacement connector with an admitted control link confirms restart success.",
       "parent": "cairn",
       "libraries": [
         "@cairn/contract",
@@ -439,6 +439,10 @@
         {
           "path": "packages/host-service/src/role-move-service.ts",
           "symbol": "export function roleMoveServiceSpec("
+        },
+        {
+          "path": "packages/cli/src/gateway-restart-job.ts",
+          "symbol": "export async function runGatewayRestart("
         },
         {
           "path": "packages/host-service/src/move-transfer.ts",
@@ -2074,7 +2078,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Confirm move records and exchange gateway step results",
+      "label": "Confirm move records, gateway steps and reconnected restarts",
       "pointers": [
         {
           "path": "packages/connector/src/move-record-reporter.ts",
