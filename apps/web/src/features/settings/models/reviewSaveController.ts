@@ -3,11 +3,21 @@ import {
   type ReviewModelSettings, type ReviewModelSettingsAnswer, type ReviewModelSettingsWrite,
 } from "@cairn/contract";
 import { NOT_SAVED, SAVE_UNCONFIRMED } from "../saveOutcome.ts";
-import { parseReview, reviewIssues, REVIEW_LISTS, type ReviewNotOffered } from "./reviewModel.ts";
+import { parseReview, reviewIssues, reviewListLabel, REVIEW_LISTS, type ReviewNotOffered } from "./reviewModel.ts";
 
 type ReviewTransport = (change?: ReviewModelSettingsWrite) => Promise<ReviewModelSettingsAnswer>;
 const defaults = defaultReviewModelSettings();
 const readError = "Could not load review models";
+const changedElsewhere = "Review models changed elsewhere";
+const undoStale = (change: ReviewModelSettingsWrite, revision: string | undefined): boolean =>
+  "undo" in change && revision !== undefined && change.revision !== revision;
+
+function unavailableModel(answer: ReviewModelSettingsAnswer): string | undefined {
+  if (answer.status !== "refused" || answer.code !== "validation" || answer.field !== "model") return undefined;
+  const model = /^\S+ (\S+) \([a-z]+\) is not offered$/u.exec(answer.error)?.[1];
+  const list = reviewListLabel(answer.list);
+  return model !== undefined && list !== undefined ? `${model} not offered for ${list}` : undefined;
+}
 
 export function createHttpReviewTransport(accessToken?: string): ReviewTransport {
   return async (change) => {
@@ -70,11 +80,16 @@ export function createReviewController(request: ReviewTransport) {
       update(state.phase === "ready" ? { notice: readError } : { phase: "unreadable", notice: readError });
       return;
     }
+    applyLoaded(fresh);
+  }
+  function applyLoaded(fresh: NonNullable<ReturnType<typeof readSnapshot>>): void {
     const recovered = pending !== undefined && fresh.revision !== pending.change.revision && sameDocument(fresh.saved, pending.target);
-    if (fresh.revision !== state.revision) previous = pending && recovered && "undo" in pending.change ? undefined : fresh.previous;
-    if (recovered) pending = undefined;
-    update({ ...fresh, phase: "ready", ...(!recovered && (dirty() || pending !== undefined) ? {} : {
-      displayed: fresh.saved ?? defaults, issues: [], notice: recovered ? "Saved" : fresh.saved === null ? "Not saved yet" : undefined }) });
+    if (fresh.revision !== state.revision) previous = recovered && pending && "undo" in pending.change ? undefined : fresh.previous;
+    const changed = pending !== undefined && undoStale(pending.change, fresh.revision);
+    if (recovered || changed) pending = undefined;
+    update({ ...fresh, phase: "ready", ...(!recovered && !changed && (dirty() || pending !== undefined) ? {} : {
+      displayed: fresh.saved ?? defaults, issues: [], notice: recovered ? "Saved" : changed ? changedElsewhere
+        : fresh.saved === null ? "Not saved yet" : undefined }) });
   }
   async function write(change: ReviewModelSettingsWrite, target: ReviewModelSettings | null): Promise<void> {
     generation += 1;
@@ -91,11 +106,13 @@ export function createReviewController(request: ReviewTransport) {
       return;
     }
     if (fresh !== undefined && fresh.revision !== state.revision) previous = fresh.previous;
-    const rollback = refused && (!conflict || "undo" in change || target === null);
-    pending = rollback ? undefined : { change, target };
+    const unavailable = unavailableModel(answer);
+    const changed = undoStale(change, fresh?.revision);
+    const ordinaryEdit = "document" in change && target !== null;
+    const rollback = changed || (refused && !(ordinaryEdit && (conflict || unavailable !== undefined)));
+    if (!rollback && (conflict || !refused)) pending = { change, target };
     update({ ...fresh, saving: false, displayed: rollback ? (fresh ?? state).saved ?? defaults : state.displayed,
-      notice: conflict ? "Review models changed elsewhere" : !refused ? SAVE_UNCONFIRMED
-        : answer.field === "model" ? "Model not offered" : NOT_SAVED });
+      notice: conflict || changed ? changedElsewhere : unavailable ?? (refused ? NOT_SAVED : SAVE_UNCONFIRMED) });
   }
   function edit(next: ReviewModelSettings, parsed = parseReview(next)): void {
     if (state.phase !== "ready" || state.saving) return;
@@ -107,6 +124,6 @@ export function createReviewController(request: ReviewTransport) {
     undo: () => state.phase === "ready" && !state.saving && previous !== undefined ? write({ revision: state.revision, undo: true }, previous) : undefined,
     reset: () => state.phase === "ready" && !state.saving && state.saved !== null ? write({ revision: state.revision, document: null }, null) : undefined,
     retry: () => pending !== undefined && !state.saving
-      ? write({ ...pending.change, revision: state.revision }, "undo" in pending.change ? previous ?? null : pending.target) : undefined,
+      ? write("undo" in pending.change ? pending.change : { ...pending.change, revision: state.revision }, pending.target) : undefined,
     subscribe: (listener: () => void): (() => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
 }

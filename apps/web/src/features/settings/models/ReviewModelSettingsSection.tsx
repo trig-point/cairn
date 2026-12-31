@@ -35,8 +35,8 @@ function ModelInput({ label, provider, model, busy, commit }: Readonly<{
     }} />;
 }
 
-function ReviewRowControl({ listLabel, list, index, row, document, feeds, serverNotOffered, busy, onEdit, warn }: Readonly<{
-  listLabel: string; list: ReviewListKey; index: number; row: ReviewRow; document: ReviewModelSettings;
+function ReviewRowControl({ listLabel, list, index, row, document, saved, feeds, serverNotOffered, busy, onEdit, warn }: Readonly<{
+  listLabel: string; list: ReviewListKey; index: number; row: ReviewRow; document: ReviewModelSettings; saved: ReviewModelSettings | null;
   feeds: readonly MachineFeed[]; serverNotOffered: readonly ReviewNotOffered[]; busy: boolean; onEdit: EditFn; warn: (message: string) => void;
 }>): React.JSX.Element {
   const title = `${listLabel} row ${index + 1}`;
@@ -49,7 +49,7 @@ function ReviewRowControl({ listLabel, list, index, row, document, feeds, server
           onChange={(event) => {
             if (busy) return;
             const provider = event.currentTarget.value as ReviewModelProvider;
-            const choice = chooseReviewProvider(document, list, index, provider, feeds);
+            const choice = chooseReviewProvider(document, list, index, provider, feeds, saved, serverNotOffered);
             if (choice === undefined) warn(`No available ${REVIEW_PROVIDER_LABELS[provider]} model for ${listLabel}`);
             else onEdit(choice.next, choice.parsed);
           }}>
@@ -157,7 +157,7 @@ export function ReviewModelSettingsSection({ accessToken, feeds }: Readonly<{
               <section key={key} aria-label={label} className="grid gap-2">
                 <h3 className="m-0 text-step-0 font-semibold text-ink">{label}</h3>
                 <ol className="m-0 grid list-none p-0">{displayed[key].map((row, index) => (
-                  <ReviewRowControl key={`${key}:${String(index)}`} listLabel={label} list={key} index={index} row={row} document={displayed}
+                  <ReviewRowControl key={`${key}:${String(index)}`} listLabel={label} list={key} index={index} row={row} document={displayed} saved={state.saved}
                     feeds={feeds} serverNotOffered={state.notOffered} busy={busy} onEdit={controller.edit} warn={controller.warn} />))}</ol>
                 {addingList === key
                   ? <AddRowForm listLabel={label} list={key} document={displayed} feeds={feeds} busy={busy} onEdit={controller.edit} onCancel={() => setAddingList(undefined)} />

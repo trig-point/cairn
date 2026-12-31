@@ -1,16 +1,38 @@
 import assert from "node:assert/strict";
 import test, { after, before } from "node:test";
 import { chromium, type Browser, type Page, type Route } from "playwright";
-import { REVIEW_MODEL_SETTINGS_PATH, defaultReviewModelSettings, type ReviewModelSettings } from "@cairn/contract";
-import type { MachineFeed } from "../src/shared/fleet/model.ts";
+import { GEMINI_HELIUM_MODELS, REVIEW_MODEL_SETTINGS_PATH, defaultReviewModelSettings, type LaunchModels, type ReviewModelSettings } from "@cairn/contract";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
 import { WEB_TEST_HANG_CEILING_MS } from "./support/smoke-runtime.mts";
-
 const READ_AT = "2026-12-28T20:00:00.000Z";
 const revisionOf = (counter: number): string => String(counter).padStart(64, "0");
 type Write = Readonly<{ method: string; body: Record<string, unknown> }>;
-interface Host { doc: ReviewModelSettings | null; previousDoc: ReviewModelSettings | null | undefined; revision: string; counter: number; writes: Write[]; refuseNext: string | undefined; offerMissing: boolean; readFails?: boolean }
-const newHost = (): Host => ({ doc: null, previousDoc: undefined, revision: "unset", counter: 0, writes: [], refuseNext: undefined, offerMissing: false });
+const defaults = defaultReviewModelSettings();
+const offers = { codex: ["gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra", "gpt-custom-2", "gpt-custom-9"],
+  claude: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-7"], gemini: ["gemini-4-neon"], muse: ["muse-ember-1.1"] };
+interface Host { models: LaunchModels; advanceOnRefusal?: (() => void) | undefined; doc: ReviewModelSettings | null; previousDoc: ReviewModelSettings | null | undefined; revision: string; counter: number; writes: Write[]; refuseNext: string | undefined; offerMissing: boolean; readFails?: boolean }
+const newHost = (models: LaunchModels = offers): Host => ({ models, doc: null, previousDoc: undefined, revision: "unset", counter: 0, writes: [], refuseNext: undefined, offerMissing: false });
+type Row = ReviewModelSettings["full"][number];
+function rows(document: ReviewModelSettings, list: keyof ReviewModelSettings): Row[] {
+  return list === "conventions" ? [{ ...document.conventions, provider: "claude", on: true }] : document[list];
+}
+const listKeys = Object.keys(defaults) as (keyof ReviewModelSettings)[];
+function offered(host: Host, { provider, model, effort }: Row): boolean | undefined {
+  if (provider === "gateway") return defaults.full.some((row) => row.provider === provider && row.model === model) ? undefined : false;
+  if (provider === "gemini" && GEMINI_HELIUM_MODELS.some((variant) => variant === model)) return true;
+  return host.models[provider]?.some((entry) => entry === model || (provider === "gemini" && entry === `${model}-${effort}`));
+}
+function unavailable(host: Host, document: ReviewModelSettings) {
+  for (const list of listKeys) for (const row of rows(document, list)) {
+    const available = offered(host, row);
+    const includes = (candidate: ReviewModelSettings | null | undefined) => candidate != null && rows(candidate, list).some(
+      ({ provider, model, effort }) => provider === row.provider && model === row.model && effort === row.effort);
+    if (available === true || (!row.on && includes(host.doc ?? defaults)) ||
+      (available === undefined && [host.doc, defaults, host.previousDoc].some(includes))) continue;
+    return { status: "refused", code: "validation", list, field: "model", error: `${row.provider} ${row.model} (${row.effort}) is not offered` };
+  }
+  return undefined;
+}
 function answer(host: Host): object {
   const previous = host.previousDoc === undefined ? null : { document: host.previousDoc, savedBy: "Operator", savedAt: READ_AT };
   if (host.doc === null) return { status: "not-set", revision: host.revision, readAt: READ_AT, previous };
@@ -29,14 +51,19 @@ async function handle(route: Route, host: Host): Promise<void> {
   if (host.refuseNext !== undefined) {
     const code = host.refuseNext;
     host.refuseNext = undefined;
-    if (code === "unconfirmed" && !host.readFails) host.revision = revisionOf(++host.counter);
+    if (code === "unconfirmed") host.advanceOnRefusal?.();
     return json(400, { status: "refused", code, error: "Write failed" });
   }
   if (body.undo === true) {
     if (host.previousDoc === undefined) return json(400, { status: "refused", code: "validation", error: "There are no previous review model settings" });
     const restore = host.previousDoc; host.previousDoc = host.doc; host.doc = restore;
   } else if (body.document === null) { host.previousDoc = host.doc; host.doc = null; }
-  else { host.previousDoc = host.doc; host.doc = body.document as ReviewModelSettings; }
+  else {
+    const document = body.document as ReviewModelSettings;
+    const refusal = unavailable(host, document);
+    if (refusal !== undefined) return json(400, refusal);
+    host.previousDoc = host.doc; host.doc = document;
+  }
   host.counter += 1;
   host.revision = revisionOf(host.counter);
   return json(200, answer(host));
@@ -44,7 +71,6 @@ async function handle(route: Route, host: Host): Promise<void> {
 let browser: Browser;
 before(async () => { browser = await chromium.launch({ headless: true }); }, { timeout: WEB_TEST_HANG_CEILING_MS });
 after(async () => { await browser.close(); });
-const FEEDS = [{ machine: "box-1", feed: "live", launchModels: { codex: ["gpt-6.2-sol"], claude: ["claude-sonnet-5-6", "claude-sonnet-5-7"], gemini: ["gemini-4-neon"], muse: ["muse-ember-1.1"] } }] as unknown as MachineFeed[];
 async function openHostPage(host: Host, viewport = { width: 1200, height: 900 }): Promise<{ page: Page; close: () => Promise<void> }> {
   const context = await browser.newContext({ viewport });
   const page = await context.newPage();
@@ -53,22 +79,23 @@ async function openHostPage(host: Host, viewport = { width: 1200, height: 900 })
   await page.route("**/api/**", async (route) => { if (route.request().url().includes(REVIEW_MODEL_SETTINGS_PATH)) return handle(route, host);
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ status: "not-set", revision: "unset", readAt: READ_AT, previous: null }) }); });
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
+  await mount(page, host.models);
+  return { page, close: () => context.close() };
+}
+async function mount(page: Page, models: LaunchModels): Promise<void> {
   await page.evaluate(async ({ origin, feeds }) => {
     const harness = await import(`${origin}/test/support/review-settings-harness.mts`) as typeof import("./support/review-settings-harness.mts");
     harness.mountReviewSettings(document.getElementById("root") ?? document.body, feeds);
-  }, { origin: sharedWebTestServerUrl(), feeds: FEEDS });
-  return { page, close: () => context.close() };
+  }, { origin: sharedWebTestServerUrl(), feeds: [{ machine: "box-1", feed: "live" as const, since: null, launchModels: models }] });
 }
 const review = (page: Page) => page.getByRole("region", { name: "Review models" });
 const list = (page: Page, name: string) => review(page).getByRole("region", { name });
-
 const waitForWrite = (page: Page) => page.waitForResponse((entry) => entry.url().includes(REVIEW_MODEL_SETTINGS_PATH) && entry.request().method() !== "GET");
 async function changeAndSaved(page: Page, action: () => Promise<void>): Promise<void> {
   const response = waitForWrite(page);
-  await action(); await response;
+  await action(); assert.equal((await response).status(), 200);
   await review(page).getByRole("status").filter({ hasText: "Saved" }).waitFor();
 }
-
 void test("defaults, immediate saves, undo, conflict recovery and plain validation", async () => {
   const host = newHost();
   const { page, close } = await openHostPage(host);
@@ -131,12 +158,10 @@ void test("defaults, immediate saves, undo, conflict recovery and plain validati
     assert.doesNotMatch(errors, /\b(seat|roster|pin|pinned)\b/iu);
     assert.equal(host.writes.length, writesBeforeFloor + 3);
     assert.equal(await full.getByRole("switch", { name: "Full review row 13 on" }).isChecked(), false);
-    const model = full.getByRole("combobox", { name: "Full review row 2 model" });
-    await model.fill("bad model"); await model.press("Enter");
-    assert.doesNotMatch(await review(page).getByRole("alert").innerText(), /Shorten the model name/u);
+    await conventions.fill("bad model"); await conventions.press("Enter");
+    assert.match(await review(page).getByRole("alert").innerText(), /^Enter a valid model name\nFull review needs at least 5 models$/u);
   } finally { await close(); }
 });
-
 void test("provider defaults, model availability and phone layout", async () => {
   const host = newHost();
   host.doc = defaultReviewModelSettings();
@@ -156,7 +181,6 @@ void test("provider defaults, model availability and phone layout", async () => 
     assert.doesNotMatch(await page.locator("body").innerText(), /\b(seat|roster|pin|pinned)\b/iu);
   } finally { await close(); }
 });
-
 void test("refused history changes roll back and an unconfirmed edit stays visible", async () => {
   const host = newHost();
   const { page, close } = await openHostPage(host);
@@ -180,15 +204,57 @@ void test("refused history changes roll back and an unconfirmed edit stays visib
     host.readFails = false;
     for (const [button, method] of [["Undo", "PUT"], ["Reset to defaults", "DELETE"]] as const) {
       if (host.doc === null) await changeAndSaved(page, () => effort.selectOption("high"));
+      host.advanceOnRefusal = method === "DELETE" ? () => { host.revision = revisionOf(++host.counter); } : undefined;
       host.refuseNext = "unconfirmed";
       await review(page).getByRole("button", { name: button }).click();
       await review(page).getByRole("status").filter({ hasText: "Save unconfirmed" }).waitFor();
-      const revision = host.revision;
-      const retry = waitForWrite(page);
+      const revision = host.revision; const retry = waitForWrite(page);
       await review(page).getByRole("button", { name: "Retry save" }).click();
       await retry;
       assert.deepEqual(host.writes.at(-1), { method, body: method === "PUT" ? { revision, undo: true } : { revision, document: null } });
       assert.equal(host.doc, null);
     }
+    await changeAndSaved(page, () => effort.selectOption("high"));
+    host.refuseNext = "unconfirmed";
+    host.advanceOnRefusal = () => {
+      host.revision = revisionOf(++host.counter);
+      host.previousDoc = host.doc;
+      host.doc = { ...defaults, full: defaults.full.map((row, index) => index === 0 ? { ...row, effort: "low" } : row) };
+    };
+    await review(page).getByRole("button", { name: "Undo" }).click();
+    await review(page).getByRole("status").waitFor();
+    assert.equal(await effort.inputValue(), "low");
+    assert.equal(await review(page).getByRole("status").innerText(), "Review models changed elsewhere");
+    assert.equal(await review(page).getByRole("button", { name: "Retry save" }).count(), 0);
+  } finally { await close(); }
+});
+void test("provider switches skip missing offers and preserve a repair across lists", async () => {
+  const host = newHost({ ...offers, codex: ["gpt-6.2-sol"] });
+  host.doc = { ...defaults, full: defaults.full.map((row, index) => index === 1 ? { ...row, on: false } : row),
+    crucible: defaults.crucible.map((row) => row.provider === "codex" ? { ...row, model: "gpt-6.2-sol" } : row) };
+  host.revision = revisionOf(++host.counter);
+  const { page, close } = await openHostPage(host);
+  try {
+    const cheap = list(page, "Cheap review");
+    await cheap.getByRole("combobox", { name: "Cheap review row 2 provider" }).selectOption("muse");
+    assert.equal(await cheap.getByRole("combobox", { name: "Cheap review row 2 model" }).inputValue(), "muse-ember-1.1");
+    const third = cheap.getByRole("combobox", { name: "Cheap review row 3 provider" });
+    await third.selectOption("codex");
+    assert.equal(await third.inputValue(), "gemini");
+    assert.match(await review(page).getByRole("status").innerText(), /No available Codex model for Cheap review/u);
+    const gone = { provider: "codex", model: "gpt-custom-9", effort: "high", on: true } as const;
+    host.models = { ...offers, codex: offers.codex.filter((model) => model !== gone.model) };
+    const saved = { ...defaults, full: [...defaults.full, gone], cheap: [...defaults.cheap, gone] };
+    host.doc = saved;
+    host.revision = revisionOf(++host.counter);
+    await page.reload();
+    await mount(page, host.models);
+    const fullSwitch = list(page, "Full review").getByRole("switch", { name: `Full review row ${saved.full.length} on` });
+    await fullSwitch.click();
+    await review(page).getByRole("status").waitFor();
+    assert.equal(await fullSwitch.isChecked(), false);
+    assert.equal(await review(page).getByRole("status").innerText(), "gpt-custom-9 not offered for Cheap review");
+    await changeAndSaved(page, () => cheap.getByRole("switch", { name: `Cheap review row ${saved.cheap.length} on` }).click());
+    assert.deepEqual([host.doc?.full.at(-1)?.on, host.doc?.cheap.at(-1)?.on], [false, false]);
   } finally { await close(); }
 });

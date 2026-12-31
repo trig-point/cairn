@@ -127,7 +127,7 @@ export function createReviewModelSettings(
           const available = offers(choice);
           const includes = (candidate: ReviewModelSettings | null | undefined) =>
             candidate != null && choices(candidate, list).some(row => sameChoice(row, choice));
-          if (available === true || (!choice.on && includes(saved?.document))
+          if (available === true || (!choice.on && includes(saved?.document ?? defaults))
             || (available === undefined && [saved?.document, defaults, saved?.previous?.document].some(includes))) continue;
           const field = { list, field: "model" } as const;
           return reject({ ...reviewRefusal("validation", `${choice.provider} ${choice.model} (${choice.effort}) is not offered`), ...field });

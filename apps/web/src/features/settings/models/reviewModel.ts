@@ -17,16 +17,21 @@ const defaults = defaultReviewModelSettings();
 export const parseReview = (document: ReviewModelSettings) => reviewModelSettingsSchema.safeParse(document);
 
 export function chooseReviewProvider(document: ReviewModelSettings, list: ReviewListKey, index: number,
-  provider: ReviewModelProvider, feeds: readonly MachineFeed[]) {
+  provider: ReviewModelProvider, feeds: readonly MachineFeed[], saved: ReviewModelSettings | null, notOffered: readonly ReviewNotOffered[]) {
   const on = document[list][index]?.on ?? false;
-  const preferred = [...defaults[list], ...defaults.full].filter((row) => row.provider === provider);
+  const known = [...defaults[list], ...(saved?.[list] ?? [])].filter((row) => row.provider === provider);
+  const reportsProvider = provider !== "gateway" && feeds.some((feed) => feed.launchModels?.[provider] !== undefined);
+  const preferred = [...known, ...defaults.full.filter((row) => row.provider === provider)];
   const models = [...new Set([...preferred.map(({ model }) => model), ...reviewModelChoices(provider, document, feeds)])];
-  const choices = models.flatMap((model) => reviewEffortChoices(provider, model, feeds).map((effort) => ({ model, effort })));
+  const efforts = models.map((model) => reviewEffortChoices(provider, model, feeds).map((effort) => ({ model, effort })));
+  const choices = reportsProvider ? [...preferred, ...efforts.flatMap((entries) => entries.slice(0, 1)), ...efforts.flat()] : known;
   let fallback: { next: ReviewModelSettings; parsed: ReturnType<typeof parseReview> } | undefined;
-  for (const { model, effort } of [...preferred, ...models.flatMap((model) => choices.find((choice) => choice.model === model) ?? []), ...choices]) {
+  for (const { model, effort } of choices) {
     if (document[list].some((row) => row.provider === provider && row.model === model &&
       (row.effort === effort || (on && row.on)))) continue;
-    const next = replaceRow(document, list, index, { provider, model, effort, on });
+    const row = { provider, model, effort, on };
+    if (isReviewRowNotOffered(row, feeds, notOffered)) continue;
+    const next = replaceRow(document, list, index, row);
     const parsed = parseReview(next);
     if (parsed.success) return { next, parsed };
     if (parsed.error.issues.every((issue) => issue.path[0] !== list || issue.path[1] !== index)) fallback ??= { next, parsed };
@@ -36,13 +41,17 @@ export function chooseReviewProvider(document: ReviewModelSettings, list: Review
 
 type Issue = NonNullable<ReturnType<typeof parseReview>["error"]>["issues"][number];
 export function reviewIssues(issues: readonly Issue[]): readonly string[] {
-  return [...new Set(issues.filter((issue) => issue.message !== "Review model and effort must fit a 64-character seat ID" ||
-    !issues.some((other) => other.code === "invalid_format" && other.path.every((key, index) => key === issue.path[index])))
+  return [...new Set(issues.filter((issue) => issue.code !== "custom" ||
+    !issues.some((other) => other.code === "invalid_format" && other.path.length === issue.path.length &&
+      other.path.every((key, index) => key === issue.path[index])))
     .map(reviewIssueText))];
 }
 
+export const reviewListLabel = (list: unknown): string | undefined =>
+  list === "conventions" ? "Conventions" : REVIEW_LISTS.find(({ key }) => key === list)?.label;
+
 function reviewIssueText(issue: Issue): string {
-  const label = REVIEW_LISTS.find(({ key }) => key === issue.path[0])?.label;
+  const label = reviewListLabel(issue.path[0]);
   const floor = issue.code === "custom" ? issue.params : undefined;
   if (floor !== undefined) {
     const count = Number(floor.required);
@@ -80,6 +89,6 @@ export function reviewModelChoices(provider: ReviewModelProvider, document: Revi
 }
 
 export function isReviewRowNotOffered(row: ReviewRow, feeds: readonly MachineFeed[], serverNotOffered: readonly ReviewNotOffered[]): boolean {
-  if (serverNotOffered.some((entry) => entry.provider === row.provider && entry.model === row.model && entry.effort === row.effort)) return true;
+  if (serverNotOffered.some((entry) => entry.provider === row.provider && entry.model === row.model && (row.provider === "gateway" || entry.effort === row.effort))) return true;
   return row.provider !== "gateway" && isModelNotOffered(row.provider, row, feeds, []);
 }
