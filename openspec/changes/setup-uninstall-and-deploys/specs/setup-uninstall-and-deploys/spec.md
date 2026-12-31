@@ -87,12 +87,12 @@ When a step of setup or install fails, the output SHALL name the command that fa
 
 ### Requirement: A host update runs behind an update hold until it opens
 
-A host update SHALL publish the hold pointer before candidate tasks start, install with the sidecar held, and start phase one tasks without `cairn.notify`. The saved stop list SHALL keep `cairn.notify` for rollback, and `cairn.notify` SHALL NOT be Running while the host is held. Held health (`updateHold: true`) SHALL NOT count as full health. After a durable open decision, the runner SHALL confirm full health, start `cairn.notify` with bounded retries, end the journal, and clear the hold pointer. A notify activation failure SHALL record a durable warning and SHALL NOT roll back an opened host. Every terminal path SHALL write `decision.json` before finishing.
+A host update SHALL publish the hold pointer before candidate tasks start, install with the sidecar held, and start phase one tasks without the notify task. The saved stop list SHALL keep the notify task for rollback, and the notify task SHALL NOT be Running while the host is held. Held health (`updateHold: true`) SHALL NOT count as full health. After a durable open decision, the runner SHALL confirm full health, start the notify task with bounded retries, end the journal, and clear the hold pointer. A notify activation failure SHALL record a durable warning and SHALL NOT roll back an opened host. Every terminal path SHALL write `decision.json` before finishing.
 
 #### Scenario: The candidate serves held and passes its checks
 
 - **WHEN** the candidate sidecar serves the target build held, the canary passes, and Herdr is unchanged
-- **THEN** the runner records open, confirms full health, starts `cairn.notify`, ends the journal, and clears the hold pointer
+- **THEN** the runner records open, confirms full health, starts the notify task, ends the journal, and clears the hold pointer
 
 #### Scenario: Herdr moved during an outside fault
 
@@ -101,7 +101,7 @@ A host update SHALL publish the hold pointer before candidate tasks start, insta
 
 #### Scenario: Notify cannot start after open
 
-- **WHEN** the host opened but `cairn.notify` does not start within its retries
+- **WHEN** the host opened but the notify task does not start within its retries
 - **THEN** the new release stays, the receipt carries the warning, and nothing rolls back
 
 ### Requirement: Going back restores from the update hold
@@ -125,7 +125,7 @@ A runner that stops after a durable decision SHALL settle from that decision on 
 #### Scenario: The runner dies after recording open
 
 - **WHEN** the runner stops after recording open but before finishing
-- **THEN** recovery confirms full health, starts `cairn.notify`, ends the journal, and clears the hold pointer
+- **THEN** recovery confirms full health, starts the notify task, ends the journal, and clears the hold pointer
 
 #### Scenario: Herdr resumes stay unconfirmed
 
