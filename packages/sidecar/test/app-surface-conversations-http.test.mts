@@ -19,7 +19,7 @@ import { MachineAuthorityRegistry, type AuthorityDispatcherPort } from "../src/c
 import { StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { startUplink } from "./connector-uplink-harness.mts";
 import { memoryUplink } from "./connector-uplink-memory-transport.mts";
-import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
+import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, UNTRUSTED_ORIGIN } from "./helpers.mts";
 const { valid, invalid } = JSON.parse(readFileSync(new URL("../../../docs/app-surface-v1/conformance-fixtures.json", import.meta.url), "utf8")) as Record<"valid" | "invalid", Record<string, unknown[]>>;
 const definition = schemas.appDefinition.parse(valid.appDefinition?.[0]);
 const request = schemas.createTurnRequest.parse(valid.createTurnRequest?.[0]);
@@ -264,7 +264,7 @@ await withSharedPowerShell(async () => {
     const conversationId = deleted.slice(base.length + 1), conversationSettings = settings + "/conversations";
     const { turnId } = schemas.createTurnResponse.parse(await (await call(deleted + "/turns", request)).json());
     assert.match(await (await call(conversationSettings)).text(), new RegExp(turnId, "u"));
-    assert.equal((await call(`${conversationSettings}/${conversationId}/stop`, {}, { origin: "https://wrong.example" })).status, 403);
+    assert.equal((await call(`${conversationSettings}/${conversationId}/stop`, {}, { origin: UNTRUSTED_ORIGIN })).status, 403);
     assert.equal((await call(`${conversationSettings}/${conversationId}/stop`, {})).status, 200);
     assert.deepEqual(world.stops, [turnId]);
     const remove = (path: string, headers?: Record<string, string>) => call(path, undefined, headers, undefined, "DELETE");
@@ -272,7 +272,7 @@ await withSharedPowerShell(async () => {
     await expectError(await remove(deleted, { "x-harborwall-app-user-id": "other-user" }), 404, "not_found");
     world.disconnect();
     assert.deepEqual(await (await remove(deleted)).json(), { deleted: true, conversationId, purgeStatus: "purge_pending" });
-    assert.equal((await call(conversationSettings + "/purge", { appId }, { origin: "https://wrong.example" })).status, 403);
+    assert.equal((await call(conversationSettings + "/purge", { appId }, { origin: UNTRUSTED_ORIGIN })).status, 403);
     assert.equal((await call(conversationSettings + "/purge", { appId, appUserID: "purge-user" })).status, 400);
     assert.equal((await call(conversationSettings + "/purge", { appId, appUserId: "purge-user" })).status, 200);
     assert.equal((await remove(settings + "/apps/another-app")).status, 200);
