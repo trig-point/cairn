@@ -84,6 +84,13 @@
 - 2026-12-29 | 5.4 | dependency | split | The design check of 4.1 split it; 1.9 folded into 1.8 under ask b0d51e5f-b90c-4a49-b892-36fb26bdc254.
 - 2026-12-29 | 6.4 | added | split | The design check of 4.1 split it; 1.9 folded into 1.8 under ask b0d51e5f-b90c-4a49-b892-36fb26bdc254.
 - 2026-12-29 | 4.2 | dependency | other | CAI-5069 is Done on main, clearing the wait on CAI-7521.
+- 2026-12-30 | 4.10 | added | split | Split host merge-check, plan capability, and merge-stops switch out of 4.4 (CAI-7528) to honor the 600-line PR ceiling.
+- 2026-12-30 | 4.4 | dependency | split | CLI merge command waits on host merge-check in 4.10 (CAI-8000).
+- 2026-12-30 | 4.11 | added | operator | Enforce the operator's configurable 600-line PR size ceiling mechanically in Readiness Ledger (CAI-7975).
+- 2026-12-30 | 9.6 | added | split | Split shared connector seat-login and approach-seat runner out of 9.2 (CAI-7646) per R2 approach check and the 600-line PR ceiling.
+- 2026-12-30 | 9.7 | added | split | Split two-model compliance reader, readings cache, background pre-read, and benchmark out of 9.2 (CAI-7646).
+- 2026-12-30 | 9.8 | added | split | Split local operator lift proof for Stops and nobody-builds notices out of 9.2 (CAI-7646) so lifts land before day-one refusal.
+- 2026-12-30 | 9.2 | dependency | split | Day-one start refusal waits on local lifts and notices in 9.8 (CAI-7999).
 
 Requirement, 2026-12-28, task 3.5 (CAI-7669): a named wait also stands at the start of a ticket's description, and a repair is one on a held ticket in work.
 Requirement, 2026-12-29, task 3.6 (CAI-7887): earlier work also counts when a resumed conversation worked on the ticket before in any open status, and unreadable or unresolvable lifts on a held ticket read not-read.
