@@ -21,6 +21,7 @@ const color = (code: string): string => `${String.fromCodePoint(0x1b)}[${code}m`
 
 void test("a key of every known shape is masked whole and the text around it stays", () => {
   const keys = {
+    harborwall: ["hwapp", "v1", "k1", made(32)].join("_"),
     "GitHub personal": `gh${"p_"}${made(36)}`,
     "GitHub fine-grained": `github${"_pat_"}${made(82)}`,
     "GitHub app": `gh${"s_"}${made(36)}`,

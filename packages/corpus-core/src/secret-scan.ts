@@ -1,3 +1,5 @@
+import {APP_KEY_PREFIX} from "@cairn/contract/app-surface";
+
 /*
  * @cairn/mcp: write-time secret scan (PURE, no IO).
  *
@@ -30,6 +32,7 @@ export const PRIVATE_KEY_LABEL = "(?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PGP )?PRI
 
 /** Credential patterns shared by the write scanner and the ordinary read redactor. */
 export const SECRET_PATTERNS: SecretPattern[] = [
+	{kind: "Harborwall app API key", re: new RegExp(`${APP_KEY_PREFIX}[A-Za-z0-9_-]+`, "u")},
 	{kind: "GitHub personal access token", re: /\bghp_[A-Za-z0-9]{36}\b/},
 	{kind: "GitHub fine-grained token", re: /\bgithub_pat_[A-Za-z0-9_]{60,}\b/},
 	{kind: "GitHub OAuth/app token", re: /\bgh[ous]_[A-Za-z0-9]{36}\b/},

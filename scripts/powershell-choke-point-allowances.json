@@ -2699,6 +2699,14 @@
       "arguments": "launch",
       "reason": "profileStoreSeparation: a parameter reaches a PowerShell launch"
     },
+    "packages/sidecar/src/app-surface/store.ts#openAppSurfaceStore": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "openAppSurfaceStore: a parameter reaches privatePath"
+    },
     "packages/sidecar/src/compose.ts#composeSidecar": {
       "value": [
         ""
@@ -4106,6 +4114,10 @@
     "packages/sidecar/src/agent-profile.ts": {
       "count": 1,
       "reason": "inspectNativeFile in profileStoreSeparation"
+    },
+    "packages/sidecar/src/app-surface/store.ts": {
+      "count": 5,
+      "reason": "inspectNativeFile in privatePath; privatePath in openAppSurfaceStore (3); securePrivateDirectory in openAppSurfaceStore"
     },
     "packages/sidecar/src/bin.ts": {
       "count": 6,

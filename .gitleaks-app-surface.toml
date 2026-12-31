@@ -1,0 +1,9 @@
+[[rules]]
+id = "harborwall-app-api-key"
+description = "Harborwall app API key"
+regex = '''hwapp_v1_[A-Za-z0-9_-]+'''
+keywords = ["hwapp_v1_"]
+[[rules.allowlists]]
+condition = "AND"
+paths = ['''^openspec/changes/external-app-agent-surface/specs/app-agent-sandbox-runtime/spec\.md$''']
+regexes = ['''^hwapp_v1_[a]bc$''']
