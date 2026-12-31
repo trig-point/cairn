@@ -86,6 +86,7 @@ With a web address, at the end setup prints the join address once: `On each memb
 ## Member
 
 Members join a host with a web address. A PC used only on its own has no members.
+Without `--join`, setup asks `Where will you use Cairn?` first. Choose `2. With a web address` there, before `Host or member?`.
 On the member, double-click `install.cmd` in the unpacked bundle folder, answer `member`, and give it the uplink when it asks. Or pass the uplink in a PowerShell window in that folder:
 
 ```powershell

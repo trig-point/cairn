@@ -108,7 +108,7 @@ and the gateway member repeats `--model-gateway`.
 | `--browser-origin <https origin>` | both | The browser approval address. Required on a host's first install with a web address; optional on a member. Not used with `--local`. |
 | `--print-admit-line` | member | Print the terminal `cairn admit` fallback command. |
 | `--uplink-hostname <host>` | host | The hostname members connect to. Required on the first install with a web address. Not used with `--local`. |
-| `--review-research-host <node>` | both | The machine that serves review and research. Required on the first install. |
+| `--review-research-host <node>` | both | The machine that serves review and research. Required on the first install with a web address. With `--local`, it defaults to this host's own node ID, so you can leave it out. |
 | `--uplink-url <wss url>` | member | The host's uplink, `wss://<uplink hostname>/connector`. Required on the first install. |
 | `--tunnel-name <name>` | host | The Cloudflare tunnel name. Defaults to `cairn`. |
 | `--tunnel-id <uuid>` and `--tunnel-credentials-file <absolute path>` | host | The tunnel you created, given together. |
@@ -219,7 +219,7 @@ the balancer ports 3456 (Claude), 2455 and 1455 (Codex), and, with Gemini, 8317.
 ports default to 13456, 12455 and 18317. To change them, see [Gateway client port in use](troubleshooting.md#gateway-client-port-in-use).
 Members take none of the flags in the table.
 
-The install writes each port into the host config and the tunnel ingress. A rerun without a flag
+With a web address, the install writes each port into the host config and the tunnel ingress. On this computer only, it writes no tunnel ingress. A rerun without a flag
 keeps the saved port, with or without `--overwrite`, including a port you edited by hand. A flag
 that changes a saved port needs `--overwrite`.
 
@@ -446,10 +446,10 @@ For this computer only, run `cairn install --role host --local` instead. It need
 
 ## Windows host checklist
 
-A Windows host with a web address prints the same checklist as a Mac, plus a step 9 that a Mac doesn't print. A Windows host used only on this computer prints the shorter checklist above, with that same step added after the `cairn open` step:
+On Windows, both checklists add a step that a Mac does not print, to keep the installing Windows user logged on. The Task Scheduler services run as that user's Interactive, Limited token. With a web address, it is step 9, before step 10 (review and research). On this computer only, it is step 4, after step 3 (`cairn open`) and before step 5 (review and research):
 
 ```text
-9. Keep the installing Windows user logged on; the Task Scheduler services run as that user's Interactive, Limited token.
+4. Keep the installing Windows user logged on; the Task Scheduler services run as that user's Interactive, Limited token.
 ```
 
 ## Review panel picked by risk

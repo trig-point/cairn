@@ -17,7 +17,7 @@ Agents either use each machine's own logins or reach models through a gateway on
 
 ## Install in order
 
-1. Install the host. From **Assets** on the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest), download `cairn-bootstrap-<commit>.tar.gz` and `cairn-bootstrap-<commit>.tar.gz.sha256`, check the checksum, unpack the bundle and run `sh install.sh` on macOS or `powershell -ExecutionPolicy Bypass -File .\install.ps1` on Windows. The exact commands are on the [macOS](install/macos.md) and [Windows](install/windows.md) pages. Setup first asks `Where will you use Cairn?`. Press Enter to use Cairn only on this computer. Choose the web address only if you want a phone or a second computer to reach it; that choice includes [Cloudflare](install/cloudflare.md). Either way, the host's run makes the [corpus](install/corpus.md).
+1. Install the host. From **Assets** on the [latest Cairn release](https://github.com/trig-point/cairn/releases/latest), download `cairn-bootstrap-<commit>.tar.gz` and `cairn-bootstrap-<commit>.tar.gz.sha256`, check the checksum, unpack the bundle and run `sh install.sh` on macOS or `powershell -ExecutionPolicy Bypass -File .\install.ps1` on Windows. The exact commands are on the [macOS](install/macos.md) and [Windows](install/windows.md) pages. Setup first asks `Where will you use Cairn?`. Press Enter to use Cairn only on this computer. Choose the web address only if you want a phone or a second computer to reach it, or a shared model gateway; that choice includes [Cloudflare](install/cloudflare.md). Rerunning setup keeps the installed mode as the default. Either way, the host's run makes the [corpus](install/corpus.md).
 2. To run agents on another machine, add a member: [macOS](install/macos.md#member) or [Windows](install/windows.md#member). Run the same script with `--join` and the host's uplink hostname, which the host prints at the end. Start once the host's run has finished, because each member checks that it can read the corpus through the host.
 3. Run the [final check](install/final-check.md) on the host.
 
@@ -25,7 +25,7 @@ If a member runs the gateway, the host's run waits partway through at `Finish se
 
 ## After `Setup complete.`
 
-On this computer only, setup opens Cairn in your browser when it finishes. Later, run `cairn open` to open it again. With a web address, open the HTTPS address you entered at **Browser hostname?** on your phone or computer. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. With a gateway, open Settings and [add an account](install/reference.md#gateway-sign-in) first. Select a running agent or start one from the agent list.
+On this computer only, setup opens Cairn in your browser when it finishes. If your browser stays closed, setup prints `Run cairn open.`: run it to open Cairn. Later, run `cairn open` to open it again. With a web address, open the HTTPS address you entered at **Browser hostname?** on your phone or computer. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. With a gateway, open Settings and [add an account](install/reference.md#gateway-sign-in) first. Select a running agent or start one from the agent list.
 
 ## More
 

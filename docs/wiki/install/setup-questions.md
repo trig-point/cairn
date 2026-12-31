@@ -8,7 +8,7 @@ What each setup question means. A member gets the host's answers from the host's
 
 Setup asks `Where will you use Cairn? (1. Only on this computer, 2. With a web address)`. Press Enter for `Only on this computer` on a new setup. This machine becomes the host, and you use Cairn in a browser on this computer only. Setup needs no domain and no Cloudflare account, and it asks no gateway question: agents use the logins on this machine. A phone or a second computer needs a web address, so choose `With a web address` only for that.
 
-On this computer only, setup opens Cairn in your browser when it finishes. Run `cairn open` to open it again later. On a first setup, setup also prints `Setup permit for Settings (expires in 5 minutes):` followed by the permit. If Settings asks for a setup permit, enter it within 5 minutes.
+On this computer only, setup opens Cairn in your browser when it finishes. If your browser stays closed, setup prints `Run cairn open.`: run it to open Cairn. Run `cairn open` to open it again later. On a first setup, setup also prints `Setup permit for Settings (expires in 5 minutes):` followed by the permit. If Settings asks for a setup permit, enter it within 5 minutes.
 
 ## Host or member?
 

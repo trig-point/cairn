@@ -9,9 +9,9 @@ The list below says what else to have for each thing you add.
 | The web app on your phone, or a second computer | A web address: a Cloudflare account and a domain you own |
 | The work board | A Linear account |
 | Pull requests | A GitHub account. See [GitHub tokens](install/lane-github-tokens.md). |
-| One shared gateway for your agents' accounts | Docker on the computer that runs the gateway |
+| One shared gateway for your agents' accounts | Docker on the computer that runs the gateway, and a web address |
 
-Setup asks for Cloudflare only when you choose a web address. A phone or a second computer needs a web address. [Install Cairn](onboarding.md) has the whole list for setup.
+Setup asks for Cloudflare only when you choose a web address. A phone or a second computer needs a web address, and so does a shared model gateway. Rerunning setup keeps the installed mode as the default. [Install Cairn](onboarding.md) has the whole list for setup.
 
 ## Which computers can run agents
 

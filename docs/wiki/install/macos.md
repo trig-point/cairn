@@ -56,7 +56,7 @@ With a web address, at the end setup prints the join address once: `On each memb
 
 ## After `Setup complete.`
 
-On this computer only, setup opens Cairn in your browser. Run `cairn open` to open it again later. With a web address, open the HTTPS address you chose at **Browser hostname?** on your phone or computer. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. Select a running agent or start one on your Mac from the agent list.
+On this computer only, setup opens Cairn in your browser. If your browser stays closed, setup prints `Run cairn open.`: run it to open Cairn. Run `cairn open` to open it again later. With a web address, open the HTTPS address you chose at **Browser hostname?** on your phone or computer. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. Select a running agent or start one on your Mac from the agent list.
 
 Once the installer finishes successfully, open a new Terminal window to use `cairn`. If you need terminal approval while the host is still running setup, use the staged command the host prints.
 
