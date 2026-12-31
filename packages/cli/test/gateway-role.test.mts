@@ -139,11 +139,15 @@ void test("the gateway goes there and back, the old place keeps its volume names
   // The old machine keeps a port it had saved for itself.
   // Answers an earlier setup left, from before this machine took the gateway.
   await saveAnswers(environment, answersOn(NODE, "gateway-node", { gatewayClientPorts: { codex: 21000 } }));
+  const restored = await json(fixture.paths.recordPath) as InstallRecord;
+  restored.keptGatewayRestore = { digest: "a".repeat(64), phase: "swept" };
+  await writeFile(fixture.paths.recordPath, JSON.stringify(restored));
   const plan = await planned(back(fixture));
   await applyGatewayRoleFiles(plan, "darwin");
   await restartGatewayRoleServices(fixture.context);
-  const record = await json(fixture.paths.recordPath) as { modelGateway?: unknown; movedGateways?: unknown };
+  const record = await json(fixture.paths.recordPath) as InstallRecord;
   assert.equal(record.modelGateway, undefined);
+  assert.equal(record.keptGatewayRestore, undefined);
   const connector = (await json(fixture.paths.configPath) as { connector: { codexGatewayImage?: string; providerUsage?: object; modelGateway: { dockerHost?: string } } }).connector;
   assert.deepEqual([connector.codexGatewayImage, connector.providerUsage, connector.modelGateway.dockerHost], [undefined, undefined, undefined]);
   assert.equal((connector.modelGateway as { codex?: { port: number } }).codex?.port, 21000);

@@ -378,7 +378,7 @@ async function isPrivate(path: string, platform: NodeJS.Platform, kind: "file" |
   if (platform === "win32") return isPrivateNativeReading(await inspectNativeFile(path, kind), path, nativeHandleIdentity(entry));
   // A Windows process has no user ID or mode to compare.
   const user = process.getuid?.();
-  return user === undefined || entry.uid === BigInt(user) && (entry.mode & 0o077n) === 0n;
+  return user === undefined || entry.uid === BigInt(user) && (entry.mode & 0o777n) === (kind === "file" ? 0o600n : 0o700n);
 }
 
 const sameIdentity = (left: BigIntStats, right: BigIntStats): boolean => left.dev === right.dev && left.ino === right.ino;

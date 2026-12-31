@@ -1207,6 +1207,12 @@ void test("a sweep refuses absence while moving or previous containers remain", 
   assert.equal(result.gateways.claude.state, "unreadable");
   assert.equal(result.gateways.codex.state, "unreadable");
   assert.equal(result.gateways.gemini.state, "absent");
+  const checked = await takeOver(fixture, { ports: { claude: 3456 }, docker: async (...args) =>
+    args[0][1] === "ls" ? { exitCode: 0, stdout: `${NAMES.claude}-previous\n` } : await fixture.balancers.docker(...args) });
+  assert.equal(checked.gateways.claude.state, "unreadable");
+  const unreadable = await takeOver(fixture, { ports: { claude: 3456 }, docker: async (...args) =>
+    args[0][1] === "ls" ? { exitCode: 1, stdout: "" } : await fixture.balancers.docker(...args) });
+  assert.equal(unreadable.gateways.claude.state, "unreadable");
 });
 
 void test("a failed volume inventory cannot prove gateway absence", options, async context => {

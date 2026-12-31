@@ -666,7 +666,8 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const materials = await installWait(context, "checking keys", context.clock ?? admissionClock, () => checkedHostMaterials(paths, request.nodeId, context, problems), () => problems.length === 0);
   const record = await readInstallRecord(paths.recordPath, problems, recordSnapshot);
   if (configPlan === undefined) return { refusal: refusedProblems(problems, stage) };
-  const keptRestore = await readHostKeptRestore(context, configPlan.config, paths, record);
+  const keptRestore = await installWait(context, "checking kept gateway restore", context.clock ?? admissionClock,
+    () => readHostKeptRestore(context, configPlan.config, paths, record));
   if (typeof keptRestore === "string") return { refusal: { status: "refused" as const, reason: keptRestore } };
   const linked = new LinkedInstall(problems.length === 0 ? definitionRoot(context).link : undefined, record,
     () => writeInstallRecord(paths.recordPath, record, context.writeOperations), { clock: context.clock, print: context.print, progress: context.progress, phases: context.phases, updateHold: request.updateHold === true });
@@ -702,9 +703,9 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
 
 async function readHostKeptRestore(context: HostInstallContext, config: ConfigPlan["config"], paths: HostPaths, record: InstallRecord) {
   if (context.restoreKeptGateway !== true) return record.keptGatewayRestore?.phase === "pending" ? "Gateway takeover is pending." : undefined;
-  if (record.modelGateway !== undefined && record.keptGatewayRestore === undefined) return undefined;
   const kept = await readVerifiedKeptGateways(context.environment, context.platform, context.docker);
-  if (kept === undefined || typeof kept === "string") return kept ?? "Kept gateway folder is missing.";
+  if (kept === undefined) return record.keptGatewayRestore?.phase === "pending" ? "Kept gateway folder is missing." : undefined;
+  if (typeof kept === "string") return kept;
   return planKeptGatewayRestore(kept, config, paths.cairnState, record);
 }
 
@@ -817,10 +818,14 @@ async function restoreBeforeHostServices(restore: Exclude<Awaited<ReturnType<typ
   paths: HostPaths, record: InstallRecord, site: ReturnType<typeof receiptSite>, inspections: ReadonlyMap<string, ServiceInspection>): Promise<string | undefined> {
   if (restore === undefined) return undefined;
   const connector = inspections.get(serviceName(hostServiceTarget(context, "connector")));
-  if (record.keptGatewayRestore?.phase !== "swept" && connector?.status !== "absent") return "Stop the existing connector before taking over kept gateways.";
+  if (record.keptGatewayRestore?.phase !== "swept" && connector?.status !== "absent") {
+    return connector?.status === "present" ? "Uninstall the existing connector service before taking over kept gateways."
+      : "Cannot verify that the connector service is absent.";
+  }
   return installWait(context, "restoring kept gateways", context.clock ?? admissionClock, () => restoreKeptGateway(restore, {
     state: paths.cairnState, recordPath: paths.recordPath, record, site, platform: context.platform,
-    operations: context.writeOperations, print: context.print,
+    operations: context.writeOperations, print: context.print, signal: context.signal,
+    sweepStages: targets => context.platform === "win32" ? sweepWindowsHostStages(paths, context, targets) : sweepWriterTemps(targets),
     persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations, true),
   }), result => result === undefined);
 }
@@ -1291,10 +1296,10 @@ async function sweepPosixHostStages(paths: HostPaths, backupPath: string, platfo
   if (platform !== "win32") await sweepWriterTemps([paths.configPath, backupPath, paths.publisherConfigPath, paths.credentialPath, paths.tunnelConfigPath, paths.recordPath, join(paths.cairnState, HOST_RECORD_FILE_NAME)]);
 }
 
-async function sweepWindowsHostStages(paths: HostPaths, context: HostInstallContext): Promise<void> {
+async function sweepWindowsHostStages(paths: HostPaths, context: HostInstallContext, restoreTargets?: readonly string[]): Promise<void> {
   if (context.platform !== "win32" || context.writeOperations?.readSnapshot === undefined) return;
   const clock = context.clock ?? admissionClock;
-  await installWait(context, "checking staged configuration", clock, () => sweepWindowsPublicationTemps([
+  await installWait(context, "checking staged configuration", clock, () => sweepWindowsPublicationTemps(restoreTargets ?? [
     paths.configPath, `${paths.configPath}.pre-upgrade`, paths.publisherConfigPath, paths.recordPath,
     paths.credentialPath, paths.keyPath, `${paths.keyPath}.pub`, paths.tunnelConfigPath, join(paths.cairnState, HOST_RECORD_FILE_NAME),
   ], context.warn ?? context.print ?? console.warn, { now: () => clock.now(), after: delay => clock.wait(delay, new AbortController().signal) }));

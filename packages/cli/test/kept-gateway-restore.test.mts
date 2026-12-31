@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { CairnConfigInput } from "@cairn/contract/config";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -14,6 +14,7 @@ import type { InstallRecord } from "../src/install-shared-types.ts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
 import { scratchHome } from "./support/uninstall-fixture.mts";
+import { linkDirectory } from "../../../test-support/symlink.mts";
 
 void test("kept restore waits for a complete sweep and preserves the backup on retry", async () => scratchHome(async ({ home, environment }) => {
   const folder = join(home, ".kept-model-gateways");
@@ -56,17 +57,18 @@ void test("kept restore waits for a complete sweep and preserves the backup on r
     modelRelay: { gatewayNodeId: "fixture", balancers: ["gemini"] } } as CairnConfigInput;
   const restore = planKeptGatewayRestore(verified, config, state, record);
   assert.ok(typeof restore === "object");
+  assert.match(planKeptGatewayRestore(verified, config, state, { ...record, modelGateway: restore.gateway }) as string, /does not match/u);
   const recordPath = join(state, "install.json");
   const phase = async () => (JSON.parse(await readFile(recordPath, "utf8")) as InstallRecord).keptGatewayRestore?.phase;
   const keyPath = join(state, "connector", "gateway-keys", "keys.json");
   let complete = false, sweeps = 0;
-  const restoreFiles = () => restoreKeptGateway(restore, {
+  const restoreFiles = (plan = restore, expected = keys) => restoreKeptGateway(plan, {
     state, recordPath, record, platform, operations, print: undefined, site: receiptSite(environment, platform, "install-host"),
     persist: () => writeInstallRecord(recordPath, record, operations),
     sweep: async ({ recordPath: geminiRecord, keyRecords, docker: pinned }) => {
       sweeps += 1;
-      assert.equal(keyRecords.path, keyPath);
-      assert.equal(await readFile(keyPath, "utf8"), keys);
+      assert.notEqual(keyRecords.path, keyPath);
+      assert.equal(await readFile(keyRecords.path, "utf8"), expected);
       assert.equal(await phase(), "pending");
       assert.equal(geminiRecord, recordPath);
       assert.equal((await pinned(["info"], undefined, 1_000)).exitCode, 0);
@@ -77,6 +79,9 @@ void test("kept restore waits for a complete sweep and preserves the backup on r
   assert.match((await restoreFiles())!, /takeover paused/u);
   assert.equal(await readFile(keyPath, "utf8"), keys);
   assert.equal(await readFile(keptKeys, "utf8"), keys);
+  await put(keyPath, "different");
+  assert.match((await restoreFiles())!, /different key record/u);
+  await put(keyPath, '{"version":1,"keys":[]}');
   complete = true;
   assert.equal(await restoreFiles(), undefined);
   assert.deepEqual(JSON.parse(await readFile(keyPath, "utf8")), { version: 1, keys: [] });
@@ -84,6 +89,18 @@ void test("kept restore waits for a complete sweep and preserves the backup on r
   assert.equal(await restoreFiles(), undefined);
   assert.equal(sweeps, 2);
   assert.equal(await readFile(keptKeys, "utf8"), keys);
+  await rm(keyPath);
+  delete record.keptGatewayRestore;
+  delete record.modelGateway;
+  const withoutKeys = planKeptGatewayRestore({ ...verified, files: new Map() }, config, state, record);
+  assert.ok(typeof withoutKeys === "object");
+  assert.equal(await restoreFiles(withoutKeys, '{"version":1,"keys":[]}'), undefined);
+  assert.equal(await readFile(keyPath, "utf8"), '{"version":1,"keys":[]}');
+  const redirected = join(home, "redirected");
+  await mkdir(redirected, { mode: 0o700 });
+  await linkDirectory(join(state, "connector"), join(redirected, "connector"));
+  delete record.keptGatewayRestore;
+  await assert.rejects(restoreFiles({ ...restore, connectorState: join(redirected, "connector") }), /unsafe protected directory|reparse|private/i);
 }));
 
 await finishTests();
