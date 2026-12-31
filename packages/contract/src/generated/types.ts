@@ -4,6 +4,9 @@ import type {
   DirectorEntryBody,
 } from "../director-inbox.ts";
 import type {
+  MergeCheckAnswer,
+} from "../tracked-work-pull-request.ts";
+import type {
   BoardSettingChangeRequest,
 } from "../tracked-work.ts";
 export type LocalSignInsChangedMessage = {
@@ -1630,6 +1633,20 @@ export type TrackedWorkMayStartResultMessage = {
     kind: "not-read";
     reason: string;
   });
+};
+
+export type TrackedWorkPullRequestMergeCheckMessage = {
+  type: "tracked-work.pull-request.merge-check";
+  requestId: string;
+  repository: string;
+  number: number;
+  headSha: string;
+};
+
+export type TrackedWorkPullRequestMergeCheckResultMessage = {
+  type: "tracked-work.pull-request.merge-check.result";
+  requestId: string;
+  answer: MergeCheckAnswer;
 };
 
 export type TrackedWorkPullRequestGetMessage = {
@@ -4746,6 +4763,7 @@ export type ClientMessage =
   | TrackedWorkSummaryGetMessage
   | TrackedWorkSliceGetMessage
   | TrackedWorkMayStartGetMessage
+  | TrackedWorkPullRequestMergeCheckMessage
   | TrackedWorkPullRequestGetMessage
   | TrackedWorkRegisterMessage
   | TrackedWorkRemoveMessage
@@ -4840,6 +4858,7 @@ export type ServerMessage =
   | TrackedWorkSummarySnapshotMessage
   | TrackedWorkSliceSnapshotMessage
   | TrackedWorkMayStartResultMessage
+  | TrackedWorkPullRequestMergeCheckResultMessage
   | TrackedWorkPullRequestResultMessage
   | TrackedWorkRegisteredMessage
   | TrackedWorkRemovedMessage

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import {
-  liftSchema, reasonsLeft, stopReasonKey, stopReasonOf, stopSubjectKey,
+  MERGE_STOPS_SWITCH_TABLE, liftSchema, reasonsLeft, stopReasonKey, stopReasonOf, stopSubjectKey,
   type Lift, type MergeStopEntry, type MergeStopSubject, type StartReason, type StartStopSubject, type StartStopsSwitch, type StopReason, type StopSubject,
 } from "@cairn/contract/lifted-stops";
 import { openWalStore } from "./director-inbox.ts";
@@ -10,6 +10,7 @@ import { writeTransaction } from "./tracked-work-store.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS lifts (id TEXT PRIMARY KEY NOT NULL, subject TEXT NOT NULL, record TEXT NOT NULL) STRICT;
   CREATE INDEX IF NOT EXISTS lifts_subject ON lifts (subject);
+  CREATE TABLE IF NOT EXISTS ${MERGE_STOPS_SWITCH_TABLE} (repository_id INTEGER PRIMARY KEY, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))) STRICT;
   CREATE TABLE IF NOT EXISTS start_stops_switch (id INTEGER PRIMARY KEY AUTOINCREMENT, enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), by TEXT NOT NULL, at TEXT NOT NULL) STRICT;`;
 
 const SWITCH_RETRY_MS = 5_000;
@@ -133,6 +134,20 @@ export class LiftedStopStore {
   /** The first take-back stands; a second one answers the same record. */
   public takeBack(id: string, by: string): Lift | undefined {
     return this.takeBackWithStatus(id, by)?.lift;
+  }
+
+  public mergeStops(repositoryId: number): boolean {
+    return this.#open().prepare(`SELECT enabled FROM ${MERGE_STOPS_SWITCH_TABLE} WHERE repository_id = ?`).get(repositoryId)?.enabled === 1;
+  }
+
+  public listMergeStops(): { repositoryId: number; enabled: boolean }[] {
+    return this.#open().prepare(`SELECT repository_id, enabled FROM ${MERGE_STOPS_SWITCH_TABLE} ORDER BY repository_id`).all()
+      .map((row) => ({ repositoryId: Number(row.repository_id), enabled: row.enabled === 1 }));
+  }
+
+  public setMergeStops(repositoryId: number, enabled: boolean): void {
+    this.#write(() => this.#open().prepare(`INSERT INTO ${MERGE_STOPS_SWITCH_TABLE} (repository_id, enabled) VALUES (?, ?)
+      ON CONFLICT(repository_id) DO UPDATE SET enabled = excluded.enabled`).run(repositoryId, Number(enabled)));
   }
 
   public close(): void {

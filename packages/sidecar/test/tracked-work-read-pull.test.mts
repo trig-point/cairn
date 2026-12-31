@@ -3,15 +3,18 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { MAY_START_LIMIT_MS } from "@cairn/contract";
+import { MAY_START_LIMIT_MS, mergeCheckAnswerSchema, READINESS_CHECK_NAMES, type MergeCheckAnswer } from "@cairn/contract";
 import { LINEAR_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { mergeStopReasonsOf } from "@cairn/contract/lifted-stops";
 import { REVIEWS_SUBJECT, type ExternalRef, type RefreshScope, type ScopeFor } from "@cairn/contract/tracked-work";
 import type { HostReviewRead } from "../src/host-review-reads.ts";
+import { readinessWait } from "../src/may-merge.ts";
+import { ReadinessOpenPullsStore } from "../src/readiness-open-pulls-store.ts";
 import { LiftedStopStore } from "../src/lifted-stops.ts";
 import { GitHubMergeReader } from "../src/tracked-work-github.ts";
 import { KeptReads } from "../src/operator-lookup.ts";
 import { membersToRead } from "../src/tracked-work-pr-status.ts";
+import { mergeCheckDisposition } from "../src/tracked-work-read.ts";
 import { createReadPullNow, type FreshPullReading } from "../src/tracked-work-read-pull.ts";
 import { openFastStore } from "./support/tracked-work-fast-store.mts";
 
@@ -52,6 +55,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   baseTips?: readonly [string, string, string?];
   conflictAfterVerification?: boolean;
   closedOnFinalRead?: boolean;
+  merge?: NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>; plan?: "free" | "paid" | "unknown";
+  noGitHub?: boolean; rulesChange?: boolean; productionApp?: number | null;
   lifts?: LiftedStopStore; onReading?: (repository: string, number: number, reading: FreshPullReading) => void } = {}) {
   const { store, put, issues } = trackedStore(context, options.linkCount ?? 1);
   const deadlines = new Map<() => void, number>();
@@ -74,7 +79,7 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
   };
   const enteredBoard = Promise.withResolvers<void>();
   const releaseBoard = Promise.withResolvers<Response>();
-  let heads = 0;
+  let heads = 0, ruleReads = 0;
   let simulatedMs = 0;
   let clock = LIVE_TIME;
   const now = () => new Date(clock++);
@@ -104,7 +109,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       verified.resolve();
       if (options.holdVerification) await releaseVerification.promise;
     }
-    return { nameWithOwner: REPO, pullRequest: { state: options.closedOnFinalRead && heads > 2 ? "CLOSED" : "OPEN", headRefOid: options.changed && final ? OTHER : currentHead,
+    return { nameWithOwner: REPO, databaseId: 42, isPrivate: options.plan !== undefined,
+      pullRequest: { mergeable: "MERGEABLE", isInMergeQueue: false, state: options.closedOnFinalRead && heads > 2 ? "CLOSED" : "OPEN", headRefOid: options.changed && final ? OTHER : currentHead,
       baseRefName: options.retargeted && final ? "next" : currentBranch, baseRefOid: heads > 2 ? baseTips[2] ?? baseTips[1] : baseTips[final ? 1 : 0] } };
   };
   const answerRules = async (signal: AbortSignal | null | undefined) => {
@@ -114,8 +120,10 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       signal.addEventListener("abort", () => reject(new Error("Fixture request aborted", { cause: signal.reason })), { once: true });
     });
     if (options.rulesDown) return Response.json({}, { status: 503 });
-    const requiredStatusChecks = (options.nothingRequired ? [] : [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])])
-      .map((check) => ({ context: check, integrationId: null }));
+    let requiredStatusChecks = (options.nothingRequired ? [] : [REQUIRED.name, ...(options.missingCheck ? ["new-required"] : [])])
+      .map((check): { context: string; integrationId: number | null } => ({ context: check, integrationId: null }));
+    if (options.rulesChange && ++ruleReads > 1) requiredStatusChecks = [{ context: "new-rule", integrationId: null }];
+    if (options.productionApp !== undefined) requiredStatusChecks.push({ context: READINESS_CHECK_NAMES[0], integrationId: options.productionApp });
     const repository = { nameWithOwner: REPO, pr0: { state: "OPEN", baseRefName: currentBranch,
       baseRef: { rules: { totalCount: 1, nodes: [{ type: "REQUIRED_STATUS_CHECKS",
         repositoryRuleset: { enforcement: "ACTIVE" }, parameters: { requiredStatusChecks } }] } } } };
@@ -127,10 +135,13 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
         accessEntered.resolve();
         await releaseAccess.promise;
       }
+      if (options.noGitHub) return { kind: "no-access", reason: "missing" };
       return { kind: "ready", generation: "fixture", token: "fixture" };
     },
     fetchRequest: async (url, init) => {
       const address = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
+      if (address.endsWith("/rulesets")) return options.plan === "paid" ? Response.json([])
+        : Response.json({ message: options.plan === "free" ? "Upgrade to GitHub Pro or make this repository public to enable this feature." : "Forbidden" }, { status: 403 });
       if (address.includes("/branches/")) return Response.json({ protection: { enabled: false } });
       if (address.includes("/actions/runs")) return Response.json({ total_count: 0, workflow_runs: [] });
       if (address.includes("/compare/")) return Response.json({ base_commit: { sha: address.split("/compare/")[1]?.split("...")[0] },
@@ -162,7 +173,8 @@ function fixture(context: TestContext, options: { reviewCommit?: string; changed
       return Response.json({ data: { repository, rateLimit: { cost: 1, limit: 5000, remaining: 4900,
         resetAt: new Date(LIVE_TIME + 3_600_000).toISOString() } } });
     } });
-  const reader = createReadPullNow({ github, reviews: review, store: () => store, now,
+  const reader = createReadPullNow({ github, reviews: review, store: () => options.merge === undefined ? store : undefined, now,
+    ...(options.merge === undefined ? {} : { merge: options.merge }),
     ...(options.lifts === undefined ? {} : { lifts: options.lifts }),
     ...(options.onReading === undefined ? {} : { onReading: options.onReading }),
     ...(options.omitLinear === true && { omitLinear: true }),
@@ -624,4 +636,66 @@ void test("Fresh pull request reads resolve a renamed repository alias to its ca
   assert.equal(second.repository, REPO);
   assert.equal(second.mayMerge.answer, "may-merge");
   assert.deepEqual(seenCalls, [["old-org/cairn", REPO], ["old-org/cairn", REPO]]);
+});
+
+void test("merge-check verifies live rules, plan capability, design decisions and lifts without Linear", async (context) => {
+  const folder = await mkdtemp(join(tmpdir(), "cairn-merge-check-"));
+  const lifts = new LiftedStopStore(join(folder, "lifts.sqlite"));
+  context.after(async () => { lifts.close(); await rm(folder, { recursive: true, force: true }); });
+  const cache = new ReadinessOpenPullsStore({ path: join(folder, "readiness.sqlite") });
+  context.after(() => cache.close());
+  let designDecision: "none" | "not-read" = "none";
+  let kept: Parameters<NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>["kept"]>[0] | undefined;
+  const readMerge = async (overrides: Parameters<typeof fixture>[1] = {}, headSha = HEAD): Promise<MergeCheckAnswer> => {
+    const world = fixture(context, { omitLinear: true, lifts, nothingRequired: true,
+      merge: { app: () => Promise.resolve(17), switchEnabled: (id) => lifts.mergeStops(id),
+        designDecision: () => designDecision, kept: (subject) => { kept = subject; return cache.keptAnswer(subject); } }, ...overrides });
+    const handler = mergeCheckDisposition(world.reader, () => undefined);
+    const sent = Promise.withResolvers<MergeCheckAnswer>();
+    assert.equal(handler.kind, "handler");
+    await handler.handle({ type: "tracked-work.pull-request.merge-check", repository: REPO, number: 1, headSha, requestId: "merge" },
+      { send: (reply: { answer: MergeCheckAnswer }) => sent.resolve(mergeCheckAnswerSchema.parse(reply.answer)) } as Parameters<typeof handler.handle>[1], 0);
+    return sent.promise;
+  };
+  const paid = await readMerge({ plan: "paid" });
+  assert.equal(paid.kind, "reading");
+  assert.deepEqual([paid.repositoryId, paid.stops, paid.enforcementSource], [42, "off", "off"]);
+  assert.equal(paid.keptAnswer, undefined);
+  cache.saveRepository(REPO, STORED_AT, () => [{ repository: REPO, number: 1, branch: "topic", head: HEAD,
+    base: "main", conflict: "none", checks: [], checksComplete: true, checkCounts: null, bundle: false, changedAt: STORED_AT }]);
+  const generation = cache.beginAnswer(REPO, 1);
+  assert.ok(generation !== undefined);
+  cache.saveAnswer(REPO, 1, generation, { ...readinessWait("Earlier answer", STORED_AT), ruleVersion: 1 }, false, LIVE_TIME);
+  lifts.setMergeStops(42, true);
+  const free = await readMerge({ plan: "free" });
+  assert.equal(free.kind, "reading");
+  assert.deepEqual([free.stops, free.enforcementSource, free.mayMerge.answer], ["on", "cairn-switch", "may-merge"]);
+  for (const overrides of [{ plan: "paid" }, { plan: "unknown" }, { productionApp: null }] as const) {
+    const unread = await readMerge(overrides);
+    assert.equal(unread.kind === "reading" && unread.stops, "not-read");
+  }
+  assert.equal(free.keptAnswer?.ruleVersion, 1);
+  const pinned = await readMerge({ productionApp: 17 });
+  assert.equal(pinned.kind === "reading" && pinned.enforcementSource, "github-rule");
+  assert.equal((await readMerge({ noGitHub: true })).kind, "repository-not-connected");
+  assert.equal((await readMerge({}, OTHER)).kind, "not-read");
+  assert.equal((await readMerge({ rulesChange: true })).kind, "not-read");
+  assert.equal((await readMerge({ closedOnFinalRead: true })).kind, "not-read");
+  lifts.setMergeStops(42, false);
+  designDecision = "not-read";
+  const design = await readMerge();
+  assert.equal(design.kind, "reading");
+  assert.deepEqual([design.stops, design.designDecision, design.mayMerge.answer], ["off", "not-read", "waits"]);
+  designDecision = "none";
+  const held = await readMerge({ nothingRequired: false, missingCheck: true });
+  assert.equal(held.kind, "reading");
+  assert.ok(kept);
+  const lifted = lifts.liftMerge({ subject: kept, why: "verified", by: "operator",
+    entries: held.rawReasons.flatMap((reason) => mergeStopReasonsOf(reason as Parameters<typeof mergeStopReasonsOf>[0])) });
+  assert.ok(lifted);
+  const covered = await readMerge({ nothingRequired: false, missingCheck: true });
+  assert.equal(covered.kind === "reading" && covered.mayMerge.answer, "may-merge");
+  const outage = new LiftedStopStore(folder);
+  context.after(() => outage.close());
+  assert.equal((await readMerge({ lifts: outage })).kind, "not-read");
 });

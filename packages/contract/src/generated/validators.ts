@@ -5,6 +5,9 @@ import {
   directorInboxEntryBodySchema,
 } from "../director-inbox.ts";
 import {
+  mergeCheckAnswerSchema,
+} from "../tracked-work-pull-request.ts";
+import {
   boardSettingChangeRequestSchema,
 } from "../tracked-work.ts";
 import type {
@@ -66,6 +69,8 @@ import type {
   TrackedWorkSliceSnapshotMessage,
   TrackedWorkMayStartGetMessage,
   TrackedWorkMayStartResultMessage,
+  TrackedWorkPullRequestMergeCheckMessage,
+  TrackedWorkPullRequestMergeCheckResultMessage,
   TrackedWorkPullRequestGetMessage,
   TrackedWorkPullRequestResultMessage,
   TrackedWorkRegisterMessage,
@@ -1784,6 +1789,18 @@ export const trackedWorkMayStartResultSchema = zod.object({
     "kind": zod.literal("not-read"),
     "reason": zod.string().min(1),
   }).strict()]),
+}).strip();
+export const trackedWorkPullRequestMergeCheckSchema = zod.object({
+  "type": zod.literal("tracked-work.pull-request.merge-check"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "repository": zod.string().min(1),
+  "number": zod.number().int().min(1).max(2147483647),
+  "headSha": zod.string().regex(new RegExp("^[a-f0-9]{40}$", "u")),
+}).strip();
+export const trackedWorkPullRequestMergeCheckResultSchema = zod.object({
+  "type": zod.literal("tracked-work.pull-request.merge-check.result"),
+  "requestId": zod.string().regex(new RegExp("^[A-Za-z0-9._-]{1,64}$", "u")),
+  "answer": mergeCheckAnswerSchema,
 }).strip();
 export const trackedWorkPullRequestGetSchema = zod.object({
   "type": zod.literal("tracked-work.pull-request.get"),
@@ -5234,6 +5251,8 @@ export const wireMessageSchemas = {
   "tracked-work.slice.snapshot": trackedWorkSliceSnapshotSchema,
   "tracked-work.may-start.get": trackedWorkMayStartGetSchema,
   "tracked-work.may-start.result": trackedWorkMayStartResultSchema,
+  "tracked-work.pull-request.merge-check": trackedWorkPullRequestMergeCheckSchema,
+  "tracked-work.pull-request.merge-check.result": trackedWorkPullRequestMergeCheckResultSchema,
   "tracked-work.pull-request.get": trackedWorkPullRequestGetSchema,
   "tracked-work.pull-request.result": trackedWorkPullRequestResultSchema,
   "tracked-work.register": trackedWorkRegisterSchema,
@@ -5411,6 +5430,7 @@ export const clientMessageSchema: zod.ZodType<ClientMessage> = zod.discriminated
   trackedWorkSummaryGetSchema,
   trackedWorkSliceGetSchema,
   trackedWorkMayStartGetSchema,
+  trackedWorkPullRequestMergeCheckSchema,
   trackedWorkPullRequestGetSchema,
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
@@ -5506,6 +5526,7 @@ export const serverMessageSchema: zod.ZodType<ServerMessage> = zod.discriminated
   trackedWorkSummarySnapshotSchema,
   trackedWorkSliceSnapshotSchema,
   trackedWorkMayStartResultSchema,
+  trackedWorkPullRequestMergeCheckResultSchema,
   trackedWorkPullRequestResultSchema,
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
@@ -5616,6 +5637,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkSummaryGetSchema,
   trackedWorkSliceGetSchema,
   trackedWorkMayStartGetSchema,
+  trackedWorkPullRequestMergeCheckSchema,
   trackedWorkPullRequestGetSchema,
   trackedWorkRegisterSchema,
   trackedWorkRemoveSchema,
@@ -5709,6 +5731,7 @@ export const wireMessageSchema: zod.ZodType<WireMessage> = zod.discriminatedUnio
   trackedWorkSummarySnapshotSchema,
   trackedWorkSliceSnapshotSchema,
   trackedWorkMayStartResultSchema,
+  trackedWorkPullRequestMergeCheckResultSchema,
   trackedWorkPullRequestResultSchema,
   trackedWorkRegisteredSchema,
   trackedWorkRemovedSchema,
@@ -5911,6 +5934,10 @@ type TrackedWorkMayStartGetMessageConformance = AssertMutuallyAssignable<Tracked
 void (true satisfies TrackedWorkMayStartGetMessageConformance);
 type TrackedWorkMayStartResultMessageConformance = AssertMutuallyAssignable<TrackedWorkMayStartResultMessage, zod.infer<typeof trackedWorkMayStartResultSchema>>;
 void (true satisfies TrackedWorkMayStartResultMessageConformance);
+type TrackedWorkPullRequestMergeCheckMessageConformance = AssertMutuallyAssignable<TrackedWorkPullRequestMergeCheckMessage, zod.infer<typeof trackedWorkPullRequestMergeCheckSchema>>;
+void (true satisfies TrackedWorkPullRequestMergeCheckMessageConformance);
+type TrackedWorkPullRequestMergeCheckResultMessageConformance = AssertMutuallyAssignable<TrackedWorkPullRequestMergeCheckResultMessage, zod.infer<typeof trackedWorkPullRequestMergeCheckResultSchema>>;
+void (true satisfies TrackedWorkPullRequestMergeCheckResultMessageConformance);
 type TrackedWorkPullRequestGetMessageConformance = AssertMutuallyAssignable<TrackedWorkPullRequestGetMessage, zod.infer<typeof trackedWorkPullRequestGetSchema>>;
 void (true satisfies TrackedWorkPullRequestGetMessageConformance);
 type TrackedWorkPullRequestResultMessageConformance = AssertMutuallyAssignable<TrackedWorkPullRequestResultMessage, zod.infer<typeof trackedWorkPullRequestResultSchema>>;

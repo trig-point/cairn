@@ -1,11 +1,11 @@
 import type { ReadPullNow } from "./tracked-work-read-pull.ts";
-import type { OpenPullRequests } from "@cairn/contract";
+import { githubPullRequestRequestSchema, type MergeCheckAnswer, type OpenPullRequests } from "@cairn/contract";
 import type { EarlierWork, ReadStartReasons } from "./tracked-work-judge-start.ts";
 import { performance } from "node:perf_hooks";
 import { normalizePullRequestAnswer, normalizeRepositoryKey, parseLinearTarget, projectRegistrationInput, PULL_REQUEST_REPOSITORY_NOT_CONNECTED, PULL_REQUEST_REVIEW_NO_TARGET_BRANCH, pullRequestNotRead, type ErrorMessage, type MayStartAnswer, type PullRequestReadAnswer, type TrackedWorkBoardSettingRequestMessage, type TrackedWorkDirectorRequestMessage, type TrackedWorkDirectorResultMessage } from "@cairn/contract";
 import { BOARD_SETTING_REFUSED, BUILD_TOKENS_SUBJECT, externalRefSchema, itemPatchSchema, keelSourceSchema, registrationSchema, REVIEWS_SUBJECT, REVIEW_TOKENS_SUBJECT, scopeKey, type ExternalRef, type TrackedActor, type TrackedItem } from "@cairn/contract/tracked-work";
 import {
-  decodeTrackedWorkPageRequest,
+  GITHUB_NO_ACCESS, decodeTrackedWorkPageRequest,
   decodeTrackedWorkSliceRequest,
   encodeBoardList,
   encodeReadinessStarts, encodeReviewTokensList,
@@ -1073,4 +1073,25 @@ export function createTrackedWorkDispositions(
       }
     }
   }
+}
+
+export function mergeCheckDisposition(read: ReadPullNow | undefined, onError: (error: unknown) => void): RouterDispositionTable["tracked-work.pull-request.merge-check"] {
+  return { kind: "handler", async handle({ requestId, repository, number, headSha }, context) {
+    let answer: MergeCheckAnswer;
+    try {
+      const parsed = githubPullRequestRequestSchema.safeParse({ repository, number });
+      if (!parsed.success) answer = { kind: "not-read", reason: "Invalid pull request" };
+      else if (read === undefined) answer = { kind: "repository-not-connected" };
+      else {
+        const result = await read(repository, number, undefined, undefined, headSha);
+        if (result.kind === "reading" && result.mergeCheck !== undefined) answer = result.mergeCheck;
+        else if (result.kind === "not-read" && result.reason === GITHUB_NO_ACCESS) answer = { kind: "repository-not-connected" };
+        else answer = { kind: "not-read", reason: result.kind === "not-read" ? result.reason : "Pull request changed or could not be verified" };
+      }
+    } catch (error) {
+      onError(error);
+      answer = { kind: "not-read", reason: "Merge readiness could not be read" };
+    }
+    context.send({ type: "tracked-work.pull-request.merge-check.result", requestId, answer });
+  } };
 }

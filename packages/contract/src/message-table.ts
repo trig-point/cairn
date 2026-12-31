@@ -2314,6 +2314,24 @@ export const wireMessageTable = {
       },
     },
   },
+  "tracked-work.pull-request.merge-check": {
+    direction: "client-to-server",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.pull-request.merge-check" },
+      requestId: usageRequestIdField,
+      repository: nonEmptyStringField,
+      number: { kind: "integer", min: 1, max: 2_147_483_647 },
+      headSha: { kind: "string", pattern: "^[a-f0-9]{40}$" },
+    },
+  },
+  "tracked-work.pull-request.merge-check.result": {
+    direction: "server-to-client",
+    fields: {
+      type: { kind: "literal", value: "tracked-work.pull-request.merge-check.result" },
+      requestId: usageRequestIdField,
+      answer: { kind: "schema", module: "../tracked-work-pull-request.ts", schema: "mergeCheckAnswerSchema", type: "MergeCheckAnswer" },
+    },
+  },
   "tracked-work.pull-request.get": {
     direction: "client-to-server",
     fields: {

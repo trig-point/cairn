@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { ServerMessage, TrackedWorkPullRequestResultMessage } from "./generated/types.ts";
 import { githubPullRequestRequestSchema } from "./github-pull-request.ts";
 import { MAY_START_DEADLINE_MS } from "./tracked-work-may-start.ts";
@@ -138,3 +139,24 @@ function pullRequestAnswerOf(reply: ServerMessage): PullRequestReadAnswer {
   if (reply.code === "unknown-message-type" || reply.fieldPath === "type") return pullRequestNotRead("Update Cairn on the host");
   return pullRequestNotRead(reply.code === "too-soon" ? "Host is busy" : `Host answered ${reply.code}`);
 }
+
+const mergeCheckReasonSchema = z.looseObject({ kind: z.string().min(1), missing: z.string().min(1),
+  owner: z.enum(["pull-request-agent", "orchestrator", "github-ci"]) });
+const mergeCheckJudgmentSchema = z.looseObject({
+  answer: z.enum(["may-merge", "waits"]), ruleVersion: z.int().positive(), factsAt: z.iso.datetime(),
+  reasons: z.array(mergeCheckReasonSchema),
+});
+export const mergeCheckAnswerSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("repository-not-connected") }),
+  z.strictObject({ kind: z.literal("not-read"), reason: z.string().min(1) }),
+  z.strictObject({
+    kind: z.literal("reading"), repository: githubPullRequestRequestSchema.shape.repository,
+    repositoryId: z.int().positive(), pr: githubPullRequestRequestSchema.shape.number,
+    state: z.literal("OPEN"), headSha: z.string().regex(/^[a-f0-9]{40}$/u), targetBranch: z.string().min(1),
+    stops: z.enum(["on", "off", "not-read"]), enforcementSource: z.enum(["github-rule", "cairn-switch", "off", "not-read"]),
+    diagnostic: z.string().min(1).optional(), designDecision: z.enum(["none", "blocking", "not-read"]),
+    mayMerge: mergeCheckJudgmentSchema, rawReasons: z.array(mergeCheckReasonSchema),
+    keptAnswer: mergeCheckJudgmentSchema.optional(),
+  }),
+]);
+export type MergeCheckAnswer = z.infer<typeof mergeCheckAnswerSchema>;

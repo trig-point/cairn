@@ -182,7 +182,8 @@ for (const [name, commit, answer, list, inQueue] of rows) {
 
 void test("CAI-7437: the ledger's own check is left out by name and app together", async () => {
   const commit: Commit = { contexts: [[OLD_PASS, check("Harborwall readiness", null, undefined, OWN)]], runs: [[workflowRun(1)]] };
-  assert.deepEqual(await named(commit, required(["ci-result", ACTIONS], ["Harborwall readiness", null])), ["passed", "ci-result: passed"]);
+  assert.deepEqual(await named(commit, required(["ci-result", ACTIONS], ["Harborwall readiness", OWN])), ["passed", "ci-result: passed"]);
+  assert.deepEqual(await named(commit, required(["ci-result", ACTIONS], ["Harborwall readiness", null])), ["missing", "ci-result: passed", "Harborwall readiness: missing"]);
   const other: Commit = { contexts: [[OLD_PASS, check("Harborwall readiness (trial)", "FAILURE", undefined, 5)]], runs: [[workflowRun(1)]] };
   assert.deepEqual(await named(other, required(["Harborwall readiness (trial)", 5])), ["failed", "Harborwall readiness (trial): failed"]);
 });

@@ -2,6 +2,7 @@ import { closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLOutputValue } from "node:sqlite";
 import type { MayMergeAnswer, OpenPullRequests, RequiredCheckAnswer } from "@cairn/contract";
+import type { MergeStopSubject } from "@cairn/contract/lifted-stops";
 import { MERGE_READINESS_ANSWERS_TABLE } from "@cairn/contract/host-state-list";
 import { readinessWait } from "./may-merge.ts";
 import { PR_STATUS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS } from "./tracked-work-limits.ts";
@@ -281,6 +282,14 @@ export class ReadinessOpenPullsStore {
       database.prepare(`UPDATE ${MERGE_READINESS_ANSWERS_TABLE} SET answer = ?, retry_at = ?, failures = ?
         WHERE repository = ? AND number = ?`).run(JSON.stringify(answer), delay === undefined ? Number.MAX_SAFE_INTEGER : now + delay, failures, repository, number);
     });
+  }
+
+  public keptAnswer({ repository, number, commit, targetBranch }: MergeStopSubject): MayMergeAnswer | undefined {
+    const answer = this.#read((database) => database.prepare(`SELECT answer FROM ${MERGE_READINESS_ANSWERS_TABLE}
+      JOIN open_pulls USING (repository, number) WHERE repository = ? AND number = ? AND head = ? AND base = ?`)
+      .get(repository, number, commit, targetBranch)?.answer ?? null);
+    if (answer === undefined) throw new Error("Kept readiness answers could not be read");
+    return typeof answer === "string" ? JSON.parse(answer) as MayMergeAnswer : undefined;
   }
 
   public answers(repository: string, now: number): OpenPullRequests | undefined {

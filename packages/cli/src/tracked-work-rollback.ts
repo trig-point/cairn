@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync,
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { backup, DatabaseSync } from "node:sqlite";
+import { MERGE_STOPS_SWITCH_TABLE } from "@cairn/contract/lifted-stops";
 import { MERGE_READINESS_ANSWERS_TABLE } from "@cairn/contract/host-state-list";
 import { DurableRevocationStore, existingDatabaseUri, nodeRevocationStateFilesystem, openAsks, openInbox, openOperatorRulings, reconcileAskImages, RevocationStateLockedError, TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath, UNNAMED_STATE_HOLDER, upgradeLaneAttempts } from "@cairn/sidecar";
 import { inOrder, LEAVE_OUT } from "./host-writes.ts";
@@ -217,6 +218,7 @@ export function storeSchema(database: DatabaseSync, name: string): string {
   const tables = tableDefinitions(database, "main");
   // Older releases can read the same open pull tables and ignore the derived answers.
   if (name === "readiness") tables.delete(MERGE_READINESS_ANSWERS_TABLE);
+  if (name === "lifted-stops") tables.delete(MERGE_STOPS_SWITCH_TABLE);
   return JSON.stringify([database.prepare("PRAGMA user_version").get()?.user_version, [...tables]]);
 }
 

@@ -1,4 +1,5 @@
-import { MAY_START_LIMIT_MS, type LinearTicket, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
+import { isDeepStrictEqual } from "node:util";
+import { MAY_START_LIMIT_MS, type MergeCheckAnswer, type LinearTicket, type MayMergeAnswer, type ReadinessChecks } from "@cairn/contract";
 import type { MergeReason, MergeStopSubject } from "@cairn/contract/lifted-stops";
 import type { ExternalRef, ScopeFor, SourceSnapshot } from "@cairn/contract/tracked-work";
 import { GITHUB_COMPARE_FILE_LIMIT, type MergeReview } from "@cairn/contract/review-history-tools";
@@ -7,7 +8,8 @@ import type { LeaseScheduler } from "./lease/index.ts";
 import type { LiftedStopStore } from "./lifted-stops.ts";
 import type { chooseTicketConnection, TicketRead } from "./linear-ticket-lookup.ts";
 import { readReadinessChecks, type CommitAddress } from "./readiness-checks-reader.ts";
-import { evaluateMayMerge } from "./may-merge.ts";
+import { evaluateMayMerge, readinessWait } from "./may-merge.ts";
+import { mergeEnforcement, mergePlan, mergeRepository, mergeRepositoryFields } from "./pull-request-merge-check.ts";
 import { filedAddress, presentAddress, storedRepositoryNames } from "./repository-names.ts";
 import type { KeptReads } from "./operator-lookup.ts";
 import { record, REVISION, type GitHubMergeReader } from "./tracked-work-github.ts";
@@ -23,6 +25,7 @@ type ReviewRound = NonNullable<SourceSnapshot<"reviews">["pullRequests"][number]
 type Review = Readonly<{ kind: "round"; round: ReviewRound }> | Readonly<{ kind: "none-for-this-commit"; olderCommit: string | null }>;
 type Link = Readonly<{ key: string; readAt: string }>;
 type Ticket = Readonly<{ kind: "no-stored-link" }> | Readonly<{ kind: "linked"; link: Link; state: Fact<LinearTicket>; otherLinksNotRead?: string }>;
+type MergeCheck = Extract<MergeCheckAnswer, { kind: "reading" }>;
 type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
 
 export type FreshPullReading = NotRead
@@ -30,7 +33,7 @@ export type FreshPullReading = NotRead
   | Readonly<{ kind: "reading"; repository?: string; state?: string; commit: string; branch: string; headReadAt: string; verifiedAt: string;
       baseTip?: string;
       required: Fact<Checks>; checks: Fact<ReadinessChecks>; review: Fact<Review>; ticket: Fact<Ticket>;
-      mayMerge: MayMergeAnswer; rawReasons?: readonly MergeReason[] }>;
+      mayMerge: MayMergeAnswer; rawReasons?: readonly MergeReason[]; mergeCheck?: MergeCheck }>;
 
 type BackgroundRead = Readonly<{
   review: { value: MergeReview; readAt: string };
@@ -38,7 +41,7 @@ type BackgroundRead = Readonly<{
   ownApp: number | null;
   signal: AbortSignal;
 }>;
-export type ReadPullNow = (repository: string, number: number, meter?: Meter, background?: BackgroundRead) => Promise<FreshPullReading>;
+export type ReadPullNow = (repository: string, number: number, meter?: Meter, background?: BackgroundRead, expectedHead?: string) => Promise<FreshPullReading>;
 type Options = Readonly<{
   github: Pick<GitHubMergeReader, "freshSource" | "verifyPullHead"> | undefined;
   reviews: HostReviewRead | undefined;
@@ -53,6 +56,12 @@ type Options = Readonly<{
   diagnostics: (error: unknown) => void;
   now?: () => Date;
   omitLinear?: boolean;
+  merge?: Readonly<{
+    app: (owner: string) => Promise<number | null>;
+    switchEnabled: (repositoryId: number) => boolean;
+    kept: (subject: MergeStopSubject) => MayMergeAnswer | undefined;
+    designDecision: (subject: MergeStopSubject) => MergeCheck["designDecision"];
+  }>;
 }>;
 
 const MAX_IN_FLIGHT = 2;
@@ -75,7 +84,10 @@ function waitWithin(schedule: LeaseScheduler, milliseconds: number, signal: Abor
   });
 }
 type GitHub = ReturnType<GitHubMergeReader["freshSource"]>;
-type HeadReading = CommitAddress & Readonly<{ state?: string; baseTip?: string }>;
+type HeadReading = CommitAddress & Readonly<{ state?: string; baseTip?: string;
+  repository?: NonNullable<ReturnType<typeof mergeRepository>>;
+  mergeable?: string; inQueue?: boolean;
+}>;
 type VerifiedHead = Extract<Fact<HeadReading>, { kind: "read" }>;
 
 function compareVerifiedHead(first: VerifiedHead, last: VerifiedHead, background: BackgroundRead | undefined) {
@@ -94,8 +106,9 @@ const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number
   repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName baseRefOid state } }
 }`;
 
-async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number): Promise<Fact<HeadReading>> {
-  const reply = await github.query({ query: HEAD_QUERY, variables: { owner, name, number } });
+async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number, merge: boolean): Promise<Fact<HeadReading>> {
+  const query = merge ? HEAD_QUERY.replace("nameWithOwner", mergeRepositoryFields).replace("baseRefOid state", "baseRefOid state mergeable isInMergeQueue") : HEAD_QUERY;
+  const reply = await github.query({ query, variables: { owner, name, number } });
   if ("failure" in reply) return notRead(reply.failure);
   if (reply.errors.length > 0) return notRead("GitHub could not read the pull request");
   const repository = record(reply.data.repository);
@@ -107,6 +120,12 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
   if (typeof repository?.nameWithOwner !== "string" || repository.nameWithOwner.toLowerCase() !== `${owner}/${name}` ||
     typeof commit !== "string" || !REVISION.test(commit) || typeof branch !== "string" || branch.length === 0) {
     return notRead("GitHub did not identify the pull request and its head");
+  }
+  if (merge) {
+    const identified = mergeRepository(repository, `${owner}/${name}`);
+    if (identified === undefined) return notRead("GitHub repository identity could not be read");
+    return read({ owner, name, number, head: commit, base: branch, ...(baseTip && { baseTip }),
+      ...(state && { state }), repository: identified, mergeable: String(pull?.mergeable), inQueue: pull?.isInMergeQueue === true }, reply.readAt.toISOString());
   }
   return read({ owner, name, number, head: commit, base: branch, ...(baseTip && { baseTip }), ...(state === undefined ? {} : { state }) }, reply.readAt.toISOString());
 }
@@ -220,7 +239,8 @@ export function createReadPullNow(options: Options): ReadPullNow {
   let running = 0;
   let asked = 0;
   let backgroundRun: { stop: AbortController; done: PromiseWithResolvers<void> } | undefined;
-  return async (repository, number, meter, background) => {
+  return async (repository, number, meter, background, expectedHead) => {
+    const merge = expectedHead === undefined ? undefined : options.merge;
     if (running >= MAX_IN_FLIGHT || (background !== undefined && backgroundRun !== undefined)) return notRead("busy");
     const githubReader = options.github;
     if (githubReader === undefined) return notRead("GitHub reader is not configured");
@@ -266,13 +286,14 @@ export function createReadPullNow(options: Options): ReadPullNow {
     const share = background === undefined ? "readiness" : "readiness-background";
     try {
       const github = githubReader.freshSource(owner, sourceSignal, share);
-      const first = await within(() => head(github, owner, name, number));
+      const first = await within(() => head(github, owner, name, number, merge !== undefined));
       if (first.kind === "not-read") return first;
       const address = first.value;
+      if (merge !== undefined && (address.head !== expectedHead || address.state !== "OPEN")) return notRead("Pull request is closed or its head changed");
       const readingReview = background === undefined ? within(() => review(options, github, present, address, now, sourceSignal))
         : Promise.resolve(read(background.review.value, background.review.readAt));
       const readingTicket = (async (): Promise<Fact<Ticket>> => {
-        if (background !== undefined || options.omitLinear === true) return notRead("Linear lookup omitted");
+        if (background !== undefined || merge !== undefined || options.omitLinear === true) return notRead("Linear lookup omitted");
         const store = options.store();
         if (store === undefined) return notRead("Tracked work is unavailable");
         const { links, reason, oldest } = runMetered(() => linkedTickets(store, `${present}#${number}`, options.linkScopesToRead));
@@ -300,11 +321,19 @@ export function createReadPullNow(options: Options): ReadPullNow {
         const answer = background?.required.value ?? await readRequiredBranch(github, present, number, address.base);
         return "failure" in answer ? notRead(answer.failure) : read(answer.checks, background?.required.readAt ?? now().toISOString());
       });
-      const ownApp = background?.ownApp ?? null;
-      const checks = await within(() => pullChecks(github, options, address, required, ownApp, sourceSignal, now));
+      let ownApp = background?.ownApp ?? null;
+      if (merge !== undefined) {
+        const app = await within(async () => read(await merge.app(owner), now().toISOString()));
+        if (app.kind === "not-read") return notRead("GitHub App ID could not be read");
+        ownApp = app.value;
+      }
+      const checks = merge !== undefined && required.kind === "read" && required.value.length === 0
+        ? read({ answer: "nothing-required" } satisfies ReadinessChecks, now().toISOString())
+        : await within(() => pullChecks(github, options, address, required, ownApp, sourceSignal, now));
       const [reviewFact, ticketFact] = await Promise.all([readingReview, readingTicket]);
       cancelSources();
-      const verify = () => within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal, share) }, owner, name, number), signal);
+      const verify = () => within(() => head({ query: (call) => githubReader.verifyPullHead(owner, call, signal, share) },
+        owner, name, number, merge !== undefined), signal);
       const last = await verify();
       if (last.kind === "not-read") return last;
       const verification = compareVerifiedHead(first, last, background);
@@ -312,26 +341,61 @@ export function createReadPullNow(options: Options): ReadPullNow {
       const subject: MergeStopSubject = {
         kind: "merge", repository: present, number: address.number, targetBranch: address.base, commit: address.head.toLowerCase(),
       };
-      const lifts = readSubjectLifts(options.lifts, subject, options.diagnostics);
       const reread = async () => {
         const current = githubReader.freshSource(owner, signal, share);
         const [currentReview, currentChecks] = await Promise.all([
           within(() => review(options, current, present, last.value, now, signal), signal),
-          within(() => pullChecks(current, options, last.value, required, ownApp, signal, now), signal),
+          merge !== undefined && required.kind === "read" && required.value.length === 0 ? checks
+            : within(() => pullChecks(current, options, last.value, required, ownApp, signal, now), signal),
         ]);
         return { currentReview, currentChecks, verified: verifyReread(last, await verify()) };
       };
-      const { currentReview, currentChecks, verified } = verification.reuseReview
+      const { currentReview, currentChecks, verified: rereadHead } = verification.reuseReview
         ? { currentReview: reviewFact, currentChecks: checks, verified: last } : await reread();
+      if (rereadHead.kind !== "read") return rereadHead;
+      const final = merge === undefined ? undefined : await within(async () => {
+        const identity = rereadHead.value.repository;
+        if (identity === undefined || required.kind !== "read") return notRead("Target branch rules could not be read");
+        const source = githubReader.freshSource(owner, signal, share);
+        const rules = await readRequiredBranch(source, present, number, address.base);
+        if ("failure" in rules || !isDeepStrictEqual(required.value, rules.checks)) return notRead("Target branch rules changed or could not be read");
+        const plan = await mergePlan(source, identity, rules.checks);
+        if (await merge.app(owner) !== ownApp) return notRead("GitHub App changed while reading readiness");
+        return read({ rules: rules.checks, plan }, now().toISOString());
+      }, signal);
+      if (final?.kind === "not-read") return final;
+      const verified = merge === undefined ? rereadHead : verifyReread(rereadHead, await verify());
       if (verified.kind !== "read") return verified;
+      const lifts = merge === undefined ? readSubjectLifts(options.lifts, subject, options.diagnostics) : options.lifts?.list(subject);
+      if (merge !== undefined && lifts === undefined) return notRead("Lifted stops could not be read");
+      const checked = merge !== undefined && required.kind === "read" && required.value.length === 0
+        ? read<ReadinessChecks>(verified.value.mergeable === "CONFLICTING" ? { answer: "conflict" }
+          : { answer: "nothing-required", ...(verified.value.inQueue && { inQueue: true }), ...(verified.value.mergeable !== "MERGEABLE" && { conflictUnknown: true }) },
+        verified.readAt) : currentChecks;
       const evaluated = evaluateMayMerge({
-        headReadAt: first.readAt, required, checks: currentChecks, review: currentReview, ownCheckAppId: ownApp, lifts,
+        headReadAt: first.readAt, required, checks: checked, review: currentReview, ownCheckAppId: ownApp, ...(lifts !== undefined && { lifts }),
       });
+      let mergeCheck: MergeCheck | undefined;
+      if (merge !== undefined && final?.kind === "read") {
+        const identity = verified.value.repository;
+        if (identity === undefined || verified.value.state !== "OPEN" || !isDeepStrictEqual(address.repository, identity) ||
+          (options.reviews !== undefined && currentReview.kind !== "read")) return notRead("Pull request or repository changed or could not be verified");
+        const enforcement = mergeEnforcement(final.value.plan, final.value.rules, ownApp, merge.switchEnabled(identity.repositoryId));
+        const designDecision = merge.designDecision(subject);
+        const keptAnswer = merge.kept(subject);
+        const refusal = designDecision === "blocking" ? "A design decision blocks this merge"
+          : designDecision === "not-read" ? "Design decisions could not be read" : enforcement.diagnostic;
+        const mayMerge = refusal === undefined ? evaluated.answer : readinessWait(refusal, evaluated.answer.factsAt);
+        mergeCheck = { kind: "reading", repository: identity.repository, repositoryId: identity.repositoryId, pr: number,
+          state: "OPEN", headSha: verified.value.head, targetBranch: subject.targetBranch, ...enforcement, designDecision,
+          mayMerge, rawReasons: [...evaluated.rawReasons], ...(keptAnswer !== undefined && { keptAnswer }) };
+      }
       const result: FreshPullReading = {
         kind: "reading", repository: present, ...verifiedFields(verified.value, last.value.state ?? address.state),
         commit: address.head, branch: address.base, headReadAt: first.readAt, verifiedAt: verified.readAt,
         required, checks: currentChecks, review: displayReview(currentReview), ticket: ticketFact,
         mayMerge: evaluated.answer, rawReasons: evaluated.rawReasons,
+        ...(mergeCheck !== undefined && { mergeCheck }),
       };
       options.onReading?.(repository, address.number, result);
       return result;
