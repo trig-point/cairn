@@ -286,9 +286,13 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
       if (preview.refusal?.reasonCode !== undefined) return preview.refusal;
     }
     const completion = lockedFront.kind === "completion" ? await completeHostAdmission(lockedFront, context, paths, manager) : undefined;
-    const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, attempt, inspectionsForInstall(lockedFront.kind, suppliedInspections)).then(
+    const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, attempt, inspectionsForInstall(lockedFront.kind, suppliedInspections)).then<InstallOutcome, InstallOutcome>(
       async applied => applied.status === "written" ? applied : await rollbackCutover() ?? applied,
-      async (error: unknown) => await rollbackCutover() ?? Promise.reject(error));
+      async (error: unknown) => {
+        const refusal = await rollbackCutover();
+        if (refusal !== undefined) return refusal;
+        throw error;
+      });
     if (stage === "services" && context.platform === "win32" && outcome.status === "written" && !context.deferLauncher) {
       await installWait({ progress: context.progress, phases: context.phases }, "Updating the Cairn launcher", admissionClock,
         () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
