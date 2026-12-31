@@ -101,6 +101,66 @@ void test("the shell menu omits Architecture below 640 pixels", ceiling, async (
   });
 });
 
+void test("the app bar menu button sits to the left of the Harborwall name and the Back link", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+    await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+    await page.goto(sharedWebTestServerUrl(), { waitUntil: "load" });
+    await page.evaluate(async (origin) => {
+      const { act, createElement, createRoot } = await import(`${origin}/sign-out-shell-browser-harness.js`) as PageStoryHarnessModule & { readonly createElement: typeof CreateElement };
+      const { AuthProvider } = await import(`${origin}/src/app/auth.ts`) as typeof import("../src/app/auth.ts");
+      const { Shell } = await import(`${origin}/src/app/layout/Shell.tsx`) as typeof import("../src/app/layout/Shell.tsx");
+      await act(() => createRoot(document.getElementById("root") ?? document.body).render(
+        createElement(AuthProvider, { value: {}, children: createElement(Shell, { backToAgents: true, center: createElement("div") }) }),
+      ));
+    }, sharedWebTestServerUrl());
+    const menu = page.locator('[data-walk="app-menu"]');
+    const brand = page.locator(".cairn-app-bar__home");
+    const back = page.locator('[data-walk="back-to-agents"]');
+    await menu.waitFor();
+    await back.waitFor();
+    const order = await page.evaluate(() => {
+      const menuButton = document.querySelector('[data-walk="app-menu"]');
+      const backLink = document.querySelector('[data-walk="back-to-agents"]');
+      const brandName = document.querySelector(".cairn-app-bar__home");
+      const before = (first: Element | null, second: Element | null): boolean =>
+        first !== null && second !== null && (first.compareDocumentPosition(second) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+      return { menuBeforeBack: before(menuButton, backLink), menuBeforeBrand: before(menuButton, brandName) };
+    });
+    assert.deepEqual(order, { menuBeforeBack: true, menuBeforeBrand: true });
+    const [menuBox, backBox, brandBox] = await Promise.all([menu.boundingBox(), back.boundingBox(), brand.boundingBox()]);
+    assert.ok(menuBox && backBox && brandBox);
+    assert.ok(menuBox.x + menuBox.width <= backBox.x, JSON.stringify({ menuBox, backBox }));
+    assert.ok(menuBox.x + menuBox.width <= brandBox.x, JSON.stringify({ menuBox, brandBox }));
+  });
+});
+
+void test("the app bar menu opens under its button at the left edge and stays in the viewport", ceiling, async () => {
+  await withBrowser(async (browser) => {
+    for (const width of [1280, 412]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+      await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
+      await page.goto(sharedWebTestServerUrl(), { waitUntil: "load" });
+      await page.evaluate(async (origin) => {
+        const { createRoot, createShellStory } = await import(`${origin}/sign-out-shell-browser-harness.js`) as {
+          createRoot: typeof import("react-dom/client").createRoot;
+          createShellStory: (mode: "none") => import("react").ReactNode;
+        };
+        createRoot(document.getElementById("root") ?? document.body).render(createShellStory("none"));
+      }, sharedWebTestServerUrl());
+      const trigger = page.locator('[data-walk="app-menu"]');
+      await trigger.waitFor();
+      await trigger.click();
+      await page.getByRole("menuitem", { name: "Settings" }).waitFor();
+      const [triggerBox, menuBox] = await Promise.all([trigger.boundingBox(), page.locator(".cairn-app-bar__menu").boundingBox()]);
+      assert.ok(triggerBox && menuBox, `${String(width)} px wide`);
+      assert.ok(Math.abs(menuBox.x - triggerBox.x) <= 8, `${String(width)} px wide: ${JSON.stringify({ triggerBox, menuBox })}`);
+      assert.ok(menuBox.x >= 0 && menuBox.x + menuBox.width <= width, `${String(width)} px wide: ${JSON.stringify(menuBox)}`);
+      await page.close();
+    }
+  });
+});
+
 type NoticeState = "none" | "seen" | "failed" | "crowded" | "refused";
 interface HeaderReading { readonly boxes: string; readonly notice: string }
 
