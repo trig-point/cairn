@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { checkOffered, machineUpdateLine, machineUpdateOutcome, updateOffered } from "@cairn/contract";
+import { checkOffered, machineUpdateLine, machineUpdateOutcome, updateOffered } from "../src/machine-update.ts";
 
 const wantedBuild = "new";
 

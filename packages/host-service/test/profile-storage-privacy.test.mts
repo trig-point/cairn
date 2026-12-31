@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
+import { readAnswer, toolRun } from "../src/native-file.testing.ts";
 import { inspectNativeFile, type NativeFileReading, type NativeFileRequest } from "../src/native-file.ts";
 import { protectedAccessEntries } from "../src/private-directory.ts";
 import { createProfileStoragePrivacy } from "../src/profile-storage-privacy.ts";
