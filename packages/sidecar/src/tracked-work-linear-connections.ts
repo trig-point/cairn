@@ -18,6 +18,15 @@ export const LOCAL_SETTINGS_REFRESH_INTERVAL_SECONDS = 300;
 /** Settings connections have no review states; one that needs them stays in config. */
 const SETTINGS_REVIEW_STATES: Readonly<Record<string, string[]>> = {};
 
+export function settingsPolling(localHost: boolean, config: ConfigConnections): Readonly<{ settingsRefreshIntervalSeconds: number; githubBudgetFloorMs: number }> {
+  if (!localHost) return { settingsRefreshIntervalSeconds: SETTINGS_REFRESH_INTERVAL_SECONDS, githubBudgetFloorMs: 0 };
+  const configuredIntervals = Object.values(config).map(({ refreshIntervalSeconds }) => refreshIntervalSeconds);
+  return {
+    settingsRefreshIntervalSeconds: LOCAL_SETTINGS_REFRESH_INTERVAL_SECONDS,
+    githubBudgetFloorMs: Math.min(SETTINGS_REFRESH_INTERVAL_SECONDS, ...configuredIntervals) * 1000,
+  };
+}
+
 /** Everything the runtime reads about its Linear connections. It holds no key: each driver reads its key when it reads. */
 export type LinearSnapshot = Readonly<{
   registry: TrackerDriverRegistry;

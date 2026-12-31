@@ -25,6 +25,7 @@ import {
   type EvidenceRole,
   type ExternalRef,
   type Observation,
+  type ObservationAttempt,
   type PullRequestReview,
   type RefreshScope,
   type ScopeFor,
@@ -1253,6 +1254,11 @@ function isFailedRead({ role, observation }: CurrentRead): boolean {
   return role !== "keel" || observation.latest.failure !== KEEL_NOT_FOUND || observation.lastGood !== null;
 }
 
+function latestReadAt(latest: ObservationAttempt, credentialsMissing: boolean, previous: string | null): string | null {
+  if (credentialsMissing || (latest.outcome !== "read" && latest.outcome !== "absent")) return previous;
+  return previous === null || Date.parse(latest.readAt) > Date.parse(previous) ? latest.readAt : previous;
+}
+
 function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness, prStatuses: readonly Observation<"pr-status">[]): SourceStatus {
   let failedOrUnread = 0;
   let failed = 0;
@@ -1281,9 +1287,7 @@ function statusOf(reads: readonly CurrentRead[], freshness: SourceFreshness, prS
     }
     const confirmedAt = observation.confirmed?.readAt;
     if (confirmedAt === undefined) continue;
-    const latest = observation.latest;
-    if (!credentialsMissing && (latest.outcome === "read" || latest.outcome === "absent")
-      && (lastReadAt === null || Date.parse(latest.readAt) > Date.parse(lastReadAt))) lastReadAt = latest.readAt;
+    lastReadAt = latestReadAt(observation.latest, credentialsMissing, lastReadAt);
     oldestConfirmedAt = older(confirmedAt, oldestConfirmedAt);
     if (final) continue;
     oldestAgingAt = older(confirmedAt, oldestAgingAt);

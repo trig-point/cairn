@@ -24,7 +24,7 @@ import { FollowUpLedger, MEMBERSHIP_RETRYABLE, retryable } from "./tracked-work-
 import { RATE_LIMITED_SENT, type AccessDecision, type GitHubMergeReader, type MergeReads } from "./tracked-work-github.ts";
 import { linearVaultRowsSchema, type LinearTeamKeysResponse, type LinearVaultRows, type MayStartAnswer } from "@cairn/contract";
 import { readCredentialVault, type CredentialVault } from "./credential-vault.ts";
-import { keyFileSource, LOCAL_SETTINGS_REFRESH_INTERVAL_SECONDS, reconcileLinearConnections, SETTINGS_REFRESH_INTERVAL_SECONDS } from "./tracked-work-linear-connections.ts";
+import { keyFileSource, reconcileLinearConnections, settingsPolling } from "./tracked-work-linear-connections.ts";
 import { leavesContentUnquestioned, SIGNAL_REQUEST_PACE_MS, type LinearQuota } from "./tracked-work-linear-quota.ts";
 import { drainMirrors, stageItemMirror } from "./tracked-work-mirror.ts";
 import { BOARD_PASS_INTERVAL_MS, BUILD_TOKENS_INTERVAL_MS, dueOnTick, OPEN_LINKS_INTERVAL_MS, PR_STATUS_INTERVAL_MS, PR_STATUS_MAX_AGE_MS, PR_STATUS_MAX_BACKOFF_MS, PR_STATUS_MAX_FAILURES, READY_LINKS_INTERVAL_MS, REQUIRED_CHECKS_INTERVAL_MS, REVIEWS_INTERVAL_MS, SWEEP_TICKS_PER_INTERVAL, LIGHT_BATCH } from "./tracked-work-limits.ts";
@@ -1947,8 +1947,7 @@ export async function startTrackedWork(options: Readonly<{
   }
   const connections = configured ?? {};
   const tuning = options.fetchRequest === undefined ? {} : { fetchRequest: options.fetchRequest };
-  const localHost = hostInstallMode(options.config) === "local";
-  const settingsRefreshIntervalSeconds = localHost ? LOCAL_SETTINGS_REFRESH_INTERVAL_SECONDS : SETTINGS_REFRESH_INTERVAL_SECONDS;
+  const { settingsRefreshIntervalSeconds, githubBudgetFloorMs } = settingsPolling(hostInstallMode(options.config) === "local", connections);
   const build = (rows: LinearVaultRows | undefined) => reconcileLinearConnections({
     config: connections, settings: vault === undefined || rows === undefined ? undefined : { vault, rows },
     settingsRefreshIntervalSeconds, quota, tuning,
@@ -1972,9 +1971,6 @@ export async function startTrackedWork(options: Readonly<{
     const intervals = snapshot.registry.connections().map(([, driver]) => driver.refreshIntervalMs);
     return intervals.length === 0 ? settingsRefreshIntervalSeconds * 1000 : Math.min(...intervals);
   };
-  const githubBudgetFloorMs = localHost
-    ? Math.min(SETTINGS_REFRESH_INTERVAL_SECONDS, ...Object.values(connections).map(({ refreshIntervalSeconds }) => refreshIntervalSeconds)) * 1000
-    : 0;
   options.github?.followRefreshInterval(intervalMs, githubBudgetFloorMs);
   const merges = store === undefined ? undefined : options.github;
   let open = true;
