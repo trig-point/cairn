@@ -7,52 +7,54 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [x] 1.4 CAI-7736: the board and everything on the way to it can read every answer of the count of 1.2, before anything sends one; "no result" and "findings not recorded" are two stops with two actions, and neither reads as clear to merge (review-service-orch)
 - [ ] 1.3 CAI-7439: `review_record` refuses a typed verdict or result, and the board and the daily report read the count of 1.2 (review-service-orch)
 - [x] 1.5 CAI-7518: after a repair, one model that isn't the author's reads what changed since the review, and the host stores one receipt, pass or fail (review-service-orch)
-- [ ] 1.6 CAI-7455: agent-config's review scripts send only what an agent decided about findings, and read the result from the host's count (review-service-orch)
+- [x] 1.6 CAI-7455: agent-config's review scripts send only what an agent decided about findings, and read the result from the host's count (review-service-orch)
 - [x] 1.7 CAI-7450: a review leaves named files out of the patch and still runs on the pull request's real commit (review-service-orch)
-- [ ] 1.8 CAI-7891: the check after a repair covers every open serious finding of the pull request (also from earlier reviews), review runs store their pull request, and a correction can't silently drop a serious finding (review-service-orch's section, built by readiness-orch)
+- [x] 1.8 CAI-7891: the check after a repair covers every open serious finding of the pull request (also from earlier reviews), review runs store their pull request, and a correction can't silently drop a serious finding (review-service-orch's section, built by readiness-orch)
 
 ## 2. Required checks, read fresh and by name
 
 - [x] 2.1 CAI-7434: the host reads which checks a branch requires, and from which app (learning-orch)
 - [x] 2.2 CAI-7437: each required check is judged by name, on its newest run for the exact commit, without the ledger's own. The last 200 merges run through it once, and every stop is sorted by hand into right or wrong (learning-orch)
 - [x] 2.3 CAI-7440: the host reads one pull request fresh when asked, and says when each fact was read (learning-orch)
-- [ ] 2.4 CAI-7652: that reading as the command `cairn tracked-work pr-read` and an MCP tool (learning-orch)
+- [x] 2.4 CAI-7652: that reading as the command `cairn tracked-work pr-read` and an MCP tool (learning-orch)
 
 ## 3. The check at a start
 
-- [ ] 3.1 CAI-7435: the host records every start: the ticket, who started it and where (lanes-orch)
-- [ ] 3.5 CAI-7669: the host asks "may this ticket start?" for each recorded start and stores what it would have refused (lanes-orch)
-- [ ] 3.6 CAI-7887: the host judges a start rightly for a resumed agent, two starts at once, unreadable lifts, a clean full blocker read, and four judgments at a time (lanes-orch)
+- [x] 3.1 CAI-7435: the host records every start: the ticket, who started it and where (lanes-orch)
+- [x] 3.5 CAI-7669: the host asks "may this ticket start?" for each recorded start and stores what it would have refused (lanes-orch)
+- [x] 3.6 CAI-7887: the host judges a start rightly for a resumed agent, two starts at once, unreadable lifts, a clean full blocker read, and four judgments at a time (lanes-orch)
 - [ ] 3.2 CAI-7438: the web's start form can name a ticket and shows the host's answer (lanes-orch)
-- [ ] 3.3 CAI-7526: the operator's switch for starts: with it on, the host refuses a start that has to wait and names what is missing (lanes-orch). It is used under the same condition as 5.4
-- [ ] 3.7 CAI-7888: Settings and Stops show and change the operator's switch for starts (lanes-orch)
+- [x] 3.3 CAI-7526: the operator's switch for starts: with it on, the host refuses a start that has to wait and names what is missing (lanes-orch). It is used under the same condition as 5.4
+- [x] 3.7 CAI-7888: Settings and Stops show and change the operator's switch for starts (lanes-orch)
 
 ## 4. The answer before a merge
 
-- [ ] 4.1 CAI-7520: one function answers "may this merge?" for one commit from the facts of 1.2, 1.8, 2.4, 4.8 and 4.9
-- [ ] 4.2 CAI-7521: the answer takes the review level from the review service (the answer of CAI-5069), decides whether it means a quick or a full review, and checks that this much review is stored. The command and the MCP tool of 2.4 show the ledger's answer from here on
+- [x] 4.1 CAI-7520: one function answers "may this merge?" for one commit from the facts of 1.2, 1.8, 2.4, 4.8 and 4.9
+- [x] 4.2 CAI-7521: the answer takes the review level from the review service (the answer of CAI-5069), decides whether it means a quick or a full review, and checks that this much review is stored. The command and the MCP tool of 2.4 show the ledger's answer from here on
 - [ ] 4.3 CAI-7522: the board shows the answer with its reasons, including without Linear and for pull requests without a ticket, and says for each repository whether GitHub requires the ledger's check. The list of covered repositories and their open pull requests comes from 4.1 (learning-orch)
+- [ ] 4.10 CAI-8000: the host serves `tracked-work.pull-request.merge-check`, checks GitHub plan capability and live app ID, and stores per-repository merge stops behind `requirePersonFor` (split from 4.4 to stay under the 600-line ceiling)
+- [ ] 4.11 CAI-7975: the ledger enforces a configurable per-repository PR size ceiling (default 600 changed non-generated lines) that fails closed unless explicitly lifted by the operator
 - [ ] 4.4 CAI-7528: a Cairn command merges one pull request: it asks the ledger right before and, where the stops are on, merges only with "may merge". Where GitHub's plan can't require a check, the operator switches the stops on for that repository in Cairn
 - [ ] 4.5 CAI-7529: agent-config's merge script calls that command, and its lane check leaves to the host what the host decides about a start. Until then the switch of 3.3 stays off on our machines, or the lane check would still refuse a start the operator has let through
 - [ ] 4.6 CAI-7533: on the board, the step to merge follows the ledger's answer wherever the stops are on, and the operator lifts a stop beside the pull request. A failed check that isn't required stays visible beside the answer (learning-orch)
-- [ ] 4.7 CAI-7893: the host refreshes and stores each open pull request's merge answer when a fact changes or a read failed, and exposes the open pull request list through the MCP tool of 2.4
-- [ ] 4.8 CAI-7895: the host watches the open pull requests of its repositories' main branch on its own GitHub points share, storing each pull request's head, base, conflict state, checks, bundle mark, and last change time
-- [ ] 4.9 CAI-7896: the fresh reading of 2.3 and 2.4 names the kind of check a pull request waits for: in a merge queue, brought by the queue, still running right after a merge, and it carries each check's run ID
+- [x] 4.7 CAI-7893: the host refreshes and stores each open pull request's merge answer when a fact changes or a read failed, and exposes the open pull request list through the MCP tool of 2.4
+- [x] 4.8 CAI-7895: the host watches the open pull requests of its repositories' main branch on its own GitHub points share, storing each pull request's head, base, conflict state, checks, bundle mark, and last change time
+- [x] 4.9 CAI-7896: the fresh reading of 2.3 and 2.4 names the kind of check a pull request waits for: in a merge queue, brought by the queue, still running right after a merge, and it carries each check's run ID
 
 ## 5. The ledger's check on GitHub
 
 - [x] 5.1 CAI-7503: the host creates Cairn's own GitHub app from GitHub's prepared form, and keeps its key
 - [ ] 5.2 CAI-7523: the app sets the answer as one check on the exact commit, for every open pull request of a covered branch, with or without a ticket; while the ledger only watches, the check has another name and says what it would have stopped. It reads through the app's own GitHub limit and names how often. The readers of checks use the app too, so checks in private repositories can be read by name
 - [ ] 5.4 CAI-7531, OPS (no PR): the operator makes the ledger's check required on GitHub, one repository at a time, a private one only where GitHub's plan offers it. Done when GitHub itself refuses a planted mistake under the login the lanes use, lets a clear pull request without a ticket through, and when a host with a broken ledger was brought back once with the rule still on
-- [ ] 5.5 CAI-7536: the operator creates, installs and removes that app from Settings. Done when the real form reached GitHub from a real host; GitHub making the app is 5.6
+- [x] 5.5 CAI-7536: the operator creates, installs and removes that app from Settings. Done when the real form reached GitHub from a real host; GitHub making the app is 5.6
 - [ ] 5.6 CAI-7578, OPS (no PR): the operator creates the real app once in Settings, and an agent proves its key on a throwaway repository right after
 
 ## 6. Lifting a stop
 
-- [ ] 6.1 CAI-7519: the operator's signed-in session lifts what holds the starts of one ticket, with a reason, and can take that back; the host stores it with the reasons it covers, and the page lists every lifted stop. The half for commits is built with 4.1
+- [x] 6.1 CAI-7519: the operator's signed-in session lifts what holds the starts of one ticket, with a reason, and can take that back; the host stores it with the reasons it covers, and the page lists every lifted stop. The half for commits is built with 4.1
 - [ ] 6.2 The host keeps the right to lift for one named agent with its end, refuses everybody else, and gives that agent an MCP tool while it lasts
 - [ ] 6.3 The switch for it stands at the very bottom of Settings, warns in a dialog, offers 1, 3, 7 or 14 days, and the page shows the name and the time left
-- [ ] 6.4 CAI-7894: the operator lifts what holds one commit's merge, with a reason
+- [x] 6.4 CAI-7894: the operator lifts what holds one commit's merge, with a reason
 
 ## 7. The daily trial and its count
 
@@ -60,40 +62,43 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 8. One computer and one login are enough
 
-- [ ] 8.1 CAI-7472: where only one company is set up, a second model of that company reviews: Claude Opus, a second Codex model or a second Gemini model. The operator said yes on Dec 27 (review-service-orch). Setup with Gemini alone is CAI-7192 and CAI-7194, in the project for setup
-- [ ] 8.2 CAI-7471: a reviewer that isn't set up is named as such and doesn't count as a missing vote (review-service-orch)
-- [ ] 8.3 CAI-7459: after setup reviews are active, and setup asks for the Claude Code version that reviews need (install-ops-orch)
+- [x] 8.1 CAI-7472: where only one company is set up, a second model of that company reviews: Claude Opus, a second Codex model or a second Gemini model. The operator said yes on Dec 27 (review-service-orch). Setup with Gemini alone is CAI-7192 and CAI-7194, in the project for setup
+- [x] 8.2 CAI-7471: a reviewer that isn't set up is named as such and doesn't count as a missing vote (review-service-orch)
+- [x] 8.3 CAI-7459: after setup reviews are active, and setup asks for the Claude Code version that reviews need (install-ops-orch)
 - [x] 8.4 CAI-7473: Cairn brings the instructions an agent needs to start a review and record its findings (review-service-orch). The line about asking the ledger comes with 4.4
-- [ ] 8.5 CAI-7502: a new host keeps its own review database from setup on, so the answers are stored (install-ops-orch)
+- [x] 8.5 CAI-7502: a new host keeps its own review database from setup on, so the answers are stored (install-ops-orch)
 - [ ] 8.6 CAI-7532: one plain line says that only one company reviews and what to add, at the end of setup, at a review's result and beside the ledger's answer, until a second company is set up
-- [ ] 8.7 CAI-7550: setup brings short instructions for each kind of agent, and the first one says how to ask the person a question (review-service-orch). Split from 8.4, which adds its own text to them
+- [x] 8.7 CAI-7550: setup brings short instructions for each kind of agent, and the first one says how to ask the person a question (review-service-orch). Split from 8.4, which adds its own text to them
 - [x] 8.11 CAI-7750: an agent records what it decided about a stored review with one command or MCP tool, and the host builds the round and answers with its count (review-service-orch)
-- [ ] 8.10 CAI-7189: the Gemini reviewers run on Windows (review-service-orch)
+- [x] 8.10 CAI-7189: the Gemini reviewers run on Windows (review-service-orch)
 
 ## 9. The operator's design decisions
 
-- [ ] 9.1 CAI-7645: a design decision of the operator is an entry on the host, written by the agent that hears it, with their words, the receipt for them, what it covers and what proves it
-- [ ] 9.5 CAI-7674: another way than the one decided is a question to the operator, and only their answer changes or ends the entry
+- [x] 9.1 CAI-7645: a design decision of the operator is an entry on the host, written by the agent that hears it, with their words, the receipt for them, what it covers and what proves it
+- [x] 9.5 CAI-7674: another way than the one decided is a question to the operator, and only their answer changes or ends the entry
+- [ ] 9.6 CAI-7997: shared seat-login and approach-seat runner in `@cairn/connector` for repair and compliance (split from 9.2 to stay under the 600-line ceiling)
+- [ ] 9.7 CAI-7998: two-model design-decision compliance reader, disposable readings cache, background pre-read, and 25-ticket benchmark (split from 9.2)
+- [ ] 9.8 CAI-7999: local operator lift proof for Stops, non-blocking readings projection, and nobody-builds design-decision notices (split from 9.2)
 - [ ] 9.2 CAI-7646: a ticket that goes against a design decision can't start until the operator has answered, from the first day. Before it goes live it catches the Muse case of Dec 27 and lets twenty other tickets pass. The director hears when nobody builds a decision any more. Depends on 6.1 and waits for CAI-7584
 - [x] 9.3 CAI-7647: agent-config's rule: an agent writes a design decision down when it hears it, and going another way is a question to the operator
 - [ ] 9.4 CAI-7648: the same before a merge, in Cairn's merge command and in the ledger's check
 
 ## 10. The operator's words need a receipt
 
-- [ ] 10.6 CAI-7682: the host keeps the operator's own words with their message, and which option they clicked in an answer
-- [ ] 10.1 CAI-7675: the host finds the operator's message or answer by its ID, compares the words and stores the result beside the entry. Design decisions use it first
-- [ ] 10.7 CAI-7685: each of the operator's texts in a ruling names its message, and the host stores whether the words are in it
-- [ ] 10.2 CAI-7686: agent-config's command for rulings hands the ID of the operator's message to the host
-- [ ] 10.3 CAI-7687: the host refuses a new ruling, or the end of one, whose receipt it can't find
-- [ ] 10.4 CAI-7676: in our own fleet, a text that says the operator decided something is stopped unless it names the receipt (agent-setup-orch)
-- [ ] 10.8 CAI-7683: the same for the last message of an agent's turn, for each kind of agent that has a hook there (agent-setup-orch)
+- [x] 10.6 CAI-7682: the host keeps the operator's own words with their message, and which option they clicked in an answer
+- [x] 10.1 CAI-7675: the host finds the operator's message or answer by its ID, compares the words and stores the result beside the entry. Design decisions use it first
+- [x] 10.7 CAI-7685: each of the operator's texts in a ruling names its message, and the host stores whether the words are in it
+- [x] 10.2 CAI-7686: agent-config's command for rulings hands the ID of the operator's message to the host
+- [x] 10.3 CAI-7687: the host refuses a new ruling, or the end of one, whose receipt it can't find
+- [x] 10.4 CAI-7676: in our own fleet, a text that says the operator decided something is stopped unless it names the receipt (agent-setup-orch)
+- [x] 10.8 CAI-7683: the same for the last message of an agent's turn, for each kind of agent that has a hook there (agent-setup-orch)
 - [x] 10.5 CAI-7677, OPS (no PR): every ruling in force is compared with what the operator really wrote, read only, and they decide about each one that says more
 
 ## 11. Every open pull request has a running agent
 
-- [ ] 11.1 CAI-7704: the host answers which running agent works on a pull request. Cairn's own `gh` names the lane that opens one, and a command and an MCP tool do it otherwise
-- [ ] 11.2 CAI-7705: the board shows "No lane" on an open pull request that nobody works on, and asks for no second lane where an agent was named
-- [ ] 11.3 CAI-7688: a review starts only for a pull request that an agent works on, and the round keeps the answer
+- [x] 11.1 CAI-7704: the host answers which running agent works on a pull request. Cairn's own `gh` names the lane that opens one, and a command and an MCP tool do it otherwise
+- [x] 11.2 CAI-7705: the board shows "No lane" on an open pull request that nobody works on, and asks for no second lane where an agent was named
+- [x] 11.3 CAI-7688: a review starts only for a pull request that an agent works on, and the round keeps the answer
 
 ## Keel
 
@@ -122,7 +127,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "4.1", "ticket": "CAI-7520", "noPr": null, "dependsOn": ["1.2", "1.5", "1.8", "2.3", "2.4", "4.8", "4.9", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-7521", "noPr": null, "dependsOn": ["2.4", "4.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-7522", "noPr": null, "dependsOn": ["4.1", "4.7", "8.6"], "complexity": "standard", "gate": "none" },
-    { "task": "4.4", "ticket": "CAI-7528", "noPr": null, "dependsOn": ["4.2", "6.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.10", "ticket": "CAI-8000", "noPr": null, "dependsOn": ["4.2", "6.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "4.11", "ticket": "CAI-7975", "noPr": null, "dependsOn": ["4.2"], "complexity": "standard", "gate": "none" },
+    { "task": "4.4", "ticket": "CAI-7528", "noPr": null, "dependsOn": ["4.10"], "complexity": "judgment", "gate": "none" },
     { "task": "4.5", "ticket": "CAI-7529", "noPr": null, "dependsOn": ["3.3", "4.4"], "complexity": "standard", "gate": "none", "waitsFor": "every machine runs a Cairn version that has the merge command and the switch for starts" },
     { "task": "4.6", "ticket": "CAI-7533", "noPr": null, "dependsOn": ["4.3", "6.1", "6.4"], "complexity": "judgment", "gate": "none" },
     { "task": "4.7", "ticket": "CAI-7893", "noPr": null, "dependsOn": ["4.1", "4.8"], "complexity": "judgment", "gate": "none" },
@@ -148,7 +155,10 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "8.11", "ticket": "CAI-7750", "noPr": null, "dependsOn": ["1.2"], "complexity": "judgment", "gate": "none" },
     { "task": "8.10", "ticket": "CAI-7189", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.1", "ticket": "CAI-7645", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
-    { "task": "9.2", "ticket": "CAI-7646", "noPr": null, "dependsOn": ["1.5", "3.5", "9.5", "10.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.6", "ticket": "CAI-7997", "noPr": null, "dependsOn": ["1.5"], "complexity": "standard", "gate": "none" },
+    { "task": "9.7", "ticket": "CAI-7998", "noPr": null, "dependsOn": ["9.6", "9.1", "9.5", "10.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.8", "ticket": "CAI-7999", "noPr": null, "dependsOn": ["9.7", "6.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.2", "ticket": "CAI-7646", "noPr": null, "dependsOn": ["3.5", "9.8"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-7647", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "9.4", "ticket": "CAI-7648", "noPr": null, "dependsOn": ["4.1", "4.4", "9.2"], "complexity": "judgment", "gate": "none" },
     { "task": "9.5", "ticket": "CAI-7674", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
