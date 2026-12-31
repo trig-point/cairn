@@ -607,6 +607,7 @@ for (const [name, change] of [
   ["the recipient gains a Cairn ref with the session as proven alias", async (fake: Awaited<ReturnType<typeof fixture>>) => {
     fake.orchestrator.cairnRef = true;
     fake.orchestrator.changed();
+    await fake.advance(0);
   }],
 ] as const) {
   void test(`an orchestrator keeps its wake history when ${name}`, { timeout }, async context => {
