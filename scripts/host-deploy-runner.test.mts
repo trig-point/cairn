@@ -3,7 +3,7 @@ import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import { assertWindowsUpdateChildRelay } from "./test-support/windows-update-child-relay.mts";
 import { rehearsesStore } from "../packages/sidecar/src/rehearsal.ts";
-import { rehearsalFixture } from "./test-support/rehearsal-child.mts";
+import { rehearsalFixture, rehearsalStarted } from "./test-support/rehearsal-child.mts";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -739,6 +739,26 @@ void test("rehearsal store discovery leaves ask output and live config out of th
   assert.deepEqual(child.map(store => store.saved), ["tracked-work", "operator-asks"]);
 });
 
+function markerReady(marker: string): boolean {
+  try {
+    return readFileSync(marker, "utf8") === rehearsalStarted;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+void test("the rehearsal probe marker is ready only after the full contents are written", context => {
+  const marker = join(scratch(context), "started");
+  assert.equal(markerReady(marker), false);
+  writeFileSync(marker, "");
+  assert.equal(markerReady(marker), false);
+  writeFileSync(marker, "start");
+  assert.equal(markerReady(marker), false);
+  writeFileSync(marker, "started");
+  assert.equal(markerReady(marker), true);
+});
+
 void test("the rehearsal probe rejects a crashing child, the wrong build, and a child that never reports ready",
   { timeout: readTestTimeout(undefined, "hangCeilingMs") }, async context => {
     const release = scratch(context), home = join(release, "home"), dist = join(release, "packages", "sidecar", "dist");
@@ -756,11 +776,14 @@ void test("the rehearsal probe rejects a crashing child, the wrong build, and a 
     fixture("stamp", rollback);
     await assert.rejects(probeRehearsal(release, home, target, ceiling), /wrong SHA/u);
     const marker = join(home, "started"), abort = new AbortController();
-    const watcher = watch(home, () => { if (existsSync(marker)) abort.abort(); });
+    const check = () => { if (markerReady(marker)) abort.abort(); };
+    const watcher = watch(home, check);
     try {
+      check();
       fixture("hang", marker);
       await assert.rejects(probeRehearsal(release, home, target, ceiling,
         AbortSignal.any([abort.signal, AbortSignal.timeout(ceiling)])), /deadline exceeded/u);
+      assert.equal(abort.signal.aborted, true, "the marker should trigger the abort");
       assert.equal(readFileSync(marker, "utf8"), "started");
     } finally { watcher.close(); }
   });
