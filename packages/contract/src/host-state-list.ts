@@ -32,6 +32,7 @@ export const RESET_NEWS_SUFFIX = ".reset-news.sqlite";
 export const DIRECTOR_INBOX_SUFFIX = ".director-inbox.sqlite";
 export const DIRECTOR_INBOX_STAGING_PREFIX = ".director-inbox-";
 export const PULL_REQUEST_AGENTS_SUFFIX = ".pull-request-agents.sqlite";
+export const VERIFICATION_PACKETS_SUFFIX = ".verification-packets.sqlite";
 export const MERGE_READINESS_ANSWERS_TABLE = "merge_readiness_answers";
 export const REVIEW_ADMISSION_DIRECTORY = "review-admission";
 export const REVIEW_SEAT_CREDENTIALS_PREFIX = "seat-credentials-";
@@ -104,6 +105,7 @@ export const HOST_STATE: readonly HostStateEntry[] = [
   { name: "agent-messages", root: "fleet", path: ".agent-messages.sqlite", kind: "sqlite", after: "kept" },
   { name: "session-tickets", root: "fleet", path: ".session-tickets.sqlite", kind: "sqlite", after: "stays" },
   { name: "readiness-starts", root: "fleet", path: ".readiness-starts.sqlite", kind: "sqlite", after: "stays" },
+  { name: "verification-packets", root: "fleet", path: VERIFICATION_PACKETS_SUFFIX, kind: "sqlite", after: "kept" },
   { name: "readiness", root: "fleet", path: ".readiness.sqlite", kind: "sqlite", after: "stays" },
   { name: "lifted-stops", root: "fleet", path: ".lifted-stops.sqlite", kind: "sqlite", after: "stays" },
   { name: "pinned-sizes", root: "fleet", path: ".pinned-sizes.sqlite", kind: "sqlite", after: "stays" },

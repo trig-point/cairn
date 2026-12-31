@@ -22,6 +22,7 @@ export type MalformedFailureClass =
   | "unknown-field"
   | "missing-field"
   | "field-type"
+  | "storage-unreadable"
   | "unknown-evidence-class"
   | "unexpected-identity-role"
   | "missing-identity-role"

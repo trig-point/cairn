@@ -47,7 +47,7 @@ const migrations = new Map<string, (path: string) => void>([
 const integrityOnly = new Set([
   "reset-news", "design-decision-notices", "workflow-changes", "pull-request-agents", "session-tickets",
   "readiness-starts", "lifted-stops", "pinned-sizes", "terminals", "start-attempts", "lane-copies", "corpus-operations",
-  "notifications", "review-places", "review-history",
+  "notifications", "review-places", "review-history", "verification-packets",
 ]);
 export const rehearsesStore = (name: string): boolean => migrations.has(name) || integrityOnly.has(name);
 function checkStores(stores: string, storeName?: string): void {

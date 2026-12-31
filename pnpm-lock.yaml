@@ -661,6 +661,13 @@ importers:
         version: 8.23.4
 
   packages/readiness:
+    dependencies:
+      '@cairn/corpus-core':
+        specifier: workspace:*
+        version: link:../corpus-core
+      ajv:
+        specifier: 8.20.0
+        version: 8.20.0
     devDependencies:
       fast-check:
         specifier: 4.8.0
@@ -701,6 +708,9 @@ importers:
       '@cairn/host-service':
         specifier: workspace:*
         version: link:../host-service
+      '@cairn/readiness':
+        specifier: workspace:*
+        version: link:../readiness
       '@simplewebauthn/server':
         specifier: 14.2.1
         version: 14.2.1

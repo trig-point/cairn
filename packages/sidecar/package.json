@@ -39,6 +39,7 @@
     "@cairn/critic-harness": "workspace:*",
     "@cairn/herdr-client": "workspace:*",
     "@cairn/host-service": "workspace:*",
+    "@cairn/readiness": "workspace:*",
     "@simplewebauthn/server": "14.2.1",
     "jose": "6.2.12",
     "ws": "8.21.3",
