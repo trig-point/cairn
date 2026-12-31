@@ -1,3 +1,4 @@
+import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { ConfigPublicationError, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { spawn } from "node:child_process";
 import { createDockerBackendSelector, securePrivateDirectory } from "@cairn/host-service";
@@ -288,7 +289,8 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
   let checkSignal: AbortSignal | undefined;
   const chooseBackend = createDockerBackendSelector((program, argumentsList) => runner(program, argumentsList, "capture", checkSignal));
   const select = (signal?: AbortSignal): Promise<DockerCommandResult> => selection ??= (async () => {
-    checkSignal = signal;
+    const ceiling = AbortSignal.timeout(LOCAL_TOOL_HANG_CEILING_MS);
+    checkSignal = signal === undefined ? ceiling : AbortSignal.any([signal, ceiling]);
     const chosen = await chooseBackend();
     backend = chosen.backend;
     if (backend === undefined && chosen.wsl !== undefined) {

@@ -222,8 +222,9 @@ async function stop(run: StopRun, agreed: boolean): Promise<number> {
     for (const { state } of servers) if (!isUp(state) && endedBadly(state)) print(`${state.name} was already down (exit code ${state.exitCode}).`);
     if (up.length === 0) return finish(run, [], servers, { ended: [], closing: [] });
     if (!await staysDown(run.context)) print(`If this is interrupted, run: ${START}`);
+    const signalled = await closingFromMove(run, up);
     run.failed.line = STOP_UNKNOWN;
-    const stopped = await stopAll(run, up, await closingFromMove(run, up));
+    const stopped = await stopAll(run, up, signalled);
     if (looping.length > 0) print(`Kept restarting, not checked: ${names(looping)}.`);
     return finish(run, ran, servers, stopped);
   });
@@ -240,7 +241,9 @@ async function closingFromMove(run: StopRun, servers: readonly Server[]): Promis
     if (error instanceof UnreadableHostFile) throw new MoveProblem(error.message, { cause: error });
     throw error;
   });
-  const closing = await Promise.all(servers.map(async ({ state: { id } }) => marks.has(id) && marks.get(id) === (await readContainerRun(run, id)).startedAt ? [id] : []));
+  if (marks.size === 0) return new Set();
+  const closing = await installWait(run, "checking saved stop signals", run.clock, () =>
+    Promise.all(servers.map(async ({ state: { id } }) => marks.has(id) && marks.get(id) === (await readContainerRun(run, id)).startedAt ? [id] : [])));
   return new Set(closing.flat());
 }
 
@@ -395,7 +398,7 @@ async function start(run: StopRun): Promise<number> {
 export const answers = (run: StopRun, server: Server) => (run.context.probe ?? answersOnPort)(server.kind, server.port, PORT_CHECK_MILLISECONDS);
 
 /** The servers that ended meanwhile: a stop whose window was closed can still be ending one that Docker calls running. */
-export async function waitForClosing(run: StopRun, up: readonly Server[], signalled?: ReadonlySet<string>): Promise<readonly Server[]> {
+export async function waitForClosing(run: StopRun, up: readonly Server[], signalled?: ReadonlySet<string>, gone?: Set<string>): Promise<readonly Server[]> {
   const answering = await installWait(run, "checking the ports", run.clock, () => Promise.all(up.map(async (server) => !signalled?.has(server.state.id) && await answers(run, server))));
   const silent = up.filter((_server, index) => !answering[index]);
   if (silent.length === 0) return [];
@@ -405,6 +408,7 @@ export async function waitForClosing(run: StopRun, up: readonly Server[], signal
       const deadline = begun + MODEL_GATEWAY_STOP_SECONDS[server.kind] * 1000;
       while (true) {
         const state = await readState(run.adapter, server.state.id, true);
+        if (state === "gone" && gone !== undefined) { gone.add(server.state.id); return true; }
         if (typeof state === "object" && !isUp(state)) return true;
         if (run.clock.now() >= deadline || !signalled?.has(server.state.id) && await answers(run, server)) return false;
         await run.clock.wait(POLL_MILLISECONDS, new AbortController().signal);

@@ -207,7 +207,13 @@ void test("Gemini move seeds its Muse cooldown and journals it for retry and rol
   await put(original, JSON.stringify({ version: 1, until: future, status: "refused",
     run: { containerId: gemini.id, startedAt: STARTED }, account: OLD_ID.claude, reading: null, measuredAt: null }));
   const second = await unpack(await packGemini(), { source: geminiSource });
-  await unpack(await packGemini(), { source: geminiSource, leftovers: second.made });
+  const run = to.adapter.run;
+  Object.assign(to.adapter, { run: (args: readonly string[]) => args[0] === "volume" && args[1] === "rm" ? Promise.resolve(answer("", 1)) : run(args) });
+  await assert.rejects(unpack(await packGemini(), { source: geminiSource, leftovers: second.made }), /could not be removed/u);
+  const pending = JSON.parse(JSON.stringify(saved.at(-1))) as UnpackedGateway;
+  await assert.rejects(stageGatewayContainers(to.adapter, planContainers(geminiSource), pending, [], () => Promise.resolve()), /incomplete/u);
+  Object.assign(to.adapter, { run });
+  await unpack(await packGemini(), { source: geminiSource, leftovers: pending });
   assert.deepEqual(museLimitsFileSchema.parse(JSON.parse(await readFile(path, "utf8"))), { version: 1, status: "moved", until: future });
   assert.ok(from.volumes.has(gemini.plan.volume));
 });
@@ -569,6 +575,8 @@ void test("a stop during the last write is not answered as done", async (t) => {
     yield whole.subarray(whole.length - 69);
   } } as unknown as Readable;
   await assert.rejects(unpack(input, { signal: stopped.signal }), /Unpacking was stopped/u);
+  assert.deepEqual([left(), await arrived()], [[], []]);
+  await assert.rejects(unpack(stream(whole), { save: state => state.complete ? Promise.reject(new Error("final save")) : Promise.resolve() }), /final save/u);
   assert.deepEqual([left(), await arrived()], [[], []]);
 });
 

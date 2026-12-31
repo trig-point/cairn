@@ -1,10 +1,9 @@
 import type { GatewayMoveState } from "@cairn/contract/gateway-move-state";
 import { inspect } from "node:util";
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
-import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
+import { CAIRN_CREATED_LABEL, GATEWAY_MOVE_LABEL } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import { createContainerArguments } from "./model-gateway-install.ts";
-import { GATEWAY_MOVE_LABEL } from "./model-gateway-record.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import type { GatewayMoveContainer, GatewayMoveSource } from "./gateway-move-source.ts";
 
@@ -89,8 +88,9 @@ type StagedContainer = Readonly<{ name: string; sourceId: string; createdId?: st
 async function requireUnpackedVolumes(adapter: ModelGatewayDockerAdapter, plans: readonly GatewayMovePlannedContainer[], unpacked: NonNullable<GatewayMoveState["unpacked"]>): Promise<void> {
   if (!unpacked.complete) throw new Error("The gateway unpack is incomplete.");
   for (const { volume, sourceId } of plans) {
-    if (!unpacked.volumes.some(item => item.name === volume && item.containerId === sourceId)
-      || !await gatewayMoveOwns(adapter, "volume", volume, sourceId)) throw new Error(`Volume ${volume} is not owned by this move.`);
+    const { kind } = await gatewayMoveOwnership(adapter, "volume", volume, sourceId);
+    if (kind === "unread") throw new Error(`Could not read volume ${volume}.`);
+    if (kind !== "ours" || !unpacked.volumes.some(item => item.name === volume && item.containerId === sourceId)) throw new Error(`Volume ${volume} is not owned by this move.`);
   }
 }
 

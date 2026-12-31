@@ -6793,10 +6793,13 @@ void test("rollback waits for a signalled gateway even while its port answers", 
   const first = await stopGatewaysForMove(run(), unsaved);
   const release = { ...run(), context: { ...gateway.context, probe: () => Promise.resolve(true) } };
   const before = gateway.clock.now();
-  assert.deepEqual((await releaseGateways(release, first.held)).problems, ["teamclaude-moving is still closing."]);
+  assert.deepEqual((await releaseGateways(release, first.held)).problems, []);
   assert.ok(gateway.clock.now() > before, "rollback waited for Docker to close");
-  assert.equal(claude.name, "teamclaude-moving");
+  assert.equal(claude.name, "teamclaude");
+  assert.equal(claude.restart, "always");
   assert.equal(gatewayStops(gateway).length, 1);
+  gateway.clock.schedule(() => { adapter.containers.delete(claude.name); }, 1);
+  assert.ok((await releaseGateways(release, first.held)).gone.includes("teamclaude"));
 });
 
 void test("a move stop sends no signal to a gateway that does not answer on its port", async (t) => {
@@ -6818,12 +6821,12 @@ void test("rollback leaves a gateway down if it was down before the move and ran
   adapter.endings.set("codex-lb-moving", { exitCode: 137 });
   const again = await stopGatewaysForMove(run(), unsaved, first.held);
   assert.deepEqual(again.problems, ["codex-lb-moving did not close cleanly (exit code 137)."]);
-  assert.deepEqual(await releaseGateways(run(), first.held), { gone: [], problems: [] });
+  assert.deepEqual(await releaseGateways(run(), again.held), { gone: [], problems: [] });
   assert.deepEqual(containerStates(gateway), ["cliproxyapi always up", "codex-lb always down", "teamclaude always up"]);
   gateway.claude.startedAt = "released";
   gateway.gemini.startedAt = "released";
   Object.assign(codex, { running: true, startedAt: "external" });
-  assert.deepEqual(await releaseGateways(run(), first.held), { gone: [], problems: ["codex-lb was started outside the move. Stop it before retrying."] });
+  assert.deepEqual(await releaseGateways(run(), again.held), { gone: [], problems: ["codex-lb was started outside the move. Stop it before retrying."] });
 });
 
 void test("a move stop is not clean when WSL cannot save its files", async (t) => {
@@ -6942,7 +6945,7 @@ void test("release goes on past a gateway Docker cannot release, and does not st
   assert.deepEqual(containerStates(gateway), ["cliproxyapi always up", "codex-lb always up", "teamclaude no down"]);
 });
 
-for (const [when, during, saves] of [["the port check", "probe", 1], ["the save of the marks", "save", 2]] as const) {
+for (const [when, during, saves] of [["the port check", "probe", 1], ["the save of the marks", "save", 3]] as const) {
   void test(`Ctrl+C during ${when} sends no move stop signal`, async (t) => {
     const gateway = await moveGateway(t);
     const signals = { count: 0 };
@@ -6950,8 +6953,10 @@ for (const [when, during, saves] of [["the port check", "probe", 1], ["the save 
     const context = { ...gateway.context, probe: (...given: Parameters<typeof probe>) => { if (during === "probe") signals.count = 1; return probe(...given); } };
     let saved = 0;
     const save = () => { if (++saved === 2 && during === "save") signals.count = 1; return Promise.resolve(); };
-    const { problems } = await stopGatewaysForMove({ ...gateway.run(signals), context }, save);
+    const { problems, held } = await stopGatewaysForMove({ ...gateway.run(signals), context }, save);
     assert.deepEqual([problems, saved, gatewayStops(gateway).length], [["Interrupted."], saves, 0]);
+    assert.ok(held.every(entry => entry.stopping === undefined));
+    assert.deepEqual(await releaseGateways(gateway.run(), held), { gone: [], problems: [] });
   });
 }
 

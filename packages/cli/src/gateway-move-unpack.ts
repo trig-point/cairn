@@ -4,13 +4,13 @@ import { once } from "node:events";
 import { chmod, lstat, mkdir, readFile, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
-import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
+import { ConfigPublicationError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { GOOGLE_LIMITS_ASK_AGAIN_MS, museCooldownUntilSchema, museLimitsFileSchema } from "@cairn/contract/fleet";
 import { createWindowsConfigWriteOperations, securePrivateDirectory } from "@cairn/host-service";
 import { removeThrowaway, type GatewayMoveRefusal } from "./gateway-move-cleanup.ts";
 import { gatewayMoveFiles, museLimitsPath, type GatewayMoveValues } from "./gateway-move-items.ts";
 import { sha256, type PackedManifest } from "./gateway-move-pack.ts";
-import { gatewayMoveOwnership, gatewayMoveOwns, moveLabel, planContainers, removeOwnedContainer } from "./gateway-move-plan.ts";
+import { gatewayMoveOwnership, moveLabel, planContainers, removeOwnedContainer } from "./gateway-move-plan.ts";
 import type { GatewayMoveSource } from "./gateway-move-source.ts";
 import { FRAME, frameReader, PackProblem, parseFrame } from "./gateway-move-stream.ts";
 import { checkStores, helperArguments, helperOutput, listVolume, readCodexImage, withStays, type HelperJournal } from "./gateway-move-volume.ts";
@@ -82,7 +82,7 @@ async function clearTargets(inputs: UnpackGatewayInputs, volumes: readonly Targe
     if (!leftovers.files.some((left) => left.path === path && left.sha256 === sum)) throw new PackProblem(`${path} is already there. Nothing was unpacked.`);
     oldFiles.push(path);
   }
-  await clearHelpers(adapter, leftovers);
+  await clearHelpers(adapter, { ...leftovers, probe: undefined });
   for (const path of oldFiles) await rm(path);
   for (const volume of oldVolumes) {
     if ((await adapter.run(["volume", "rm", volume], "capture")).exitCode !== 0) throw new PackProblem(`Volume ${volume} could not be removed.`);
@@ -91,6 +91,7 @@ async function clearTargets(inputs: UnpackGatewayInputs, volumes: readonly Targe
 
 async function clearHelpers(adapter: ModelGatewayDockerAdapter, leftovers: UnpackedGateway): Promise<void> {
   const stays: GatewayMoveRefusal[] = [];
+  if (leftovers.probe !== undefined) await removeOwnedContainer(adapter, leftovers.probe.name, leftovers.probe.sourceId, stays, true);
   for (const { helper, containerId } of leftovers.volumes) {
     if (helper !== undefined) await removeOwnedContainer(adapter, helper, containerId, stays, true);
   }
@@ -144,7 +145,9 @@ async function readItem(read: ReadFrame, signal: AbortSignal, expected: string, 
 async function unpackVolume(inputs: UnpackGatewayInputs, read: ReadFrame, { kind, image, volume, create, helper, containerId }: Target, stays: GatewayMoveRefusal[], journal: HelperJournal): Promise<void> {
   const { adapter, signal } = inputs;
   if ((await adapter.run(create, "capture", signal)).exitCode !== 0) throw new PackProblem(`Volume ${volume} could not be made.`);
-  if (!await gatewayMoveOwns(adapter, "volume", volume, containerId)) throw new PackProblem(`Volume ${volume} is not owned by this move.`);
+  const { kind: owner } = await gatewayMoveOwnership(adapter, "volume", volume, containerId);
+  if (owner === "unread") throw new PackProblem(`Could not read volume ${volume}.`);
+  if (owner !== "ours") throw new PackProblem(`Volume ${volume} is not owned by this move.`);
   const input = new PassThrough();
   const [verb, ...options] = helperArguments(image, volume, "tar", false, true);
   const loading = adapter.stream!([verb!, "--name", helper, "--label", moveLabel(containerId), ...options, "-C", "/v", "--numeric-owner", "-xpf", "-"], input, signal)
@@ -248,11 +251,8 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
     const sourceDeadline = sourceUntil.data ?? 0;
     const cooldownPath = volumes.some(volume => volume.kind === "gemini") ? museLimitsPath(inputs) : undefined;
     let made: UnpackedGateway = { ...inputs.leftovers ?? { volumes: [], files: [] }, complete: undefined };
-    if (made.probe !== undefined) {
-      const stays: GatewayMoveRefusal[] = [];
-      await removeOwnedContainer(adapter, made.probe.name, made.probe.sourceId, stays, true);
-      if (stays.length > 0) throw withStays("Could not clear the last unpack.", stays);
-    }
+    if (inputs.leftovers?.complete) await inputs.save(made);
+    await clearHelpers(adapter, { volumes: [], files: [], probe: made.probe });
     const journal = (sourceId: string): HelperJournal => ({ sourceId, save: async name => {
       made = { ...made, probe: { name, sourceId } };
       await inputs.save(made);
@@ -265,7 +265,7 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
     // Every place, also of a file the stream does not bring: the new gateway would use one that stayed.
     await clearTargets(inputs, volumes, [...places.values()]);
     const earlierCooldown = inputs.leftovers?.files.find(file => file.path === cooldownPath);
-    made = { volumes: volumes.map(({ volume, containerId, helper }) => ({ name: volume, containerId, helper })),
+    made = { ...made, volumes: volumes.map(({ volume, containerId, helper }) => ({ name: volume, containerId, helper })),
       files: [...files.map(({ path, sha256: sum }) => ({ path, sha256: sum })), ...(earlierCooldown === undefined ? [] : [earlierCooldown])] };
     async function* restoredFiles(): AsyncGenerator<UnpackFile> {
       yield* files;
@@ -289,17 +289,17 @@ export async function unpackGateway(inputs: UnpackGatewayInputs): Promise<Readon
       }
       for await (const file of restoredFiles()) await unpackFile(inputs, read, file);
       signal.throwIfAborted();
+      await inputs.save({ volumes: made.volumes, files: made.files, complete: true });
     } catch (failure) {
       const error = signal.aborted ? new PackProblem("Unpacking was stopped.") : failure;
+      if (failure instanceof ConfigPublicationError && failure.outcome === "unconfirmed") await inputs.save(made);
       stays.push(...await removeUnpacked(adapter, made));
       if (stays.length === 0) throw error;
       // A helper's own failure names what stays already.
       const named = (error as Error).message;
       throw withStays(named, stays.filter((stay) => !named.includes(stay.message)));
     }
-    made = { volumes: made.volumes, files: made.files, complete: true };
-    await inputs.save(made);
-    return { made, values: manifest.values };
+    return { made: { volumes: made.volumes, files: made.files, complete: true }, values: manifest.values };
   } finally {
     signal.removeEventListener("abort", stop);
     // A source that nobody reads would keep the old machine sending.
