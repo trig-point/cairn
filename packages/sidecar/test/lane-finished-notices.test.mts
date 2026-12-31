@@ -1097,11 +1097,13 @@ void test("completion identity advances in one generation and survives list repl
     live.list(turn(1)); live.list(turn(4)); live.list(turn(5));
     live.list(turn(4), {}, false);
     live.list(turn(4), {}, true);
+    live.list(turn(0), {}, true);
+    live.list({ agent_status: "done", completion_seq: 5 }, {}, true);
+    live.list({ agent_status: "done", completion_seq: 4 }, {}, true);
     live.list(turn(5));
     assert.deepEqual(turns.slice(1).map(({ completed, completionIdentity }) => [completed, completionIdentity]), [
       [true, { generation: 0, sequence: 4 }], [true, { generation: 0, sequence: 5 }],
-      [false, { generation: 0, sequence: 5 }],
-      [false, { generation: 0, sequence: 5 }],
+      ...Array.from({ length: 5 }, () => [false, { generation: 0, sequence: 5 }]),
     ]);
     unsubscribe();
     live.laneSource.close("feed lost"); live.laneSource.open(2);
@@ -1114,7 +1116,7 @@ void test("completion identity advances in one generation and survives list repl
 });
 
 void test("a returning lane's lower counter sorts after its last completion", () => {
-  for (const scenario of ["new terminal", "empty list"] as const) {
+  for (const scenario of ["new terminal", "empty list", "missing counter"] as const) {
     const live = world();
     try {
       const { turns } = watchTurns(live);
@@ -1122,7 +1124,8 @@ void test("a returning lane's lower counter sorts after its last completion", ()
       live.laneSource.close("daemon restarted"); live.laneSource.open(2);
       if (scenario === "empty list") live.laneSource.emit(agentList([]));
       const terminal = scenario === "new terminal" ? { terminal_id: "replacement" } : {};
-      live.list(turn(1), terminal); live.list(turn(2), terminal);
+      live.list(scenario === "missing counter" ? { agent_status: "idle", state_change_seq: 1 } : turn(1), terminal);
+      live.list(turn(2), terminal);
       assert.deepEqual(turns.filter(row => row.completed).map(row => row.completionIdentity),
         [{ generation: 0, sequence: 500 }, { generation: 1, sequence: 2 }], scenario);
     } finally { live.close(); }
@@ -1134,13 +1137,14 @@ void test("a downward completion counter advances the generation even before the
   try {
     const { turns } = watchTurns(live);
     live.list(turn(4)); live.list(turn(5));
+    live.laneSource.close("daemon restarted"); live.laneSource.open(2);
     live.list({ agent_status: "idle", completion_seq: 0, state_change_seq: 0 });
-    live.list(turn(1)); live.list(turn(1));
-    live.statusEvent("working"); live.list(turn(0));
+    live.list(turn(2)); live.list({ ...turn(2), state_change_seq: 3 });
+    live.statusEvent("working"); live.list(turn(1));
     assert.deepEqual(turns.slice(1).map(({ completed, completionIdentity }) => [completed, completionIdentity]), [
       [true, { generation: 0, sequence: 5 }], [false, { generation: 0, sequence: 5 }],
-      [true, { generation: 1, sequence: 1 }], [false, { generation: 1, sequence: 1 }],
-      [true, { generation: 2, sequence: 0 }],
+      [true, { generation: 1, sequence: 2 }], [false, { generation: 1, sequence: 2 }],
+      [true, { generation: 2, sequence: 1 }],
     ]);
   } finally { live.close(); }
 });
@@ -1241,6 +1245,11 @@ void test("a partial sequence upgrade saves the new counter high-water", (contex
       { key: "new", sessionKey: "new", status: "done", stateSeq: 2, completionSeq: 2, hasSession: true },
     ], false);
     assert.equal(storedHighWater(checkpoint.path), 2);
+    const restarted = new TurnCompletions(store).list(LANE_NODE, 1, [
+      { key: "old", sessionKey: "old", status: "done", stateSeq: 3, completionSeq: 3, hasSession: true },
+      { key: "new", sessionKey: "new", status: "done", stateSeq: 4, completionSeq: 4, hasSession: true },
+    ], true);
+    assert.deepEqual([...restarted.recovered], ["new"]);
   } finally { store.close(); }
 });
 
@@ -1389,12 +1398,24 @@ void test("a failed agent checkpoint write cannot rewind a published completion 
       live.list(turn(1)); live.list(turn(9));
     });
     assert.equal(storedCompletion(checkpoint.path), 500);
-    assert.deepEqual(turns.at(-1)?.completionIdentity, { generation: 1, sequence: 9 });
+    assert.equal(turns.at(-1)?.completionIdentity, undefined);
   });
   life(checkpoint, live => {
     const { turns } = watchTurns(live);
     live.list(turn(1)); live.list(turn(2));
     assert.deepEqual(turns.at(-1)?.completionIdentity, { generation: 2, sequence: 2 });
+  });
+  const replay = checkpointAt(context);
+  life(replay, live => {
+    live.list(turn(100));
+    const { turns } = watchTurns(live);
+    refusingUpdates(replay.path, "ABORT", () => live.list(turn(105)));
+    assert.equal(turns.at(-1)?.completionIdentity, undefined);
+  });
+  life(replay, live => {
+    const { turns } = watchTurns(live);
+    live.list(turn(105));
+    assert.deepEqual(turns.at(-1)?.completionIdentity, { generation: 1, sequence: 105 });
   });
 });
 

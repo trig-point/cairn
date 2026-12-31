@@ -54,6 +54,8 @@ type AgentTurns = {
   completionSeq: number | undefined; stateSeq: number | undefined; status: DaemonAgentStatus; sawWorking: boolean; ranTurn: boolean;
   hasSession: boolean;
   completionIdentity: TurnCompletionIdentity | undefined;
+  savedIdentity?: TurnCompletionIdentity | undefined;
+  awaitingCompletion?: boolean;
   /** Loaded from the checkpoint and not yet compared with a delivered list. */
   restored: boolean;
 };
@@ -175,11 +177,11 @@ export class TurnCompletions {
   }
 
   private listedIdentities(machine: MachineTurns, rows: readonly TurnRow[]): ReadonlyMap<string, TurnCompletionIdentity> {
-    // A failed reservation must not expose a generation that could be reused after a restart.
     const identities = new Map<string, TurnCompletionIdentity>();
     for (const { key } of rows) {
-      const identity = machine.agents.get(key)?.completionIdentity;
-      if (identity !== undefined && (this.store === undefined || identity.generation <= (machine.generationWritten ?? -1))) {
+      const agent = machine.agents.get(key);
+      const identity = agent?.completionIdentity;
+      if (identity !== undefined && (this.store === undefined || identity === agent?.savedIdentity)) {
         identities.set(key, identity);
       }
     }
@@ -208,7 +210,11 @@ export class TurnCompletions {
     if (!reconnect) return machine;
     // A reconnect may follow a daemon restart where state_change_seq restarts from a low value. Restored rows keep
     // theirs, because the restart check compares against them.
-    for (const agent of machine.agents.values()) if (!agent.restored) agent.stateSeq = undefined;
+    for (const agent of machine.agents.values()) {
+      if (agent.restored) continue;
+      agent.stateSeq = undefined;
+      agent.awaitingCompletion = true;
+    }
     machine.highWater = undefined;
     return machine;
   }
@@ -328,6 +334,7 @@ export class TurnCompletions {
     if (store === undefined) return;
     const now = store.nowMs();
     const kept = (agent: AgentTurns | undefined): agent is AgentTurns => agent !== undefined && agent.hasSession
+      && (!agent.restored || machine.loaded?.mode === machine.mode)
       && (machine.mode === "sequence" || agent.completionIdentity !== undefined);
     const upserts: CheckpointAgent[] = [];
     for (const key of machine.rewrite ? machine.agents.keys() : machine.dirty.values()) {
@@ -354,6 +361,7 @@ export class TurnCompletions {
       return;
     }
     machine.generationWritten = machine.completionGeneration;
+    for (const { key, completionIdentity } of upserts) machine.agents.get(key)!.savedIdentity = completionIdentity;
     machine.highWaterWritten = highWater;
     machine.dirty.clear();
     machine.deleted.clear();
@@ -399,7 +407,7 @@ function restoredMachine(stored: StoredMachine): MachineTurns {
     loaded: { mode: stored.mode, highWater: stored.highWater, lastSeenMs: stored.lastSeenMs } };
   for (const agent of stored.agents) {
     machine.agents.set(agent.key, { completionSeq: agent.completionSeq, stateSeq: agent.stateSeq, status: "unknown", sawWorking: agent.sawWorking,
-      completionIdentity: agent.completionIdentity, ranTurn: false, hasSession: true, restored: true });
+      completionIdentity: agent.completionIdentity, savedIdentity: agent.completionIdentity, ranTurn: false, hasSession: true, restored: true });
   }
   return machine;
 }
@@ -437,9 +445,11 @@ function restoredFinished(agent: AgentTurns, row: TurnRow, highWater: number | u
   return finished;
 }
 
-/** A higher value is a finish; a lower one is a daemon restart, a finish only if the agent was seen working since. */
+/** A lower counter needs reconnect or work evidence before it replaces the baseline. */
 function sequenceFinished(agent: AgentTurns, row: TurnRow): boolean {
   if (counterDecreased(agent, row) && !resetEvidence(agent, row)) return false;
+  const shortTurn = agent.awaitingCompletion && row.completionSeq !== 0
+    && agent.stateSeq !== undefined && row.stateSeq !== undefined && row.stateSeq > agent.stateSeq;
   agent.status = row.status;
   agent.stateSeq = row.stateSeq;
   const value = row.completionSeq;
@@ -448,7 +458,8 @@ function sequenceFinished(agent: AgentTurns, row: TurnRow): boolean {
     return false;
   }
   const last = agent.completionSeq;
-  const finished = last === undefined ? agent.sawWorking : value > last || (value < last && agent.sawWorking);
+  const finished = last === undefined ? agent.sawWorking : value > last || (value < last && (agent.sawWorking || shortTurn));
+  agent.awaitingCompletion = false;
   agent.completionSeq = value;
   if (value !== last) { agent.sawWorking = false; agent.ranTurn = false; }
   return finished;
@@ -459,9 +470,7 @@ function counterDecreased(agent: AgentTurns, row: TurnRow): boolean {
 }
 
 function resetEvidence(agent: AgentTurns, row: TurnRow): boolean {
-  // A lower nonzero counter on the same connection needs fresh activity to distinguish it from an old list.
-  return agent.stateSeq === undefined || row.completionSeq === 0
-    || (agent.sawWorking && row.stateSeq !== undefined && row.stateSeq >= agent.stateSeq);
+  return agent.awaitingCompletion === true || (agent.sawWorking && row.stateSeq !== undefined);
 }
 
 function fallbackFinished(agent: AgentTurns, row: TurnRow): boolean {
