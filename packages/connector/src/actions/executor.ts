@@ -124,6 +124,7 @@ import {
   paneReadRowCount,
   UPLINK_ACTION_NAMES,
   parseRawFeedEvent,
+  hasOnlyIdleComposerPromptFields,
   type AgentParentLink,
   type RawFeedEvent,
   UPLINK_REFUSAL_CODES,
@@ -3924,6 +3925,17 @@ export class ActionExecutor {
     const kind = supportedAgentKindFor(typeof agent.agent === "string" ? agent.agent : undefined);
     if (kind === undefined) throw new ActionRefusalError("unsupported-action", "Cannot check this agent's composer");
     if (agent.agent_status !== "idle" && agent.agent_status !== "done") throw new ActionRefusalError("busy", "The agent is not idle");
+    await this.requireIdleComposerScreen(entry, paneId, kind);
+    const current = await readAgent();
+    if (current?.pane_id !== paneId || current.terminal_id !== agent.terminal_id || current.agent !== agent.agent
+      || asOptionalRecord(current.agent_session)?.value !== asOptionalRecord(agent.agent_session)?.value) {
+      throw new ActionRefusalError("not-found", "The agent changed while reading its composer");
+    }
+    if (current.agent_status !== "idle" && current.agent_status !== "done") throw new ActionRefusalError("busy", "The agent is not idle");
+    await this.requireIdleComposerScreen(entry, paneId, kind);
+  }
+
+  private async requireIdleComposerScreen(entry: PendingAction, paneId: string, kind: SupportedAgentKind): Promise<void> {
     const screen = await this.readBeforePromptWrite(() => this.visibleScreen(entry, paneId, { readOnly: true }, undefined, "ansi"));
     const reading = idleComposerReading(kind, screen);
     entry.composerReads += 1;
@@ -3931,12 +3943,6 @@ export class ActionExecutor {
     if (reading !== "ready") {
       throw new ActionRefusalError(RETRY_SCREEN_REFUSALS.get(reading) ?? "prompt-composer-unconfirmed", `The composer reads ${reading}`);
     }
-    const current = await readAgent();
-    if (current?.pane_id !== paneId || current.terminal_id !== agent.terminal_id || current.agent !== agent.agent
-      || asOptionalRecord(current.agent_session)?.value !== asOptionalRecord(agent.agent_session)?.value) {
-      throw new ActionRefusalError("not-found", "The agent changed while reading its composer");
-    }
-    if (current.agent_status !== "idle" && current.agent_status !== "done") throw new ActionRefusalError("busy", "The agent is not idle");
   }
 
   private writePromptDelivery(
@@ -11128,9 +11134,8 @@ function decodedPromptImages(attachments: readonly Readonly<{ data: string }>[])
 
 function invalidPayloadCode(request: ConnectorActionRequestFrame): UplinkRefusalCode | undefined {
   if (request.action === "agent.prompt") {
-    const { attachments, delivery, requireIdleComposer, requireIdleEmpty, requireFailedTurn, firstClaudeBrief } = request.payload;
-    if (requireIdleComposer !== undefined && (requireIdleComposer !== true || attachments !== undefined || delivery !== undefined
-      || requireIdleEmpty !== undefined || requireFailedTurn !== undefined || firstClaudeBrief !== undefined)) return "invalid-payload";
+    const { attachments, requireIdleComposer, requireIdleEmpty, requireFailedTurn } = request.payload;
+    if (requireIdleComposer !== undefined && (requireIdleComposer !== true || !hasOnlyIdleComposerPromptFields(request.payload))) return "invalid-payload";
     // A retry is one plain text write, and any other field would be dropped unread.
     if (requireFailedTurn !== undefined && Object.keys(request.payload).some((field) => !RETRY_PROMPT_FIELDS.has(field))) return "invalid-payload";
     if (isStrictSend(requireIdleEmpty) && attachments !== undefined) return "invalid-payload";

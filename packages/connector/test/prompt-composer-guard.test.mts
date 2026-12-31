@@ -921,6 +921,35 @@ const IDLE_COMPOSER_SCREENS = [
 const IDLE_WAKE = { extra: { requireIdleComposer: true }, expectedAgent: { sessionId: SESSION_ID, terminalId: "term_fixture" } };
 const PROMPT_WRITES = new Set(["agent.prompt", "pane.send_text", "pane.send_keys"]);
 
+void test("an idle-composer wake refuses extra prompt fields before any daemon call", hang, async () => {
+  for (const field of ["requireEmptyInputLine", "inputLineCheck", "composerGuard", "verifySubmission", "unknownField"]) {
+    const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+    daemon.status = "idle";
+    const reply = await sendPrompt(daemon, false, { ...IDLE_WAKE, extra: { ...IDLE_WAKE.extra, [field]: true } });
+    assert.equal(refusalCode(reply), "invalid-payload", field);
+    assert.deepEqual(daemon.methods(), [], field);
+  }
+});
+
+void test("an idle-composer wake refuses a draft that appears during the final agent lookup", hang, async () => {
+  for (const { kind, empty, draft } of IDLE_COMPOSER_SCREENS) {
+    const daemon = new GuardDaemon(kind, empty);
+    daemon.status = "idle";
+    daemon.afterAgentGet = () => { if (daemon.methods().includes("pane.read")) daemon.screen = draft; };
+    const reply = await sendPrompt(daemon, false, IDLE_WAKE);
+    assert.equal(reply.outcome, "refused", kind);
+    assert.deepEqual(daemon.methods().filter(method => PROMPT_WRITES.has(method)), [], kind);
+  }
+});
+
+void test("an unbound idle-composer wake checks the live occupant and rereads its composer before writing", hang, async () => {
+  const daemon = new GuardDaemon("claude", IDLE_SCREEN);
+  daemon.status = "idle";
+  const reply = await sendPrompt(daemon, false, { extra: IDLE_WAKE.extra });
+  assert.equal(reply.outcome, "ok");
+  assert.deepEqual(daemon.methods(), ["agent.get", "pane.read", "agent.get", "pane.read", "agent.prompt"]);
+});
+
 void test("an idle-composer wake reads the pane at write time for each supported agent", hang, async () => {
   for (const { kind, empty } of [...IDLE_COMPOSER_SCREENS,
     { kind: "agy", empty: promptFixture("agy-task-strip-plain") },

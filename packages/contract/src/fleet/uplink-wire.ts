@@ -3550,10 +3550,15 @@ function parseCompactRequirement(value: unknown): Readonly<{ confirmed?: Readonl
   return { confirmed: { pressId: requiredString(confirmed, "pressId"), from: requiredNonNegativeInteger(confirmed, "from") } };
 }
 
+const IDLE_COMPOSER_PROMPT_FIELDS: ReadonlySet<string> = new Set(["paneId", "text", "requireIdleComposer", "expectedAgent"]);
+
+export function hasOnlyIdleComposerPromptFields(payload: object): boolean {
+  return Object.keys(payload).every(field => IDLE_COMPOSER_PROMPT_FIELDS.has(field));
+}
+
 function promptIdleComposerFlag(payload: Record<string, unknown>): { requireIdleComposer?: true } {
   const flag = idleComposerFlag(payload);
-  if (flag.requireIdleComposer === true && ["delivery", "attachments", "requireIdleEmpty", "requireFailedTurn", "firstClaudeBrief"]
-    .some(field => payload[field] !== undefined)) {
+  if (flag.requireIdleComposer === true && !hasOnlyIdleComposerPromptFields(payload)) {
     throw new UplinkWireError("Uplink agent.prompt requireIdleComposer requires a plain prompt");
   }
   return flag;
@@ -6158,8 +6163,16 @@ function managedRouteStatus(record: Record<string, unknown>, dropped?: LaunchMod
   return result.success ? { managedRoutes: result.data } : {};
 }
 
-function promptHelloFlags(record: Record<string, unknown>): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "strictInputLine" | "museRead" | "museSwitch"> {
+function promptHelloFlags(
+  record: Record<string, unknown>,
+  capabilities: ConnectorHelloFrame["capabilities"],
+): Pick<ConnectorHelloFrame, "promptAttachments" | "boundPrompt" | "guardedStop" | "clearLine" | "strictInputLine" | "requireIdleComposer" | "museRead" | "museSwitch"> {
+  const idleComposer = idleComposerFlag(record);
+  if (idleComposer.requireIdleComposer === true && capabilities?.includes("agent.prompt") !== true) {
+    throw new UplinkWireError("Uplink hello requireIdleComposer requires agent.prompt capability");
+  }
   return {
+    ...idleComposer,
     ...(record.museRead === true ? { museRead: true as const } : {}),
     ...(record.museSwitch === true ? { museSwitch: true as const } : {}),
     ...(record.promptAttachments === true ? { promptAttachments: true as const } : {}),
@@ -6292,8 +6305,7 @@ function parseHelloFrame(
   return {
     ...frame,
     ...machineNameHelloFields(record),
-    ...promptHelloFlags(record),
-    ...idleComposerFlag(record),
+    ...promptHelloFlags(record, capabilities),
     ...paneCloseHelloFields(record),
     ...(build === undefined ? {} : { build }),
     ...reportedOs(record.os),

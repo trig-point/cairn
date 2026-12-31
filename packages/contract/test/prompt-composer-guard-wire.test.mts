@@ -98,3 +98,18 @@ void test("the hello carries the idle-composer flag outside the action capabilit
     assert.throws(() => parseConnectorFrame(JSON.stringify({ ...hello, requireIdleComposer: value })), UplinkWireError);
   }
 });
+
+void test("the idle-composer prompt rejects fields outside the plain prompt allowlist", () => {
+  const prompt = { paneId: "w1:p1", text: "notice", requireIdleComposer: true };
+  for (const field of ["requireEmptyInputLine", "inputLineCheck", "composerGuard", "verifySubmission", "unknownField"]) {
+    assert.throws(() => parsedPayload({ ...prompt, [field]: true }), /requireIdleComposer/u, field);
+  }
+});
+
+void test("the hello rejects an idle-composer flag without prompt capability", () => {
+  const hello = { type: "connector.hello", protocolVersion: CONNECTOR_PROTOCOL_VERSION, daemonProtocolVersion: 20,
+    forkCommit: "8504e5cf", requireIdleComposer: true };
+  for (const capabilities of [undefined, [], ["pane.keys"]]) {
+    assert.throws(() => parseConnectorFrame(JSON.stringify({ ...hello, capabilities })), /requireIdleComposer/u);
+  }
+});
