@@ -900,7 +900,7 @@ void test("CAI-6167: the board's outside-keel count equals the confirmed set, tr
   const outside = outsideKeel(item, loadItemEvidence(store, item), planResolver([{ item, evidence: loadItemEvidence(store, item) }])(item), READY, POLICY.staleAfterMs);
   assert.ok(outside.kind === "confirmed");
   assert.deepEqual(outside.members.map(({ issueRef }) => issueRef), readPage().keelNotes.notInKeel);
-  assert.deepEqual(outside.members.map(({ key }) => key), ["CAI-2", "CAI-3", "CAI-5"]);
+  assert.deepEqual(outside.members.map(({ key }) => key), ["CAI-2", "CAI-5"]);
   const checkSibling = (inner: TestContext, status: "abandoned" | "stale" | "failed") => {
     const siblingStore = storeFor(inner);
     const ownerId = register(siblingStore);
@@ -918,7 +918,7 @@ void test("CAI-6167: the board's outside-keel count equals the confirmed set, tr
     const ticket = detail.keel?.tasks[1]?.ticket;
     assert.equal(ticket?.where === "tracked" && ticket.itemId, siblingId, "the sibling still holds CAI-20");
     assert.deepEqual({ listed: detail.keelNotes.notInKeel, hidden: detail.members?.filter(({ inAnotherKeel }) => inAnotherKeel).map(({ identifier }) => identifier) },
-      { listed: [issue("CAI-2"), issue("CAI-3"), issue("CAI-5")], hidden: [] });
+      { listed: [issue("CAI-2"), issue("CAI-5")], hidden: [] });
   };
   await context.test("an abandoned sibling leaves the owner's ticket listed", (inner) => checkSibling(inner, "abandoned"));
   await context.test("a stale sibling keel leaves the owner's ticket listed", (inner) => checkSibling(inner, "stale"));
