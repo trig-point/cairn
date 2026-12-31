@@ -4018,6 +4018,9 @@ void test("an effort change keeps one vote and its open HOLD", () => {
   assert.equal(result.reviewers.find((reviewer) => reviewer.reviewer === "sonnet")?.effective, "HOLD");
   assert.deepEqual(result.reviewers.find((reviewer) => reviewer.reviewer === "sonnet")?.runs.map(({ runId }) => runId), ["earlier", "later"]);
   assert.deepEqual(result.openHolds, [{ machine: "one", runId: "earlier", reviewer: "sonnet" }]);
+  const old = counted([countRun("old", [["codex-exec-review", "HOLD"], ["codex-gpt-6.1-sol", "SHIP"]])]);
+  assert.equal(old.reviewers.filter((reviewer) => reviewer.reviewer === "codex").length, 1);
+  assert.deepEqual(old.own, { ship: 0, hold: 1 });
 });
 
 void test("a Muse reviewer added in Settings can record a typed refusal", (context) => {

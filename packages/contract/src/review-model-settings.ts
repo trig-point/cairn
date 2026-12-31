@@ -117,42 +117,45 @@ const reviewerNames = new Map<string, string>([
   [museReviewSeatId, "muse"], [museEmberReviewSeatId, "muse-ember"],
 ]);
 
-type LegacyGroup = Readonly<{ name: string; provider: ReviewModelProvider; company: ReviewCompany; whenAlone?: true; commit?: readonly string[]; folder?: readonly string[] }>;
+type LegacyGroup = Readonly<{ name: string; provider: ReviewModelProvider | null; company: ReviewCompany; whenAlone?: true; commit?: readonly string[]; folder?: readonly string[] }>;
 const legacyReviewers: readonly LegacyGroup[] = [
   { name: "codex", provider: "codex", company: "openai", commit: ["codex", "codex-exec-review", "codex-gpt-6.0-astra", "codex-gpt-6.1-sol"] },
+  { name: "opus", provider: "claude", company: "anthropic", whenAlone: true, commit: ["claude-opus"] },
   { name: "gemini-neon", provider: "gemini", company: "google", folder: ["gemini", "gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash"] },
   { name: "gemini-hydrogen", provider: "gemini", company: "google", commit: ["gemini-4-hydrogen"] },
   { name: GEMINI_HELIUM_MODEL, provider: "gemini", company: "google", whenAlone: true, commit: GEMINI_HELIUM_MODELS },
-  { name: "glm", provider: "gateway", company: "zhipu", folder: ["glm", "glm-5.3", "glm-5.4", "glm-5.3-onprem"] },
-  { name: "deepseek", provider: "gateway", company: "deepseek", folder: ["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731"] },
-  { name: "kimi", provider: "gateway", company: "moonshot", folder: ["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot"] },
-  { name: "minimax", provider: "gateway", company: "minimax", folder: ["minimax"] },
+  { name: "glm", provider: null, company: "zhipu", folder: ["glm", "glm-5.3", "glm-5.4", "glm-5.3-onprem"] },
+  { name: "deepseek", provider: null, company: "deepseek", folder: ["deepseek-gw", "deepseek-v4.1-gw", "deepseek-v4.1-1017-gw", "deepseek-v4-flash-0731"] },
+  { name: "kimi", provider: null, company: "moonshot", folder: ["kimi", "kimik3", "kimik3-gw", "kimi-k3:native-moonshot"] },
+  { name: "minimax", provider: null, company: "minimax", folder: ["minimax"] },
   { name: "ember", provider: "gateway", company: "ember", folder: ["ergo-1.0-gw"] },
   { name: "muse", provider: "muse", company: "meta", commit: ["musewonder-full-1.0"],
     folder: ["musespark", "musespark-1.2", "musespark-1.2-contributor", "musespark-1.3-contributor"] },
-  { name: "grok", provider: "gateway", company: "xai", commit: ["grok", "grok-4.6", "grok-4.7"], folder: ["grok-4.7-gw"] },
-  { name: "mimo", provider: "gateway", company: "xiaomi", folder: ["mimo-v2.6-pro-rl"] },
+  { name: "grok", provider: null, company: "xai", commit: ["grok", "grok-4.6", "grok-4.7"], folder: ["grok-4.7-gw"] },
+  { name: "mimo", provider: null, company: "xiaomi", folder: ["mimo-v2.6-pro-rl"] },
 ];
 
 export type ParsedReviewSeat = Readonly<{
   kind: "reviewer"; family: ReviewListFamily; provider: ReviewModelProvider; model: string; effort: string;
   company: ReviewCompany | undefined; name: string; readsFolder: boolean; whenAlone: boolean; pool: ReviewPool | null;
-}> | Readonly<{ kind: "legacy"; provider: ReviewModelProvider; model: null; effort: null; company: ReviewCompany;
+}> | Readonly<{ kind: "legacy"; provider: ReviewModelProvider | null; model: null; effort: null; company: ReviewCompany;
   name: string; readsFolder: boolean; whenAlone: boolean }> | Readonly<{ kind: "conventions"; provider: "claude"; company: "anthropic"; name: "conventions" }>;
 
-export function parseReviewSeatId(id: string): ParsedReviewSeat | undefined {
-  if (id === "conventions") return { kind: "conventions", provider: "claude", company: "anthropic", name: "conventions" };
-  for (const [family, roster] of [["review", reviewSeats], ["approach", approachSeats]] as const) {
+export function parseReviewSeatId(id: string, family?: ReviewListFamily): ParsedReviewSeat | undefined {
+  if (id === "conventions") return family === "approach" ? undefined : { kind: "conventions", provider: "claude", company: "anthropic", name: "conventions" };
+  const legacyName = legacyReviewers.some((legacy) => legacy.name === id || legacy.commit?.includes(id) || legacy.folder?.includes(id));
+  for (const [rosterFamily, roster] of [["review", reviewSeats], ["approach", approachSeats]] as const) {
+    if ((family !== undefined && family !== rosterFamily) || (family === undefined && rosterFamily === "approach" && legacyName)) continue;
     const pin = roster.find(seat => seat.id === id);
     if (pin !== undefined) {
-      const identity = resolveSeatIdentity(family, pin.provider, pin.model, pin.effort);
+      const identity = resolveSeatIdentity(rosterFamily, pin.provider, pin.model, pin.effort);
       if (identity?.id !== id) return undefined;
-      return { kind: "reviewer", family, provider: pin.provider, model: pin.model, effort: pin.effort,
+      return { kind: "reviewer", family: rosterFamily, provider: pin.provider, model: pin.model, effort: pin.effort,
         company: identity.company, name: reviewerNames.get(id) ?? id, readsFolder: identity.readsFolder,
         whenAlone: identity.whenAlone, pool: identity.pool };
     }
   }
-  for (const legacy of legacyReviewers) {
+  for (const legacy of family === "approach" ? [] : legacyReviewers) {
     const readsFolder = legacy.folder?.includes(id) === true;
     if (readsFolder || legacy.commit?.includes(id) === true || legacy.name === id) {
       return { kind: "legacy", provider: legacy.provider, model: null, effort: null, company: legacy.company,
@@ -160,10 +163,11 @@ export function parseReviewSeatId(id: string): ParsedReviewSeat | undefined {
     }
   }
   const namedPin = [...reviewerNames].find(([, name]) => name === id);
-  if (namedPin !== undefined) return parseReviewSeatId(namedPin[0]);
+  if (namedPin !== undefined && family !== "approach") return parseReviewSeatId(namedPin[0], family);
   const match = /^(review|approach)\.(codex|claude|gemini|muse|gateway)\.([a-z]+)\.(.+)$/u.exec(id);
   if (match === null) return undefined;
   const rawFamily = match[1] as ReviewListFamily;
+  if (family !== undefined && family !== rawFamily) return undefined;
   const rawProvider = match[2] as ReviewModelProvider;
   const effort = match[3]!;
   const encoded = match[4]!;

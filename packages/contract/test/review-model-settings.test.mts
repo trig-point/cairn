@@ -152,6 +152,16 @@ void test("reviewer IDs round-trip their parts and keep a pinned model name acro
   assert.equal(decoded?.kind, "reviewer");
   if (decoded?.kind === "reviewer") assert.deepEqual([decoded.provider, decoded.model, decoded.effort], ["gateway", "vendor/ember_1:2", "max"]);
   assert.equal(parse("codex-exec-review")?.kind, "legacy");
+  const legacy = parse("codex", "review");
+  assert.equal(legacy?.kind, "legacy");
+  if (legacy?.kind === "legacy") assert.deepEqual([legacy.model, legacy.effort], [null, null]);
+  const approach = parse("codex", "approach");
+  assert.equal(approach?.kind, "reviewer");
+  if (approach?.kind === "reviewer") assert.equal(approach.model, "gpt-6.2-sol");
+  assert.equal(parse("sonnet", "approach"), undefined);
+  const oldGateway = parse("glm", "review");
+  assert.equal(oldGateway?.kind, "legacy");
+  if (oldGateway?.kind === "legacy") assert.equal(oldGateway.provider, null);
 });
 
 void test("the retired paid Gemini reviewer remains readable but cannot be enabled", () => {
