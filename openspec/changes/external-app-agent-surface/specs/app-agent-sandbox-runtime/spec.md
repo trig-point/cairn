@@ -25,5 +25,5 @@ The connector SHALL expose only pinned app callback tools, optional `ask_user`, 
 
 #### Scenario: App key appears in a worker event
 
-- **WHEN** a worker event contains a full token matching `hwapp_v1_[A-Za-z0-9_-]{16,}`
-- **THEN** the sidecar redacts it before committing the event to SQLite and can replay the redacted event over SSE. Non-mint HTTP and SSE responses still pass through the exit-byte `carriesSecret` guard.
+- **WHEN** a worker emits a token matching `hwapp_v1_[A-Za-z0-9_-]+`, including the short-suffix fixture `hwapp_v1_abc` or the same fixture split as `hwapp_v1_` and `abc` across consecutive streamed text deltas
+- **THEN** the sidecar buffers and scans across delta boundaries and redacts the entire match before persisting events or delivering bytes. Poll and SSE replay return the redacted content successfully. Non-mint HTTP and SSE responses still pass through the exit-byte `carriesSecret` guard using the same pattern.

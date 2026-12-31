@@ -21,8 +21,8 @@ Harborwall SHALL publish standalone language-neutral JSON Schemas, an exhaustive
 
 #### Scenario: Conversation routes before lifecycle safeguards are available
 
-- **WHEN** the conversation routes are mounted by task `6.1` but the revocation cascade, grant-narrowing fencing, and offline purge replay have yet to land
-- **THEN** the activation gate keeps the routes disabled by default in production with JSON `404` until task `6.2` implements those safeguards and enables the routes
+- **WHEN** task `6.1` has landed and a production request reaches the conversation routes, even with a config key or environment variable attempting to enable them
+- **THEN** the hard-coded gate returns JSON `404`. No config key or environment variable can mount the routes. Only test harnesses may inject the mount flag. Task `6.2` opens the production gate once key revocation cascade, grant-narrowing fencing, and offline `DELETE` `purge_pending` replay are in place
 
 #### Scenario: Terminal proposal tool ends a turn cleanly
 

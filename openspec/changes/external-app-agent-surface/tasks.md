@@ -11,11 +11,11 @@
 
 - [ ] 3.1 Add host-side required-scope corpus read relay on `canonicalNodeId` and update `cairn-architecture.json`. Add optional `protectedPrefixes: string[]` under `corpus` in `packages/contract/src/config-schema.ts`, default unset, with app corpus reads denied until configured (est. ~420 lines incl. tests)
 - [ ] 3.2 Add sidecar `${statePath}.app-surface.sqlite` store, scoped key auth, `HOST_STATE` (`kept` and `HOST_STATE_LEFT_ALONE`), `hwapp_v1_` secret redactors/gitleaks, and update `cairn-architecture.json` (est. ~480 lines incl. tests)
-- [ ] 3.3 Implement connector local stdio MCP tool bridge (`tool_call`, `ask_user`, scoped corpus tools through an injected `CorpusToolPort`, single-suspension queue/timeout/idempotency, private Unix socket / `windows-private-pipe.ts` IPC) (est. ~460 lines incl. tests)
+- [ ] 3.3 Implement connector local stdio MCP tool bridge (`tool_call`, `ask_user`, scoped corpus tools through an injected `CorpusToolPort`, single-suspension queue/timeout/idempotency, private Unix socket / `windows-private-pipe.ts` IPC) and update `cairn-architecture.json` (est. ~460 lines incl. tests)
 
 ## 4. Operator Routes, App-Only Listener & Worker Supervisor
 
-- [ ] 4.1 Add SQLite-locked sidecar operator routes (`/api/settings/app-surface/*` with registered person-check actions and scoped mint `carriesSecret`), `/api/app/v1/capabilities`, `/api/app/v1/corpus/*`, strict `appAccess` config and dedicated audience verification, `400 unsupported_contract_version` for unsupported versions, and `/api/app/` intercept before `staticWeb` (est. ~480 lines incl. tests)
+- [ ] 4.1 Add SQLite-locked sidecar operator routes (`/api/settings/app-surface/*` with registered person-check actions and scoped mint `carriesSecret`), `/api/app/v1/capabilities`, `/api/app/v1/corpus/*`, strict `appAccess` config and dedicated audience verification, `400 unsupported_contract_version` for unsupported versions, and `/api/app/` intercept before `staticWeb`, and update `cairn-architecture.json` (est. ~480 lines incl. tests)
 - [ ] 4.2 Add opt-in `appListener` app-only TLS listener serving ONLY `/api/app/v1/*` (keeping `sidecar.bindHost` loopback-only in `hostMode: "local"`) and update `cairn-architecture.json` (est. ~380 lines incl. tests)
 - [ ] 4.3 Implement connector sandboxed headless Claude worker supervisor (`fleetGateway.countedRoute`, cross-platform `reviewMachinePolicy` + `checkCheckoutStartup`, per-chat `CLAUDE_CONFIG_DIR`, idle stop/`--resume`, Windows Job Object tree kill, real-turn isolation test) and update `cairn-architecture.json` (est. ~490 lines incl. tests)
 
@@ -25,9 +25,9 @@
 
 ## 6. Conversations, Revocation/Purge Cascade & Settings UI
 
-- [ ] 6.1 Add sidecar `/api/app/v1/conversations/*` HTTP, incremental poll, and SSE routes behind a fail-closed activation gate (disabled by default in production, JSON `404` until task `6.2`). Include idempotent turns, `definitionVersion` pinning, `endTurn`, heartbeats, and an expired-cursor response (est. ~480 lines incl. tests)
-- [ ] 6.2 Add key revocation cascade (separate from key rotation), grant-narrowing turn/replay fencing, offline `DELETE` `purge_pending` tombstone replay on `workerNodeId` reconnect, operator purge, and retention sweep. Enable the conversation routes after the cascade, fencing, and offline purge replay are in place (est. ~440 lines incl. tests)
-- [ ] 6.3 Add Harborwall Web `Settings -> External Apps` UI (corpus sections, C1 app definitions & JSON import, copy-once key mint with unpinned-key warning, key revoke, active conversation inspection/stop/purge) (est. ~480 lines incl. tests)
+- [ ] 6.1 Add sidecar `/api/app/v1/conversations/*` HTTP, incremental poll, and SSE routes behind a hard-coded production gate returning JSON `404` until task `6.2`. No config key or environment variable can mount the routes. Only test harnesses can inject the mount flag. Include idempotent turns, `definitionVersion` pinning, `endTurn`, heartbeats, and an expired-cursor response (est. ~480 lines incl. tests)
+- [ ] 6.2 Add key revocation cascade (separate from key rotation), grant-narrowing turn/replay fencing, offline `DELETE` `purge_pending` tombstone replay on `workerNodeId` reconnect, operator purge, and retention sweep. Open the production gate for conversation routes after the cascade, fencing, and offline purge replay are in place (est. ~440 lines incl. tests)
+- [ ] 6.3 Add Harborwall Web `Settings -> External Apps` UI (corpus sections, C1 app definitions & JSON import, copy-once key mint with a warning to paste the key only into trusted server-side app settings, never into browser or client code, and that the plaintext cannot be shown again, key revoke, active conversation inspection/stop/purge) (est. ~480 lines incl. tests)
 
 ## Keel
 
@@ -44,7 +44,7 @@
     { "task": "4.1", "ticket": "CAI-8017", "noPr": null, "dependsOn": ["3.1", "3.2"], "complexity": "judgment", "gate": "none" },
     { "task": "4.2", "ticket": "CAI-8018", "noPr": null, "dependsOn": ["4.1"], "complexity": "judgment", "gate": "none" },
     { "task": "4.3", "ticket": "CAI-8019", "noPr": null, "dependsOn": ["3.3"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.1", "ticket": "CAI-8020", "noPr": null, "dependsOn": ["3.2", "4.3"], "complexity": "judgment", "gate": "none" },
+    { "task": "5.1", "ticket": "CAI-8020", "noPr": null, "dependsOn": ["3.1", "3.2", "4.3"], "complexity": "judgment", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-8021", "noPr": null, "dependsOn": ["4.1", "5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.2", "ticket": "CAI-8022", "noPr": null, "dependsOn": ["6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "6.3", "ticket": "CAI-8023", "noPr": null, "dependsOn": ["4.1", "6.2"], "complexity": "standard", "gate": "none" }
