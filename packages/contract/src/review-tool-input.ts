@@ -295,7 +295,7 @@ export const panelRunInput = z.strictObject({
   /** What the calling computer says about every reviewer it knows, chosen for this run or not. */
   setUp: setUpReviewers.optional(),
   setUpAt: dateTime.optional(),
-  fullSeatIds: z.array(seatId).max(100).optional(),
+  enabledOnly: z.literal(true).optional(),
   /** What the risk level said and which panel ran for it: code whose level was "none" gets the quick panel. */
   panelChoice: z.strictObject({ panel: z.enum(["quick", "full"]), level: riskLevel, reasons: z.array(text),
     scoreVersion: count, rulesVersion: count }).optional(),
@@ -317,7 +317,7 @@ export const companiesNowSchema = z.discriminatedUnion("state", [
 export type CompaniesNow = z.output<typeof companiesNowSchema>;
 
 /** What setup says about its own computer, so that the answer counts before its next review. `at` is its own time, like a run's. */
-export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers, fullSeatIds: z.array(seatId).max(100).optional() });
+export const panelSetUpInput = z.strictObject({ runId: storedRunId, at: dateTime, setUp: setUpReviewers, enabledOnly: z.literal(true).optional() });
 export type PanelSetUpRecord = z.output<typeof panelSetUpInput>;
 
 const decidedFinding = {
