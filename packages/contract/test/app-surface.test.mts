@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { APP_SURFACE_HTTP_ERRORS, appSurfaceSchemas, buildAppSurfaceJsonSchemas } from "../src/app-surface.ts";
+import { APP_KEY_PREFIX, APP_SURFACE_CONTRACT_VERSION, APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS, buildAppSurfaceJsonSchemas } from "../src/app-surface.ts";
 
 const fixtureRoot = new URL("../../../docs/app-surface-v1/", import.meta.url);
 const fixtures = JSON.parse(readFileSync(new URL("conformance-fixtures.json", fixtureRoot), "utf8")) as {
@@ -20,21 +20,31 @@ void test("HTTP errors have exactly the specified statuses", () => {
 });
 
 void test("conformance fixtures accept valid wire values and reject invalid values", () => {
+  assert.equal(APP_KEY_PREFIX, "hwapp_v1_");
+  assert.equal(APP_SURFACE_CONTRACT_VERSION, "1");
+  assert.deepEqual(Object.fromEntries(Object.entries(APP_SURFACE_SCHEMAS).map(([name, schema]) => [name, schema.type])), {
+    appDefinition: "object", appUserId: "string", capabilities: "object", createConversationRequest: "object",
+    conversation: "object", conversationList: "object", deleteConversationResponse: "object", createTurnRequest: "object",
+    createTurnResponse: "object", event: "union", eventEnvelope: "object", eventsRequest: "object", eventsResponse: "object",
+    toolResultRequest: "union", toolResultResponse: "object", questionAnswerRequest: "object", questionAnswerResponse: "object",
+    stopResponse: "object", corpusSearchRequest: "object", corpusDocRequest: "object", corpusListRequest: "object",
+    corpusSearchResponse: "object", corpusDocResponse: "object", corpusListResponse: "object", httpError: "object",
+  });
   assert.equal(fixtures.license, "MIT");
   assert.match(readFileSync(new URL("LICENSE-MIT", fixtureRoot), "utf8"), /MIT License/u);
   for (const [name, examples] of Object.entries(fixtures.valid)) {
-    const schema = appSurfaceSchemas[name as keyof typeof appSurfaceSchemas];
+    const schema = APP_SURFACE_SCHEMAS[name as keyof typeof APP_SURFACE_SCHEMAS];
     assert.ok(schema, name);
     assert.ok(examples.length, name);
     for (const value of examples) assert.equal(schema.safeParse(value).success, true, name);
   }
-  assert.deepEqual(Object.keys(fixtures.valid).sort(), Object.keys(appSurfaceSchemas).sort());
+  assert.deepEqual(Object.keys(fixtures.valid).sort(), Object.keys(APP_SURFACE_SCHEMAS).sort());
   assert.deepEqual(Object.fromEntries(Object.entries(fixtures.invalid).map(([name, examples]) => [name, examples.length])), {
     appUserId: 2, capabilities: 3, createConversationRequest: 1, appDefinition: 2,
     conversation: 2, createTurnRequest: 1, event: 1, corpusSearchRequest: 3,
   });
   for (const [name, examples] of Object.entries(fixtures.invalid)) {
-    const schema = appSurfaceSchemas[name as keyof typeof appSurfaceSchemas];
+    const schema = APP_SURFACE_SCHEMAS[name as keyof typeof APP_SURFACE_SCHEMAS];
     assert.ok(schema, name);
     assert.ok(examples.length, name);
     for (const value of examples) assert.equal(schema.safeParse(value).success, false, name);

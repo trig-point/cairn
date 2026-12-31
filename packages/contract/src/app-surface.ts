@@ -31,35 +31,34 @@ const capabilities = z.strictObject({
   stop: z.boolean(), resume: z.boolean(), corpus: z.boolean(),
 });
 
-export const appDefinitionSchema = z.strictObject({
+const appDefinitionSchema = z.strictObject({
   appId: id, name: id, definitionVersion, sourceHash, kind: z.literal("claude"), model: id, effort: id, systemPrompt: z.string(),
   tools: z.array(z.strictObject({ name: id, description: z.string(), inputSchema: jsonObject, terminal: z.boolean().optional() })),
   corpusGrants: z.array(z.strictObject({ sectionId: id, access: z.literal("read") })), limits,
 });
-export const appDefinitionImportSchema = appDefinitionSchema;
-export const appUserIdSchema = z.string().min(1).max(256);
-export const appCapabilitiesSchema = z.strictObject({
+const appUserIdSchema = z.string().min(1).max(256);
+const appCapabilitiesSchema = z.strictObject({
   contractVersion: z.literal(APP_SURFACE_CONTRACT_VERSION), appId: id, definitionVersion, sourceHash, capabilities, limits: exposedLimits,
 });
-export const createConversationRequestSchema = z.strictObject({
+const createConversationRequestSchema = z.strictObject({
   expectedDefinitionVersion: definitionVersion.optional(), contextNote: contextNote.optional(), metadata: jsonObject.optional(),
 });
-export const conversationSchema = z.strictObject({
+const conversationSchema = z.strictObject({
   conversationId: id, appId: id, definitionVersion, sourceHash, workerNodeId: id,
   createdAt: z.iso.datetime(), updatedAt: z.iso.datetime(), metadata: jsonObject.optional(),
   activeTurnId: id.nullable(),
   lastTurn: z.strictObject({ turnId: id, status: z.enum(["running", "completed", "tool_ended_turn", "stopped", "failed"]), finishedAt: z.iso.datetime().nullable() }).nullable(),
 });
-export const conversationListSchema = z.strictObject({ conversations: z.array(conversationSchema) });
-export const deleteConversationResponseSchema = z.strictObject({ deleted: z.literal(true), conversationId: id, purgeStatus: z.enum(["purged", "purge_pending"]) });
-export const createTurnRequestSchema = z.strictObject({
+const conversationListSchema = z.strictObject({ conversations: z.array(conversationSchema) });
+const deleteConversationResponseSchema = z.strictObject({ deleted: z.literal(true), conversationId: id, purgeStatus: z.enum(["purged", "purge_pending"]) });
+const createTurnRequestSchema = z.strictObject({
   clientMessageId: id, text: z.string(), contextNote: contextNote.optional(), expectedDefinitionVersion: definitionVersion.optional(),
 });
-export const createTurnResponseSchema = z.strictObject({ turnId: id, conversationId: id, idempotent: z.boolean() });
-export const appSurfaceStreamErrorCodeSchema = z.enum([
+const createTurnResponseSchema = z.strictObject({ turnId: id, conversationId: id, idempotent: z.boolean() });
+const appSurfaceStreamErrorCodeSchema = z.enum([
   "key_revoked", "worker_node_offline", "claude_route_unavailable", "grant_narrowed", "turn_timeout", "internal_error",
 ]);
-export const appSurfaceEventSchema = z.discriminatedUnion("type", [
+const appSurfaceEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("status"), state: z.enum(["working", "waiting_for_tool", "waiting_for_question", "stopping"]) }),
   z.strictObject({ type: z.literal("text_delta"), turnId: id, delta: z.string() }),
   z.strictObject({ type: z.literal("tool_call"), turnId: id, callId: id, name: id, args: json, expiresAt: z.iso.datetime() }),
@@ -69,34 +68,34 @@ export const appSurfaceEventSchema = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("turn_done"), turnId: id, reason: z.enum(["completed", "tool_ended_turn", "stopped", "failed"]) }),
   z.strictObject({ type: z.literal("error"), turnId: id.optional(), code: appSurfaceStreamErrorCodeSchema, message: z.string() }),
 ]);
-export const appEventEnvelopeSchema = z.strictObject({
+const appEventEnvelopeSchema = z.strictObject({
   eventId: positive, conversationId: id, turnId: id.optional(), createdAt: z.iso.datetime(), event: appSurfaceEventSchema,
 });
-export const eventsRequestSchema = z.strictObject({ afterEventId: z.number().int().nonnegative().optional() });
-export const eventsResponseSchema = z.strictObject({ events: z.array(appEventEnvelopeSchema) });
-export const toolResultRequestSchema = z.discriminatedUnion("ok", [
+const eventsRequestSchema = z.strictObject({ afterEventId: z.number().int().nonnegative().optional() });
+const eventsResponseSchema = z.strictObject({ events: z.array(appEventEnvelopeSchema) });
+const toolResultRequestSchema = z.discriminatedUnion("ok", [
   z.strictObject({ ok: z.literal(true), result: json, endTurn: z.boolean().optional() }),
   z.strictObject({ ok: z.literal(false), error: z.string(), endTurn: z.boolean().optional() }),
 ]);
-export const toolResultResponseSchema = z.strictObject({ accepted: z.literal(true), idempotent: z.boolean().optional(), endedTurn: z.boolean().optional() });
-export const questionAnswerRequestSchema = z.strictObject({ selectedIds: z.array(id).optional(), freeText: z.string().optional() });
-export const questionAnswerResponseSchema = z.strictObject({ accepted: z.literal(true), idempotent: z.boolean().optional() });
-export const stopResponseSchema = z.strictObject({ stopped: z.literal(true) });
-export const corpusSearchRequestSchema = z.strictObject({ query: z.string().min(1).max(512), pathPrefix: z.string().optional(), limit: positive.optional() });
-export const corpusDocRequestSchema = z.strictObject({ path: id });
-export const corpusListRequestSchema = z.strictObject({ pathPrefix: z.string().optional(), limit: positive.optional() });
+const toolResultResponseSchema = z.strictObject({ accepted: z.literal(true), idempotent: z.boolean().optional(), endedTurn: z.boolean().optional() });
+const questionAnswerRequestSchema = z.strictObject({ selectedIds: z.array(id).optional(), freeText: z.string().optional() });
+const questionAnswerResponseSchema = z.strictObject({ accepted: z.literal(true), idempotent: z.boolean().optional() });
+const stopResponseSchema = z.strictObject({ stopped: z.literal(true) });
+const corpusSearchRequestSchema = z.strictObject({ query: z.string().min(1).max(512), pathPrefix: z.string().optional(), limit: positive.optional() });
+const corpusDocRequestSchema = z.strictObject({ path: id });
+const corpusListRequestSchema = z.strictObject({ pathPrefix: z.string().optional(), limit: positive.optional() });
 const corpusDocument = z.strictObject({ path: id, h1: z.string().nullable(), mtimeMs: z.number() });
-export const corpusSearchResponseSchema = z.strictObject({
+const corpusSearchResponseSchema = z.strictObject({
   hits: z.array(corpusDocument.extend({ matchedIn: z.array(z.enum(["filename", "title", "body"])), snippet: z.string().nullable() })),
   searchMode: z.enum(["hybrid", "keyword-only"]),
 });
-export const corpusDocResponseSchema = corpusDocument.extend({ content: z.string(), redactions: z.number().int().nonnegative(), sha256: z.string().optional() });
-export const corpusListResponseSchema = z.strictObject({ docs: z.array(corpusDocument) });
-export const appHttpErrorCodeSchema = z.enum(Object.keys(APP_SURFACE_HTTP_ERRORS) as [keyof typeof APP_SURFACE_HTTP_ERRORS, ...(keyof typeof APP_SURFACE_HTTP_ERRORS)[]]);
-export const appHttpErrorSchema = z.strictObject({ error: z.strictObject({ code: appHttpErrorCodeSchema, message: z.string() }) });
+const corpusDocResponseSchema = corpusDocument.extend({ content: z.string(), redactions: z.number().int().nonnegative(), sha256: z.string().optional() });
+const corpusListResponseSchema = z.strictObject({ docs: z.array(corpusDocument) });
+const appHttpErrorCodeSchema = z.enum(Object.keys(APP_SURFACE_HTTP_ERRORS) as [keyof typeof APP_SURFACE_HTTP_ERRORS, ...(keyof typeof APP_SURFACE_HTTP_ERRORS)[]]);
+const appHttpErrorSchema = z.strictObject({ error: z.strictObject({ code: appHttpErrorCodeSchema, message: z.string() }) });
 
-export const appSurfaceSchemas = {
-  appDefinition: appDefinitionSchema, appDefinitionImport: appDefinitionImportSchema, appUserId: appUserIdSchema,
+export const APP_SURFACE_SCHEMAS = {
+  appDefinition: appDefinitionSchema, appUserId: appUserIdSchema,
   capabilities: appCapabilitiesSchema, createConversationRequest: createConversationRequestSchema, conversation: conversationSchema,
   conversationList: conversationListSchema, deleteConversationResponse: deleteConversationResponseSchema,
   createTurnRequest: createTurnRequestSchema, createTurnResponse: createTurnResponseSchema, event: appSurfaceEventSchema,
@@ -106,11 +105,7 @@ export const appSurfaceSchemas = {
   stopResponse: stopResponseSchema, corpusSearchRequest: corpusSearchRequestSchema, corpusDocRequest: corpusDocRequestSchema,
   corpusListRequest: corpusListRequestSchema, corpusSearchResponse: corpusSearchResponseSchema,
   corpusDocResponse: corpusDocResponseSchema, corpusListResponse: corpusListResponseSchema, httpError: appHttpErrorSchema,
-};
+} as const;
 export function buildAppSurfaceJsonSchemas() {
-  return Object.fromEntries(Object.entries(appSurfaceSchemas).map(([name, schema]) => [name, z.toJSONSchema(schema, { unrepresentable: "any" })]));
+  return Object.fromEntries(Object.entries(APP_SURFACE_SCHEMAS).map(([name, schema]) => [name, z.toJSONSchema(schema, { unrepresentable: "any" })]));
 }
-export type AppDefinition = z.infer<typeof appDefinitionSchema>;
-export type AppSurfaceEvent = z.infer<typeof appSurfaceEventSchema>;
-export type AppSurfaceStreamErrorCode = z.infer<typeof appSurfaceStreamErrorCodeSchema>;
-export type AppSurfaceHttpErrorCode = keyof typeof APP_SURFACE_HTTP_ERRORS;

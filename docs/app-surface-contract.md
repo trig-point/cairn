@@ -22,6 +22,7 @@ The listener serves app routes only. Do not expose an operator session to an app
 An operator imports a C1 app definition containing its ID, name, positive
 `definitionVersion`, Claude model and effort, system prompt, tools, read-only
 corpus grants and limits. Tools include a JSON input schema and may be terminal.
+The same `appDefinition` schema validates the JSON import payload.
 Each conversation pins its definition version. Send `expectedDefinitionVersion`
 when creating a conversation or turn to detect a mismatch.
 Definitions, capabilities and conversations may carry an opaque `sourceHash`
