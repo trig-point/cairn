@@ -33,12 +33,18 @@ type AppDefinition = Readonly<{
   images?: ReturnType<typeof APP_SURFACE_SCHEMAS.appDefinition.parse>["images"];
   limits: { maxBodyBytes: number };
 }>;
+function photoSize(bytes: number) {
+  const kilobyte = 1024, megabyte = kilobyte * kilobyte;
+  if (bytes < kilobyte) return bytes === 1 ? "1 byte" : `${bytes} bytes`;
+  const unit = bytes >= megabyte ? megabyte : kilobyte;
+  return `${Math.floor(bytes * 10 / unit) / 10} ${unit === megabyte ? "MB" : "KB"}`;
+}
 function PhotoLimits({ definition }: { definition: AppDefinition }) {
   if (definition.images === undefined) return null;
   const { maxCount, maxBytes, mediaTypes, maxImagesPerConversation } = resolveImageLimits(definition.images, definition.limits.maxBodyBytes);
   const formats = mediaTypes.map(type => type === "image/jpeg" ? "JPEG" : "PNG").join(" or ");
   return <>
-    <p className="m-0 text-step--1 text-ink-2">Photos: {maxCount} per turn, {maxBytes} bytes each, {formats}, {maxImagesPerConversation} per conversation</p>
+    <p className="m-0 text-step--1 text-ink-2">Photos: {maxCount} per turn, {photoSize(maxBytes)} each, {formats}, {maxImagesPerConversation} per conversation</p>
     <p className="m-0 text-step--1 text-ink-2">Photos stay in owner-only session files on the worker until the conversation is deleted, purged or idle for about 24 hours.</p>
   </>;
 }
