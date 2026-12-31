@@ -58,7 +58,7 @@ export function classifyKeptTakeover(digest: string | null | undefined, record: 
     : { kind: "conflict" as const, reason: "Nothing changed. The saved gateway record does not match the kept folder." };
   if (marker.digest === digest) return { kind: "in-progress" as const, marker };
   if (digest == null && marker.phase === "swept") return { kind: "retiring" as const, marker };
-  return { kind: "conflict" as const, reason: digest === null ? "Kept gateway folder is missing. Restore it, or run cairn uninstall before retrying."
+  return { kind: "conflict" as const, reason: digest === null ? "Kept gateway folder is missing. Restore it to keep your sign-ins. Plain cairn uninstall deletes Cairn-created gateway volumes and their sign-ins."
     : digest === undefined ? "Gateway takeover is pending." : "Nothing changed. The kept folder differs from the recorded takeover." };
 }
 

@@ -20,6 +20,8 @@ import { fixtureInstallPlatform, prepareHostFixture } from "./host-install-fixtu
 import { runHostInstall, runInstall, runUninstallCommand, type HostInstallRequest } from "./support/isolated-install-commands.mts";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { resolveHostInstallRequest } from "../src/host-install-config.ts";
+import { admissionClock } from "../src/admission-probe.ts";
+import { writeAttachedRecords } from "./support/attached-records.mts";
 import { handoffKeptHolder } from "../src/kept-gateway-inspection.ts";
 import { confirmReplacementHolder, removeKeptWslHolder, verifyKeptWslHolder, verifyWslDockerRoute, type KeptWslRuntime, type KeptWslTask } from "../src/uninstall-wsl-holder.ts";
 
@@ -328,12 +330,18 @@ await withSharedPowerShell(async () => {
   }));
 
   await test("host install refuses a pending kept restore without activation", () => oldInstall(async fixture => {
+    const gateway = await keptHost(fixture);
     await changeRecord(fixture, record => {
-      record.modelGateway = { publicCaPath: join(fixture.paths.cairnState, "ca.pem"), resources: [{ kind: "volume", name: "teamclaude-data", created: false }] };
       record.keptGatewayRestore = { digest: id, phase: "pending" };
     });
-    assert.match(JSON.stringify(await runInstall(request, fixture.context)), /Kept gateway folder is missing.*run cairn uninstall/u);
-    assert.equal(await runUninstallCommand(["--yes"], uninstallContext(fixture)), 0, fixture.output.join("\n"));
+    const uninstall = { ...uninstallContext(fixture), docker: gateway.docker };
+    assert.equal(await runUninstallCommand(["--yes", "--keep-gateways"], uninstall), 1, fixture.output.join("\n"));
+    assert.match(fixture.output.join("\n"), /Finish the pending gateway takeover/u);
+    assert.equal(gateway.volumes.has("teamclaude-data"), true);
+    const refusal = await runInstall(request, fixture.context);
+    assert.equal(await runUninstallCommand(["--yes"], uninstall), 0, fixture.output.join("\n"));
+    assert.equal(gateway.volumes.has("teamclaude-data"), false);
+    assert.match(JSON.stringify(refusal), /Kept gateway folder is missing.*uninstall deletes.*sign-ins/iu);
     assert.equal((await runInstall(request, fixture.context)).status, "written");
   }));
 
@@ -448,6 +456,21 @@ await withSharedPowerShell(async () => {
     await assert.rejects(readFile(manifestPath), { code: "ENOENT" });
     assert.equal((await readRecord(paths.recordPath)).keptGatewayRestore, undefined);
     const retiredFile = join(retired, "remove.txt");
+    await writeFixture(retired, "unexpected file");
+    const herdr = Object.keys(interrupted.services).find(name => name.endsWith(".herdr"))!;
+    await writeFile(paths.recordPath, JSON.stringify({ ...interrupted, fleetModelGateway: "gateway", pendingRestarts: [herdr] }));
+    await writeAttachedRecords(resumed.fleet?.dispatchRosterPath, context.environment, [
+      { name: "worker", agent: "claude", cwd: paths.home, agent_session: { source: "claude", value: randomUUID() } },
+    ]);
+    let ready = false, now = 0;
+    const failed = await runInstall({ ...flagFree, restartHerdr: true }, { ...installation, host: { ...context.host,
+      readiness: () => { ready = true; return Promise.resolve({ ready: true }); },
+      herdrRead: () => ready ? Promise.reject(new Error("fixture restore failure")) : Promise.resolve({ type: "agent_list", agents: [] }),
+      clock: { ...admissionClock, now: () => now, wait: () => { now += 300_001; return Promise.resolve(); } },
+    } });
+    assert.match(JSON.stringify(failed), /retirement path is not a directory/u);
+    assert.equal(failed.herdrResume?.[0]?.name, "worker");
+    await rm(retired);
     await writeFixture(retiredFile, "partially retired");
     const markRetiring = () => writeFile(paths.recordPath, JSON.stringify({ ...interrupted, fleetModelGateway: "gateway" }));
     await markRetiring();

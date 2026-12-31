@@ -328,7 +328,7 @@ async function finishLockedHost(context: HostInstallContext, paths: HostPaths, a
     }
     if (attempt.finishKept !== undefined) {
       try { await installWait({ progress: context.progress, phases: context.phases }, "finishing gateway takeover", context.clock ?? admissionClock, attempt.finishKept); }
-      catch (error) { return { status: "refused", reason: `Gateway takeover paused while retiring the kept backup. ${error instanceof Error ? error.message : "Removal unconfirmed."} Retry install.` }; }
+      catch (error) { finished = { status: "refused", reason: `Gateway takeover paused while retiring the kept backup. ${error instanceof Error ? error.message : "Removal unconfirmed."} Retry install.` }; }
     }
   }
   printKeptHerdrAddition(finished, attempt, context);
