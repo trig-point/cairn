@@ -16,7 +16,7 @@ import { withSharedPowerShell, type SharedPowerShellReport } from "@cairn/host-s
 import { BACKUP_USAGE, BackupUsageError, runBackupCommand } from "./backup/commands.ts";
 import { HOST_INSTALL_CHECK_USAGE, runInstallCommand, type InstallRequest, type ParsedInstallRequest } from "./install.ts";
 import { installCommandResult } from "./install-command-result.ts";
-import { bindInstallProgress, installPhases, installTiming, type InstallPhases } from "./install-progress.ts";
+import { bindInstallProgress, installPhases, installProgressClock, installTiming, installWait, type InstallPhases } from "./install-progress.ts";
 import { emitCommandRun } from "./command-telemetry.ts";
 import { runSignHerdrCommand, SIGN_HERDR_USAGE } from "./herdr-signing/sign-herdr.ts";
 import { parseAdmitArguments, readAdmitInput, AdmitUsageError } from "./admit-arguments.ts";
@@ -365,7 +365,9 @@ async function reviewPanel(args: string[]): Promise<number> {
         return exitCode;
       }
       const { readReviewModelSettings } = await import("@cairn/connector");
-      const answer = await readReviewModelSettings(process.env, line => process.stderr.write(`${line}\n`));
+      const answer = await installWait({ progress: bindInstallProgress(), elapsed: true, heartbeat: true },
+        "reading review model settings", installProgressClock,
+        endLine => readReviewModelSettings(process.env, line => { endLine(); process.stderr.write(`${line}\n`); }));
       process.stdout.write(`${JSON.stringify(answer, null, args[1] === "--json" ? 0 : 2)}\n`);
       exitCode = answer.status === "unreadable" || answer.status === "refused" ? 1 : 0;
       return exitCode;

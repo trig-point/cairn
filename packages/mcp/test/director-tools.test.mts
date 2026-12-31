@@ -302,6 +302,7 @@ void test("review model settings CLI and MCP use saved readings only when the ho
 		const command = await cli();
 		assert.equal(command.exitCode, exitCode, command.stderr);
 		assert.deepEqual(JSON.parse(command.stdout), expected);
+		assert.match(command.stderr, /cairn: reading review model settings \(0s\)/u);
 		assert.match(command.stderr, /revision: .*read at:/u);
 		const tool = await call(REVIEW_SETTINGS_READ);
 		assert.equal(tool.isError, exitCode !== 0);
@@ -315,8 +316,16 @@ void test("review model settings CLI and MCP use saved readings only when the ho
 	behavior = "refuse";
 	const refused = await cli();
 	assert.equal(refused.exitCode, 1);
-	assert.equal(JSON.parse(refused.stdout).status, "unreadable");
-	assert.equal((await call(REVIEW_SETTINGS_READ)).isError, true);
+	const unreadable = JSON.parse(refused.stdout);
+	assert.equal(unreadable.status, "unreadable");
+	assert.equal(unreadable.revision, null);
+	assert.match(unreadable.readAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
+	assert.ok(refused.stderr.includes(`source: unreadable, revision: unknown, read at: ${unreadable.readAt}`));
+	const refusedTool = await call(REVIEW_SETTINGS_READ);
+	assert.equal(refusedTool.isError, true);
+	const unreadableTool = JSON.parse(refusedTool.text);
+	assert.equal(unreadableTool.revision, null);
+	assert.match(unreadableTool.readAt, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u);
 	behavior = "malformed";
 	const malformed = await cli();
 	assert.equal(malformed.exitCode, 1);
@@ -388,10 +397,9 @@ void test("a live review reading replaces a malformed saved copy", async context
 	assert.deepEqual(await readReviewModelSettings(options.environment, () => undefined, options.clock), {status: "saved-copy", copy: answer});
 });
 
-void test("a delayed older review reading cannot replace a newer saved reading", async context => {
-	const readAt = "2026-12-31T16:00:00.000Z";
-	const older = {status: "not-set", revision: "a".repeat(64), readAt, previous: null} as const;
-	const newer = {...older, revision: "b".repeat(64)};
+async function checkDelayedReviewReading(context: TestContext, olderReadAt: string, newerReadAt: string) {
+	const older = {status: "not-set", revision: "a".repeat(64), readAt: olderReadAt, previous: null} as const;
+	const newer = {...older, revision: "b".repeat(64), readAt: newerReadAt};
 	let release: (() => void) | undefined;
 	let arrived: (() => void) | undefined;
 	const firstArrived = new Promise<void>(resolve => { arrived = resolve; });
@@ -418,6 +426,15 @@ void test("a delayed older review reading cannot replace a newer saved reading",
 	assert.deepEqual(await first, older);
 	closing = true;
 	assert.deepEqual(await readReviewModelSettings(options.environment, () => undefined, options.clock), {status: "saved-copy", copy: newer});
+}
+
+void test("a delayed older review reading cannot replace a newer saved reading", async context => {
+	const readAt = "2026-12-31T16:00:00.000Z";
+	await checkDelayedReviewReading(context, readAt, readAt);
+});
+
+void test("an earlier review reading that ends later cannot replace a newer saved reading", async context => {
+	await checkDelayedReviewReading(context, "2026-12-31T16:00:00.000Z", "2026-12-31T16:01:00.000Z");
 });
 
 void test("review model settings read, save, undo and reset work through the shared MCP server", async context => {
