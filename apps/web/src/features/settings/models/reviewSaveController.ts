@@ -5,7 +5,7 @@ import {
 import { RELOAD_BEFORE_SAVING, SAVE_UNCONFIRMED } from "../saveOutcome.ts";
 import { firstIssueMessage, hasFloorIssue, type ReviewNotOffered } from "./reviewModel.ts";
 
-export type ReviewSaveResult =
+type ReviewSaveResult =
   | Readonly<{ kind: "saved"; answer: ReviewModelSettingsAnswer }>
   | Readonly<{ kind: "refused"; error: string; code: string }>
   | Readonly<{ kind: "unconfirmed" }>;

@@ -31,7 +31,7 @@ export const listFloorIssue = (document: ReviewModelSettings, list: ReviewListKe
   findFloorIssue(document, list)?.message;
 export const hasFloorIssue = (document: ReviewModelSettings): boolean => findFloorIssue(document) !== undefined;
 
-export const withList = (document: ReviewModelSettings, list: ReviewListKey, rows: readonly ReviewRow[]): ReviewModelSettings =>
+const withList = (document: ReviewModelSettings, list: ReviewListKey, rows: readonly ReviewRow[]): ReviewModelSettings =>
   ({ ...document, [list]: rows });
 export const replaceRow = (document: ReviewModelSettings, list: ReviewListKey, index: number, row: ReviewRow): ReviewModelSettings =>
   withList(document, list, document[list].map((entry, candidate) => candidate === index ? row : entry));
