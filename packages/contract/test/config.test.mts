@@ -76,6 +76,10 @@ const expectedIdentityBearingConfigPaths = [
   "sidecar.access.operatorEmail",
   "sidecar.appAccess.teamDomain",
   "sidecar.appAccess.audienceTag",
+  "sidecar.appListener.bindHost",
+  "sidecar.appListener.port",
+  "sidecar.appListener.certPath",
+  "sidecar.appListener.keyPath",
   "sidecar.fleet.machines",
   "sidecar.fleetDefaults.path",
   "sidecar.githubActions.repository",
@@ -320,9 +324,13 @@ function withReviewGateway(adapter: unknown, key: "reviewGateway" | "yoAdapter",
 }
 
 const appAudienceTag = "1234".repeat(16);
+const appListener = { bindHost: "0.0.0.0", port: 8443, certPath: join(tmpdir(), "cert"), keyPath: join(tmpdir(), "key") };
 void test("identity-bearing schema fields have no fallback defaults", () => {
   assert.notEqual(expectedIdentityBearingConfigPaths.length, 0);
   assert.deepEqual(identityBearingConfigPaths, expectedIdentityBearingConfigPaths);
+  const appListenerInput = validConfigInput();
+  appListenerInput.sidecar.appListener = appListener;
+  assert.equal(configSchema.safeParse(appListenerInput).success, true);
   for (const configPath of expectedIdentityBearingConfigPaths) {
     if (
       configPath === "paths.spawnRoot"
@@ -353,7 +361,7 @@ void test("identity-bearing schema fields have no fallback defaults", () => {
       assert.equal(configSchema.safeParse(withoutConfigPath(relayInput, configPath)).success, false, `${configPath} must remain required`);
       continue;
     }
-    const input = validConfigInput();
+    const input = structuredClone(appListenerInput);
     if (configPath.startsWith("sidecar.appAccess.")) input.sidecar.appAccess = { teamDomain: input.sidecar.access!.teamDomain, audienceTag: appAudienceTag };
     const result = configSchema.safeParse(withoutConfigPath(input, configPath));
     if (configPath === "sidecar.access.operatorEmail") {
@@ -385,7 +393,6 @@ void test("the app listener opts in with strict absolute TLS paths and keeps the
   const input = validConfigInput();
   const sidecar = { ...input.sidecar, hostMode: "local" as const, access: undefined, bindHost: "127.0.0.1" };
   const base = { ...input, sidecar, tunnel: { name: LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER } };
-  const appListener = { bindHost: "0.0.0.0", port: 8443, certPath: join(tmpdir(), "cert"), keyPath: join(tmpdir(), "key") };
   assert.equal(configSchema.parse(base).sidecar.appListener, undefined);
   assert.deepEqual(configSchema.parse({ ...base, sidecar: { ...sidecar, appListener } }).sidecar.appListener, appListener);
   for (const invalid of [

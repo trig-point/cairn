@@ -2,15 +2,17 @@ import assert from "node:assert/strict";
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { once } from "node:events";
+import { request as httpRequest } from "node:http";
 import { request, Server as HttpsServer } from "node:https";
 import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { connect as connectTls } from "node:tls";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import WebSocket from "ws";
-import { LOCAL_SIGN_IN_HEADER, PERSON_CHECK_PROOF_HEADER, SIDECAR_AUTH_SUBPROTOCOL } from "@cairn/contract";
+import { LOCAL_SIGN_IN_CODE_PATH, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PATH, PERSON_CHECK_PROOF_HEADER, SIDECAR_AUTH_SUBPROTOCOL } from "@cairn/contract";
 import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
 import { APP_SETTINGS_SCHEMAS, ConfigResolutionError, configSchema } from "@cairn/contract/config";
 import { securePrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
@@ -261,6 +263,54 @@ await withSharedPowerShell(async () => {
     await closeTestSidecar(handle);
     await withTestDeadline(closed, "pending TLS socket closed");
     await assert.rejects(call(capabilities), { code: "ECONNREFUSED" });
+  });
+  await test("sidecar close waits for operator HTTP when sign-in cleanup rejects", async context => {
+    const directory = await mkdtemp(join(tmpdir(), "cairn-app-close-"));
+    const failure = new Error("Sign-in retry cancellation failed");
+    const canceled = Promise.withResolvers<void>();
+    const config = sidecarConfig({ authToken: VALID_TOKEN });
+    let retryScheduled = false;
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    const handle = await startHandshakeTestSidecar(config, { localSignIns: {
+      path: join(directory, "sign-ins.json"),
+      write: () => Promise.reject(new Error("Sign-in store unavailable")),
+      timer: () => {
+        retryScheduled = true;
+        return () => { canceled.resolve(); throw failure; };
+      },
+    } });
+    context.after(() => handle.close().catch((error: unknown) => { assert.equal(error, failure); }));
+    const issued = await http(handle.address.port)(LOCAL_SIGN_IN_CODE_PATH, "POST", undefined, bearer(VALID_TOKEN));
+    assert.equal(issued.status, 200);
+    const { origin, code } = await issued.json() as { origin: string; code: string };
+    const refused = await http(handle.address.port, { origin }, origin)(LOCAL_SIGN_IN_PATH, "POST", { code });
+    assert.equal(refused.status, 503);
+    await refused.text();
+    assert.equal(retryScheduled, true);
+
+    const pending = httpRequest(origin + LOCAL_SIGN_IN_PATH, { method: "POST", agent: false,
+      headers: { origin, expect: "100-continue", "content-length": 2, "content-type": "application/json" } });
+    let settled = false;
+    const continued = once(pending, "continue");
+    const response = Promise.allSettled([new Promise<void>((resolve, reject) => {
+      pending.once("response", reply => { reply.resume(); resolve(); });
+      pending.once("error", reject);
+    })]);
+    pending.flushHeaders();
+    try {
+      await withTestDeadline(continued, "operator HTTP request accepted");
+      const closed = handle.close().then(() => { settled = true; }, (error: unknown) => { settled = true; return error; });
+      await withTestDeadline(canceled.promise, "sign-in retry canceled");
+      await setImmediate();
+      assert.equal(settled, false, "close must wait for the open HTTP request");
+      pending.end("{}");
+      const [reply] = await withTestDeadline(response, "operator HTTP response");
+      if (reply?.status === "rejected") throw reply.reason;
+      assert.equal(reply?.status, "fulfilled");
+      assert.equal(await withTestDeadline(closed, "sidecar close"), failure);
+    } finally {
+      pending.destroy();
+    }
   });
   await test("app transport separates credentials and refuses noncanonical and unmounted paths", async context => {
     const world = await fixture(context), handle = await world.start(), call = http(handle.address.port);

@@ -383,7 +383,9 @@ export async function startSidecar(
     closePromise ??= (async () => {
       const operatorClosed = async () => {
         await local.host?.pending();
-        await Promise.all([closeServers(server, webSocketServer, local.host?.second()), localSignIns?.close()]);
+        const results = await Promise.allSettled([closeServers(server, webSocketServer, local.host?.second()), localSignIns?.close()]);
+        const failure = results.find(result => result.status === "rejected");
+        if (failure !== undefined) throw failure.reason;
       };
       const results = await Promise.allSettled([appTls?.close(), operatorClosed()]);
       const errors = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
