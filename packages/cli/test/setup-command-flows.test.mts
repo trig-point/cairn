@@ -75,6 +75,29 @@ const OFFLINE = { docker: ABSENT_DOCKER, recordSetUp: () => Promise.resolve({ st
   resolveAgentCli: (command: string) => Promise.resolve({ found: false as const, command, absent: true as const, detail: "fixture CLI absent" }) };
 const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
 const elevatedUser = () => Promise.resolve({ exitCode: 0, stdout: "True", stderr: "" });
+
+await test("setup refuses a malformed kept manifest before asking or writing", async context => {
+  const home = await darwinPrivateTempDirectory(join(tmpdir(), "setup-kept-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const folder = join(home, ".kept-model-gateways");
+  await mkdir(folder, { mode: 0o700 });
+  const outside = "fixture outside kept folder";
+  await writeFile(join(home, "outside"), outside, { mode: 0o600 });
+  const manifest = JSON.stringify({ version: 1, kinds: ["gemini"],
+    files: [{ name: "../outside", sha256: createHash("sha256").update(outside).digest("hex") }],
+    containers: [{ name: "cliproxyapi", id: "a".repeat(64), imageId: `sha256:${"b".repeat(64)}`, image: "fixture-gemini",
+      running: true, restart: "always", volume: "cliproxyapi-data", ports: [8317], created: true }],
+    volumes: [{ name: "cliproxyapi-data", created: true }], receiptImages: [] });
+  await writeFile(join(folder, "kept.json"), manifest, { mode: 0o600 });
+  const environment = { HOME: home, XDG_STATE_HOME: join(home, "state"), XDG_CONFIG_HOME: join(home, "config") };
+  const lines: string[] = [];
+  const exitCode = await runSetupCommand([], { ...OFFLINE, environment, platform: "darwin", repositoryRoot: home, steps: [],
+    isTTY: true, prompt: () => assert.fail("unexpected question"), print: line => lines.push(line) });
+  assert.equal(exitCode, 1);
+  assert.deepEqual(lines, [`Nothing changed. ${folder} is damaged. Restore the kept folder, then retry.`]);
+  await assert.rejects(access(resolveSetupLockPath(environment)), { code: "ENOENT" });
+  assert.equal(await readFile(join(folder, "kept.json"), "utf8"), manifest);
+});
 const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/resources.json", import.meta.url), "utf8")) as {
   testInputs: { uplinkUrl: string; corpusRepository: string };
   zone: { name: string }; dns: { name: string }; policy: { include: { email: { email: string } }[] };
@@ -124,7 +147,7 @@ await test("setup refuses kept gateways before the first question, and writes no
   context.after(() => rm(root, { recursive: true, force: true }));
   const environment = { HOME: root, XDG_CONFIG_HOME: join(root, "config"), XDG_STATE_HOME: join(root, "state"),
     CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["codex"], gateway: false }) };
-  await mkdir(join(root, ".kept-model-gateways"));
+  await mkdir(join(root, ".kept-model-gateways"), { mode: 0o700 });
   const lines: string[] = [], questions: string[] = [];
   assert.equal(await runSetupCommand([], { docker: ABSENT_DOCKER, environment, platform: process.platform, windowsTokenRunner: standardUser, repositoryRoot: root, isTTY: true,
     print: (line: string) => lines.push(line), prompt: (question: string) => { questions.push(question); throw new Error("first question reached"); } }), 1, lines.join("\n"));
