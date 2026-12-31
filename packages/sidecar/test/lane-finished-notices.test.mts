@@ -1149,12 +1149,14 @@ void test("a reset baseline survives checkpoint reload and late listener subscri
 
 void test("a version one checkpoint keeps its counter in completion generation zero", (context) => {
   const checkpoint = checkpointAt(context);
-  using database = new DatabaseSync(checkpoint.path);
-  database.exec("CREATE TABLE machine (node_id TEXT PRIMARY KEY, mode TEXT NOT NULL, high_water INTEGER, last_seen_ms INTEGER NOT NULL);"
-    + "CREATE TABLE agent (node_id TEXT NOT NULL, agent_key TEXT NOT NULL, completion_seq INTEGER, state_change_seq INTEGER,"
-    + " saw_working INTEGER NOT NULL, PRIMARY KEY (node_id, agent_key)); PRAGMA user_version = 1;");
-  database.prepare("INSERT INTO machine VALUES (?, 'sequence', 5, ?)").run(LANE_NODE, START_MS);
-  database.prepare("INSERT INTO agent VALUES (?, ?, 5, 5, 0)").run(LANE_NODE, savedKey("session-lane", "terminal-lane"));
+  const database = new DatabaseSync(checkpoint.path);
+  try {
+    database.exec("CREATE TABLE machine (node_id TEXT PRIMARY KEY, mode TEXT NOT NULL, high_water INTEGER, last_seen_ms INTEGER NOT NULL);"
+      + "CREATE TABLE agent (node_id TEXT NOT NULL, agent_key TEXT NOT NULL, completion_seq INTEGER, state_change_seq INTEGER,"
+      + " saw_working INTEGER NOT NULL, PRIMARY KEY (node_id, agent_key)); PRAGMA user_version = 1;");
+    database.prepare("INSERT INTO machine VALUES (?, 'sequence', 5, ?)").run(LANE_NODE, START_MS);
+    database.prepare("INSERT INTO agent VALUES (?, ?, 5, 5, 0)").run(LANE_NODE, savedKey("session-lane", "terminal-lane"));
+  } finally { database.close(); }
   life(checkpoint, live => {
     const { turns } = watchTurns(live);
     live.list(turn(5)); live.list(turn(6));
