@@ -81,13 +81,13 @@ export function classifyAgyFooter(rows: readonly string[]): AgyFooter {
 const CLIP = /…|(?<![./])\.{3}(?=\s|$)/u;
 const DURATION = /^(?:\d+[dhms]\s*)*\d+[dhms] timer$/u;
 const DURATION_PREFIX = /^(?:\d+[dhms]\s*)*(?:\d+[dhms]?(?:\s+(?:t|ti|tim|time|timer)?)?)?$/u;
-
 function parseTaskRow(row: string): AgyTaskRow {
   const content = row.trim().replace(GEMINI_TASK_ROW, "");
   if (!content.endsWith(" running")) {
     return { kind: "unclear", reason: CLIP.test(content) ? "clipped-status" : "unrecognized-status" };
   }
   const label = content.slice(0, -" running".length);
+  if (/^cron\s*\([^)]*$/u.test(label)) return { kind: "unclear", reason: "clipped-passive-prefix" };
   const clipped = CLIP.exec(label);
   if (clipped !== null) {
     const prefix = label.slice(0, clipped.index).trimEnd();
@@ -102,9 +102,9 @@ function parseTaskRow(row: string): AgyTaskRow {
 function parseTaskStrip(taskRows: readonly string[], footerRows: readonly string[], hasStripRule: boolean, validBorders: boolean): AgyTaskStrip {
   const footer = footerRows.at(-1)?.trim() ?? "";
   const count = /(?:^| · )(\d+) task(?:s|\(s\))?(?: · |$)/u.exec(footer);
-  const footerClipped = /(?:…|(?<![./])\.{3}| · \d+ ta(?:s)?)$/u.test(footer);
+  const footerClipped = /(?:…|(?<![./])\.{3}| · \d+ ta(?:s(?:k(?:\((?:s)?)?)?)?)$/u.test(footer);
   const declaredCount = count === null ? undefined : Number(count[1]);
-  const invalid = !validBorders || (!footerClipped && taskRows.some(row => !GEMINI_TASK_ROW.test(row.trim())));
+  const invalid = !validBorders || (!hasStripRule && taskRows.length > 0) || (!footerClipped && taskRows.some(row => !GEMINI_TASK_ROW.test(row.trim())));
   const rows = footerClipped || invalid ? [] : taskRows.map(parseTaskRow);
   const status = invalid ? "invalid"
     : footerClipped || (declaredCount ?? (hasStripRule ? -1 : 0)) !== rows.length || rows.some(row => row.kind === "unclear") ? "unclear"
@@ -113,10 +113,10 @@ function parseTaskStrip(taskRows: readonly string[], footerRows: readonly string
 }
 
 const ANSI = String.fromCharCode(27);
+const TASK_BULLET = /^\s*●(?:\s|$)/u;
 const SGR = new RegExp(ANSI + "\\[([\\d;]*)m", "gu");
 const INDICATORS = [/^↑ (\d+) more lines?$/u, /^↓ (\d+) more lines?$/u];
 const EXTENDED_COLOR_CODES = [38, 48, 58];
-
 function mutedIndicator(raw: string, arrow: string): boolean {
   const painted = styledCharacters(raw)?.find(({ character }) => character === arrow);
   return painted?.dim === true || hasGrayForeground(raw.slice(0, raw.indexOf(arrow)));
@@ -195,10 +195,11 @@ function findAgyBox(lines: readonly string[]) {
     const stripRule = rules[lowerIndex + 1];
     const footerRows = lines.slice((stripRule ?? lower) + 1).filter(row => row.trim() !== "");
     const footer = classifyAgyFooter(footerRows);
-    if (footer.kind !== "slash-menu" && (hasMenu(lines.slice(lower + 1)) || footerRows.some(row => /^\s*[›❯>]/u.test(row))
+    if (footer.kind !== "slash-menu" && (hasMenu(footerRows.filter(row => !TASK_BULLET.test(row))) || footerRows.some(row => /^\s*[›❯>]/u.test(row))
       || footerRows.length > (stripRule === undefined ? 3 : 2))) return undefined;
-    const taskRows = lines.slice(lower + 1, stripRule ?? lower + 1).filter(row => row.trim() !== "");
-    if (taskRows.length > MAX_GEMINI_TASK_ROWS || taskRows.some(row => !/^\s*●(?:\s|$)/u.test(row))) return undefined;
+    const taskRows = stripRule === undefined ? footerRows.filter(row => TASK_BULLET.test(row))
+      : lines.slice(lower + 1, stripRule).filter(row => row.trim() !== "");
+    if (taskRows.length > MAX_GEMINI_TASK_ROWS || taskRows.some(row => !TASK_BULLET.test(row))) return undefined;
     return { upper, lower, stripRule, content, taskRows, footerRows, footer };
   }
   return undefined;
@@ -229,11 +230,12 @@ export function parseAgyScreen(screen: string): AgyScreen {
     return typed || draft.kind !== "plain" ? { kind: "draft", draft, ...box } : { kind: "empty", ...box };
   }
   const tail = lines.slice(-MAX_ACTIVE_LINES_WITHOUT_COMPOSER);
-  const firstMenu = tail.findIndex(row => hasMenu([row]));
-  if (raw.slice(-tail.length).slice(Math.max(0, firstMenu)).some(row => styledCharacters(row) === undefined)) {
+  const lastMenu = tail.findLastIndex(row => hasMenu([row]));
+  const activeStart = lastMenu < 0 ? 0 : tail.slice(0, lastMenu).findLastIndex(row => row.trim() === "") + 1;
+  if (raw.slice(-tail.length).slice(activeStart).some(row => styledCharacters(row) === undefined)) {
     return { kind: "unclear", reason: "malformed-ansi" };
   }
-  return firstMenu >= 0 ? { kind: "blocked", reason: "menu-or-approval" } : { kind: "unclear", reason: "no-composer" };
+  return lastMenu >= 0 ? { kind: "blocked", reason: "menu-or-approval" } : { kind: "unclear", reason: "no-composer" };
 }
 
 export type AgyDraftMismatchReason =

@@ -154,7 +154,6 @@ export function readClaudeStopScreen(screen: string): "approval" | "question" | 
   return turnWorking(lines, composer) ? "working" : "unclear";
 }
 
-/** Screen rows without styling, their leading spaces kept: agy's task strip is found by them. */
 function plainRows(screen: string): readonly string[] | undefined {
   const styled = screenLines(screen).map((line) => styledCharacters(line));
   if (styled.includes(undefined)) return undefined;
