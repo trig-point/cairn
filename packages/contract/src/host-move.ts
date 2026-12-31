@@ -109,7 +109,7 @@ export const gatewayStepResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.enum(["ready", "running", "done"]) }),
   z.strictObject({ status: z.literal("failed"), reason: reasonSchema }),
 ]);
-export const gatewayStepCallSchema = z.strictObject({ action: z.enum(["dispatch", "poll"]), request: gatewayStepRequestSchema });
+export const gatewayStepCallSchema = z.strictObject({ action: z.enum(["dispatch", "poll", "cancel"]), request: gatewayStepRequestSchema });
 export const gatewayStepGrantSchema = z.strictObject({ attempt: z.int().positive() });
 export type GatewayStepRequest = z.infer<typeof gatewayStepRequestSchema>;
 export type GatewayStepResult = z.infer<typeof gatewayStepResultSchema>;

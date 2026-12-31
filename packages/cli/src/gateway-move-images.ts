@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Readable } from "node:stream";
+import { preOpenImageItem, type PreOpenImageTransfer } from "@cairn/contract/host-move";
+import type { MovePlan } from "@cairn/contract/host-move-view";
+import type { createMoveReceiver, MoveTransferOptions } from "@cairn/host-service/move-transfer";
 import { CLIPROXY_CURL_IMAGE } from "@cairn/host-service/cliproxy-management";
 import { finishMuseImageStages, stageMuseHelperImage } from "./cliproxy-install.ts";
 import { CAIRN_CREATED_LABEL } from "./model-gateway-record.ts";
@@ -19,7 +22,7 @@ export function exportImage(adapter: ModelGatewayDockerAdapter, imageId: string,
 }
 
 /** The new machine's side. Returns the ID the image has here, which can differ from the old one. */
-async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, signal: AbortSignal | undefined, loaded: string[]): Promise<string> {
+async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, signal: AbortSignal | undefined, loaded: string[], approvedImageId?: string): Promise<string> {
   if (adapter.stream === undefined) throw new Error("This Docker connection cannot stream.");
   const loading = await adapter.stream(["image", "load"], input, signal);
   let text = "";
@@ -27,7 +30,12 @@ async function importImage(adapter: ModelGatewayDockerAdapter, input: Readable, 
   try { for await (const chunk of loading.output) text += String(chunk); }
   finally { loaded.push(...[...text.matchAll(/Loaded image(?: ID)?: (\S+)/gu)].map((match) => match[1]!)); }
   if (loaded[0] === undefined) throw new Error("Docker did not name the loaded image.");
-  return dockerText(adapter, ["image", "inspect", "--format", "{{.Id}}", loaded[0]], "read the loaded image", signal);
+  const readId = (reference: string) => dockerText(adapter, ["image", "inspect", "--format", "{{.Id}}", reference], "read the loaded image", signal);
+  if (approvedImageId === undefined) return readId(loaded[0]);
+  for (const reference of loaded) {
+    if (await readId(reference) !== approvedImageId) throw new Error("The loaded image does not match the planned image ID.");
+  }
+  return approvedImageId;
 }
 
 export type PrepareImagesInputs = Readonly<{
@@ -35,6 +43,7 @@ export type PrepareImagesInputs = Readonly<{
   adapter: ModelGatewayDockerAdapter;
   /** The old machine's image as a stream, over whatever way there is between the machines. */
   readImage: (imageId: string, signal?: AbortSignal) => Promise<Readable>;
+  approvedImageId?: string;
   signal?: AbortSignal;
   namePrefix?: string;
   clock?: GatewayMoveClock;
@@ -46,6 +55,33 @@ export type PreparedImages = Readonly<{
   /** Old image ID to the ID on the new machine, for streamed images. */
   images: ReadonlyMap<string, string>;
 }>;
+
+export function planCustomCodexImage(plan: MovePlan, source: GatewayMoveSource): MovePlan {
+  const custom = source.containers.find(container => container.kind === "codex" && "stream" in container.transfer);
+  if (plan.role !== "gateways" || custom === undefined) return plan;
+  return { ...plan, customCodexImage: custom.imageId };
+}
+
+export function stagePreOpenCodexImage(
+  options: MoveTransferOptions & { record: PreOpenImageTransfer; maxStagingBytes: number },
+  receiver: Awaited<ReturnType<typeof createMoveReceiver>>,
+  privateRoot: string,
+  inputs: Omit<PrepareImagesInputs, "readImage" | "approvedImageId" | "signal">,
+): Promise<PreparedImages> {
+  const { imageId } = options.record;
+  const container = inputs.source.containers.find(item => item.kind === "codex" && item.imageId === imageId && "stream" in item.transfer);
+  if (container === undefined) return Promise.reject(new Error("The approved custom Codex image is missing from the move source."));
+  return receiver.receive(options, [preOpenImageItem(options.record)], privateRoot, async ([item]) => {
+    const input = item!.open();
+    try {
+      return await prepareImages({ ...inputs, source: { ...inputs.source, containers: [container] },
+        approvedImageId: imageId, signal: options.signal, readImage: () => Promise.resolve(input) });
+    } finally {
+      input.destroy();
+      if (!input.closed) await new Promise<void>(resolve => { input.once("close", resolve); });
+    }
+  });
+}
 
 /** Brings every image to the new machine. Run it only after the checks passed. */
 export async function prepareImages(inputs: PrepareImagesInputs): Promise<PreparedImages> {
@@ -120,8 +156,11 @@ async function sendImage(inputs: PrepareImagesInputs, container: GatewayMoveCont
   let kept = false;
   let sent: Readable | undefined;
   try {
+    if (inputs.approvedImageId !== undefined && (container.kind !== "codex" || imageId !== inputs.approvedImageId)) {
+      throw new Error("Only the planned Codex image can be received before the move opens.");
+    }
     sent = await inputs.readImage(imageId, signal);
-    const id = await importImage(adapter, sent, signal, loaded);
+    const id = await importImage(adapter, sent, signal, loaded, inputs.approvedImageId);
     progress(`Starting ${plan.name}'s image once`);
     const problem = await tryImage(inputs, container, id, refusals);
     if (problem === undefined) {

@@ -3,7 +3,7 @@ import { MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols, type EndedMove, type MachineCredential } from "@cairn/contract/fleet";
-import { gatewayStepGrantSchema, permitsGatewayStep, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
+import { gatewayStepGrantSchema, permitsGatewayStep, type GatewayStepCall, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from "@cairn/contract/host-record";
 import { followEndedMove } from "@cairn/contract/program-run";
 import { describeLockRefusal, exchangeMoveRecord, protectInstallLock, readRunningInstall, resolveRoleMoveLockPath, tryTakeRunLock, withMoveRecordSave } from "@cairn/host-service";
@@ -83,7 +83,7 @@ type GatewayStepHandler = (request: GatewayStepRequest, signal: AbortSignal) => 
 const GATEWAY_STEP_LIMIT_MILLISECONDS = 30 * 60_000;
 
 function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined) {
-  let job: { request: GatewayStepRequest; result: GatewayStepResult } | undefined;
+  let job: { request: GatewayStepRequest; result: GatewayStepResult; stop: AbortController } | undefined;
   async function permitted(request: GatewayStepRequest): Promise<boolean> {
     return !lifetime.aborted && permitsGatewayStep(request, nodeId, await readRecordEntries(environment));
   }
@@ -94,31 +94,34 @@ function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, 
         const denied = (message: string): Answer => ({ question, entries: [...entries], stepResult: { status: "failed", reason: message } });
         if (stepCall === undefined || run === undefined) return denied("Gateway move steps are unavailable here.");
         const { request, action } = stepCall;
+        if (action === "cancel" && job !== undefined && isDeepStrictEqual(job.request, request)) {
+          return { question, entries: [...entries], stepResult: job.result.status === "running" && !job.stop.signal.aborted ? { status: "ready" } : job.result };
+        }
         if (!permitsGatewayStep(request, nodeId, entries)) return denied("The local move phase or participant differs.");
         if (job?.request.runStartedAt === request.runStartedAt && job.request.number === request.number
           && job.request.recordAt === request.recordAt && job.request.attempt >= request.attempt) {
           if (!isDeepStrictEqual(job.request, request)) return denied("This gateway step attempt was superseded.");
           return { question, entries: [...entries], stepResult: job.result };
         }
-        if (action === "poll") return denied("This gateway step attempt is unknown.");
+        if (action !== "dispatch") return denied("This gateway step attempt is unknown.");
         if (job?.result.status === "running") return denied("Another gateway step is still running.");
         return { question, entries: [...entries], stepResult: { status: "ready" } };
       } catch (error) {
         return { question, failed: reason(error) };
       }
     },
-    async start(request: GatewayStepRequest): Promise<void> {
+    async start({ action, request }: GatewayStepCall): Promise<void> {
+      if (action === "cancel") {
+        if (job !== undefined && isDeepStrictEqual(job.request, request)) job.stop.abort();
+        return;
+      }
       if (run === undefined || !await permitted(request) || job?.result.status === "running") return;
-      const current = { request, result: { status: "running" } as GatewayStepResult };
+      const current = { request, stop: new AbortController(), result: { status: "running" } as GatewayStepResult };
       job = current;
-      const signal = AbortSignal.any([lifetime, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
+      const signal = AbortSignal.any([lifetime, current.stop.signal, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
       const settle = (result: GatewayStepResult) => {
-        if (current.result.status === "running") current.result = result;
-        signal.removeEventListener("abort", stopped);
+        current.result = signal.aborted ? { status: "failed", reason: "The gateway step was stopped." } : result;
       };
-      const stopped = () => settle({ status: "failed", reason: "The gateway step was stopped." });
-      signal.addEventListener("abort", stopped, { once: true });
-      if (signal.aborted) { stopped(); return; }
       void Promise.resolve().then(() => {
         signal.throwIfAborted();
         return run(request, signal);
@@ -151,7 +154,7 @@ export function followMoveRecords(options: {
     while (!signal.aborted) {
       try {
         if (!await isParticipant() && controlConnected() && clock.now() >= until) return;
-        let ready: GatewayStepRequest | undefined;
+        let ready: GatewayStepCall | undefined;
         let granted: number | undefined;
         const confirmed = await exchangeMoveRecord(url, protocols, MAX_CLIENT_FRAME_BYTES, signal, async (message) => {
           const question = moveQuestionMessageSchema.parse(message);
@@ -159,7 +162,7 @@ export function followMoveRecords(options: {
           until = clock.now() + MOVE_ANSWER_WITHIN_MILLISECONDS;
           if (question.stepCall !== undefined) {
             const answer = await steps.answer(question);
-            if (answer.stepResult?.status === "ready") ready = question.stepCall.request;
+            if (answer.stepResult?.status === "ready") ready = question.stepCall;
             return answer;
           }
           const save = question.save;
@@ -169,7 +172,7 @@ export function followMoveRecords(options: {
           }
           return reporter.answer(question);
         }, reply => { granted = gatewayStepGrantSchema.parse(reply).attempt; });
-        if (confirmed && ready !== undefined && ready.attempt === granted) await steps.start(ready);
+        if (confirmed && ready !== undefined && ready.request.attempt === granted) await steps.start(ready);
         problem = undefined;
       } catch (error) {
         const line = reason(error);

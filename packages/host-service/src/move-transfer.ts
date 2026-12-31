@@ -194,6 +194,9 @@ export async function createMoveReceiver() {
     ): Promise<Result> {
       const { fingerprint, pipeKey, info } = moveSealInfo(options.record, names);
       if (receiver.fingerprint !== fingerprint) throw new Error("The receiver fingerprint does not match the open move.");
+      if (options.record.outcome === "pre-open" && options.maxStagingBytes === undefined) {
+        throw new Error("Pre-open image transfer needs a staging space limit.");
+      }
       if (used) throw new Error("The move receiver was already used.");
       used = true;
       const scratch = await openMoveStaging(privateRoot, options.maxStagingBytes);

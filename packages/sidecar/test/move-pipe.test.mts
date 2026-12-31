@@ -222,10 +222,12 @@ void test("only the approved image attempt can use the pipe before open", async 
     await assert.rejects(dial("old", key), MovePipeRefused);
     await writeHostMove({ plan: view.plan, seenAt: at }, environment);
 
-    const options = (machine: string) => ({ record: attempt, signal: context.signal, dial: (pipeKey: string) => dial(machine, pipeKey) });
+    const options = (machine: string) => ({ record: attempt, maxStagingBytes: 1024, signal: context.signal, dial: (pipeKey: string) => dial(machine, pipeKey) });
     const payload = Buffer.from("synthetic codex image");
     await assert.rejects(sendMoveItems(options("old"), [{ name: "gateway-pack", chunks: Readable.from([payload]) }]), /Only the approved image/u);
     const name = preOpenImageItem(attempt);
+    await assert.rejects(receiver.receive({ ...options("new"), maxStagingBytes: undefined }, [name],
+      dirname(resolveHostRecordPaths(environment).recordPath), () => assert.fail("Unbounded image was staged.")), /needs a staging space limit/u);
     const receiving = receiver.receive(options("new"), [name], dirname(resolveHostRecordPaths(environment).recordPath),
       ([item]) => buffer(item!.open()));
     const sending = sendMoveItems(options("old"), [{ name, chunks: Readable.from([payload]) }]);

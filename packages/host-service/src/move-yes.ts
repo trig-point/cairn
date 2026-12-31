@@ -1,8 +1,10 @@
+import type { RetryClock } from "@cairn/contract/connect-retry";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { MOVE_PLAN_VALID_MILLISECONDS, MOVE_PROGRAM_SEEN_EVERY_MILLISECONDS, movePlanDigest, readHostMove, readMoveYes, readSavedMoveView, removeHostMove, removeMoveView, removeMoveYes, saveMoveView, writeHostMove, type MoveYes } from "@cairn/contract/host-move";
 import type { MovePlan } from "@cairn/contract/host-move-view";
 import { isSameMove, readMoveRefusal, readRecordEntries } from "@cairn/contract/host-record";
 import { readProgramRun, ROLE_MOVE_RUN } from "@cairn/contract/program-run";
+import { askReceiverKey } from "./move-record-remote.ts";
 import type { MoveEntry, MovePreparationStep } from "./move-record.ts";
 import { readReportedMachines } from "./reported-machines.ts";
 
@@ -32,6 +34,7 @@ export type YesPort<Plan extends Readonly<{ madeAt: string }>, Yes extends Reado
   removeYes(): Promise<unknown>;
   removeViewOnRefusal?(): Promise<unknown>;
   saveAcceptedView?(plan: Plan, yes: Yes): Promise<void>;
+  needsAcceptedView?(plan: Plan): boolean;
   removeShown(): Promise<unknown>;
 }>;
 
@@ -94,7 +97,10 @@ export function waitForYesStep<Plan extends Readonly<{ madeAt: string }>, Yes ex
           const refused = await judge(shown, yes);
           await checkGoingBack?.();
           if (refused === undefined) {
-            try { await port.saveAcceptedView?.(shown.plan, yes); } catch (error) { report(`can't save move view: ${text(error)}`); }
+            try { await port.saveAcceptedView?.(shown.plan, yes); } catch (error) {
+              if (port.needsAcceptedView?.(shown.plan)) throw error;
+              report(`can't save move view: ${text(error)}`);
+            }
             isGiven = true;
             return;
           }
@@ -138,8 +144,8 @@ async function askMachines({ role, to }: Pick<MovePlan, "role" | "to">, statePat
  * The plan and the yes in the host's files, where the web app shows the one and saves the other. `statePath` is the fleet
  * state file, whose place the Cairn config can set.
  */
-export function hostYesPort({ statePath, draft, environment }: Readonly<{ statePath: string; environment: ConfigEnvironment;
-  draft(madeAt: string): Promise<Omit<MovePlan, "notReported">> }>): YesPort<MovePlan, MoveYes> {
+export function hostYesPort({ statePath, draft, environment, clock }: Readonly<{ statePath: string; environment: ConfigEnvironment;
+  draft(madeAt: string): Promise<Omit<MovePlan, "notReported">>; clock?: RetryClock }>): YesPort<MovePlan, MoveYes> {
   return {
     async draft(madeAt) {
       const plan = await draft(madeAt);
@@ -159,10 +165,13 @@ export function hostYesPort({ statePath, draft, environment }: Readonly<{ stateP
       const [saved, journal] = await Promise.all([readSavedMoveView(environment), readProgramRun(ROLE_MOVE_RUN, environment)]);
       if (saved !== undefined && journal.kind === "run" && saved.runId === journal.run.id) await removeMoveView(environment);
     },
+    needsAcceptedView: plan => plan.role === "gateways" && plan.customCodexImage !== undefined,
     async saveAcceptedView(plan, yes) {
       const journal = await readProgramRun(ROLE_MOVE_RUN, environment);
       if (journal.kind !== "run" || journal.run.end !== null || !journal.run.id.startsWith(`${plan.role}-`)) throw new Error("The move journal cannot identify this yes.");
-      await saveMoveView({ plan, at: yes.at, runId: journal.run.id, accepted: true }, environment);
+      const imageReceiverKey = plan.role === "gateways" && plan.customCodexImage !== undefined
+        ? await askReceiverKey(plan.to.nodeId, environment, clock) : undefined;
+      await saveMoveView({ plan, at: yes.at, runId: journal.run.id, accepted: true, imageReceiverKey }, environment);
     },
     removeShown: () => removeHostMove(environment),
   };
