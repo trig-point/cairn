@@ -319,7 +319,9 @@ Tasks 19.2 to 19.8 move the review judge from Gemini to the Claude and Codex sub
 
 ## 23. Models for reviews, approach checks and crucibles are chosen in Settings
 
-- [ ] 23.1 Models for reviews, approach checks and crucibles, 1 of 3: the host stores which models take part, at which effort (CAI-7919)
+- [ ] 23.1 Models for reviews, approach checks and crucibles, 1a of 3: contract, seat identity, companyOf, defaults, host-state list and wire protocol (CAI-7919)
+- [ ] 23.4 Models for reviews, approach checks and crucibles, 1b of 3: sidecar store, offered-model checks, HTTP routes, socket handler and connector (CAI-8092)
+- [ ] 23.5 Models for reviews, approach checks and crucibles, 1c of 3: MCP read/write tools and architecture model (CAI-8093)
 - [ ] 23.2 Models for reviews, approach checks and crucibles, 2 of 3: they are chosen on the Models page in Settings, beside the lines for new lanes (CAI-7920)
 - [ ] 23.3 Models for reviews, approach checks and crucibles, 3 of 3: the review service and both checks use what is set in Settings (CAI-7921)
 
@@ -530,9 +532,11 @@ Each section is named by what is there when it is finished, and each row stands 
     {"task": "22.1", "ticket": "CAI-6171", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.2", "ticket": "CAI-6239", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
     {"task": "22.3", "ticket": "CAI-6246", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none"},
-    {"task": "23.1", "ticket": "CAI-7919", "noPr": null, "dependsOn": [], "waitsFor": "The director writes that the model-choice work starts after the design check.", "complexity": "judgment", "gate": "none"},
-    {"task": "23.2", "ticket": "CAI-7920", "noPr": null, "dependsOn": ["23.1"], "complexity": "standard", "gate": "none"},
-    {"task": "23.3", "ticket": "CAI-7921", "noPr": null, "dependsOn": ["23.1"], "complexity": "judgment", "gate": "none"}
+    {"task": "23.1", "ticket": "CAI-7919", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none"},
+    {"task": "23.4", "ticket": "CAI-8092", "noPr": null, "dependsOn": ["23.1"], "complexity": "standard", "gate": "none"},
+    {"task": "23.5", "ticket": "CAI-8093", "noPr": null, "dependsOn": ["23.4"], "complexity": "standard", "gate": "none"},
+    {"task": "23.2", "ticket": "CAI-7920", "noPr": null, "dependsOn": ["23.5"], "complexity": "standard", "gate": "none"},
+    {"task": "23.3", "ticket": "CAI-7921", "noPr": null, "dependsOn": ["23.5"], "complexity": "judgment", "gate": "none"}
   ]
 }
 ```

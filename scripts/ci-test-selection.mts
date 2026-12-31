@@ -7,10 +7,10 @@ import { isMainModule } from "./main-module.mts";
 import { SHARDED_MARKER } from "./ci-test-shard.mts";
 import { ciTestBudget } from "./run-package-tests.mts";
 
-/** The legs of build-test-cli and build-test-rest; ci.yml's matrices must list the same two. */
+/** The parts shared by build-test-cli, build-test-sidecar and build-test-rest. */
 export const REST_PARTS = ["test", "typecheck"] as const;
 type Part = (typeof REST_PARTS)[number];
-/** How many runners share the test files of each of those two jobs; ci.yml's matrices must match. */
+/** The number of test shards for build-test-cli, build-test-sidecar and build-test-rest. */
 export const REST_TEST_SHARDS = 2;
 type TurboRun = { arguments_: string[]; env: Record<string, string> };
 

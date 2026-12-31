@@ -88,6 +88,10 @@
       "types": "./dist/protocol.d.ts",
       "import": "./dist/protocol.js"
     },
+    "./gateway-move-state": {
+      "types": "./dist/gateway-move-state.d.ts",
+      "import": "./dist/gateway-move-state.js"
+    },
     "./program-run": {
       "types": "./dist/program-run.d.ts",
       "import": "./dist/program-run.js"

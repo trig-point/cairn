@@ -1,10 +1,12 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { posix } from "node:path";
-import { APP_SURFACE_HTTP_ERRORS } from "@cairn/contract/app-surface";
+import { APP_SURFACE_CONTRACT_VERSION, APP_SURFACE_HTTP_ERRORS } from "@cairn/contract/app-surface";
 import type { AccessAssertionVerifier } from "../access/index.ts";
 import { replySettings } from "../settings-http.ts";
 import { carriesSecret } from "./auth.ts";
 export const APP_PATH = "/api/app";
+export const conversationPath = `${APP_PATH}/v${APP_SURFACE_CONTRACT_VERSION}/conversations`;
+export const isConversationPath = (path: string) => path === conversationPath || path.startsWith(conversationPath + "/");
 export const APP_SETTINGS_PATH = "/api/settings/app-surface";
 export const appHeaders = { "content-security-policy": "frame-ancestors 'none'", "cache-control": "no-store", "x-content-type-options": "nosniff" };
 const protectedPath = /^\/(?:api\/(?:app|settings)(?:\/|$)|ws(?:\/|$))/iu;
@@ -33,7 +35,9 @@ export function appReply(response: ServerResponse, status: number, body: object)
 export const appError = (response: ServerResponse, code: keyof typeof APP_SURFACE_HTTP_ERRORS) =>
   appReply(response, APP_SURFACE_HTTP_ERRORS[code], { error: { code, message: code.replaceAll("_", " ") } });
 export type AppRequestTarget = NonNullable<ReturnType<typeof parseRequestTarget>>;
+export type AppRequestHandler = (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget) => void;
 export type MountAppSurface = (appAccess: AccessAssertionVerifier | undefined, operator: AccessAssertionVerifier | undefined, origins: readonly string[]) => {
-  app(request: IncomingMessage, response: ServerResponse, target: AppRequestTarget): void;
+  app: AppRequestHandler;
+  appTls: AppRequestHandler;
   settings(request: IncomingMessage, response: ServerResponse, path: string): void;
 };

@@ -1,0 +1,272 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { Readable } from "node:stream";
+import test from "node:test";
+import { resolveConfigFilePath } from "@cairn/contract/config";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { recordMoveOutcome, recordOpenMove, type HostRecordEntry } from "@cairn/contract/host-record";
+import { ROLE_MOVE_RUN, type ProgramRun } from "@cairn/contract/program-run";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { tryTakeRunLock } from "@cairn/host-service";
+import { gatewayMoveDockerSteps } from "../src/gateway-move-docker-steps.ts";
+import { planContainers } from "../src/gateway-move-plan.ts";
+import { PrivateEnvironment, type GatewayMoveSource } from "../src/gateway-move-source.ts";
+import { readGatewayMoveState, saveGatewayMoveState } from "../src/gateway-move-state.ts";
+import { writeInstallRecord } from "../src/host-install-record.ts";
+import type { InstallRecord } from "../src/install-shared-types.ts";
+import { fakeContainerId, fakeDocker, MOVED_HOST } from "./support/uninstall-fixture.mts";
+
+const empty: InstallRecord = { version: 1, services: {}, pendingRestarts: [], tunnelDigest: null };
+
+void test("gateway steps repair a held source and remove it on its original Docker after the host changes roles", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "gateway-docker-steps-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const paths = resolveHostInstallPaths(environment, "old");
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true, mode: 0o700 });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId: "old" } }), { mode: 0o600 });
+  const move = { role: "gateways", machine: "new", previousMachine: "old", by: "operator", how: "terminal" } as const;
+  const operations = nodeConfigWriteOperations;
+  let entry = await recordOpenMove(move, environment, operations);
+  const containers = new Map([["codex-lb-moving", "image"]]);
+  const id = fakeContainerId("codex-lb-moving");
+  const base = fakeDocker(containers, new Set(), new Set());
+  let running = true;
+  let restart = "no";
+  let rejectRename = false;
+  let startedAt = "original";
+  const adapter = { ...base, run: (args: readonly string[]) => {
+    if (args[1] === "ls") {
+      const filter = args[args.indexOf("--filter") + 1];
+      const names = [...containers.keys()].filter(name => !filter?.startsWith("name=") || filter === `name=^/${name}$`);
+      return Promise.resolve({ exitCode: 0, stdout: names.join("\n") });
+    }
+    if (args[1] === "inspect" && containers.size > 0) return Promise.resolve({ exitCode: 0,
+      stdout: args[3]?.includes("StartedAt") ? `0|${startedAt}` : `${id}|/${[...containers.keys()][0]}|${restart}|${running ? "running" : "exited"}|0|false|codex-lb-data` });
+    if (args[1] === "rename") {
+      if (rejectRename) return Promise.resolve({ exitCode: 1, stdout: "" });
+      containers.clear();
+      containers.set(args[3]!, "image");
+    }
+    if (args[1] === "rename" || args[1] === "update" || args[1] === "start") return Promise.resolve({ exitCode: 0, stdout: "" });
+    return base.run(args);
+  } };
+  const held = { id, name: "codex-lb", volume: "codex-lb-data", restart: "always", created: true, startedAt: "original",
+    server: { kind: "codex" as const, port: 2455 } };
+  const resources = [{ kind: "container", name: held.name, volume: held.volume, image: "codex-lb:1", created: true, containerId: id, ports: [2455] }] as const;
+  const local = () => ({ environment, operations, move: { role: "gateways" as const, number: entry.number, recordAt: entry.at, dockerHost: MOVED_HOST } });
+  const printed: string[] = [];
+  const steps = (hostEntry?: HostRecordEntry) => gatewayMoveDockerSteps({ environment, entry, dockerHost: MOVED_HOST, operations,
+    print: line => { printed.push(line); },
+    ...hostEntry === undefined ? {} : { readHostStarted: () => Promise.resolve(hostEntry) },
+    probe: () => Promise.resolve(true), dockerAt: (host) => { assert.equal(host, MOVED_HOST); return adapter; } });
+  await writeInstallRecord(paths.recordPath, { ...empty, modelGateway: { resources, publicCaPath: join(root, "ca.pem") } });
+  await saveGatewayMoveState(local(), { held: [held] });
+  assert.equal(await steps().isOldRunning(), false);
+  await assert.rejects(steps().removeSource(), /durably started/u);
+  await recordMoveOutcome(entry, "went-back", environment, operations);
+  const lock = await tryTakeRunLock(paths.lockPath);
+  assert.equal(lock.kind, "held");
+  try {
+    rejectRename = true;
+    await assert.rejects(steps().releaseSourceUnderRestartLocks(), /could not rename/u);
+    assert.deepEqual((await readGatewayMoveState(local()))?.held, [held]);
+    rejectRename = false;
+    await steps().releaseSourceUnderRestartLocks();
+  } finally { lock.lock.release(); }
+  assert.deepEqual([...containers.keys()], ["codex-lb"]);
+  assert.equal(await readGatewayMoveState(local()), undefined);
+
+  entry = await recordOpenMove(move, environment, operations);
+  running = false;
+  containers.clear();
+  containers.set("codex-lb-moving", "image");
+  await saveGatewayMoveState(local(), { held: [held] });
+  const hostEntry = { ...entry, outcome: "started" } as const;
+  const priorResources = [{ dockerHost: MOVED_HOST, resources }];
+  const update = { step: "stopping", oldId: id, oldImage: "old:1", oldDigest: "old@sha256:1",
+    newImage: "new:1", newDigest: "new@sha256:1", accounts: [], keyRequired: true } as const;
+  const gateway = { resources, publicCaPath: join(root, "ca.pem") };
+  await writeInstallRecord(paths.recordPath, { ...empty, movedGateways: priorResources, modelGateway: { ...gateway, move: update } });
+  await assert.rejects(steps(hostEntry).removeSource(), /TeamClaude update is not finished/u);
+  await writeInstallRecord(paths.recordPath, { ...empty, modelGateway: gateway });
+  assert.equal(await steps(hostEntry).readSourceRemoval(), undefined);
+  assert.deepEqual(await steps(hostEntry).removeSource(), { left: [] });
+  assert.deepEqual(await steps(hostEntry).readSourceRemoval(), { kind: "removed", entry: hostEntry });
+  containers.set("codex-lb-moving", "image");
+  await writeInstallRecord(paths.recordPath, { ...empty, movedGateways: [{ dockerHost: MOVED_HOST, resources }] });
+  await recordMoveOutcome(entry, "started", environment, operations);
+  const busy = await tryTakeRunLock(paths.lockPath);
+  assert.equal(busy.kind, "held");
+  try { await assert.rejects(steps().removeSource(), /busy/u); } finally { busy.lock.release(); }
+  assert.deepEqual(await steps().removeSource(), { left: [] });
+  assert.equal(containers.size, 0);
+  await recordMoveOutcome(entry, "done", environment, operations);
+  containers.set("codex-lb-moving", "image");
+  await assert.rejects(steps().clearCompleted("old"), /still need removal/u);
+  await saveGatewayMoveState(local(), { held: [{ ...held, created: false }] });
+  running = true;
+  await assert.rejects(steps().clearCompleted("old"), /has run since the stop/u);
+  running = false;
+  restart = "always";
+  await assert.rejects(steps().clearCompleted("old"), /no longer has restart disabled/u);
+  restart = "no";
+  await assert.rejects(steps().clearCompleted("old", [held.name]), /still need removal/u);
+  assert.ok(await readGatewayMoveState(local()));
+  await steps().clearCompleted("old");
+  assert.ok(printed.some(line => line.includes("codex-lb-moving") && /rename.*codex-lb.*restart.*always/iu.test(line)));
+  assert.equal(containers.size, 1);
+  assert.equal(await readGatewayMoveState(local()), undefined);
+
+  entry = await recordOpenMove({ ...move, machine: "old", previousMachine: "new" }, environment, operations);
+  await recordMoveOutcome(entry, "started", environment, operations);
+  await recordMoveOutcome(entry, "done", environment, operations);
+  entry = await recordOpenMove(move, environment, operations);
+  await writeInstallRecord(paths.recordPath, { ...empty, modelGateway: { resources, publicCaPath: join(root, "ca.pem") } });
+  containers.clear();
+  containers.set("codex-lb", "image");
+  startedAt = "initial-down";
+  await steps().holdSource();
+  const saved = await readGatewayMoveState(local());
+  assert.deepEqual(saved?.held?.[0]?.wasDown, { exitCode: 0, startedAt: "initial-down" });
+  startedAt = "next-down";
+  await steps().holdSource();
+  assert.deepEqual((await readGatewayMoveState(local()))?.held?.[0], { ...saved?.held?.[0], startedAt: "next-down" });
+  await recordMoveOutcome(entry, "went-back", environment, operations);
+  containers.clear();
+  await steps().releaseSourceUnderRestartLocks();
+  assert.ok(printed.includes("codex-lb is gone."));
+  assert.equal(await readGatewayMoveState(local()), undefined);
+});
+
+void test("destination mutation waits for the exact durable start and a source removal receipt", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "gateway-docker-start-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { mode: 0o700, recursive: true });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId: "new" } }), { mode: 0o600 });
+  const operations = nodeConfigWriteOperations;
+  const entry = await recordOpenMove({ role: "gateways", machine: "new", previousMachine: "old", by: "operator", how: "terminal" }, environment, operations);
+  type Disposition = Awaited<ReturnType<NonNullable<Parameters<typeof gatewayMoveDockerSteps>[0]["readSourceDisposition"]>>>;
+  let source: Disposition;
+  const steps = (writes = operations) => gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations: writes,
+    print: () => undefined, readSourceDisposition: () => Promise.resolve(source), dockerAt: () => fakeDocker(new Map(), new Set(), new Set()) });
+  const proof = { kind: "removed", entry: { ...entry, outcome: "started" } } as const;
+  let starts = 0;
+  const start = () => Promise.resolve(++starts);
+  await assert.rejects(steps().startDestination(start), /does not permit/u);
+  await recordMoveOutcome(entry, "started", environment, operations);
+  await assert.rejects(steps().startDestination(start), /neither been verified/u);
+  source = { ...proof, entry };
+  await assert.rejects(steps().startDestination(start), /neither been verified/u);
+  source = { ...proof, entry: { ...proof.entry, number: entry.number + 1 } };
+  await assert.rejects(steps().startDestination(start), /neither been verified/u);
+  source = proof;
+  await assert.rejects(steps({ ...operations, flushFolder: () => Promise.reject(new Error("flush failed")) }).startDestination(start), /may not survive/u);
+  assert.equal(starts, 0);
+  assert.equal(await steps().startDestination(start), 1);
+  const journal: ProgramRun = { version: 1, run: ROLE_MOVE_RUN, id: `gateways-${entry.number}`, recordAt: entry.at, startedAt: entry.at,
+    direction: "forward", reason: null, end: null, steps: [{ name: "started", state: "finished", at: entry.at, reason: null }] };
+  source = { kind: "owed", entry: proof.entry, journal };
+  await assert.rejects(steps().startDestination(start), /neither been verified/u);
+  const debt = { ...journal, summary: { oldCopyKept: true } };
+  source = { ...source, journal: debt };
+  await assert.rejects(steps().startDestination(start), /neither been verified/u);
+  const hold = { name: "hold-source", at: entry.at, reason: null } as const;
+  source = { ...source, journal: { ...debt, steps: [{ ...hold, state: "begun" }, ...journal.steps] } };
+  await assert.rejects(steps().startDestination(start), /neither been verified/u);
+  source = { ...source, journal: { ...debt, steps: [{ ...hold, state: "finished" }, ...journal.steps] } };
+  assert.equal(await steps().startDestination(start), 2);
+});
+
+void test("destination journals unpack and stages only owned completed volumes before undo", async (context) => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "gateway-docker-stage-")));
+  context.after(() => rm(root, { recursive: true, force: true }));
+  const environment = { HOME: root };
+  const config = resolveConfigFilePath(environment);
+  await mkdir(dirname(config), { recursive: true, mode: 0o700 });
+  await writeFile(config, JSON.stringify({ daemon: { nodeId: "new" } }), { mode: 0o600 });
+  const operations = nodeConfigWriteOperations;
+  const move = { role: "gateways", machine: "new", previousMachine: "old", by: "operator", how: "terminal" } as const;
+  const entry = await recordOpenMove(move, environment, operations);
+  const local = { environment, operations, move: { role: "gateways", dockerHost: null, number: entry.number, recordAt: entry.at } } as const;
+  const name = "codex-lb";
+  const volume = "codex-lb-data";
+  const id = fakeContainerId(name);
+  const sourceId = fakeContainerId("old-codex");
+  const source: GatewayMoveSource = { engineId: "old", refusals: [], containers: [{
+    kind: "codex", id: sourceId, image: "image:1", imageId: `sha256:${sourceId}`, architecture: "arm64", transfer: { pull: "image:1" },
+    imageBytes: 1, volumeBytes: 1, environment: new PrivateEnvironment(new Map()), ports: [], restartPolicy: "always", createdByCairn: true,
+    plan: { kind: "codex-lb", name, image: "image:1", volume, mountPath: "/data", ports: [], command: [], restartPolicy: "always" },
+  }] };
+  const containers = new Map<string, string>();
+  const volumes = new Set([volume]);
+  const base = fakeDocker(containers, volumes, new Set());
+  let label = "foreign";
+  let rejectRemove = false;
+  const adapter: typeof base = { ...base, run: async (args, _mode, signal) => {
+    if (args[0] === "create") {
+      assert.ok(signal, "staging supplies a Docker deadline");
+      assert.equal(args[args.indexOf("--restart") + 1], "no");
+      assert.deepEqual((await readGatewayMoveState(local))?.containers, [{ name, sourceId }]);
+      containers.set(name, "image:1");
+      return { exitCode: 0, stdout: id };
+    }
+    if (args[1] === "inspect" && args[0] === "volume") return { exitCode: 0, stdout: label };
+    if (args[1] === "inspect" && args[0] === "container") {
+      return containers.has(name) ? { exitCode: 0, stdout: `${sourceId}|${id}|created|no` }
+        : { exitCode: 1, stdout: "", stderr: "No such container" };
+    }
+    if (args[0] === "rm") {
+      if (rejectRemove) return { exitCode: 1, stdout: "" };
+      assert.equal(args.at(-1), id);
+      return base.run(["container", "rm", id]);
+    }
+    return base.run(args);
+  } };
+  const progress: string[] = [];
+  const steps = gatewayMoveDockerSteps({ environment, entry, dockerHost: null, operations, print: () => undefined, dockerAt: () => adapter,
+    progress: { isTerminal: false, write: line => { progress.push(line); } } });
+  const inputs = { source, input: Readable.from([]), images: new Map<string, string>(), stateDirectory: root, connectorStateRoot: root,
+    platform: process.platform, signal: new AbortController().signal };
+  const made = { files: [], volumes: [{ name: volume, containerId: sourceId }] };
+  await steps.unpack(inputs, async ({ save }) => {
+    await assert.rejects(steps.undoDestination(), /busy/u);
+    await save(made);
+    assert.deepEqual((await readGatewayMoveState(local))?.unpacked, made);
+  });
+  const plans = planContainers(source);
+  await assert.rejects(steps.stage(plans), /durable destination unpack is incomplete/u);
+  await steps.unpack(inputs, async ({ leftovers, save }) => {
+    assert.deepEqual(leftovers, made);
+    await save({ ...made, complete: true });
+  });
+  await assert.rejects(steps.stage(plans), /not owned/u);
+  label = sourceId;
+  assert.deepEqual(await steps.stage(plans), [{ name, sourceId, createdId: id }]);
+  await recordMoveOutcome(entry, "went-back", environment, operations);
+  rejectRemove = true;
+  const staged = await readGatewayMoveState(local);
+  await assert.rejects(steps.undoDestination(), /Could not remove container/u);
+  assert.deepEqual(await readGatewayMoveState(local), staged);
+  rejectRemove = false;
+  await steps.undoDestination();
+  assert.deepEqual([containers.size, volumes.size, await readGatewayMoveState(local)], [0, 0, undefined]);
+  assert.match(progress.join(""), /staging gateway containers.*\(0s\)/u);
+  assert.match(progress.join(""), /undoing destination gateway changes.*\(0s\)/u);
+
+  const next = await recordOpenMove({ ...move, number: entry.number + 1 }, environment, operations);
+  const completed = { ...local, move: { ...local.move, number: next.number, recordAt: next.at } };
+  await saveGatewayMoveState(completed, { unpacked: { ...made, complete: true } });
+  const nextSteps = gatewayMoveDockerSteps({ environment, entry: next, dockerHost: null, operations,
+    print: () => undefined, dockerAt: () => assert.fail("clearing destination state must not use Docker") });
+  await assert.rejects(nextSteps.clearCompleted("new"), /does not permit/u);
+  await recordMoveOutcome(next, "started", environment, operations);
+  await recordMoveOutcome(next, "done", environment, operations);
+  await nextSteps.clearCompleted("new");
+  assert.equal(await readGatewayMoveState(completed), undefined);
+});

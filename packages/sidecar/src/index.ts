@@ -73,3 +73,4 @@ export { upgradeLaneAttempts } from "./spawn/reservations.ts";
 export { TrackedWorkStore, trackedWorkHoldPath, trackedWorkStorePath } from "./tracked-work-store.ts";
 
 export { openPersonCheckStore, personCheckLatchNameForScope } from "./person-check-store.ts";
+export { rehearsesStore } from "./rehearsal.ts";

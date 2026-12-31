@@ -6,6 +6,7 @@ import { buffer } from "node:stream/consumers";
 import { inspect } from "node:util";
 import test from "node:test";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
+import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { checkNewMachine, summarizeGatewayMove, type CheckNewMachineInputs, type GatewayMoveClock } from "../src/gateway-move-check.ts";
 import { exportImage, prepareImages } from "../src/gateway-move-images.ts";
 import { planContainers } from "../src/gateway-move-plan.ts";
@@ -164,13 +165,13 @@ void test("the new machine is checked", async (t) => {
     assert.ok(result.asked.some((line) => line.startsWith("rm --force cairn-move-probe-")));
   });
   await t.test("leftovers of an earlier move", async () => {
-    const result = await check({ answers: [[/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: ID }], [/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect/u, { stdout: ID }]] });
+    const result = await check({ answers: [[/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: `${ID}|${ID}|created|no` }], [/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect/u, { stdout: ID }]] });
     assert.deepEqual([codes(result), result.leftovers], [[], [{ kind: "container", name: "codex-lb" }, { kind: "volume", name: "codex-lb-data" }]]);
   });
   const refused: readonly (readonly [string, Parameters<typeof check>[0]])[] = [
     ["same-engine", { answers: [[/^info/u, { stdout: "old-engine" }]] }],
     ["docker-unreachable", { answers: [[/^info/u, { exitCode: 1 }]] }],
-    ["container-taken", { answers: [[/^container ls/u, { stdout: "running" }], [/^container inspect/u, { stdout: ID }]] }],
+    ["container-taken", { answers: [[/^container ls/u, { stdout: "running" }], [/^container inspect/u, { stdout: `${ID}|${ID}|created|no` }]] }],
     // A TeamClaude that `model-gateway update` made and someone stopped carries the label with another ID.
     ["container-taken", { answers: [[/^container ls/u, { stdout: "exited" }], [/^container inspect/u, { stdout: "d".repeat(64) }]] }],
     ["volume-taken", { answers: [[/^volume ls/u, { stdout: "codex-lb-data" }], [/^volume inspect/u, { stdout: "" }]] }],
@@ -300,6 +301,31 @@ void test("images reach the new machine", async (t) => {
 
 const broken = () => Promise.reject(new Error("Local tool hang ceiling reached"));
 
+void test("optional Muse image failure warns without delaying or refusing the move", async () => {
+  const pulled = Promise.withResolvers<Answer>();
+  const warning = Promise.withResolvers<string>();
+  const image = MODEL_GATEWAY_IMAGES.gemini.repoDigest;
+  const { adapter, asked } = docker([
+    [/^image inspect .* node@/u, { exitCode: 1 }],
+    [/^pull node@/u, () => pulled.promise],
+    [/^image inspect .*Architecture/u, { stdout: "arm64" }],
+    [/^info/u, { stdout: "aarch64" }],
+  ]);
+  const prepared = Promise.withResolvers<void>();
+  const move = prepareImages({ source: source(8317, { kind: "gemini", transfer: { pull: image }, image }),
+    adapter, readImage: () => assert.fail("nothing is sent"),
+    progress: line => {
+      if (line.startsWith("Muse usage helper")) warning.resolve(line);
+      if (line === "Pulling codex-lb's image") prepared.resolve();
+    } });
+  await prepared.promise;
+  pulled.resolve({ exitCode: 1, stderr: "private Docker error" });
+  const result = await move;
+  assert.deepEqual(result.refusals, []);
+  assert.ok(asked.includes(`pull ${CLIPROXY_MUSE_IMAGE}`));
+  assert.equal(await warning.promise, "Muse usage helper image is unavailable. Retry: cairn model-gateway login");
+});
+
 void test("a failed Docker call is a refusal that keeps what was already found", async (t) => {
   await t.test("reading the old machine", async () => {
     const { adapter } = docker([[/^info/u, broken]]);
@@ -308,7 +334,7 @@ void test("a failed Docker call is a refusal that keeps what was already found",
     assert.deepEqual(codes(result), ["removal-unfinished", "docker-failed"]);
   });
   await t.test("checking the new machine", async () => {
-    const { adapter } = docker([[/^info/u, { stdout: "new-engine" }], [/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: ID }], [/^volume ls/u, broken]]);
+    const { adapter } = docker([[/^info/u, { stdout: "new-engine" }], [/^container ls/u, { stdout: "created" }], [/^container inspect/u, { stdout: `${ID}|${ID}|created|no` }], [/^volume ls/u, broken]]);
     const result = await checkNewMachine({ source: source(2455), adapter, portProblem: () => Promise.resolve(undefined), platform: "linux" });
     assert.deepEqual([codes(result), result.leftovers], [["docker-failed"], [{ kind: "container", name: "codex-lb" }]]);
   });

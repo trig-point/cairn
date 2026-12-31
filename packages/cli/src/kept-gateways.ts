@@ -1,10 +1,11 @@
 /** The model gateways an uninstall leaves running: what stays, and the folder that records it for a later install. */
 import { createHash } from "node:crypto";
-import { chmod, lstat, mkdir, readFile } from "node:fs/promises";
+import { constants, type BigIntStats } from "node:fs";
+import { chmod, lstat, mkdir, open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/fleet";
 import { ConfigPublicationError, nodeConfigWriteOperations, readConfigFileSnapshot, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
-import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
+import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS, type CairnConfigInput, type ModelBalancerId } from "@cairn/contract/config";
 import type { ReceiptEntry } from "@cairn/contract/install-receipt";
 import { createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, securePrivateDirectory } from "@cairn/host-service";
 import { gatewayMoveSourceFiles } from "./gateway-move-items.ts";
@@ -12,7 +13,7 @@ import { CODEX_LB_VOLUME } from "./codex-lb-logins.ts";
 import { needFinished } from "./gateway-role-files.ts";
 import { configuredLocalGateway } from "./gateway-docker-endpoint.ts";
 import { dockerAvailable, volumeLabelState } from "./model-gateway-install.ts";
-import type { ModelGatewayContainerRecord, ModelGatewayInstallRecord, ModelGatewayResourceRecord } from "./model-gateway-record.ts";
+import { validGatewayResources, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
 import { readOptionalText } from "./optional-text.ts";
@@ -20,25 +21,17 @@ import { entryAt } from "./uninstall-files.ts";
 import { quoted, removalCommand } from "./uninstall-state.ts";
 import { findRecordedContainer } from "./uninstall-docker.ts";
 import { keptWslDockerCommand, keptWslRemoval, keepWslHolder, validKeptWslTask, type KeptWslRuntime, type KeptWslTask } from "./uninstall-wsl-holder.ts";
+import { inspectKeptGatewayObjects, validKeptImageId, type KeptContainer, type KeptManifest } from "./kept-gateway-inspection.ts";
 
 // Stays through the product's rename: a fresh install under other names finds it.
 const KEPT_GATEWAYS_FOLDER = ".kept-model-gateways";
 const MANIFEST = "kept.json";
 const REMOVE_NOTES = "remove.txt";
 const CA_FILE = "teamclaude-ca.pem";
+export const KEPT_FILES = { keys: "keys.json", codexLogins: "codex-lb-logins.json", codexOperator: "codex-lb-operator.json", codexGuest: "codex-lb-guest.json", ca: CA_FILE } as const;
 const VERSION = 1;
 export const KEEP_OPTION = "--keep-gateways";
 const COMMAND = "cairn uninstall";
-
-type KeptContainer = Readonly<{ name: string; id: string; image: string; imageId: string; volume: string; ports: readonly number[]; created: boolean; running: boolean; restart: string }>;
-type KeptManifest = Readonly<{
-  version: number; nodeId?: string; dockerHost?: string; kinds: readonly ModelBalancerId[];
-  codexOnboarding?: ModelGatewayInstallRecord["codexOnboarding"]; codexGatewayImage?: string;
-  containers: readonly KeptContainer[]; volumes: readonly Readonly<{ name: string; created: boolean }>[];
-  receiptImages: readonly Readonly<{ name: string; id?: string; ownership: string; removable?: boolean }>[];
-  files: readonly Readonly<{ name: string; sha256: string }>[];
-  wslHolder?: KeptWslTask;
-}>;
 
 export type Keeping = Readonly<{
   folder: string;
@@ -224,9 +217,8 @@ async function keptSources(inputs: KeepInputs, gateway: ModelGatewayInstallRecor
   const has = (name: string) => gateway.resources.some((resource) => resource.kind === "container" && resource.name === name);
   const moving = gatewayMoveSourceFiles({ stateDirectory: inputs.cairnState, connectorStateRoot: join(inputs.cairnState, "connector") }, config.connector)
     .filter((file) => file.name === "keys" || has(MODEL_GATEWAY_CONTAINER_NAMES.codex));
-  const names = { keys: "keys.json", codexLogins: "codex-lb-logins.json", codexOperator: "codex-lb-operator.json", codexGuest: "codex-lb-guest.json" } as const;
-  const wanted = moving.map((file) => ({ name: names[file.name], path: file.path, required: file.required }));
-  if (has(MODEL_GATEWAY_CONTAINER_NAMES.claude)) wanted.push({ name: CA_FILE as "keys.json", path: gateway.publicCaPath, required: true });
+  const wanted: Source[] = moving.map((file) => ({ name: KEPT_FILES[file.name], path: file.path, required: file.required }));
+  if (has(MODEL_GATEWAY_CONTAINER_NAMES.claude)) wanted.push({ name: CA_FILE, path: gateway.publicCaPath, required: true });
   for (const { path, required } of wanted) {
     if (required && await entryAt(path) === undefined) return refusal(`${path} is missing. Run cairn install, then run: ${COMMAND} ${KEEP_OPTION}`);
   }
@@ -379,48 +371,116 @@ async function discardKeptManifest(path: string, text: string, operations: Confi
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 
-type KeptFolder = Readonly<{ kind: "absent" | "incomplete" | "exposed" | "damaged" | "newer" }> | Readonly<{ kind: "complete"; manifest: KeptManifest }>;
+type KeptFolder = Readonly<{ kind: "absent" | "incomplete" | "exposed" | "damaged" | "newer"; cause?: unknown }>
+  | Readonly<{ kind: "complete"; manifest: KeptManifest; digest: string; files: ReadonlyMap<string, string> }>;
 
-async function isPrivate(path: string, platform: NodeJS.Platform): Promise<boolean> {
-  const entry = await lstat(path, { bigint: true });
-  if (!entry.isFile()) return false;
-  if (platform === "win32") return isPrivateNativeReading(await inspectNativeFile(path, "file"), path, nativeHandleIdentity(entry));
+async function isPrivate(path: string, platform: NodeJS.Platform, kind: "file" | "directory", entry: BigIntStats): Promise<boolean> {
+  if (platform === "win32") return isPrivateNativeReading(await inspectNativeFile(path, kind), path, nativeHandleIdentity(entry));
   // A Windows process has no user ID or mode to compare.
   const user = process.getuid?.();
-  return user === undefined || entry.uid === BigInt(user) && (entry.mode & 0o077n) === 0n;
+  return user === undefined || entry.uid === BigInt(user) && (entry.mode & 0o777n) === (kind === "file" ? 0o600n : 0o700n);
 }
 
-async function readKeptFolder(folder: string, platform: NodeJS.Platform, privateFile = (path: string) => isPrivate(path, platform)): Promise<KeptFolder> {
-  const entry = await entryAt(folder);
+const sameIdentity = (left: BigIntStats, right: BigIntStats): boolean => left.dev === right.dev && left.ino === right.ino;
+
+async function readKeptFile(path: string, entry: BigIntStats,
+  privateFile: (path: string, kind: "file" | "directory", entry: BigIntStats) => Promise<boolean>): Promise<string | undefined> {
+  if (!entry.isFile() || entry.nlink !== 1n) throw new Error("Unsafe kept file");
+  const flags = constants.O_RDONLY | (process.platform === "win32" ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const handle = await open(path, flags);
+  try {
+    const opened = await handle.stat({ bigint: true });
+    if (!opened.isFile() || opened.nlink !== 1n || !sameIdentity(entry, opened)) throw new Error("Kept file changed");
+    if (!await privateFile(path, "file", opened)) return undefined;
+    const text = await handle.readFile("utf8");
+    const current = await lstat(path, { bigint: true });
+    if (!current.isFile() || current.nlink !== 1n || !sameIdentity(opened, current) ||
+      current.ctimeNs !== opened.ctimeNs || current.mtimeNs !== opened.mtimeNs) throw new Error("Kept file changed");
+    return text;
+  } finally { await handle.close(); }
+}
+
+async function readKeptFolder(folder: string, platform: NodeJS.Platform, privateFile = (path: string, kind: "file" | "directory", entry: BigIntStats) => isPrivate(path, platform, kind, entry)): Promise<KeptFolder> {
+  try { return await readKeptFolderContents(folder, privateFile); }
+  catch (cause) { return { kind: "damaged", cause }; }
+}
+
+const keptEntry = (path: string) => lstat(path, { bigint: true }).catch((cause: NodeJS.ErrnoException) => {
+  if (cause.code === "ENOENT") return undefined;
+  throw cause;
+});
+
+async function readKeptFolderContents(folder: string,
+  privateFile: (path: string, kind: "file" | "directory", entry: BigIntStats) => Promise<boolean>): Promise<KeptFolder> {
+  const entry = await keptEntry(folder);
   if (entry === undefined) return { kind: "absent" };
   if (!entry.isDirectory()) return { kind: "damaged" };
+  if (!await privateFile(folder, "directory", entry)) return { kind: "exposed" };
   const path = join(folder, MANIFEST);
-  if (await entryAt(path) === undefined) return { kind: "incomplete" };
-  if (!await privateFile(path)) return { kind: "exposed" };
-  let manifest: Partial<KeptManifest> | null;
-  try { manifest = JSON.parse(await readFile(path, "utf8")) as Partial<KeptManifest> | null; }
-  catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    return { kind: "damaged" };
-  }
+  const manifestEntry = await keptEntry(path);
+  if (manifestEntry === undefined) return { kind: "incomplete" };
+  const text = await readKeptFile(path, manifestEntry, privateFile);
+  if (text === undefined) return { kind: "exposed" };
+  const manifest = JSON.parse(text) as Partial<KeptManifest> | null;
   if (typeof manifest?.version === "number" && manifest.version > VERSION) return { kind: "newer" };
   if (manifest?.version !== VERSION || ![manifest.containers, manifest.volumes, manifest.receiptImages, manifest.files, manifest.kinds].every(Array.isArray)) return { kind: "damaged" };
   if (manifest.wslHolder !== undefined && !validKeptWslTask(manifest.wslHolder, folder)) return { kind: "damaged" };
+  const names = new Set<string>();
+  const files = new Map<string, string>();
   for (const file of manifest.files!) {
+    if (file == null || !Object.values(KEPT_FILES).some(name => name === file.name) || names.has(file.name)
+      || typeof file.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(file.sha256)) return { kind: "damaged" };
+    names.add(file.name);
     const held = join(folder, file.name);
-    if (await entryAt(held) === undefined || !await privateFile(held) || sha256(await readFile(held, "utf8")) !== file.sha256) return { kind: "damaged" };
+    const fileEntry = await keptEntry(held);
+    const contents = fileEntry === undefined ? undefined : await readKeptFile(held, fileEntry, privateFile);
+    if (contents === undefined || sha256(contents) !== file.sha256) return { kind: "damaged" };
+    files.set(file.name, contents);
   }
-  return { kind: "complete", manifest: manifest as KeptManifest };
+  const current = await lstat(folder, { bigint: true });
+  if (!current.isDirectory() || !sameIdentity(entry, current) || current.ctimeNs !== entry.ctimeNs) return { kind: "damaged" };
+  return { kind: "complete", manifest: manifest as KeptManifest, digest: sha256(text), files };
+}
+
+function validKeptObjects(manifest: KeptManifest): boolean {
+  const { containers, volumes, kinds, dockerHost, receiptImages } = manifest;
+  if (kinds.length === 0 || new Set(kinds).size !== kinds.length || !kinds.every(kind => MODEL_BALANCER_IDS.includes(kind))
+    || dockerHost !== undefined && !gatewayDockerEndpointSchema.safeParse(dockerHost).success
+    || dockerHost !== undefined && manifest.wslHolder !== undefined) return false;
+  const servers = kinds.map(kind => MODEL_GATEWAY_CONTAINER_NAMES[kind]);
+  if (containers.some(container => container?.name === MODEL_GATEWAY_CONTAINER_NAMES.claude)
+    && !manifest.files.some(file => file.name === CA_FILE)) return false;
+  const allowed = [...Object.values(MODEL_GATEWAY_CONTAINER_NAMES), `${MODEL_GATEWAY_CONTAINER_NAMES.claude}-login`];
+  if (!containers.every(container => container != null && allowed.includes(container.name) && typeof container.id === "string"
+    && /^[a-f0-9]{64}$/u.test(container.id) && validKeptImageId(container.imageId) && typeof container.running === "boolean"
+    && typeof container.restart === "string") || !servers.every(name => containers.some(container => container.name === name))) return false;
+  if (!validGatewayResources([...containers.map(container => ({ ...container, kind: "container", containerId: container.id })),
+    ...volumes.map(volume => ({ ...volume, kind: "volume" }))])
+    || !containers.every(container => volumes.some(volume => volume.name === container.volume))) return false;
+  return receiptImages.every(image => image != null && typeof image.name === "string" && /^[a-zA-Z0-9][a-zA-Z0-9_.:/@-]*$/u.test(image.name)
+    && (image.ownership === "created" || image.ownership === "pre-existing" || image.ownership === "shared")
+    && (image.id === undefined || validKeptImageId(image.id)) && (image.removable === undefined || typeof image.removable === "boolean"));
+}
+
+export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter) {
+  if (environment.HOME === undefined) return undefined;
+  const folder = keptGatewaysFolder(environment.HOME);
+  const found = await readKeptFolder(folder, platform);
+  if (found.kind === "absent") return undefined;
+  if (found.kind === "incomplete") return `Nothing changed. ${folder} holds kept model gateways. The copy is incomplete. Run: ${COMMAND} ${KEEP_OPTION}`;
+  if (found.kind === "newer") return `Nothing changed. A newer Cairn wrote ${folder}. Update Cairn, then retry.`;
+  if (found.kind === "exposed") return `Nothing changed. Make ${folder} private to your account, then retry.`;
+  if (found.kind !== "complete" || !validKeptObjects(found.manifest)) return `Nothing changed. ${folder} is damaged. Restore the kept folder, then retry.`;
+  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder);
+  return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker };
 }
 
 /** Until an install can take them over, it must not build over kept gateways. */
-export async function keptGatewaysRefusal(environment: Readonly<{ HOME?: string | undefined }>): Promise<string | undefined> {
-  if (environment.HOME === undefined) return undefined;
-  const folder = keptGatewaysFolder(environment.HOME);
-  if (await entryAt(folder) === undefined) return undefined;
-  return await entryAt(join(folder, MANIFEST)) === undefined
-    ? `Nothing changed. ${folder} holds kept model gateways. The copy is incomplete. Run: ${COMMAND} ${KEEP_OPTION}`
-    : `Nothing changed. ${folder} holds kept model gateways. Update Cairn, or delete them: see ${join(folder, REMOVE_NOTES)}.`;
+export async function keptGatewaysRefusal(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter): Promise<string | undefined> {
+  const verified = await readVerifiedKeptGateways(environment, platform, docker);
+  return typeof verified === "object"
+    ? `Nothing changed. ${verified.folder} holds kept model gateways. Update Cairn, or delete them: see ${join(verified.folder, REMOVE_NOTES)}.`
+    : verified;
 }
 
 type GatewayEvidence = Readonly<{

@@ -28,7 +28,7 @@ const REMOTE_CAPABILITIES = ["pane.input", "agent.prompt", "pane.keys"] as const
 const hang = { timeout: TEST_HANG_CEILING_MILLISECONDS };
 
 type Settlement =
-  | Readonly<{ outcome: "ok"; submission?: "held" }>
+  | Readonly<{ outcome: "ok"; submission?: "held"; onDispatch?: (() => void) | undefined }>
   | Readonly<{ outcome: "refused"; code: string }>
   | Readonly<{ outcome: "unknown" }>;
 
@@ -39,6 +39,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
     authority: {
       dispatch: (_nodeId, _caller, action, payload) => {
         payloads.push(payload);
+        if (settlement.outcome === "ok") settlement.onDispatch?.();
         const settled = settlement.outcome === "ok"
           ? { requestId: "uplink-1", action, outcome: "ok" as const, cause: "reply", result: { accepted: true, submission: settlement.submission, transcriptMark: 41 } }
           : settlement.outcome === "refused"
@@ -61,7 +62,7 @@ function remotePort(settlement: Settlement, capabilities: readonly UplinkActionN
 
 /** The target's real terminal: what it shows now, and what Herdr says of it. */
 type Pane = { screen: string; kind: SupportedAgentKind | undefined; status: string; name?: string; sessionId?: null; clock: SteppedClock;
-  recent?: string; unreadable?: boolean; offFeed?: boolean; offline?: boolean; reconnected?: () => void };
+  read?: () => Promise<string>; recent?: string; unreadable?: boolean; offFeed?: boolean; offline?: boolean; reconnected?: () => void };
 
 /**
  * Reports simulate an already-working agent whose feed state stays fixed, so only a receipt can settle them.
@@ -80,7 +81,7 @@ function handlerOver(remote: RemoteInputPort, inputState?: AgentStateMessage["st
     locator: { locate: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, ...(pane === undefined ? {} : { occurrenceId: "occurrence-a" }) }) },
     occurrenceLocator: { locateOccurrence: () => pane?.offFeed ? undefined : ({ paneId: PANE_ID, agentId: "agent-a", sessionId: SESSION_ID,
       ...(pane === undefined ? {} : { agentKind: pane.kind, agentStatus: pane.status, name: pane.name, ...(pane.sessionId === null ? { sessionId: null } : {}) }) }) },
-    ...(pane === undefined ? {} : { readScreen: () => pane.unreadable ? Promise.reject(new Error("read failed")) : Promise.resolve(pane.screen), occupiedLineReason,
+    ...(pane === undefined ? {} : { readScreen: () => pane.read?.() ?? (pane.unreadable ? Promise.reject(new Error("read failed")) : Promise.resolve(pane.screen)), occupiedLineReason,
       isConnectedFor: () => pane.offline !== true, onReconnect: (_nodeId: string, listener: () => void) => { pane.reconnected = listener; return () => undefined; } }),
     port: {
       sendText: (...callArguments) => remote.sendText(...callArguments),
@@ -158,8 +159,8 @@ const laneState = (name: string): AgentStateMessage => ({ type: "agent.state", a
   paneId: name, occurrenceId: `occurrence-${name}`, sessionId: `session-${name}`, parentAgentId: null, questionId: null,
   role: "lane", parentRef: { kind: "name", node: NODE_ID, value: "orch" }, state: "running" });
 
-function noticeReportPath(screen = "", questionOpen = false, online = true, getRoster: FeedConsumer["getRoster"] = () => [], pane?: Pane) {
-  const { remote, payloads } = remotePort({ outcome: "ok" });
+function noticeReportPath(screen = "", questionOpen = false, online = true, getRoster: FeedConsumer["getRoster"] = () => [], pane?: Pane, onDispatch?: () => void, inbox?: ConstructorParameters<typeof ReportPrompts>[0]["inbox"]) {
+  const { remote, payloads } = remotePort({ outcome: "ok", onDispatch });
   const clock = pane?.clock ?? new SteppedClock();
   const leases = new LeaseRegistry({ ttlMs: 10_000, schedule: NO_EXPIRY_SCHEDULER });
   const logs: string[] = [];
@@ -173,17 +174,18 @@ function noticeReportPath(screen = "", questionOpen = false, online = true, getR
     feed: { locateSession: () => gone || pane?.offFeed ? undefined : noticeTarget, locateOccurrence: () => gone || pane?.offFeed ? undefined : { ...noticeTarget, paneId: PANE_ID, agentKind: pane?.kind },
       rosterGenerationFor: () => pane?.offFeed ? undefined : 1, onRosterComplete: () => () => undefined, getRoster,
       subscribe: (listener: () => void) => { feedChanged = listener; return () => undefined; } } as never,
-    leases, input: handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane),
+    ...(inbox && { inbox }), holdsOperatorView: owner => owner === "web", leases, input: handlerOver(remote, "running", screen, () => { reads += 1; }, { leases, questionOpen }, undefined, pane),
     diagnostics: (line) => logs.push(String(line)), now: clock.clock, timer: clock.timer,
   });
   return { reports, payloads, leases, logs, clock, reads: () => reads,
     connect: ({ targetGone = false } = {}) => { online = true; gone = targetGone; admitted(); },
-    wake: () => { feedChanged(); clock.advance(REPORT_HOLD_MS); } };
+    feedChanged: () => feedChanged(), wake: () => { feedChanged(); clock.advance(REPORT_HOLD_MS); } };
 }
 
 void test("a notice is typed during the parent's turn and only a lane's report reaches the attempt callbacks, settled as written", async () => {
   const sender = laneState("lane");
-  const { reports, payloads, leases } = noticeReportPath("", false, true, () => [{ nodeId: laneNodeId, message: sender }]);
+  const { reports, payloads, leases, connect } = noticeReportPath("", false, true,
+    () => [{ nodeId: laneNodeId, message: sender }], undefined, () => { if (payloads.length === 2) connect({ targetGone: true }); });
   const events: unknown[] = [];
   const noticeReceipts: string[] = [];
   reports.onReportAttempts({ queued: report => events.push({ ...report, attemptId: typeof report.attemptId }),
@@ -218,6 +220,17 @@ void test("a notice that is no longer wanted when its busy pane frees is not typ
   leases.release({ nodeId: NODE_ID, sessionId: SESSION_ID }, OWNER_ID, held.epoch, "claim-1");
   await drainMicrotasks();
   assert.deepEqual([payloads, settled, leases.heldLeases().length], [[], ["not-written"], 0]);
+  let reads = 0, stored = 0;
+  const rerouted = noticeReportPath("", false, true, undefined, undefined, undefined, () => ({
+    destination: () => reads < 2 ? "direct" : { kind: "orchestrator", ref: { kind: "session", node: NODE_ID, value: SESSION_ID } }, report: () => assert.fail(),
+    notice: () => { if (++reads <= 2) return false; stored += 1; return true; },
+  }));
+  rerouted.reports.submitNotice(noticeTarget, noticeText); await drainMicrotasks();
+  assert.deepEqual([stored, rerouted.payloads], [1, []]);
+  rerouted.leases.claim(noticeTarget, OWNER_ID, "busy");
+  rerouted.reports.submit({ ...reportMessage, attachments: [{ data: "iVBORw0KGgo=" }] }, senderContext);
+  rerouted.reports.submitNotice(noticeTarget, noticeText); await drainMicrotasks();
+  assert.deepEqual([stored, rerouted.payloads], [2, []]); rerouted.reports.close();
   assert.match(logs.at(-1) ?? "", /^notice not sent: no longer wanted: /u);
 });
 
@@ -484,7 +497,7 @@ void test("a report over an occupied line waits without the lease and is typed o
 void test("a held report ends as not sent only after 30 minutes, and its sender can still cancel it", hang, async () => {
   for (const end of ["expired", "canceled"] as const) {
     const pane = restingPane("claude", readPromptFixture("claude-mac-typed-suggestion-ansi.txt"));
-    const { reports, payloads, clock } = noticeReportPath("", false, true, () => [], pane);
+    const { reports, payloads, clock, leases, feedChanged } = noticeReportPath("", false, true, () => [], pane);
     const outcomes: string[] = [];
     reports.onReportAttempts({ queued: () => undefined, settled: (_id, outcome) => outcomes.push(outcome) });
     const replies: ServerMessage[] = [];
@@ -495,9 +508,11 @@ void test("a held report ends as not sent only after 30 minutes, and its sender 
       const granted = replies.find(reply => reply.type === "lease.granted");
       assert.equal(reports.release({ type: "lease.release", requestId: "release-1", nodeId: NODE_ID, sessionId: SESSION_ID, epoch: granted!.epoch }, context), true);
     } else {
+      pane.read = () => new Promise(() => undefined);
       clock.advance(REPORT_HOLD_MS - 1);
-      await drainMicrotasks();
-      assert.deepEqual(outcomes, []);
+      const draft = leases.claim(noticeTarget, "web", "draft");
+      feedChanged(); await drainMicrotasks();
+      assert.deepEqual([draft.type, outcomes, leases.heldLeases()[0]?.ownerId], ["lease.granted", [], "web"]);
       clock.advance(1);
       assert.match(JSON.stringify(replies.at(-1)), /no ready Claude composer was recognised/u);
     }
@@ -511,7 +526,9 @@ void test("a held report ends as not sent only after 30 minutes, and its sender 
 void test("a waiting report can be cancelled between two tries and while its target is off the feed", hang, async () => {
   for (const moment of ["the line is empty, another sender has the agent", "the target is off the feed"] as const) {
     const pane = restingPane("claude", readPromptFixture("claude-mac-typed-suggestion-ansi.txt"));
-    const { reports, payloads, clock, leases } = noticeReportPath("", false, true, () => [], pane);
+    const { reports, payloads, clock, leases } = noticeReportPath("", false, true, () => [], pane, undefined,
+      () => ({ destination: () => "direct", report: () => "direct", notice: () => undefined }));
+    reports.submitNotice(noticeTarget, noticeText);
     const replies: ServerMessage[] = [];
     const context = { ...senderContext, send: (reply: ServerMessage) => { replies.push(reply); } };
     reports.submit(reportMessage, context);
@@ -526,7 +543,7 @@ void test("a waiting report can be cancelled between two tries and while its tar
     await drainMicrotasks();
     assert.equal(reports.release({ type: "lease.release", requestId: "release-1", nodeId: NODE_ID, sessionId: SESSION_ID, epoch: granted.epoch }, context), true, moment);
     assert.match(JSON.stringify(replies.at(-1)), /Report canceled/u, moment);
-    assert.deepEqual(payloads, [], moment);
+    assert.deepEqual(payloads, [], moment); reports.close();
   }
 });
 
@@ -610,12 +627,20 @@ void test("a held first brief waits for a connector that redials long after the 
 
 void test("a notice is typed while an earlier report waits for the same input line", hang, async () => {
   const pane = restingPane("claude", readPromptFixture("claude-mac-typed-suggestion-ansi.txt"));
-  const { reports, payloads } = noticeReportPath("", false, true, () => [], pane);
-  reports.submit(reportMessage, senderContext);
+  const stored: string[] = [], progress = { ...reportMessage, prompt: "Progress [send 11111111]" };
+  let moved = false;
+  const { reports, payloads, clock } = noticeReportPath("", false, true, () => [], pane, undefined, () => ({
+    destination: () => moved ? { kind: "orchestrator", ref: { kind: "session", node: NODE_ID, value: SESSION_ID } } : "direct",
+    notice: () => false, report: (owner, report) => { if (owner === "direct") return "direct"; stored.push(report.text); },
+  }));
+  reports.submit(progress, senderContext);
   await drainMicrotasks();
   reports.submitNotice(noticeTarget, noticeText);
   await drainMicrotasks();
   assert.deepEqual(payloads, [{ paneId: PANE_ID, text: noticeText }]);
+  moved = true; reports.submit(reportMessage, senderContext); await drainMicrotasks();
+  const beforeTick = [...stored]; clock.advance(OCCUPIED_LINE_RETRY_MS); await drainMicrotasks();
+  assert.deepEqual([beforeTick, stored], [[], [progress.prompt, reportMessage.prompt]]);
 });
 
 void test("a notice that respects drafts is refused at delivery if a draft appeared while queued", hang, async () => {

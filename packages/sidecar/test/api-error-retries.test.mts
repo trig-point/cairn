@@ -7,6 +7,7 @@ import { LOOPBACK_BIND_HOST } from "@cairn/contract/install-config";
 import { CLAUDE_FINAL, CODEX_FINAL } from "@cairn/connector";
 import { agentStateSchema, type AgentStateMessage } from "@cairn/contract";
 
+import { hostInboxStorage, openInbox } from "../src/director-inbox.ts";
 import { QuestionAnswerHandler } from "../src/answer/index.ts";
 import { API_ERROR_LABELS, apiErrorRetries, observeQuestionAnswers } from "../src/api-error-retries.ts";
 import { FeedConsumer, type RawAgentSnapshot } from "../src/feed/index.ts";
@@ -26,8 +27,8 @@ const minutes = (count: number) => count * 60_000;
 type Port = Parameters<DaemonInputPort["submitPrompt"]>;
 const settle = async () => { for (let turn = 0; turn < 10; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false }:
-  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean } = {}) {
+async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false, storeNotices = false }:
+  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean; storeNotices?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "api-error-retries-"));
   if (saved !== undefined) await writeFile(join(directory, "retries.json"), saved);
   const source = new ScriptedFeedSource(node);
@@ -68,6 +69,8 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     observer: { readRecent: () => Promise.resolve("") },
     deliveryTimeoutMs: timeout, pollIntervalMs: 1, observationLines: 40,
   });
+  const owner = { ref: { kind: "session", node: parentNode, value: JSON.stringify(["claude", "session-orch"]) } } as const;
+  const db = storeNotices ? openInbox(join(directory, "inbox")) : undefined, inbox = db && hostInboxStorage(() => db, assert.fail);
   const open = () => apiErrorRetries({
     enabled, path: join(directory, "retries.json"), feed, input,
     leases: { release: (...args) => leases.release(...args), claim: (...args) => {
@@ -79,7 +82,10 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     notices: {
       asks: { ...asks, postPressAsk: details => refuseAsk ? "Operator asks unavailable" : asks.postPressAsk(details) },
       parentOf: row => LaneFinishedNotices.parentOf(feed, row),
-      reports: { submitNotice: (target, text, callbacks) => {
+      inbox: inbox && { accepts: () => true, withdraw: id => inbox.withdrawHostNotice(id).kind === "withdrawn" },
+      reports: { submitNotice: (target, text, callbacks, delivery) => {
+        if (inbox && typeof delivery === "object" && "id" in delivery)
+          return assert.equal(inbox.appendNotice(owner, { ...delivery, box: "lanes", subject: owner.ref, text }).kind, "stored");
         assert.equal(target.sessionId, "session-orch");
         assert.equal(callbacks?.respectDraft, true);
         notices.push(text);
@@ -105,6 +111,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     unsubscribeStates();
     feed.close();
     asks.close();
+    db?.close();
     await rm(directory, { recursive: true, force: true });
   });
 
@@ -117,6 +124,7 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   return {
     typed, port, lines, directory, notices, completions, openAsks: () => asks.openAskIds(),
     states,
+    stored: () => inbox?.openEntries(owner, "lanes"),
     view: () => feed.getRoster().find(frame => frame.nodeId === node)?.message.apiErrorRetry,
     replay() {
       const frames: AgentStateMessage[] = [];
@@ -915,4 +923,10 @@ void test("an accepted question answer ends a Stop and a later failed turn is el
   await agent.ends("after-answer");
   await agent.pass(1);
   assert.deepEqual(agent.typed.map(each => each.turnId), ["after-answer"]);
+});
+void test("recovery withdraws the pending API-error inbox notice after restart", { timeout }, async context => {
+  const rig = await fixture(context, { storeNotices: true }); await rig.ends("failed", { curable: false });
+  assert.match(JSON.stringify(rig.stored()), /stopped on an API error/u); rig.restart();
+  await rig.ends("clean", { clean: true });
+  assert.deepEqual(rig.stored(), { kind: "open", entries: [] });
 });

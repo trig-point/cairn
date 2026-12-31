@@ -2,6 +2,7 @@ import { Link, useLocation, useNavigate, useRouteContext, useSearch } from "@tan
 import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { DISK_NAMES, DISK_NOT_READ, diskSpaceText, type FleetHealthSnapshotMessage } from "@cairn/contract";
 
+import { NeedsWebAddress } from "../../shared/components/NeedsWebAddress.tsx";
 import { diskSpace, evidenceAge, evidenceCurrent, healthClock, laneSignInHelp, memberDisks, reviewSignInHelp, type DiskReading,
   type Evidence, type HealthClock, type LaneReading, type ReviewReading, type ServiceReading } from "../../features/fleet/health/model.ts";
 import { useFleetSnapshot } from "../../features/fleet/index.ts";
@@ -413,6 +414,7 @@ export function FleetHealthPage(): React.JSX.Element {
           <Button type="button" variant="outline" onClick={fleetHealth?.refresh}
             disabled={fleetHealth === undefined || reading.kind === "denied"}>Refresh</Button>
         </header>
+        {auth?.hostMode === "local" ? <NeedsWebAddress feature="Second computer" /> : null}
         {reading.kind === "ready" && clock !== undefined ? (
           <>
             {!clock.hostCurrent && <p className="m-0 text-caution" role="status">Waiting for a fresh host reply</p>}

@@ -114,9 +114,8 @@ const EXPECTED_SITES: Readonly<Record<string, SiteRole>> = {
     "sidecar to connector forwarder",
   "packages/sidecar/src/input/remote-port.ts :: submitPrompt :: this.#dispatch :: agent.prompt":
     "sidecar to connector forwarder",
-  // Test contract corrected because: CAI-7733 adds the host's retry of a turn that ended on an API error.
-  "packages/sidecar/src/input/remote-port.ts :: #submitRetry :: this.#dispatch :: agent.prompt":
-    "sidecar to connector forwarder",
+  "packages/sidecar/src/input/remote-port.ts :: #submitPlain :: this.#dispatch :: agent.prompt":
+    "sidecar to connector forwarder for failed-turn retries and guarded inbox wakes",
   // Test contract corrected because: CAI-7802 sends the handoff question through the same place.
   "packages/sidecar/src/input/remote-port.ts :: #submitStrict :: this.#dispatch :: agent.prompt":
     "sidecar to connector forwarder",

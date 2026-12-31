@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { geminiListsShape } from "./fleet/gemini-usage.ts";
+import { geminiListsShape, museUsageReadingSchema } from "./fleet/gemini-usage.ts";
 import { MAX_PROVIDER_USAGE_ACCOUNTS } from "./fleet/provider-account-usage.ts";
 
 export const PROVIDER_ACCOUNTS_PATH = "/settings/provider-accounts";
@@ -66,6 +66,7 @@ export const providerAccountsRequestSchema = z.discriminatedUnion("op", [
   // Counts and states only. The host sends it for usage.get; the browser route refuses it.
   // `limits` permits one question to Google where the last is old enough.
   z.strictObject({ balancer: z.literal("gemini"), op: z.literal("usage"), limits: z.literal(true).optional(), resetAccountIds: z.literal(true).optional() }),
+  z.strictObject({ balancer: z.literal("gemini"), op: z.literal("muse-usage"), limits: z.literal(true) }),
   z.strictObject({ balancer: renamed, op: z.literal("rename"), handle, label: z.string().min(1).max(160) }),
   z.strictObject({ balancer: either, op: z.literal("remove"), handle }),
   z.strictObject({ balancer: either, op: z.literal("add") }),
@@ -85,6 +86,7 @@ export const providerAccountsResultSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("link"), attemptId, url: z.union([claudeSignInUrl, googleSignInUrl]), wrongAccount: z.boolean() }),
   z.strictObject({ status: z.literal("unconfirmed") }),
   z.strictObject({ status: z.literal("usage"), ...geminiListsShape }),
+  z.strictObject({ status: z.literal("muse-usage"), muse: museUsageReadingSchema }),
 ]);
 
 /** A device code lives this long at most. */

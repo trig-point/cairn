@@ -18,6 +18,8 @@ import type { SetupPlaneReport } from "../src/setup-final-types.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { receiptPath } from "@cairn/contract/install-receipt";
 import { createWindowsConfigWriteOperations, takePrivateRunLock } from "@cairn/host-service";
+import { nodeConfigWriteOperations } from "@cairn/contract/config-writer";
+import { setupAnswersStep } from "../src/setup-answers.ts";
 import { runOutsideCommand } from "../src/outside-command.ts";
 import { fixtureAgentResolution } from "../../../test-support/agent-cli.mts";
 import { configFile } from "../src/mcp-registration-record.ts";
@@ -84,13 +86,26 @@ async function writeLocalConfig(setup: Awaited<ReturnType<typeof machine>>) {
   })));
 }
 
+await test("check names install when local answers were saved before config", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, local, seeded(), true);
+  assert.equal(await setup.run(["check"], undefined, undefined, { isTTY: true }), 1);
+  assert.equal(setup.lines.at(-1), "check: Run cairn setup install first.");
+}));
+
+await test("connect points to agents when only install is finished", options, async context => withWindowsFixturePowerShell(async () => {
+  const setup = await machine(context, host, seeded("install"));
+  assert.equal(await setup.run(["connect"]), 0, setup.lines.join("\n"));
+  assert.ok(setup.lines.includes("next: cairn setup agents"));
+  assert.ok(!setup.lines.includes("next: cairn setup check"));
+}));
+
 await test("local setup refuses web options before touching parts", options, async context => withWindowsFixturePowerShell(async () => {
   const saved = await machine(context, local, seeded("install"), true);
   const direct = await machine(context);
   await writeLocalConfig(direct);
   const runDirect = (args: string[]) => runSetupCommand(args, { docker: ABSENT_DOCKER, environment: direct.environment, platform: process.platform,
     windowsTokenRunner: standardUser, repositoryRoot: direct.root, print: line => direct.lines.push(line) });
-  for (const args of [["connect"], ["--print-join"], ["--add-gateway"], ["--cloudflare-token-file", "unused"]]) {
+  for (const args of [["--print-join"], ["--add-gateway"], ["--cloudflare-token-file", "unused"]]) {
     for (const [setup, run] of [[saved, saved.run], [direct, runDirect]] as const) {
       const before = await setup.tree();
       assert.equal(await run(args), 1, setup.lines.join("\n"));
@@ -98,6 +113,24 @@ await test("local setup refuses web options before touching parts", options, asy
       assert.deepEqual(await setup.tree(), before);
     }
   }
+  assert.equal(await saved.run(["connect"], undefined, undefined, { isTTY: true }), 1);
+  assert.equal(saved.lines.at(-1), "Cannot read installed host config.");
+  await writeLocalConfig(saved);
+  assert.equal(await saved.run(["connect"], undefined, undefined, { isTTY: false }), 3);
+  assert.match(saved.lines.at(-1)!, /Answer the setup questions in a terminal/u);
+  assert.deepEqual(await saved.parts(), { install: finished });
+}));
+
+await test("setup flushes the answers folder after publishing the file", options, async context => withWindowsFixturePowerShell(async () => {
+  const { environment, root } = await machine(context);
+  const path = resolveSetupAnswersPath(environment);
+  const flushed: string[] = [];
+  const writer = process.platform === "win32" ? createWindowsConfigWriteOperations() : nodeConfigWriteOperations;
+  const result = await runSetupSteps([setupAnswersStep(local, undefined)], { answers: local, environment, platform: process.platform, repositoryRoot: root,
+    writeOperations: { ...writer, async flushFolder(folder) { assert.deepEqual(JSON.parse(await readFile(path, "utf8")), local); flushed.push(folder); } },
+  }, { print: () => undefined });
+  assert.equal(result.exitCode, 0, result.reason);
+  assert.deepEqual(flushed, [dirname(path)]);
 }));
 
 await test("recording a finished part stops the step on a refused or unconfirmed write", options, async context => withWindowsFixturePowerShell(async () => {

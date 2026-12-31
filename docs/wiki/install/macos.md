@@ -4,7 +4,7 @@
 
 The installer supports Apple Silicon and Intel Macs and Windows x64 PCs. The bootstrap does not support Windows ARM64 or Linux.
 
-On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on a Mac host requires Apple Silicon. With Claude Code, setup needs version 2.1.330 or newer. Managed Codex launches require Codex 0.177.3 or newer. You can use your phone to control agents on this Mac without adding a member.
+On an Intel Mac host, choose Codex during setup. Claude Code MCP registration on a Mac host requires Apple Silicon. With Claude Code, setup needs version 2.1.330 or newer. Managed Codex launches require Codex 0.177.3 or newer. A phone or a second computer needs a web address. Without one, use Cairn in a browser on this Mac only.
 
 ## Get the bootstrap
 
@@ -40,29 +40,29 @@ On every machine, install each agent you will choose in setup and sign in to it:
 sh install.sh
 ```
 
-The script first asks for your role and `Node ID (permanent)?`, then asks about local agents and gateway choices. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed and follow any PATH step its installer prints. Then open a new Terminal window in the bundle folder, check that each tool runs there (`claude --version`), and rerun the script. If `claude` is not found, add the `.local/bin` folder of your home folder to your PATH first; its installer does not. It asks `Use these answers? [Y/n]` to reuse the saved choices. It never opens an Apple installation dialog or installs these tools.
+The script first asks `Where will you use Cairn?`. Press Enter for `Only on this computer` to use Cairn in a browser on this Mac only, with no domain and no Cloudflare account. It then asks for `Node ID (permanent)?` and about local agents. Only with a web address does it ask about gateways. It saves those choices privately, then checks all prerequisites and, if anything is missing, prints one list with installation links and stops. Install everything listed and follow any PATH step its installer prints. Then open a new Terminal window in the bundle folder, check that each tool runs there (`claude --version`), and rerun the script. If `claude` is not found, add the `.local/bin` folder of your home folder to your PATH first; its installer does not. It asks `Use these answers? [Y/n]` to reuse the saved choices. It never opens an Apple installation dialog or installs these tools.
 
-It downloads and verifies the archive, prints the Cairn commit it installed, and starts setup. Setup opens a file in TextEdit for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. After you confirm the summary, setup installs herdr and cloudflared if needed. Setup then runs these steps:
+It downloads and verifies the archive, prints the Cairn commit it installed, and starts setup. With a web address only, setup opens a file in TextEdit for your [Cloudflare token](cloudflare.md#the-token). Paste the token and save the file. Setup then asks `Your domain on Cloudflare?` and the remaining [questions](setup-questions.md), including `Machine name?`. On this computer only, setup asks none of the Cloudflare questions. After you confirm the summary, setup installs herdr and, with a web address, cloudflared. Setup then runs these steps:
 
 1. Docker, only if this Mac runs the gateway. Setup says `Start Docker with a running server`. Docker must already be installed before setup; if it is missing, setup lists it and exits. Start Docker Desktop and leave it running. Keep the Mac awake.
 2. The host install. If this Mac runs the gateway, setup starts it here and asks for no account.
-3. The tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If this Mac runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Finish setup on <member>.`, and [Install in order](../onboarding.md#install-in-order) covers what to do.
+3. With a web address only, the tunnel. Setup says `Wait for the host tunnel to connect.` and goes on by itself. If this Mac runs the gateway, setup then waits up to three minutes for its key. If a member runs the gateway, setup says `Finish setup on <member>.`, and [Install in order](../onboarding.md#install-in-order) covers what to do. On this computer only, there is no tunnel step and no gateway.
 
 Setup makes the [corpus](corpus.md) by itself just before the host install, and prints `Setup complete.` when it's done. If this Mac runs the gateway, the last line says where to [add accounts](reference.md#gateway-sign-in). If the host has no [GitHub token](lane-github-tokens.md) or no Linear key yet, setup's last lines say so and link to where you add it. macOS may then show an App Background Activity notice for software from "Node.js Foundation"; those are Cairn's services, so leave them allowed in Login Items & Extensions. Once every member has joined, run the [final check](final-check.md).
 
 Setup doesn't sign herdr or ask for Screen Recording. If an agent you run takes screenshots, see [Screen Recording for herdr](sign-herdr.md).
 
-At the end, setup prints the join address once: `On each member, run the install script with --join <uplink hostname>`, using the uplink hostname you chose for [Cloudflare](cloudflare.md). If the model gateway is on a member, setup prints this before waiting for that member.
+With a web address, at the end setup prints the join address once: `On each member, run the install script with --join <uplink hostname>`, using the uplink hostname you chose for [Cloudflare](cloudflare.md). If the model gateway is on a member, setup prints this before waiting for that member. On this computer only, setup prints no join address, because this Mac has no members.
 
 ## After `Setup complete.`
 
-Open the HTTPS address you chose at **Browser hostname?** on your phone or computer. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. Select a running agent or start one on your Mac from the agent list.
+On this computer only, setup opens Cairn in your browser. If your browser stays closed, setup prints `Run cairn open.`: run it to open Cairn. Run `cairn open` to open it again later. With a web address, open the HTTPS address you chose at **Browser hostname?** on your phone or computer. Enter the email you gave at **Allowed sign-in email?**, then enter the one-time PIN Cloudflare Access sends you. Select a running agent or start one on your Mac from the agent list.
 
 Once the installer finishes successfully, open a new Terminal window to use `cairn`. If you need terminal approval while the host is still running setup, use the staged command the host prints.
 
 ## Member
 
-On the member Mac, from the unpacked bundle folder:
+Members join a host with a web address. A Mac used only on its own has no members. On the member Mac, from the unpacked bundle folder:
 
 ```bash
 sh install.sh --join <uplink>

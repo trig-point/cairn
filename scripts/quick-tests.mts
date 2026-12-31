@@ -65,6 +65,21 @@ export function planQuickTests(files: string[], packages: WorkspacePackage[], sc
   return { launches, deferred };
 }
 
+export function planQuickCommands(
+  selectedPackages: string[], launches: readonly Pick<Launch, "directory">[], workspace: WorkspacePackage[],
+): string[][] {
+  const testPackages = launches.map(({ directory }) => workspace.find(entry => entry.directory === directory)!.name);
+  const buildPackages = [...new Set([...selectedPackages, ...testPackages])];
+  const commands: string[][] = [];
+  if (buildPackages.length > 0) {
+    commands.push(["turbo", "run", "build", ...buildPackages.map(name => `--filter=${name}${name === "@cairn/web" ? "^" : ""}...`)]);
+  }
+  if (selectedPackages.length > 0) {
+    commands.push(["turbo", "run", "typecheck", ...selectedPackages.map(name => `--filter=${name}`)]);
+  }
+  return commands;
+}
+
 function run(command: string, args: string[], cwd: string): void {
   const launch = resolveCommandLaunch(command, args);
   const result = spawnSync(launch.command, launch.args, { cwd, shell: launch.shell, stdio: "inherit", windowsHide: true });
@@ -92,9 +107,7 @@ function main(): void {
     `- ${file}: ${deferred.get(file) ?? "quick tests on " + process.platform}`)].join("\n");
   process.stdout.write(`${plan}\n`);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${plan}\n`);
-  if (selection.packages.length > 0) run("pnpm", ["turbo", "run", "typecheck", ...selection.packages.map(name => `--filter=${name}`)], process.cwd());
-  const testPackages = new Set(launches.map(({ directory }) => workspace.find(entry => entry.directory === directory)!.name));
-  if (testPackages.size > 0) run("pnpm", ["turbo", "run", "build", ...[...testPackages].map(name => `--filter=${name}${name === "@cairn/web" ? "^" : ""}...`)], process.cwd());
+  for (const args of planQuickCommands(selection.packages, launches, workspace)) run("pnpm", args, process.cwd());
   for (const { command, args, directory } of launches) run(command, args, resolve(directory));
 }
 

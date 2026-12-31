@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createAppAgentRelay } from "./app-surface/relay.ts";
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
 import { openAppSurfaceStore } from "./app-surface/store.ts";
@@ -5,7 +6,10 @@ import { mountAppSurface } from "./app-surface/http.ts";
 import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
-import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
+import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget, REVIEW_MODEL_SETTINGS_FILE_NAME } from "@cairn/contract";
+import { readReviewGatewayModels } from "@cairn/connector/yo-adapter";
+import { createReviewModelSettings } from "./review-model-settings.ts";
+import { reviewModelSettingsDisposition } from "./review-model-settings-socket.ts";
 import { createLaneModelSettings } from "./lane-model-settings.ts";
 import { laneModelSettingsDisposition } from "./lane-model-settings-socket.ts";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
@@ -31,6 +35,7 @@ import { SpawnRelay } from "./spawn-relay.ts";
 import { fleetMachines } from "./spawn-relay-fleet.ts";
 import { HostUpdateNotice } from "./host-update-notice.ts";
 import { effectiveFleetRole, LANE_PROFILE_SUBPROTOCOL, machineNameSchema, type AgentConfigHead, type PaneOccupancyActionResult, type UsageSnapshot } from "@cairn/contract/fleet";
+import { createMuseUsage } from "./connector-uplink/muse-usage.ts";
 import { createGeminiUsage } from "./connector-uplink/gemini-usage.ts";
 import { ProviderUsageReadings } from "./connector-uplink/provider-usage.ts";
 import { createGatewayAccountRefusal, createGatewayStartRefusal, createPaidKeyRefusal } from "./gateway-accounts.ts";
@@ -40,7 +45,7 @@ import { createSelfRevokeHandler } from "./connector-uplink/self-revoke.ts";
 import { ExactReloadConfigError, verifyReloadConfigDigest } from "./connector-uplink/registry-reload-report.ts";
 import { FleetDefaultsSource } from "./fleet-defaults.ts";
 import { configuredPageOrigin, configuredPublicBrowserOrigin, resolveFleetDefaultsSourcePath } from "@cairn/contract/config";
-import { installLockDiagnosticPaths } from "@cairn/contract/install-config";
+import { hostInstallMode, installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { SERVER_LOCK_COMMAND } from "@cairn/host-service";
 import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
 import { randomUUID } from "node:crypto";
@@ -69,7 +74,7 @@ import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
-import { DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
+import { APP_SURFACE_SQLITE_SUFFIX, DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -116,7 +121,7 @@ import {
   resolveDispatchRosterPath,
   HERDR_DEFAULT_SESSION_LABEL,
   getProviderUsageSource,
-  type CairnConfig,
+  type CairnConfig, type CairnConfigInput,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
 import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
@@ -170,7 +175,7 @@ import { RepositoryMaps } from "./architecture-maps.ts";
 import { OnboardingStarts, type OnboardingStartsOptions } from "./architecture-onboarding.ts";
 import { ArchitectureStore, seedRepositories, startSightings } from "./architecture-store.ts";
 import { balancerMachines } from "./balancer-machines.ts";
-import { composeFleetModelGateway, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
+import { composeFleetModelGateway, createGatewayRecord, gatewayRecordMachine, secureFleetGatewayCaDirectory } from "./fleet-model-gateway.ts";
 import {
   AppliedPaneGeometry,
   Deadline,
@@ -234,7 +239,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, hiddenPanes, mayStillType } from "./agent-message.ts";
+import { agentMessageDisposition, hiddenPanes, mayStillType, reportInbox, routeHeldMessage } from "./agent-message.ts";
 import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
@@ -339,8 +344,6 @@ export type ComposeSidecarOptions = Readonly<{
   hostNumber?: number;
   /** When the host record named this machine, for the notice about a machine that stopped as host. */
   hostSince?: string;
-  /** The gateways' machine and number in the host record, announced to every member. */
-  announcedGateways?: AnnouncedRole | undefined;
   /** This release's build, named to a connector on another protocol version; absent reads as unknown. */
   releaseBuild?: string;
   updateHold?: HostUpdateHold;
@@ -1264,6 +1267,14 @@ function startResetNews(news: ResetNews, schedule: NonNullable<ComposeSidecarOpt
   };
 }
 
+export function wireDeliveryFeed(authority: Pick<MachineAuthorityRegistry, "onDelivery">,
+  consumer: Pick<FeedConsumer, "deliveryStarted" | "deliverySettled">): void {
+  authority.onDelivery((event) => {
+    if (event.kind === "started") consumer.deliveryStarted(event.nodeId, event.paneId, event.requestId);
+    else consumer.deliverySettled(event.nodeId, event.paneId, event.requestId);
+  });
+}
+
 async function composeStartedSidecar(
   config: CairnConfig,
   options: ComposeSidecarOptions,
@@ -1470,9 +1481,11 @@ async function composeStartedSidecar(
     onDiagnostic: (message) => diagnostics(message),
   });
   const caDirectoryPrivate = await secureFleetGatewayCaDirectory(cairnStateDirectory, config.modelRelay?.gatewayNodeId, (message) => diagnostics(message));
+  const gatewayRecord = createGatewayRecord(options.stateEnvironment ?? process.env, diagnostics);
+  await gatewayRecord.refresh();
   const fleetModelGateway = composeFleetModelGateway({
     cairnState: cairnStateDirectory, localNodeId: config.daemon.nodeId, gatewayNodeId: config.modelRelay?.gatewayNodeId,
-    balancers: config.modelRelay?.balancers, caDirectoryPrivate, announced: options.announcedGateways,
+    balancers: config.modelRelay?.balancers, caDirectoryPrivate, readRecord: gatewayRecord.current,
     relayHostname: config.tunnel.relayHostname, onDiagnostic: (message) => diagnostics(message),
   });
   let saidMoveRefusal: string | undefined;
@@ -1758,6 +1771,7 @@ async function composeStartedSidecar(
   });
   const seenAgents = reservations?.openSeenAgents(diagnostics, options.seenAgentsClock);
   uplink?.useFeedConsumer(consumer);
+  wireDeliveryFeed(machineAuthority, consumer);
   composedConsumer.current = consumer;
   void afterOpen(() => {
     if (updateHeld()) consumer.useTurnCheckpoint(turnCheckpoint);
@@ -2236,6 +2250,7 @@ async function composeStartedSidecar(
     },
   });
   const reportPrompts: ReportPrompts = new ReportPrompts({ authority: machineAuthority, feed: consumer, leases, input: inputHandler,
+    inbox: () => noticesInbox,
     holdsOperatorView: (ownerId: string): boolean => controller.ownsBrowserView(ownerId),
     resolveSender: resolvePromptSender,
     closedLaneCommand: message => reservations?.closedLaneCommand(message),
@@ -2246,18 +2261,30 @@ async function composeStartedSidecar(
     reports: reportPrompts,
     diagnostics,
   });
-  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => agentMessageMachines(),
+  const inboxAttempts = new ReportAttemptSource(diagnostics);
+  const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
+    path: statePath + DIRECTOR_INBOX_SUFFIX,
+    hosted: configuredUplink !== undefined, feed: consumer,
+    identities: senderIdentity, asks: { readDirectorDesignation: () => asks.readDirectorDesignation(),
+      postInboxAsk: (...args) => asks.postInboxAsk(...args) }, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
+    attempts: inboxAttempts, onError: error => diagnostics(error),
+  });
+  void afterOpen(() => { inbox.open(); });
+  const messageFleet = { feed: consumer, director: () => asks.readDirectorDesignation(), machines: () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)],
+    savedCairnRefs: () => senderIdentity.listRoles().map(row => row.ref),
     savedRole: (ref: AgentRoleRef) => senderIdentity.roleForRef(ref, { explicitOnly: true }),
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
-  const agentMessageMachines = () => [config.daemon.nodeId, ...machineRegistry.snapshot.admitted.map(member => member.nodeId)];
+  const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts, hosted: configuredUplink !== undefined };
+  const noticesInbox = reportInbox(messageRouting);
+  const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
+    routeHeld: message => routeHeldMessage(messageRouting, message),
     mayWrite: (message, target) => mayStillType(messageFleet, message, target),
     feed: consumer, leases, input: inputHandler, holderOf: (nodeId, sessionId) => machineAuthority.holderOf(nodeId, sessionId),
     holdsOperatorView: ownerId => controller.ownsBrowserView(ownerId), diagnostics,
     machines: agentMessageMachines, afterOpen: defer,
   });
-  const inboxAttempts = new ReportAttemptSource(diagnostics);
   // A message between agents counts as its lane's report, however the host delivers it.
   const { messageSources, messageWaiting } = laneMessages(agentMessages, inboxAttempts);
   void afterOpen(() => { laneAutoClose = new LaneAutoClose({ feed: consumer, reports: reportPrompts, messageSources, reservations, leases, input: inputHandler, port: killPort,
@@ -2404,12 +2431,6 @@ async function composeStartedSidecar(
   });
   void afterOpen(() => { askRuns.resume(); updates.resume(); });
   const receiptChecks = { database: asks.openDatabase, identities: senderIdentity, onError: (error: unknown) => diagnostics(error) };
-  const inbox = directorInboxDisposition({
-    path: statePath + DIRECTOR_INBOX_SUFFIX,
-    hosted: configuredUplink !== undefined, feed: consumer,
-    identities: senderIdentity, asks, crewFor: nodeId => inboxFleetMachines?.find(row => row.nodeId === nodeId)?.crew,
-    attempts: inboxAttempts, onError: error => diagnostics(error),
-  });
   const geminiUsageAction = "balancer.accounts";
   const dispatchGeminiUsage: Parameters<typeof createGeminiUsage>[0]["dispatch"] = async (request) => {
     const gatewayNodeId = config.modelRelay!.gatewayNodeId;
@@ -2436,6 +2457,36 @@ async function composeStartedSidecar(
     },
     dispatch: dispatchGeminiUsage,
   });
+  const readMuseUsage = createMuseUsage(
+    () => {
+      const relay = config.modelRelay;
+      return relay?.balancers.includes("gemini") === true && uplink?.supportsMuseUsage(relay.gatewayNodeId) === true
+        ? relay.gatewayNodeId : undefined;
+    },
+    async (nodeId, request, budgetMs) => {
+      const deadline = Deadline.after(budgetMs, monotonicNowMs);
+      const held = await gatewayPause.begin("muse-usage", budgetMs);
+      if (held === undefined) return { status: "unavailable", reason: "moving" };
+      let ended: true | undefined;
+      try {
+        if (uplink?.supportsMuseUsage(nodeId) !== true) return { status: "unavailable", reason: "not-in-gateway" };
+        const outcome = machineAuthority.dispatch(
+          nodeId,
+          { sessionKey: { nodeId, sessionId: "muse-usage" }, ownerId: "sidecar-muse-usage", epoch: 0 },
+          geminiUsageAction, request, { deadline, mutation: false, onSent: held.left },
+        );
+        if (outcome.kind === "refused") return { status: "unavailable", reason: "unreachable" };
+        const { settlement } = await outcome.settled;
+        if (settlement.cause === "reply" && settlement.outcome === "ok") ended = true;
+        if (settlement.outcome === "ok") return settlement.result;
+        diagnostics(`muse usage: action ${settlement.outcome} (${settlement.cause})`);
+        return { status: "muse-usage", muse: { status: "unavailable", reason: "failed" } };
+      } finally {
+        held.end(ended);
+      }
+    },
+    diagnostics,
+  );
   const resetNews = new ResetNews({
     ...options.resetNewsIO,
     path: `${statePath}${RESET_NEWS_SUFFIX}`,
@@ -2571,7 +2622,7 @@ async function composeStartedSidecar(
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     diagnostics });
   consumer.setCompactPresses((nodeId, sessionId) => compactPresses.view(nodeId, sessionId));
-  const laneModelSettings = composeLaneModelSettings(options.laneTemplatesPath, uplink, diagnostics);
+  const { laneModelSettings, reviewModelSettings } = composeModelSettings(options.laneTemplatesPath, config, uplink, diagnostics);
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
@@ -2593,7 +2644,7 @@ async function composeStartedSidecar(
         capabilitiesFor: (nodeId) => uplink?.actionCapabilitiesFor(nodeId) ?? [],
         isConnected: (nodeId) => uplink?.hasControlLeg(nodeId) === true,
         diagnostics }),
-      "agent.message.request": agentMessageDisposition({ ...messageFleet, messages: agentMessages, inbox, diagnostics }),
+      "agent.message.request": agentMessageDisposition({ ...messageRouting, messages: agentMessages }),
       "agent.compact.request": agentCompactDisposition(compactPresses),
       "agent.restarts.request": agentRestartsDisposition({
         authority: machineAuthority,
@@ -2637,6 +2688,8 @@ async function composeStartedSidecar(
         record: line => diagnostics(line),
         onError: error => diagnostics(error),
       }),
+      "review-model-settings.request": reviewModelSettingsDisposition(reviewModelSettings,
+        (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks })),
       "lane-model-settings.request": laneModelSettingsDisposition(laneModelSettings,
         (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks })),
       "fleet.machine.name.set": { kind: "handler", async handle({ nodeId, name, requestId }, context) {
@@ -2683,7 +2736,8 @@ async function composeStartedSidecar(
         paidAgents: () => consumer.getRoster().flatMap(({ nodeId, message: { name, paidKey, paidRecord } }) =>
           paidKey === undefined && paidRecord === undefined ? []
             : [{ machine: machineNameFor(nodeId) ?? nodeId, agent: name, ...(paidKey === undefined ? { paidRecord: paidRecord! } : { paidKey }) }]),
-        machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build, readDisks()),
+        machines: () => directorMachines(consumer.readFeedStatuses(), machineUpdates.current?.latest(), nodeId => machineReports.read(nodeId)?.build, readDisks(),
+          { nodeId: hostNodeId, webAddress: publicPageOrigin !== undefined }),
         diagnostics, fleet: readLanes,
         board: { sessions: sessionTickets, fleet: readLanes },
         asks: () => { const database = asks.openDatabase(); return database === undefined ? undefined : openTicketAsks(database); },
@@ -2703,8 +2757,9 @@ async function composeStartedSidecar(
     },
     acceptingUsage: () => acceptingUsage,
     readUsageSnapshot,
-    readBalancerMachines: () => balancerMachines({ config, recordedMachine: options.announcedGateways?.machine, nameFor: machineNameFor }),
+    readBalancerMachines: () => balancerMachines({ config, recordedMachine: gatewayRecordMachine(gatewayRecord.current()), nameFor: machineNameFor }),
     readGeminiUsage,
+    readMuseUsage,
     readFleetHealth: createFleetHealthReader({
       hostNodeId,
       corpusNodeId: config.corpus.canonicalNodeId,
@@ -2796,13 +2851,41 @@ async function composeStartedSidecar(
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
   let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
-  const loadStore = () => appStore ??= openAppSurfaceStore(statePath);
+  const loadStore = () => appStore ??= openAppSurfaceStore(statePath).then(store => {
+    try {
+      store.syncProtectedPrefixes(config.corpus.protectedPrefixes ?? [], new Date().toISOString());
+      return store;
+    } catch (error) {
+      store.close(); throw error;
+    }
+  }).catch((error: unknown) => {
+    appStore = undefined;
+    throw error;
+  });
+  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
+  async function openAppAgentRelay() {
+    if (uplink === undefined || shuttingDown) return undefined;
+    return appAgent ??= loadStore()
+      .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
+      .catch(error => { appAgent = undefined; throw error; });
+  }
+  const replayAppPurges = (nodeId?: string) => {
+    if (uplink === undefined || (appStore === undefined && !existsSync(statePath + APP_SURFACE_SQLITE_SUFFIX))) return;
+    void openAppAgentRelay().then(relay => relay?.purgePending(nodeId)).catch(diagnostics);
+  };
+  const stopAppPurgeReplay = machineAuthority.onFenceAcknowledged(replayAppPurges);
+  const sweepAppEvents = () => {
+    if (!shuttingDown) void appStore?.then(store => store.sweepExpiredEvents(new Date())).catch(diagnostics);
+  };
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
       appSurface: mountAppSurface({
         loadStore, canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
         readCorpusSection: uplink?.readCorpusSection.bind(uplink),
+        ...(uplink === undefined ? {} : { conversations: { openRelay: openAppAgentRelay, workerNodeId: hostNodeId,
+          checkWorker: nodeId => { uplink.appAgentRoute(nodeId, "app-agent.turn.start", config.input.deliveryTimeoutMilliseconds); },
+          stopping: holdStopping.signal } }),
       }),
       localSignIns: {
         path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME),
@@ -2811,7 +2894,7 @@ async function composeStartedSidecar(
       personWebOrigin: publicPageOrigin,
       sessionCommandsHosted: true,
       ...(agentProfile === undefined ? {} : { agentProfile }),
-      hostMove: createHostMoveRoute({ origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
+      hostMove: createHostMoveRoute({ hostMode: hostInstallMode(config), origin: pageOrigin, environment: options.stateEnvironment ?? process.env, onDiagnostic: diagnostics }),
       liftedStops: createLiftedStopsRoute({
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons,
         readPull: () => readPullForStops, waitingPulls: waitingPullRequests,
@@ -2832,6 +2915,7 @@ async function composeStartedSidecar(
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
       laneModelSettings,
+      reviewModelSettings,
       providerAccounts: {
         dispatch: providerAccountsDispatch,
         onDiagnostic: diagnostics,
@@ -2871,6 +2955,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    stopAppPurgeReplay();
     await closeAppStore();
     agentMessages?.close();
     inbox.close();
@@ -2917,13 +3002,20 @@ async function composeStartedSidecar(
   void afterOpen(() => { compactPresses.settleAfterRestart();
     reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
     recoverLaneReservations(); });
+  const gatewayRecordWatch = startAfterOpen(() => gatewayRecord.watch(loadInterval, () => {
+    const view = gatewayRecord.current();
+    if (view.kind === "readable" && view.open === undefined) uplink?.broadcastModelGateway();
+  }));
   const loadTimer = startAfterOpen(() => setInterval(() => {
+    sweepAppEvents();
+    replayAppPurges();
     recoverLaneReservations();
     updates.checkMove();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
     starts.drain();
   }, loadInterval).unref());
+  void afterOpen(() => { sweepAppEvents(); replayAppPurges(); });
   const stopActionsPoll = startAfterOpen(() => actionsActivity.start());
   void afterOpen(() => {
     provenBuilds?.start();
@@ -2954,6 +3046,7 @@ async function composeStartedSidecar(
     log: line => diagnostics(line),
     notices: {
       reports: reportPrompts, asks, machineName: machineNameFor,
+      inbox: { accepts: target => typeof noticesInbox.destination(target) === "object", withdraw: id => inbox.hostInbox.withdrawHostNotice(id).kind === "withdrawn" },
       parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
     },
   });
@@ -2973,15 +3066,10 @@ async function composeStartedSidecar(
   }, error => { if (!holdStopping.signal.aborted) throw error; });
   void opened.catch(diagnostics);
   let closePromise: Promise<void> | undefined;
-  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   return {
     address: sidecar.address,
-    async openAppAgentRelay() {
-      if (uplink === undefined || shuttingDown) return undefined;
-      return appAgent ??= loadStore()
-        .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
-        .catch(error => { appAgent = undefined; throw error; });
-    },
+    appAddress: sidecar.appAddress,
+    openAppAgentRelay,
     connectorUplink: uplink,
     bulkMoves,
     pendingJoins,
@@ -2996,6 +3084,7 @@ async function composeStartedSidecar(
         // Readiness drops first, so a deploy check sees 503 for the whole drain.
         shuttingDown = true;
         holdStopping.abort(); await opened.catch(diagnostics);
+        gatewayRecordWatch()?.close();
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
         const decisionReadingsStopped = Promise.all([decisionCompliance.stop(), drainWithin(pullCompliance.stop(), options.drainTimer)]);
@@ -3045,6 +3134,7 @@ async function composeStartedSidecar(
           gatewayKeys?.stop();
           removeGatewayKeyReadiness()?.();
           const startsStopped = onboardingStarts?.stop();
+          stopAppPurgeReplay();
           await uplink?.close();
           await appAgent?.catch(diagnostics); await closeAppStore();
           // Before the start store closes, or a start cut off here could not record how far it came.
@@ -3080,18 +3170,22 @@ function hostedImageReader(asks: ReturnType<typeof operatorAskDisposition>, sent
   return async (id: string) => ASK_IMAGE_ID.test(id) ? asks.readImage(id) : await sent?.read(id);
 }
 
-function composeLaneModelSettings(
-  templatesPath: string | undefined, uplink: ConnectorUplinkServer | undefined, diagnostics: (error: unknown) => void,
-) {
-  if (templatesPath === undefined) return undefined;
-  return createLaneModelSettings(join(dirname(templatesPath), LANE_MODEL_SETTINGS_FILE_NAME), () => {
-    const reports = [];
-    for (const nodeId of uplink?.controlNodeIds() ?? []) {
-      const report = uplink?.launchModelsFor(nodeId);
-      if (report !== undefined) reports.push(report);
-    }
-    return reports;
-  }, diagnostics);
+function composeModelSettings(templatesPath: string | undefined,
+  config: { connector?: Pick<NonNullable<CairnConfigInput["connector"]>, "reviewGateway" | "yoAdapter"> | undefined },
+  uplink: ConnectorUplinkServer | undefined, diagnostics: (error: unknown) => void) {
+  if (templatesPath === undefined) return {};
+  const settingsDirectory = dirname(templatesPath);
+  const offers = () => [...(uplink?.controlNodeIds() ?? [])].flatMap(nodeId => {
+    const report = uplink?.launchModelsFor(nodeId);
+    return report === undefined ? [] : [report];
+  });
+  const adapter = config.connector?.reviewGateway ?? config.connector?.yoAdapter;
+  return {
+    laneModelSettings: createLaneModelSettings(join(settingsDirectory, LANE_MODEL_SETTINGS_FILE_NAME), offers, diagnostics),
+    reviewModelSettings: createReviewModelSettings(join(settingsDirectory, REVIEW_MODEL_SETTINGS_FILE_NAME), offers, async () =>
+      adapter === undefined ? undefined : await readReviewGatewayModels(adapter.role === "provider" ? adapter.adapterPort : adapter.listenPort),
+    diagnostics),
+  };
 }
 
 function composedSentImages(
@@ -3296,6 +3390,7 @@ function composedInputPort(options: Readonly<{
     guardedStopFor: (nodeId) => options.uplink?.guardedStopFor(nodeId) === true,
     clearLineFor: (nodeId) => options.uplink?.clearLineFor(nodeId) === true,
     strictInputLineFor: (nodeId) => options.uplink?.strictInputLineFor(nodeId) === true,
+    requireIdleComposerFor: (nodeId) => options.uplink?.requireIdleComposerFor(nodeId) === true,
     sessionCommandsFor: (nodeId) => options.uplink?.sessionCommandsFor(nodeId) === true,
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),

@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import "../../../test-support/isolated-home.mts";
 import "../../../test-support/require-isolated-home.mts";
+import { writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { RetryClock } from "@cairn/contract/connect-retry";
 import { CONNECTOR_PROTOCOL_VERSION, machineSubprotocols, parseSidecarFrame, serializeFrame } from "@cairn/contract/fleet";
-import { MOVE_RECORD_PATH, readHostMove, readMoveAnswer, removeHostMove, saveMoveQuestion, writeHostMove } from "@cairn/contract/host-move";
+import { MOVE_QUESTION_FILE_NAME, MOVE_RECORD_PATH, movePlanDigest, readHostMove, readMoveAnswer, removeHostMove, removeMoveQuestion, saveMoveQuestion, saveMoveView, saveMoveYes, writeHostMove, type GatewayStepCall, type GatewayStepRequest } from "@cairn/contract/host-move";
 import { readRecordEntries, resolveHostRecordPaths, saveRecordCopy, type HostRecordEntry } from "@cairn/contract/host-record";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS,
   readProgramRun, readUpdatesHeldSync, removeProgramRun, resolveProgramRunPath, saveProgramRun } from "@cairn/contract/program-run";
-import { continueRoleMove, exchangeMoveRecord, localRecordCopy, remoteRecordCopy, resolveRoleMoveLockPath, roleMoveSteps, tryTakeRunLock, type RoleMoveParts } from "@cairn/host-service";
+import { askGatewayStep, continueRoleMove, exchangeMoveRecord, localRecordCopy, remoteRecordCopy, resolveRoleMoveLockPath, roleMoveSteps, tryTakeRunLock, type RoleMoveParts } from "@cairn/host-service";
 import { followMoveRecords } from "@cairn/connector";
 import WebSocket from "ws";
 import { machineSecretHash, RevocableMachineRegistry, StaticMachineRegistry } from "../src/connector-uplink/registry.ts";
@@ -19,7 +20,7 @@ import { DurableRevocationStore } from "../src/connector-uplink/revocation-store
 import { createMoveRecordRoute, hostMoveRecovery, moveQuestionPending, startHostMoveRecovery, waitForHostMoveRecovery } from "../src/move-record-route.ts";
 import { memoryUplink } from "./connector-uplink-memory-transport.mts";
 import { startUplink } from "./connector-uplink-harness.mts";
-import { withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
+import { waitForUplinkCondition, withBoundedUplinkFixture } from "./connector-uplink-test-deadline.mts";
 
 const ENTRY: HostRecordEntry = { role: "gateways", number: 7, machine: "new", previousMachine: "old", at: "2027-01-15T18:30:00.000Z", by: "operator", how: "button", outcome: "open" };
 const PLAN = { role: "gateways" as const, from: { nodeId: "old", name: "Old" }, to: { nodeId: "new", name: "New" }, moves: ["The model gateways"],
@@ -437,4 +438,162 @@ void test("the uplink serves a move only to its machines by their credential, an
       assert.equal(await dial("new-machine-secret-value"), "HTTP 403");
     },
   );
+});
+
+void test("gateway steps require a current authenticated grant and outlive their record turns", async (context) => {
+  const { environment, record } = await host(context);
+  const entry = { ...ENTRY, receiverKey: "a".repeat(64) };
+  await record([entry]);
+  const journal = await readProgramRun("role-move", environment);
+  assert.equal(journal.kind, "run");
+  await saveProgramRun({ ...journal.run, recordAt: entry.at }, environment);
+  const request = { phase: "open", attempt: 1, number: entry.number, recordAt: entry.at, runStartedAt: journal.run.startedAt,
+    old: "old", destination: "new", receiverKey: entry.receiverKey, step: "pack" } as const satisfies GatewayStepRequest;
+  const route = createMoveRecordRoute(environment);
+  const stop = new AbortController();
+  context.after(() => stop.abort());
+  const finish = Promise.withResolvers<void>();
+  const hung = Promise.withResolvers<void>();
+  const deadline = new AbortController();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  context.mock.method(AbortSignal, "timeout", (milliseconds: number) =>
+    milliseconds === 30 * 60_000 ? deadline.signal : timeout(milliseconds));
+  const started: GatewayStepRequest[] = [];
+  let cut = false;
+  const waiters = new Map<string, () => void>();
+  const local = async (machine: string) => {
+    const home = join(environment.HOME, machine);
+    const member = { HOME: home };
+    const { recordPath } = resolveHostRecordPaths(member);
+    await mkdir(dirname(recordPath), { recursive: true, mode: 0o700 });
+    await writeFile(recordPath, JSON.stringify({ version: 1, entries: [entry] }), { mode: 0o600 });
+    return member;
+  };
+  await withBoundedUplinkFixture(register => startUplink(register, {
+    bindHost: "127.0.0.1", port: 0, helloTimeoutMs: 2_000, onDiagnostic: (message, error) => context.diagnostic(`${message}: ${String(error)}`),
+    verifier: new StaticMachineRegistry(["old", "new", "third"].map(credential)),
+    moveRecord: async (nodeId, program) => {
+      const turn = await route(nodeId, program);
+      return !cut || turn === undefined ? turn : { ...turn, take: () => Promise.reject(new Error("test link cut before grant")) };
+    },
+  }), async server => {
+    const url = `ws://127.0.0.1:${server.address().port}`;
+    const tick = async (machine: string) => {
+      await waitForUplinkCondition(() => waiters.has(machine), `${machine} to finish its turn`);
+      const resume = waiters.get(machine)!;
+      waiters.delete(machine);
+      resume();
+    };
+    const ask = (machine: string, call: GatewayStepCall) => askGatewayStep(machine, call, environment, {
+      now: () => 0,
+      async wait() {
+        const prior = waiters.get(machine);
+        await tick(machine);
+        await waitForUplinkCondition(() => waiters.has(machine) && waiters.get(machine) !== prior, "the participant's next turn");
+      },
+    });
+    const dispatch = { action: "dispatch", request } as const;
+    await saveMoveQuestion({ question: 30, machine: "old", save: null, stepCall: dispatch }, environment);
+    const dial = (machine: string) => exchangeMoveRecord(url + MOVE_RECORD_PATH, machineSubprotocols(credential(machine).secret),
+      1_000_000, stop.signal, () => assert.fail("a nonparticipant saw the gateway step"));
+    assert.equal(await dial("third"), false);
+    assert.equal(await dial("unknown"), false);
+    const delayed = await route("old");
+    assert.equal(delayed?.message.question, 30);
+    await saveMoveQuestion({ question: 31, machine: "old", save: null, stepCall: dispatch }, environment);
+    const ready = { entries: [entry], stepResult: { status: "ready" } };
+    await assert.rejects(delayed.take(JSON.stringify({ question: 30, ...ready })), /no longer current/u);
+    const current = await route("old");
+    assert.equal(current?.message.question, 31);
+    await assert.rejects(current.take(JSON.stringify({ question: 31, ...ready }), () => false), /no longer current/u);
+    const duplicate = await route("old");
+    assert.equal(duplicate?.message.question, 31);
+    const answers = await Promise.allSettled([current, duplicate].map(turn => turn.take(JSON.stringify({ question: 31, ...ready }))));
+    assert.equal(answers.filter(answer => answer.status === "fulfilled").length, 1);
+    assert.equal(answers.filter(answer => answer.status === "rejected").length, 1);
+    const nextQuestion = { question: 37, machine: "old", save: null, stepCall: dispatch };
+    await saveMoveQuestion(nextQuestion, environment);
+    const superseded = await route("old");
+    assert.equal(superseded?.message.question, 37);
+    const questionPath = join(dirname(resolveHostRecordPaths(environment).recordPath), MOVE_QUESTION_FILE_NAME);
+    assert.equal(await superseded.take(JSON.stringify({ question: 37, ...ready }), () => {
+      writeFileSync(questionPath, JSON.stringify({ version: 1, ...nextQuestion, question: 38 }));
+      return true;
+    }), undefined);
+    for (const bad of [{ ...request, phase: "started" }, { ...request, receiverKey: "b".repeat(64) }, { ...request, recordAt: journal.run.startedAt }] as const) {
+      await saveMoveQuestion({ question: 32, machine: "old", save: null, stepCall: { ...dispatch, request: bad } }, environment);
+      assert.equal(await route("old"), undefined);
+    }
+    await saveMoveQuestion({ question: 33, machine: "new", save: null, stepCall: dispatch }, environment);
+    assert.equal(await route("new"), undefined);
+
+    await record([{ ...entry, number: entry.number - 1, outcome: "done", receiverKey: undefined }]);
+    const at = journal.run.startedAt;
+    const plan = { ...PLAN, madeAt: at };
+    const preOpen = { ...request, step: "prepare-source", phase: "pre-open", recordAt: at } as const;
+    await writeHostMove({ plan, seenAt: at }, environment);
+    await saveMoveQuestion({ question: 36, machine: "old", save: null, stepCall: { ...dispatch, request: preOpen } }, environment);
+    assert.equal(await route("old"), undefined);
+    await saveMoveYes({ at, by: entry.by, how: "button", digest: movePlanDigest(plan) }, environment);
+    await saveMoveView({ plan, at, runId: journal.run.id, accepted: true }, environment);
+    assert.equal((await route("old"))?.message.question, 36);
+    await record([entry]);
+    assert.equal(await route("old"), undefined);
+
+    await removeMoveQuestion(environment);
+    for (const machine of ["old", "new"]) {
+      const follower = followMoveRecords({ environment: await local(machine), uplinkUrl: url, credential: credential(machine),
+        signal: stop.signal, controlConnected: () => true, log: line => context.diagnostic(line),
+        clock: { now: () => 0, wait: (_milliseconds, signal) => new Promise(resolve => {
+          const resume = () => { signal.removeEventListener("abort", resume); resolve(); };
+          if (signal.aborted) resume();
+          else { waiters.set(machine, resume); signal.addEventListener("abort", resume, { once: true }); }
+        }) },
+        runGatewayStep: (step, signal) => {
+          assert.equal(signal.aborted, false);
+          started.push(step);
+          if (step.attempt === 2) throw new Error("Image metadata was missing.");
+          if (step.attempt === 3) return hung.promise;
+          return finish.promise;
+        },
+      });
+      void follower.asked();
+    }
+    cut = true;
+    await saveMoveQuestion({ question: 34, machine: "old", save: null, stepCall: dispatch }, environment);
+    await tick("old");
+    await waitForUplinkCondition(() => waiters.has("old"), "the cut dispatch to finish");
+    assert.deepEqual(started, []);
+    cut = false;
+    assert.equal((await ask("old", dispatch)).status, "ready");
+    const unpack = { ...request, step: "unpack" } as const;
+    assert.equal((await ask("new", { ...dispatch, request: unpack })).status, "ready");
+    assert.deepEqual(started, [request, unpack]);
+    cut = true;
+    await saveMoveQuestion({ question: 35, machine: "old", save: null, stepCall: { action: "poll", request } }, environment);
+    await tick("old");
+    await waitForUplinkCondition(() => waiters.has("old"), "the cut poll to finish");
+    cut = false;
+    assert.equal((await ask("old", { action: "poll", request })).status, "running");
+    const changed = { ...request, step: "hold-source" } as const;
+    assert.equal((await ask("old", { ...dispatch, request: changed })).status, "failed");
+    finish.resolve();
+    assert.equal((await ask("old", { action: "poll", request })).status, "done");
+    assert.equal((await ask("new", { action: "poll", request: unpack })).status, "done");
+    assert.equal((await ask("old", dispatch)).status, "done");
+    assert.deepEqual(started, [request, unpack]);
+    const later = { ...request, attempt: 2 };
+    assert.equal((await ask("old", { ...dispatch, request: later })).status, "ready");
+    assert.equal((await ask("old", dispatch)).status, "failed");
+    assert.deepEqual(await ask("old", { action: "poll", request: later }), { status: "failed", reason: "Image metadata was missing." });
+    const stuck = { ...request, attempt: 3 };
+    assert.equal((await ask("old", { ...dispatch, request: stuck })).status, "ready");
+    deadline.abort();
+    const poll = { action: "poll", request: stuck } as const;
+    assert.deepEqual(await ask("old", poll), { status: "failed", reason: "The gateway step was stopped." });
+    hung.resolve();
+    assert.deepEqual(await ask("old", poll), { status: "failed", reason: "The gateway step was stopped." });
+    assert.deepEqual(started, [request, unpack, later, stuck]);
+    stop.abort();
+  });
 });

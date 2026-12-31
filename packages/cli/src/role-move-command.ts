@@ -19,7 +19,7 @@ import { emitCommandRun } from "./command-telemetry.ts";
 import { definitionRoot, type ReleaseLinkPaths } from "./definition-root.ts";
 import { installProgressClock, installWait, type InstallProgress } from "./install-progress.ts";
 import { ReleaseLinkError, type ReleaseLinkFileSystem } from "./release-link.ts";
-import { removeOwnedMoveJob, startRoleMove } from "./role-move-start.ts";
+import { refuseLocalRoleMove, removeOwnedMoveJob, startRoleMove } from "./role-move-start.ts";
 import type { Output } from "./tracked-work-rollback.ts";
 
 const ROLE_MOVE_END_COMMAND = "cairn role-move end";
@@ -176,6 +176,7 @@ async function runStart(args: readonly string[], context: Context): Promise<numb
     context.warn("Usage: cairn role-move start --role <host|gateways> --to <machine>");
     return 64;
   }
+  if (await refuseLocalRoleMove(context.environment, context.warn)) return 1;
   const steps = context.steps ?? DEFAULT_ROLE_MOVE_STEPS;
   if (steps[role] === undefined) {
     context.warn(`Moving ${role} is not available yet.`);

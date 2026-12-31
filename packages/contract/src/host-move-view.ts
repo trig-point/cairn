@@ -24,11 +24,14 @@ const agentSchema = z.strictObject({
   unsavedFiles: z.int().nonnegative().nullable(),
 });
 
+export const customCodexImageIdSchema = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
+
 export const movePlanSchema = z.strictObject({
   role: z.enum(["host", "gateways"]),
   from: machineSchema,
   to: machineSchema,
   moves: z.array(lineSchema).min(1),
+  customCodexImage: customCodexImageIdSchema.optional(),
   away: z.strictObject({ minutes: z.int().positive(), measuredAt: z.iso.datetime() }),
   copyCheckedAt: z.iso.datetime(),
   modelCalls: z.enum(["go-on", "stop"]),

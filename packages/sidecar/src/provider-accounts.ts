@@ -154,7 +154,7 @@ export function createProviderAccountsHandler(
 ) {
   return createOperatorPostHandler(config, {
     // "usage" is the host's own read for usage.get; no browser asks for it.
-    path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema.refine((request) => request.op !== "usage"),
+    path: PROVIDER_ACCOUNTS_PATH, schema: providerAccountsRequestSchema.refine((request) => request.op !== "usage" && request.op !== "muse-usage"),
     label: "Provider accounts", dispatch,
     poll: { op: "sign-in-status", ended: providerSignInEnded },
   }, verifier, onDiagnostic);

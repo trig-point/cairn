@@ -1,5 +1,5 @@
 import {
-  LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_USE_PATH, type SignInReading,
+  LOCAL_SIGN_IN_COMMAND, LOCAL_SIGN_IN_END_PATH, LOCAL_SIGN_IN_ENDED_ERROR, LOCAL_SIGN_IN_HEADER, LOCAL_SIGN_IN_PAGE_PATH, LOCAL_SIGN_IN_PATH, LOCAL_SIGN_IN_REPAIR, LOCAL_SIGN_IN_USE_PATH, signInReadingSchema, type SignInReading,
 } from "@cairn/contract";
 import { answerSignInQuestion } from "./localSignInPersonCheck.ts";
 
@@ -115,9 +115,10 @@ export async function readHostSignIn(signIn: string | undefined, send: typeof fe
       const reply = await response.json() as { error?: unknown } | null;
       return reply?.error === LOCAL_SIGN_IN_REPAIR ? "repair-needed" : "unreadable";
     }
-    const reading = await response.json() as Partial<SignInReading> | null;
+    const reading: unknown = await response.json();
     if (signIn !== undefined && isEndedReply(response.status, reading)) return "ended";
-    if (response.ok && (reading?.mode === "access" || reading?.mode === "local" || reading?.mode === "passphrase")) return { mode: reading.mode, person: reading.person === true };
+    const parsed = signInReadingSchema.safeParse(reading);
+    if (response.ok && parsed.success) return parsed.data;
   } catch (error) {
     console.warn("The host did not say how it signs people in", error);
   }

@@ -14,6 +14,35 @@ An install or upgrade that restarts Herdr SHALL wait until Herdr has rebuilt its
 - **WHEN** an attached agent cannot be resumed
 - **THEN** the command names the agent and exits non-zero
 
+### Requirement: A host update rehearses before stopping and stays closed until checked
+
+The runner SHALL rehearse real updates against private online backups of approved SQLite stores before stopping a host task. Dry runs skip rehearsal. After switching, the host SHALL stay on hold until the runner records a decision.
+
+#### Scenario: The rehearsal passes
+
+- **WHEN** the runner unpacks the target for a real update on either track
+- **THEN** it uses its disk and time budgets to copy the stores online, runs the isolated sidecar against them, verifies the loopback page and build stamp, and clears the rehearsal before stopping any host task
+
+#### Scenario: The rehearsal fails
+
+- **WHEN** disk space runs low, an online backup or the sidecar fails, time runs out, or the probe fails
+- **THEN** the runner cleans up and records REFUSED while the current host still serves
+
+#### Scenario: The switched host is on hold
+
+- **WHEN** the new host starts during an update
+- **THEN** only update checks reach it until the runner records the decision to open, which permits full service and notifications to resume
+
+#### Scenario: The update has to go back
+
+- **WHEN** the runner records a decision to go back
+- **THEN** it stops the candidate, applies the guarded restore, and starts the old release. If restoring is unsafe, it keeps the hold for manual recovery
+
+#### Scenario: The runner crashes after recording its decision
+
+- **WHEN** recovery finds a recorded decision
+- **THEN** it continues that decision. For an open decision, it checks full health and brings up deferred services
+
 ### Requirement: A failed host update is seen at once
 
 When a host update fails or the host stops working, the deploy watchdog SHALL alert the operator and, when configured, the agents at once, once per incident and once per update result, with one message for everything a cycle finds. Every message about an update or the host SHALL name the page that says what to do, going back and its loss included. The watchdog SHALL NOT judge whether going back helps, and SHALL change nothing on the host. It SHALL run on a machine that is always on and that the update does not touch at that moment.

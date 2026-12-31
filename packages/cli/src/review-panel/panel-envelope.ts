@@ -9,7 +9,6 @@ import { REVIEW_SERVICE_VERSION } from "@cairn/review-store";
 import { atomicWriteReviewArtifact, ensureReviewRunDirectory } from "./run-state.ts";
 
 type ReviewVerdict = "SHIP" | "HOLD";
-type ToolCapability = "full" | "degraded" | "undetermined";
 type Billing = "work" | "personal";
 interface SeatRoute {
   readonly kind: "gateway" | "direct" | "host" | "pool";
@@ -80,7 +79,6 @@ interface EnvelopeInput {
   readonly billing: BillingRecord;
   readonly selectedSeatIds: readonly string[];
   readonly expectedSeats: number;
-  readonly toolCapability?: ToolCapability;
   readonly finalDisposition?: FinalDisposition;
   readonly sidecarRunDir?: string | null;
   readonly sidecarErrors?: readonly SeatSettlementError[];
@@ -97,7 +95,6 @@ export interface PanelEnvelope extends Partial<FinalDisposition> {
   readonly baseRef: string;
   readonly headSha: string | null;
   readonly treeClean: boolean | null;
-  readonly toolCapability: ToolCapability;
   readonly panelStatus: "passed" | "failed";
   /** Voting seats that gave a SHIP or HOLD. Results written by earlier releases have none. */
   readonly verdictSeatCount?: number;
@@ -173,7 +170,6 @@ export function buildPanelEnvelope(results: readonly PanelSeatResult[], input: E
     baseRef: input.baseRef,
     headSha: input.snapshot?.headSha ?? null,
     treeClean: input.snapshot?.treeClean ?? null,
-    toolCapability: input.toolCapability ?? "undetermined",
     ...panelVerdicts(results, input.selectedSeatIds),
     billing: input.billing,
     expectedSeats: input.expectedSeats,

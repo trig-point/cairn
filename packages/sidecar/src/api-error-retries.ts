@@ -80,6 +80,7 @@ type Stop = Readonly<{
   answeredAt?: number | undefined;
   noticeDue?: boolean | undefined;
   told?: Told | undefined;
+  inboxNoticeId?: string | undefined;
 }>;
 
 export type ApiErrorRetriesOptions = Readonly<{
@@ -98,6 +99,7 @@ export type ApiErrorRetriesOptions = Readonly<{
   notices?: Readonly<{
     parentOf: (row: Row) => { kind: "none" } | { kind: "wait" } | { kind: "found"; target: NoticeTarget };
     reports: Pick<ReportPrompts, "submitNotice">;
+    inbox?: Readonly<{ accepts: (target: NoticeTarget) => boolean; withdraw: (id: string) => boolean }> | undefined;
     asks: Pick<ReturnType<typeof operatorAskDisposition>, "postPressAsk" | "openAskIds" | "withdrawCommandAsk">;
     machineName?: ((nodeId: string) => string | undefined) | undefined;
   }>;
@@ -155,6 +157,7 @@ function isStop(value: unknown): value is Stop {
     && (stop.continuedAt === undefined || isWireTime(stop.continuedAt))
     && (stop.observedAt === undefined || isWireTime(stop.observedAt))
     && (stop.noticeDue === undefined || typeof stop.noticeDue === "boolean")
+    && (stop.inboxNoticeId === undefined || (typeof stop.inboxNoticeId === "string" && stop.inboxNoticeId.length > 0))
     && (stop.told === undefined || stop.told === "sent" || (typeof stop.told === "object" && stop.told !== null
       && typeof stop.told.askId === "string" && typeof stop.told.label === "string" && typeof stop.told.posted === "boolean"));
 }
@@ -263,7 +266,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     else stops!.set(key, stop);
     let pruned = false;
     for (const [other, { firstAt, triedAt, continuedAt, ended, answeredAt, told: notice, noticeDue }] of stops!) {
-      if (other !== key && ended !== "stopped" && typeof notice !== "object" && !(ended === undefined && noticeDue && notice === undefined)
+      if (other !== key && ended !== "stopped" && stops!.get(other)?.inboxNoticeId === undefined && typeof notice !== "object" && !(ended === undefined && noticeDue && notice === undefined)
         && now() - Math.max(firstAt, triedAt ?? 0, answeredAt ?? 0, continuedAt ?? 0) > KEEP_MS) {
         stops!.delete(other);
         noticeWaitUntil.delete(other);
@@ -294,7 +297,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   const labelOf = (row: Row): string => `${name(row)} on ${machineName(row.nodeId)}`;
 
   function withdraw(stop: Stop): Stop {
-    const asks = options.notices?.asks;
+    const { asks, inbox } = options.notices ?? {};
+    if (stop.inboxNoticeId !== undefined) return inbox?.withdraw(stop.inboxNoticeId) === true ? { ...stop, inboxNoticeId: undefined, told: "sent" } : stop;
     if (typeof stop.told !== "object" || asks === undefined) return stop;
     if (asks.openAskIds().includes(stop.told.askId)) {
       asks.withdrawCommandAsk(stop.told.askId);
@@ -310,6 +314,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
   }
 
   function receiverReady(target: NoticeTarget): boolean {
+    if (options.notices?.inbox?.accepts(target)) return true;
     const row = rowOf(target.nodeId, target.sessionId);
     if (row?.occurrenceId !== target.occurrenceId || !presentForInput(row)) return false;
     const status = options.feed.locateOccurrence(row.nodeId, row.occurrenceId)?.agentStatus;
@@ -358,16 +363,21 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
       options.log(`API error ${stop.code}: ask posted for ${label}`);
       return;
     }
+    queueNotice(ports, key, row, stop, parent.target, text);
+  }
+  function queueNotice(ports: NonNullable<ApiErrorRetriesOptions["notices"]>, key: string, row: Row, stop: Stop, target: NoticeTarget, text: string): void {
+    const id = stop.inboxNoticeId ?? roleFaultAskId(["api-error-notice", key, stop.firstAt, stop.turnId]);
+    if (ports.inbox && !save(key, { ...stop, inboxNoticeId: id })) { stops!.set(key, stop); return; }
     queuedNotices.add(key);
-    const markSent = () => {
+    const markSent = (typed = false) => {
       const current = stops!.get(key);
       if (current?.firstAt !== stop.firstAt || current.ended !== undefined) return false;
       if (current.told === "sent") return !behind;
-      if (save(key, { ...current, told: "sent" })) return true;
+      if (save(key, { ...current, told: "sent", inboxNoticeId: typed ? undefined : current.inboxNoticeId })) return true;
       stops!.set(key, current);
       return false;
     };
-    ports.reports.submitNotice(parent.target, text, {
+    ports.reports.submitNotice(target, text, {
       respectDraft: true,
       wanted: () => {
         const latest = rowOf(row.nodeId, row.sessionId!);
@@ -375,10 +385,10 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
         if (closing.signal.aborted || current?.firstAt !== stop.firstAt || current.ended !== undefined
           || latest?.occurrenceId !== row.occurrenceId || !reachable(latest) || latest.lastTurn?.error === undefined) return false;
         const destination = ports.parentOf(latest);
-        return destination.kind === "found" && destination.target.nodeId === parent.target.nodeId
-          && destination.target.occurrenceId === parent.target.occurrenceId && receiverReady(parent.target);
+        return destination.kind === "found" && destination.target.nodeId === target.nodeId
+          && destination.target.occurrenceId === target.occurrenceId && receiverReady(target);
       },
-      beforeDispatch: () => { if (!markSent()) throw new Error("API error notice could not be saved"); },
+      beforeDispatch: inboxId => { if (!markSent(inboxId === undefined)) throw new Error("API error notice could not be saved"); },
       written: () => undefined,
       settled: outcome => {
         queuedNotices.delete(key);
@@ -390,10 +400,10 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
         options.log(`API error ${stop.code}: notice refused for ${labelOf(row)}`);
         noticeWaitUntil.set(key, now() + REFUSED_WAIT_MS);
         const current = stops!.get(key);
-        if (current?.firstAt !== stop.firstAt || current.told !== "sent") return;
-        save(key, { ...current, told: undefined });
+        if (current?.firstAt !== stop.firstAt) return;
+        save(key, { ...current, told: undefined, inboxNoticeId: undefined });
       },
-    });
+    }, { id });
   }
 
   const presentForInput = (row: Row): boolean =>
@@ -449,7 +459,8 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (before !== undefined && before.turnId !== turn.id) workStarted.delete(key);
     if (before !== undefined && (stop === undefined || stop.firstAt !== before.firstAt)) {
       retireAsk(key);
-      if (typeof stops!.get(key)?.told === "object") return undefined;
+      const remaining = stops!.get(key);
+      if (typeof remaining?.told === "object" || remaining?.inboxNoticeId !== undefined) return undefined;
       noticeWaitUntil.delete(key);
     }
     if (!save(key, stop)) return undefined;
@@ -466,6 +477,7 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     noteWork(key, row);
     // Absent while it is read again, which says nothing.
     if (lastTurn === undefined || row.away === true) return;
+    if (stops!.get(key)?.ended !== undefined) retireAsk(key);
     const stop = settle(key, row, lastTurn);
     if (stop === undefined || lastTurn.error === undefined) return;
     const turn = lastTurn as Failed;
@@ -564,14 +576,14 @@ export function apiErrorRetries(options: ApiErrorRetriesOptions): ApiErrorRetrie
     if (answer.type !== "error" || (sent && !notTyped)) return options.log(`API error: ${attempt} may have been typed`);
     // A person's input or Stop during the send replaced the record, which then stays.
     const current = stops!.get(key);
-    if (sameAttempt(current, tried)) save(key, { ...stop, told: current.told, noticeDue: current.noticeDue });
+    if (sameAttempt(current, tried)) save(key, { ...stop, told: current.told, noticeDue: current.noticeDue, inboxNoticeId: current.inboxNoticeId });
     if (refusal === "failed-turn-changed") otherTurn.set(key, turn.id);
     refused(key, row, `the machine answered ${refusal ?? answer.code}`);
   }
 
   function retireAsk(key: string): void {
     const stop = stops!.get(key);
-    if (stop === undefined || typeof stop.told !== "object") return;
+    if (stop === undefined || (stop.inboxNoticeId === undefined && typeof stop.told !== "object")) return;
     try { save(key, withdraw(stop)); }
     catch (error: unknown) { options.log(`API error: ask could not be withdrawn (${codeOf(error)})`); }
   }

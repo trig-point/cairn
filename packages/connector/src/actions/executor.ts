@@ -857,7 +857,7 @@ const TERMINAL_RUN_REPLY_RESERVE_MS = 250;
 const shellNotAtPrompt = () => new ActionRefusalError("busy", "The terminal's shell is not at its prompt");
 // Herdr's one send refusal known to have typed nothing: the shell was not at its prompt yet.
 const TERMINAL_RUN_NOTHING_TYPED = "canonical mode with a 1024-byte limit";
-const GATEWAY_KEY_REPLY_RESERVE_MS = 1_000;
+const GATEWAY_REPLY_RESERVE_MS = 1_000;
 const CLOSE_STATUS_RESERVE_MS = 250;
 const CLOSE_DAEMON_RESERVE_MS = 1_250;
 // Held back from the action budget so a launch route's refusal settles before the budget does.
@@ -2229,6 +2229,14 @@ export class ActionExecutor {
     if (request.op === "list") return await port.list(signal);
     if (request.op === "usage") return await accounts.gemini!.usage(signal, request.limits, request.resetAccountIds);
     if (await this.gatewaysMoving?.()) return { status: "unavailable", reason: "moving" };
+    if (request.op === "muse-usage") {
+      const reading = await accounts.gemini?.museUsage?.(signal, () => entry.deadline.remainingMs() - GATEWAY_REPLY_RESERVE_MS);
+      if (reading === undefined || reading === "not-installed") return { status: "muse-usage", muse: { status: "not-installed" } };
+      const muse = typeof reading === "object" && reading.measuredAt !== null
+        ? { status: "available" as const, ...reading, measuredAt: reading.measuredAt }
+        : { status: "unavailable" as const, reason: typeof reading === "object" ? "failed" as const : reading };
+      return { status: "muse-usage", muse };
+    }
     // The contract lets each of these name only the balancer that has it.
     if (request.op === "rename" || request.op === "remove") return await accounts[request.balancer]!.write(request, signal);
     if (request.op === "sign-in-status") return await accounts.codex!.signIn(request, signal);
@@ -2252,7 +2260,7 @@ export class ActionExecutor {
     entry: PendingAction,
   ): Promise<ActionResult> {
     const keys = this.gatewayKeys;
-    const deadline = { remainingMs: () => entry.deadline.remainingMs() - GATEWAY_KEY_REPLY_RESERVE_MS, replyExpired: () => entry.settled };
+    const deadline = { remainingMs: () => entry.deadline.remainingMs() - GATEWAY_REPLY_RESERVE_MS, replyExpired: () => entry.settled };
     if (keys === undefined || request.action !== "gateway.key.store" && this.gatewaysClosed?.() === true) {
       throw new ActionRefusalError("unsupported-action", "This connector serves no gateway keys");
     }

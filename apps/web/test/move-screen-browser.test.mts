@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { MOVE_STOP_API_PATH, MOVE_VIEW_API_PATH, MOVE_YES_API_PATH, type MovePlan, type MoveView, type MoveYesRefusal } from "@cairn/contract/host-move-view";
+import type { SignInReading } from "@cairn/contract";
 import type { Page, Route } from "playwright";
 import { browser, launchBrowser } from "./support/launched-browser.mts";
 import { sharedWebTestServerUrl } from "./support/shared-web-test-server.mts";
@@ -41,7 +42,7 @@ function answer(route: Route, reply: MoveView | MoveYesRefusal | Outage): Promis
 }
 
 /** The screen on a phone-sized page, with the host played by `host.view`, `host.yes` and the digests it was sent. */
-async function open(context: TestContext, view: MoveView | Outage, accessSession = true, desktop = false) {
+async function open(context: TestContext, view: MoveView | Outage, accessSession = true, desktop = false, hostMode?: SignInReading["hostMode"]) {
   const page = await browser.newPage({ viewport: desktop ? { width: 1280, height: 900 } : { width: 360, height: 740 }, hasTouch: !desktop });
   context.after(() => page.close());
   page.setDefaultTimeout(WEB_TEST_HANG_CEILING_MS);
@@ -55,12 +56,12 @@ async function open(context: TestContext, view: MoveView | Outage, accessSession
   });
   await page.route("**/src/main.tsx", (route) => route.fulfill({ status: 200, contentType: "text/javascript", body: "" }));
   await page.goto(`${sharedWebTestServerUrl()}/`, { waitUntil: "load" });
-  await page.evaluate(async ({ origin, accessSession }) => {
-    const harness = await import(`${origin}/move-browser-harness.js`) as { mountMove(container: Element, accessSession: boolean): void };
+  await page.evaluate(async ({ origin, accessSession, hostMode }) => {
+    const harness = await import(`${origin}/move-browser-harness.js`) as { mountMove(container: Element, accessSession: boolean, hostMode?: SignInReading["hostMode"]): void };
     const container = document.createElement("div");
     document.body.replaceChildren(container);
-    harness.mountMove(container, accessSession);
-  }, { origin: sharedWebTestServerUrl(), accessSession });
+    harness.mountMove(container, accessSession, hostMode);
+  }, { origin: sharedWebTestServerUrl(), accessSession, hostMode });
   /** Changes what the host answers and lets the page ask once more. */
   const next = async (reply: MoveView | Outage): Promise<void> => { host.view = reply; await page.clock.runFor(5_000); };
   return { page, host, next, lever: page.getByRole("slider", { name: "Pull to move the host" }), given: page.locator("dt", { hasText: "Yes given" }) };
@@ -71,6 +72,21 @@ const beforeSwitch: MoveView = { ...given, stop, progress: { switchBegun: false,
   steps: [{ label: "Copying state", state: "now" }] } };
 const afterSwitch: MoveView = { ...given, run: stop, progress: { switchBegun: false, started: true, end: null,
   steps: [{ label: "Starting the new host", state: "now" }] } };
+
+void test("local move plans show the web address requirement and still let the operator stop", async context => {
+  const { page, host, lever } = await open(context, { ...ready, stop }, false, false, "local");
+  await page.getByRole("heading", { name: "Ready to move the host" }).waitFor();
+  assert.ok(await page.getByText("Needs a web address", { exact: true }).isVisible());
+  assert.equal(await lever.count(), 0);
+  await page.route(`**${MOVE_STOP_API_PATH}`, async route => {
+    assert.deepEqual(route.request().postDataJSON(), stop);
+    return route.fulfill({ json: { result: "accepted" } });
+  });
+  await page.getByRole("button", { name: "Stop and go back" }).tap();
+  await page.getByText("Stop requested", { exact: true }).waitFor();
+  assert.ok(host.reads > 0);
+  assert.deepEqual(host.digests, []);
+});
 
 async function buttonFollowsSwitch(context: TestContext, desktop: boolean) {
   const { page, next } = await open(context, beforeSwitch, true, desktop);

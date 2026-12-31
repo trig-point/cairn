@@ -158,6 +158,14 @@ type ReadinessOpenPullsStoreOptions = Readonly<{
   onDiagnostic?: ((message: string, error: unknown) => void) | undefined;
 }>;
 
+export function openReadinessOpenPullsDatabase(path: string, busyMs = READINESS_BUSY_MS): DatabaseSync {
+  return openReadinessDatabase(path, SCHEMA, busyMs, (database) => {
+    if (!database.prepare("SELECT name FROM pragma_table_info('open_pulls') WHERE name = 'base_tip'").get()) {
+      database.exec("ALTER TABLE open_pulls ADD COLUMN base_tip TEXT");
+    }
+  });
+}
+
 /** Stores each watched repository's open pull requests and last read status in `.readiness.sqlite`. */
 export class ReadinessOpenPullsStore {
   readonly #options: ReadinessOpenPullsStoreOptions;
@@ -378,11 +386,7 @@ export class ReadinessOpenPullsStore {
     if (this.#closed) return undefined;
     if (this.#database !== undefined) return this.#database;
     try {
-      this.#database = openReadinessDatabase(this.#options.path, SCHEMA, this.#options.busyMs ?? READINESS_BUSY_MS, (database) => {
-        if (!database.prepare("SELECT name FROM pragma_table_info('open_pulls') WHERE name = 'base_tip'").get()) {
-          database.exec("ALTER TABLE open_pulls ADD COLUMN base_tip TEXT");
-        }
-      });
+      this.#database = openReadinessOpenPullsDatabase(this.#options.path, this.#options.busyMs);
       this.#reported.delete("opened");
       return this.#database;
     } catch (error: unknown) {

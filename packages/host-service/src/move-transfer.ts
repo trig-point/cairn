@@ -52,7 +52,7 @@ class PipeReader {
 
 async function acrossPipe(
   { dial, signal, clock }: MoveTransferOptions,
-  fingerprint: string,
+  pipeKey: string,
   position: () => number,
   transfer: (pipe: MovePipeEnd, reader: PipeReader) => Promise<void>,
   onCut?: () => void,
@@ -62,7 +62,7 @@ async function acrossPipe(
     const before = position();
     let pipe: MovePipeEnd | undefined;
     try {
-      pipe = await dial(fingerprint, signal);
+      pipe = await dial(pipeKey, signal);
       await transfer(pipe, new PipeReader(pipe));
       return "done" as const;
     } catch (error) {
@@ -111,7 +111,7 @@ async function* readItems(items: readonly MoveSendItem[]): AsyncGenerator<ClearC
 
 /** Holds only the current sealed frame. A reconnect either reuses it or gets proof it was saved. */
 export async function sendMoveItems(options: MoveTransferOptions, items: readonly MoveSendItem[]): Promise<void> {
-  const { fingerprint, info } = moveSealInfo(options.record, items.map(item => item.name));
+  const { fingerprint, pipeKey, info } = moveSealInfo(options.record, items.map(item => item.name));
   const chunks = readItems(items);
   let sender: Awaited<ReturnType<typeof openMoveSender>> | undefined;
   let next = 0;
@@ -121,7 +121,7 @@ export async function sendMoveItems(options: MoveTransferOptions, items: readonl
   const signal = AbortSignal.any([options.signal, receiptDeadline.signal]);
   let waitingForAcceptance = false;
   try {
-    await acrossPipe({ ...options, signal }, fingerprint, () => next, async (pipe, reader) => {
+    await acrossPipe({ ...options, signal }, pipeKey, () => next, async (pipe, reader) => {
       const publicKey = await reader.read(MOVE_SEAL_KEY_BYTES);
       if (moveFingerprint(publicKey) !== fingerprint) throw new Error("The receiver fingerprint does not match the open move.");
       sender ??= await openMoveSender(publicKey, info);
@@ -192,7 +192,7 @@ export async function createMoveReceiver() {
       use: (items: readonly MoveReceivedItem[]) => Promise<Result>,
       progress?: (item: MoveItemProgress) => void,
     ): Promise<Result> {
-      const { fingerprint, info } = moveSealInfo(options.record, names);
+      const { fingerprint, pipeKey, info } = moveSealInfo(options.record, names);
       if (receiver.fingerprint !== fingerprint) throw new Error("The receiver fingerprint does not match the open move.");
       if (used) throw new Error("The move receiver was already used.");
       used = true;
@@ -208,7 +208,7 @@ export async function createMoveReceiver() {
         const received: MoveReceivedItem[] = [];
         let session: Awaited<ReturnType<typeof receiver.open>> | undefined;
         let next = 0, bytes = 0, started = performance.now();
-        const transfer = acrossPipe({ ...options, signal }, fingerprint, () => next, async (pipe, reader) => {
+        const transfer = acrossPipe({ ...options, signal }, pipeKey, () => next, async (pipe, reader) => {
           await pipe.send(receiver.publicKey);
           const enc = await reader.read(MOVE_SEAL_KEY_BYTES);
           session ??= await receiver.open(enc, info);

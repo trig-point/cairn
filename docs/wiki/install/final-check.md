@@ -8,7 +8,7 @@ Setup ends without starting any agents, so it can't tell you the fleet actually 
 cairn setup check
 ```
 
-It needs setup's install, connect and agents parts finished on the host, and tells you which one to run if any hasn't.
+The check needs the install and agents parts finished on the host. Once you add a web address, it also needs the connect part. It tells you which part to run if any hasn't finished.
 
 ## The machines
 
@@ -30,7 +30,7 @@ This half needs only an installed host, not finished setup parts. It exits 0 whe
 
 ## The browser
 
-Then it opens the web app and lists what to look at: sign in through Access, check that `/healthz` on your browser hostname shows status ok with `accessVerification` on, check that every machine shows as live, and open a document in Corpus. It ends by asking `Did each check pass?`
+Then it opens the web app and lists what to look at. With a web address: sign in through Access, and check that `/healthz` on your browser hostname shows status ok with `accessVerification` on. On this computer only: run `cairn open` to sign in, and check that `/healthz` at `http://localhost:<port>` on this computer shows status ok, with `accessVerification` set to local. In both cases, check that every machine shows as live, and open a document in Corpus. It ends by asking `Did each check pass?`
 
 That question is yours. An agent can't answer it for you. When you say yes it prints `check: confirmed`, and the install is done.
 

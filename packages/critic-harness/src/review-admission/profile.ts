@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { GEMINI_HELIUM_MODEL } from "@cairn/contract";
 import { gatewayAnswerTokenLimit, glmReviewModelId, museEmberReviewSeatId, museReviewSeatId, type ReviewPool } from "@cairn/contract/review-panel";
 import { credentialEndpoint } from "../seat-credential.ts";
+import { neonReviewEffort } from "../seat-neon.ts";
 import { signedInReviewSeatPins, type SignedInReviewSeatInput } from "../seat-signed-in.ts";
 import { reviewLauncherFingerprint } from "../review-launcher.ts";
 
@@ -21,50 +22,71 @@ export type ReviewPanelSeat = SeatIdentity & { readonly callerId: string } & (
       readonly temperature?: number | "omit" }
 );
 
-function cli(id: string, displayName: string, kind: CliKind, pool: ReviewPool,
-  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight" | "whenAlone"> & { effort: string }> = {}): ReviewPanelSeat {
-  const pin = signedInReviewSeatPins[kind];
-  return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model: pin.model, effort: pin.effort, ...extra };
+export type ReviewSeatDisplayNameInput = Readonly<{
+  readonly model: string;
+  readonly effort?: string;
+  readonly qualifier?: "gateway" | "conventions" | "agy";
+}>;
+
+/** The ledger label for a seat: its exact model ID, then effort and route or role qualifier when present. */
+export function formatReviewSeatDisplayName({ model, effort, qualifier }: ReviewSeatDisplayNameInput): string {
+  const detail = [effort, qualifier].filter((part): part is string => part !== undefined);
+  return detail.length ? `${model} (${detail.join(", ")})` : model;
 }
 
-function api(id: string, callerId: string, displayName: string, route: {
+function cli(id: string, kind: CliKind, pool: ReviewPool,
+  extra: Partial<Pick<SeatIdentity, "model" | "voteWeight" | "whenAlone"> & { effort: string }> = {}): ReviewPanelSeat {
+  const pin = signedInReviewSeatPins[kind];
+  const model = extra.model ?? pin.model;
+  const effort = extra.effort ?? pin.effort;
+  const displayName = formatReviewSeatDisplayName({ model, effort,
+    ...(kind === "conventions" ? { qualifier: "conventions" as const } : {}) });
+  return { id, callerId: id, displayName, kind, pool, transport: "cli", metered: false, model, effort, ...extra };
+}
+
+function api(id: string, callerId: string, route: {
   provider: string; model: string; effort: string; temperature?: number | "omit"; voteWeight?: 0;
 } & ({ kind: "gateway" } | { kind: "direct"; tokens: number })): ReviewPanelSeat {
+  const displayName = formatReviewSeatDisplayName({ model: route.model, effort: route.effort,
+    ...(route.kind === "gateway" ? { qualifier: "gateway" as const } : {}) });
   return { id, callerId, displayName, ...route, transport: "agentic-harness", metered: true,
     tokens: route.kind === "gateway" ? gatewayAnswerTokenLimit : route.tokens,
     pool: route.kind === "gateway" ? "gateway-budget" : "dollars" };
 }
 
+function neon(id: string, model: string, extra: Pick<SeatIdentity, "whenAlone"> = {}): ReviewPanelSeat {
+  const displayName = formatReviewSeatDisplayName({ model, effort: neonReviewEffort, qualifier: "agy" });
+  return { id, callerId: id, displayName, model, kind: "neon", transport: "cli", pool: null, metered: false, ...extra };
+}
+
 export const reviewPanelRoster: readonly ReviewPanelSeat[] = [
-  cli("codex-gpt-6.2-sol", "Codex exec review (gpt-6.2-sol)", "codex", "codex-cap"),
+  cli("codex-gpt-6.2-sol", "codex", "codex-cap"),
   // Where another company is set up it is named only, outside the majority.
-  cli("codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)", "codex", "codex-cap",
+  cli("codex-gpt-6.1-terra", "codex", "codex-cap",
     { model: "gpt-6.1-terra", voteWeight: 0, whenAlone: true }),
-  api("gemini-4-neon", "gemini-4-neon", "Gemini 4 Neon",
+  api("gemini-4-neon", "gemini-4-neon",
     { kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536 }),
   // Installed launchers match the caller name "glm-5.3" against this list, so it outlives the model.
-  api("glm-gw", "glm-5.3", "GLM-5.4 (gateway)",
+  api("glm-gw", "glm-5.3",
     { kind: "gateway", provider: "glm", model: glmReviewModelId, effort: "high" }),
-  cli("sonnet", "Sonnet", "sonnet", "claude-cap"),
-  cli("opus", "Opus", "sonnet", "claude-cap", { model: "claude-opus-5-6", whenAlone: true }),
-  cli(museReviewSeatId, "Muse Wonder 1.0", "muse", "muse-cap"),
-  cli(museEmberReviewSeatId, "Muse Ember 1.1", "muse", "muse-cap", { model: museEmberReviewSeatId, effort: "max" }),
+  cli("sonnet", "sonnet", "claude-cap"),
+  cli("opus", "sonnet", "claude-cap", { model: "claude-opus-5-6", whenAlone: true }),
+  cli(museReviewSeatId, "muse", "muse-cap"),
+  cli(museEmberReviewSeatId, "muse", "muse-cap", { model: museEmberReviewSeatId, effort: "max" }),
   // At temperature 0 its thinking repeats itself until the token limit, and no review comes.
-  api("deepseek-v4.1-flash-1214-gw", "deepseek-v4.1-flash-1214", "DeepSeek V4.1 Flash 1214 (gateway)",
+  api("deepseek-v4.1-flash-1214-gw", "deepseek-v4.1-flash-1214",
     { kind: "gateway", provider: "deepseek", model: "deepseek-v4.1-flash-1214", effort: "high", temperature: 1 }),
-  api("kimi-k3.1-pro-gw", "kimi-k3.1-pro", "Kimi K3.1 Pro (gateway)",
+  api("kimi-k3.1-pro-gw", "kimi-k3.1-pro",
     { kind: "gateway", provider: "kimi", model: "kimi-k3.1-pro", effort: "high", temperature: 1 }),
-  api("minimax-m3.1-flash-gw", "minimax-m3.1-flash", "MiniMax M3.1 Flash (gateway)",
+  api("minimax-m3.1-flash-gw", "minimax-m3.1-flash",
     { kind: "gateway", provider: "minimax", model: "minimax-m3.1-flash", effort: "high", temperature: 1 }),
-  api("ember1-gw", "ember1", "Ember-1 (gateway)",
+  api("ember1-gw", "ember1",
     { kind: "gateway", provider: "ember1", model: "ember-1", effort: "high", temperature: 1 }),
-  api("qwen3.8-gw", "qwen3.8", "Qwen 3.8 (gateway)",
+  api("qwen3.8-gw", "qwen3.8",
     { kind: "gateway", provider: "qwen", model: "qwen3.8-2.4t-a95b", effort: "default" }),
-  cli("conventions", "Conventions (adherence)", "conventions", "claude-cap"),
-  { id: "neon-agy", callerId: "neon-agy", displayName: "Gemini 4 Neon (agy)", model: "gemini-4-neon", kind: "neon", transport: "cli",
-    pool: null, metered: false },
-  { id: "hydrogen-agy", callerId: "hydrogen-agy", displayName: "Gemini 4 Hydrogen (agy)", model: GEMINI_HELIUM_MODEL, kind: "neon", transport: "cli",
-    pool: null, metered: false, whenAlone: true },
+  cli("conventions", "conventions", "claude-cap"),
+  neon("neon-agy", "gemini-4-neon"),
+  neon("hydrogen-agy", GEMINI_HELIUM_MODEL, { whenAlone: true }),
 ];
 
 /** Seats that run only when a caller names them; adding an ID here takes it out of the full panel. */
@@ -80,6 +102,32 @@ export function refusePausedSeats(requested: Iterable<string>, paused: readonly 
 
 export const defaultReviewPanelSeats = reviewPanelRoster.filter(seat =>
   !seat.whenAlone && !optInReviewSeatIds.has(seat.id) && !pausedSeatIds.includes(seat.callerId));
+
+// These are the displayName strings from origin/main before PR #1672 introduced formatReviewSeatDisplayName in 2d1b7b37. They are used only to read calibrations saved before the upgrade and are never displayed.
+const LEGACY_CALIBRATION_DISPLAY_NAMES: Readonly<Partial<Record<string, string>>> = {
+  "codex-gpt-6.2-sol": "Codex exec review (gpt-6.2-sol)",
+  "codex-gpt-6.1-terra": "Codex exec review (gpt-6.1-terra)",
+  "gemini-4-neon": "Gemini 4 Neon",
+  "glm-gw": "GLM-5.4 (gateway)",
+  sonnet: "Sonnet",
+  opus: "Opus",
+  [museReviewSeatId]: "Muse Wonder 1.0",
+  [museEmberReviewSeatId]: "Muse Ember 1.1",
+  "deepseek-v4.1-flash-1214-gw": "DeepSeek V4.1 Flash 1214 (gateway)",
+  "kimi-k3.1-pro-gw": "Kimi K3.1 Pro (gateway)",
+  "minimax-m3.1-flash-gw": "MiniMax M3.1 Flash (gateway)",
+  "ember1-gw": "Ember-1 (gateway)",
+  "qwen3.8-gw": "Qwen 3.8 (gateway)",
+  conventions: "Conventions (adherence)",
+  "neon-agy": "Gemini 4 Neon (agy)",
+  "hydrogen-agy": "Gemini 4 Hydrogen (agy)",
+};
+
+const legacyCalibrationKeys = new Map<string, string>();
+
+export function legacyReviewProfileKey(key: string): string | undefined {
+  return legacyCalibrationKeys.get(key);
+}
 
 export type ReviewProfileInput = Readonly<{
   /** Present when the Claude seats use the account pool; absent keeps earlier profile keys unchanged. */
@@ -126,11 +174,26 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
   const muse = seats.some(seat => seat.kind === "muse") ? launcher("muse") : undefined;
   const museContributorMode = input.museContributorMode === true;
   const workloadVersion = "review-panel-v1";
-  const roster = [seats, input.billing ?? "work", gateway, direct, codex, sonnet, conventions,
+  // Keep saved calibrations when only a seat label changes.
+  const workloadSeats = seats.map(({ displayName, ...workload }) => {
+    void displayName;
+    return workload;
+  });
+  const workload = [input.billing ?? "work", gateway, direct, codex, sonnet, conventions,
     ...(muse ? [{ ...muse, contributorMode: museContributorMode }] : []),
     ...(input.claudeLogin ? [{ claudeLogin: input.claudeLogin }] : []),
     ...(input.codexLogin ? [{ codexLogin: input.codexLogin }] : [])];
-  const rosterVersion = createHash("sha256").update(JSON.stringify(roster)).digest("hex");
+  const rosterHash = (roster: readonly unknown[]) => createHash("sha256").update(JSON.stringify([roster, ...workload])).digest("hex");
+  const rosterVersion = rosterHash(workloadSeats);
+  const key = `${workloadVersion}:${rosterVersion}`;
+  let legacyKey: string | undefined;
+  if (workloadSeats.every(seat => Object.hasOwn(LEGACY_CALIBRATION_DISPLAY_NAMES, seat.id))) {
+    // JSON hashing depends on the position of displayName in the old seat objects.
+    const legacySeats = workloadSeats.map(({ id, callerId, ...seat }) =>
+      ({ id, callerId, displayName: LEGACY_CALIBRATION_DISPLAY_NAMES[id], ...seat }));
+    legacyKey = `${workloadVersion}:${rosterHash(legacySeats)}`;
+    legacyCalibrationKeys.set(key, legacyKey);
+  }
   const complete = seats.every(seat => {
     switch (seat.kind) {
       case "gateway": return gateway !== undefined;
@@ -145,6 +208,6 @@ export function reviewPanelProfile(input: ReviewProfileInput) {
   });
   const identity = (resolved: ReturnType<typeof launcher> | undefined) =>
     resolved?.path !== undefined && resolved.digest !== undefined ? { path: resolved.path, digest: resolved.digest } : null;
-  return { workloadVersion, rosterVersion, key: `${workloadVersion}:${rosterVersion}`,
+  return { workloadVersion, rosterVersion, key, legacyKey,
     codex: identity(codex), sonnet: identity(sonnet), conventions: identity(conventions), muse: identity(muse), museContributorMode, complete };
 }

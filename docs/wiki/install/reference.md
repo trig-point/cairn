@@ -10,13 +10,13 @@ accepts, and what it prints. The install pages link here for details.
 `cairn setup` runs setup's parts in order. If setup stops during bootstrap, rerun the same installer command from the unpacked bundle. After the installer succeeds, you can use `cairn setup` from a new terminal. You can also run one part on its own, such as `cairn setup connect`, and it tells you which part to run first if an earlier one hasn't finished.
 
 - `install` puts Cairn on the machine. On the host it also makes the [corpus](corpus.md). It turns on reviews too, and says why if it can't. A new host also gets its own review database, `cairn/reviews.db` in the `.cache` folder under `~`. A database or review setting that is already there stays as it is.
-- `connect` sets up [Cloudflare](cloudflare.md) and waits for the host's tunnel. Only the host has this part.
+- `connect` sets up [Cloudflare](cloudflare.md) and waits for the host's tunnel. Plain setup skips it on a local host. To add a web address later, run [`cairn setup connect`](day-two.md#add-a-web-address).
 - `agents` adds Cairn's MCP server to Claude Code, Codex and Gemini if you chose them for that machine. It doesn't sign you in to them. With each machine's own logins, sign in to each agent yourself on every machine before you run the final check.
-- `check` is the [final check](final-check.md). Plain `cairn setup` never runs it. You run it on the host once every member has joined.
+- `check` is the [final check](final-check.md). Plain `cairn setup` never runs it. You run it on the host once every member has joined. On this computer only there are no members, and `check` needs the `install` and `agents` parts only.
 
 ## Gateway sign-in
 
-On a host that runs the gateway, setup asks for no account. It starts the gateways, waits up to three minutes for the key this machine uses for them, and ends with `Gateways ready. Add accounts in Settings: https://<browser hostname>/settings`. Add your [Claude accounts](../../claude-accounts-in-settings.md) and [Codex accounts](../../codex-accounts-in-settings.md) there, from any computer. Agents of a kind can't work until it has an account. With Gemini, the last line is `Add a Gemini key on <machine>: cairn model-gateway login gemini`; with Gemini alone, setup doesn't name Settings. `cairn setup install` on its own ends with `Gateways installed. Next: cairn setup connect`, because `connect` sets up the web address.
+On a host that runs the gateway, setup asks for no account. It starts the gateways, waits up to three minutes for the key this machine uses for them, and ends with `Gateways ready. Add accounts in Settings: https://<browser hostname>/settings`. Add your [Claude accounts](../../claude-accounts-in-settings.md) and [Codex accounts](../../codex-accounts-in-settings.md) there, from any computer. Agents of a kind can't work until it has an account. With Gemini, the last line is `Add a Gemini key on <machine>: cairn model-gateway login gemini`; with Gemini alone, setup doesn't name Settings. `cairn setup install` on its own ends with `Gateways installed. Next: cairn setup connect`, because `connect` sets up the web address. A model gateway requires a web address.
 
 If setup stops with `The gateways have no key yet.`, the host's service hasn't made the key. What is installed stays. Rerun setup in a few minutes.
 
@@ -103,11 +103,12 @@ and the gateway member repeats `--model-gateway`.
 | Flag | Role | What it does |
 | --- | --- | --- |
 | `--role host` or `--role member` | both | Required. |
+| `--local` | host | Use Cairn only on this computer: no web address, no Cloudflare and no gateway. Run it as `cairn install --role host --local`. It cannot be combined with the web address flags below. A first host install needs `--local` or those flags. |
 | `--node-id <id>` | both | This machine's name in the fleet. A host uses the short host name on first install and keeps its saved node ID on reruns; an explicit `--node-id` must match it. A member has to give it on its first install. |
-| `--browser-origin <https origin>` | both | The browser approval address. Required on a host's first install; optional on a member. |
+| `--browser-origin <https origin>` | both | The browser approval address. Required on a host's first install with a web address; optional on a member. Not used with `--local`. |
 | `--print-admit-line` | member | Print the terminal `cairn admit` fallback command. |
-| `--uplink-hostname <host>` | host | The hostname members connect to. Required on the first install. |
-| `--review-research-host <node>` | both | The machine that serves review and research. Required on the first install. |
+| `--uplink-hostname <host>` | host | The hostname members connect to. Required on the first install with a web address. Not used with `--local`. |
+| `--review-research-host <node>` | both | The machine that serves review and research. Required on the first install with a web address. With `--local`, it defaults to this host's own node ID, so you can leave it out. |
 | `--uplink-url <wss url>` | member | The host's uplink, `wss://<uplink hostname>/connector`. Required on the first install. |
 | `--tunnel-name <name>` | host | The Cloudflare tunnel name. Defaults to `cairn`. |
 | `--tunnel-id <uuid>` and `--tunnel-credentials-file <absolute path>` | host | The tunnel you created, given together. |
@@ -123,7 +124,7 @@ and the gateway member repeats `--model-gateway`.
 | `--allow-bypass` or `--no-allow-bypass` | both | Whether agents on this machine may start in bypass. See [Bypass](#bypass). |
 | `--session <name>` | both | Use a different herdr session. Windows accepts only `default`. |
 | `--herdr <absolute path>` | both | Use a different herdr binary. |
-| `--cloudflared <absolute path>` | host | Use a different cloudflared binary. |
+| `--cloudflared <absolute path>` | host | Use a different cloudflared binary. Only needed with a web address. |
 | `--restart-herdr` | both | Allow an install that would restart herdr, which ends its panes. Without the flag, an install that would restart herdr refuses with `Herdr would restart (<cause>), which ends its panes.` |
 | `--take-over-herdr` | member | macOS only, also on `cairn setup`. A member whose herdr Cairn does not manage gets a herdr job that Cairn manages, and the old launch job is disabled, keeping its plist. It restarts herdr, which ends its panes, then resumes the agents. Run it from a terminal outside that herdr. With `cairn install`, add `--check` to print the plan and change nothing. |
 | `--overwrite` | both | Allow a rerun to change a saved choice, such as moving the gateway or dropping one of its kinds. On the gateway machine, together with a `--model-gateway-kinds` list without `gemini`, it deletes Gemini's Google keys, Google account, paid OpenAI keys and endpoints; alone it never does. Adding a gateway to a host that has none doesn't need it. |
@@ -170,7 +171,17 @@ and logs. The terminal fallback prints `admitted: <member node>` once the member
 
 ## Host checklist
 
-The host install prints this on a Mac:
+On a host used only on this computer, no `cloudflared` step appears, because no tunnel is needed. The install prints this on a Mac:
+
+```text
+1. Run cairn corpus init.
+2. Rerun cairn install --role host after corpus init.
+3. Run cairn open to open Cairn on this computer.
+4. Review and research MCP host: <mcp host node>.
+Recovery: config <config path>; corpus folder <corpus folder>.
+```
+
+With a web address, the host install prints this on a Mac instead:
 
 ```text
 Sidecar passphrase: <printed once>
@@ -198,7 +209,7 @@ A host install takes three optional port flags. Leave them out to keep the ports
 
 | Flag | Default | What it sets |
 | --- | --- | --- |
-| `--sidecar-port <port>` | `8420` | The sidecar's loopback port, which the browser hostname's tunnel ingress serves. |
+| `--sidecar-port <port>` | `8420` | The sidecar's loopback port. With a web address, the browser hostname's tunnel ingress serves it. On this computer only, Cairn serves `http://localhost:<port>` there instead. |
 | `--uplink-port <port>` | `8422` | The loopback port the members' uplink hostname reaches. |
 | `--relay-port <port>` | `8424` | The model relay's loopback port. Gateway fleets only: an own-logins host refuses the flag. |
 
@@ -208,7 +219,7 @@ the balancer ports 3456 (Claude), 2455 and 1455 (Codex), and, with Gemini, 8317.
 ports default to 13456, 12455 and 18317. To change them, see [Gateway client port in use](troubleshooting.md#gateway-client-port-in-use).
 Members take none of the flags in the table.
 
-The install writes each port into the host config and the tunnel ingress. A rerun without a flag
+With a web address, the install writes each port into the host config and the tunnel ingress. On this computer only, it writes no tunnel ingress. A rerun without a flag
 keeps the saved port, with or without `--overwrite`, including a port you edited by hand. A flag
 that changes a saved port needs `--overwrite`.
 
@@ -431,12 +442,14 @@ cairn install --role host `
   --review-research-host <mcp host node>
 ```
 
+For this computer only, run `cairn install --role host --local` instead. It needs no domain and no Cloudflare account.
+
 ## Windows host checklist
 
-A Windows host prints the same checklist as a Mac, plus a step 9 that a Mac doesn't print:
+On Windows, both checklists add a step that a Mac does not print, to keep the installing Windows user logged on. The Task Scheduler services run as that user's Interactive, Limited token. With a web address, it is step 9, before step 10 (review and research). On this computer only, it is step 4, after step 3 (`cairn open`) and before step 5 (review and research):
 
 ```text
-9. Keep the installing Windows user logged on; the Task Scheduler services run as that user's Interactive, Limited token.
+4. Keep the installing Windows user logged on; the Task Scheduler services run as that user's Interactive, Limited token.
 ```
 
 ## Review panel picked by risk

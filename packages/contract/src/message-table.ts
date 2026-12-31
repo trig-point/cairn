@@ -2258,6 +2258,7 @@ export const wireMessageTable = {
       limits: { kind: "literal", value: true, optional: true },
       resetNews: { kind: "literal", value: true, optional: true },
       museResetNews: { kind: "literal", value: true, optional: true },
+      museUsage: { kind: "literal", value: true, optional: true },
     },
   },
   "usage.snapshot": {
@@ -2571,6 +2572,27 @@ export const wireMessageTable = {
       answer: { kind: "string" },
     },
   },
+  "review-model-settings.request": {
+    direction: "client-to-server",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "review-model-settings.request" },
+      requestId: usageRequestIdField,
+      operation: { kind: "union", discriminator: "op", variants: {
+        read: {},
+        write: { paneId: requiredIdentifier, change: { kind: "string" } },
+      } },
+    },
+  },
+  "review-model-settings.result": {
+    direction: "server-to-client",
+    unknownKeys: "strict",
+    fields: {
+      type: { kind: "literal", value: "review-model-settings.result" },
+      requestId: usageRequestIdField,
+      answer: { kind: "string" },
+    },
+  },
   "director.gateway.request": {
     direction: "client-to-server",
     unknownKeys: "strict",
@@ -2731,7 +2753,7 @@ export const wireMessageTable = {
           } } },
           machines: { machines: { kind: "array", items: { kind: "object", fields: {
             name: nonEmptyStringField, nodeId: { ...nonEmptyStringField, optional: true }, connected: { kind: "boolean" }, build: { ...nonEmptyStringField, optional: true },
-            update: { ...nonEmptyStringField, optional: true }, disk: nonEmptyStringField,
+            update: { ...nonEmptyStringField, optional: true }, disk: nonEmptyStringField, webAddress: { kind: "boolean", optional: true },
           } } } },
           error: {
             code: { kind: "enum", values: [

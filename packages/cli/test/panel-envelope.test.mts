@@ -36,13 +36,13 @@ void test("the CLI roster keeps each reviewer's own model, effort and vote and l
     ? [[seat.id, seat.displayName, seat.kind, seat.model, seat.effort, seat.pool, seat.voteWeight ?? 1, Boolean(seat.whenAlone)]]
     : []);
   assert.deepEqual(cliRows, [
-    ["codex-gpt-6.2-sol", "Codex exec review (gpt-6.2-sol)", "codex", "gpt-6.2-sol", "xhigh", "codex-cap", 1, false],
-    ["codex-gpt-6.1-terra", "Codex exec review (gpt-6.1-terra)", "codex", "gpt-6.1-terra", "xhigh", "codex-cap", 0, true],
-    ["sonnet", "Sonnet", "sonnet", "claude-sonnet-5-6", "high", "claude-cap", 1, false],
-    ["opus", "Opus", "sonnet", "claude-opus-5-6", "high", "claude-cap", 1, true],
-    ["musewonder-1.0", "Muse Wonder 1.0", "muse", "muse-wonder-1.0", "high", "muse-cap", 1, false],
-    ["muse-ember-1.1", "Muse Ember 1.1", "muse", "muse-ember-1.1", "max", "muse-cap", 1, false],
-    ["conventions", "Conventions (adherence)", "conventions", "claude-sonnet-5-6", "high", "claude-cap", 1, false],
+    ["codex-gpt-6.2-sol", "gpt-6.2-sol (xhigh)", "codex", "gpt-6.2-sol", "xhigh", "codex-cap", 1, false],
+    ["codex-gpt-6.1-terra", "gpt-6.1-terra (xhigh)", "codex", "gpt-6.1-terra", "xhigh", "codex-cap", 0, true],
+    ["sonnet", "claude-sonnet-5-6 (high)", "sonnet", "claude-sonnet-5-6", "high", "claude-cap", 1, false],
+    ["opus", "claude-opus-5-6 (high)", "sonnet", "claude-opus-5-6", "high", "claude-cap", 1, true],
+    ["musewonder-1.0", "muse-wonder-1.0 (high)", "muse", "muse-wonder-1.0", "high", "muse-cap", 1, false],
+    ["muse-ember-1.1", "muse-ember-1.1 (max)", "muse", "muse-ember-1.1", "max", "muse-cap", 1, false],
+    ["conventions", "claude-sonnet-5-6 (high, conventions)", "conventions", "claude-sonnet-5-6", "high", "claude-cap", 1, false],
   ]);
   for (const id of ["musewonder-1.0", "muse-ember-1.1"]) {
     assert.ok(!defaultReviewPanelSeats.some(seat => seat.id === id), id);
@@ -62,7 +62,8 @@ void test("DeepSeek reviews at temperature 1, where its thinking does not run in
 
 void test("matches the v10 envelope and sidecar for an unavailable seat", (context) => {
   const fixtureUrl = new URL("../../readiness/test/fixtures/review-envelope-v10.json", import.meta.url);
-  const fixture: unknown = JSON.parse(readFileSync(fixtureUrl, "utf8"));
+  const fixture = JSON.parse(readFileSync(fixtureUrl, "utf8")) as Record<string, unknown>;
+  delete fixture.toolCapability;
   const timing = { startedAt: "2026-08-28T18:00:00.000Z", durationMs: 42, durationSource: "measured", timedOut: false } as const;
   const seats: readonly PanelSeatResult[] = [{
     seat: { id: "codex-exec-review", displayName: "Codex exec review (gpt-5.6-sol)", model: "gpt-5.6-sol", metered: false, transport: "cli" },
@@ -80,7 +81,7 @@ void test("matches the v10 envelope and sidecar for an unavailable seat", (conte
     billing: { detected: "personal", requested: "personal", overridden: true, useGateway: false, chargedPools: ["codex-cap", "dollars"], warnings: [] },
   } as const;
   const envelope = buildPanelEnvelope(seats, input);
-  assert.deepEqual(JSON.parse(JSON.stringify(envelope)), { ...(fixture as object), verdictSeatCount: 1, reviewServiceVersion: REVIEW_SERVICE_VERSION });
+  assert.deepEqual(JSON.parse(JSON.stringify(envelope)), { ...fixture, verdictSeatCount: 1, reviewServiceVersion: REVIEW_SERVICE_VERSION });
 
   const scratch = mkdtempSync(join(tmpdir(), "cairn-review-sidecar-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -124,7 +125,7 @@ void test("the roster keeps Neon, defaults to it only when it is not paused, and
   assert.equal(defaultReviewPanelSeats.some(seat => seat.id === "gemini-4-neon"), !pausedSeatIds.includes("gemini-4-neon"));
   const neon = reviewPanelRoster.find(seat => seat.id === "gemini-4-neon");
   assert.deepEqual(neon, {
-    id: "gemini-4-neon", callerId: "gemini-4-neon", displayName: "Gemini 4 Neon",
+    id: "gemini-4-neon", callerId: "gemini-4-neon", displayName: "gemini-4-neon (xhigh)",
     kind: "direct", provider: "gemini", model: "gemini-4-neon", effort: "xhigh", tokens: 65_536,
     transport: "agentic-harness", metered: true, pool: "dollars",
   });

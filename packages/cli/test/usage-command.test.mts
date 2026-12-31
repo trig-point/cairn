@@ -21,6 +21,9 @@ void test("usage validates a correlated machine snapshot before choosing output 
   const clean = { version: 2, evaluatedAt: "2026-11-22T00:00:00.000Z", nextFreshnessInMs: null,
     providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } } } satisfies UsageSnapshot;
   const degraded = { ...clean, providers: { ...clean.providers, claude: { status: "unavailable", reason: "stale", lastObservedAt: null } } } satisfies UsageSnapshot;
+  const muse = { ...clean, muse: { fiveHour: { percentUsed: 0, resetAt: null }, weekly: "not-reported",
+    status: "available", measuredAt: clean.evaluatedAt,
+    stale: { fiveHour: false, weekly: false } } } satisfies UsageSnapshot;
   const partial = { ...clean, nextFreshnessInMs: 100, providers: { claude: { status: "fresh", observedAt: clean.evaluatedAt, accounts: [{
     provider: "claude", displayLabel: "Plan", observedAt: clean.evaluatedAt, accountState: "active", fiveHour: { status: "unavailable" },
     weekly: { status: "available", percentUsed: 15, resetAt: null, measuredAt: null, stale: false },
@@ -42,7 +45,7 @@ void test("usage validates a correlated machine snapshot before choosing output 
     await writeFile(path, JSON.stringify(value), { mode: 0o600 });
   }
   for (const [args, input, exit, output] of [[[], clean, 0, "No shared accounts in use"], [["--json"], partial, 0, partial], [["--json"], signedOut, 0, signedOut], [[], degraded, 2, `Claude: old reading\nCodex: no shared accounts in use\nGemini: no shared accounts in use\nTimes: ${new Intl.DateTimeFormat("en-US", { timeZoneName: "longGeneric" }).formatToParts(Date.now()).find(part => part.type === "timeZoneName")?.value}`], [["--json"], degraded, 2, degraded],
-    [["--json", "--json"], null, 64, undefined], [[], { ...clean, private: secret }, 1, undefined], [[], null, 1, undefined]] as const) {
+    [["--json"], muse, 0, muse], [["--json", "--json"], null, 64, undefined], [[], { ...clean, private: secret }, 1, undefined], [[], null, 1, undefined]] as const) {
     payload = input;
     const stdout: string[] = [], stderr: string[] = [];
     const requests = plane.received.length;
@@ -184,6 +187,16 @@ void test("the usage summary marks passed Google resets on both windows includin
     usageSummary(snapshot, Date.parse(nowIso), "UTC").split("\n")[3],
     "  Gemini 1  5 hours was 100%, reset since (15m old) · week was 80%, reset since (1h old)",
   );
+});
+
+void test("usage prints a Muse reading when the other providers are unconfigured", () => {
+  const measuredAt = "2026-12-28T12:00:00.000Z";
+  const snapshot: UsageSnapshot = { version: 2, evaluatedAt: measuredAt, nextFreshnessInMs: null,
+    providers: { claude: { status: "unconfigured" }, codex: { status: "unconfigured" } },
+    muse: { status: "available", measuredAt, fiveHour: { percentUsed: 5, resetAt: null }, weekly: "not-reported",
+      stale: { fiveHour: false, weekly: false } },
+  };
+  assert.match(usageSummary(snapshot, Date.parse(measuredAt)), /^Muse Code: 5 hours 5% · week not reported$/mu);
 });
 
 void test("usage polls on one connection for Gemini limits, shows progress past 2s, keeps exit 0 on refused windows, and reports reply-over-cap", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async context => {

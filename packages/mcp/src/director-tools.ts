@@ -9,7 +9,9 @@ import {isAbsolute} from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
 import {modelSettingsAnswer, readLaneModelSettings} from "./lane-model-settings.ts";
-import {laneModelSettingsWriteSchema, type LaneModelSettingsAnswer} from "@cairn/contract";
+import {laneModelSettingsWriteSchema, reviewModelSettingsToolInput, type LaneModelSettingsAnswer} from "@cairn/contract";
+import {requestReviewModelSettings} from "@cairn/connector";
+import {reviewModelSettingsToolResult, reviewModelSettingsUnconfirmed, reviewModelSettingsWriteResult} from "./review-model-settings.ts";
 
 import {requestLocalReviewHistory, type LocalReviewHistoryResult} from "@cairn/connector/local-review-history";
 import {
@@ -242,25 +244,26 @@ const isSharedToolServer = (environment: NodeJS.ProcessEnv): boolean => environm
 
 /** Every call that names its session's pane goes through here, and says whether what it does can be undone. */
 async function askAsSession(request: (paneId: string) => ClientMessage & {requestId: string}, answerWith: (reply: ServerMessage) => ReturnType<typeof line>,
-	noAnswer: LocalCode, {undoable}: {readonly undoable: boolean}, options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS,
+	noAnswer: LocalCode, {undoable, refuse = failure}: {readonly undoable: boolean; readonly refuse?: (code: LocalCode) => ReturnType<typeof line>},
+	options: SessionToolOptions, replyMilliseconds = REPLY_MILLISECONDS,
 	isReply?: (reply: ServerMessage) => boolean) {
 	const caller = callerPane(options.environment);
-	if ("refusal" in caller) return failure(caller.refusal);
+	if ("refusal" in caller) return refuse(caller.refusal);
 	const shared = isSharedToolServer(options.environment);
-	if (shared && !undoable) return failure("pane-proof-needed");
+	if (shared && !undoable) return refuse("pane-proof-needed");
 	const link = await connectHost(options, MAX_REPLY_BYTES, PANE_CHECK_MILLISECONDS + replyMilliseconds);
-	if (typeof link === "string") return failure(link);
+	if (typeof link === "string") return refuse(link);
 	try {
 		// Last before the send, because the pane can change hands while the connection opens.
 		const refused = shared ? undefined : await options.checkPane(caller.paneId);
 		if (refused !== undefined) {
 			if ("cause" in refused) console.error("[cairn-mcp] pane not checked:", refused.cause);
-			return failure(refused.refusal);
+			return refuse(refused.refusal);
 		}
 		return answerWith(await sendAndWait(link.connection, request(caller.paneId), link.signal, isReply));
 	} catch (error) {
 		console.error("[cairn-mcp] no answer to a director request:", error instanceof Error ? error.name : typeof error);
-		return failure(noAnswer);
+		return refuse(noAnswer);
 	} finally { link.connection.close("terminate"); }
 }
 
@@ -1193,6 +1196,27 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		type: "lane-model-settings.request", requestId: randomUUID(),
 		operation: {op: "write", paneId, change: JSON.stringify(input)},
 	}), reply => modelSettingsResult(modelSettingsAnswer(reply, true)), "change-unconfirmed", {undoable: false}, options));
+	registrar.registerTool("review_model_settings_read", {
+		roles: EVERY_AGENT,
+		title: "Read fleet review model settings",
+		description: "Reads the host's model settings for reviews, approach checks, crucibles and conventions.",
+		annotations: {readOnlyHint: true},
+	}, async () => reviewModelSettingsToolResult(await requestReviewModelSettings(options.environment, {op: "read"},
+		{report: console.error, ...(options.clock === undefined ? {} : {clock: options.clock})})));
+	registrar.registerTool("review_model_settings_write", {
+		roles: ROLES,
+		hideFromOtherRoles: true,
+		title: "Save fleet review model settings",
+		description: "Use the revision from a read. Send document to save, document: null to reset, or undo: true to restore the previous settings.",
+		inputSchema: reviewModelSettingsToolInput,
+	}, input => askAsSession(paneId => ({
+		type: "review-model-settings.request", requestId: randomUUID(),
+		operation: {op: "write", paneId, change: JSON.stringify(input)},
+	}), reviewModelSettingsWriteResult, "change-unconfirmed", {
+		undoable: true,
+		refuse: code => code === "change-unconfirmed" || code === "host-unreachable" ? reviewModelSettingsUnconfirmed()
+			: reviewModelSettingsToolResult({status: "refused", code: "denied", error: FAILURE[code]}),
+	}, options));
 	const [add, setOrchestrator, , , , , , setBoardSetting] = trackedWorkDirectorRequestSchema.shape.operation.options;
 	registrar.registerTool("design_decision", {
 		roles: EVERY_AGENT,
@@ -1293,7 +1317,8 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		title: "Read the fleet's machines",
 		description: `Returns as JSON each machine the host lists: name, whether it is connected, its build when reported, update, how the machine's last update from the web app and its offer stand, and disk, its free space, marked low below the host's limit. ${FOR_WHOM} ` +
 			"Updated doesn't say that the machine has the host's build. No update field means there is nothing to tell. " +
-			"nodeId is given where two machines share a name.",
+			"nodeId is given where two machines share a name. " +
+			"On the host entry, webAddress is true when a public HTTPS browser origin is resolved and false when no public HTTPS browser origin is resolved. Older hosts and member entries omit it.",
 		annotations: {readOnlyHint: true},
 	}, () => askHost({action: "machines"}, {undoable: true}, options));
 	registrar.registerTool("role_move_read", {
@@ -1326,7 +1351,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 		description: "A limit shown by a CLI is one account of a pool; this reads the whole pool. " +
 			"Returns a summary, the same as cairn usage, then the snapshot as JSON, the same as cairn usage --json: " +
 			"for Claude and Codex, each account's label and its 5-hour and weekly windows, or why a provider was not read; " +
-			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state. Includes reset news when available.",
+			"for Gemini, each Google account's 5-hour and weekly windows (read on demand, waiting up to 20 seconds, at most every 30 minutes per account) or why they were not read, and each API key's request counts since the balancer last started and its state. Includes both Muse Code windows or why they were not read, and reset news when available.",
 		annotations: {readOnlyHint: true},
 	}, () => readUsage(options));
 	registrar.registerTool("gateway_keys_read", {

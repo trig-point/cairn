@@ -61,9 +61,8 @@ type SetupHostStepOptions = {
   /** Consent to restart Herdr; setup sets the install request's field from it. */
   restartHerdr?: boolean;
   deferLauncher?: boolean;
-  onFirstPersonSetup?: (permit: string) => void;
   hostInstallArguments: HostCloudflareArguments;
-  repairCloudflare?: (context: SetupContext<SetupAnswers>, handoffs: SetupHandoffs, signal: AbortSignal) => Promise<void>;
+  repairCloudflare?: ((context: SetupContext<SetupAnswers>, handoffs: SetupHandoffs, signal: AbortSignal) => Promise<void>) | undefined;
   /** The install part's host install, which never asks for the Cloudflare values. */
   withoutCloudflare?: true;
   print: (line: string) => void;
@@ -79,7 +78,6 @@ function hostStepParts(options: SetupHostStepOptions) {
       current = options.runtime === undefined
         ? createSetupHostRuntime({
           ...context, docker: options.docker, deferLauncher: options.deferLauncher === true,
-          ...(options.onFirstPersonSetup === undefined ? {} : { onFirstPersonSetup: options.onFirstPersonSetup }),
         }, options.print, {}, options.legacySetup)
         : options.runtime(context);
       runtimes.set(context, current);

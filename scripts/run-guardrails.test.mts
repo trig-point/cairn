@@ -431,6 +431,36 @@ void test("the queue CI guard requires both triggers and permits one cancellable
   assert.throws(() => check(), /Mergify queue branch/u);
 });
 
+void test("queue-result accepts either publisher permission set", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const publisher = workflow.jobs["queue-result"] as { permissions: Record<string, string> };
+  const check = () => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets));
+  assert.doesNotThrow(check);
+  publisher.permissions = { contents: "read", checks: "read", statuses: "write" };
+  assert.doesNotThrow(check);
+});
+
+void test("queue-result rejects both write permissions together", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const publisher = workflow.jobs["queue-result"] as { permissions: Record<string, string> };
+  publisher.permissions = { contents: "read", checks: "write", statuses: "write" };
+  assert.throws(() => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets)), /Only queue-result can write/u);
+});
+
+void test("queue-result requires contents read with status writes", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const publisher = workflow.jobs["queue-result"] as { permissions: Record<string, string> };
+  publisher.permissions = { checks: "read", statuses: "write" };
+  assert.throws(() => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets)), /Only queue-result can write/u);
+});
+
+void test("CI layout rejects status writes outside queue-result", () => {
+  const { workflow, guardrails, targets } = queueLayoutFixture();
+  const checks = workflow.jobs.checks as { permissions?: Record<string, string> };
+  checks.permissions = { statuses: "write" };
+  assert.throws(() => checkCiLayout(stringify(workflow), guardrails, JSON.stringify(targets)), /Only queue-result can write/u);
+});
+
 void test("CI layout allows only the bounded new result and quick test timing entries", () => {
   const { targets } = queueLayoutFixture();
   const previous = structuredClone(targets);

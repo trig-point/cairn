@@ -1,25 +1,35 @@
 import { randomInt } from "node:crypto";
 import { APP_SURFACE_SCHEMAS as schemas } from "@cairn/contract/app-surface";
-import type { AppAgentCorpus, AppAgentEvent, AppAgentRequest, CorpusReadResult } from "@cairn/contract/fleet";
+import { APP_AGENT_ACTIONS, type AppAgentCorpus, type AppAgentEvent, type AppAgentRequest, type CorpusReadResult } from "@cairn/contract/fleet";
 import { appAgentRefusal, type ConnectorUplinkServer } from "../connector-uplink/server.ts";
 import { createStreamSecretRedactor } from "./auth.ts";
 import type { openAppSurfaceStore } from "./store.ts";
 type Store = Awaited<ReturnType<typeof openAppSurfaceStore>>;
 type Owner = Parameters<Store["getConversation"]>;
+type Purge = Pick<ReturnType<Store["pendingPurges"]>[number], "appId" | "workerNodeId" | "conversationId">;
 type Envelope = ReturnType<typeof schemas.eventEnvelope.parse>;
-type Active = { owner: Owner; nodeId: string; leg: object; turnId: string; generation: number; failed?: true;
-  redact: ReturnType<typeof createStreamSecretRedactor>; grants: readonly string[] };
+type Active = { owner: Owner; nodeId: string; leg: object; turnId: string; generation: number; keyId?: string; failed?: true;
+  redact: ReturnType<typeof createStreamSecretRedactor>; grants: readonly string[];
+  stop?: { kind: "pending" } | { kind: "sending"; running: Promise<void> } };
 type Start = Extract<AppAgentRequest, { action: "app-agent.turn.start" }>;
 type Command = Exclude<AppAgentRequest, Start> | { action: Start["action"]; payload: Omit<Start["payload"], "definition" | "workerGeneration"> };
 const notFound = { outcome: "refused", refusal: "NOT_FOUND", message: "Corpus document unavailable" } as const;
 const sectionReply = (data: object): CorpusReadResult => ({ outcome: "answered", isError: false, text: JSON.stringify(data) });
+const [, , , stopAction, purgeAction] = APP_AGENT_ACTIONS;
+const purgeConcurrency = 4, keyRevoked = { type: "error", code: "key_revoked", message: "Key revoked" } as const;
 function merge<Entry extends { path: string }>(entries: Map<string, Entry>, incoming: Entry[]) {
   for (const entry of incoming) if (!entries.has(entry.path)) entries.set(entry.path, entry);
 }
 export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer, canonicalNodeId: string | undefined,
   budgetMs: number, onDiagnostic: (error: unknown) => void) {
   const turns = new Map<string, Active>(), subscribers = new Set<(envelope: Envelope) => void>(); store.recoverTurns(new Date().toISOString());
-  function commit(active: Active, event: AppAgentEvent["event"]) {
+  const streams = new Set<{ owner: Owner; keyId: string; close: (event?: Envelope) => void }>();
+  const purges = new Map<string, { leg: object; running: Promise<void> }>(), drains = new Map<string | undefined, Promise<void>>();
+  let draining = Promise.resolve();
+  const revoked = (keyId?: string) => keyId !== undefined && store.getKey(keyId)?.revokedAt !== null;
+  const fenced = (active?: Active) => active !== undefined && (active.stop !== undefined || revoked(active.keyId));
+  function commit(active: Active, event: AppAgentEvent["event"], fenceEvent = false) {
+    if (!fenceEvent && fenced(active)) return;
     const createdAt = new Date().toISOString(), conversationId = active.owner[2], eventId = store.appendEvent(active.owner, JSON.stringify(event), createdAt, undefined,
       event.type === "turn_done" ? { turnId: active.turnId, status: event.reason } : undefined);
     if (event.type === "turn_done") turns.delete(conversationId);
@@ -34,22 +44,86 @@ export function createAppAgentRelay(store: Store, uplink: ConnectorUplinkServer,
   }
   function current(leg: object, frame: AppAgentEvent | AppAgentCorpus) {
     const active = turns.get(frame.conversationId);
-    return active?.leg === leg && !active.failed && active.nodeId === frame.nodeId && active.turnId === frame.turnId && active.generation === frame.workerGeneration ? active : undefined;
+    return active?.leg === leg && !active.failed && !fenced(active) && active.nodeId === frame.nodeId && active.turnId === frame.turnId && active.generation === frame.workerGeneration ? active : undefined;
+  }
+  function stopFenced(active: Active) {
+    if (active.stop?.kind === "sending") return active.stop.running;
+    const running = app.stop(active.nodeId, active.owner[2], active.turnId).then(result => {
+      if ("code" in result) { onDiagnostic(result.code); return; }
+      commit(active, { type: "turn_done", turnId: active.turnId, reason: "stopped" }, true);
+    }).catch(onDiagnostic).finally(() => { active.stop = { kind: "pending" }; });
+    active.stop = { kind: "sending", running }; return running;
   }
   const app = {
     store,
+    watchStream(owner: Owner, keyId: string, close: (event?: Envelope) => void) {
+      const stream = { owner, keyId, close }; streams.add(stream); return () => streams.delete(stream);
+    },
+    async purge({ conversationId, appId, workerNodeId }: Purge): Promise<void> {
+      try {
+        const route = uplink.appAgentRoute(workerNodeId, purgeAction, budgetMs), pending = purges.get(conversationId);
+        if (pending?.leg === route.leg) return pending.running;
+        if (purges.size >= purgeConcurrency) return;
+        const running = route.send({ action: purgeAction, payload: { conversationId } }).then(result => {
+          if ("code" in result) { onDiagnostic(result.code); return; }
+          if (store.completePurge(appId, workerNodeId, conversationId, new Date().toISOString())) turns.delete(conversationId);
+        }).catch(onDiagnostic).finally(() => { if (purges.get(conversationId)?.leg === route.leg) purges.delete(conversationId); });
+        purges.set(conversationId, { leg: route.leg, running }); return running;
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "worker_node_offline")) onDiagnostic(error);
+      }
+    },
+    async purgePending(nodeId?: string) {
+      const pending = drains.get(nodeId); if (pending !== undefined) return pending;
+      const running = draining.then(async () => {
+        for (const active of [...turns.values()]) if (active.stop !== undefined && (nodeId === undefined || active.nodeId === nodeId)) await stopFenced(active);
+        const queue = store.pendingPurges(nodeId);
+        for (let offset = 0; offset < queue.length; offset += purgeConcurrency)
+          await Promise.all(queue.slice(offset, offset + purgeConcurrency).map(row => app.purge(row)));
+      }).finally(() => { drains.delete(nodeId); });
+      drains.set(nodeId, running);
+      draining = running.catch(onDiagnostic); return running;
+    },
+    fence() {
+      const errors = new Map<string, Envelope>(), createdAt = new Date().toISOString();
+      for (const stream of streams) {
+        if (store.getConversation(...stream.owner) === null) { stream.close(); continue; }
+        if (!revoked(stream.keyId)) continue;
+        const conversationId = stream.owner[2]; let envelope = errors.get(conversationId);
+        if (envelope === undefined) {
+          const eventId = store.appendEvent(stream.owner, JSON.stringify(keyRevoked), createdAt);
+          if (eventId !== null) { envelope = { conversationId, eventId, createdAt, event: keyRevoked }; errors.set(conversationId, envelope); }
+        }
+        stream.close(envelope);
+      }
+      for (const active of turns.values()) {
+        const deleted = store.getConversation(...active.owner) === null;
+        if (active.stop !== undefined || (!deleted && !revoked(active.keyId))) continue;
+        if (!deleted) commit(active, { ...keyRevoked, turnId: active.turnId }, true);
+        void stopFenced(active);
+      }
+    },
+    stop: async (nodeId: string, conversationId: string, turnId?: string) =>
+      uplink.appAgentRoute(nodeId, stopAction, budgetMs).send({ action: stopAction, payload: { conversationId, turnId } }),
     subscribe(subscriber: (envelope: Envelope) => void) { subscribers.add(subscriber); return () => subscribers.delete(subscriber); },
-    async dispatch(owner: Owner, command: Command) {
+    callbackFence([, , conversationId]: Owner) {
+      const active = turns.get(conversationId); return () => fenced(active) || fenced(turns.get(conversationId));
+    },
+    async dispatch(owner: Owner, command: Command, keyId?: string) {
+      if (revoked(keyId)) throw appAgentRefusal(401, "invalid_api_key");
       const chat = store.getConversation(...owner), nodeId = chat?.workerNodeId ?? (command.action === "app-agent.purge" ? store.purgeNode(owner) : undefined);
       if (nodeId === undefined || command.payload.conversationId !== owner[2]) throw appAgentRefusal(404, "not_found");
+      const prior = turns.get(owner[2]);
+      if (command.action === "app-agent.question.answer" && fenced(prior)) throw appAgentRefusal(409, "question_closed");
+      if (command.action === "app-agent.tool.result" && fenced(prior)) throw appAgentRefusal(409, "tool_call_closed");
       const route = uplink.appAgentRoute(nodeId, command.action, budgetMs);
       if (command.action !== "app-agent.turn.start") return route.send(command);
       const saved = chat === null ? null : store.getDefinition(chat.appId, chat.definitionVersion, chat.grantVersion); if (saved === null) throw appAgentRefusal(409, "definition_mismatch");
-      const definition = schemas.appDefinition.parse(JSON.parse(saved.definitionJson)), { turnId } = command.payload, prior = turns.get(owner[2]);
+      const definition = schemas.appDefinition.parse(JSON.parse(saved.definitionJson)), { turnId } = command.payload;
       if (prior?.failed) finish(prior);
       const started = store.updateTurn(owner, null, turnId, JSON.stringify({ turnId, status: "running", finishedAt: null }), new Date().toISOString());
       if (!started) throw appAgentRefusal(409, "turn_in_progress");
-      const active: Active = { owner, nodeId, leg: route.leg, turnId, generation: randomInt(1, 2 ** 48 - 1),
+      const active: Active = { owner, nodeId, leg: route.leg, turnId, ...(keyId === undefined ? {} : { keyId }), generation: randomInt(1, 2 ** 48 - 1),
         grants: definition.corpusGrants.map(grant => grant.sectionId), redact: createStreamSecretRedactor() };
       turns.set(owner[2], active);
       try {
