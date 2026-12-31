@@ -4,7 +4,7 @@ import type { BranchChecks } from "./tracked-work-store.ts";
 
 type Source = ReturnType<GitHubMergeReader["freshSource"]>;
 type Checks = Extract<BranchChecks, { checks: unknown }>["checks"];
-export const MERGE_RULE_DIAGNOSTIC = `Require "${READINESS_CHECK_NAMES[0]}" in an active ruleset pinned to the Cairn GitHub App.`;
+const MERGE_RULE_DIAGNOSTIC = `Require "${READINESS_CHECK_NAMES[0]}" in an active ruleset pinned to the Cairn GitHub App.`;
 export const mergeRepositoryFields = "nameWithOwner databaseId isPrivate";
 
 export function mergeRepository(value: unknown, expected: string) {

@@ -258,7 +258,6 @@ export {
   PULL_REQUEST_POINTS_BUDGET_TEXT,
   PULL_REQUEST_READ_CHANGED,
   PULL_REQUEST_READ_DEADLINE_MS,
-  mergeCheckAnswerSchema, type MergeCheckAnswer,
   PULL_REQUEST_READ_NOTICE,
   PULL_REQUEST_READ_UNREACHABLE,
   PULL_REQUEST_REPOSITORY_NOT_CONNECTED,
@@ -297,6 +296,7 @@ export {
 export {
   GITHUB_PULL_REQUEST_PATH, githubRepositoryNameSchema, githubPullRequestRequestSchema, githubPullRequestResponseSchema, githubPullRequestSchema, requestGitHubPullRequest,
   type GitHubLookupRefusal, type GitHubPullRequest, type GitHubPullRequestRequest, type GitHubPullRequestResponse,
+  mergeCheckAnswerSchema, type MergeCheckAnswer,
 } from "./github-pull-request.ts";
 export {
   GITHUB_COMMIT_PATH, githubCommitRequestSchema, githubCommitResponseSchema, githubCommitSchema, requestGitHubCommit,

@@ -6,7 +6,7 @@ import {
 } from "../director-inbox.ts";
 import {
   mergeCheckAnswerSchema,
-} from "../tracked-work-pull-request.ts";
+} from "../github-pull-request.ts";
 import {
   boardSettingChangeRequestSchema,
 } from "../tracked-work.ts";

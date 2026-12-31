@@ -2329,7 +2329,7 @@ export const wireMessageTable = {
     fields: {
       type: { kind: "literal", value: "tracked-work.pull-request.merge-check.result" },
       requestId: usageRequestIdField,
-      answer: { kind: "schema", module: "../tracked-work-pull-request.ts", schema: "mergeCheckAnswerSchema", type: "MergeCheckAnswer" },
+      answer: { kind: "schema", module: "../github-pull-request.ts", schema: "mergeCheckAnswerSchema", type: "MergeCheckAnswer" },
     },
   },
   "tracked-work.pull-request.get": {

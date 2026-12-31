@@ -5,7 +5,7 @@ import type {
 } from "../director-inbox.ts";
 import type {
   MergeCheckAnswer,
-} from "../tracked-work-pull-request.ts";
+} from "../github-pull-request.ts";
 import type {
   BoardSettingChangeRequest,
 } from "../tracked-work.ts";
