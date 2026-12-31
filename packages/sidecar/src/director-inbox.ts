@@ -1003,7 +1003,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     if (caller === undefined) return { kind: "error", code: "not-found" };
     const database = store();
     return inTransaction(database, () => {
-      const keys = directorKeys(database, caller.ref, options.identities.alternateRef(caller.ref, roster), options.onError);
+      const keys = directorKeys(database, caller.ref, options.identities.alternateRef(caller.ref, roster), error => { options.onError(error); });
       const at = now().toISOString();
       return operation.action === "read" ? readAgentInbox(database, keys, operation, at, cursorKey)
         : acknowledgeAgentInbox(database, keys, operation.ids, at);
