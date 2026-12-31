@@ -1108,7 +1108,7 @@ void test("retention keeps legacy post IDs and a cleanup failure leaves reads av
 });
 
 void test("reset notices report alias write failures and a closed host inbox refuses calls", { timeout }, async context => {
-  const { request, memberFeed, inboxPath, failures, postResetNotice, hostInbox, closeInbox } = await fixture(context);
+  const { request, memberFeed, inboxPath, failures, postResetNotice, hostInbox, closeInbox, laneRequest } = await fixture(context);
   await request(report(), "entry");
   memberFeed.emit(agentList([boundDirector(randomUUID()), rawAgent("other")]));
   const control = new DatabaseSync(inboxPath);
@@ -1119,6 +1119,11 @@ void test("reset notices report alias write failures and a closed host inbox ref
     assert.equal(control.prepare("SELECT count(*) AS count FROM host_notices").get()?.count, 0);
   } finally { control.close(); }
   closeInbox();
+  const previousFailures = failures.length;
+  const reply = await laneRequest(member, { type: "agent.inbox.request", paneId: "pane-director", operation: { action: "read" } });
+  assert.equal(reply.type, "agent.inbox.result");
+  assert.deepEqual(reply.result, { kind: "error", code: "unavailable" });
+  assert.equal(failures.length, previousFailures);
   assert.equal(hostInbox().read(owner, "lanes").kind, "error");
 });
 
@@ -1348,7 +1353,9 @@ void test("notice state survives sends, acknowledgements, purge, alias binds and
 });
 
 void test("agent inbox keeps aliased backlog with its demoted owner and scopes batch acknowledgements", { timeout }, async context => {
-  const { laneRequest, hostInbox, roles, memberFeed, advance } = await fixture(context);
+  const { laneRequest, hostInbox, roles, memberFeed, advance, onInboxChange } = await fixture(context);
+  const changes: string[] = [];
+  onInboxChange(change => { changes.push(change); });
   const wire = async (node: string, paneId: string, operation: object) => {
     const reply = await laneRequest(node, { type: "agent.inbox.request", paneId, operation });
     assert.equal(reply.type, "agent.inbox.result", JSON.stringify(reply));
@@ -1377,6 +1384,7 @@ void test("agent inbox keeps aliased backlog with its demoted owner and scopes b
     { id: historical, status: "acked" }, { id: historical, status: "already-acked" },
     { id: missing, status: "not-found" }, { id: foreign, status: "not-found" },
   ] });
+  assert.deepEqual(changes, []);
   advance(MESSAGE_KEPT_MS + 1);
   assert.equal(hostInbox().purge().kind, "purged");
   assert.deepEqual(await wire(member, "pane-director", ack([historical])),
@@ -1384,7 +1392,7 @@ void test("agent inbox keeps aliased backlog with its demoted owner and scopes b
 });
 
 void test("agent inbox pages order both boxes and bind cursors to an owner and snapshot", { timeout }, async context => {
-  const { laneRequest, hostInbox, inboxPath, request } = await fixture(context);
+  const { laneRequest, hostInbox, inboxPath, request, postResetNotice } = await fixture(context);
   const send = (box: "lanes" | "orchestrators", priority: "normal" | "director" = "normal", text?: string) =>
     storedId(hostInbox().send(owner, sendRequest(text), { ...laneMail, box, priority }));
   const lane = send("lanes");
@@ -1397,6 +1405,7 @@ void test("agent inbox pages order both boxes and bind cursors to an owner and s
     assert.equal(reply.type, "agent.inbox.result", JSON.stringify(reply));
     return reply.result;
   };
+  assert.equal(postResetNotice("reset", "Reset reported"), true);
   const first = await wire({});
   assert.equal(first.kind, "entries");
   assert.deepEqual(first.entries.map(entry => entry.id), [large]);
@@ -1416,6 +1425,7 @@ void test("agent inbox pages order both boxes and bind cursors to an owner and s
   send("orchestrators");
   send("lanes");
   await request(report(), "entry");
+  assert.equal(postResetNotice("reset", "Reset confirmed", true), true);
   const next = await wire({ cursor });
   assert.equal(next.kind, "entries");
   assert.deepEqual(next.entries.map(entry => entry.id), [peer, peerLater, lane, laneLater]);

@@ -428,7 +428,7 @@ function agentInboxEntry(row: SqlRow, at: string): HostInboxEntry {
 type AgentInboxRead = Extract<AgentInboxRequestMessage["operation"], { action: "read" }>;
 
 function readAgentInbox(db: DatabaseSync, keys: DirectorKeys, { box, cursor }: AgentInboxRead,
-  at: string, cursorKey: Buffer): AgentInboxResult {
+  at: string, cursorKey: Buffer, onLegacyRead: () => void): AgentInboxResult {
   const owner = keys.find(cairnKey) ?? keys[0];
   const sign = (position: string) => createHmac("sha256", cursorKey)
     .update(JSON.stringify([owner, box ?? "all", position])).digest("base64url");
@@ -454,8 +454,10 @@ function readAgentInbox(db: DatabaseSync, keys: DirectorKeys, { box, cursor }: A
     const entry = agentInboxEntry(row, at);
     if (entries.length > 0 && inboxJsonBytes([...entries, entry]) > HOST_INBOX_LIMITS.pageBytes) break;
     entries.push(entry);
-    if (row.origin === "director") stampLegacyRead(db, entry.id, at);
-    else stampHostRead(db, entry.id, at);
+    if (row.origin === "director") {
+      stampLegacyRead(db, entry.id, at);
+      onLegacyRead();
+    } else stampHostRead(db, entry.id, at);
   }
   const last = rows[entries.length - 1];
   if (entries.length === rows.length || last === undefined) return { kind: "entries", entries, hasMore: false };
@@ -463,7 +465,8 @@ function readAgentInbox(db: DatabaseSync, keys: DirectorKeys, { box, cursor }: A
   return { kind: "entries", entries, hasMore: true, nextCursor: `${next}.${sign(next)}` };
 }
 
-function acknowledgeAgentInbox(db: DatabaseSync, owners: DirectorKeys, ids: readonly string[], at: string): AgentInboxResult {
+function acknowledgeAgentInbox(db: DatabaseSync, owners: DirectorKeys, ids: readonly string[], at: string,
+  onLegacyAck: () => void): AgentInboxResult {
   const keys = JSON.stringify(owners);
   const owned = "(SELECT value FROM json_each(?2))";
   const find = db.prepare(`SELECT 'orchestrator' AS origin, acked_at FROM inbox_entries WHERE id = ?1 AND recipient IN ${owned}
@@ -475,7 +478,7 @@ function acknowledgeAgentInbox(db: DatabaseSync, owners: DirectorKeys, ids: read
     if (pending.length === 0) return { id, status: "already-acked" };
     for (const entry of pending) {
       const store = entry.origin === "director" ? "director" : "orchestrator";
-      acknowledgeInbox(db, keys, { store, id }, at);
+      if (acknowledgeInbox(db, keys, { store, id }, at).kind === "acked" && store === "director") onLegacyAck();
     }
     return { id, status: "acked" };
   }) };
@@ -1022,7 +1025,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     return inTransaction(database, () => updateEntry(database, operation, keys, { node, owner, paneId }, options, now));
   }
 
-  function dispatchAgentInbox({ paneId, operation }: AgentInboxRequestMessage, context: RouterHandlerContext): AgentInboxResult {
+  function dispatchAgentInbox({ paneId, operation }: AgentInboxRequestMessage, context: RouterHandlerContext,
+    onLegacyChange: () => void): AgentInboxResult {
     const node = context.laneNodeId;
     if (node === undefined || !isCurrentLane(context)) return { kind: "error", code: "unauthenticated" };
     const roster = options.feed.getRoster({ completedOnly: true });
@@ -1032,8 +1036,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     return inTransaction(database, () => {
       const keys = directorKeys(database, caller.ref, options.identities.alternateRef(caller.ref, roster), error => { options.onError(error); });
       const at = now().toISOString();
-      return operation.action === "read" ? readAgentInbox(database, keys, operation, at, cursorKey)
-        : acknowledgeAgentInbox(database, keys, operation.ids, at);
+      return operation.action === "read" ? readAgentInbox(database, keys, operation, at, cursorKey, onLegacyChange)
+        : acknowledgeAgentInbox(database, keys, operation.ids, at, onLegacyChange);
     });
   }
 
@@ -1043,17 +1047,16 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
     agentInbox: {
       kind: "handler",
       handle(message, context) {
-        let result: AgentInboxResult;
+        let result: AgentInboxResult = { kind: "error", code: "unavailable" };
+        let legacyChanged = false;
         try {
-          result = dispatchAgentInbox(message, context);
+          if (!closed) result = dispatchAgentInbox(message, context, () => { legacyChanged = true; });
         } catch (error) {
           options.onError(error);
-          result = { kind: "error", code: "unavailable" };
         }
         context.send({ type: "agent.inbox.result", requestId: message.requestId, result });
-        if (result.kind === "entries") for (const listener of listeners) listener("read");
-        else if (result.kind === "acked" && result.results.some(({ status }) => status === "acked")) {
-          for (const listener of listeners) listener("changed");
+        if (legacyChanged && result.kind !== "error") {
+          for (const listener of listeners) listener(result.kind === "entries" ? "read" : "changed");
         }
       },
     },
@@ -1120,7 +1123,8 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
             }
             if (saved.confirmed !== 1) database.prepare("UPDATE reset_notice_entries SET confirmed = 1 WHERE key = ?").run(key);
             if (entry.body.text === text) return "repeat";
-            database.prepare("UPDATE entries SET record = json_set(record, '$.body.text', ?) WHERE id = ?").run(text, entry.id);
+            database.prepare(`UPDATE entries SET sequence = (SELECT max(sequence) + 1 FROM entries),
+              record = json_set(record, '$.body.text', ?) WHERE id = ?`).run(text, entry.id);
             return "stored";
           }
           const sender: AgentRoleRef = { kind: "cairn", node, value: DIRECTOR_RESET_NOTICE_SENDER };
