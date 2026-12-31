@@ -116,6 +116,15 @@ function classifyCarrier(carrier: Collected["carriers"][number], next: Allowance
   next.guarded[carrier.key] = { value: carrier.value, result: carrier.result, arguments: carrier.launches === undefined ? "data" : "launch", reason: `${name}: ${why.filter(Boolean).join("; ")}` };
 }
 
+function keepReasons(original: Allowances, next: Allowances): void {
+  for (const category of ["guarded", "internal", "files"] as const) {
+    for (const [key, entry] of Object.entries(next[category])) {
+      const previous = original[category][key];
+      if (previous !== undefined && JSON.stringify({ ...entry, reason: "" }) === JSON.stringify({ ...previous, reason: "" })) entry.reason = previous.reason;
+    }
+  }
+}
+
 /** The allowance file the analyzer implies, keeping the hand-written shared-module entries. */
 function derive(allowances: Allowances, reports: Collected[], original = allowances, conflicts = new Set<string>()): Allowances {
   const shared = (key: string): boolean => SHARED_MODULES.includes(fileOf(key));
@@ -133,12 +142,7 @@ function derive(allowances: Allowances, reports: Collected[], original = allowan
       } else classifyCarrier(carrier, next);
     }
   }
-  for (const category of ["guarded", "internal", "files"] as const) {
-    for (const [key, entry] of Object.entries(next[category])) {
-      const previous = original[category][key];
-      if (previous !== undefined && JSON.stringify({ ...entry, reason: "" }) === JSON.stringify({ ...previous, reason: "" })) entry.reason = previous.reason;
-    }
-  }
+  keepReasons(original, next);
   return { guarded: sorted(next.guarded), internal: sorted(next.internal), barrels: sorted(next.barrels), files: sorted(next.files) };
 }
 
@@ -148,7 +152,7 @@ export async function check(root: string, write: boolean): Promise<{ problems: s
   const files = scopeFiles(root);
   if (write) {
     allowances = await generateAllowances(allowances, async (entries) => (await lint(root, entries, files)).reports,
-      (key) => console.error(`powershell choke point: ${key}: proof says internal, file says guarded; review classification`));
+      (key) => console.error(`powershell choke point: ${key}: proof says internal, file says guarded. Review classification.`));
     writeFileSync(path, `${JSON.stringify(allowances, null, 2)}\n`);
   }
   const { results } = await lint(root, allowances, files);
