@@ -125,8 +125,9 @@ export const SIGN_IN_MODE = "Sign-in mode";
 export const hasReadSignInMode = (value: unknown): value is DeployAccessVerification | "off" => isDeployAccessVerification(value) || value === "off";
 export function signInModeProblem(before: unknown, after: unknown): string | undefined {
   if (!hasReadSignInMode(after)) return `${SIGN_IN_MODE} could not be read`;
-  if (!matchesAccessVerification(before, after)) return `${SIGN_IN_MODE} mismatch (recorded ${String(before === undefined ? "on" : before)}, read ${after})`;
-  return undefined;
+  if (matchesAccessVerification(before, after)) return undefined;
+  const recorded = before === undefined ? "on" : typeof before === "string" ? before : "unreadable";
+  return `${SIGN_IN_MODE} mismatch (recorded ${recorded}, read ${after})`;
 }
 export type Go = {
   mode: "dry" | "run"; nodeId: string; issuedAt: string; notAfter: string; target: Release; rollback: Release;
