@@ -66,7 +66,13 @@ if (process.platform === "win32") {
       for (const directory of missing) simulatedModes.set(identity(originalSync.lstat(directory, { bigint: true })), mode);
       return result;
     }),
-    mock.method(filesystem, "lstat", async (...argumentsList: Parameters<typeof original.lstat>) => simulatedMetadata(argumentsList[0], await original.lstat(...argumentsList), await original.lstat(argumentsList[0], { bigint: true }))),
+    mock.method(filesystem, "lstat", async (...argumentsList: Parameters<typeof original.lstat>) => {
+      const [path] = argumentsList;
+      const metadata = await original.lstat(...argumentsList);
+      if (typeof path !== "string" || !isBackingPath(path)) return metadata;
+      const nativeIdentity = typeof metadata.ino === "bigint" ? metadata as BigIntStats : await original.lstat(path, { bigint: true });
+      return simulatedMetadata(path, metadata, nativeIdentity);
+    }),
     mock.method(filesystem, "open", async (...argumentsList: Parameters<typeof original.open>) => {
       const [path, , mode] = argumentsList;
       const created = typeof path === "string" && await missingPath(path);
