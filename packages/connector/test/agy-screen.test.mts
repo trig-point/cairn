@@ -30,8 +30,8 @@ void test("agy preserves composer readability when a task strip is uncertain or 
   const running = task("sleep 30");
   for (const [input, status] of [
     [strip([running], FOOTER + " · 1 ta... · /tasks"), "unclear"],
-    [strip([running], FOOTER + " · 2 task(s) · /tasks"), "running"],
-    [strip([task("8m timer")], FOOTER + " · 2 tasks   "), "unclear"],
+    [strip([task("20m timer")], FOOTER + " · 2 task(s) · /tasks"), "unclear"],
+    [strip([running], FOOTER + " · 2 tasks · /tasks"), "running"],
     [strip([running], FOOTER + " · 2 ta"), "unclear"],
     [strip(["  ● sleep 30 running"]), "invalid"],
     [strip([running], FOOTER, RULE.slice(1)), "invalid"],
