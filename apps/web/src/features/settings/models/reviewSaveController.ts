@@ -50,7 +50,7 @@ function readSnapshot(answer: ReviewModelSettingsAnswer) {
   const snapshot = answer.status === "saved-copy" ? answer.copy : answer;
   if (snapshot.status !== "fresh" && snapshot.status !== "not-set") return undefined;
   return { saved: snapshot.status === "fresh" ? snapshot.document : null, revision: snapshot.revision,
-    previous: snapshot.previous?.document, notOffered: "notOffered" in snapshot ? snapshot.notOffered : [] };
+    previous: snapshot.previous?.document, notOffered: answer.status === "fresh" ? answer.notOffered : [] };
 }
 
 const documentKeys = [...REVIEW_LISTS.map(({ key }) => key), "conventions", "provider", "model", "effort", "on"];
