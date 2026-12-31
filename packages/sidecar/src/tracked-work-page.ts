@@ -1119,15 +1119,15 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
 }
 
 /** Open members whose identifier no keel task names as a ticket, in membership order: the board's "outside the keel" set. */
-function membersOutsideKeel(tasks: readonly ResolvedTask[], present: readonly PresentMember[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined): PresentMember[] {
-  return membersOutsidePlan(tasks, present, namedElsewhere);
+function membersOutsideKeel(tasks: readonly ResolvedTask[], present: readonly PresentMember[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined, onBlocker?: (member: PresentMember) => void): PresentMember[] {
+  return membersOutsidePlan(tasks, present, namedElsewhere, onBlocker);
 }
 
 export type OutsideKeelMember = Readonly<{ issueRef: ExternalRef; key: string; title: string; category: PresentMember["category"] }>;
 export type OutsideKeel =
   | Readonly<{ kind: "no-keel" }>
   | Readonly<{ kind: "unconfirmed" }>
-  | Readonly<{ kind: "confirmed"; source: KeelSource; projectName: string; members: readonly OutsideKeelMember[] }>;
+  | Readonly<{ kind: "confirmed"; source: KeelSource; projectName: string; members: readonly OutsideKeelMember[]; blockers: readonly OutsideKeelMember[] }>;
 
 /**
  * The project's open tickets outside its keel, as the board counts them, only when the keel and membership reads are
@@ -1140,9 +1140,12 @@ export function outsideKeel(item: TrackedItem, evidence: ItemEvidence, resolve: 
   const keel = keelObservation(item, evidence) ?? { outcome: "unread" };
   const reads = currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
   if (reads.kind !== "current" || project?.outcome !== "read") return { kind: "unconfirmed" };
-  const members = membersOutsideKeel(resolve(reads.keel, reads.present).tasks, reads.present, namedElsewhere)
+  const blockers: OutsideKeelMember[] = [];
+  const members = membersOutsideKeel(resolve(reads.keel, reads.present).tasks, reads.present, namedElsewhere, ({ issueRef, identifier, title, category }) => {
+    blockers.push({ issueRef, key: identifier, title, category });
+  })
     .map(({ issueRef, identifier, title, category }) => ({ issueRef, key: identifier, title, category }));
-  return { kind: "confirmed", source, projectName: project.snapshot.name, members };
+  return { kind: "confirmed", source, projectName: project.snapshot.name, members, blockers };
 }
 
 /** Each subject's rows by scope key; the first row for a scope wins, as a scan in input order would find it. */

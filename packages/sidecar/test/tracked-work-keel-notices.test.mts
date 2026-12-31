@@ -901,6 +901,19 @@ void test("CAI-6167: the board's outside-keel count equals the confirmed set, tr
   assert.ok(outside.kind === "confirmed");
   assert.deepEqual(outside.members.map(({ issueRef }) => issueRef), readPage().keelNotes.notInKeel);
   assert.deepEqual(outside.members.map(({ key }) => key), ["CAI-2", "CAI-5"]);
+  const blocker = member("IDEA-2");
+  const planned = { ...member("IDEA-1"), blockedBy: [{ issueRef: blocker.issueRef, identifier: blocker.identifier, category: blocker.category, stateName: blocker.workflowStateName }] };
+  observe(store, "project-1", { members: [planned, blocker, member("IDEA-3"), member("IDEA-4", "backlog")], keel: ["IDEA-1"], readAt: NOW + MINUTE });
+  assert.equal(told(store, itemId, "IDEA-2"), "saved");
+  assert.equal(told(store, itemId, "IDEA-3"), "saved");
+  assert.equal(told(store, itemId, "IDEA-4"), "saved");
+  const notices = new KeelNotices({ store, reports: { submitNotice: () => assert.fail("nothing to send") }, fleet: () => assert.fail("no fleet read"), director: { crews: () => [], pane: () => undefined } });
+  notices.evaluate({ item, evidence: loadItemEvidence(store, item), evaluatedAt: READY, policy: POLICY, refreshIntervalMs: INTERVAL }, notices.pass());
+  assert.deepEqual(recorded(store, itemId).sort(), ["id-IDEA-2", "id-IDEA-3"], "covered and unrelated active tickets keep their notice records");
+  assert.equal(store.setOrchestratorName(itemId, "boss").kind, "saved");
+  const readyRun = harness(store);
+  readyRun.evaluate();
+  assert.deepEqual(readyRun.sent.map(({ text }) => ticketsIn(text)), [["IDEA-4"]], "only the Backlog ticket can get a new ready notice");
   const checkSibling = (inner: TestContext, status: "abandoned" | "stale" | "failed") => {
     const siblingStore = storeFor(inner);
     const ownerId = register(siblingStore);

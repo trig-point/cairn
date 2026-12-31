@@ -48,7 +48,7 @@ export type KeelCheckInput = Readonly<{
 type Present = Extract<StoredSnapshot<"membership">["members"][number], { presence: "present" }>;
 type Unavailable = Extract<KeelNote, { code: "keel-check-unavailable" }>;
 
-export function membersOutsidePlan(tasks: readonly ResolvedTask[], present: readonly Present[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined): Present[] {
+export function membersOutsidePlan(tasks: readonly ResolvedTask[], present: readonly Present[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined, onBlocker?: (member: Present) => void): Present[] {
   const covered = new Set(tasks.flatMap(({ issue }) => issue === null ? [] : [refKey(issue)]));
   const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));
   const pending = [...covered];
@@ -60,6 +60,7 @@ export function membersOutsidePlan(tasks: readonly ResolvedTask[], present: read
       if (own === undefined || !isOpen(own.category) || covered.has(key)) continue;
       covered.add(key);
       pending.push(key);
+      if (own.category !== "backlog") onBlocker?.(own);
     }
   }
   const candidates = present.filter(({ category, issueRef }) => isOpen(category) && category !== "backlog" && !covered.has(refKey(issueRef)));
