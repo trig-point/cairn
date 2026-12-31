@@ -655,9 +655,8 @@ void test("adopt-held requires the pinned receipt and served build and leaves pu
   const receipt = { digest: goDigest, mode: "run", outcome, target: { sha: target, stage: targetStage },
     rollback: { sha: live, stage: "cairn-stage-1642a099-20261208" } };
   const reading = { served: target, health: "ok", unfinishedRestores: 0, claimed: true, taskState: "Ready", receipt };
-  const journalPath = join(folder, "journal.json");
-  writeFileSync(journalPath, JSON.stringify(makeJournal({ id: goDigest, direction: "back" })));
-  assert.throws(() => adoptHeld(statePath, held, goDigest, () => ({ ...reading, journal: JSON.parse(readFileSync(journalPath, "utf8")) as RunJournal })), /close-journal [a-f0-9]{64} stayed/u);
+  const journal = makeJournal({ id: goDigest, direction: "back" });
+  assert.throws(() => adoptHeld(statePath, held, goDigest, () => ({ ...reading, journal })), /close-journal [a-f0-9]{64} stayed/u);
   assert.throws(() => hostDeploy.adoptHeld(statePath, held, digest, () => assert.fail("unexpected host read")), /held deployment/u);
   const back = { ...reading, served: live, receipt: { ...receipt, outcome: "ROLLED-BACK", earlier: { outcome } } };
   const byHand = { ...reading, served: live };
@@ -1016,7 +1015,7 @@ void test("settleUpdate and applySettlement cover every prior-update and unwind 
     { name: "receipt ROLLED-BACK", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLED-BACK" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "restore", retireGo: true, sentence: /ended ROLLED-BACK; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     // Held receipts.
     { name: "receipt EXTERNAL-OUTAGE", input: { host: { unread: false, reading: { receipt: { outcome: "EXTERNAL-OUTAGE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /held \(EXTERNAL-OUTAGE\); run --adopt-held/u, nextUpdateAllowed: false },
-    { name: "receipt ROLLBACK-UNSAFE", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLBACK-UNSAFE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /close-journal .+ stayed or went-back.*--adopt-held/u, nextUpdateAllowed: false },
+    { name: "receipt ROLLBACK-UNSAFE", input: { host: { unread: false, reading: { receipt: { outcome: "ROLLBACK-UNSAFE" }, taskState: "Ready", resumeTaskState: "Ready" } } }, record: "alert-only", retireGo: false, sentence: /close the journal.*--adopt-held/u, nextUpdateAllowed: false },
     // Receipt FAILED + manual close-journal override.
     { name: "FAILED + closed went-back", input: { host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", journal: makeJournal({ id: runDigest, end: "went-back" }) } } }, record: "restore", retireGo: true, sentence: /closed as went-back; previous record restored/u, nextUpdateAllowed: true, servedForGate: live },
     { name: "FAILED + closed stayed on release without sender folder", input: { sender: missingSender, host: { unread: false, reading: { receipt: { outcome: "FAILED" }, taskState: "Ready", resumeTaskState: "Ready", health: "ok", served: target, journal: makeJournal({ id: runDigest, end: "stayed" }) } } }, record: "live", retireGo: true, sentence: /closed as stayed on the new release; record updated to live/u, nextUpdateAllowed: true, servedForGate: target },

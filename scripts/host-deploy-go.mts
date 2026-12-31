@@ -444,7 +444,7 @@ function settleFromReceipt(
   if (mapped !== undefined) {
     if (mapped.watchdog === "alert-only") {
       const digest = deploy.goDigest ?? shortDigest(deploy);
-      const close = outcome === "ROLLBACK-UNSAFE" ? ` verify the release and run close-journal ${digest} stayed or went-back on the host, then` : "";
+      const close = outcome === "ROLLBACK-UNSAFE" ? ` close the journal using docs/wiki/install/go-back.md, then` : "";
       return { record: "alert-only", retireGo: false, exitCode: mapped.exitCode, outcome, sentence: `${subject} held (${outcome});${close} run --adopt-held ${digest}.` };
     }
     if (mapped.watchdog === "restore") {

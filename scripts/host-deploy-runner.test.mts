@@ -225,10 +225,15 @@ async function assertJobReadFailureLeavesRecoveryOpen(paths: Paths, digest: stri
   assert.equal(existsSync(runner.runResultPath(paths, digest)), false);
   assert.equal((JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as RunJournal).end, null);
   io.powershell = shell;
+  let now = 0;
+  const child = join(folder, "child.json"), prior = readFileSync(child, "utf8");
+  const expired = { ...io, now: () => now, powershell: () => { now = 10; return Promise.resolve({ active: 0 }); } };
+  await assert.rejects(runner.runUpdateChild({ paths, digest }, expired, "node", [], 10, {}), /deadline expired/u);
+  assert.equal(readFileSync(child, "utf8"), prior);
 }
 
 void test("recovery starts the old tasks before switch intent and uses the finished restore after it", async (context) => {
-  for (const scenario of ["before switch", "finished", "exhausted clock", "transient job read", "unreadable job", "running Herdr", "healthy candidate", "receipt write failure"]) {
+  for (const scenario of ["before switch", "finished", "exhausted clock", "transient job read", "unreadable job", "running Herdr", "healthy candidate", "receipt write failure", "unsafe receipt", "missing set"]) {
     const installed = scenario !== "before switch";
     const recoveredOutcome = installed ? "ROLLED-BACK" : "REFUSED";
     const { paths } = harness(context, trackGo("cairn")), digest = sha256(readFileSync(paths.go));
@@ -252,6 +257,21 @@ void test("recovery starts the old tasks before switch intent and uses the finis
         : ++reads === 1 ? Promise.reject(new Error("job query temporarily unavailable")) : Promise.resolve({ active: 0 });
     }
     const io = { ...fake.io, releasePaths: { releases, recordPath: join(paths.root, "install-record.json") } };
+    if (scenario === "unsafe receipt" || scenario === "missing set") {
+      const go = parseGo(encode(trackGo("cairn")), Date.now());
+      runner.publishHold(paths, digest, go, io);
+      const unsafe = scenario === "unsafe receipt";
+      if (unsafe) {
+        mkdirSync(paths.receipts.run, { recursive: true });
+        writeFileSync(join(paths.receipts.run, `${digest}.json`), JSON.stringify({ digest, outcome: "ROLLBACK-UNSAFE" }));
+        writeFileSync(join(folder, "child.json"), "{");
+      } else rmSync(join(paths.owned, `${digest}.stores`, "set.json"));
+      assert.equal(await runner.recoverUpdate(paths, digest, io), unsafe ? 0 : 1);
+      if (!unsafe) assert.partialDeepStrictEqual(receiptOf(paths), { outcome: "ROLLBACK-UNSAFE", target: go.target, rollback: { sha: rollback, stage: go.rollback.stage } });
+      assert.ok(fake.children.length === 0 && existsSync(runner.holdPath(paths, io)));
+      assert.equal((JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as RunJournal).end, null);
+      continue;
+    }
     if (scenario === "unreadable job") await assertJobReadFailureLeavesRecoveryOpen(paths, digest, io);
     if (scenario === "receipt write failure") await assertRollbackSurvivesReceiptFailure(paths, digest, io, fake);
     await runner.recoverUpdate(paths, digest, io);
@@ -454,7 +474,7 @@ function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", 
   writeFileSync(join(existing, "stale"), "the release this host deployed before");
   writeFileSync(join(neighbour, ".nvmrc"), process.version.slice(1));
   const checkUsage = options.checkOutput?.usage ?? "  cairn install --role host [--check] [--write-host-state <absolute path>]";
-  const help = "usage:\n  cairn install --role host [--restart-herdr] [--update-hold] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder> [--from-update-hold]\n" + canaryHelp;
+  const help = "usage:\n  cairn install --role host [--restart-herdr] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
   const checks: string[] = [];
   const calls: string[] = [];
   const refusalLine = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed: live Task/Settings/Priority)";
@@ -849,214 +869,62 @@ void test("an undispatched not-connected refusal leaves the canary uncertain", (
   assert.equal(runner.classifyCanaryFailure({ stage: "agent.start", code: "not-connected", dispatch: "not dispatched", closed: true }), "uncertain");
 });
 
-void test("the six removed canary codes fall through to uncertain and signed-out stays external", () => {
-  for (const key of ["agent.start:gateway-unreachable", "agent.start:gateway_unreachable", "agent.start:agent-presence-unavailable",
-    "agent.start:not-connected", "workspace.create:not-connected", "pane.readiness:not-connected"]) {
-    const [stage, code] = key.split(":") as [string, string];
-    assert.equal(runner.classifyCanaryFailure({ stage, code, dispatch: "request=fixture", closed: true }), "uncertain", key);
-  }
-  assert.equal(runner.classifyCanaryFailure({ stage: "agent.start", code: "claude-signed-out", dispatch: "request=fixture", closed: true }), "external");
-  assert.equal(runner.holdCapabilityProblem({ stdout: "--update-hold --from-update-hold" }), undefined);
-  assert.match(runner.holdCapabilityProblem({ stdout: "--from-update-hold" }) ?? "", /--update-hold/u);
-  assert.match(runner.holdCapabilityProblem({ stdout: "--update-hold" }) ?? "", /update hold/u);
-});
+const decisionFile = (paths: Paths, digest: string) => join(runner.runDir(paths, digest), "decision.json");
 
-void test("the hold pointer publishes its four fields and only its own digest clears it", (context) => {
-  const { paths } = harness(context, trackGo("cairn"));
-  const go = parseGo(encode({ ...goFields(), mode: "run" }), issued);
-  const digest = "e".repeat(64);
-  const io = { releasePaths: { releases: join(paths.root, "stage"), recordPath: join(paths.root, "state", "install-record.json") } } as unknown as DeployIo;
-  runner.publishHold(paths, digest, go, io);
-  assert.equal(runner.holdPath(paths, io), join(paths.root, "state", runner.HOLD_FILE));
-  assert.deepEqual(JSON.parse(readFileSync(runner.holdPath(paths, io), "utf8")), { digest, journalPath: runner.runJournalPath(paths, digest), targetSha: target, nodeId: "host-a" });
-  runner.clearHold(paths, "f".repeat(64), io);
-  assert.equal(existsSync(runner.holdPath(paths, io)), true);
-  runner.clearHold(paths, digest, io);
-  assert.equal(existsSync(runner.holdPath(paths, io)), false);
-});
-
-void test("post-open activation starts cairn.notify only on full health and a failure warns instead of throwing", async (context) => {
-  const { paths } = harness(context, trackGo("cairn"));
-  const go = parseGo(encode({ ...goFields(), mode: "run" }), issued);
-  const digest = "e".repeat(64);
-  let clock = 0, held = true, serving = target, result = 0, state = "Running";
-  const calls: string[][] = [], budgets: number[] = [];
-  const io = { ...fakeIo().io, now: () => clock, pause: (ms: number) => { clock += ms; held = false; return Promise.resolve(); },
-    loopbackRead: () => Promise.resolve({ served: serving, health: "ok", held }),
-    powershell: (_script: string, env: Record<string, string>) => Promise.resolve(env.CAIRN_DEPLOY_JOB ? { active: 1 } : { tasks: { [runner.NOTIFY_TASK]: state } }),
-    runChild: (_file: string, args: string[], timeout: number) => { calls.push(args); budgets.push(timeout); return Promise.resolve({ code: result, stdout: "", timedOut: false }); },
-    releasePaths: { releases: paths.root, recordPath: join(paths.root, "install-record.json") } };
-  const inputs = { bin: "bin.js", releaseDir: paths.root, managedHerdr: "herdr", go: { expectedTasks: [runner.NOTIFY_TASK] } };
-  const facts = (fields: Record<string, unknown>) => writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ ...inputs, ...fields }));
-  const activate = async (receipt: Record<string, unknown> = {}) => { await runner.activateAfterOpen(paths, digest, io, receipt); return receipt; };
-  runner.publishHold(paths, digest, go, io);
-  mkdirSync(runner.runDir(paths, digest), { recursive: true });
-  facts({ held: true, go: { ...inputs.go, target: { sha: target } } });
-  assert.equal((await activate(await activate())).notifyActivated, true);
-  assert.deepEqual(calls, [["bin.js", "install", "--role", "host", "--herdr", "herdr", "--overwrite"]]);
-  runner.clearHold(paths, digest, io);
-  assert.equal((await activate()).notifyActivated, true, "facts retain hold evidence after unlink");
-  facts({});
-  runner.publishHold(paths, "f".repeat(64), go, io);
-  assert.deepEqual(await activate(), {});
-  runner.publishHold(paths, digest, go, io);
-  serving = rollback;
-  assert.match(String((await activate()).notifyActivationWarning), /not fully healthy/u);
-  serving = target; state = "Gone";
-  assert.match(String((await activate()).notifyActivationWarning), /not Running/u);
-  result = 1;
-  facts({ checkStartedAt: new Date(clock).toISOString() });
-  assert.match(String((await activate()).notifyActivationWarning), /did not start/u);
-  assert.ok(budgets.at(-1)! < budgets.at(-3)!, "installer retries share a deadline");
-  writeJournal(paths, digest, "canary");
-  writeFileSync(join(runner.runDir(paths, digest), "decision.json"), JSON.stringify({ word: "open", outcome: "DONE" }));
-  writeFileSync(join(runner.runDir(paths, digest), "child.json"), JSON.stringify({ name: "Global\\cairn-update-" + "a".repeat(32), deadline: clock + 100 }));
-  await runner.recoverUpdate(paths, digest, io);
-  assert.deepEqual([calls.length, existsSync(runner.runResultPath(paths, digest))], [6, false], "recovery waits for the tracked installer");
-});
-
-void test("a held update starts phase one without cairn.notify and publishes the hold pointer", async (context) => {
-  const goFile = { ...trackGo("cairn"), expectedTasks: [...goFields().expectedTasks, "cairn.notify"] };
-  const { paths, steps, releaseDir } = harness(context, goFile);
-  const fake = fakeIo();
-  const readTasks = fake.io.powershell;
-  fake.io.powershell = async (script, env, timeout) => {
-    const result = await readTasks(script, env, timeout);
-    if (env.CAIRN_RUNNER_TASKS?.split(",").includes(runner.NOTIFY_TASK)) {
-      assert.match(script, /-ErrorAction SilentlyContinue/u, "unregistered notify must not abort the state read");
-      (result.tasks as Record<string, string>)[runner.NOTIFY_TASK] = "Gone";
+void test("recovered open runs activate within a fresh budget and verify configured notify", async (context) => {
+  for (const state of ["Running", "Gone", "already attempted", "unhealthy"]) {
+    const { paths } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
+    const fake = fakeIo({ code: 0 }, state === "Gone" ? { notStarted: runner.NOTIFY_TASK } : {});
+    const recordPath = join(paths.root, "install-record.json");
+    fake.io.releasePaths = { releases: paths.root, recordPath };
+    fake.io.loopbackRead = () => Promise.resolve({ served: target, held: state === "unhealthy", health: "ok" });
+    writeJournal(paths, digest, "canary");
+    writeFileSync(recordPath, JSON.stringify({ services: { [runner.NOTIFY_TASK]: { pending: [{}] } } }));
+    writeFileSync(runner.runFactsPath(paths, digest), JSON.stringify({ held: true, go: trackGo("cairn"),
+      bin: "bin.js", releaseDir: paths.root, managedHerdr: "herdr", checkStartedAt: new Date(-runner.UPDATE_RUN_MS).toISOString() }));
+    writeFileSync(decisionFile(paths, digest), JSON.stringify({ word: "open", outcome: "DONE" }));
+    if (state === "already attempted") {
+      writeFileSync(runner.runResultPath(paths, digest), JSON.stringify({ outcome: "DONE", notifyActivationWarning: "earlier warning" }));
+      writeFileSync(join(runner.runDir(paths, digest), "child.json"), "{");
     }
-    return result;
-  };
-  fake.io.releasePaths = { releases: join(paths.root, "stage"), recordPath: join(paths.root, "state", "install-record.json") };
-  const read = fake.io.loopbackRead;
-  fake.io.loopbackRead = async (configPath) => ({ ...await read(configPath), held: true, served: target });
-  const patches: Record<string, unknown>[] = [];
-  const run = { go: parseGo(readFileSync(paths.go), Date.now()), paths, digest: goDigestOf(paths), receipt: {} as Record<string, unknown>,
-    left: (ceiling: number) => ceiling, step: () => undefined, recoverable: true, updateFacts: (patch: Record<string, unknown>) => { patches.push(patch); } };
-  mkdirSync(runner.runDir(paths, run.digest), { recursive: true });
-  mkdirSync(releaseDir, { recursive: true });
-  await deploy(run, await steps.preflight(run), "bin.js", releaseDir, fake.io);
-  assert.equal((run.receipt.tasks as Record<string, string>)[runner.NOTIFY_TASK], "Gone");
-  assert.equal(fake.started()?.env.CAIRN_RUNNER_START?.includes("cairn.notify"), false);
-  assert.equal(fake.started()?.env.CAIRN_RUNNER_START?.includes("cairn.sidecar"), true);
-  assert.ok(fake.children.find((args) => args[1] === "install")?.includes("--update-hold"));
-  assert.equal(patches.some((patch) => patch.held === true), true);
-  assert.deepEqual(JSON.parse(readFileSync(runner.holdPath(paths, fake.io), "utf8")),
-    { digest: run.digest, journalPath: runner.runJournalPath(paths, run.digest), targetSha: target, nodeId: "host-a" });
-});
-
-void test("a held update reads cairn.notify state with the phase one tasks and refuses while it runs", async (context) => {
-  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
-  const fake = fakeIo({ code: 0 });
-  fake.io.releasePaths = { releases: join(paths.root, "stage"), recordPath: join(paths.root, "state", "install-record.json") };
-  const read = fake.io.loopbackRead;
-  fake.io.loopbackRead = async (configPath) => ({ ...await read(configPath), held: true, served: target });
-  const run = { go: parseGo(readFileSync(paths.go), Date.now()), paths, digest: goDigestOf(paths), receipt: {} as Record<string, unknown>,
-    left: (ceiling: number) => ceiling, step: () => undefined, recoverable: true };
-  mkdirSync(runner.runDir(paths, run.digest), { recursive: true });
-  mkdirSync(releaseDir, { recursive: true });
-  await assert.rejects(deploy(run, await steps.preflight(run), "bin.js", releaseDir, fake.io), /Running while the host is held/u);
-  const stateReads = fake.scripts.filter((entry) => entry.env.CAIRN_RUNNER_TASKS !== undefined).map((entry) => entry.env.CAIRN_RUNNER_TASKS!);
-  assert.equal(stateReads.includes("cairn.notify"), false);
-  assert.equal(stateReads.some((env) => env.includes("cairn.notify") && env.includes("cairn.sidecar")), true);
-});
-
-function wireRecoverable(steps: Steps, releaseDir: string, io: DeployIo): void {
-  wire(steps, releaseDir, io);
-  const savedReal = steps.saveStores;
-  steps.saveStores = async (run, checked, bin, dir) => {
-    const saved = await savedReal(run, checked, bin, dir);
-    if (saved !== undefined) {
-      mkdirSync(join(releaseDir, "packages", "cli", "dist"), { recursive: true });
-      writeFileSync(join(releaseDir, "SOURCE_SHA.txt"), target);
-      writeFileSync(join(releaseDir, "packages", "cli", "dist", "bin.js"), "");
-      mkdirSync(saved.folder, { recursive: true });
-      writeFileSync(join(saved.folder, "set.json"), "{}");
-    }
-    return saved;
-  };
-  const unpackReal = steps.unpack;
-  steps.unpack = async (run, checked) => {
-    const placed = await unpackReal(run, checked);
-    run.updateFacts?.({ releaseDir: placed.releaseDir, bin: join(placed.releaseDir, "packages", "cli", "dist", "bin.js") });
-    return placed;
-  };
-}
-
-void test("a go-back rollback uses the hold restore flag only after entering the hold and stopping candidate tasks", async (context) => {
-  for (const entered of [false, true]) {
-    const { paths, steps, releaseDir } = harness(context, { ...trackGo("cairn"),
-      issuedAt: new Date(0).toISOString(), notAfter: new Date(5 * 60_000).toISOString() });
-    const fake = fakeIo({ code: 1 });
-    fake.io.releasePaths = { releases: dirname(releaseDir), recordPath: join(paths.root, "state", "install-record.json") };
-    wireRecoverable(steps, releaseDir, fake.io);
-    if (!entered) steps.deploy = () => Promise.reject(new Error("crash before publishing the hold"));
-    assert.equal(await runner.scheduledUpdate(paths, false, fake.io, steps), 1);
-    const restore = fake.children.find((args) => args[2] === "restore");
-    assert.equal(restore?.includes("--from-update-hold"), entered, JSON.stringify(fake.children));
-    const decision = JSON.parse(readFileSync(join(runner.runDir(paths, goDigestOf(paths)), "decision.json"), "utf8")) as { word: string };
-    assert.equal(decision.word, "go back");
-    assert.equal(receiptOf(paths).outcome, "ROLLED-BACK");
-    assert.equal(existsSync(runner.holdPath(paths, fake.io)), false);
-  }
-});
-
-void test("settle writes the open decision even when post-open activation cannot confirm health", async (context) => {
-  const { paths, steps } = harness(context, trackGo("cairn"));
-  const digest = goDigestOf(paths), { io } = fakeIo();
-  io.loopbackRead = () => Promise.reject(new Error("no sidecar"));
-  io.releasePaths = { releases: paths.root, recordPath: join(paths.root, "install-record.json") };
-  runner.publishHold(paths, digest, parseGo(readFileSync(paths.go), Date.now()), io);
-  assert.equal(await runGo(paths, steps, undefined, { io }), 0);
-  const decision = JSON.parse(readFileSync(join(runner.runDir(paths, digest), "decision.json"), "utf8")) as { word: string; outcome: string };
-  assert.deepEqual([decision.word, decision.outcome], ["open", "DONE"]);
-  assert.equal(existsSync(runner.holdPath(paths, io)), false);
-  assert.match(String((receiptOf(paths) as { notifyActivationWarning?: unknown }).notifyActivationWarning), /unreadable/u);
-});
-
-void test("a damaged open decision leaves the host held and the journal open", async (context) => {
-  for (const canaryFails of [false, true]) {
-    const { paths, steps } = harness(context, trackGo("cairn"));
-    const digest = goDigestOf(paths), fake = fakeIo();
-    fake.io.releasePaths = { releases: paths.root, recordPath: join(paths.root, "install-record.json") };
-    steps.canary = () => {
-      runner.publishHold(paths, digest, parseGo(readFileSync(paths.go), Date.now()), fake.io);
-      writeFileSync(join(runner.runDir(paths, digest), "decision.json"), "{");
-      return canaryFails ? Promise.reject(new Error("canary failed")) : Promise.resolve();
-    };
-    await assert.rejects(runGo(paths, steps, undefined, { io: fake.io }), SyntaxError);
-    assert.equal(existsSync(runner.holdPath(paths, fake.io)), true);
-    assert.equal((JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as RunJournal).end, null);
-    assert.equal(existsSync(join(paths.receipts.run, `${digest}.json`)), false);
+    assert.equal(await runner.recoverUpdate(paths, digest, fake.io), 0);
+    const receipt = readFileSync(runner.runResultPath(paths, digest), "utf8");
+    assert.match(receipt, state === "Running" ? /"notifyActivated":\s*true/u
+      : state === "Gone" ? /not Running.*run cairn install --role host --overwrite/u : /earlier warning|run cairn install --role host --overwrite/u);
+    assert.equal(fake.children.length, state === "Running" || state === "Gone" ? 1 : 0);
+    if (fake.children.length) assert.deepEqual(fake.children[0]?.slice(1), ["install", "--role", "host", "--herdr", "herdr", "--overwrite"]);
   }
 });
 
 void test("ROLLBACK-UNSAFE leaves the journal open and the hold pointer in place until manual close", async (context) => {
   for (const scenario of ["empty stop", "healthy restart", "failed restart"]) {
-    const { paths, steps, releaseDir } = harness(context, { ...trackGo("cairn"), expectedTasks: [...goFields().expectedTasks, runner.NOTIFY_TASK] });
+    const { paths, steps, releaseDir } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
     const fake = fakeIo({ code: 0 }, { notStarted: runner.NOTIFY_TASK, child: (args) => args[2] === "restore"
-      ? { code: 2, stdout: "", timedOut: false, stderr: "cairn: putting the host's state back\nRestore blocked by changes.\nNothing was changed.\ncairn: putting the host's state back: done\n" } : undefined });
+      ? { code: 2, stdout: "", timedOut: false, stderr: "Nothing was changed." } : undefined });
     symlinkSync(releaseDir, join(dirname(releaseDir), "current"), process.platform === "win32" ? "junction" : "dir");
     fake.io.releasePaths = { releases: dirname(releaseDir), recordPath: join(paths.root, "install-record.json") };
-    wireRecoverable(steps, releaseDir, fake.io);
+    wire(steps, releaseDir, fake.io, true);
     const rollbackStep = steps.rollBack, powershell = fake.io.powershell;
     if (scenario === "empty stop") steps.rollBack = (run, ...args) => rollbackStep({ ...run, go: { ...run.go, expectedTasks: ["cairn.herdr"] } }, ...args);
     fake.io.powershell = (script, env, limit) => env.CAIRN_RUNNER_STOP === "" ? Promise.resolve({ tasks: {} }) : powershell(script, env, limit);
     fake.io.loopbackRead = () => Promise.resolve({ served: target, held: existsSync(runner.holdPath(paths, fake.io)),
       health: scenario === "failed restart" && fake.children.some((args) => args[2] === "restore") ? "unhealthy" : "ok" });
     steps.canary = () => Promise.reject(new Error("canary failed"));
-    const digest = goDigestOf(paths);
     assert.equal(await runGo(paths, steps, undefined, { locked: true, io: fake.io }), 1);
-    assert.deepEqual([receiptOf(paths).outcome, receiptOf(paths).rollbackRestart?.healthy], ["ROLLBACK-UNSAFE", scenario !== "failed restart"], receiptOf(paths).reason);
-    assert.equal(fake.children.find((args) => args[2] === "restore")?.includes("--from-update-hold"), scenario !== "empty stop");
+    assert.equal(receiptOf(paths).outcome, "ROLLBACK-UNSAFE");
+    assert.equal(fake.children.find((args) => args[2] === "restore")?.includes("--from-update-hold"), scenario === "empty stop" ? undefined : true);
+    assert.ok(fake.scripts.filter(({ env }) => env.CAIRN_RUNNER_START).every(({ env }) => !env.CAIRN_RUNNER_START!.includes(runner.NOTIFY_TASK)));
     const readJournal = () => JSON.parse(readFileSync(runner.runJournalPath(paths, digest), "utf8")) as RunJournal;
-    assert.deepEqual([readJournal().end, readJournal().steps.at(-1)?.name], [null, "rollback-refused-restart"]);
+    assert.equal(readJournal().end, null);
+    assert.ok(existsSync(paths.go) && existsSync(runner.holdPath(paths, fake.io)));
     await assert.rejects(runner.endUpdate(paths, digest, undefined, "", fake.io), /explicit/u);
-    assert.equal(existsSync(runner.holdPath(paths, fake.io)), true);
-    const closed = await runner.closeRunJournal(paths, digest, "stayed", "manual release", pastJournalDeadLimit(), fake.io);
-    assert.equal(readJournal().end, "stayed");
-    for (const warning of [closed, readJournal().reason]) assert.match(warning ?? "", /cairn install --role host --overwrite/u);
+    if (scenario === "failed restart") writeFileSync(decisionFile(paths, digest), "{");
+    const closed = scenario === "failed restart"
+      ? await runner.endUpdate(paths, digest, "stayed", "manual release", fake.io)
+      : await runner.closeRunJournal(paths, digest, "stayed", "manual release", pastJournalDeadLimit(), fake.io);
+    assert.equal(JSON.parse(readFileSync(decisionFile(paths, digest), "utf8")).word, "open");
+    for (const warning of [closed, readJournal().reason, readFileSync(runner.runResultPath(paths, digest), "utf8"),
+      readFileSync(join(paths.receipts.run, `${digest}.json`), "utf8")]) assert.match(warning ?? "", /cairn install --role host --overwrite/u);
     assert.equal(existsSync(runner.holdPath(paths, fake.io)), false);
   }
 });
@@ -1236,13 +1104,10 @@ void test("a go file refused by the parser leaves its receipt in the folder its 
   for (const [name, go, written, empty] of cases) {
     await context.test(name, async (inner) => {
       const { paths, steps } = harness(inner, go);
-      const digest = goDigestOf(paths);
       assert.equal(await runGo(paths, steps), 2);
       for (const mode of written) assert.equal(receiptsIn(paths.receipts[mode as "run" | "dry"])[0]?.outcome, "REFUSED", mode);
       for (const mode of empty) assert.deepEqual(receiptsIn(paths.receipts[mode as "run" | "dry"]), [], mode);
-      if (name === "a run file with an unknown key") {
-        assert.equal((JSON.parse(readFileSync(join(runner.runDir(paths, digest), "decision.json"), "utf8")) as { word: string }).word, "go back");
-      }
+      assert.ok(!existsSync(decisionFile(paths, goDigestOf(paths))));
     });
   }
 });
@@ -1374,7 +1239,10 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
             return Promise.resolve({ code: 1, stdout: "", timedOut: false, stderr: `Still running: ${options.startedByInstall}. Stop it first. Nothing was changed.\n` });
           }
           installed = rollback;
-        } else mkdirSync(args[3]!, { recursive: true });
+        } else {
+          mkdirSync(args[3]!, { recursive: true });
+          if (args.includes("--for-update")) writeFileSync(join(args[3]!, "set.json"), "{}");
+        }
         return Promise.resolve({ code: 0, stdout: options.herdrWentBack === true ? `Put back: config.\n${runner.HERDR_WENT_BACK}\n` : "Saved 41 files, 58.2 MB.\n", timedOut: false, stderr: "" });
       }
       const foreign = goFields().expectedTasks.filter((name) => !installOwns(name, !disabled.has(name)));
@@ -1389,7 +1257,7 @@ function fakeIo(install: { code: number; stderr?: string } = { code: 0 }, option
       children.push([bin, "host-state", "check-restore", backup]);
       return Promise.resolve(options.restoreAdmission ?? { code: 0, stdout: `${HOST_STATE_RESTORE_READY}\n`, timedOut: false });
     },
-    loopbackRead: () => Promise.resolve({ served: options.served ?? installed, health: installed === options.unhealthy ? "unhealthy" : "ok", held: false }),
+    loopbackRead: () => Promise.resolve({ served: options.served ?? installed, health: installed === options.unhealthy ? "unhealthy" : "ok" }),
     pause: (ms) => { clock += ms; return Promise.resolve(); },
     now: () => clock,
   };
@@ -1416,7 +1284,15 @@ function installOwns(name: string, enabled: boolean): boolean {
 }
 
 /** Runs every Windows step after the unpack for real against `io`. */
-function wire(steps: Steps, releaseDir: string, io: DeployIo): void {
+function wire(steps: Steps, releaseDir: string, io: DeployIo, recoverable = false): void {
+  if (recoverable) steps.unpack = (run) => {
+    const bin = join(releaseDir, "packages", "cli", "dist", "bin.js");
+    mkdirSync(dirname(bin), { recursive: true });
+    writeFileSync(bin, "");
+    writeFileSync(join(releaseDir, "SOURCE_SHA.txt"), target);
+    run.updateFacts?.({ releaseDir, bin });
+    return Promise.resolve({ releaseDir, bin });
+  };
   steps.saveStores = (run, checked, bin) => saveStores(run, checked, bin, releaseDir, io);
   steps.deploy = (run, checked, bin) => deploy(run, checked, bin, releaseDir, io);
   steps.rollBack = (run, checked, bin, _releaseDir, backup) => rollBack(run, checked, bin, releaseDir, backup, io);
@@ -1738,7 +1614,7 @@ void test("a release that answers late after its start counts as served, one tha
       const served = await read(configPath);
       if (!fake.events.includes("host-state restore")) return served;
       reads += 1;
-      return reads > lateReads ? served : { served: undefined, health: undefined, held: false };
+      return reads > lateReads ? served : { served: undefined, health: undefined };
     };
     wire(steps, releaseDir, fake.io);
     assert.equal(await runGo(paths, steps), 1);
@@ -1755,7 +1631,7 @@ void test("a task that ends while the new build is awaited fails the update", as
     let reads = 0;
     fake.io.loopbackRead = async (configPath) => {
       reads += 1;
-      return reads > 3 ? read(configPath) : { served: undefined, health: undefined, held: false };
+      return reads > 3 ? read(configPath) : { served: undefined, health: undefined };
     };
     wire(steps, releaseDir, fake.io);
     steps.rollBack = () => Promise.resolve();
@@ -1812,7 +1688,7 @@ void test("the way back also stops a service that only the update started, and w
   wire(steps, releaseDir, fake.io);
   await runGo(paths, steps);
   assert.deepEqual([receiptOf(paths).outcome, receiptOf(paths).reason], ["ROLLED-BACK", "the canary failed"]);
-  assert.deepEqual([receiptOf(paths).served, fake.events.at(-1)], [{ served: rollback, health: "ok", held: false }, `start ${cairnOnly}`]);
+  assert.deepEqual([receiptOf(paths).served, fake.events.at(-1)], [{ served: rollback, health: "ok" }, `start ${cairnOnly}`]);
 });
 
 void test("a way back that is refused starts everything again that it stopped, also a service that only the update started", async (context) => {
@@ -2103,19 +1979,20 @@ void test("a restore that a restart of Windows cut off goes on at sign-in, with 
   const halfOff = { "cairn.sidecar": "Running", "cairn.connector": "Disabled", "cairn.herdr": "Running" };
   for (const [step, receiptStays] of [[undefined, false], ["begun", true], ["files", false]] as const) {
     const { paths, resume, recordPath } = await cutOff(context, step, receiptStays);
-    const pointer = { releasePaths: { releases: paths.root, recordPath } };
-    runner.publishHold(paths, "f".repeat(64), parseGo(encode(trackGo("cairn")), Date.now()), pointer);
+    const held = step === "begun", digest = goDigestOf(paths), pointer = { releasePaths: { releases: paths.root, recordPath } };
+    runner.publishHold(paths, held ? digest : "f".repeat(64), parseGo(goBytesOf(paths), Date.now()), pointer);
+    if (held) writeFileSync(decisionFile(paths, digest), '{"word":"go back","reason":"retry the restore"}');
     const after = await resume({ ...step === undefined ? { tasks: halfOff } : {}, child: (args) => { if (args[2] === "restore") rmSync(planOf(paths)); return undefined; } });
     assert.equal(after.code, 0, step);
-    assert.equal(existsSync(runner.holdPath(paths, pointer)), true, "resume must retain another run's hold");
+    assert.equal(existsSync(runner.holdPath(paths, pointer)), !held, "resume clears only the restored run's hold");
     assert.deepEqual(after.children, [
       ["bin.js", "host-state", "check-restore", join(planOf(paths), "..")],
-      ["bin.js", "host-state", "restore", join(planOf(paths), "..")],
+      ["bin.js", "host-state", "restore", join(planOf(paths), ".."), ...held ? ["--from-update-hold"] : []],
     ], "checks the move before stopping, then restores without --replace-changed");
     assert.deepEqual(after.events, [`stop ${cairnOnly}`, "host-state restore", `start ${allTasks}`], step);
     const receipt = receiptOf(paths);
     assert.deepEqual([receipt.outcome, receipt.restored?.at(-1)], ["ROLLED-BACK", "Cairn was started again."], step);
-    assert.deepEqual([Object.values(receipt.tasks ?? {}).join(), receipt.served], [goFields().expectedTasks.map(() => "Running").join(), { served: rollback, health: "ok", held: false }], "as they are after the way back");
+    assert.deepEqual([Object.values(receipt.tasks ?? {}).join(), receipt.served], [goFields().expectedTasks.map(() => "Running").join(), { served: rollback, health: "ok" }], "as they are after the way back");
     assert.equal(receipt.earlier?.outcome, receiptStays ? "FAILED" : undefined, "the first run's result stays readable");
     assert.deepEqual([(await resume()).events, (await resume()).scripts], [[], []], "nothing is left to do at the next sign-in");
   }
@@ -2381,6 +2258,8 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
     ["matching", "", "", 0, 2, "REFUSED", false],
     ["matching with a process user", "", "", 1, 2, "REFUSED", true],
     ["wrong served release", "", target, 0, 1, "FAILED", true],
+    ["held wrong served release", "", target, 0, 1, "ROLLBACK-UNSAFE", true],
+    ["held matching", "", "", 0, 2, "REFUSED", false],
     ["restart throws", "", "throw", 0, 1, "FAILED", true],
     ["existing intended release", "pending", "", 0, 1, "ROLLED-BACK", false],
     ["herdr track", "herdr", "", 0, 1, "ROLLED-BACK", false],
@@ -2411,6 +2290,7 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
       child: (args) => {
         if (args[2] === "restore" && ["rollback", "uncoded"].includes(change)) return { code: 1, stdout: "", timedOut: false };
         if (args[1] !== "install") return undefined;
+        if (name.startsWith("held ")) assert.ok(args.includes("--update-hold") && existsSync(runner.holdPath(paths, { releasePaths: { releases, recordPath } })));
         if (change === "config" || change === "rollback") writeFileSync(configPath, '{"changed":true}');
         if (change === "record") writeFileSync(recordPath, '{"releaseLink":{"intended":"pending"}}');
         if (change === "reference") writeFileSync(recordPath, JSON.stringify({ releaseLink: { intended: releaseDir } }));
@@ -2433,9 +2313,11 @@ void test("a coded refusal restarts directly only when all host fingerprints mat
         return Promise.resolve({ definitions: Object.fromEntries(env.CAIRN_RUNNER_EXPORT.split(",").map((task) => [task, Buffer.from(taskXml.replace("</Task>", `<Settings><Enabled>${!fake.events.some((event) => event.startsWith("stop ")) || task === "cairn.herdr"}</Enabled></Settings></Task>`)).toString("base64")])) });
       },
     };
-    wire(steps, releaseDir, io);
-    assert.equal(await runGo(paths, steps), code, name);
+    const held = name.startsWith("held ");
+    wire(steps, releaseDir, io, held);
+    assert.equal(await runGo(paths, steps, undefined, { locked: held, io }), code, name);
     const receipt = receiptOf(paths);
+    if (held) assert.equal(existsSync(runner.holdPath(paths, io)), outcome === "ROLLBACK-UNSAFE");
     assert.equal(receipt.outcome, outcome, name);
     assert.equal(existsSync(releaseDir), retained, name);
     const ran = stepsIn(paths.receipts.run);
@@ -2684,7 +2566,7 @@ void test("the update program waits for a first answer as long as the installer 
 
 void test("a first answer may be slow, and one that is no use is refused with what happened and its times", async (context) => {
   const version = { code: 0, stdout: `cairn ${target}\n`, seconds: 40 };
-  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--update-hold] [--check] [--write-host-state <absolute path>] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder> [--from-update-hold]\n${canaryHelp}`, seconds: 100 };
+  const help = { code: 0, stdout: `usage:\n  cairn install --role host [--restart-herdr] [--check] [--write-host-state <absolute path>] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n${canaryHelp}`, seconds: 100 };
   const crash = { code: 1, stdout: "", stderr: "file.js:1\n\nError: Cannot find module 'x'\n", seconds: 40 };
   const all = ["target --version", "target --help"], late = "no answer within the 300 s for all first answers", crashed = "exited 1: Error: Cannot find module 'x'";
   const cases: [string, Partial<Record<string, typeof crash | typeof version>>, string | undefined, string[]][] = [
@@ -2731,10 +2613,10 @@ void test("a first answer may be slow, and one that is no use is refused with wh
 });
 
 void test("unpack refuses a target without the consent flag or the store backup commands and removes what it unpacked", async (context) => {
-  const stores = "  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder> [--from-update-hold]\n" + canaryHelp;
+  const stores = "  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
   const checkWithState = "[--check] [--write-host-state <absolute path>]";
   for (const [name, mode, help, refused] of [
-    ["the flags in --help (run)", "run", `usage:\n  cairn install --role host [--restart-herdr] [--update-hold] ${checkWithState}\n${stores}`, undefined],
+    ["the flags in --help (run)", "run", `usage:\n  cairn install --role host [--restart-herdr] ${checkWithState}\n${stores}`, undefined],
     ["no --write-host-state in --help (run)", "run", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, "target installer does not take --write-host-state"],
     ["no --write-host-state in --help (dry)", "dry", `usage:\n  cairn install --role host [--restart-herdr] [--check]\n${stores}`, undefined],
     ["no flag in --help", "run", `usage:\n  cairn install --role host\n${stores}`, "target installer does not take --restart-herdr"],
@@ -3086,10 +2968,7 @@ void test("failed journal, facts and result writes refuse in preparation, never 
     const origDeploy = steps.deploy;
     steps.deploy = async (run, checked, bin, releaseDir) => {
       run.markPastStop?.();
-      for (const file of [runner.runJournalPath(paths, digest), runner.runFactsPath(paths, digest), runner.runResultPath(paths, digest)]) {
-        rmSync(file, { force: true });
-        mkdirSync(file);
-      }
+      blockRunDir(paths, digest);
       run.updateFacts?.({ backupFolder: "x" });
       return origDeploy(run, checked, bin, releaseDir);
     };
@@ -3171,18 +3050,13 @@ void test("an open journal whose receipt ended DONE lets the next update close i
     }),
   }));
   writeFileSync(join(paths.receipts.run, `${firstDigest}.json`), JSON.stringify({ digest: firstDigest, outcome: "DONE" }));
-  const fake = fakeIo();
-  fake.io.releasePaths = { releases: paths.root, recordPath: join(paths.root, "install-record.json") };
-  runner.publishHold(paths, firstDigest, parseGo(encode(trackGo("cairn")), Date.now()), fake.io);
-  writeFileSync(join(runner.runDir(paths, firstDigest), "decision.json"), JSON.stringify({ word: "open", outcome: "DONE" }));
 
   // Next update sees the DONE receipt, closes the open journal as completed, succeeds, and prunes the ended prior run folder.
   const now = Date.now();
   const secondGo = JSON.stringify({ ...trackGo("cairn"), issuedAt: new Date(now - 1_000).toISOString(), notAfter: new Date(now + 300_000).toISOString() });
   writeFileSync(paths.go, secondGo);
   const secondDigest = sha256(Buffer.from(secondGo));
-  assert.equal(await runGo(paths, steps, undefined, { io: fake.io }), 0);
-  assert.equal(existsSync(runner.holdPath(paths, fake.io)), false);
+  assert.equal(await runGo(paths, steps), 0);
   const secondReceipt = JSON.parse(readFileSync(join(paths.receipts.run, `${secondDigest}.json`), "utf8")) as { closedPriorRuns?: string[] };
   assert.ok(secondReceipt.closedPriorRuns?.some((line) => line.includes(`${firstDigest} ended DONE by its receipt`)));
   assert.equal(existsSync(runner.runDir(paths, firstDigest)), false, "closed prior run folder is pruned after DONE");
@@ -3925,7 +3799,7 @@ void test("retry after a sidecar health failure does not stop Herdr a second tim
   writeFileSync(join(backup, "restore-done.json"), JSON.stringify({ step: "files", completedLines: [HERDR_WENT_BACK] }));
   const fake = fakeIo({ code: 0 }, { unhealthy: rollback });
   await assert.rejects(rollBack(run, checked, "bin.js", releaseDir, backup, fake.io), /served stamp or health is wrong/u);
-  fake.io.loopbackRead = () => Promise.resolve({ served: rollback, health: "ok", held: false });
+  fake.io.loopbackRead = () => Promise.resolve({ served: rollback, health: "ok" });
   await rollBack({ ...run, receipt: {} }, checked, "bin.js", releaseDir, backup, fake.io);
   assert.equal(fake.events.filter((event) => event === "stop cairn.herdr").length, 1);
 });

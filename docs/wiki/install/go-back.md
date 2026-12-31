@@ -10,8 +10,8 @@ Find the update and its backup below. For an update without a hold, end automati
 & $node "$runner\host-deploy-runner.mts" end $digest
 ```
 
-If recovery is busy, let it finish. Keep a `ROLLBACK-UNSAFE` hold during repair. After verifying the release, use
-`end $digest stayed` to keep the candidate or `end $digest went-back` after restoring the old release.
+If recovery is busy, let it finish. Keep a `ROLLBACK-UNSAFE` hold during repair. After verifying the release, run
+`close-journal $digest stayed` to keep the candidate or `close-journal $digest went-back` after restoring the old release.
 If you stayed and use notifications, run `cairn install --role host --overwrite`. Then run `--adopt-held` from the sender.
 
 ## Do you need to go back?
