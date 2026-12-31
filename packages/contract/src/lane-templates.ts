@@ -112,11 +112,10 @@ export function parseLaneTemplatesText(rawText: string, filePath: string): Reado
 }
 
 export function toSavedLaneTemplates(templates: ReadonlyMap<string, LaneTemplate>): SavedLaneTemplate[] {
-  const rows: SavedLaneTemplate[] = [];
-  for (const [id, template] of templates) {
+  return Array.from(templates, ([id, template]) => {
     const kind = template.kind === undefined ? undefined : supportedAgentKindFor(template.kind);
     const effort = template.effort !== undefined && isAgentEffortLevel(template.effort) ? template.effort : undefined;
-    rows.push({
+    return {
       id,
       ...(template.agentName === undefined ? {} : { agentName: template.agentName }),
       ...(template.machine === undefined ? {} : { machine: template.machine }),
@@ -126,9 +125,8 @@ export function toSavedLaneTemplates(templates: ReadonlyMap<string, LaneTemplate
       ...(effort === undefined ? {} : { effort }),
       ...(template.bypass === true ? { bypass: true as const } : {}),
       ...(template.orchestrator === true ? { orchestrator: true as const } : {}),
-    });
-  }
-  return rows;
+    };
+  });
 }
 
 export async function requestLaneTemplates({ accessToken, signal }: Readonly<{
