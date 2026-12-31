@@ -25,6 +25,7 @@ import {
 
 export { RUN_JOURNAL_FILENAME };
 export const RUN_JOB_FILENAME = "windows-run-job-type.mts";
+export const RUNNER_FILENAME = "host-deploy-runner.mts";
 
 export const TASK_NAME = "Cairn-deploy-runner";
 export const RESUME_TASK_NAME = "Cairn-deploy-resume";
@@ -147,7 +148,7 @@ export type Paths = ReturnType<typeof runnerPaths>;
 function runnerPaths(profile: string) {
   const root = win32.join(profile, ".local", "cairn-deploy-runner");
   const owned = win32.join(root, "private");
-  return { profile, root, runner: win32.join(root, "host-deploy-runner.mts"), go: win32.join(root, "go.json"), claims: win32.join(root, "claims"), receipts: { run: win32.join(root, "receipts"), dry: win32.join(root, "receipts-dry") }, owned };
+  return { profile, root, runner: win32.join(root, RUNNER_FILENAME), go: win32.join(root, "go.json"), claims: win32.join(root, "claims"), receipts: { run: win32.join(root, "receipts"), dry: win32.join(root, "receipts-dry") }, owned };
 }
 
 function object(value: unknown, keys: string[], where: string, optional: string[] = []): Record<string, unknown> {
@@ -692,6 +693,14 @@ export function runnerJobSource(): string {
 export function runnerJournalSource(): string {
   const checkoutSource = fileURLToPath(new URL("../packages/contract/src/run-journal.ts", import.meta.url));
   return existsSync(checkoutSource) ? checkoutSource : fileURLToPath(new URL(RUN_JOURNAL_FILENAME, import.meta.url));
+}
+
+export function runnerFiles(): { name: string; source: string }[] {
+  return [
+    { name: RUN_JOURNAL_FILENAME, source: runnerJournalSource() },
+    { name: RUN_JOB_FILENAME, source: runnerJobSource() },
+    { name: RUNNER_FILENAME, source: fileURLToPath(import.meta.url) },
+  ];
 }
 
 export function sha256(bytes: Buffer): string {
@@ -3747,12 +3756,10 @@ async function register(paths: Paths): Promise<void> {
     CAIRN_RUNNER_INTERVAL_MS: String(RECOVERY_INTERVAL_MS),
   }, 60_000), async () => {
     mkdirSync(paths.owned, { recursive: true });
-    const journalSource = runnerJournalSource();
-    if (win32.resolve(journalSource) !== win32.resolve(journal)) copyFileSync(journalSource, journal);
-    const job = join(paths.root, RUN_JOB_FILENAME), jobSource = runnerJobSource();
-    if (win32.resolve(jobSource) !== win32.resolve(job)) copyFileSync(jobSource, job);
-    const runnerSource = fileURLToPath(import.meta.url);
-    if (win32.resolve(runnerSource) !== win32.resolve(paths.runner)) copyFileSync(runnerSource, paths.runner);
+    for (const { name, source } of runnerFiles()) {
+      const destination = join(paths.root, name);
+      if (win32.resolve(source) !== win32.resolve(destination)) copyFileSync(source, destination);
+    }
     await makePrivate(paths.owned);
   });
   console.log(JSON.stringify({ tasks, runnerSha256: runnerBundleHash(paths.runner, journal), conhostSha256: sha256(readFileSync(CONHOST)), files: readdirSync(paths.root) }));
@@ -3797,7 +3804,11 @@ function isEntryPoint(): boolean {
   }
 }
 
-if (isEntryPoint()) {
+if (isEntryPoint() && process.argv[2] === "self-test") {
+  const expected = process.argv[3];
+  if (process.argv.length !== 4 || expected === undefined || !DIGEST.test(expected) || runnerBundleHash() !== expected) throw new Error("Runner hash does not match");
+  console.log(`Runner self-test passed: ${expected}`);
+} else if (isEntryPoint()) {
   const profile = process.env.USERPROFILE;
   if (process.platform !== "win32" || profile === undefined) throw new Error("the deploy runner runs only on Windows with USERPROFILE set");
   const paths = runnerPaths(profile);

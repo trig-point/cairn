@@ -49,6 +49,12 @@ void test("bootstrap refuses malformed GITHUB_REPOSITORY values", () => {
 const ROOT = "cairn-0123456789abcdef0123456789abcdef01234567";
 const listing = (files: readonly string[]) => [`${ROOT}/`, ...files.map(file => `${ROOT}/${file}`), `${ROOT}/node_modules/ws/package.json`];
 
+void test("the archive check requires each host update program file", () => {
+  for (const file of ["scripts/host-deploy/host-deploy-runner.mts", "scripts/host-deploy/run-journal.mts", "scripts/host-deploy/windows-run-job-type.mts"]) {
+    assert.deepEqual(missingFiles(listing(REQUIRED_FILES.filter(entry => entry !== file)), ROOT), [file]);
+  }
+});
+
 void test("the archive check passes a full listing and names each required file it lacks", () => {
   assert.deepEqual(missingFiles(listing(REQUIRED_FILES), ROOT), []);
   for (const absent of [".nvmrc", "packages/cli/dist/bin.js", "packages/critic-harness/dist/credential-owner.mjs",
