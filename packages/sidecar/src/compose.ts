@@ -2803,7 +2803,14 @@ async function composeStartedSidecar(
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
   let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
-  const loadStore = () => appStore ??= openAppSurfaceStore(statePath);
+  const loadStore = () => appStore ??= openAppSurfaceStore(statePath).then(store => {
+    try {
+      store.syncProtectedPrefixes(config.corpus.protectedPrefixes ?? [], new Date().toISOString());
+      return store;
+    } catch (error) {
+      store.close(); throw error;
+    }
+  });
   let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   async function openAppAgentRelay() {
     if (uplink === undefined || shuttingDown) return undefined;
@@ -2811,6 +2818,17 @@ async function composeStartedSidecar(
       .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
       .catch(error => { appAgent = undefined; throw error; });
   }
+  const replayAppPurges = (nodeId?: string) => {
+    void openAppAgentRelay().then(relay => relay?.purgePending(nodeId)).catch(diagnostics);
+  };
+  const stopAppPurgeReplay = machineAuthority.onFenceAcknowledged(replayAppPurges);
+  let nextAppEventSweep = 0;
+  const sweepAppEvents = () => {
+    const now = Date.now();
+    if (shuttingDown || now < nextAppEventSweep) return;
+    nextAppEventSweep = now + 60 * 60_000;
+    void loadStore().then(store => store.sweepExpiredEvents(new Date(now))).catch(diagnostics);
+  };
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
@@ -2888,6 +2906,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    stopAppPurgeReplay();
     await closeAppStore();
     agentMessages?.close();
     inbox.close();
@@ -2935,12 +2954,14 @@ async function composeStartedSidecar(
     reservations?.refreshRecoveryOnInventory(recoverLaneReservations);
     recoverLaneReservations(); });
   const loadTimer = startAfterOpen(() => setInterval(() => {
+    sweepAppEvents();
     recoverLaneReservations();
     updates.checkMove();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
     starts.drain();
   }, loadInterval).unref());
+  void afterOpen(() => { sweepAppEvents(); replayAppPurges(); });
   const stopActionsPoll = startAfterOpen(() => actionsActivity.start());
   void afterOpen(() => {
     provenBuilds?.start();
@@ -3056,6 +3077,7 @@ async function composeStartedSidecar(
           gatewayKeys?.stop();
           removeGatewayKeyReadiness()?.();
           const startsStopped = onboardingStarts?.stop();
+          stopAppPurgeReplay();
           await uplink?.close();
           await appAgent?.catch(diagnostics); await closeAppStore();
           // Before the start store closes, or a start cut off here could not record how far it came.

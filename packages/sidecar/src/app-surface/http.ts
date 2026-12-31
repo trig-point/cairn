@@ -7,7 +7,7 @@ import type { AccessAssertionVerifier } from "../access/index.ts";
 import type { CorpusReadResult } from "@cairn/contract/fleet";
 import type { CorpusSectionReadRequest, CorpusSectionReadScope } from "../corpus-read/index.ts";
 import { readSettingsJson, replySettings, savesCredentialsFromPage, verifySettingsOperator } from "../settings-http.ts";
-import { carriesSecret, createAppAuth, mintAppKey } from "./auth.ts";
+import { appUserIdHeader, carriesSecret, createAppAuth, mintAppKey } from "./auth.ts";
 import { createConversationHandler, type ConversationOptions } from "./conversations-http.ts";
 import type { openAppSurfaceStore } from "./store.ts";
 import { APP_PATH, APP_SETTINGS_PATH, appError, appReply, isConversationPath, type AppRequestTarget, type MountAppSurface } from "./request.ts";
@@ -31,7 +31,7 @@ function readAppDefinition(store: Store, appId: string) {
   return row && schemas.appDefinition.parse(JSON.parse(row.definitionJson));
 }
 function createAppSurfaceHandler(options: AppSurfaceOptions, access: AccessAssertionVerifier | undefined) {
-  const conversationRoutesMounted = options.mountConversationRoutes ?? false;
+  const conversationRoutesMounted = options.mountConversationRoutes ?? true;
   const conversations = createConversationHandler(options.conversations, options.report);
   let auth: ReturnType<typeof createAppAuth> | undefined;
   return (request: IncomingMessage, response: ServerResponse, target: AppRequestTarget) => {
@@ -149,6 +149,8 @@ function interleave<Entry extends { path: string }>(pages: Entry[][], limit?: nu
 const corpusRefusals = new Map<string, keyof typeof APP_SURFACE_HTTP_ERRORS>([["NOT_FOUND", "not_found"], ["read-limit-reached", "rate_limited"]]);
 const segment = "[a-z0-9_-]+", resourceId = new RegExp(`^${segment}$`, "u");
 const resource = new RegExp(`^/(sections|apps)(?:/(${segment})(?:/(keys)(?:/(${segment}))?)?)?$`, "u");
+const conversationSettingsPath = `${APP_SETTINGS_PATH}/conversations`;
+const conversationStop = new RegExp(`^/(${segment})/stop$`, "u");
 type Reply = [number, object, true?];
 const notFound: Reply = [404, { error: "Not found" }], invalid: Reply = [400, { error: "Invalid request" }];
 const found = (body: object | null | undefined): Reply => body == null ? notFound : [200, body];
@@ -160,7 +162,7 @@ const sectionView = (row: ReturnType<Store["listSections"]>[number]) => ({
 export function mountAppSurface(options: AppSurfaceOptions): MountAppSurface {
   return (appAccess, operator, origins) => ({ app: createAppSurfaceHandler(options, appAccess), settings: createAppSettingsHandler(options, operator, origins) });
 }
-function createAppSettingsHandler({ loadStore, report }: AppSurfaceOptions, verifier: AccessAssertionVerifier | undefined, origins: readonly string[]) {
+function createAppSettingsHandler({ loadStore, report, conversations }: AppSurfaceOptions, verifier: AccessAssertionVerifier | undefined, origins: readonly string[]) {
   let writing = false;
   return (request: IncomingMessage, response: ServerResponse, path: string) => {
     const reply = ([status, body, mint]: Reply) => replySettings(response, status, body, mint === true ? undefined : carriesSecret);
@@ -170,6 +172,9 @@ function createAppSettingsHandler({ loadStore, report }: AppSurfaceOptions, veri
     });
   };
   async function serve(request: IncomingMessage, path: string, disconnected: () => boolean): Promise<Reply> {
+    if (path === conversationSettingsPath || path.startsWith(conversationSettingsPath + "/")) {
+      return manageConversations(request, path.slice(conversationSettingsPath.length), disconnected);
+    }
     const [, collection, id, keys, keyId] = resource.exec(path.slice(APP_SETTINGS_PATH.length)) ?? [];
     if (collection === undefined) return notFound;
     const section = collection === "sections";
@@ -188,11 +193,52 @@ function createAppSettingsHandler({ loadStore, report }: AppSurfaceOptions, veri
       let result: Reply = [403, personWriteRefusal];
       const checked = await checkPersonRequest(request, verifier, action, { method, path, body }, async live => {
         const store = await loadStore();
-        if (live() && liveOperator() && !disconnected()) result = write(store, section, id, keyId, action, method, body);
+        const relay = action === MINT_APP_KEY ? undefined : await conversations?.openRelay();
+        if (live() && liveOperator() && !disconnected()) {
+          result = write(store, section, id, keyId, action, method, body);
+          if (result[0] === 200 && relay !== undefined) {
+            relay.fence();
+            void relay.purgePending().catch(error => report?.(`App purge failed (${error instanceof Error ? error.name : "unknown"})`));
+          }
+        }
       }, origins);
       return personCheckCompleted(checked) ? result : [403, personWriteRefusal];
     } finally { writing = false; }
   }
+  async function manageConversations(request: IncomingMessage, path: string, disconnected: () => boolean): Promise<Reply> {
+    const live = await verifySettingsOperator(request, verifier);
+    if (!live()) return [403, { error: "Operator sign-in required" }];
+    const store = await loadStore();
+    if (request.method === "GET" && path === "") {
+      if (!live() || disconnected()) return [403, { error: "Operator sign-in required" }];
+      return [200, { conversations: store.operatorConversations().map(({ appId, appUserId, conversationId, workerNodeId, activeTurnId, updatedAt }) =>
+        ({ appId, appUserId, conversationId, workerNodeId, activeTurnId, updatedAt })) }];
+    }
+    const conversationId = conversationStop.exec(path)?.[1];
+    if (request.method !== "POST" || (conversationId === undefined && path !== "/purge")) return notFound;
+    if (!await savesCredentialsFromPage(request, origins, verifier)) return [403, { error: "Origin refused" }];
+    const body = conversationId === undefined ? await readSettingsJson(request, APP_SETTINGS_SCHEMAS.maxBodyBytes) : null;
+    const relay = await conversations?.openRelay();
+    if (!live() || disconnected()) return [403, { error: "Operator sign-in required" }];
+    if (conversationId !== undefined) {
+      const chat = store.operatorConversations().find(row => row.conversationId === conversationId);
+      if (chat === undefined) return notFound;
+      if (relay === undefined) return [503, { error: "Worker unavailable" }];
+      const result = await relay.stop(chat.workerNodeId, conversationId, chat.activeTurnId ?? undefined);
+      return "accepted" in result ? [200, { stopped: true }] : [503, { error: "Stop failed" }];
+    }
+    const target = purgeTarget(body);
+    if (target === undefined) return invalid;
+    const count = store.purgeConversations(...target, new Date().toISOString());
+    relay?.fence(); await relay?.purgePending();
+    return [200, { deleted: count }];
+  }
+}
+function purgeTarget(body: unknown) {
+  if (body === null || typeof body !== "object" || !("appId" in body) || typeof body.appId !== "string" || !resourceId.test(body.appId)) return;
+  const appUserId = "appUserId" in body && typeof body.appUserId === "string" ? appUserIdHeader(body.appUserId) : null;
+  if ("appUserId" in body && appUserId === null) return;
+  return [body.appId, appUserId] as const;
 }
 function actionFor(method: string | undefined, section: boolean, id?: string, keys?: string, keyId?: string) {
   if (keys !== undefined) return keyId === undefined ? (method === "POST" ? MINT_APP_KEY : undefined)
@@ -214,7 +260,7 @@ function write(store: Store, section: boolean, id: string, keyId: string | undef
   action: string, method: string | undefined, body: unknown): Reply {
   const now = new Date(), at = now.toISOString();
   if (section) {
-    if (method === "DELETE") return changed(store.deleteSection(id));
+    if (method === "DELETE") return changed(store.deleteSection(id, at));
     const parsed = APP_SETTINGS_SCHEMAS.section.safeParse(body);
     if (!parsed.success) return invalid;
     const { name, allowedPrefixes, includedPaths, excludedPrefixes } = parsed.data;
