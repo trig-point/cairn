@@ -50,7 +50,7 @@ void test("review rows reject duplicate models, invalid efforts and mutable alia
   assert.equal(accepts({ fast: [...defaults.fast, { ...codex, on: false }] }), false);
   assert.equal(accepts({ fast: [...defaults.fast, { ...codex, effort: "low" }] }), false);
   assert.equal(accepts({ fast: [...defaults.fast, { ...codex, effort: "low", on: false }] }), true);
-  for (const model of ["opus", "sonnet", "haiku", "claude-opus", "claude-sonnet", "claude-haiku"]) {
+  for (const model of ["opus", "sonnet", "haiku", "claude-opus", "claude-sonnet", "claude-haiku", "claude-sonnet-5-6-latest"]) {
     assert.equal(accepts({ conventions: { model, effort: "high" } }), false, model);
     assert.equal(accepts({ fast: [...defaults.fast, { provider: "claude", model, effort: "high", on: false }] }), false, model);
   }

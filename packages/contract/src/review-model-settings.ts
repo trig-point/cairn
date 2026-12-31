@@ -120,7 +120,8 @@ const gatewayEfforts = new Set(["default", "none", "minimal", "low", "medium", "
 
 function validateChoice(provider: ReviewModelProvider, selected: z.infer<typeof choice>, context: z.RefinementCtx, path: (string | number)[]) {
   const invalid = (field: string, message: string) => context.addIssue({ code: "custom", path: [...path, field], message });
-  if (provider === "claude" && (!selected.model.startsWith("claude-") || !/-\d+(?:[.-]|$)/u.test(selected.model))) {
+  if (provider === "claude" &&
+    (!selected.model.startsWith("claude-") || !/-\d+(?:[.-]|$)/u.test(selected.model) || selected.model.endsWith("-latest"))) {
     invalid("model", "Choose a pinned Claude model");
   }
   if (provider === "gemini" && GEMINI_MODEL_EFFORT_SUFFIX.test(selected.model)) {
