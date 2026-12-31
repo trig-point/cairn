@@ -425,30 +425,25 @@ cases.push(suite.test("undo keeps live lifts and both stops switches across the 
   assert.deepEqual(query(stops, "SELECT * FROM start_stops_switch ORDER BY rowid"), [{ enabled: 1 }, { enabled: 0 }]);
 }));
 cases.push(suite.test("update undo and re-upgrade preserve readable design refusals and lift revocations", async context => {
-  const { live, lines, folder, host: saved, link } = host(context);
-  const starts = live("readiness-starts"), stops = live("lifted-stops");
-  run(starts, "CREATE TABLE readiness_starts (start_id TEXT PRIMARY KEY, reasons TEXT NOT NULL); PRAGMA user_version = 1;");
-  run(stops, "CREATE TABLE lifts (id TEXT PRIMARY KEY, subject TEXT NOT NULL, record TEXT NOT NULL) STRICT");
+  const { live, lines, folder, host: saved, link } = host(context), starts = live("readiness-starts"), stops = live("lifted-stops");
+  run(starts, "CREATE TABLE readiness_starts (reasons TEXT NOT NULL); PRAGMA user_version = 1;");
+  run(stops, "CREATE TABLE lifts (record TEXT NOT NULL) STRICT");
   link.release = "cairn-8a8d58b";
   assert.equal(await saveHostState(saved, folder), 0, lines.join("\n"));
   link.release = "cairn-new";
-  run(starts, `INSERT INTO readiness_starts VALUES ('start', '[{"kind":"wait","where":"description","words":"Use the proxy conflicts with use the direct API","decisionId":"muse","line":"use the direct API","evidenceHash":"proof"}]')`);
-  const lift = { id: "lift", subject: { kind: "start", connectionId: "work", issueId: "muse" }, ticket: "CAI-7618",
-    by: "operator", why: "Approved", at: "2026-12-30T00:00:00Z",
+  run(starts, `INSERT INTO readiness_starts VALUES ('[{"kind":"wait","where":"description","words":"Use the proxy conflicts with use the direct API","decisionId":"muse"}]')`);
+  const lift = { id: "lift", subject: { kind: "start", connectionId: "work", issueId: "muse" }, ticket: "CAI-7618", by: "operator", why: "Approved", at: "2026-12-30T00:00:00Z",
     reasons: [{ reason: { kind: "design-decision", decisionId: "muse", line: "use the direct API", evidenceHash: "proof" }, text: "Use the proxy" }] };
-  run(stops, `INSERT INTO lifts VALUES ('lift', 'ticket', '${JSON.stringify(lift)}')`);
+  run(stops, `INSERT INTO lifts VALUES ('${JSON.stringify(lift)}')`);
   assert.equal(await restoreHostState(saved, folder), 0, lines.join("\n"));
   assert.equal(link.release, "cairn-8a8d58b");
-  assert.deepEqual(query(starts, "PRAGMA user_version"), [{ user_version: 1 }]);
-  assert.deepEqual(query(starts, `SELECT json_extract(reasons, '$[0].kind') AS kind, json_extract(reasons, '$[0].words') AS words FROM readiness_starts`),
-    [{ kind: "wait", words: "Use the proxy conflicts with use the direct API" }]);
-  assert.deepEqual(query(stops, "SELECT json_extract(record, '$.reasons[0].text') AS text FROM lifts"), [{ text: "Use the proxy" }]);
+  assert.deepEqual(query(starts, `SELECT user_version, json_extract(reasons, '$[0].kind') AS kind, json_extract(reasons, '$[0].words') AS words FROM readiness_starts, pragma_user_version`),
+    [{ user_version: 1, kind: "wait", words: "Use the proxy conflicts with use the direct API" }]);
   assert.equal(await saveHostState(saved, folder + "-again"), 0, lines.join("\n"));
   run(stops, `UPDATE lifts SET record = json_set(record, '$.takenBack', json('{"by":"operator","at":"2026-12-31T00:00:00Z"}'))`);
   link.release = "cairn-new";
   assert.deepEqual(query(starts, "SELECT json_extract(reasons, '$[0].decisionId') AS decision FROM readiness_starts"), [{ decision: "muse" }]);
-  const [row] = query(stops, "SELECT record FROM lifts");
-  assert.deepEqual(liftSchema.parse(JSON.parse(String(row?.record))), { ...lift, takenBack: { by: "operator", at: "2026-12-31T00:00:00Z" } });
+  assert.deepEqual(liftSchema.parse(JSON.parse(String(query(stops, "SELECT record FROM lifts")[0]?.record))), { ...lift, takenBack: { by: "operator", at: "2026-12-31T00:00:00Z" } });
 }));
 cases.push(suite.test("a saved set holds every file on the list, and the tasks, variables and release link", async (context) => {
   const { live, lines, folder, host: saved } = host(context);

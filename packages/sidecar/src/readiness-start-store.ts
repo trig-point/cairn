@@ -470,9 +470,8 @@ export class ReadinessStartStore {
       const startId = ids.get(job.ref) ?? job.ref.id;
       database.prepare(OUTCOME_OF_START).run("not-sent", job.atMs, startId);
       if (job.reasons !== undefined) {
-        // Older hosts render the description wait. New hosts recover the decision from the same JSON.
-        const compatible = job.reasons.map(reason => reason.kind !== "design-decision" ? reason
-          : { ...reason, kind: "wait", where: "description", decisionWords: reason.words, words: stopText(reason) });
+        const compatible = job.reasons.map(reason => stringFields(reason.kind !== "design-decision" ? reason
+          : { ...reason, kind: "wait", where: "description", decisionWords: reason.words, words: stopText(reason) }));
         database.prepare("UPDATE readiness_starts SET answer = 'waits', would_refuse = 1, reasons = ?, unread_causes = '[]', facts_at_ms = ? WHERE start_id = ?")
           .run(JSON.stringify(compatible), job.atMs, startId);
       }
@@ -586,6 +585,8 @@ export class ReadinessStartStore {
 
 const isoOf = (ms: number) => new Date(ms).toISOString();
 
+const stringFields = <Reason extends { kind: string }>(reason: Reason) => ({ ...Object.fromEntries(Object.entries(reason).filter(([, value]) => typeof value === "string")), kind: reason.kind });
+
 function startOf(row: Record<string, SQLOutputValue>): ReadinessStart {
   const text = (column: string) => row[column] as string | null;
   const time = (column: string) => row[column] === null ? null : isoOf(Number(row[column]));
@@ -596,7 +597,7 @@ function startOf(row: Record<string, SQLOutputValue>): ReadinessStart {
     ticket: text("ticket"), ticketFrom: text("ticket_from") as ReadinessStart["ticketFrom"],
     outcome: text("outcome") as ReadinessStart["outcome"], answer: text("answer") as ReadinessStart["answer"],
     wouldRefuse: row.would_refuse === null ? null : row.would_refuse === 1,
-    reasons: JSON.parse(text("reasons")!) as ReadinessStart["reasons"],
+    reasons: (JSON.parse(text("reasons")!) as ReadinessStart["reasons"]).map(stringFields),
     unreadCauses: JSON.parse(text("unread_causes")!) as ReadinessStart["unreadCauses"],
     factsAt: time("facts_at_ms"),
   };

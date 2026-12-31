@@ -91,13 +91,14 @@ export function designDecisionCompliance(options: Readonly<{
   const { diagnostics, cache, drain = work => work } = options, inventory = options.inventory ?? installation, run = options.run ?? runReviewSeat;
   const flights = new Map<string, Promise<Reading>>(), shutdown = new AbortController(), now = options.now ?? Date.now;
   const backoff = new Map<string, { version: string; until: number }>();
-  const queue: { key: string; background: boolean; run: () => void }[] = [];
+  const queue: { key: string; background: boolean; run: () => void; cancel: () => void }[] = [];
+  const waiters = new Map<string, number>();
   const proofs = new WeakMap<Reading, CachedReading>();
-  let running = 0, warming = false, cursor = 0, stopping: Promise<unknown> | undefined;
+  let running = 0, backgroundRunning = 0, warming = false, cursor = 0, stopping: Promise<unknown> | undefined;
   function dispatch() {
     while (running < complianceSlots) {
       const urgent = queue.findIndex(job => !job.background);
-      const next = urgent >= 0 ? urgent : running < complianceSlots - 1 ? 0 : -1;
+      const next = urgent >= 0 ? urgent : backgroundRunning < complianceSlots - 1 ? 0 : -1;
       if (next < 0 || queue[next] === undefined) return;
       running += 1;
       queue.splice(next, 1)[0]!.run();
@@ -105,9 +106,11 @@ export function designDecisionCompliance(options: Readonly<{
   }
   function pooled(key: string, background: boolean, work: () => Promise<Reading>): Promise<Reading> {
     const result = Promise.withResolvers<Reading>();
-    queue.push({ key, background, run: () => {
-      void work().then(result.resolve, result.reject).finally(() => { running -= 1; dispatch(); });
-    } });
+    const job = { key, background, cancel: () => result.resolve(notRead("Caller stopped waiting")), run: () => {
+      if (job.background) backgroundRunning += 1;
+      void work().then(result.resolve, result.reject).finally(() => { running -= 1; if (job.background) backgroundRunning -= 1; dispatch(); });
+    } };
+    queue.push(job);
     dispatch();
     return result.promise;
   }
@@ -224,7 +227,7 @@ export function designDecisionCompliance(options: Readonly<{
     const models = cached?.models ?? choose(installed, authors);
     if (models === undefined) return notRead("Two independent models were not available");
     const result = cached ? { findings: cached.findings, failed: false } : await check(framed, current, models, installed, deadline, signal);
-    if (shutdown.signal.aborted || ticket.lifetime?.aborted) return notRead("Reading stopped");
+    if (shutdown.signal.aborted) return notRead("Reading stopped");
     const latest = snapshot(); if (latest === undefined) return notRead("Design decisions could not be read");
     if (latest.decisionsHash !== current.decisionsHash) return retry && !signal.aborted
       ? evaluate(ticket, framed, textHash, latest, authors, signal, deadline, false) : notRead("Design decisions changed during the reading");
@@ -249,19 +252,30 @@ export function designDecisionCompliance(options: Readonly<{
     if (authors.some(model => !knownModels.has(model))) return notRead("The author model could not be identified");
     const textHash = hash([ticket.title, ticket.description ?? ""]), key = JSON.stringify([ticketKey(ticket), textHash, current.decisionsHash, authors]);
     const cached = cachedReading(ticket, textHash, framed, current, inventory(), authors);
-    const limit = AbortSignal.any([shutdown.signal, AbortSignal.timeout(flightMs), ...ticket.lifetime ? [ticket.lifetime] : []]);
+    const limit = AbortSignal.any([shutdown.signal, AbortSignal.timeout(flightMs)]);
     const run = () => limit.aborted ? Promise.resolve(notRead("Reading stopped"))
       : evaluate(ticket, framed, textHash, current, authors, limit);
     let pending = flights.get(key);
     if (pending === undefined) {
       pending = (cached === undefined ? pooled(key, background, run) : run())
-        .catch((error): Reading => { diagnostics(error); return notRead("Reading failed"); }).finally(() => flights.delete(key));
+        .catch((error): Reading => { diagnostics(error); return notRead("Reading failed"); }).finally(() => { if (flights.get(key) === pending) flights.delete(key); });
       flights.set(key, pending);
     } else if (!background) {
       const queued = queue.find(job => job.key === key);
       if (queued !== undefined) { queued.background = false; dispatch(); }
     }
-    return await waitFor(signal, pending) ?? notRead("Caller stopped waiting");
+    waiters.set(key, (waiters.get(key) ?? 0) + 1);
+    try {
+      return await waitFor(ticket.lifetime === undefined ? signal : AbortSignal.any([signal, ticket.lifetime]), pending) ?? notRead("Caller stopped waiting");
+    } finally {
+      const remaining = waiters.get(key)! - 1;
+      if (remaining > 0) waiters.set(key, remaining);
+      else {
+        waiters.delete(key);
+        const index = queue.findIndex(job => job.key === key);
+        if (index >= 0) { flights.delete(key); queue.splice(index, 1)[0]!.cancel(); }
+      }
+    }
   }
   async function preRead(candidates: readonly TicketRef[], fetch: (ref: TicketRef, readTicket: (ticket: Ticket, lifetime: AbortSignal) => Promise<Reading>) => Promise<Reading | undefined>, signal: AbortSignal) {
     if (warming || signal.aborted || shutdown.signal.aborted || candidates.length === 0) return;
@@ -287,7 +301,7 @@ export function designDecisionCompliance(options: Readonly<{
   }
   function startResult(ticket: TicketRef, result: Reading, currentConnection: () => boolean): StartReading {
     const proof = proofs.get(result);
-    if (result.kind === "not-read") return result;
+    if (result.kind === "not-read" && !proof?.findings.some(finding => finding.kind === "against")) return result;
     if (proof === undefined) return { kind: "clear" };
     const { connectionId, issueId } = ticket;
     return { kind: "read", issue: { connectionId, issueId }, current: () => {

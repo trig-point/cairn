@@ -133,9 +133,8 @@ void test("the flight survives the first caller's abort and another caller share
   state.seats.push(repairSeats.find(seat => seat.kind === "gemini")!);
   const begun = Promise.withResolvers<void>(), answer = Promise.withResolvers<unknown>();
   state.vote = () => { begun.resolve(); return answer.promise; };
-  const caller = new AbortController(), first = reader.read(ticket, caller.signal);
-  await begun.promise; const second = read();
-  const independent = reader.read(ticket, signal, [openai.model]);
+  const caller = new AbortController(), first = reader.read({ ...ticket, lifetime: caller.signal }, signal);
+  await begun.promise; const second = read(), independent = reader.read(ticket, signal, [openai.model]);
   caller.abort();
   assert.equal((await first).kind, "not-read");
   answer.resolve({ verdict: "against", quote: line });
@@ -151,7 +150,7 @@ void test("the flight survives the first caller's abort and another caller share
       },
     });
     const running = host.read({ ...ticket, lifetime: lifetime.signal }, signal); await Promise.resolve();
-    if (cancelConnection) { lifetime.abort(); await stopped.promise; }
+    if (cancelConnection) { lifetime.abort(); assert.equal((await running).kind, "not-read"); }
     let closed = false;
     const closing = host.stop().then(() => { closed = true; });
     await stopped.promise; assert.equal(closed, false);
@@ -197,14 +196,15 @@ void test("a click-only answer can hold only when bound to the replacement", asy
   await read(); assert.match(calls[3]!.prompt, /Use the new proxy/u);
 });
 void test("an unread batch keeps another batch's corroborated stop and cannot be cached", async () => {
-  const { state, read, records } = fixture();
+  const { state, reader, read, records } = fixture();
   state.rows = ["first", "second"].map(id => ({ ...decision, entry: { ...decision.entry, id, proposal: "x".repeat(70_000) } }));
   state.vote = (_model, id) => {
     if (id === "second") throw new Error("second batch unread");
     return { verdict: "against", quote: line };
   };
   const result = await read(); assert.equal(result.kind, "not-read");
-  assert.deepEqual(result.findings?.map(finding => [finding.decisionId, finding.holds]), [["first", true]]);
+  const checked = reader.startResult(ticket, result, () => true);
+  assert.equal(checked.kind === "read" && checked.current()[0]?.decisionId, "first");
   assert.equal(records.size, 0);
 });
 void test("background pre-reads skip unchanged timestamps and reread when decisions change", async () => {

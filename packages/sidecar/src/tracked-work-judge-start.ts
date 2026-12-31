@@ -61,6 +61,7 @@ export function stopText(reason: StartReason): string {
 
 /** One sentence naming every reason that still holds and where the operator can lift them. */
 export function ticketWaitsText(ticket: string, reasons: readonly StartReason[]): string {
+  const max = 3999 - " (not dispatched)".length;
   const clauses = reasons.flatMap((reason) => {
     switch (reason.kind) {
       case "blocker": return [`blocked by ${reason.ticket}`];
@@ -74,14 +75,14 @@ export function ticketWaitsText(ticket: string, reasons: readonly StartReason[])
   if (decisions.length > 0) {
     const suffix = ". Change the ticket or bring the proposed change to the operator.";
     const prefix = `${ticket} can't start yet: `;
-    const limit = 3999 - prefix.length - suffix.length;
+    const limit = max - prefix.length - suffix.length;
     const width = Math.max(0, Math.floor(limit / decisions.length / 2) - 32);
     const shorten = (words: string) => words.length > width ? words.slice(0, width) + "…" : words;
     const detail = decisions.map(reason => stopText({ ...reason, line: shorten(reason.line),
       ...(reason.words === undefined ? {} : { words: shorten(reason.words) }) })).join("; ");
     return prefix + detail.slice(0, limit) + suffix;
   }
-  return `${ticket} can't start yet: ${clauses.join("; ")}. The operator can let it start under Stops on Operator asks.`.slice(0, 4000);
+  return `${ticket} can't start yet: ${clauses.join("; ")}. The operator can let it start under Stops on Operator asks.`.slice(0, max);
 }
 
 /** Every holding reason of a saved judgment (including ones lifted at judgment time, so the last look's lifts decide). */
