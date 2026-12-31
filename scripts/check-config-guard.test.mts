@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { fileScanFindings, listSourcePaths, parseBaseline, runConfigGuard, scanSourceTexts, unscannedAllowlist } from "./check-config-guard.mts";
 
+const host = ["relay", "example", "com"].join(".");
 void test("repository checks run keel validation and the config scan for CI changes", async () => {
   const path = "openspec/changes/example/tasks.md";
   const row = "- [ ] 1.1 Work";
@@ -10,7 +11,7 @@ void test("repository checks run keel validation and the config scan for CI chan
   const reports: string[] = [];
   const scanResults: string[] = [];
   const scan = () => {
-    const result = scanSourceTexts([{ path: "fixture.txt", sourceText: "HOST=relay.example.com\n" }], false);
+    const result = scanSourceTexts([{ path: "fixture.txt", sourceText: `HOST=${host}\n` }], false);
     scanResults.push(...result.hits.map((hit) => hit.className));
   };
   const environment = { GITHUB_EVENT_NAME: "pull_request" };
@@ -27,7 +28,6 @@ void test("repository checks run keel validation and the config scan for CI chan
   assert.deepEqual(scanResults, ["hostname", "hostname", "hostname"]);
 });
 
-const host = ["relay", "example", "com"].join(".");
 const workflow = ".github/workflows/install-windows.yml";
 const workflowHead = "jobs:\n  windows-uninstall:\n    # Reuses windows-install's Access probe browser on the same guest.\n    env:\n      CAIRN_MODE: cloud\n";
 const prefixedOpeners = ["sed -e's|a|b|' input.txt", "re.compile(r's+')", "awk -F's,' '{print}'"];

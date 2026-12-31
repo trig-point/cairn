@@ -1,7 +1,14 @@
 #!/usr/bin/env node
 import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import type { KeelRead } from "../packages/contract/src/keel.ts";
 import { changedPaths, ciBase, ciEvent, isQueuePush, type CiEvent } from "./ci-package-selection.mts";
+
+function formatKeelFinding(path: string, result: Exclude<KeelRead, { status: "read" }>): string {
+  if (result.status === "unavailable") return `${path}: no keel block; convert this file to a json keel block first`;
+  const where = [result.line === null ? "" : `line ${result.line}`, result.task === null ? "" : `task ${result.task}`].filter(Boolean).join(", ");
+  return `${path}: ${result.reason}${where === "" ? "" : ` at ${where}`}: ${result.detail}`.replace(/[\n\r\u2028\u2029\u0085\v\f]+/gu, " ");
+}
 
 export async function checkChangedKeels(paths: readonly string[], read: (path: string) => string | undefined): Promise<string[]> {
   const plans = paths.filter((path) => /^openspec\/changes\/(?!archive\/)[^/]+\/tasks\.md$/u.test(path));
@@ -17,12 +24,7 @@ export async function checkChangedKeels(paths: readonly string[], read: (path: s
     }
     if (document === undefined) continue;
     const result = readKeel(document, null);
-    if (result.status === "unavailable") {
-      findings.push(`${path}: no keel block; convert this file to a json keel block first`);
-    } else if (result.status === "rejected") {
-      const where = [result.line === null ? "" : `line ${result.line}`, result.task === null ? "" : `task ${result.task}`].filter(Boolean).join(", ");
-      findings.push(`${path}: ${result.reason}${where === "" ? "" : ` at ${where}`}: ${result.detail}`.replace(/[\n\r\u2028\u2029\u0085\v\f]+/gu, " "));
-    }
+    if (result.status !== "read") findings.push(formatKeelFinding(path, result));
   }
   return findings;
 }
