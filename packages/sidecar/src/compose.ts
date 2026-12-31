@@ -6,7 +6,10 @@ import { mountAppSurface } from "./app-surface/http.ts";
 import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
-import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget } from "@cairn/contract";
+import { herdrAgentKindFor, LANE_MODEL_SETTINGS_FILE_NAME, MODEL_SWITCH_NOTICES, modelSwitchTarget, REVIEW_MODEL_SETTINGS_FILE_NAME } from "@cairn/contract";
+import { readReviewGatewayModels } from "@cairn/connector/yo-adapter";
+import { createReviewModelSettings } from "./review-model-settings.ts";
+import { reviewModelSettingsDisposition } from "./review-model-settings-socket.ts";
 import { createLaneModelSettings } from "./lane-model-settings.ts";
 import { laneModelSettingsDisposition } from "./lane-model-settings-socket.ts";
 import { RevocationStateUnsupportedVersionError } from "@cairn/contract/fleet-revocation";
@@ -118,7 +121,7 @@ import {
   resolveDispatchRosterPath,
   HERDR_DEFAULT_SESSION_LABEL,
   getProviderUsageSource,
-  type CairnConfig,
+  type CairnConfig, type CairnConfigInput,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
 import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
@@ -2615,7 +2618,7 @@ async function composeStartedSidecar(
     isConnected: nodeId => uplink?.hasControlLeg(nodeId) === true,
     diagnostics });
   consumer.setCompactPresses((nodeId, sessionId) => compactPresses.view(nodeId, sessionId));
-  const laneModelSettings = composeLaneModelSettings(options.laneTemplatesPath, uplink, diagnostics);
+  const { laneModelSettings, reviewModelSettings } = composeModelSettings(options.laneTemplatesPath, config, uplink, diagnostics);
   const router = new MessageRouter({
     dispositions: {
       ...controller.createDispositionTable(inbox, inbox.agentInbox),
@@ -2681,6 +2684,8 @@ async function composeStartedSidecar(
         record: line => diagnostics(line),
         onError: error => diagnostics(error),
       }),
+      "review-model-settings.request": reviewModelSettingsDisposition(reviewModelSettings,
+        (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks })),
       "lane-model-settings.request": laneModelSettingsDisposition(laneModelSettings,
         (context, paneId) => checkNamedDirector(context, paneId, { feed: consumer, identities: senderIdentity, asks })),
       "fleet.machine.name.set": { kind: "handler", async handle({ nodeId, name, requestId }, context) {
@@ -2906,6 +2911,7 @@ async function composeStartedSidecar(
       linearConnections: new LinearConnectionRoutes({ config: config.sidecar, vault: linearVault, control: trackedWork.linear, quota: linearQuota, webhookHostname: config.tunnel.webhookHostname, diagnostics }),
       laneTemplatesPath: options.laneTemplatesPath,
       laneModelSettings,
+      reviewModelSettings,
       providerAccounts: {
         dispatch: providerAccountsDispatch,
         onDiagnostic: diagnostics,
@@ -3159,18 +3165,22 @@ function hostedImageReader(asks: ReturnType<typeof operatorAskDisposition>, sent
   return async (id: string) => ASK_IMAGE_ID.test(id) ? asks.readImage(id) : await sent?.read(id);
 }
 
-function composeLaneModelSettings(
-  templatesPath: string | undefined, uplink: ConnectorUplinkServer | undefined, diagnostics: (error: unknown) => void,
-) {
-  if (templatesPath === undefined) return undefined;
-  return createLaneModelSettings(join(dirname(templatesPath), LANE_MODEL_SETTINGS_FILE_NAME), () => {
-    const reports = [];
-    for (const nodeId of uplink?.controlNodeIds() ?? []) {
-      const report = uplink?.launchModelsFor(nodeId);
-      if (report !== undefined) reports.push(report);
-    }
-    return reports;
-  }, diagnostics);
+function composeModelSettings(templatesPath: string | undefined,
+  config: { connector?: Pick<NonNullable<CairnConfigInput["connector"]>, "reviewGateway" | "yoAdapter"> | undefined },
+  uplink: ConnectorUplinkServer | undefined, diagnostics: (error: unknown) => void) {
+  if (templatesPath === undefined) return {};
+  const settingsDirectory = dirname(templatesPath);
+  const offers = () => [...(uplink?.controlNodeIds() ?? [])].flatMap(nodeId => {
+    const report = uplink?.launchModelsFor(nodeId);
+    return report === undefined ? [] : [report];
+  });
+  const adapter = config.connector?.reviewGateway ?? config.connector?.yoAdapter;
+  return {
+    laneModelSettings: createLaneModelSettings(join(settingsDirectory, LANE_MODEL_SETTINGS_FILE_NAME), offers, diagnostics),
+    reviewModelSettings: createReviewModelSettings(join(settingsDirectory, REVIEW_MODEL_SETTINGS_FILE_NAME), offers, async () =>
+      adapter === undefined ? undefined : await readReviewGatewayModels(adapter.role === "provider" ? adapter.adapterPort : adapter.listenPort),
+    diagnostics),
+  };
 }
 
 function composedSentImages(

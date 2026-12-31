@@ -5,6 +5,8 @@ import type { LinearConnectionRoutes } from "./linear-connections-route.ts";
 import { keepBrowserSocketAlive } from "./browser-socket-keepalive.ts";
 import { logPageConnectionEnd } from "./page-connection-log.ts";
 import { createLaneTemplatesHandler } from "./lane-templates.ts";
+import { reviewModelSettingsRoute } from "./review-model-settings-routes.ts";
+import type { createReviewModelSettings } from "./review-model-settings.ts";
 import { laneModelSettingsRoute, type createLaneModelSettings } from "./lane-model-settings.ts";
 import { createProviderAccountsHandler, type ProviderAccountsDispatch } from "./provider-accounts.ts";
 import { createProviderEndpointsHandler, type ProviderEndpointsDispatch } from "./provider-endpoints.ts";
@@ -150,6 +152,7 @@ export type StartSidecarOptions = Readonly<{
   githubApps?: GitHubAppRoutes | undefined;
   linearConnections?: LinearConnectionRoutes | undefined;
   laneTemplatesPath?: string | undefined;
+  reviewModelSettings?: ReturnType<typeof createReviewModelSettings> | undefined;
   laneModelSettings?: ReturnType<typeof createLaneModelSettings> | undefined;
   providerAccounts?: Readonly<{ dispatch: ProviderAccountsDispatch; onDiagnostic: (message: string) => void }> | undefined;
   providerEndpoints?: Readonly<{ dispatch: ProviderEndpointsDispatch; onDiagnostic: (message: string) => void }> | undefined;
@@ -215,6 +218,7 @@ export async function startSidecar(
   const appSurface = options.appSurface?.(appAccessVerifier(validatedConfig, options.accessKeySet), accessVerifier, validatedConfig.allowedOrigins);
   const laneTemplates = options.laneTemplatesPath === undefined ? undefined
     : createLaneTemplatesHandler(validatedConfig, options.laneTemplatesPath, accessVerifier);
+  const reviewModelSettings = reviewModelSettingsRoute(options.reviewModelSettings, validatedConfig);
   const laneModelSettings = options.laneModelSettings === undefined ? undefined
     : laneModelSettingsRoute(options.laneModelSettings, validatedConfig);
   const providerAccounts = options.providerAccounts === undefined ? undefined
@@ -312,7 +316,7 @@ export async function startSidecar(
     if (pullRequests?.(request, response) === true) return;
     if (commits?.(request, response) === true) return;
     if (options.agentProfile?.handleHttp(request, response, accessVerifier) === true) return;
-    if ([options.hostMove, options.liftedStops, options.workflowChanges, laneModelSettings].some((route) => route?.(request, response, accessVerifier) === true)) return;
+    if ([options.hostMove, options.liftedStops, options.workflowChanges, laneModelSettings, reviewModelSettings].some((route) => route?.(request, response, accessVerifier) === true)) return;
     if (laneTemplates?.(request, response) === true) return;
     void handleHttpRequest(request, response, startedAt, { verification, operatorEmailMissing }, staticWeb, {
       build: options.build ?? RELEASE_BUILD_UNKNOWN,
