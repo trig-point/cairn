@@ -16,6 +16,7 @@ type Input = Readonly<{
   ownCheckAppId?: number | null;
   /** Active or historical lifts for this pull request, target branch and commit. */
   lifts?: readonly CoveringLift[];
+  designDecision?: readonly Reason[];
 }>;
 
 export const MAY_MERGE_RULE_VERSION = 3;
@@ -197,11 +198,11 @@ function reviewStopsForText(stops: readonly Reason[]): Reason[] {
   });
 }
 
-export function evaluateMayMerge(input: Input): Readonly<{ answer: MayMergeAnswer; rawReasons: readonly Reason[] }> {
+export function evaluateMayMerge(input: Input) {
   const stored = input.review.kind === "read" ? input.review.value : undefined;
   const need = reviewNeed(stored);
   const reviewStops = [...reviewReasons(input.review), ...sizeReasons(need, stored)];
-  const rawReasons = [...checkReasons(input), ...need.required === "none" ? reviewStopsForText(reviewStops) : reviewStops];
+  const rawReasons = [...checkReasons(input), ...need.required === "none" ? reviewStopsForText(reviewStops) : reviewStops, ...input.designDecision ?? []];
   const size = input.prSize;
   if (size.kind === "not-read") {
     rawReasons.push({ kind: "pr-size-not-read", owner: "orchestrator", missing: `Could not verify pull request size (${size.reason})` });
@@ -219,10 +220,12 @@ export function evaluateMayMerge(input: Input): Readonly<{ answer: MayMergeAnswe
     finding.declaredWrong === undefined ? [] : [{ ...findingDetails(finding), ...finding.declaredWrong }]) ?? [];
   return {
     rawReasons,
+    designDecision: reasons.some(({ kind }) => kind === "design-decision") ? "blocking" as const
+      : reasons.some(({ kind }) => kind === "design-decision-not-read") ? "not-read" as const : "none" as const,
     answer: {
       answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion: MAY_MERGE_RULE_VERSION, factsAt, watchingOnly: true,
       note, declaredWrong, declinedHolds: stored?.declinedHolds ?? [], reviewNeed: need,
-    },
+    } satisfies MayMergeAnswer,
   };
 }
 

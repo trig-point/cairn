@@ -224,7 +224,7 @@ await test("guided member setup writes the host's review data host, or omits the
     try {
       input.control.admission = { kind: "admitted", nodeId: answers.nodeId, canonicalCorpusNodeId: "host" };
       const joined: SetupAnswers = { ...answers, destination: { ...answers.destination, ...(row.reviewDataHost === undefined ? {} : { reviewDataHost: row.reviewDataHost }) } };
-      const context = { ...input.context, answers: joined };
+      const context: SetupContext<SetupAnswers> = { ...input.context, answers: joined };
       const runtime: SetupMemberRuntime = { ...runtimeFixture().runtime,
         check: (request, incoming) => checkSetupMember(request, input.context, incoming),
         install: request => runMemberInstall(request, input.context) };

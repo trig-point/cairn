@@ -27,6 +27,7 @@ const DISPATCHERS: Readonly<Record<string, readonly Place[]>> = {
   "lane direct": [["lane-direct.ts", compared("action")]],
   "lane not-back": [["lane-not-back.ts", compared("action")]],
   "agent": [["bin.ts", /command === "agent" && process\.argv\[3\] === "([a-z][a-z-]*)"/gu], ["cli-main.ts", compared(String.raw`argumentList\[1\]`)]],
+  "agent inbox": [["agent-inbox.ts", compared("action"), "parseInbox"]],
   "director": [["director-command.ts", compared(String.raw`action|args\[0\]`)]],
   "director role": [["director-role-command.ts", compared("action")]],
   "director crew": [["director-crew-command.ts", compared("action")]],

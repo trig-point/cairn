@@ -39,7 +39,10 @@ void test("a range whose commits add no text passes and says so", () => {
 });
 
 void test("a clean range passes with its count", () => {
-  assert.deepEqual(scan(finished(0, "10 commits scanned.\n")), { status: 0, printed: "10 commits scanned.\n" });
+  assert.deepEqual(scan(finished(0, "10 commits scanned.\n")), { status: 0, printed: "10 commits scanned.\n".repeat(2) });
+  assert.equal(scan((_command, args) => args.includes(".gitleaks-app-surface.toml")
+    ? { status: 1, stdout: "", stderr: "leaks found: 1\n" }
+    : { status: 0, stdout: "", stderr: "10 commits scanned.\n" }).status, 1);
 });
 
 void test("an error part way through a range fails the scan", () => {

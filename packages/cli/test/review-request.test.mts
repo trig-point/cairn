@@ -646,6 +646,8 @@ void test("only the store's confirmation of that run counts, and only a named re
   ] as const) assert.equal(panelAnswer(answer, "run-1").kind, expected, name);
   const failed = panelAnswer(reply({ code: "STORE_FAILED", message: "The store\nis locked" }, true), "run-1");
   assert.deepEqual(failed, { kind: "unreached", why: "The store is locked" });
+  const badInput = panelAnswer(reply({ code: "BAD_INPUT", message: "no" }, true), "run-1");
+  assert.equal(badInput.kind === "refused" ? badInput.code : undefined, "BAD_INPUT");
 });
 
 void test("the reviewer notice prints the host’s line and is silent when no notice is needed", () => {

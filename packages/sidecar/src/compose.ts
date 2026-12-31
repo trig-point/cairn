@@ -1,4 +1,7 @@
+import { createAppAgentRelay } from "./app-surface/relay.ts";
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
+import { openAppSurfaceStore } from "./app-surface/store.ts";
+import { mountAppSurface } from "./app-surface/http.ts";
 import { createCorpusApprovalWriter } from "@cairn/connector/corpus-approval";
 import type { CorpusToolsReport } from "@cairn/contract";
 import type { AgentPaidModelReadActionPayload, AgentPaidModelReadResult } from "@cairn/contract/fleet";
@@ -40,7 +43,7 @@ import { configuredPageOrigin, configuredPublicBrowserOrigin, resolveFleetDefaul
 import { installLockDiagnosticPaths } from "@cairn/contract/install-config";
 import { SERVER_LOCK_COMMAND } from "@cairn/host-service";
 import { readMoveRefusal, type AnnouncedRole } from "@cairn/contract/host-record";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isLiveOperator } from "./access/index.ts";
@@ -49,7 +52,7 @@ import { createMovePipe } from "./move-pipe.ts";
 import { createLiftedStopsRoute, liftedStopsDisposition, mayReadLiftedStops, WaitingPullRequests } from "./lifted-stops-route.ts";
 import { LiftedStopStore } from "./lifted-stops.ts";
 import { KeptReads } from "./operator-lookup.ts";
-import { createReadPullNow } from "./tracked-work-read-pull.ts";
+import { createReadPullNow, placeholderPullDesignDecision, type PullDesignDecisionReader } from "./tracked-work-read-pull.ts";
 import { createMoveRecordRoute, moveQuestionPending } from "./move-record-route.ts";
 import { memberReviewRoundPort, ReviewLookupUnavailable, selectReviewMembers } from "./operator-review-round.ts";
 import { createRulingWorkClosed, operatorRulingDisposition } from "./operator-rulings-handler.ts";
@@ -724,6 +727,7 @@ export function claudeSessionStatusCapability(
 export type ComposedSidecar = SidecarHandle &
   Readonly<{
     connectorUplink: ConnectorUplinkServer | undefined;
+    openAppAgentRelay(): Promise<ReturnType<typeof createAppAgentRelay> | undefined>;
     pendingJoins: PendingJoinSource;
     opened: Promise<void>;
     updateHeld(): boolean;
@@ -2115,6 +2119,20 @@ async function composeStartedSidecar(
   const { handler: spawnHandler, recover: recoverReservations } = composedSpawnHandler({
     starts,
     startStops: liftedStops,
+    readDecisionStart: (key, signal) => trackedWork.access?.readDecisionStart?.(key, signal) ?? Promise.resolve({ kind: "clear" }),
+    resumeTicket: resumeTicketLookup(sessionTickets, reservations),
+    decisionNotice: (parent, source, key, late, wanted) => {
+      const [orchestrator, other] = consumer.getRoster({ completedOnly: true }).filter(({ nodeId, message }) =>
+        parent.kind === "grouped" ? nodeId === parent.parentNode && message.agentId === parent.parentAgentId
+          : nodeId === source?.machine && message.name === source.agent && message.role === "orchestrator");
+      const target = other !== undefined || orchestrator?.message.sessionId == null ? undefined : {
+        nodeId: orchestrator.nodeId, sessionId: orchestrator.message.sessionId, occurrenceId: orchestrator.message.occurrenceId };
+      const director = directorPane(), text = late ? `${key} started before a conflict with an operator decision was confirmed. Bring the proposed change to the operator.`
+        : `${key} can't start because it conflicts with an operator decision. Change the ticket or bring the proposed change to the operator.`;
+      const receipts = wanted === undefined ? undefined : { wanted, written: () => undefined, settled: () => undefined };
+      for (const pane of new Set([target, director?.nodeId === target?.nodeId && director?.sessionId === target?.sessionId ? target : director]))
+        if (pane !== undefined) reportPrompts.submitNotice(pane, text, receipts);
+    },
     accountRefusalFor,
     gatewayStartRefusal,
     paidKeyRefusalFor,
@@ -2480,12 +2498,14 @@ async function composeStartedSidecar(
   const waitingPullRequests = new WaitingPullRequests();
   const boardAgents: { current?: PullRequestAgents | undefined } = {};
   const decisions = () => readDesignDecisionsInForce(asks.openDatabase, diagnostics);
+  const pullDesignDecision = placeholderPullDesignDecision(decisions);
+  const decisionsHash = () => createHash("sha256").update(JSON.stringify(decisions())).digest("hex");
   const directorPane = () => directorNoticeTarget(consumer, readDesignatedDirector());
   const decisionCompliance = designDecisionCompliance({
     decisions,
     cache: designDecisionReadings(statePath, diagnostics), diagnostics, drain: work => drainWithin(work, options.drainTimer),
   });
-  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
+  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, pullDesignDecision, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
@@ -2512,7 +2532,7 @@ async function composeStartedSidecar(
     }),
   );
   const openPullsLoop = composeReadinessOpenPulls(github, readinessOpenPulls, () => trackedWork.access?.store(),
-    trackedWork.access?.readPullNow, readReviewHistory, githubAppsVault(vaultDirectory), diagnostics);
+    trackedWork.access?.readPullNow, readReviewHistory, githubAppsVault(vaultDirectory), diagnostics, decisionsHash);
   void afterOpen(() => { judgeRecordedStarts(starts, () => trackedWork.access, sessionTickets, reservations, liftedStops, diagnostics); });
   trackedTeams.lacks = trackedWork.lacksTeam;
   void afterOpen(() => { seedRepositories(repositories, trackedWork.access?.store()); });
@@ -2520,11 +2540,11 @@ async function composeStartedSidecar(
     staleAfterMs: (connectionId) => trackedWork.access?.policyFor(connectionId).staleAfterMs ?? null,
     onError: (error) => diagnostics(error) }));
   const lookupsStopping = new AbortController();
-  const [readPullForStops, mergeCheck] = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, {
+  const [readPullForStops, mergeCheck] = composeStopsPullReader(github, readReviewHistory, () => trackedWork.access?.store(), liftedStops, waitingPullRequests, lookupsStopping.signal, diagnostics, pullDesignDecision, {
     app: (owner, accountId) => storedCheckAppId(githubAppsVault(vaultDirectory), owner, accountId),
     switchEnabled: (repositoryId) => liftedStops.mergeStops(repositoryId),
-    kept: (subject) => readinessOpenPulls.keptAnswer(subject),
-    designDecision: () => "none",
+    kept: (subject) => readinessOpenPulls.observeDecisions(decisionsHash()) === "saved" ? readinessOpenPulls.keptAnswer(subject) : undefined,
+    decisionsHash,
   });
   const repositorySources = { fleet: readLanes, tracked: () => trackedWork.access };
   const githubLookups = { reader: github, allows: (repository: string) => allowsRepository(repository, repositorySources),
@@ -2773,8 +2793,15 @@ async function composeStartedSidecar(
 
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
+  let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
+  const loadStore = () => appStore ??= openAppSurfaceStore(statePath);
+  const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
+      appSurface: mountAppSurface({
+        loadStore, canonicalNodeId: config.corpus.canonicalNodeId, report: diagnostics,
+        readCorpusSection: uplink?.readCorpusSection.bind(uplink),
+      }),
       localSignIns: {
         path: join(cairnStateDirectory, LOCAL_SIGN_IN_FILE_NAME),
         personCheckPath: join(cairnStateDirectory, PERSON_CHECK_FILE_NAME), onDiagnostic: diagnostics,
@@ -2786,6 +2813,10 @@ async function composeStartedSidecar(
       liftedStops: createLiftedStopsRoute({
         origin: publicPageOrigin, store: liftedStops, starts, reasons: () => trackedWork.access?.startReasons,
         readPull: () => readPullForStops, waitingPulls: waitingPullRequests,
+        onMergeLiftChanged: ({ repository, number }) => {
+          readinessOpenPulls.invalidate(repository, number);
+          return readPullForStops?.(repository, number);
+        },
         mergeSwitchTarget: mergeSwitchLookup(github, lookupsStopping.signal),
         onDiagnostic: diagnostics,
       }),
@@ -2838,6 +2869,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    await closeAppStore();
     agentMessages?.close();
     inbox.close();
     workflowChanges.close();
@@ -2939,8 +2971,15 @@ async function composeStartedSidecar(
   }, error => { if (!holdStopping.signal.aborted) throw error; });
   void opened.catch(diagnostics);
   let closePromise: Promise<void> | undefined;
+  let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   return {
     address: sidecar.address,
+    async openAppAgentRelay() {
+      if (uplink === undefined || shuttingDown) return undefined;
+      return appAgent ??= loadStore()
+        .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
+        .catch(error => { appAgent = undefined; throw error; });
+    },
     connectorUplink: uplink,
     bulkMoves,
     pendingJoins,
@@ -3005,6 +3044,7 @@ async function composeStartedSidecar(
           removeGatewayKeyReadiness()?.();
           const startsStopped = onboardingStarts?.stop();
           await uplink?.close();
+          await appAgent?.catch(diagnostics); await closeAppStore();
           // Before the start store closes, or a start cut off here could not record how far it came.
           await startsStopped;
           router.close();
@@ -3641,11 +3681,12 @@ function composeStopsPullReader(
   waitingPullRequests: WaitingPullRequests,
   shutdown: AbortSignal,
   diagnostics: (message: unknown) => void,
+  designDecision: PullDesignDecisionReader,
   merge: NonNullable<Parameters<typeof createReadPullNow>[0]["merge"]>,
 ) {
   if (github === undefined) return [] as const;
   const reader = (mergeOptions?: typeof merge) => createReadPullNow({
-    github, reviews, store, lifts, omitLinear: true, ...(mergeOptions && { merge: mergeOptions }),
+    github, reviews, store, lifts, designDecision, omitLinear: true, ...(mergeOptions && { merge: mergeOptions }),
     onReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading),
     linkScopesToRead: () => [], ticketReads: new KeptReads(0), choose: () => ({ refusal: "unavailable" }),
     schedule: (delayMs, callback) => { const timer = setTimeout(callback, delayMs).unref(); return () => clearTimeout(timer); },
@@ -3662,13 +3703,14 @@ function composeReadinessOpenPulls(
   reviews: HostReviewRead | undefined,
   appVault: CredentialVault | undefined,
   diagnostics: (message: string) => void,
+  decisionsHash: () => string,
 ): ReadinessOpenPullsLoop | undefined {
   if (github === undefined || readPull === undefined) return undefined;
   return new ReadinessOpenPullsLoop({
     github,
     store,
     readiness: {
-      github, readPull,
+      github, readPull, decisionsHash,
       reviews,
       installed: (signal) => appVault === undefined ? Promise.resolve({ repositories: new Map(), incomplete: false })
         : installedCheckRepositories(appVault, signal),
@@ -3700,7 +3742,7 @@ function judgeRecordedStarts(starts: ReadinessStartStore, tracked: () => Tracked
   }));
 }
 
-function composedSpawnHandler(options: Readonly<{
+function composedSpawnHandler(options: Pick<ConstructorParameters<typeof SpawnHandler>[0], "readDecisionStart" | "resumeTicket" | "decisionNotice"> & Readonly<{
   starts: ReadinessStartStore;
   startStops: LiftedStopStore;
   reservations: LaneReservations | undefined;
@@ -3762,6 +3804,7 @@ function composedSpawnHandler(options: Readonly<{
   const handler = new SpawnHandler({
     starts: options.starts,
     startStops: options.startStops,
+    readDecisionStart: options.readDecisionStart!, resumeTicket: options.resumeTicket!, decisionNotice: options.decisionNotice!,
     ...(options.reservations === undefined ? {} : { reservations: options.reservations }),
     readStartAttempt: (nodeId, id, revoke) => remotePort.recoverAttempt(nodeId, id, revoke),
     placement: {

@@ -19,7 +19,11 @@ export function scanSecrets(args: readonly string[], run: ScanRunner, output: Ou
   }
   // Passing any log options drops gitleaks' own whole-history defaults.
   const range = first === undefined ? "--full-history --all" : first.slice(logOptsFlag.length);
-  const result = run("gitleaks", ["git", ".", "--config", ".gitleaks.toml", "--no-banner", "--redact", `${logOptsFlag}--diff-merges=remerge ${range}`]);
+  return scanRange(".gitleaks.toml", range, run, output) || scanRange(".gitleaks-app-surface.toml", range, run, output);
+}
+
+function scanRange(config: string, range: string, run: ScanRunner, output: Output): number {
+  const result = run("gitleaks", ["git", ".", "--config", config, "--no-banner", "--redact", `${logOptsFlag}--diff-merges=remerge ${range}`]);
   if (result.error !== undefined) {
     output.err(`secret scan failed: could not run gitleaks, install it and put it on PATH (${result.error.message})\n`);
     return 1;

@@ -67,6 +67,23 @@ await test("Windows launcher ownership survives a differently cased LOCALAPPDATA
   assert.ok(hashes[join(environment.LOCALAPPDATA, "Cairn", "bin", "cairn.mjs")]?.includes(digest(await readFile(script, "utf8"))));
 });
 
+await test("local host setup requests install without Cloudflare and skips host reachability", options, async context => {
+  const { root, environment } = await staleLauncher(context);
+  const local: SetupAnswers = { version: 1, role: "host", hostMode: "local", nodeId: "host", agents: ["codex"], gatewayKinds: [],
+    destination: { hostNodeId: "host", reviewResearchHost: "host", modelGatewayMachine: null } };
+  const setupContext = { answers: local, environment, docker: ABSENT_DOCKER, platform: process.platform, repositoryRoot: root };
+  const requests: unknown[] = [];
+  const runtime = createSetupHostRuntime(setupContext, () => undefined, { hostCheck: request => {
+    requests.push(request);
+    return Promise.resolve({ state: "done-and-ours" });
+  } });
+  const steps = setupHostSteps({ runtime: () => runtime, print: () => undefined, printJoin: () => assert.fail("Join printed"),
+    hostInstallArguments: () => assert.fail("Cloudflare arguments requested") });
+  assert.equal(steps.find(step => step.id === "host-reachability")!.applies(setupContext), false);
+  await steps.find(step => step.id === "host-install")!.check(setupContext, signal);
+  assert.deepEqual(requests, [{ role: "host", local: true, overwrite: false, keepReviewHistory: true, nodeId: "host", reviewResearchHost: "host" }]);
+});
+
 await test("cancelling host setup reaches the install that is waiting for Herdr", options, async context => {
   const { root, environment } = await staleLauncher(context);
   const controller = new AbortController();
@@ -171,7 +188,7 @@ await test("host request passes every answer and Cloudflare flag without inferri
     assert.equal(gateway.relayHostname, "relay.example.test");
   }
   for (const invalid of [[], cloud.slice(2), [...cloud, "--overwrite"], [...cloud, "--tunnel-id", cloud[1]!], ["--unknown", "value"]]) assert.throws(() => setupHostRequest(answers, invalid));
-  assert.throws(() => setupHostRequest({ ...answers, role: "member" }, cloud));
+  assert.throws(() => setupHostRequest({ version: 1, agents: answers.agents, gatewayKinds: [], nodeId: "member", destination: answers.destination, role: "member" }, cloud));
 });
 
 await test("a host setup run prints the join address once, last, or before it waits for a gateway member", options, async (testContext) => {
@@ -302,7 +319,7 @@ await test("install runs without checking again, prints no join line, and refuse
   const aborted = new AbortController(); aborted.abort();
   await assert.rejects(steps[0]!.action(context, handoffs, aborted.signal));
   assert.equal(calls, 1);
-  assert.equal(steps[0]!.applies({ ...context, answers: { ...answers, role: "member" } }), false);
+  assert.equal(steps[0]!.applies({ ...context, answers: { version: 1, agents: answers.agents, gatewayKinds: [], nodeId: "member", destination: answers.destination, role: "member" } }), false);
   const local = { ...context, answers: { ...answers, destination: { ...answers.destination, modelGatewayMachine: "host" }, cloudflare: { ...answers.cloudflare!, relayHostname: "relay.example.test" } } };
   await steps[0]!.action(local, { human: () => assert.fail(), terminal: () => assert.fail(), secret: () => assert.fail() }, signal);
   assert.equal(calls, 2);

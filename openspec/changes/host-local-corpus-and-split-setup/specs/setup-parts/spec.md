@@ -9,6 +9,8 @@ Setup SHALL be four parts, each runnable on its own with `cairn setup <part>`, e
 
 `cairn setup` with no part SHALL still ask the questions once and walk a person through `install`, `connect` and `agents` in that order, then offer `check`. A part that needs another part's result SHALL refuse by naming that part and the command to run it. Running a part again SHALL skip every step whose result is already in place, as setup does today.
 
+A local host SHALL omit `connect` and require `install` and `agents` before `check`. `cairn setup connect` SHALL refuse on a local host.
+
 Replaces, in `openspec/changes/cross-machine-control-plane/specs/beta-onboarding/spec.md`: line 19, the single uninterrupted guided run as the only shape of setup (its questions, prerequisite check, confirmation, resumability and join line stay).
 
 #### Scenario: One part on its own

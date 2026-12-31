@@ -42,7 +42,7 @@ const objects = new Map<string, readonly [type: string, table: string, ...digest
   ["review_panel_proof", ["table", "review_panel_proof", "66101ddb43e69e97a767f2f7188732ac546338239406b3b952c5bb8c97c8759d"]],
   ["review_publication_attempt", ["table", "review_publication_attempt", "b231ccd72679b57ba20c27da674d9193ff861eceb5afa13ae661f75df3135a85"]],
   ["review_publication_intent", ["table", "review_publication_intent", "003a671c120a8afc8cc665f541070f379d15cf689472d5e0593aa006fbc617d2"]],
-  ["review_round", ["table", "review_round", "4411e8cff5cb42f594eea113f0a773f5c5e7ef226c6b16e3df4b4740500add61", "6a585564917066bfafab31a88f577b612e161a59dbc4c840d8f78af68a013f38"]],
+  ["review_round", ["table", "review_round", "4411e8cff5cb42f594eea113f0a773f5c5e7ef226c6b16e3df4b4740500add61", "6a585564917066bfafab31a88f577b612e161a59dbc4c840d8f78af68a013f38", "a92c920582daf7d570e4218dd74cef0cadff46a6b3a2b15e2a02b98c90fa2626", "61c5e8717256581157203e24bd0da7c1e9f06649f83a9b26b6ac3e669d675541"]],
   ["review_round_by_date", ["index", "review_round", "04a4638d8cd11bbd83da8b9431d7d87e708fa754dbfbc1607d2bf7a2a1b6db84"]],
   ["review_round_by_repo_pr", ["index", "review_round", "e57bafe94c799557464e9810d310e0f7deb8fab0b3ffddd20c44cbe5803c7c0b"]],
   ["review_round_by_superseded_round", ["index", "review_round", "1b1e232a7dfab57375bb7341ee3fb65b3990034f77d730790c279408d5a8cfe5"]],

@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The host named in the operator's record serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes.",
+      "details": "The host named in the operator's record serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes. It persists redacted app-agent events before delivery.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -191,7 +191,7 @@
       "name": "Connector",
       "technology": "Node.js, one per machine",
       "description": "Dials the sidecar, carries out its actions against the herdr on the same machine, and runs review judge rounds.",
-      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. The app-agent stdio bridge process connects over private local IPC.",
+      "details": "The connector authenticates to the sidecar and uses Herdr to run agents, send input and resume after restart. It rejects stale writes and closes unused restored workspaces. Windows Gemini sync reads presence locks through shared PowerShell and checks the starter record before updating Herdr. The connector checks for merged work before removing lane copies and records recovery in SQLite. It handles role, mode and model changes, transcripts, corpus access, lane starts, gateway traffic and reviews. The app-agent stdio bridge process connects over private local IPC. It leases Claude workers.",
       "parent": "cairn",
       "libraries": [
         "@cairn/agent-environment",
@@ -212,6 +212,10 @@
         {
           "path": "packages/connector/src/app-agent/tool-bridge.ts",
           "symbol": "export async function startToolBridge("
+        },
+        {
+          "path": "packages/connector/src/app-agent/supervisor.ts",
+          "symbol": "export function createAppAgentSupervisor("
         }
       ]
     },
@@ -444,7 +448,7 @@
       "name": "Corpus folder",
       "technology": "Markdown files on the host",
       "description": "Plans, notes and handoffs; writes wait in _inbox/, or are live at once when the approval is off.",
-      "details": "The corpus is a folder of Markdown files on the host, set by corpus.authoringRoot. The cairn CLI makes it or puts a backup in its place. Members keep no copy and reach it through the sidecar. The write tools stage documents in _inbox/ with a create-only write that rejects symlinks, after a write guard and a secret scan, and a promote step publishes them later. With the Settings switch for approving agent documents off, new documents and updates are live at once instead, and handoffs always publish live. The browser reads documents from the same folder through the sidecar.",
+      "details": "The host stores Markdown at corpus.authoringRoot. The cairn CLI creates the folder or restores a backup. Members keep no copy and reach it through the sidecar. The write tools check paths and scan for secrets, then stage files in _inbox/ with a create-only write that rejects symlinks. The host promotes staged files after approval. With approval off, writes go live immediately. Handoffs always go live. If the corpus host also serves review history, its connector publishes recorded PR reviews here and saves receipts in reviews.db. The browser reads this folder through the sidecar.",
       "parent": "cairn",
       "pointers": [
         {
@@ -473,10 +477,18 @@
       "kind": "store",
       "name": "Fleet state",
       "technology": "Files and SQLite on the host",
-      "description": "Fleet and work records, inboxes, terminals, chat and answer images, repositories, and rulings with their check results.",
+      "description": "Fleet and work records, inboxes, terminals, chat and answer images, repos, rulings, and external app SQLite state.",
       "details": "Host identity, stops, move journals, host-move-view.json, registry, revocations, tracked work, lanes, roster, asks, decisions, readings, decision notices, PRs, readiness answers, lifts, rulings and receipt checks. The host inbox keeps director entries, two boxes per orchestrator, send receipts and turn notices. Stores reset news, agent messages and senders, workflow changes and presses, Compact presses, API error retries, sessions, turns, terminals, repos, maps, builds, reports, chat and answer images, Mac Keychain vaults, and device keys, history, latch and recovery permit.",
       "parent": "cairn",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/app-surface/store.ts",
+          "symbol": "export async function openAppSurfaceStore("
+        },
+        {
+          "path": "packages/sidecar/src/app-surface/auth.ts",
+          "symbol": "export function createAppAuth("
+        },
         {
           "path": "packages/sidecar/src/design-decision-store.ts",
           "symbol": "CREATE TABLE IF NOT EXISTS design_decisions "
@@ -598,13 +610,17 @@
       "kind": "part",
       "name": "Web server",
       "technology": "node:http, ws",
-      "description": "Serves the page files, /healthz, settings and repository routes and /ws.",
-      "details": "HTTP and WebSocket share a port. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTTP serves pages, settings, reads, images, profiles, moves, stops and workflow changes. Without Access, both require direct loopback. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers can see and cancel key recovery. Leases and confirmations use the sign-in ID. The operator authorizes starts. Static HTML has a CSP. /ws checks access and hello before routing.",
+      "description": "Serves the page files, /healthz, settings and repository routes, /ws and the external app API.",
+      "details": "HTTP and WebSocket share a port and require direct loopback without Access. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). Static HTML has a CSP. /ws checks access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers manage key recovery, leases and confirmations. The operator authorizes starts and manages app sections, definitions and keys in Settings. Apps use a separate Access audience and scoped keys to check capabilities and read corpus sections via the host connector.",
       "parent": "sidecar",
       "pointers": [
         {
           "path": "packages/sidecar/src/sidecar.ts",
           "symbol": "export async function startSidecar("
+        },
+        {
+          "path": "packages/sidecar/src/app-surface/http.ts",
+          "symbol": "export function mountAppSurface("
         },
         {
           "path": "packages/sidecar/src/static-web.ts",
@@ -777,8 +793,8 @@
       "kind": "part",
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
-      "description": "The port connectors dial: machine registry, fences, revocation, action replies.",
-      "details": "The uplink carries actions, feed and move questions. A heartbeat asks participants to confirm records saved under the move lock. Connectors check while control is down. The old sidecar can restart with its move record route. The program reports presence and result. The new host confirms retries from its finished record. During a gateway move, changes and starts pause. A stopped host or a machine left behind gets an ask. The pipe stores no bytes. HPKE Base mode protects against passive eavesdropping in transit. The host can inject items or swap receiver keys. Sender authentication is deferred.",
+      "description": "The port connectors dial: machine registry, fences, revocation, action replies and fenced app-agent events.",
+      "details": "Carries actions, feed and move questions. Scoped corpus search, get and list go only to the canonical host when its connector advertises section reads. Heartbeats ask participants to confirm records saved under the move lock. Connectors check while control is down. The old sidecar can restart with its move record route, and the new host confirms retries from its finished record. Changes and starts pause during a move. The pipe stores no bytes. HPKE Base mode protects against passive eavesdropping. The host can inject items or swap receiver keys. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -792,6 +808,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/server.ts",
           "symbol": "export class ConnectorUplinkServer implements PaneSourceProvider {"
+        },
+        {
+          "path": "packages/sidecar/src/app-surface/relay.ts",
+          "symbol": "export function createAppAgentRelay("
         }
       ]
     },
@@ -926,7 +946,7 @@
       "kind": "part",
       "name": "Uplink",
       "technology": "ws client",
-      "description": "Dials the sidecar with the machine credential and keeps the link alive.",
+      "description": "Dials the sidecar, keeps the link alive and carries app-agent controls, events and corpus requests.",
       "details": "Pings keep the WebSocket live behind a proxy. Heartbeats carry load, gateway health and agent tools, and ask how a locally open move ended. Usage reporting publishes balancer limits every minute. Settings manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. On request, the uplink reads Google and Gemini key counts and asks the balancer for Google limits. An unfinished limits request blocks further ones until the container restarts or google-limits.json is removed. Refused dials report why; closes redial.",
       "parent": "connector",
       "pointers": [
@@ -1038,9 +1058,9 @@
       "id": "connector-corpus-reader",
       "kind": "part",
       "name": "Corpus reader",
-      "technology": "MCP over stdio",
-      "description": "On the host, keeps one MCP read helper running to answer host and member reads.",
-      "details": "On the corpus host, keeps one MCP read helper over stdio for local host reads and member reads via the sidecar; non-hosts refuse reads. On startup or exit it restarts with growing backoff (reads wait up to 20 s; topic suggestions skip that wait and time out after 4 s). Whole-corpus bridge searches answer still-searching after 20 s, finish one at a time (small wait queue), keep 20 s+ runs 60 min with timestamp and corpus-unchanged check, and never block replacement. Helpers over their memory limit or silent are replaced between reads. Reports ready, restarting, or failing to the sidecar.",
+      "technology": "MCP over stdio and local Markdown",
+      "description": "Keeps an MCP helper for host and member reads and serves app section reads on the canonical corpus host.",
+      "details": "Runs one MCP read helper on the corpus host. It restarts with backoff. Reads wait 20 s for readiness, while topic suggestions skip the wait and time out after 4 s. Whole-corpus bridge searches return still-searching after 20 s, finish one at a time and retain slow results for 60 min with a corpus-unchanged check. Silent or oversized helpers are replaced between reads. The connector reports ready, restarting or failing. Section reads use local Markdown, the saved section scope and host-protected prefixes. They are refused while protected prefixes are unset or empty.",
       "parent": "connector",
       "pointers": [
         {
@@ -2130,11 +2150,15 @@
       "from": "connector-core",
       "to": "connector-corpus-reader",
       "kind": "call",
-      "label": "Host local reads and connector.corpus.serve",
+      "label": "Host reads, member reads and corpus.section operations",
       "pointers": [
         {
           "path": "packages/connector/src/connector.ts",
           "symbol": "case \"connector.corpus.serve\":"
+        },
+        {
+          "path": "packages/connector/src/connector.ts",
+          "symbol": "case \"corpus.section.search\":"
         },
         {
           "path": "packages/connector/src/connector.ts",
@@ -2528,11 +2552,19 @@
       "from": "mcp-server",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Reads work, PRs, decisions, sends messages, closes agents",
+      "label": "Work, PRs, decisions, messages, inbox, agent stops",
       "pointers": [
         {
           "path": "packages/mcp/src/director-tools.ts",
           "symbol": "await openPlaneConnectionWithRetry("
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"agent_inbox_read\""
+        },
+        {
+          "path": "packages/mcp/src/director-tools.ts",
+          "symbol": "registrar.registerTool(\"agent_inbox_ack\""
         },
         {
           "path": "packages/host-service/src/plane-client.ts",
@@ -2699,6 +2731,27 @@
         {
           "path": "packages/sidecar/src/agent-message.ts",
           "symbol": "export function agentMessageDisposition("
+        }
+      ]
+    },
+    {
+      "id": "cli-agent-inbox",
+      "from": "cli",
+      "to": "sidecar-uplink",
+      "kind": "websocket",
+      "label": "cairn agent inbox read and ack over /lane",
+      "pointers": [
+        {
+          "path": "packages/cli/src/agent-inbox.ts",
+          "symbol": "type: \"agent.inbox.request\""
+        },
+        {
+          "path": "packages/cli/src/agent-inbox.ts",
+          "symbol": "message.type === \"agent.inbox.result\""
+        },
+        {
+          "path": "packages/sidecar/src/director-inbox.ts",
+          "symbol": "function dispatchAgentInbox("
         }
       ]
     },

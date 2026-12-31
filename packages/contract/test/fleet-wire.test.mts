@@ -2129,6 +2129,8 @@ const CONNECTOR_FRAME_TYPES: Record<ConnectorToSidecarFrame["type"], true> = {
   "connector.corpus.write": true,
   "connector.corpus.read": true,
   "connector.corpus.serve.reply": true,
+  "connector.app-agent.event": true,
+  "connector.app-agent.corpus": true,
   "connector.revoke.self": true,
   "connector.github-token.request": true,
   "connector.merged-pulls.request": true,
@@ -2149,6 +2151,9 @@ const SIDECAR_FRAME_TYPES: Record<SidecarToConnectorFrame["type"], true> = {
   "connector.corpus.write.reply": true,
   "connector.corpus.read.reply": true,
   "connector.corpus.serve": true,
+  "corpus.section.search": true,
+  "corpus.section.get": true,
+  "corpus.section.list": true,
   "connector.revoke.self.reply": true,
   "connector.github-token.reply": true,
   "connector.merged-pulls.reply": true,
@@ -2894,4 +2899,11 @@ void test("a lane copy request and its answers cross the wire, and a bad one is 
     assert.deepEqual((parseConnectorFrame(JSON.stringify({ ...reply, result })) as { result: unknown }).result, result);
   }
   assert.throws(() => parseConnectorFrame(JSON.stringify({ ...reply, result: { kind: "copy", root: "/r" } })), UplinkWireError);
+});
+void test("app agent event frames require a positive worker generation and preserve both turn IDs", () => {
+  const frame = { type: "connector.app-agent.event", nodeId: "worker", conversationId: "chat", workerGeneration: 1, turnId: "turn",
+    event: { type: "turn_done", turnId: "turn", reason: "completed" } };
+  assert.deepEqual(parseConnectorFrame(JSON.stringify(frame)), frame);
+  assert.deepEqual(parseConnectorFrame(JSON.stringify({ ...frame, turnId: "another" })), { ...frame, turnId: "another" });
+  assert.throws(() => parseConnectorFrame(JSON.stringify({ ...frame, workerGeneration: 0 })));
 });

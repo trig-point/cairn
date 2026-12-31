@@ -24,7 +24,7 @@ CREATE TABLE review_round (
         disposition_reason TEXT,
         surviving_requirements TEXT,
         warned_family_ids_json TEXT
-      , risk_score REAL, risk_tier INTEGER, risk_context_json TEXT);
+      , risk_score REAL, risk_tier INTEGER, risk_context_json TEXT, review_service_version TEXT);
 
 CREATE TABLE review_verdict_run (
         run_id TEXT PRIMARY KEY,

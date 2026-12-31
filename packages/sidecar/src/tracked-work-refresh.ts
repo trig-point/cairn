@@ -14,7 +14,7 @@ import { KeptReads, LOOKUP_ANSWER_KEPT_MS } from "./operator-lookup.ts";
 import { boardReviewsToRead } from "./tracked-work-board-after.ts";
 import { BoardPasses, type BoardPassReaders } from "./tracked-work-board-pass.ts";
 import { createStartReasons, linkedPullsBefore } from "./tracked-work-judge-start.ts";
-import { createReadPullNow, type FreshPullReading } from "./tracked-work-read-pull.ts";
+import { createReadPullNow, type FreshPullReading, type PullDesignDecisionReader } from "./tracked-work-read-pull.ts";
 import type { LiftedStopStore } from "./lifted-stops.ts";
 import { createMayStart } from "./tracked-work-may-start.ts";
 import { readsTickets, chooseTicketConnection, createTicketLookUp, ticketsUnavailable, type LookUpTicket, type TicketRead } from "./linear-ticket-lookup.ts";
@@ -1909,6 +1909,7 @@ export async function startTrackedWork(options: Readonly<{
   catchUpOnStart?: boolean;
   decisionCompliance?: TrackedWorkRefresherOptions["decisionCompliance"];
   decisionNotices?: TrackedWorkRefresherOptions["decisionNotices"];
+  pullDesignDecision?: PullDesignDecisionReader;
   lifts?: Pick<LiftedStopStore, "list"> | undefined;
   onPullReading?: ((repository: string, number: number, reading: FreshPullReading) => void) | undefined;
   config: CairnConfig;
@@ -2074,6 +2075,22 @@ export async function startTrackedWork(options: Readonly<{
     }) : undefined) });
   });
   const choose = (teamKey: string) => chooseTicketConnection(snapshot.registry.connections(), settled, teamKeys, teamKey);
+  const readDecisionStart: NonNullable<TrackedWorkAccess["readDecisionStart"]> = async (key, caller) => {
+    const signal = AbortSignal.any([caller, lookups.signal]);
+    const team = key.slice(0, key.lastIndexOf("-")), chosen = choose(team);
+    const compliance = options.decisionCompliance;
+    if (compliance === undefined || !compliance.hasDecisions()) return { kind: "clear" };
+    if ("refusal" in chosen) return { kind: "not-read", cause: chosen.refusal };
+    const read = await chosen.reader.readTicket(key, signal, "text");
+    if (read.kind !== "read" || read.issueId === undefined)
+      return { kind: "not-read", cause: "reason" in read ? read.reason : "Ticket text could not be read" };
+    const ticket = { connectionId: chosen.scope.holder, issueId: read.issueId, ...read.ticket, description: read.description };
+    const result = await compliance.read(ticket, signal);
+    return compliance.startResult(ticket, result, () => {
+      const latest = choose(team);
+      return open && "reader" in latest && latest.reader === chosen.reader;
+    });
+  };
   const cachedDecisionAdvice = (key: string): string[] => {
     if (!open || store === undefined || options.decisionCompliance === undefined) return [];
     const tickets = new Map<string, { connectionId: string; issueId: string; updatedAt: string }>();
@@ -2113,7 +2130,7 @@ export async function startTrackedWork(options: Readonly<{
       cancelItem: (itemId) => refresher?.cancelItem(itemId),
       mergeReader: merges !== undefined,
       readPullNow: createReadPullNow({ github: merges, reviews: options.readReviewHistory, store: () => (open ? store : undefined),
-        lifts: options.lifts, onReading: options.onPullReading,
+        lifts: options.lifts, onReading: options.onPullReading, designDecision: options.pullDesignDecision,
         linkScopesToRead: (project) => refresher?.linkScopesToRead(project) ?? [], ticketReads: freshTicketReads,
         choose, schedule, shutdown: lookups.signal, diagnostics }),
       readRepositoryNames: () => refresher?.readRepositoryNames(),
@@ -2122,8 +2139,9 @@ export async function startTrackedWork(options: Readonly<{
       readsTeam: (connectionId, teamKey) => settled && !snapshot.policies.has(connectionId) ? false
         : teamKeys.list([connectionId]).unread || teamKeys.holds(connectionId, teamKey),
       readyWaits: waits,
+      readDecisionStart,
       ...refresher === undefined ? {} : { readyTickets: () => refresher.readyTickets(), mayStart: createMayStart({ store: () => (open ? store : undefined), choose, github: merges, reads: mayStarts, schedule, diagnostics, lifts: options.lifts,
-        shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
+        decisionStops: options.decisionCompliance?.stops, shutdown: AbortSignal.any([refresher.shutdownSignal, lookups.signal]) }),
         startReasons: createStartReasons({ store: () => (open ? store : undefined), choose, github: merges, diagnostics, cachedDecisionAdvice, decisionStops: options.decisionCompliance?.stops }),
         startPulls: linkedPullsBefore(() => (open ? store : undefined), (connectionId) => {
           const driver = snapshot.registry.driverFor(connectionId);

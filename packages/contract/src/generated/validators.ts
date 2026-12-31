@@ -1797,6 +1797,9 @@ export const trackedWorkMayStartResultSchema = zod.object({
   }).strict(), zod.object({
     "kind": zod.literal("already-started"),
   }).strict(), zod.object({
+    "kind": zod.literal("design-decision"),
+    "message": zod.string().min(1),
+  }).strict(), zod.object({
     "kind": zod.literal("finished"),
   }).strict(), zod.object({
     "kind": zod.literal("waits-for-task"),
@@ -1872,9 +1875,17 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "creditedBasis": zod.string().min(1).optional(),
         }).strip().optional(),
         "reasons": zod.array(zod.object({
-          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness"]),
+          "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"]),
           "missing": zod.string().min(1),
           "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
+          "decisionId": zod.string().min(1).optional(),
+          "line": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+          "evidenceHash": zod.string().min(1).optional(),
+          "decisionWords": zod.string().regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+          "decisionDate": zod.string().min(1).optional(),
+          "chose": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+          "proposal": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+          "cause": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
           "check": zod.object({
             "name": zod.string().min(1),
             "app": zod.number().int().min(1).nullable(),
@@ -1928,7 +1939,55 @@ export const trackedWorkPullRequestResultSchema = zod.object({
             "targetBranch": zod.string().min(1),
             "reviewDigest": zod.string().min(1).optional(),
           }).strip().optional(),
-        }).strip()),
+        }).strip().superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionId"] === null || message["decisionId"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionId"],
+      message: "decisionId must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["line"] === null || message["line"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["line"],
+      message: "line must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["evidenceHash"] === null || message["evidenceHash"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["evidenceHash"],
+      message: "evidenceHash must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionWords"] === null || message["decisionWords"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionWords"],
+      message: "decisionWords must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionDate"] === null || message["decisionDate"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionDate"],
+      message: "decisionDate must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision-not-read" && (message["cause"] === null || message["cause"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["cause"],
+      message: "cause must be present when kind equals \"design-decision-not-read\"",
+    });
+  }
+})),
         "declaredWrong": zod.array(zod.object({
           "commit": zod.string().min(1),
           "round": zod.string().min(1),
@@ -2160,9 +2219,17 @@ export const trackedWorkPullRequestResultSchema = zod.object({
         "creditedBasis": zod.string().min(1).optional(),
       }).strip().optional(),
       "reasons": zod.array(zod.object({
-        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness"]),
+        "kind": zod.enum(["conflict", "mergeable-unknown", "required-checks-not-read", "checks-not-read", "in-merge-queue", "required-check", "review", "serious-findings", "repair-check", "review-size", "pr-size", "pr-size-not-read", "readiness", "design-decision", "design-decision-not-read"]),
         "missing": zod.string().min(1),
         "owner": zod.enum(["pull-request-agent", "orchestrator", "github-ci"]),
+        "decisionId": zod.string().min(1).optional(),
+        "line": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+        "evidenceHash": zod.string().min(1).optional(),
+        "decisionWords": zod.string().regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+        "decisionDate": zod.string().min(1).optional(),
+        "chose": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+        "proposal": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
+        "cause": zod.string().min(1).regex(new RegExp("^[\\s\\S]{0,2000}$", "u")).optional(),
         "check": zod.object({
           "name": zod.string().min(1),
           "app": zod.number().int().min(1).nullable(),
@@ -2216,7 +2283,55 @@ export const trackedWorkPullRequestResultSchema = zod.object({
           "targetBranch": zod.string().min(1),
           "reviewDigest": zod.string().min(1).optional(),
         }).strip().optional(),
-      }).strip()),
+      }).strip().superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionId"] === null || message["decisionId"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionId"],
+      message: "decisionId must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["line"] === null || message["line"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["line"],
+      message: "line must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["evidenceHash"] === null || message["evidenceHash"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["evidenceHash"],
+      message: "evidenceHash must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionWords"] === null || message["decisionWords"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionWords"],
+      message: "decisionWords must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision" && (message["decisionDate"] === null || message["decisionDate"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["decisionDate"],
+      message: "decisionDate must be present when kind equals \"design-decision\"",
+    });
+  }
+}).superRefine((message, context) => {
+  if (message["kind"] === "design-decision-not-read" && (message["cause"] === null || message["cause"] === undefined)) {
+    context.addIssue({
+      code: "custom",
+      path: ["cause"],
+      message: "cause must be present when kind equals \"design-decision-not-read\"",
+    });
+  }
+})),
       "declaredWrong": zod.array(zod.object({
         "commit": zod.string().min(1),
         "round": zod.string().min(1),

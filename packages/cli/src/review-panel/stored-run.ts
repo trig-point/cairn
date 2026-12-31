@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } 
 import { dirname, join } from "node:path";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES, type ReviewHistoryOperation } from "@cairn/contract/fleet";
 import type { PanelRunWrite, PanelStopCode, PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
+import { REVIEW_SERVICE_VERSION } from "@cairn/review-store";
 import { isRunStored, sendPanelRun, type PanelSend } from "../review-request.ts";
 import type { PanelSeatResult } from "./panel-envelope.ts";
 import { repositoryOf } from "./repository-of.ts";
@@ -67,7 +68,7 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
   const { head, base, brief } = facts;
   const repository = await repositoryOf(git, facts.baseRemote);
   return {
-    version: 1 as const, runId: facts.runId, repository, commit: head,
+    version: 1 as const, reviewServiceVersion: REVIEW_SERVICE_VERSION, runId: facts.runId, repository, commit: head,
     tree: await git("rev-parse", "--verify", "--end-of-options", `${head}^{tree}`),
     targetBranch: facts.targetBranch, targetCommit: base, mergeBase: await singleMergeBase(git, base, head),
     changedFiles: (await git("diff", "--name-only", "-z", "--no-renames", "--end-of-options", `${base}...${head}`, "--")).split("\0").filter(Boolean),
@@ -107,7 +108,15 @@ export function savePanelRun(draft: Awaited<ReturnType<typeof draftPanelRun>>, {
 /** Sends one saved run. A confirmed one is removed and a refused one is set aside, so it is not sent again. */
 async function sendSaved(runId: string, send: PanelSend, signal: AbortSignal) {
   const path = join(unsentRunsRoot(), `${runId}.json`);
-  const answer = await send(JSON.parse(readFileSync(path, "utf8")) as ReviewHistoryOperation, signal);
+  const operation = JSON.parse(readFileSync(path, "utf8")) as ReviewHistoryOperation;
+  // An older host refuses the version field outright; sending the same run without it still stores the run.
+  const { reviewServiceVersion, ...withoutVersion } = operation.arguments as Record<string, unknown>;
+  const stripped = { ...operation, arguments: withoutVersion } as ReviewHistoryOperation;
+  let answer!: Awaited<ReturnType<typeof send>>;
+  for (const attempt of [operation, stripped]) {
+    answer = await send(attempt, signal);
+    if (answer.kind !== "refused" || answer.code !== "BAD_INPUT" || reviewServiceVersion === undefined) break;
+  }
   if (answer.kind === "stored") rmSync(path, { force: true });
   if (answer.kind === "refused") renameSync(path, join(unsentRunsRoot(), `${runId}${REFUSED}`));
   return answer;

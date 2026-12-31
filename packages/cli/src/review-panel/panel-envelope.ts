@@ -5,6 +5,7 @@ import {
   type ReviewDurationSource, type ReviewPool, type ScoreSemantics, type SeatOutcome,
 } from "@cairn/contract/review-panel";
 import type { PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
+import { REVIEW_SERVICE_VERSION } from "@cairn/review-store";
 import { atomicWriteReviewArtifact, ensureReviewRunDirectory } from "./run-state.ts";
 
 type ReviewVerdict = "SHIP" | "HOLD";
@@ -90,6 +91,8 @@ interface EnvelopeInput {
 
 export interface PanelEnvelope extends Partial<FinalDisposition> {
   readonly version: typeof currentEnvelopeVersion | typeof previousReviewEnvelopeVersion;
+  /** The PR review service version that produced this envelope. Results written by earlier releases have none. */
+  readonly reviewServiceVersion?: string;
   readonly targetBranch: string;
   readonly baseRef: string;
   readonly headSha: string | null;
@@ -165,6 +168,7 @@ function panelVerdicts(results: readonly PanelSeatResult[], selectedSeatIds: rea
 export function buildPanelEnvelope(results: readonly PanelSeatResult[], input: EnvelopeInput): PanelEnvelope {
   return {
     version: results.some(({ outcome }) => isMuseRefusal(outcome.status)) ? currentEnvelopeVersion : previousReviewEnvelopeVersion,
+    reviewServiceVersion: REVIEW_SERVICE_VERSION,
     targetBranch: input.targetBranch,
     baseRef: input.baseRef,
     headSha: input.snapshot?.headSha ?? null,

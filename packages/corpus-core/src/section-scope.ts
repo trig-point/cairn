@@ -1,4 +1,5 @@
 import {createHash} from "node:crypto";
+import {isCorpusSectionPrefix} from "@cairn/contract/config";
 import {INBOX_DIRECTORY_NAME} from "./aidb-root.ts";
 import {isCorpusIgnoredDirectory} from "./corpus.ts";
 import {ReadError} from "./errors.ts";
@@ -6,8 +7,7 @@ import {KNOWLEDGE_DIRECTORY} from "./inbox/knowledge-path.ts";
 import {sanitizeReadPath} from "./read-path.ts";
 
 const RESERVED_ROOTS = [INBOX_DIRECTORY_NAME, "_topics", KNOWLEDGE_DIRECTORY, "_agent-profiles"];
-const PATH_SEGMENT = /^[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}._-]*$/u;
-const fold = (path: string) => path.normalize("NFC").toLowerCase().replace(/[ .]+(?=\/|$)/gu, "");
+const fold = (path: string) => path.normalize("NFC").toLowerCase().replaceAll("\u03c2", "\u03c3").replace(/[ .]+(?=\/|$)/gu, "");
 const under = (path: string, prefix: string) => path === prefix || path.startsWith(`${prefix}/`);
 
 export interface CorpusSectionDefinition {
@@ -28,7 +28,7 @@ function normalizeRules(rules: readonly string[], mode: "deny" | "prefix" | "fil
 		if (typeof rule !== "string") return null;
 		const path = rule.replace(mode === "file" ? /^\.\//gu : /^\.\/|\/+$/gu, "").normalize("NFC");
 		if (mode === "file" ? safeMarkdownPath(path) !== path
-			: !path.split("/").every((part) => PATH_SEGMENT.test(part) && !part.endsWith("."))) return null;
+			: !isCorpusSectionPrefix(path)) return null;
 		normalized.add(mode === "deny" ? fold(path) : path);
 	}
 	return Object.freeze([...normalized].sort());

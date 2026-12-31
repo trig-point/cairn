@@ -165,6 +165,24 @@ const READ: ConnectorCorpusReadFrame = {
   arguments: { query: "relay", limit: 100 },
 };
 
+void test("section wire reads keep required scope separate and reject unsupported search arguments", () => {
+  const scope = { canonicalNodeId: "jetliner", allowedPrefixes: ["notes"], excludedPrefixes: ["notes/private"] };
+  const base = { requestId: "section-1", scope };
+  const query = "\u{10400}".repeat(512);
+  const search = { ...base, type: "corpus.section.search", arguments: { query, pathPrefix: "notes/sub", limit: 2 } };
+  for (const frame of [search, { ...base, type: "corpus.section.get", arguments: { path: "notes/doc.md" } },
+    { ...base, type: "corpus.section.list", arguments: {} }]) {
+    assert.deepEqual(parseSidecarFrame(JSON.stringify(frame)), frame);
+  }
+  for (const invalid of [undefined, { ...scope, allowedPrefixes: [] }, { ...scope, allowedPrefixes: "notes" },
+    { ...scope, protectedPrefixes: [] }]) {
+    assert.deepEqual(parseSidecarFrame(JSON.stringify({ ...search, scope: invalid })), { ...search, scope: null });
+  }
+  for (const arguments_ of [{ query, regex: false }, { query, scope }, { query, other: true }, { query: "" }, { query: query + "x" }]) {
+    assert.throws(() => parseSidecarFrame(JSON.stringify({ ...search, arguments: arguments_ })), UplinkWireError);
+  }
+});
+
 /** An answered read reply whose serialized frame is exactly `bytes` UTF-8 bytes long. */
 function answeredReplyOf(bytes: number, isError = false, requestId = "read-1"): ConnectorCorpusReadReplyFrame {
   const empty: ConnectorCorpusReadReplyFrame = { type: "connector.corpus.read.reply", requestId, result: { outcome: "answered", isError, text: "" } };

@@ -470,3 +470,31 @@ void test("checks parity on a read-only pre-migration revision-five backup witho
     world.close();
   }
 });
+
+void test("checks parity on a read-only pre-version-stamping revision-five backup", async (context) => {
+  const preVersionRevFive = pinnedDdl.replace(", review_service_version TEXT)", ")");
+  assert.notEqual(preVersionRevFive, pinnedDdl);
+  const options = fixture(context, preVersionRevFive);
+  const seed = options.openSql();
+  seed.exec(`INSERT INTO review_round
+    (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator, comparable, comparability_reason, changed_files_json, payload_json)
+    VALUES ('pre-version-round', 'pr:9', 'owner/repo', 'head', '2026-12-01T00:00:00.000Z', 'judge', 1, '', '[]', '{}');
+    INSERT INTO review_seat
+    (round_key, seat_id, outcome_status, verdict, inspected_json, has_inspected_scope, charges_model_quality, in_model_hit_rate, excluded_from_integrity, charges_harness)
+    VALUES ('pre-version-round', 'codex', 'reviewed', 'pass', '[]', 1, 1, 1, 0, 0);
+    INSERT INTO review_event
+    (round_key, ordinal, component, seat_id, verdict, event_json)
+    VALUES ('pre-version-round', 0, 'critic:codex', 'codex', 'pass', '{}');`);
+  const copy = await protectedCopy(options, "pre-version-copy.db");
+  const world = legacyWithoutOptionalRows(copy);
+  try {
+    const result = await checkParity(copy, () => world.legacy);
+    assert.equal(result.error, undefined);
+    assert.deepEqual(result.tableMismatches, []);
+    assert.deepEqual(result.counts?.review_round, { legacy: 1, cairn: 1 });
+    assert.equal(result.ok, true);
+    assert.equal(result.stage, "complete");
+  } finally {
+    world.close();
+  }
+});

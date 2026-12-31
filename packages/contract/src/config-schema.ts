@@ -64,6 +64,19 @@ export const DEFAULT_CORPUS_WRITE_TIMEOUT_MILLISECONDS = 30_000;
 // The corpus publisher's own config, relative to the user's home. Deliberately not a config key: the
 // publisher's write guard decides from that file alone and must not read the Cairn config.
 export const DEFAULT_CORPUS_PUBLISHER_CONFIG_RELATIVE_PATH = ".config/aidb-corpus/config.json";
+
+const CORPUS_SECTION_SEGMENT = /^[\p{L}\p{M}\p{N}_][\p{L}\p{M}\p{N}._-]*$/u;
+export function isCorpusSectionPrefix(prefix: string): boolean {
+  return prefix.normalize("NFC").split("/").every((part) => CORPUS_SECTION_SEGMENT.test(part) && !part.endsWith("."));
+}
+const sectionPrefix = zod.string().refine(isCorpusSectionPrefix);
+export const APP_SETTINGS_SCHEMAS = {
+  maxBodyBytes: 256 * 1024,
+  section: zod.strictObject({ name: zod.string().min(1), allowedPrefixes: zod.array(sectionPrefix),
+    includedPaths: zod.array(sectionPrefix.refine(path => path.endsWith(".md"))).default([]), excludedPrefixes: zod.array(sectionPrefix).default([]),
+  }).refine(section => section.allowedPrefixes.length + section.includedPaths.length > 0),
+  key: zod.strictObject({ label: zod.string().trim().min(1), expiresAt: zod.iso.datetime().optional() }),
+};
 export const DEFAULT_CONNECTOR_UPLINK_MAX_OUTSTANDING_ACTIONS = 64;
 export const DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_INTERVAL_MILLISECONDS = 25_000;
 export const DEFAULT_CONNECTOR_UPLINK_KEEPALIVE_TIMEOUT_MILLISECONDS = 10_000;
@@ -521,6 +534,7 @@ export const configSchemaForHome = (home?: string) => zod
           // Blank operator config must reach the sidecar's health check.
           operatorEmail: zod.union([operatorEmailSchema, zod.string().trim().length(0).transform(() => undefined)]).optional(),
         }).optional(),
+        appAccess: accessVerifierConfigSchema,
         fleet: fleetRegistrySchema,
         fleetDefaults: fleetDefaultsSchema,
         githubActions: zod.object({
@@ -601,7 +615,10 @@ export const configSchemaForHome = (home?: string) => zod
             departedSessionGraceMilliseconds: DEFAULT_TRANSCRIPT_DEPARTED_SESSION_GRACE_MILLISECONDS,
           }),
       })
-      .strict(),
+      .strict()
+      .refine(({ access, appAccess, hostMode }) => appAccess === undefined ||
+        (hostMode !== "local" && access !== undefined && access.audienceTag !== appAccess.audienceTag),
+      { path: ["appAccess"], message: "App Access requires a separate audience on an Access host" }),
     daemon: zod
       .object({
         baseUrl: zod.string().url(),
@@ -954,6 +971,7 @@ export const configSchemaForHome = (home?: string) => zod
     corpus: zod
       .object({
         authoringRoot: zod.string().trim().min(1).optional(),
+        protectedPrefixes: zod.array(zod.string().refine(isCorpusSectionPrefix, "Use a relative POSIX corpus prefix")).optional(),
         databasePath: zod.string().trim().min(1).optional(),
         freshnessWindowMilliseconds: timerDelayMillisecondsSchema.default(
           DEFAULT_CORPUS_FRESHNESS_WINDOW_MILLISECONDS,
@@ -1227,6 +1245,8 @@ export const identityBearingConfigPaths = [
   "sidecar.access.teamDomain",
   "sidecar.access.audienceTag",
   "sidecar.access.operatorEmail",
+  "sidecar.appAccess.teamDomain",
+  "sidecar.appAccess.audienceTag",
   "sidecar.fleet.machines",
   "sidecar.fleetDefaults.path",
   "sidecar.githubActions.repository",

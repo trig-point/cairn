@@ -238,6 +238,26 @@ void test("Stops shows cached advice and rejects a digest from earlier decision 
   assert.equal((await machine.look("CAI-1")).holds.length, 1);
 });
 
+void test("merge decision lifts retain separate evidence and reject a stale repeat", async context => {
+  const first = { kind: "design-decision", decisionId: "first", line: "Pull request line", evidenceHash: "first-proof",
+    decisionWords: "Use the relay", decisionDate: "2026-12-29", missing: "Against decision", owner: "pull-request-agent" } as const;
+  const second = { ...first, decisionId: "second" };
+  const unread = { kind: "design-decision-not-read", missing: "Unread decisions", cause: "Unread decisions", owner: "orchestrator" } as const;
+  const pull: PullWorld = { commit: "a".repeat(40), branch: "main", reasons: [first, second, unread] };
+  const machine = await host(context, { reasons: {}, pulls: { "trig-point/cairn#7": pull } });
+  const shown = await machine.lookPull("trig-point/cairn", 7);
+  assert.equal(shown.holds.length, 2);
+  assert.ok(shown.holds.every(({ liftable }) => liftable));
+  assert.deepEqual(shown.unread, [unread.cause]);
+  const lift = { subject: shown.subject, digest: shown.digest, why: "verified" };
+  const posted = await machine.send(LIFT_STOP_API_PATH, lift);
+  assert.equal(posted.status, 200);
+  assert.deepEqual((await machine.send(LIFT_STOP_API_PATH, lift)).body, posted.body);
+  assert.deepEqual((await machine.lookPull("trig-point/cairn", 7)).unread, [unread.cause]);
+  pull.reasons = [{ ...first, evidenceHash: "new-proof" }, second, unread];
+  assert.equal((await machine.send(LIFT_STOP_API_PATH, lift)).status, 409);
+});
+
 void test("a lane's credential, the host's token, an ended session and another page are refused for both writes", async (context) => {
   const machine = await host(context, { reasons: { "CAI-1": [A] } });
   assert.equal((await machine.lift("CAI-1")).status, 200);

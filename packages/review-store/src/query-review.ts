@@ -1,3 +1,4 @@
+import { aidbReviewFields } from "./aidb-review-publication.ts";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { AmbiguousRepoError, resolveRepoSpellings, storedRepoCounts } from "./repo-key.ts";
 import { readRepoLinks } from "./repository-links.ts";
@@ -206,8 +207,10 @@ function projectRound(database: DatabaseSync, history: HistoryRead, round: Round
   });
   const findingsBySeat = Map.groupBy(findings, (member) => member.seatId);
   const payload = JSON.parse(round.payload_json) as {
+    runs?: { machine: string; runId: string }[];
     census?: { seatId: string; outcome: Record<string, unknown> }[]; roundVerdict?: unknown;
   };
+  const aidb = aidbReviewFields(database, round, payload);
   const outcomes = new Map(payload.census?.map(({ seatId, outcome }) => [seatId, outcome]));
   const observedJudgeState = judgeState(database, judge, now, lease);
   const adjudicated = roundVerdict(payload);
@@ -217,6 +220,7 @@ function projectRound(database: DatabaseSync, history: HistoryRead, round: Round
     repo: round.repo,
     targetRef: round.target_ref,
     ...(round.version === null ? {} : { version: Number(round.version) }),
+    ...aidb,
     ...(round.selected_seat_ids_json === null ? {} : { selectedSeatIds: JSON.parse(round.selected_seat_ids_json) as string[] }),
     ...(round.expected_seats === null ? {} : { expectedSeats: Number(round.expected_seats) }),
     ...(round.supersedes_round_key === null ? {} : { supersedesRoundKey: round.supersedes_round_key }),

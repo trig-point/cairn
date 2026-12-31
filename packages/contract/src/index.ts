@@ -257,7 +257,7 @@ export {
   PULL_REQUEST_GITHUB_LIMIT_TEXT,
   PULL_REQUEST_POINTS_BUDGET_TEXT,
   PULL_REQUEST_READ_CHANGED,
-  PULL_REQUEST_READ_DEADLINE_MS,
+  PULL_REQUEST_READ_DEADLINE_MS, PULL_REQUEST_MERGE_CHECK_DEADLINE_MS,
   PULL_REQUEST_READ_NOTICE,
   PULL_REQUEST_READ_UNREACHABLE,
   PULL_REQUEST_REPOSITORY_NOT_CONNECTED,
@@ -298,7 +298,7 @@ export {
   GITHUB_PULL_REQUEST_PATH, githubRepositoryNameSchema, githubPullRequestRequestSchema, githubPullRequestResponseSchema, githubPullRequestSchema, requestGitHubPullRequest,
   type GitHubLookupRefusal, type GitHubPullRequest, type GitHubPullRequestRequest, type GitHubPullRequestResponse,
   GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS,
-  githubMergeShaSchema, mergeCheckAnswerSchema, mergeCheckJudgmentSchema, type MergeCheckAnswer,
+  githubMergeShaSchema, mergeCheckAnswerSchema, mergeCheckJudgmentSchema, pullTitleBodyDigest, type MergeCheckAnswer,
 } from "./github-pull-request.ts";
 export {
   GITHUB_COMMIT_PATH, githubCommitRequestSchema, githubCommitResponseSchema, githubCommitSchema, requestGitHubCommit,

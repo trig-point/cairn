@@ -79,9 +79,11 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 - [x] 9.6 CAI-7997: shared seat-login and approach-seat runner in `@cairn/connector` for repair and compliance (split from 9.2 to stay under the 600-line ceiling)
 - [x] 9.7 CAI-7998: two-model design-decision compliance reader, disposable readings cache, background pre-read, and 25-ticket benchmark (split from 9.2)
 - [x] 9.8 CAI-7999: local operator lift proof for Stops, non-blocking readings projection, and nobody-builds design-decision notices (split from 9.2)
-- [ ] 9.2 CAI-7646: a ticket that goes against a design decision can't start until the operator has answered, from the first day. Before it goes live it catches the Muse case of Dec 27 and lets twenty other tickets pass. The director hears when nobody builds a decision any more. Depends on 6.1 and waits for CAI-7584
+- [x] 9.2 CAI-7646: a ticket that goes against a design decision can't start until the operator has answered, from the first day. Before it goes live it catches the Muse case of Dec 27 and lets twenty other tickets pass. The director hears when nobody builds a decision any more. Depends on 6.1 and waits for CAI-7584
 - [x] 9.3 CAI-7647: agent-config's rule: an agent writes a design decision down when it hears it, and going another way is a question to the operator
-- [ ] 9.4 CAI-7648: the same before a merge, in Cairn's merge command and in the ledger's check
+- [ ] 9.9 CAI-8056: merge-time design-decision contract, unified pull-reader and may-merge seam, operator lifts under stops off, and CLI day-one refusal UX (PR 1 of 3 split from 9.4)
+- [ ] 9.4 CAI-7648: PR design-decision compliance reader, SHA-pinned diff filter, readings cache, live activation across merge-check/Stops/open-pulls, 11-PR benchmark, and throwaway-repo proof (PR 2 of 3)
+- [ ] 9.10 CAI-8057: durable host-verified merged-commit follows proofs store (HOST_STATE kept) and DesignDecisionView built status (PR 3 of 3 split from 9.4)
 
 ## 10. The operator's words need a receipt
 
@@ -102,9 +104,13 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
 
 ## 12. Inconclusive state, sealed verification packets, and universal adapters
 
-- [ ] 12.1 CAI-8006: first-class inconclusive ledger state requiring operator intervention whenever proof drops below threshold or relies only on inference, explicit scope and assumptions record on every verdict, and sealed self-contained verification packets per ledger step (update OpenSpec, run approach check, and split under the 600-line ceiling before building)
-- [ ] 12.2 CAI-8008: strict language-agnostic universal adapter and driver contracts across stacks with zero Harborwall-only assumptions in the core ledger schema (update OpenSpec, run approach check, and split under the 600-line ceiling before building)
-- [ ] 12.3 CAI-8045, SPIKE (no PR): audit every mandatory agent and orchestrator duty across agent-config skills, rules, and Cairn workflows for already-receipted vs honor-system gaps and publish an AIDB report with follow-up keel tasks
+- [ ] 12.6a CAI-8064: canonical v1 verification payload in `@cairn/readiness` (extending the v1 readiness evidence envelope) and append-only verification-packets SQLite host store (`HOST_STATE` `after: "kept"`, `UPDATE`/`DELETE` abort triggers, logical idempotency, read-path tamper verification)
+- [ ] 12.6b CAI-8065: carry credited `(machine, runId)`, coverage, carried-forward review subject, and optional `CAI-8052` `aidbReview` digest through `mergeReviewsReply` and wire live host packet producers for `review_round`, `test_step`, `risk_check`, `repair_check`, and `design_decision_check` ahead of v5 cutover
+- [ ] 12.1a CAI-8066: preserve full GitHub check conclusions, widen `MayMergeAnswer` to 3-state (`inconclusive`) with mandatory `VerdictScope` and `PacketSummary[]`, bump `evaluateMayMerge()` to v5 with pre-lift proof-gap classification and `due()`/`keptAnswer` invalidation, and keep CLI/web/GitHub (`CAI-7523` -> `failure`) fail-closed
+- [ ] 12.1 CAI-8006: SHA-pinned three-dot `weakening-diff.ts` detector, distinct verified `ACKNOWLEDGE_INCONCLUSIVE` operator person check (barring storage/tamper bypass and retaining `scope.notProven`), and rich CLI/web scope and inconclusive rendering
+- [ ] 12.2a CAI-8067: base-tip `.cairn/workflow.json` (`version: 1`) strict schema, bounded redirect-safe artifact fetch, host-assigned provenance-verified ingestion, and `cairn-adapter/v1` universal driver
+- [ ] 12.2 CAI-8008: full bucket-reconciled CTRF normalizer (real tool-generated fixture + 6-stack normalization tests) and `evaluateMayMerge()` adapter gate wiring
+- [x] 12.3 CAI-8045, SPIKE (no PR): audit every mandatory agent and orchestrator duty across agent-config skills, rules, and Cairn workflows for already-receipted vs honor-system gaps and publish an AIDB report with follow-up keel tasks
 - [ ] 12.4 CAI-8046: emit host-recorded repo-recon receipts pinned to the base commit for approach panels and verify them in Readiness Ledger (split under the 600-line ceiling after approach check)
 - [ ] 12.5 CAI-8047: verify research-fanout build-vs-buy runId receipts or an explicit internal-wiring-only exemption on approach panels in Readiness Ledger (approach check before building)
 
@@ -145,7 +151,7 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "4.9", "ticket": "CAI-7896", "noPr": null, "dependsOn": ["2.4"], "complexity": "standard", "gate": "none" },
     { "task": "5.1", "ticket": "CAI-7503", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "5.2", "ticket": "CAI-7523", "noPr": null, "dependsOn": ["4.1", "4.7", "5.6"], "complexity": "judgment", "gate": "none" },
-    { "task": "5.4", "ticket": "CAI-7531", "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.5", "4.6", "5.2", "6.4", "7.2", "9.2", "9.4"], "complexity": "judgment", "gate": "none", "waitsFor": "200 watched merges in a row, at most two wrong stops, every planted mistake caught, the operator's yes, no admin login on lane machines (CAI-4804), and the workflow button passed its trial (CAI-7574)" },
+    { "task": "5.4", "ticket": "CAI-7531", "noPr": "OPS", "dependsOn": ["4.2", "4.3", "4.5", "4.6", "5.2", "6.4", "7.2", "9.2", "9.4", "9.10"], "complexity": "judgment", "gate": "none", "waitsFor": "200 watched merges in a row, at most two wrong stops, every planted mistake caught, the operator's yes, no admin login on lane machines (CAI-4804), and the workflow button passed its trial (CAI-7574)" },
     { "task": "5.5", "ticket": "CAI-7536", "noPr": null, "dependsOn": ["5.1"], "complexity": "judgment", "gate": "none" },
     { "task": "5.6", "ticket": "CAI-7578", "noPr": "OPS", "dependsOn": ["5.5"], "complexity": "standard", "gate": "none" },
     { "task": "6.1", "ticket": "CAI-7519", "noPr": null, "dependsOn": ["3.5"], "complexity": "judgment", "gate": "none" },
@@ -168,7 +174,9 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "9.8", "ticket": "CAI-7999", "noPr": null, "dependsOn": ["9.7", "6.1"], "complexity": "judgment", "gate": "none" },
     { "task": "9.2", "ticket": "CAI-7646", "noPr": null, "dependsOn": ["3.5", "9.8"], "complexity": "judgment", "gate": "none" },
     { "task": "9.3", "ticket": "CAI-7647", "noPr": null, "dependsOn": [], "complexity": "standard", "gate": "none" },
-    { "task": "9.4", "ticket": "CAI-7648", "noPr": null, "dependsOn": ["4.1", "4.4", "9.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.9", "ticket": "CAI-8056", "noPr": null, "dependsOn": ["4.1", "4.4", "9.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.4", "ticket": "CAI-7648", "noPr": null, "dependsOn": ["9.9"], "complexity": "judgment", "gate": "none" },
+    { "task": "9.10", "ticket": "CAI-8057", "noPr": null, "dependsOn": ["9.4"], "complexity": "judgment", "gate": "none" },
     { "task": "9.5", "ticket": "CAI-7674", "noPr": null, "dependsOn": ["9.1"], "complexity": "judgment", "gate": "none" },
     { "task": "10.1", "ticket": "CAI-7675", "noPr": null, "dependsOn": ["9.1", "10.6"], "complexity": "judgment", "gate": "none" },
     { "task": "10.6", "ticket": "CAI-7682", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
@@ -181,8 +189,12 @@ Each task is one Linear ticket in the project "Readiness ledger" and lands in on
     { "task": "11.1", "ticket": "CAI-7704", "noPr": null, "dependsOn": [], "complexity": "judgment", "gate": "none" },
     { "task": "11.2", "ticket": "CAI-7705", "noPr": null, "dependsOn": ["11.1"], "complexity": "standard", "gate": "none" },
     { "task": "11.3", "ticket": "CAI-7688", "noPr": null, "dependsOn": ["1.1", "11.1"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.1", "ticket": "CAI-8006", "noPr": null, "dependsOn": ["4.4", "9.2"], "complexity": "judgment", "gate": "none" },
-    { "task": "12.2", "ticket": "CAI-8008", "noPr": null, "dependsOn": ["12.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.6a", "ticket": "CAI-8064", "noPr": null, "dependsOn": ["4.4", "9.2"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.6b", "ticket": "CAI-8065", "noPr": null, "dependsOn": ["12.6a", "9.4"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.1a", "ticket": "CAI-8066", "noPr": null, "dependsOn": ["12.6b"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.1", "ticket": "CAI-8006", "noPr": null, "dependsOn": ["12.1a"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.2a", "ticket": "CAI-8067", "noPr": null, "dependsOn": ["12.1"], "complexity": "judgment", "gate": "none" },
+    { "task": "12.2", "ticket": "CAI-8008", "noPr": null, "dependsOn": ["12.2a"], "complexity": "judgment", "gate": "none" },
     { "task": "12.3", "ticket": "CAI-8045", "noPr": "SPIKE", "dependsOn": [], "complexity": "standard", "gate": "none" },
     { "task": "12.4", "ticket": "CAI-8046", "noPr": null, "dependsOn": ["12.1", "12.3"], "complexity": "judgment", "gate": "none" },
     { "task": "12.5", "ticket": "CAI-8047", "noPr": null, "dependsOn": ["12.1", "12.3"], "complexity": "judgment", "gate": "none" }

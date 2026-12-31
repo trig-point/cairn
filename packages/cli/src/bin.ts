@@ -24,6 +24,10 @@ if (isEntryPoint) {
     const { checkCodexGateway } = await import("@cairn/connector/codex-gateway-check");
     process.exitCode = await checkCodexGateway(process.argv[3]);
   }
+  else if (command === "agent" && process.argv[3] === "inbox") {
+    const { runPlaneJsonCommand } = await import("./plane-json-command.ts");
+    await runPlaneJsonCommand("agent inbox", process.argv.slice(4));
+  }
   else if (command === "director" || command === "ruling") {
     const { runPlaneJsonCommand } = await import("./plane-json-command.ts");
     await runPlaneJsonCommand(command, process.argv.slice(3));

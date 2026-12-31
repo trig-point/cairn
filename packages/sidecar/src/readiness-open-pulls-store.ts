@@ -165,6 +165,7 @@ export class ReadinessOpenPullsStore {
   #database: DatabaseSync | undefined;
   #closed = false;
   #lastGeneration = 0;
+  #decisionVersion: string | undefined;
 
   public constructor(options: ReadinessOpenPullsStoreOptions) {
     this.#options = options;
@@ -249,6 +250,15 @@ export class ReadinessOpenPullsStore {
 
   public invalidate(repository: string, number: number): WriteOutcome {
     return this.#write((database) => { database.prepare(INVALIDATE).run(repository, number); });
+  }
+
+  public observeDecisions(hash: string): WriteOutcome {
+    const version = JSON.stringify([MAY_MERGE_RULE_VERSION, hash]);
+    if (version === this.#decisionVersion) return "saved";
+    const outcome = this.#write(database => database.exec(`UPDATE ${MERGE_READINESS_ANSWERS_TABLE}
+      SET generation = generation + 1, answer = NULL, retry_at = 0, failures = 0`));
+    if (outcome === "saved") this.#decisionVersion = version;
+    return outcome;
   }
 
   public due(repository: string, number: number, now: number): boolean {

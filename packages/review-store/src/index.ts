@@ -2,6 +2,7 @@ export { checkReviewHistory, createReviewHistory } from "./create.ts";
 export { ReviewHistoryError, resolveReviewStorePath } from "./history-path.ts";
 export type { JudgeHistoryOptions, ReviewHistoryOptions } from "./history-path.ts";
 export { REVIEW_HISTORY_CHANGED_FROM } from "./schema.ts";
+export { REVIEW_SERVICE_VERSION } from "./version.ts";
 export { openReviewHistory, readJudgePreflight, readScorecardSnapshot } from "./history.ts";
 export type { HistoryKey, HistoryKeyPrefix, HistoryRead, HistoryRound, HistoryRow, HistoryTable, ReviewHistory, RoundKey } from "./types.ts";
 export { openReviewRoundWriter, provisionReviewReceipts, warmColdReviewHistory } from "./writer.ts";
@@ -21,3 +22,4 @@ export type {
   LegacyHistory, LegacyReconciliation, LegacyReconciliationCounts, LiveScorecard, LiveSeatScorecard, ReconciledScorecard,
   ReconciledSeatScorecard, ReviewScorecard, ScorecardFilters, ScorecardFindingCounts, ScorecardRound, ScorecardRoundSeat,
   SeatOverlap, SeatOverlapIdentityBasis, SeatOverlapPair } from "./scorecard-types.ts";
+export type { AidbReviewPublication } from "./types.ts";
