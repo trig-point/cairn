@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { REVIEW_CALIBRATION_RECOVERY_PREFIX, REVIEW_CALIBRATION_RESULTS_DIRECTORY } from "@cairn/contract/host-state-list";
 import { provisionReviewAdmission, ReviewAdmission, reviewBootIdentity } from "@cairn/critic-harness";
 import { calibrationNow } from "../src/review-panel/calibration-host.ts";
 import { loadCalibrationPlan } from "../src/review-panel/calibration-plan.ts";
@@ -28,15 +30,37 @@ async function calibrationFixture(context: TestContext) {
   writeFileSync(join(repo, "prompt.txt"), "Check the change.");
   writeFileSync(file, JSON.stringify({
     approval: "fixture", node: "fixture", repo, promptFile: "prompt.txt", head: "a".repeat(40), base: "b".repeat(40),
-    baseRemote: "origin", targetBranch: "main", include: ["sonnet"], toolCapability: "degraded", billing: "work",
+    baseRemote: "origin", targetBranch: "main", include: ["sonnet"], billing: "work",
     panels: [1, 2], soloRuns: 1, timeoutMs: 1_000, durationMs: 20_000, spacingMs: 0, recoveryMs: 1,
     minLoad: 0, maxLoad: 3, minFreeBytes: 500, maxSwapBytes: 1, maxMemoryPressure: 5,
   }));
   const open = () => ReviewAdmission.open(directory, { boot: reviewBootIdentity(), now: calibrationNow, wall: Date.now,
     inspect: () => "fixture", observeLaunches: () => ({ complete: true, live: [],
       baseline: { identities: new Set<string>(), groups: new Set<number>() } }) });
-  return { directory, plan: loadCalibrationPlan(file), open };
+  return { directory, file, plan: loadCalibrationPlan(file), open };
 }
+
+void test("resumes a saved calibration step whose plan includes the retired tool capability", posix, async context => {
+  const { directory, file, open } = await calibrationFixture(context);
+  const legacyPlan = { toolCapability: "degraded", ...(JSON.parse(readFileSync(file, "utf8")) as object) };
+  writeFileSync(file, JSON.stringify(legacyPlan));
+  const loaded = loadCalibrationPlan(file);
+  const fingerprint = createHash("sha256").update(JSON.stringify(
+    ["review-calibration-v1", legacyPlan, loaded.prompt, loaded.panel.identity],
+  )).digest("hex");
+  const previous = "12345678-1234-1234-1234-123456789abc";
+  const prior = join(directory, REVIEW_CALIBRATION_RESULTS_DIRECTORY, previous);
+  mkdirSync(prior, { recursive: true, mode: 0o700 });
+  writeFileSync(join(prior, "result.json"), JSON.stringify({
+    step: previous, fingerprint, node: "fixture", passed: true, level: 0, soloP99Ms: { sonnet: 10 },
+  }), { mode: 0o600 });
+  writeFileSync(join(directory, `${REVIEW_CALIBRATION_RECOVERY_PREFIX}${previous}.json`), JSON.stringify({ step: previous }), { mode: 0o600 });
+  const result = await runCalibrationStep(loaded, directory, previous, context.signal, {
+    open, host: () => Promise.resolve(host), launch: (_input, run) => Promise.resolve({ run, code: 2 }),
+  });
+  assert.equal(result.level, 1);
+  assert.equal(result.solo, previous);
+});
 
 void test("recovers regular admission after a monitor error and verified drain", posix, async context => {
   const { directory, plan, open } = await calibrationFixture(context);

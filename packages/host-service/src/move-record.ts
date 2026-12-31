@@ -1,8 +1,9 @@
+import { confirmConfigFileSurvives, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { ConfigEnvironment } from "@cairn/contract/config";
-import { followRecord, isSameMove, readRecordEntries, RecordMisfit, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
+import { followRecord, isSameMove, readRecordEntries, RecordMisfit, resolveHostRecordPaths, saveRecordCopy, withOutcome, type HostRecordEntry, type MoveReference, type OpenMove } from "@cairn/contract/host-record";
 import { aheadIn, canStillStartASide, journalMatchesMove, MachineAhead, OPERATOR_GO_BACK_REASON, programRunProgress, readProgramRun, ROLE_MOVE_RUN, roleMoveStarted, saveProgramRun, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
 import { continueProgramRun, whileShowingAlive, type ProgramRunOptions, type ProgramRunResult, type ProgramStep } from "./program-run.ts";
-import { readRunningInstall, withMoveRestartLocks } from "./running-install.ts";
+import { readRunningInstall, withMoveInstallLocks, withMoveRestartLocks } from "./running-install.ts";
 
 export type { MoveReference } from "@cairn/contract/host-record";
 export type MoveEntry = OpenMove & Required<Pick<OpenMove, "number" | "at">>;
@@ -27,13 +28,32 @@ export type RecordCopy = Readonly<{
   deferHostOutcome?: true;
 }>;
 
+type HostRecordCopy = RecordCopy & Readonly<{ confirmDurable(): Promise<void> }>;
+
 /** The copy on the machine the program runs on. */
-export const localRecordCopy = (machine: string, environment: ConfigEnvironment): RecordCopy =>
-  ({ machine, read: () => readRecordEntries(environment), save: (target, move) => saveRecordCopy(target, move, environment),
-    installing: () => readRunningInstall(environment), withRestartLocks: start => withMoveRestartLocks(environment, start) });
+export function localRecordCopy(machine: string, environment: ConfigEnvironment, operations?: ConfigWriteOperations): HostRecordCopy {
+  return {
+    machine,
+    read: () => readRecordEntries(environment),
+    confirmDurable: () => confirmConfigFileSurvives(resolveHostRecordPaths(environment).recordPath, operations),
+    save: (target, move) => withMoveRecordSave(target, move, environment, () => saveRecordCopy(target, move, environment, operations)),
+    installing: () => readRunningInstall(environment),
+    withRestartLocks: start => withMoveRestartLocks(environment, start),
+  };
+}
+
+/** The move run lock is already held. Gateway commands must finish before their local copy opens. */
+export function withMoveRecordSave<Result>(target: Entries, move: MoveReference, environment: ConfigEnvironment, save: () => Promise<Result>): Promise<Result> {
+  const own = findMove(target, move);
+  if (own?.role !== "gateways" || own.outcome !== "open") return save();
+  return withMoveInstallLocks(environment, "opening the gateway move", async () => {
+    if (target.some(entry => entry !== own && isRunning(entry))) throw new Error("The host sent another running move.");
+    return save();
+  });
+}
 
 /** `host` keeps the record that decides; in a move of the host it is the old machine. */
-export type RecordCopies = Readonly<{ host: RecordCopy; old: RecordCopy; new: RecordCopy }>;
+export type RecordCopies = Readonly<{ host: HostRecordCopy; old: RecordCopy; new: RecordCopy }>;
 
 export type RoleMoveParts = Readonly<{
   copies: RecordCopies;
@@ -183,7 +203,7 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
     },
   };
 
-  /** An install takes its lock and then reads the record; the move writes "open" and then looks again. One of them sees the other. */
+  /** Recheck for installs after all copies have opened. */
   const nothingInstalls = (name: string, asked: readonly RecordCopy[]): ProgramStep => repeatable(name, () => requireNoInstall(asked));
 
   return [
@@ -217,7 +237,14 @@ export function roleMoveSteps(parts: RoleMoveParts, control?: RoleMoveControl): 
       name: "started",
       async isDone() {
         const own = findMove(await ask(host, host.read), reference);
-        if (own?.outcome === "started" || own?.outcome === "done") return true;
+        if (own?.outcome === "started" || own?.outcome === "done") {
+          await ask(host, host.confirmDurable);
+          const confirmed = findMove(await ask(host, host.read), reference);
+          if (confirmed === undefined || !isSameMove(own, confirmed) || confirmed.outcome !== own.outcome) {
+            throw new Error("The host record changed during confirmation.");
+          }
+          return true;
+        }
         if (await control?.decision() === "go-back") return false;
         // Asked here and not in "run": an error here makes the move wait, one in "run" would turn it back.
         await askAll(parts, await target("open"));

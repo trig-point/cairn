@@ -14,7 +14,7 @@ import { MOVE_END_REASON_MAX_LENGTH, saveRecordCopy, type HostRecordEntry } from
 import { buildMemberInstallConfig } from "@cairn/contract/install-config";
 import { MOVE_PROGRAM_REPORT_PARAMETER, openProgramRun, type ProgramRun } from "@cairn/contract/program-run";
 import { WebSocketServer } from "ws";
-import { MachineNotReached, roleMoveSteps } from "../src/move-record.ts";
+import { MachineNotReached, localRecordCopy, roleMoveSteps } from "../src/move-record.ts";
 import { askReceiverKey, deliverHostMoveEnd, exchangeMoveRecord, remoteRecordCopy, sendMoveProgramReport } from "../src/move-record-remote.ts";
 import { HOST_SERVICE_TEST_HANG_CEILING_MS } from "./support/hang-ceiling.mts";
 
@@ -156,7 +156,7 @@ void test("rollback can restart a remote old side after its install check", asyn
   const made = await program(context, question => ({ ...answer(question, []), installing: { running: null } }));
   let restarted = false;
   const step = roleMoveSteps({
-    copies: { host: made.copy, old: made.copy, new: made.copy }, reference: ENTRY, entry: () => Promise.resolve(ENTRY),
+    copies: { host: localRecordCopy("host", made.environment), old: made.copy, new: made.copy }, reference: ENTRY, entry: () => Promise.resolve(ENTRY),
     prepare: [], move: [], start: [], isOldRunning: () => Promise.resolve(false), isOldGivenUp: () => Promise.resolve(false),
     startOldAgain: () => { restarted = true; return Promise.resolve(); }, forgetPlan: () => Promise.resolve(), report: () => undefined,
   }).find(({ name }) => name === "start-old-again");

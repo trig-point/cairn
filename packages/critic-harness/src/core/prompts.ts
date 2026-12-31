@@ -33,14 +33,10 @@ export async function readFocus(stdin: Readable & { isTTY?: boolean }): Promise<
 }
 
 function toolGuideFor(toolNames: readonly string[]): string {
-  const hasSemantic = toolNames.includes("semantic_search");
   const hasCairn = toolNames.includes("cairn_search");
   return [
     hasCairn
       ? "- cairn_search(query) / cairn_get(path): the project's KNOWLEDGE BASE \u2014 intent, conventions/ADRs, prior postmortems. search for snippets, get for a full doc. Use to learn WHY a change exists and whether a bug recurred before. (These are AIDB docs, not repo files \u2014 don't read_file them.)"
-      : "",
-    hasSemantic
-      ? "- semantic_search(query): find code by MEANING ('where is X handled') \u2014 best first step for code discovery."
       : "",
     "- grep(pattern[,path]): exact string/identifier search.",
     "- read_file(path): the FULL file \u2014 a LAST resort when you genuinely need all of it.",
@@ -76,7 +72,6 @@ export function buildPrompts(input: PromptInput): CriticPrompts {
     };
   }
   const toolNames = input.tools.map((tool) => tool.function.name);
-  const hasSemantic = toolNames.includes("semantic_search");
   const hasCairn = toolNames.includes("cairn_search");
   const toolGuide = toolGuideFor(toolNames);
 
@@ -86,7 +81,7 @@ TOOLS (use the cheapest that answers the question \u2014 minimize tokens):
 ${toolGuide}
 
 METHOD:
-${hasCairn ? "0. UNDERSTAND INTENT \u2014 cairn_search the change's topic for the project's conventions, design decisions, and any prior postmortem on this area before judging.\n" : ""}1. DISCOVER what the change touches \u2014 ${hasSemantic ? "semantic_search and/or " : ""}grep the changed symbols and the code around them.
+${hasCairn ? "0. UNDERSTAND INTENT \u2014 cairn_search the change's topic for the project's conventions, design decisions, and any prior postmortem on this area before judging.\n" : ""}1. DISCOVER what the change touches \u2014 grep the changed symbols and the code around them.
 2. NAVIGATE precisely \u2014 Read a full file only when you truly need it.
 3. VERIFY each concern against the ACTUAL code before reporting it. If context elsewhere disproves it, DROP it.
 4. Report ONLY real correctness, security, logic, or convention bugs \u2014 each with file:line and a concrete fix. Skip pure style nits. If nothing real, say so plainly.

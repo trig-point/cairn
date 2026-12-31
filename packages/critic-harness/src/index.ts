@@ -20,7 +20,6 @@ export { createCredentialDirectory, credentialOwnerRoot, writeOwnerCredential } 
 export { credentialEndpoint, currentCredentialBoot, privateCredentialDirectory, verifyCredentialAncestors, verifyPrivateAccess } from "./seat-credential.ts";
 export type { ReviewSetUpVariable } from "./seat-credential.ts";
 export type { ReviewSeatTools, UnavailableSeatTool } from "./seat-tools.ts";
-export type { ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 export { readReviewCredentials, recordReviewCredentials } from "./review-credentials.ts";
 export { findPatchRefusal, launchSignedInReviewSeat, removeEndedSeatScratch, reviewSeatScratchRoot, REVIEW_SEAT_SCRATCH_PREFIX, separateSeatRoots, signedInReviewSeatPins } from "./seat-signed-in.ts";
 export type { SignedInReviewSeatInput } from "./seat-signed-in.ts";

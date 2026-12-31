@@ -48,9 +48,13 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     await node(page, "sidecar-web-server").click();
     await page.waitForURL((url) => url.searchParams.get("box") === "sidecar-web-server");
     await details.getByRole("heading", { level: 2, name: "Web server" }).waitFor();
-    for (const text of ["503 if unready or Access lacks an operator email", "WebAuthn verifies new browser sign-ins on single-computer local installs", "The operator authorizes starts"]) {
+    for (const text of ["503 if unready or Access lacks an operator email", "WebAuthn verifies new browser sign-ins on single-computer local installs",
+      "The operator authorizes starts", "App routes on the main port need dedicated Access and a scoped bearer key.",
+      "The optional app-only HTTPS port needs only the scoped key."]) {
       assert.ok((await details.textContent())?.includes(text), text);
     }
+    const codeLinks = await details.getByRole("region", { name: "Code" }).getByRole("link").evaluateAll(links => links.map(link => link.getAttribute("href")));
+    assert.ok(codeLinks.some(href => href?.includes("/packages/sidecar/src/app-surface/app-listener.ts")));
     await details.getByRole("tab", { name: "Connections" }).click();
     const outLinks = await details.getByRole("region", { name: "Out" }).getByRole("link").evaluateAll((links) => links.map((link) => link.getAttribute("href")));
     const onMain = (path: string) => `${GITHUB_WEB_ORIGIN}/${CAIRN_SOURCE_REPOSITORY}/blob/main/${path}`;

@@ -92,7 +92,7 @@ function checkOwn(record: Fields, name: string, field: string): void {
 const pool = oneOf("dollars", "claude-cap", "codex-cap", "grok-subscription", "gateway-budget", "muse-cap");
 const dispositionFields = ["disposition", "dispositionReason", "survivingRequirements"];
 const envelopeFields = [
-  "targetBranch", "baseRef", "headSha", "treeClean", "toolCapability", "panelStatus",
+  "targetBranch", "baseRef", "headSha", "treeClean", "panelStatus",
   "billing", "expectedSeats", "selectedSeatIds", "sidecarRunDir", "sidecarErrors", "seats",
 ] satisfies readonly (keyof PanelEnvelope)[];
 
@@ -186,7 +186,8 @@ function validateEnvelope(value: unknown): Fields {
     reject("unsupported-version", `review envelope version ${describe(value.version)} is unsupported; expected version ${currentEnvelopeVersion}`,
       { field: "version", supportedVersion: currentEnvelopeVersion, receivedVersion: value.version });
   }
-  const extra = extraFields(value, ["version", ...envelopeFields, ...dispositionFields, "stopReason", "verdictSeatCount", "filesNotInPatch", "pullRequestAgent", "reviewServiceVersion"])[0];
+  // Stored reviews may still carry the retired tool capability field.
+  const extra = extraFields(value, ["version", ...envelopeFields, ...dispositionFields, "stopReason", "verdictSeatCount", "filesNotInPatch", "pullRequestAgent", "reviewServiceVersion", "toolCapability"])[0];
   if (extra !== undefined) reject("unknown-envelope-field", `review envelope contains unknown field '${extra}'`, { field: extra });
   requireFields(value, envelopeFields.slice(0, -1), "", "missing-envelope-field",
     name => `review envelope must declare '${name}' as an own property`);
@@ -197,7 +198,6 @@ function validateEnvelope(value: unknown): Fields {
     ["baseRef", nonBlank, "baseRef must be a non-empty string"],
     ["headSha", nullable(nonBlank), "headSha must be null or a non-empty string"],
     ["treeClean", nullable(boolean), "treeClean must be null or a boolean"],
-    ["toolCapability", oneOf("full", "degraded", "undetermined"), "toolCapability is not recognized"],
     ["panelStatus", oneOf("passed", "failed"), "panelStatus must be passed or failed"],
     ["expectedSeats", count, "expectedSeats must be a non-negative safe integer"],
     ["sidecarRunDir", nullable(nonBlank), "sidecarRunDir must be null or a non-empty string"],

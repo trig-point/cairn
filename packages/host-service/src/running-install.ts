@@ -37,12 +37,16 @@ export async function readRunningInstall(environment: ConfigEnvironment, platfor
 /** Holds both locks while starting the old side, after its record has stopped blocking installs. */
 export async function withMoveRestartLocks(environment: ConfigEnvironment, start: () => Promise<void>,
   platform = process.platform, isRunning: typeof isAnyTaskRunning = isAnyTaskRunning): Promise<void> {
+  await withMoveInstallLocks(environment, "restarting after a move", start, platform, isRunning);
+}
+
+export function withMoveInstallLocks<Result>(environment: ConfigEnvironment, command: string, work: () => Promise<Result>,
+  platform = process.platform, isRunning: typeof isAnyTaskRunning = isAnyTaskRunning): Promise<Result> {
   const [setup, install] = installLocks(environment);
-  const command = "restarting after a move";
   const busy = (holder: string): never => { throw new Error(`${holder} is running.`); };
-  await underLock(setup, command, busy, () => underLock(install, command, busy, async () => {
+  return underLock(setup, command, busy, () => underLock(install, command, busy, async () => {
     const running = await runningUpdate(platform, isRunning);
     if (running !== undefined) busy(running);
-    await start();
+    return work();
   }));
 }

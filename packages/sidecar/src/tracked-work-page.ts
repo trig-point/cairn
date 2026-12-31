@@ -101,6 +101,7 @@ export type PageInput = Readonly<{
   linearUpdatesPaused?: readonly string[];
   /** True when a GitHub merge reader is running; Merge state leaves Not set up once any merge read is confirmed. */
   mergeReader?: boolean;
+  hasGitHubOwner?: boolean | undefined;
   /** Lane admission headroom; a known count above 0 splits each wave too big for it into parts. Absent means unknown. */
   freeLanes?: FreeLanes;
   /** Reads the store dropped as busy, by `requestKey`; each counts as a failed latest attempt in the source statuses only. */
@@ -385,11 +386,12 @@ function pageFrame(input: PageInput): Readonly<{ frame: Omit<TrackedWorkPage, "s
   const numbers = input.directorWait === undefined ? stored : { ...stored, directorWait: input.directorWait };
   const waiting = SECTIONS_NOT_SET_UP.filter((section) => !fleetSections.includes(section) && (section !== "merge" || !mergeSetUp) && (section !== "keel" || !keelSetUp)
     && (section !== "asks" || input.asks === undefined) && (section !== "reviewRounds" || !reviewsRead(input.reviews)));
+  const sources = deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }, [...statusReads.values()]);
   return {
     frame: {
       request,
       readAt: new Date(evaluatedAt).toISOString(),
-      sources: deriveSourceStatuses(sourceEvidence(inScope, input.policyFor, input.lostAttempts), { now: evaluatedAt, staleAfterMs: { project: null, membership: null, links: null, merge: null, keel: null } }, [...statusReads.values()]),
+      sources: input.mergeReader === false || input.hasGitHubOwner === false ? { ...sources, github: { ...sources.github, lastReadAt: null } } : sources,
       tiers,
       rail: inScope.map((entry) => ({ ...railEntry(entry, input.fleet), ...readyWaitsCount(input.readyWaits?.get(entry.item.itemId)) })),
       selection: { kind: request.project === null ? "none" : "missing" },
@@ -1501,6 +1503,12 @@ function pullRequestUrl(externalId: string): string | null {
   return match === null ? null : `https://${GITHUB_HOST}/${match[1]!}/${match[2]!}/pull/${match[3]!}`;
 }
 
+function lacksLinearCredentials(read: Observation<"project" | "membership">): boolean {
+  if (!("latest" in read) || read.latest.outcome !== "failed") return false;
+  const { failure } = read.latest;
+  return failure === "credential-unreadable" || failure === "connection-unknown" || failure === "http-401";
+}
+
 /**
  * Each item's exact rows, read against its connection's schedule: a link read may wait a sweep longer than the others.
  * A stored row whose newer read was lost to a busy store counts as a failed attempt, on a copy the detail never reads.
@@ -1518,8 +1526,11 @@ function sourceEvidence(derived: readonly Derived[], policyFor: PageInput["polic
     items: derived.map(({ item, evidence }) => {
       const { staleAfterMs } = policyFor(item.projectRef.connectionId);
       const keel = keelObservation(item, evidence);
+      const project = exact(item.projectRef, evidence.project);
+      const membership = exact(item.projectRef, evidence.membership);
       return {
-        project: exact(item.projectRef, evidence.project), membership: exact(item.projectRef, evidence.membership),
+        project, membership,
+        linearCredentialsMissing: lacksLinearCredentials(project) || lacksLinearCredentials(membership),
         staleAfterMs: { project: staleAfterMs, membership: staleAfterMs, links: staleAfterMs === null ? null : LINK_SWEEP_MS + staleAfterMs, keel: staleAfterMs },
         ...keel === undefined ? {} : { keel: "latest" in keel ? counted(item.projectRef, keel) : keel },
       };

@@ -1725,6 +1725,7 @@ export const usageGetSchema = zod.object({
   "limits": zod.literal(true).optional(),
   "resetNews": zod.literal(true).optional(),
   "museResetNews": zod.literal(true).optional(),
+  "museUsage": zod.literal(true).optional(),
 }).strip();
 export const usageSnapshotSchema = zod.object({
   "type": zod.literal("usage.snapshot"),
@@ -2691,6 +2692,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "build": zod.string().min(1).optional(),
       "update": zod.string().min(1).optional(),
       "disk": zod.string().min(1),
+      "webAddress": zod.boolean().optional(),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("error"),

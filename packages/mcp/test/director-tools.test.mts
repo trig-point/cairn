@@ -330,6 +330,18 @@ void test("an internal host error reading lifted stops says the host did not ans
 		{text: "[no-answer] The host did not answer the request.", isError: true});
 });
 
+void test("machines_read returns a bare JSON array with the host's webAddress", async context => {
+	const machines = [
+		{name: "member", connected: true, disk: "Not read"},
+		{name: "host", connected: true, disk: "Not read", webAddress: false},
+	];
+	const sidecar = await host(context, () => result({kind: "machines", machines}));
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "machines_read", arguments: {}});
+	assert.equal(answer.isError, false);
+	assert.deepEqual(JSON.parse(answer.text), machines);
+});
+
 void test("a machines or paid-key read that fails says nothing about a change", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const lost = await host(context, () => ({}), {closeOnRequest: 1011});
@@ -420,14 +432,15 @@ void test("the usage read sends no pane ID and returns the summary, then the sna
 	assert.match(answer.text, /Codex reset announced · WhenAIReset not read · Data from SI Resets: https:\/\/si-resets.com\//u);
 	assert.deepEqual(JSON.parse(lines.at(-1)!), snapshot);
 	const request = sidecar.connections[0]?.frames.at(-1);
-	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true, resetNews: true});
+	assert.partialDeepStrictEqual(request, {type: "usage.get", version: PROVIDER_USAGE_VERSION, limits: true, museUsage: true, resetNews: true});
 	assert.equal(Object.hasOwn(request!, "paneId"), false);
 });
 
 void test("account_usage_read waits on one connection while Gemini limits are being read, retries connecting, and returns the last good answer at 20 seconds", async context => {
-	const reading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
+	const reading: UsageSnapshot = {...SNAPSHOT, muse: {status: "unavailable", reason: "reading", limitsReading: true}};
+	const geminiReading: UsageSnapshot = {...SNAPSHOT, gemini: {status: "unavailable", reason: "reading", limitsReading: true}};
 	let polls = 0;
-	const settling = await host(context, () => usageReply(JSON.stringify(++polls < 3 ? reading : SNAPSHOT)), {startingConnections: 2});
+	const settling = await host(context, () => usageReply(JSON.stringify([geminiReading, reading][polls++] ?? SNAPSHOT)), {startingConnections: 2});
 	const caller = await machine(context, settling.port, {CAIRN_AGENT_KIND: "orchestrator"});
 	const settled = await caller.call(USAGE);
 	assert.equal(settled.isError, false);
@@ -443,7 +456,7 @@ void test("account_usage_read waits on one connection while Gemini limits are be
 	assert.equal(timedOut.isError, false);
 	assert.equal(capped.connections.length, 1);
 	assert.equal(capPolls, 20);
-	assert.match(timedOut.text, /Gemini: limits are being read/u);
+	assert.match(timedOut.text, /Muse Code: limits are being read/u);
 	assert.deepEqual(JSON.parse(timedOut.text.split("\n").at(-1)!), reading);
 });
 
@@ -936,6 +949,7 @@ void test("only a session started as a lane hides the tools that do not name lan
 		assert.equal(tools.find(tool => tool.name === "director_agent_stop")?.annotations?.destructiveHint, stopVisible ? true : undefined);
 		assert.equal(registrar.describe().split(". Hidden: ")[1]?.includes("director_agent_stop"), !stopVisible, String(kind));
 		if (kind === "director") assert.match(tools.find(tool => tool.name === PULL_READ.name)?.description ?? "", /Omit number to read the repository's kept openPullRequests/u);
+		if (kind === "director") assert.match(tools.find(tool => tool.name === "machines_read")?.description ?? "", /false when no public HTTPS browser origin is resolved/u);
 	}
 });
 
@@ -975,7 +989,7 @@ void test("an agent session lists the director tools, and the publisher child an
 		assert.deepEqual(marked.sort(), offered === DIRECTOR_TOOLS.length ? [...EVERY_AGENT_TOOLS, ...DIRECTOR_TOOLS].sort() : []);
 		assert.equal(tools.filter(tool => DIRECTOR_TOOLS.includes(tool.name)).length, offered);
 		assert.equal(tools.find(tool => tool.name === "account_usage_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
-		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool.*5-hour and weekly windows.*30 minutes/u);
+		if (offered === DIRECTOR_TOOLS.length) assert.match(tools.find(tool => tool.name === "account_usage_read")?.description ?? "", /^\[director, orchestrator\] A limit shown by a CLI is one account of a pool.*5-hour and weekly windows.*30 minutes.*Muse Code/u);
 		assert.equal(tools.find(tool => tool.name === "gateway_keys_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "startup_asks_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);
 		assert.equal(tools.find(tool => tool.name === "agents_not_back_read")?.annotations?.readOnlyHint, offered === DIRECTOR_TOOLS.length ? true : undefined);

@@ -42,6 +42,20 @@ export const museShareSchema = zod.union([
   zod.enum(["not-reported", "not-understood"]),
 ]);
 export const museReadingSchema = zod.strictObject({ fiveHour: museShareSchema, weekly: museShareSchema });
+export const museUsageReadingSchema = zod.discriminatedUnion("status", [
+  museReadingSchema.extend({ status: zod.literal("available"), measuredAt: timestamp }),
+  zod.strictObject({ status: zod.literal("not-installed") }),
+  zod.strictObject({ status: zod.literal("unavailable"), reason: zod.enum([
+    "no-account", "not-asked", "refused", "stopped", "failed", "subscription-inactive", "container-stopped", "helper-unavailable", "moving", "reading",
+  ]) }),
+]);
+export const museUsageSchema = zod.union([
+  museUsageReadingSchema.options[0].extend({ stale: zod.strictObject({ fiveHour: zod.boolean(), weekly: zod.boolean() }) }),
+  museUsageReadingSchema.options[1],
+  museUsageReadingSchema.options[2].extend({ reason: museUsageReadingSchema.options[2].shape.reason.exclude(["reading"]) }),
+  zod.strictObject({ status: zod.literal("unavailable"), reason: zod.literal("reading"), limitsReading: zod.literal(true) }),
+]);
+export type MuseUsage = zod.infer<typeof museUsageSchema>;
 export const museLimitsFileSchema = zod.strictObject({
   version: zod.literal(1),
   until: zod.int().nonnegative(),

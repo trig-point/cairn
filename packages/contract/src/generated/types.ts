@@ -1560,6 +1560,7 @@ export type UsageGetMessage = {
   limits?: true | undefined;
   resetNews?: true | undefined;
   museResetNews?: true | undefined;
+  museUsage?: true | undefined;
 };
 
 export type UsageSnapshotMessage = {
@@ -2463,6 +2464,7 @@ export type TrackedWorkDirectorResultMessage = {
       build?: string | undefined;
       update?: string | undefined;
       disk: string;
+      webAddress?: boolean | undefined;
     }>;
   } | {
     kind: "error";

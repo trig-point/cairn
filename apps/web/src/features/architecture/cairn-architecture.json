@@ -271,7 +271,7 @@
       "name": "Cairn MCP server",
       "technology": "Node.js, MCP over stdio",
       "description": "Gives agents a start text, guides, corpus reads and writes, knowledge records, and director and orchestrator tools.",
-      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local host reads. Writes get a secret scan and may need approval. Topicless writes ask the host for topics. Agents read guides, save decisions, find PR owners, read lane model settings, and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage and Google limits, role, crew and gateway changes, repo renames, CLI repairs, ready tickets and PR reads. Directors save lane settings. director_agent_stop checks the local pane and closes crew agents over /lane.",
+      "details": "Setup registers it; Codex lanes get it from the connector. Corpus reads go via connector except conventions and local host reads. Writes get a secret scan and may need approval. Topicless writes ask the host for topics. Agents read guides, save decisions, find PR owners, read lane model settings, and submit workflows off Mac hosts. Non-lanes get Tracked Work, usage with Google and Muse limits, role, crew and gateway changes, repo renames, CLI repairs, ready tickets and PR reads. Directors save lane settings. director_agent_stop checks the local pane and closes crew agents over /lane.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -613,9 +613,9 @@
       "id": "sidecar-web-server",
       "kind": "part",
       "name": "Web server",
-      "technology": "node:http, ws",
-      "description": "Serves the page files, /healthz, settings and repository routes, /ws and the external app API.",
-      "details": "HTTP and WebSocket share a port and require direct loopback without Access. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). Static HTML has a CSP. /ws checks access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs with an active key. Signed-in browsers manage key recovery, leases and confirmations. The operator authorizes starts and manages app sections, definitions and keys in Settings. Apps use a separate Access audience and scoped keys to check capabilities and read corpus sections via the host connector.",
+      "technology": "node:http, ws, node:https",
+      "description": "Serves web, health, settings, repositories, /ws and app routes. An optional HTTPS port serves only /api/app/v1/*.",
+      "details": "HTTP and WebSocket share a port. Without Access they require loopback. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. Signed-in browsers manage recovery, leases and confirmations. The operator authorizes starts and manages apps in Settings. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -625,6 +625,10 @@
         {
           "path": "packages/sidecar/src/app-surface/http.ts",
           "symbol": "export function mountAppSurface("
+        },
+        {
+          "path": "packages/sidecar/src/app-surface/app-listener.ts",
+          "symbol": "export async function createAppListener("
         },
         {
           "path": "packages/sidecar/src/static-web.ts",
@@ -684,7 +688,7 @@
       "name": "Message router",
       "technology": "TypeScript",
       "description": "Sends each browser message to the module that handles it.",
-      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests read Gemini limits on a separate host clock. Oversized snapshots fail with reply-over-cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export.",
+      "details": "After hello, the router validates and dispatches frames in order and limits lane sockets to allowed messages. For agent stops it checks saved roles in sender identity and reads the director designation and crew list from Operator asks. Machine usage requests can ask for Gemini and Muse limits. The host ages each reading and omits Muse if adding it would exceed the snapshot cap. The router sends subscription updates and host update notices, and records transport drops once per outage for OTLP export.",
       "parent": "sidecar",
       "pointers": [
         {
@@ -694,6 +698,10 @@
         {
           "path": "packages/sidecar/src/connector-uplink/gemini-usage.ts",
           "symbol": "export function createGeminiUsage("
+        },
+        {
+          "path": "packages/sidecar/src/connector-uplink/muse-usage.ts",
+          "symbol": "export function createMuseUsage("
         },
         {
           "path": "packages/sidecar/src/kill/agent-permission.ts",
@@ -951,7 +959,7 @@
       "name": "Uplink",
       "technology": "ws client",
       "description": "Dials the sidecar, keeps the link alive and carries app-agent controls, events and corpus requests.",
-      "details": "Pings keep the WebSocket live. Heartbeats carry load, gateway health, agent tools and move state. Settings manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. The uplink reads usage counts and asks for Google limits on demand. The gateway also has an isolated Muse limit reader awaiting a host caller. Unfinished limit requests stop further reads until the container restarts or the provider's local limits file is removed.",
+      "details": "Pings keep the WebSocket live. Heartbeats carry load, gateway health, agent tools and move state. Settings manages codex-lb and TeamClaude accounts, CLIProxyAPI endpoints, Gemini and paid keys, and Google sign-in. The uplink reads usage counts and asks for Google limits on demand. The CLI and agents can also ask the gateway for Muse limits. Unfinished limit requests stop further reads until the container restarts or the provider's local limits file is removed.",
       "parent": "connector",
       "pointers": [
         {
@@ -2454,6 +2462,10 @@
         {
           "path": "packages/connector/src/uplink/codex-lb-usage.ts",
           "symbol": "export function createCodexLbUsageReader("
+        },
+        {
+          "path": "packages/connector/src/uplink/muse-limits.ts",
+          "symbol": "export function createMuseLimits("
         },
         {
           "path": "packages/connector/src/uplink/codex-lb-accounts.ts",

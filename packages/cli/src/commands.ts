@@ -2,6 +2,7 @@ import { PROVIDER_KEYS_REASON_TEXT } from "@cairn/contract";
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
 import { bindInstallProgress, installWait } from "./install-progress.ts";
 import { admissionClock } from "./admission-probe.ts";
+import { readGatewayMoveRefusal } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { readInstallRecord, writeInstallRecord } from "./host-install-record.ts";
@@ -70,7 +71,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     return 1;
   }
   try {
-    await requireNoMemberHandoff(context.environment);
+    await requireGatewayLoginAdmission(context.environment);
     const problems: string[] = [];
     const record = await installWait({ progress }, "reading gateway install record", admissionClock, () => readInstallRecord(paths.recordPath, problems));
     if (problems.length > 0) {
@@ -113,6 +114,14 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
   }
 }
 
+class GatewayLoginMoveRefusal extends Error {}
+
+async function requireGatewayLoginAdmission(environment: ConfigEnvironment): Promise<void> {
+  const refusal = await readGatewayMoveRefusal(environment);
+  if (refusal !== undefined) throw new GatewayLoginMoveRefusal(refusal);
+  await requireNoMemberHandoff(environment);
+}
+
 function parseGatewayCommand(args: readonly string[]) {
   const keyChange = geminiKeyCommand(args);
   const variant = keyChange === undefined ? gatewayLoginVariant(args) : "gemini";
@@ -127,6 +136,7 @@ function parseGatewayCommand(args: readonly string[]) {
 }
 
 async function reportLoginFailure(variant: "default" | "gemini" | "gemini-key", error: unknown, print: (line: string) => void, retryLine: string): Promise<1 | 130> {
+  if (error instanceof GatewayLoginMoveRefusal) { print(error.message); return 1; }
   if (error instanceof WindowsPasteCancelled) { print(error.message); return 130; }
   if (error instanceof MemberHandoffPending || error instanceof GeminiNoRetry) { print(error.message); return 1; }
   if (error instanceof GatewayImageUnreadable) { print(error.message); print(retryLine); return 1; }

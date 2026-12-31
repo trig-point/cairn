@@ -1,6 +1,6 @@
 import { z as zod } from "zod";
 import { PAID_KEY_PREFIX } from "../provider-keys.ts";
-import { geminiUsageSchema } from "./gemini-usage.ts";
+import { geminiUsageSchema, museUsageSchema } from "./gemini-usage.ts";
 
 export const PROVIDER_USAGE_VERSION = 2;
 export const MAX_PROVIDER_USAGE_ACCOUNTS = 256;
@@ -155,6 +155,7 @@ const usageSnapshotSchema = zod.strictObject({
   nextFreshnessInMs: zod.int().min(0).max(MAX_USAGE_FRESHNESS_MS).transform(positiveZero).nullable(),
   providers: zod.strictObject({ claude: providerStateSchema, codex: providerStateSchema }),
   gemini: geminiUsageSchema.optional(),
+  muse: museUsageSchema.optional(),
   resetNews: resetNewsSchema.optional(),
 }).refine(({ providers: { claude, codex }, nextFreshnessInMs }) => {
   const claudeFresh = claude.status === "fresh";

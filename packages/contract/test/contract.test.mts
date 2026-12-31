@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AGENT_SWITCH_REFUSALS } from "../src/agent-switch.ts";
-import { ZodError } from "zod";
+import { z, ZodError } from "zod";
 import {
   agentGoneSchema,
   agentFeedStatusSchema,
@@ -1079,6 +1079,44 @@ void test("the director's tracked-work message is strict, leaves a bad address o
   const savedMissing = { type: "tracked-work.orchestrator.saved", requestId: "r", itemId: "item-1", roleMissing: true };
   assert.deepEqual(parseServerMessage(savedMissing), savedMissing);
   assert.throws(() => parseServerMessage({ ...savedMissing, roleMissing: false }));
+});
+
+const hostMachine = { name: "host", connected: true, disk: "Not read" };
+const machinesResult = (machines: unknown[]) => ({
+  type: "tracked-work.director.result",
+  requestId: "r",
+  result: { kind: "machines", machines },
+});
+
+void test("the old machines decoder strips a newer host row's webAddress", () => {
+  const oldDecoder = z.object({
+    type: z.literal("tracked-work.director.result"),
+    requestId: z.string(),
+    result: z.object({
+      kind: z.literal("machines"),
+      machines: z.array(z.object({
+        name: z.string().min(1),
+        nodeId: z.string().min(1).optional(),
+        connected: z.boolean(),
+        build: z.string().min(1).optional(),
+        update: z.string().min(1).optional(),
+        disk: z.string().min(1),
+      })),
+    }).strict(),
+  }).strict();
+  for (const webAddress of [true, false]) {
+    assert.deepEqual(oldDecoder.parse(machinesResult([{ ...hostMachine, webAddress }])), machinesResult([hostMachine]));
+  }
+});
+
+void test("the current machines decoder accepts an omitted or boolean webAddress on a row", () => {
+  for (const machines of [[], [hostMachine], [{ ...hostMachine, webAddress: true }], [{ ...hostMachine, webAddress: false }]]) {
+    const reply = machinesResult(machines);
+    assert.deepEqual(parseServerMessage(reply), reply);
+  }
+  assert.throws(() => parseServerMessage(machinesResult([{ ...hostMachine, webAddress: "true" }])), ZodError);
+  const reply = machinesResult([hostMachine]);
+  assert.throws(() => parseServerMessage({ ...reply, result: { ...reply.result, webAddress: true } }), ZodError);
 });
 
 void test("the board setting's actions come last in the director's union, and its change is strict but leaves bad values to the host", () => {

@@ -5,15 +5,13 @@ import { createToolRuntime } from "./core/tool-runtime.ts";
 import { connectCorpus } from "./seat-corpus.ts";
 import { createRepoReader } from "./seat-repo-reader.ts";
 import { FILE_READ_CAP, GREP_OUTPUT_CAP, within } from "./seat-repo-tools.ts";
-import { createSemanticSearch, isNodeScript, semanticSnapshotAvailable, type ReviewSeatSemanticSearch } from "./seat-semantic.ts";
 
 export interface ReviewSeatTools {
   /** `root` is checked outside the review checkout on the host; seat corpus servers read through the connector relay. */
   readonly corpus?: { readonly server: string; readonly root?: string; readonly configHome?: string };
-  readonly semanticSearch?: ReviewSeatSemanticSearch;
 }
 
-export type UnavailableSeatTool = "corpus" | "semantic_search";
+export type UnavailableSeatTool = "corpus";
 
 function tool(name: string, description: string, required: string[], optional: string[] = []): ToolSchema {
   return { type: "function", function: { name, description, parameters: {
@@ -34,7 +32,6 @@ const PAGED_READ: ToolSchema = { type: "function", function: {
   parameters: { type: "object", properties: { path: { type: "string" }, start_line: { type: "integer", minimum: 1, default: 1 } },
     required: ["path"], additionalProperties: false },
 } };
-const SEMANTIC = tool("semantic_search", "Find code by meaning. Scope with a repository-relative file or directory.", ["query"], ["path"]);
 const CORPUS = [
   tool("cairn_search", "Search Cairn documents and return matching corpus-relative paths.", ["query"], ["path_prefix", "kind"]),
   tool("cairn_get", "Read a Cairn document by corpus-relative path.", ["path"]),
@@ -68,26 +65,12 @@ function optionalToolPath(repo: string, path: string, label: string): string | u
   }
 }
 
-function accessible(path: string, directory = false, executable = false): boolean {
+function accessible(path: string, directory = false): boolean {
   try {
     if (directory ? !statSync(path).isDirectory() : !statSync(path).isFile()) return false;
-    accessSync(path, executable ? constants.X_OK : constants.R_OK);
+    accessSync(path, constants.R_OK);
     return true;
   } catch { return false; }
-}
-
-function discoverSemanticSearch(repo: string, settings: ReviewSeatSemanticSearch): ReviewSeatSemanticSearch | undefined {
-  const command = optionalToolPath(repo, settings.command, "Chunkhound command");
-  const config = optionalToolPath(repo, settings.config, "Chunkhound config");
-  const index = optionalToolPath(repo, settings.index, "Semantic index");
-  const caBundle = settings.caBundle === undefined ? undefined : optionalToolPath(repo, settings.caBundle, "Semantic CA bundle");
-  if (!command || !config || !index ||
-      !accessible(command, false, !isNodeScript(command)) || !accessible(config) ||
-      !semanticSnapshotAvailable(settings.index) || !semanticSnapshotAvailable(index) ||
-      (settings.caBundle !== undefined && (!caBundle || !accessible(caBundle))) ||
-      (process.platform === "win32" && /\.(?:cmd|bat|ps1)$/iu.test(command))) return undefined;
-  if (isNodeScript(command)) externalToolPath(repo, process.execPath, "Node runtime");
-  return { command, config, index, ...(caBundle === undefined ? {} : { caBundle }) };
 }
 
 function ambientDirectory(repo: string, directory: string | undefined): string | undefined {
@@ -126,8 +109,6 @@ export function discoverSeatTools(repo: string, config: ReviewSeatTools | undefi
     : optionalToolPath(repo, corpus.configHome, "Corpus config directory");
   const hasCorpusConfig = corpus?.configHome === undefined || (configHome !== undefined && accessible(configHome, true));
   if (corpus) externalToolPath(repo, process.execPath, "Node runtime");
-  const semanticConfigured = config?.semanticSearch !== undefined;
-  const semantic = config?.semanticSearch && discoverSemanticSearch(repo, config.semanticSearch);
   const available = {
     env,
     corpus: corpusServer && corpusRootUsable(corpus.root, corpusRoot) && hasCorpusConfig && accessible(corpusServer)
@@ -135,8 +116,7 @@ export function discoverSeatTools(repo: string, config: ReviewSeatTools | undefi
   };
   const unavailableTools: UnavailableSeatTool[] = [];
   if (corpus && !available.corpus) unavailableTools.push("corpus");
-  if (semanticConfigured && !semantic) unavailableTools.push("semantic_search");
-  return { ...available, semanticConfigured, semantic, unavailableTools };
+  return { ...available, unavailableTools };
 }
 
 export type SeatToolDiscovery = ReturnType<typeof discoverSeatTools> & {
@@ -148,7 +128,6 @@ export type SeatToolDiscovery = ReturnType<typeof discoverSeatTools> & {
 export function seatToolList(discovery: SeatToolDiscovery, evalMode: boolean): ToolSchema[] {
   return [
     ...repositoryTools.map(schema => discovery.pagedReads && schema.function.name === "read_file" ? PAGED_READ : schema),
-    ...(discovery.semanticConfigured ? [SEMANTIC] : []),
     ...(discovery.corpus && !evalMode ? CORPUS : []),
   ];
 }
@@ -156,27 +135,21 @@ export function seatToolList(discovery: SeatToolDiscovery, evalMode: boolean): T
 /** Catalogue tools this seat is not offered, so its prompt can say so instead of leaving it to guess. */
 export function unofferedSeatTools(discovery: SeatToolDiscovery): string[] {
   const offered = new Set(seatToolList(discovery, false).map(({ function: tool }) => tool.name));
-  return [SEMANTIC, ...CORPUS].map(({ function: tool }) => tool.name).filter(name => !offered.has(name));
+  return CORPUS.map(({ function: tool }) => tool.name).filter(name => !offered.has(name));
 }
 
-export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, signal: AbortSignal, scratchRoot = cwd,
-  inSeatSession = false) {
+export function seatToolDependencies(discovery: SeatToolDiscovery, cwd: string, signal: AbortSignal, inSeatSession = false) {
   const home = { HOME: discovery.env.HOME ?? cwd, USERPROFILE: discovery.env.USERPROFILE ?? cwd };
-  const semantic = createSemanticSearch(discovery.semantic, scratchRoot, discovery.env, signal, inSeatSession);
   const reader = createRepoReader(signal);
   return {
-    closeSemantic: async () => {
-      try { await reader.close(); }
-      finally { await semantic.close(); }
-    },
+    closeReader: () => reader.close(),
     buildTools: (_repo: string, evalMode: boolean) => seatToolList(discovery, evalMode),
     buildToolRuntime: (repo: string, evalMode: boolean) => createToolRuntime(repo, {
       createCairn() {
         if (!discovery.corpus) throw new Error("Corpus server unavailable");
         return connectCorpus(discovery.corpus.server, { cwd, env: { ...discovery.corpus.env, ...home }, signal, inSeatSession });
       },
-      runRepoTool: (root, name, args) => name === "semantic_search" ? semantic.run(root, args)
-        : reader.run(root, name, args, name === "read_file" && discovery.pagedReads === true),
+      runRepoTool: (root, name, args) => reader.run(root, name, args, name === "read_file" && discovery.pagedReads === true),
       grepOutputCap: GREP_OUTPUT_CAP,
       fileReadCap: FILE_READ_CAP,
     }, evalMode),

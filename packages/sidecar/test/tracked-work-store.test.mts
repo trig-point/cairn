@@ -120,7 +120,7 @@ void test("CAI-5691: a read lost to a busy commit stays recorded through a super
     neglectWindowMs: new Map(), claims: [], lostAttempts: store.lostAttempts(),
   }).sources;
   assert.deepEqual([...store.lostAttempts().values()], [{ itemId: second }], "the re-registered project starts with no lost read");
-  assert.deepEqual(sources.linear, { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 2 });
+  assert.deepEqual(sources.linear, { state: "not-read-yet", oldestConfirmedAt: null, lastReadAt: null, failedOrUnread: 2 });
   store.close();
 });
 

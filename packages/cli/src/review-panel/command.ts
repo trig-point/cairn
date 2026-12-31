@@ -400,7 +400,7 @@ const effortFingerprint = (seats: readonly Seat[]) => {
 export function requestFingerprint(options: PanelOptions, prompt: string, billing: Billing["requested"] | undefined,
   routes: ApiRoutes, commits: Commits, login: SeatLogin): string {
   return createHash("sha256").update(JSON.stringify(["review-panel-request-v1", "drydock", options.repo, options.targetBranch,
-    options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.toolCapability,
+    options.baseRemote, options.seats.map(seat => [seat.id, seat.model]), options.timeoutMs, options.legacyToolCapability,
     options.finalDisposition ?? null, options.sidecarDir ?? null, options.codexCommand ?? null, billing ?? null,
     routes.gateway?.baseUrl ?? null, routes.direct?.baseUrl ?? null, process.env.CODEX_HOME ?? null, commits.head, commits.base,
     createHash("sha256").update(prompt).digest("hex"),
@@ -416,9 +416,9 @@ export function requestFingerprint(options: PanelOptions, prompt: string, billin
 
 function automaticFingerprint(options: StartOptions, prompt: string, calibration: string | undefined): string | undefined {
   if (calibration !== undefined || options.mode !== undefined || options.panel !== "auto") return undefined;
-  const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
+  const { repo, targetBranch, baseRemote, expectedHead, timeoutMs, finalDisposition, sidecarDir, codexCommand, leftOutPaths } = options;
   return createHash("sha256").update(JSON.stringify(["review-panel-auto-v1", repo, targetBranch, baseRemote, expectedHead, timeoutMs,
-    toolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths, prompt,
+    options.legacyToolCapability, finalDisposition, sidecarDir, codexCommand, leftOutPaths, prompt,
     ...(options.promptFile === undefined ? ["standard-brief"] : []), ...prFingerprint(options)])).digest("hex");
 }
 
@@ -1168,7 +1168,7 @@ async function runReservedPanel(options: PanelOptions, prompt: string,
     const envelope = buildPanelEnvelope(results, {
       stopReason, pullRequestAgent: execution.pullRequestAgent, ...(exclusion && { filesNotInPatch: exclusion.files }),
       ...manifest, baseRef, snapshot, billing, sidecarRunDir: sidecarDir,
-      sidecarErrors, toolCapability: options.toolCapability, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
+      sidecarErrors, ...(options.finalDisposition ? { finalDisposition: options.finalDisposition } : {}),
     });
     return { result: panelResult(envelope, context !== null && !signal.aborted && sidecarErrors.length === 0), finalize, stored };
   } catch (error) {
