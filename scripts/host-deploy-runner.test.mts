@@ -126,6 +126,43 @@ void test("the runner loads from an empty folder with its journal and child job 
   assert.equal(runner.combineRunnerHashes(runner.sha256(readFileSync(runnerPath)), null), null);
 });
 
+void test("the runner self-test checks the copied files without writing", async context => {
+  const folder = mkdtempSync(join(tmpdir(), "cairn-runner-self-test-"));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  const runnerPath = join(folder, "host-deploy-runner.mts");
+  const journalPath = join(folder, runner.RUN_JOURNAL_FILENAME);
+  const jobPath = join(folder, runner.RUN_JOB_FILENAME);
+  writeFileSync(runnerPath, readFileSync(new URL("./host-deploy-runner.mts", import.meta.url)));
+  writeFileSync(journalPath, readFileSync(runner.runnerJournalSource()));
+  writeFileSync(jobPath, readFileSync(runner.runnerJobSource()));
+  const expected = runner.runnerBundleHash();
+  const selfTest = () => new Promise<{ code: number; error: Error | undefined }>(resolveExit => {
+    const worker = new Worker(pathToFileURL(runnerPath), { argv: ["self-test", expected] });
+    let error: Error | undefined;
+    worker.on("error", caught => { error = caught; });
+    worker.on("exit", code => resolveExit({ code, error }));
+  });
+  const before = readdirSync(folder).sort().map(name => [name, readFileSync(join(folder, name))] as const);
+  await context.test("passes without writing", async () => {
+    assert.equal((await selfTest()).code, 0);
+    assert.deepEqual(readdirSync(folder).sort().map(name => [name, readFileSync(join(folder, name))] as const), before);
+  });
+  const original = readFileSync(jobPath);
+  writeFileSync(jobPath, Buffer.concat([original, Buffer.from("\n// changed\n")]));
+  await context.test("refuses a changed file", async () => {
+    const result = await selfTest();
+    assert.notEqual(result.code, 0);
+    assert.match(result.error?.message ?? "", /Runner hash does not match/u);
+  });
+  rmSync(jobPath);
+  await context.test("refuses a missing file", async () => {
+    const result = await selfTest();
+    assert.notEqual(result.code, 0);
+    assert.match(result.error?.message ?? "", /Cannot find module .*windows-run-job-type\.mts/u);
+    assert.equal((result.error as NodeJS.ErrnoException | undefined)?.code, "ERR_MODULE_NOT_FOUND");
+  });
+});
+
 void test("registration keeps matching tasks and refreshes only the runner files", async () => {
   const calls: string[] = [];
   const tasks = { [runner.TASK_NAME]: "kept", [runner.RESUME_TASK_NAME]: "kept" };
