@@ -1,4 +1,5 @@
 import type { ServerMessage, TrackedWorkPullRequestResultMessage } from "./generated/types.ts";
+import { z } from "zod";
 import { githubPullRequestRequestSchema } from "./github-pull-request.ts";
 import { MAY_START_DEADLINE_MS } from "./tracked-work-may-start.ts";
 
@@ -6,6 +7,15 @@ import { MAY_START_DEADLINE_MS } from "./tracked-work-may-start.ts";
 export type OpenPullRequests = NonNullable<TrackedWorkPullRequestResultMessage["openPullRequests"]>;
 export type PullRequestReadAnswer = TrackedWorkPullRequestResultMessage["answer"] & { openPullRequests?: OpenPullRequests };
 export type MayMergeAnswer = Extract<PullRequestReadAnswer, { kind: "reading" }>["mayMerge"];
+export const DEFAULT_MAX_PR_LINES = 600;
+export const READINESS_CONFIG_PATH = ".cairn/readiness.json";
+export const readinessConfigSchema = z.strictObject({ maxPrLines: z.int().positive().default(DEFAULT_MAX_PR_LINES) });
+
+const lockfile = /^(?:pnpm-lock\.yaml|package-lock\.json|yarn\.lock|Cargo\.lock|Gemfile\.lock|poetry\.lock|go\.sum)$/u;
+export function countsTowardPrSize(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return !path.startsWith("packages/contract/src/generated/") && !lockfile.test(name) && !/\.(?:gen\.[jt]s$|generated\.)/u.test(name);
+}
 export type PullRequestConnectFailure = "not-configured" | "refused" | "host-unreachable";
 
 export const PULL_REQUEST_READ_NOTICE = "A reading, not permission to merge.";

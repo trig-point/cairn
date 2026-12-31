@@ -6,22 +6,24 @@ type Fact<Value> = { kind: "read"; value: Value; readAt: string } | { kind: "not
 type Reason = MayMergeAnswer["reasons"][number];
 type Finding = MergeReview["findings"][number];
 type Required = readonly Pick<JudgedCheck, "name" | "app">[];
+export type PrSizeReading = { kind: "read"; lines: number; limit: number } | { kind: "not-read"; reason: string };
 type Input = Readonly<{
   headReadAt: string;
   required: Fact<Required>;
   checks: Fact<ReadinessChecks>;
   review: Fact<MergeReview>;
+  prSize: PrSizeReading;
   ownCheckAppId?: number | null;
   /** Active or historical lifts for this pull request, target branch and commit. */
   lifts?: readonly CoveringLift[];
 }>;
 
-const ruleVersion = 2;
+export const MAY_MERGE_RULE_VERSION = 3;
 const note = "Watching only.";
 
 export function readinessWait(missing: string, factsAt: string): MayMergeAnswer {
   return { answer: "waits", reasons: [{ kind: "readiness", missing, owner: "orchestrator" }],
-    ruleVersion, factsAt, watchingOnly: true, note, declaredWrong: [], declinedHolds: [],
+    ruleVersion: MAY_MERGE_RULE_VERSION, factsAt, watchingOnly: true, note, declaredWrong: [], declinedHolds: [],
     reviewNeed: { status: "could-not-decide", required: "full", reasons: ["Readiness has not been checked"] } };
 }
 const ownCheck = ({ name, app }: Pick<JudgedCheck, "name" | "app">, ownApp: Input["ownCheckAppId"]) =>
@@ -200,6 +202,14 @@ export function evaluateMayMerge(input: Input): Readonly<{ answer: MayMergeAnswe
   const need = reviewNeed(stored);
   const reviewStops = [...reviewReasons(input.review), ...sizeReasons(need, stored)];
   const rawReasons = [...checkReasons(input), ...need.required === "none" ? reviewStopsForText(reviewStops) : reviewStops];
+  const size = input.prSize;
+  if (size.kind === "not-read") {
+    rawReasons.push({ kind: "pr-size-not-read", owner: "orchestrator", missing: `Could not verify pull request size (${size.reason})` });
+  } else if (size.lines > size.limit) {
+    const { lines, limit } = size;
+    rawReasons.push({ kind: "pr-size", owner: "pull-request-agent", prSize: { lines, limit },
+      missing: `Pull request has ${lines} changed lines, exceeding the ${limit}-line ceiling` });
+  }
   const reasons = input.lifts === undefined || input.lifts.length === 0 ? rawReasons : mergeReasonsLeft(rawReasons, input.lifts).left;
   const conflict = rawReasons.some(({ kind }) => kind === "conflict");
   const reads = [input.headReadAt, ...[input.review, input.checks, ...conflict ? [] : [input.required]]
@@ -210,7 +220,7 @@ export function evaluateMayMerge(input: Input): Readonly<{ answer: MayMergeAnswe
   return {
     rawReasons,
     answer: {
-      answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion, factsAt, watchingOnly: true,
+      answer: reasons.length === 0 ? "may-merge" : "waits", reasons, ruleVersion: MAY_MERGE_RULE_VERSION, factsAt, watchingOnly: true,
       note, declaredWrong, declinedHolds: stored?.declinedHolds ?? [], reviewNeed: need,
     },
   };
