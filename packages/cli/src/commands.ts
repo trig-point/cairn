@@ -71,7 +71,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     return 1;
   }
   try {
-    if (await reportGatewayMoveRefusal(context)) return 1;    await requireNoMemberHandoff(context.environment);
+    await requireGatewayLoginAdmission(context.environment);
     const problems: string[] = [];
     const record = await installWait({ progress }, "reading gateway install record", admissionClock, () => readInstallRecord(paths.recordPath, problems));
     if (problems.length > 0) {
