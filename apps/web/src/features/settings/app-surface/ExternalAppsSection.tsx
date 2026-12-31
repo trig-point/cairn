@@ -22,7 +22,7 @@ const keysKey = (appId: string) => ["settings", "app-surface-keys", appId] as co
 const resourceId = /^[a-z0-9_-]+$/u;
 const splitList = (value: string) => value.split(",").map((part) => part.trim()).filter((part) => part !== "");
 const isObj = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object"; const isStrArr = (value: unknown) => Array.isArray(value) && value.every((part) => typeof part === "string"); const hasStr = (row: Record<string, unknown>, ...keys: string[]) => keys.every((key) => typeof row[key] === "string");
-const rowValid = (field: string, row: unknown): boolean => isObj(row) && (field === "sections" ? hasStr(row, "sectionId", "name") && isStrArr(row.allowedPrefixes) && isStrArr(row.includedPaths) && isStrArr(row.excludedPrefixes) : field === "apps" ? hasStr(row, "appId", "name", "model", "effort") && typeof row.definitionVersion === "number" && Array.isArray(row.corpusGrants) && Array.isArray(row.tools) : field === "conversations" ? hasStr(row, "conversationId", "appId", "appUserId", "workerNodeId", "updatedAt") : hasStr(row, "keyId", "label", "createdAt"));
+const rowValid = (field: string, row: unknown): boolean => isObj(row) && (field === "sections" ? hasStr(row, "sectionId", "name") && isStrArr(row.allowedPrefixes) && isStrArr(row.includedPaths) && isStrArr(row.excludedPrefixes) : field === "apps" ? hasStr(row, "appId", "name", "model", "effort") && typeof row.definitionVersion === "number" && Array.isArray(row.corpusGrants) && row.corpusGrants.every((grant) => isObj(grant) && typeof grant.sectionId === "string") && Array.isArray(row.tools) && (row.sourceHash === undefined || typeof row.sourceHash === "string") : field === "conversations" ? hasStr(row, "conversationId", "appId", "appUserId", "workerNodeId", "updatedAt") && (row.activeTurnId === null || typeof row.activeTurnId === "string") : hasStr(row, "keyId", "label", "createdAt") && (row.revokedAt === null || typeof row.revokedAt === "string") && (row.expiresAt === null || typeof row.expiresAt === "string"));
 type CorpusSection = Readonly<{ sectionId: string; name: string; allowedPrefixes: string[]; includedPaths: string[]; excludedPrefixes: string[] }>;
 type AppDefinition = Readonly<{
   appId: string; name: string; definitionVersion: number; sourceHash?: string | undefined; model: string; effort: string;
@@ -149,7 +149,7 @@ function ExternalAppsEditor(): React.JSX.Element {
   }
   const sectionRows = sections.isError ? [] : sections.data ?? []; const appRows = apps.isError ? [] : apps.data ?? []; const conversationRows = conversations.isError ? [] : conversations.data ?? [];
   const deleteSection = (section: CorpusSection) => void run(async () => {
-    await write("DELETE", `${BASE}/sections/${section.sectionId}`, CHANGE_APP_SECTION, `Confirm deleting corpus section ${section.sectionId}. This also purges all conversations for apps granted access to it.`, null);
+    await write("DELETE", `${BASE}/sections/${section.sectionId}`, CHANGE_APP_SECTION, `Confirm deleting corpus section ${section.sectionId}. This purges conversations whose app grant included this section.`, null);
     setConfirming(undefined);
     await refresh(sectionsKey, conversationsKey);
   }, "Section deleted");
@@ -179,7 +179,7 @@ function ExternalAppsEditor(): React.JSX.Element {
               <p className="m-0 text-step--1 text-ink-2">Included paths: {section.includedPaths.join(", ") || "none"}</p>
               <p className="m-0 text-step--1 text-ink-2">Excluded: {section.excludedPrefixes.join(", ") || "none"}</p>
               <div className="flex flex-wrap gap-2">
-                {confirming === `section:${section.sectionId}` ? (<><p className="m-0 text-step--1 text-caution">Deleting this section also purges all conversations for apps granted access to it. This cannot be undone.</p><Button type="button" variant="outline" disabled={pending} aria-label={`Confirm delete section ${section.sectionId}`} onClick={() => deleteSection(section)}>Confirm deletion</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></>) : (<>
+                {confirming === `section:${section.sectionId}` ? (<><p className="m-0 text-step--1 text-caution">Deleting this section purges conversations whose app grant included this section. This cannot be undone.</p><Button type="button" variant="outline" disabled={pending} aria-label={`Confirm delete section ${section.sectionId}`} onClick={() => deleteSection(section)}>Confirm deletion</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></>) : (<>
                   <Button type="button" variant="outline" disabled={pending} aria-label={`Edit section ${section.sectionId}`} onClick={() => setDraft({ sectionId: section.sectionId, name: section.name, allowedPrefixes: section.allowedPrefixes.join(", "), includedPaths: section.includedPaths.join(", "), excludedPrefixes: section.excludedPrefixes.join(", ") })}>Edit</Button><Button type="button" variant="outline" disabled={pending} aria-label={`Delete section ${section.sectionId}`} onClick={() => setConfirming(`section:${section.sectionId}`)}>Delete</Button>
                 </>)}
               </div>

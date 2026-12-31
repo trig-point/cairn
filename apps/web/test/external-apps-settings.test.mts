@@ -75,7 +75,7 @@ function handleConversations(path: string, method: string, body: unknown, state:
   }
   return /^\/conversations\/([^/]+)\/stop$/u.test(path) && method === "POST";
 }
-function faultFor(state: StubState, method: string, path: string): readonly [number, object] | undefined { if (method === "GET" && state.faults.malformedGet === path) return [200, { bad: "payload" }]; if (method === "GET" && state.faults.nullRow === path) return [200, { sections: [null] }]; const status = method === "GET" ? state.faults.getStatus?.[path] : state.faults.writeStatus; if (status === undefined) return undefined;
+function faultFor(state: StubState, method: string, path: string): readonly [number, object] | undefined { if (method === "GET" && state.faults.malformedGet === path) return [200, { bad: "payload" }]; if (method === "GET" && state.faults.nullRow === path) return [200, path === "/apps" ? { apps: [{ ...state.apps[0]!, corpusGrants: [null] }] } : { sections: [null] }]; const status = method === "GET" ? state.faults.getStatus?.[path] : state.faults.writeStatus; if (status === undefined) return undefined;
   const message = method === "GET" ? "Operator sign-in required" : ({ 400: "Invalid request", 409: "Another app settings change is in progress", 503: "App settings unavailable" } as Record<number, string>)[status] ?? "Request refused"; return [status, state.faults.nestedError === true && method !== "GET" ? { error: { message } } : { error: message }]; }
 async function serveAppSurface(route: Route, state: StubState): Promise<void> {
   const request = route.request();
@@ -145,7 +145,7 @@ void test("section save and delete and definition import call the exact app-surf
   await section.getByText("App definition imported", { exact: true }).waitFor();
   await section.getByText("Imported App", { exact: true }).waitFor();
   await section.getByRole("button", { name: "Delete section docs-sec" }).click();
-  await section.getByText(/purges all conversations for apps granted access to it/u).waitFor();
+  await section.getByText(/purges conversations whose app grant included this section/u).waitFor();
   await section.getByRole("button", { name: "Confirm delete section docs-sec" }).click();
   await section.getByText("Section deleted", { exact: true }).waitFor();
   assert.equal(await section.getByText("Docs", { exact: true }).count(), 0);
@@ -208,7 +208,7 @@ void test("key revoke, conversation stop, and purge call the exact endpoints and
   await purgeForm.getByText(/ALL users of nowapp/u).waitFor(); await purgeForm.getByRole("button", { name: "Confirm purge" }).click(); await section.getByText(/unexpected format/u).waitFor(); assert.equal(await section.getByText("Purged 0 conversations", { exact: true }).count(), 0);
 });
 void test("failed loads show an error with Reload instead of empty states", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, state } = await open(context, { getStatus: { "/sections": 403, "/apps": 503, "/conversations": 503 } });
+  const { section, state, tab } = await open(context, { getStatus: { "/sections": 403, "/apps": 503, "/conversations": 503 } });
   await section.getByText(/Could not load corpus sections: Operator sign-in required/u).waitFor();
   await section.getByText(/Could not load app definitions/u).waitFor(); await section.getByText(/Could not load active conversations/u).waitFor();
   assert.equal(await section.getByText("No corpus sections", { exact: true }).count(), 0); assert.equal(await section.getByText("No app definitions", { exact: true }).count(), 0);
@@ -226,7 +226,7 @@ void test("failed loads show an error with Reload instead of empty states", { ti
   assert.equal(await section.getByText("Docs", { exact: true }).count(), 0);
   state.faults.getStatus = {}; state.faults.nullRow = "/sections"; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText(/Could not load corpus sections: Unexpected response format/u).waitFor();
   assert.equal(await section.getByText("No corpus sections", { exact: true }).count(), 0); assert.equal(await section.getByText("Docs", { exact: true }).count(), 0); assert.ok(await section.getByRole("button", { name: "Reload" }).first().isVisible());
-  state.faults.nullRow = undefined; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Docs", { exact: true }).waitFor();
+  state.faults.nullRow = undefined; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Docs", { exact: true }).waitFor(); state.faults.nullRow = "/apps"; await tab.reload(); await section.getByText(/Could not load app definitions: Unexpected response format/u).waitFor(); assert.equal(await section.getByText("Now App", { exact: true }).count(), 0); assert.equal(await section.getByText("No app definitions", { exact: true }).count(), 0); assert.ok(await section.getByRole("button", { name: "Reload" }).first().isVisible()); state.faults.nullRow = undefined; await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Now App", { exact: true }).waitFor();
 });
 void test("write refusals show the server message and a cancelled confirmation keeps its message", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, state, personChecks } = await open(context, { writeStatus: 400 });
