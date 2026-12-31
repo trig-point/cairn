@@ -7,9 +7,9 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import {
   DIRECTOR_INBOX_MAX_UNREAD_BYTES, DIRECTOR_INBOX_MAX_UNREAD_ENTRIES, parseServerMessage,
-  type DirectorInboxRequestMessage, type DirectorInboxResultMessage,
+  type DirectorInboxRequestMessage, type DirectorInboxResultMessage, type HostInboxBox,
 } from "@cairn/contract";
-import { directorInboxDisposition } from "../src/director-inbox.ts";
+import { directorInboxDisposition, type HostInboxOwner } from "../src/director-inbox.ts";
 import { directorInboxWake, GATHER_MS, REMIND_MS, WAKE_INTERVAL_MS, WAKE_TEXT } from "../src/director-inbox-wake.ts";
 import { FeedConsumer } from "../src/feed/index.ts";
 import { SessionInputHandler, type DaemonInputPort } from "../src/input/index.ts";
@@ -35,13 +35,13 @@ const refusedByConnector: Send = () => Promise.reject(Object.assign(new Error("t
 const brokeAfterSending: Send = validator => { validator.onWriteSent?.(); return Promise.reject(new Error("socket closed")); };
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, enableOrchestrator = false) {
   const directory = await mkdtemp(join(tmpdir(), "director-wake-"));
   const source = new ScriptedFeedSource(node);
   const feed = new FeedConsumer([source], { heartbeatSilenceMs: timeout });
   source.open(1);
   const status = (agentStatus: "idle" | "working" | "blocked", other: "idle" | "working" = "idle") => {
-    source.emit(agentList([rawAgent("orch"), rawAgent("director", { agent_status: agentStatus }), rawAgent("other", { agent_status: other })]));
+    source.emit(agentList([rawAgent("orch", { agent_status: "idle" }), rawAgent("director", { agent_status: agentStatus }), rawAgent("other", { agent_status: other })]));
   };
   status("idle");
   const asks = operatorAskDisposition(join(directory, "asks.sqlite"), "https://127.0.0.1");
@@ -75,6 +75,9 @@ async function fixture(context: TestContext) {
   let claims = 0;
   let wakeReads = 0;
   const port = { send: written, screen: "", connected: true, question: false, failLook: false, onScreenRead: undefined as (() => void) | undefined };
+  const orchestrator = { capable: true, supported: true, fault: false };
+  const checks: unknown[] = [];
+  let changed = () => {};
   let directorChanged: () => void = () => undefined;
   function designate(ref: typeof director | typeof successor): void {
     asks.openDatabase()!.prepare("UPDATE director_designation SET record = ?")
@@ -108,6 +111,18 @@ async function fixture(context: TestContext) {
     const inbox = directorInboxDisposition({ path: inboxPath, hosted: true, feed, identities, asks,
       crewFor: () => undefined, now: () => new Date(clock), onError: error => { failures.push(error); } });
     const wake = directorInboxWake({
+      ...(enableOrchestrator ? { orchestrators: {
+        inbox: {
+          ...inbox.hostInbox,
+          openEntriesForWake: (owner: HostInboxOwner) => {
+            if (orchestrator.fault) throw new Error("corrupt inbox");
+            return inbox.hostInbox.openEntriesForWake(owner);
+          },
+        },
+        recipients: () => [{ ref: poster, target: () => directorNoticeTarget(feed, { ref: poster, label: null, updatedAt: new Date(start).toISOString() }) }],
+        onChange: (listener: () => void) => { changed = listener; return () => {}; },
+        requireIdleComposerFor: () => orchestrator.capable,
+      } } : {}),
       inbox: { ...inbox, openEntries: ref => {
         wakeReads += 1;
         if (port.failLook) { port.failLook = false; throw new Error("store busy"); }
@@ -116,7 +131,10 @@ async function fixture(context: TestContext) {
       asks: { onDirectorChange: listener => { directorChanged = listener; return () => undefined; },
         readDirectorDesignation: () => { wakeReads += 1; return asks.readDirectorDesignation(); } },
       feed: {
-        getRoster: options => feed.getRoster(options).map(frame => port.question ? { ...frame, message: { ...frame.message, state: "question" as const } } : frame),
+        getRoster: options => feed.getRoster(options).map(frame => ({ ...frame, message: { ...frame.message,
+          state: port.question ? "question" as const : frame.message.state,
+          agentKind: !orchestrator.supported && frame.message.paneId === "pane-orch" ? "other" : frame.message.agentKind,
+        } })),
         locateOccurrence: (...args) => feed.locateOccurrence(...args), rosterGenerationFor: nodeId => feed.rosterGenerationFor(nodeId),
         subscribe: listener => feed.subscribe(listener), onRosterComplete: listener => feed.onRosterComplete(listener),
       },
@@ -125,7 +143,13 @@ async function fixture(context: TestContext) {
         controlReadiness: () => ({ leg: undefined, acknowledgedFence: 1, daemonGeneration: 1 }) },
       isConnected: () => port.connected, holdsOperatorView: () => false,
       leases: { claim: (...args) => { claims += 1; return registry.claim(...args); }, release: (...args) => registry.release(...args) },
-      input, sendLimitMs: timeout, now: () => clock, timer, diagnostics: error => { failures.push(error); },
+      input: { handleClientMessage: input.handleClientMessage.bind(input), occupiedLine: (target, guard) => {
+        if (target.sessionId === "session-orch") {
+          checks.push(guard);
+          return Promise.resolve(undefined);
+        }
+        return input.occupiedLine(target, guard);
+      } }, sendLimitMs: timeout, now: () => clock, timer, diagnostics: error => { failures.push(error); },
     });
     return { inbox, wake, close: () => { wake.close(); inbox.close(); } };
   }
@@ -159,7 +183,23 @@ async function fixture(context: TestContext) {
     try { return database.prepare("SELECT record FROM entries ORDER BY sequence").all().map(row => JSON.parse(String(row.record)) as { id: string; readAt?: string; wakeProblem?: string }); }
     finally { database.close(); }
   };
-  return { advance, status, port, typed, post, read, request, stored, failures, inboxPath,
+  const host = () => instance.inbox.hostInbox;
+  const mail = (box: HostInboxBox, question = false) => {
+    assert.equal(host().send({ ref: poster }, { id: randomUUID(), senderRef: successor, text: "New mail", written: "test", question },
+      { box, priority: "normal", senderName: "Other", senderMachine: node }).kind, "committed");
+    changed();
+  };
+  const notice = (sequence: number) => {
+    assert.equal(host().upsertNotice({ ref: poster }, {
+      subjectLaneRef: successor, noticeKind: "turn", completionIdentity: { generation: 1, sequence }, text: "Turn finished",
+    }).kind, "stored");
+    changed();
+  };
+  const readBox = (box: HostInboxBox) => {
+    assert.equal(host().read({ ref: poster }, box).kind, "page");
+    changed();
+  };
+  return { advance, status, port, typed, post, read, request, stored, failures, inboxPath, orchestrator, checks, changed, mail, notice, readBox, host,
     claims: () => claims, wakeReads: () => wakeReads, designate, restart: () => { instance.close(); instance = open(); } };
 }
 
@@ -433,4 +473,126 @@ void test("a row without the new fields is read and a failed stamp still answers
   assert.equal(page.entries.length, 1);
   assert.equal(page.entries[0]!.readAt, undefined);
   assert.match(String(failures.at(-1)), /no stamp/);
+});
+
+void test("orchestrator boxes keep their gather and reminder deadlines through a partial read", { timeout }, async context => {
+  const { advance, mail, readBox, typed } = await fixture(context, true);
+  mail("orchestrators", true);
+  mail("lanes");
+  await advance(14_999);
+  assert.deepEqual(times(typed), []);
+  await advance(1);
+  readBox("lanes");
+  await advance(15 * 60_000 - 15_000);
+  assert.deepEqual(times(typed), [15_000, 15 * 60_000]);
+  readBox("orchestrators");
+  await advance(60 * 60_000 - 15 * 60_000 + 15_000);
+  assert.deepEqual(times(typed), [15_000, 15 * 60_000, 60 * 60_000 + 15_000]);
+});
+
+void test("orchestrator reads release the retry floor and notice replacements keep coverage", { timeout }, async context => {
+  const { advance, notice, mail, readBox, typed } = await fixture(context, true);
+  notice(1);
+  await advance(15_000);
+  notice(2);
+  await advance(15 * 60_000);
+  await advance(60 * 60_000);
+  assert.deepEqual(times(typed), [15_000, 915_000, 4_515_000]);
+  readBox("lanes");
+  await advance(1);
+  notice(3);
+  await advance(0);
+  assert.equal(typed.length, 3);
+  mail("lanes");
+  await advance(15_000);
+  assert.deepEqual(times(typed).slice(3), [4_530_001]);
+});
+
+void test("orchestrator store faults report once per episode and preserve the wake cycle", { timeout }, async context => {
+  const { advance, mail, typed, failures, orchestrator, changed } = await fixture(context, true);
+  mail("lanes");
+  await advance(15_000);
+  orchestrator.fault = true;
+  changed();
+  await advance(2 * 60_000);
+  assert.equal(failures.length, 1);
+  orchestrator.fault = false;
+  changed();
+  await advance(0);
+  assert.deepEqual(times(typed), [15_000]);
+  orchestrator.fault = true;
+  changed();
+  await advance(0);
+  assert.equal(failures.length, 2);
+});
+
+void test("orchestrator wakes visibly refuse missing guards and use the strict host precheck", { timeout }, async context => {
+  const { advance, mail, typed, orchestrator, checks, host } = await fixture(context, true);
+  orchestrator.capable = false;
+  mail("lanes");
+  const problem = () => {
+    const open = host().openEntries({ ref: poster }, "lanes");
+    assert.equal(open.kind, "open");
+    const item = open.entries[0];
+    assert.equal(item?.store, "orchestrator");
+    return item.entry.wakeProblem;
+  };
+  await advance(15_000);
+  assert.match(problem() ?? "", /connector.*idle composer/i);
+  orchestrator.capable = true;
+  orchestrator.supported = false;
+  await advance(60_000);
+  assert.match(problem() ?? "", /agent.*idle composer/i);
+  assert.deepEqual([times(typed), checks], [[], []]);
+  orchestrator.supported = true;
+  await advance(60_000);
+  assert.deepEqual(checks, [{ atRest: true, strict: true }]);
+  assert.equal(typed[0]?.text, "Inbox waiting. Run the shell command cairn agent inbox read.");
+  assert.equal(typed[0]?.options?.requireIdleComposer, true);
+});
+
+void test("a director send in flight leaves the orchestrator free to wake", { timeout }, async context => {
+  const { advance, mail, post, port, typed, read, readBox, status } = await fixture(context, true);
+  let finish = () => {};
+  let directorSending = false;
+  port.send = validator => {
+    if (validator.inputAdmission.sessionId !== "session-director") return written(validator);
+    directorSending = true;
+    return new Promise<void>(resolve => { finish = resolve; });
+  };
+  await post();
+  await advance(45_000);
+  mail("lanes");
+  await advance(15_000);
+  assert.equal(directorSending, true);
+  assert.deepEqual(times(typed), [60_000]);
+  await read();
+  finish();
+  await advance(0);
+  await advance(15 * 60_000);
+  assert.deepEqual(times(typed), [60_000, 60_000, 960_000]);
+  readBox("lanes");
+  status("working");
+  await post();
+  await advance(60_000);
+  mail("lanes");
+  await advance(15_000);
+  assert.deepEqual(times(typed), [60_000, 60_000, 960_000, 1_035_000]);
+});
+
+void test("reading one box leaves the other box on its existing retry deadline", { timeout }, async context => {
+  const { advance, mail, readBox, typed } = await fixture(context, true);
+  mail("orchestrators");
+  await advance(885_000);
+  mail("lanes");
+  await advance(15_000);
+  readBox("lanes");
+  await advance(0);
+  assert.deepEqual(times(typed), [900_000]);
+  mail("lanes");
+  await advance(15_000);
+  assert.deepEqual(times(typed), [900_000, 915_000]);
+  readBox("lanes");
+  await advance(885_000);
+  assert.deepEqual(times(typed), [900_000, 915_000, 1_800_000]);
 });

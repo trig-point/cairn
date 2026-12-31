@@ -355,7 +355,7 @@ function waitingInboxRows(openOnly: boolean): string {
   `;
 }
 
-function inboxRows(db: DatabaseSync, keys: string, box: HostInboxBox, openOnly: boolean, after?: HostInboxCursor): SqlRow[] {
+function inboxRows(db: DatabaseSync, keys: string, box: HostInboxBox | null, openOnly: boolean, after?: HostInboxCursor): SqlRow[] {
   return db.prepare(`WITH waiting AS (${waitingInboxRows(openOnly)})
     SELECT * FROM waiting WHERE ?3 IS NULL OR (priority, origin, seq) > (?3, ?4, ?5)
       ORDER BY priority, origin, seq LIMIT ?6`)
@@ -803,6 +803,10 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
     openEntries: (owner: HostInboxOwner, box: HostInboxBox) => transaction(db => ({
       kind: "open" as const, entries: inboxRows(db, keysJson(db, owner), box, true).map(itemFrom),
     })),
+    openEntriesForWake: (owner: HostInboxOwner): readonly HostInboxItem[] => {
+      const db = store();
+      return inTransaction(db, () => inboxRows(db, keysJson(db, owner), null, true).map(itemFrom));
+    },
     setWakeProblem: (owner: HostInboxOwner, targets: readonly HostInboxAddress[], problem: string | null) => transaction(db => {
       const keys = keysJson(db, owner), detail = problem?.slice(0, DIRECTOR_INBOX_MAX_WAKE_PROBLEM_CHARS) || null;
       for (const target of targets) {

@@ -76,6 +76,7 @@ export type RemoteInputPortOptions = Readonly<{
   guardedStopFor?: (nodeId: string) => boolean;
   clearLineFor?: (nodeId: string) => boolean;
   strictInputLineFor?: (nodeId: string) => boolean;
+  requireIdleComposerFor?: (nodeId: string) => boolean;
   sessionCommandsFor?: (nodeId: string) => boolean;
   isConnectedFor?: InputConnectionFor;
   /** The connector leg's current transit allowance, which the dispatcher takes out of every budget. */
@@ -133,6 +134,7 @@ export function inputCallDeadlineMs(callDeadlineMs: number, transitAllowanceMs: 
 export class RemoteInputPort implements DaemonInputPort {
   readonly #guardedStopFor: (nodeId: string) => boolean;
   readonly #clearLineFor: (nodeId: string) => boolean;
+  readonly #requireIdleComposerFor: (nodeId: string) => boolean;
   readonly #strictInputLineFor: (nodeId: string) => boolean;
   readonly #authority: InputAuthority;
   readonly #capabilitiesFor: InputCapabilitiesFor;
@@ -156,6 +158,7 @@ export class RemoteInputPort implements DaemonInputPort {
     this.#promptAttachmentsFor = options.promptAttachmentsFor ?? (() => false);
     this.#guardedStopFor = options.guardedStopFor ?? (() => false);
     this.#clearLineFor = options.clearLineFor ?? (() => false);
+    this.#requireIdleComposerFor = options.requireIdleComposerFor ?? (() => false);
     this.#strictInputLineFor = options.strictInputLineFor ?? (() => false);
     this.#isConnectedFor = options.isConnectedFor;
     this.#transitAllowanceFor = options.transitAllowanceFor ?? (() => undefined);
@@ -213,9 +216,17 @@ export class RemoteInputPort implements DaemonInputPort {
       respectDraft?: boolean;
       /** Type only over an idle, empty Claude composer; `onMark` gets where its transcript ended. */
       requireIdleEmpty?: StrictSend;
+      requireIdleComposer?: true;
       requireFailedTurn?: Readonly<{ sessionId: string; turnId: string }>;
     }>,
   ): Promise<void> {
+    if (options?.requireIdleComposer === true) {
+      if (attachments !== undefined) throw new PromptAttachmentRefusal("Idle composer checks require a plain prompt", "validation-failed");
+      await this.#dispatch(nodeId, paneId, "agent.prompt",
+        { paneId, text: prompt, requireIdleComposer: true, ...expectedPromptAgent(admission) },
+        admission, onLateAccepted, undefined, options.requestId);
+      return;
+    }
     const checked = this.#submitChecked(nodeId, paneId, prompt, admission, onLateAccepted, options);
     if (checked !== undefined) return checked;
     const idleEmpty = options?.requireIdleEmpty;
@@ -498,6 +509,9 @@ export class RemoteInputPort implements DaemonInputPort {
       throw new PromptAttachmentRefusal("Not supported", "validation-failed");
     }
     admission.beforeDispatch?.();
+    if ("requireIdleComposer" in payload && payload.requireIdleComposer === true && !this.#requireIdleComposerFor(nodeId)) {
+      throw new RemoteInputPortError("Connector cannot check the idle composer", "validation-failed", undefined, true);
+    }
     const outbound = "requireEmptyInputLine" in payload && payload.requireEmptyInputLine === true && !this.#strictInputLineFor(nodeId)
       ? this.#legacyInputCheck(payload) : payload;
     const outcome = this.#authority.dispatch(

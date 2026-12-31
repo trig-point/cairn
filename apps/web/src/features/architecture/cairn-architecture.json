@@ -167,7 +167,7 @@
       "name": "Sidecar",
       "technology": "Node.js, HTTP and WebSocket server",
       "description": "Serves the page, routes actions, holds leases and stores lane settings. It saves corpus approval without Access.",
-      "details": "The host named in the operator's record serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes.",
+      "details": "The host named in the operator's record serves the web build, /healthz, browser WebSockets and connector uplinks. During a host switch the old sidecar can answer the move record route alone. The host checks browser origin and Access or a token, tracks machines and revocations, routes spawns and input, owns the typing lease and relays the corpus. It reads Linear, GitHub, local Herdr and agent-config. For Run or Update, the connector opens a terminal and closes it when the command finishes. The host wakes the director and supports guarded orchestrator wakes when routing is enabled.",
       "parent": "cairn",
       "libraries": [
         "@cairn/connector",
@@ -182,6 +182,10 @@
         {
           "path": "packages/sidecar/src/bin.ts",
           "symbol": "async function main("
+        },
+        {
+          "path": "packages/sidecar/src/director-inbox-wake.ts",
+          "symbol": "export function directorInboxWake("
         }
       ]
     },

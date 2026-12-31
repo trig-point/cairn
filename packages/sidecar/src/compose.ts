@@ -3284,6 +3284,7 @@ function composedInputPort(options: Readonly<{
     guardedStopFor: (nodeId) => options.uplink?.guardedStopFor(nodeId) === true,
     clearLineFor: (nodeId) => options.uplink?.clearLineFor(nodeId) === true,
     strictInputLineFor: (nodeId) => options.uplink?.strictInputLineFor(nodeId) === true,
+    requireIdleComposerFor: (nodeId) => options.uplink?.requireIdleComposerFor(nodeId) === true,
     sessionCommandsFor: (nodeId) => options.uplink?.sessionCommandsFor(nodeId) === true,
     isConnectedFor: (nodeId) => options.uplink?.hasControlLeg(nodeId) ?? false,
     transitAllowanceFor: (nodeId) => options.uplink?.actionDispatcher.transitAllowanceFor(nodeId),

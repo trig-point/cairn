@@ -201,7 +201,7 @@ export interface DaemonInputPort {
     attachments?: readonly EncodedPromptAttachment[],
     options?: Readonly<{ composerGuard?: boolean; requestId?: string; requireImageSubmission?: boolean; requireSubmissionProof?: boolean;
       delivery?: SessionPromptMessage["delivery"]; requireIdleEmpty?: IdleEmptyPrompt;
-      requireFailedTurn?: FailedTurn; respectDraft?: boolean }>,
+      requireFailedTurn?: FailedTurn; respectDraft?: boolean; requireIdleComposer?: true }>,
   ): Promise<void>;
 }
 
@@ -364,6 +364,7 @@ type SessionPromptContext = Readonly<{
   sender?: PromptSender | undefined;
   /** An approved slash command from another agent: typed only over an idle, empty composer, and no turn follows. */
   idleEmpty?: IdleEmptyPrompt | undefined;
+  requireIdleComposer?: true;
   /** A sidecar-written notice is typed whatever the input line holds. */
   notice?: boolean | undefined;
   respectDraft?: boolean | undefined;
@@ -1134,7 +1135,7 @@ export class SessionInputHandler {
     takeover?: TakeoverStep,
     onPromptWriteIssued?: () => void,
     onPromptNotTyped?: (composerBusy: boolean, refusal?: string) => void,
-    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "respectDraft" | "atRest" | "onLineOccupied" | "senderLine" | "submissionProof" | "failedTurn"> & { observeWireSend?: boolean } = {},
+    { receiptOnly = false, current, observeWireSend = false, ...dispatch }: Pick<SessionPromptContext, "receiptOnly" | "kickoff" | "current" | "canDispatch" | "beforeDispatch" | "expectedTerminalId" | "sender" | "idleEmpty" | "notice" | "respectDraft" | "atRest" | "onLineOccupied" | "senderLine" | "submissionProof" | "failedTurn" | "requireIdleComposer"> & { observeWireSend?: boolean } = {},
   ): Promise<ServerMessage> {
     const deliveryText = message.type === "session.input" ? message.data : message.prompt;
     const refusal = sessionDeliveryRefusal(message, deliveryText);
@@ -2275,7 +2276,7 @@ export class SessionInputHandler {
     admission: InputAdmission,
     admissionValidator: InputAdmissionValidator,
     baselineCount: number | undefined,
-    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, respectDraft, atRest, onLineOccupied, senderLine, submissionProof, failedTurn }: SessionPromptContext,
+    { sequence, onLatePromptSettled, onPromptDelivered, signal, onPromptWriteIssued, onPromptNotTyped, receiptOnly, kickoff, sender, idleEmpty, notice, respectDraft, atRest, onLineOccupied, senderLine, submissionProof, failedTurn, requireIdleComposer }: SessionPromptContext,
     occurrenceId: string | undefined,
     baselineNote?: string,
   ): Promise<ServerMessage> {
@@ -2313,7 +2314,7 @@ export class SessionInputHandler {
       watch.markWriteIssued();
       const askImages = message.attachments !== undefined && sender?.kind === "operator" && sender.via === "ask";
       const baseOptions = screenCheck(admission, message.requestId, idleEmpty, submissionProof);
-      const options = {
+      const options = requireIdleComposer ? { requireIdleComposer, requestId: message.requestId } : {
         ...baseOptions,
         ...(message.delivery === undefined ? {} : { delivery: message.delivery }),
         ...(askImages ? { requireImageSubmission: true } : {}),
