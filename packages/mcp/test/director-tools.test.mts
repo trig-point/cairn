@@ -330,6 +330,18 @@ void test("an internal host error reading lifted stops says the host did not ans
 		{text: "[no-answer] The host did not answer the request.", isError: true});
 });
 
+void test("machines_read returns a bare JSON array with the host's webAddress", async context => {
+	const machines = [
+		{name: "member", connected: true, disk: "Not read"},
+		{name: "host", connected: true, disk: "Not read", webAddress: false},
+	];
+	const sidecar = await host(context, () => result({kind: "machines", machines}));
+	const {call} = await machine(context, sidecar.port);
+	const answer = await call({name: "machines_read", arguments: {}});
+	assert.equal(answer.isError, false);
+	assert.deepEqual(JSON.parse(answer.text), machines);
+});
+
 void test("a machines or paid-key read that fails says nothing about a change", async context => {
 	context.mock.method(console, "error", () => undefined);
 	const lost = await host(context, () => ({}), {closeOnRequest: 1011});

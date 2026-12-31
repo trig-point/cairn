@@ -2691,6 +2691,7 @@ export const trackedWorkDirectorResultSchema = zod.object({
       "build": zod.string().min(1).optional(),
       "update": zod.string().min(1).optional(),
       "disk": zod.string().min(1),
+      "webAddress": zod.boolean().optional(),
     }).strip()),
   }).strict(), zod.object({
     "kind": zod.literal("error"),
