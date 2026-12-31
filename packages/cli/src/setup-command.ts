@@ -538,9 +538,11 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     const webOption = webSetupOption(selected, values);
     await refuseInstalledLocalSetup(webOption, options.environment);
     const jobs = adoptJobs(values["adopt-connector"], values["adopt-herdr"]);
-    if (jobs !== undefined) requireLegacySelection(legacySetup.expected, { role: "member", nodeId: "" });
     // The handoff takes the setup lock itself and recovers its own journal, so it runs before both.
-    if (jobs !== undefined) await refuseKeptGateways(options);
+    if (jobs !== undefined) {
+      requireLegacySelection(legacySetup.expected, { role: "member", nodeId: "" });
+      await refuseKeptGateways(options);
+    }
     const adopted = jobs === undefined ? undefined : await adoptConnector(jobs, selected, values, options, prompt, signal);
     if (typeof adopted === "number") return adopted;
     if (adopted === undefined) await requireNoMemberHandoff(options.environment);
@@ -698,6 +700,23 @@ function requireSetupPartAnswers(part: RunnablePart | undefined, values: SetupVa
     "Change gateway client ports with cairn setup install.");
 }
 
+async function setupClosingLines(part: RunnablePart | undefined, answers: SetupAnswers, previous: SetupAnswers | undefined,
+  options: SetupCommandOptions, signal: AbortSignal): Promise<string[]> {
+  const lines = [...await missingKeyLines(part, answers, options, signal), ...gatewayClosingLines(part, answers, previous, options.environment)];
+  if (part !== undefined && part !== "agents") return lines;
+  if (options.resolveAgentCli === undefined && (options.steps ?? options.partSteps) !== undefined) return lines;
+  const omitted = setupAgents.filter(agent => !answers.agents.includes(agent));
+  if (omitted.length > 0) {
+    lines.push(...await installWait({ progress: bindInstallProgress(), signal, heartbeat: true }, "checking for missing MCP registrations", admissionClock,
+      () => missingMcpRegistrationWarnings(options, signal, omitted, options.resolveAgentCli)));
+  }
+  return lines;
+}
+
+function asksCloudflareQuestions(part: RunnablePart | undefined, previous: SetupAnswers | undefined, interactive: boolean): boolean {
+  return interactive && previous?.hostMode !== "local" && (part === undefined || part === "connect");
+}
+
 async function runSetupInvocation(part: RunnablePart | undefined, values: SetupValues, previous: SetupAnswers | undefined,
   options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, suspendQuestions: () => () => void,
   heldLock: NonNullable<SetupOptions["heldLock"]>, folders: SetupReceiptFolders, legacySetup: LegacySetup, repairAnswers: boolean): Promise<number> {
@@ -717,7 +736,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const pasteFiles = options.readSecret === undefined ? desktopPasteFiles(options.environment, options.platform) : undefined;
     const handoffs = createSetupHandoffs({ ...options, clock: options.clock ?? SYSTEM_TOOL_CLOCK, signal, mode: "interactive",
       isTTY: interactive, suspendQuestions, ...(pasteFiles === undefined ? {} : { pasteFiles }) });
-    const cloudQuestions = part === undefined || part === "connect" ? cloudflare.questions(options, handoffs) : undefined;
+    const cloudQuestions = asksCloudflareQuestions(part, previous, interactive) ? cloudflare.questions(options, handoffs) : undefined;
     let succeeded = false;
     let retryGateway = false;
     let closingLines: string[] = [];
@@ -750,13 +769,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
       ...setupRunPresentation(options, interactive, setupTiming) }));
     succeeded = result.exitCode === 0;
     // Nothing may wait or fail after "Setup complete.".
-    closingLines = succeeded ? [...await missingKeyLines(part, answers, options, signal), ...gatewayClosingLines(part, answers, previous, options.environment)] : [];
-    const omitted = setupAgents.filter(agent => !answers.agents.includes(agent));
-    const checkAgentCli = options.resolveAgentCli !== undefined || (options.steps ?? options.partSteps) === undefined;
-    if (succeeded && checkAgentCli && omitted.length > 0 && (part === undefined || part === "agents")) {
-      closingLines.push(...await installWait({ progress: bindInstallProgress(), signal, heartbeat: true }, "checking for missing MCP registrations", admissionClock,
-        () => missingMcpRegistrationWarnings(options, signal, omitted, options.resolveAgentCli)));
-    }
+    closingLines = succeeded ? await setupClosingLines(part, answers, previous, options, signal) : [];
     // The success line depends on both the part record and the receipt.
     const exitCode = setupExitCode(result.exitCode, herdrResume);
     await printSetupEnd(answers, options, signal, part, legacySetup, succeeded, exitCode);
