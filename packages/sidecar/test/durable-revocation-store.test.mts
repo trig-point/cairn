@@ -449,7 +449,9 @@ void test("a lock that cannot be opened is its own error and not a busy lock", a
 /** Opens a store in a second process, which holds it until it is killed. */
 const HOLDER_PROCESS = `
   const { DurableRevocationStore } = await import(process.argv[1]);
-  await new DurableRevocationStore({ statePath: process.argv[2], command: "cairn sidecar" }).open();
+  const store = new DurableRevocationStore({ statePath: process.argv[2], command: "cairn sidecar" });
+  await store.open();
+  process.stdin.on("end", () => void store.close());
   process.stdout.write("held");
   process.stdin.resume();
 `;

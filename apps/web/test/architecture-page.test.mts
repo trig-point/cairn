@@ -62,7 +62,7 @@ void test("the page opens Cairn and then the sidecar, selects a part, and restor
     assert.ok(inLinks.includes(onMain("apps/web/src/features/transport/localSignInPersonCheck.ts")));
     assert.deepEqual(outLinks, [onMain("packages/sidecar/src/auth.ts"), onMain("packages/sidecar/src/sidecar.ts"), onMain("packages/sidecar/src/host-move.ts"),
       onMain("packages/sidecar/src/sent-image-route.ts"), onMain("packages/sidecar/src/architecture-onboarding.ts"), onMain("packages/sidecar/src/proven-build.ts"), onMain("packages/sidecar/src/github-app.ts"), onMain("packages/sidecar/src/workflow-press.ts"), onMain("packages/sidecar/src/github-app.ts"), onMain("packages/sidecar/src/architecture-map-source.ts"),
-      onMain("packages/sidecar/src/agent-config-head.ts")]);
+      onMain("packages/sidecar/src/agent-config-head.ts"), onMain("packages/sidecar/src/review-model-settings-routes.ts")]);
     await capture(page, "part-details");
 
     await page.reload({ waitUntil: "load" });

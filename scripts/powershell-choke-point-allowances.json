@@ -882,7 +882,7 @@
       ],
       "result": [],
       "arguments": "launch",
-      "reason": "runRoleMoveCommand: a parameter reaches runStart"
+      "reason": "runRoleMoveCommand: a parameter reaches gatewayRestartCommand"
     },
     "packages/cli/src/setup-adopt.ts#adoptExistingConnector": {
       "value": [
@@ -3249,6 +3249,12 @@
     "packages/connector/src/model-gateway/index.ts#ModelGateway": {
       "reason": "ModelGateway starts PowerShell inside and hands callers data only"
     },
+    "packages/connector/src/move-record-reporter.ts#followMoveRecords": {
+      "reason": "followMoveRecords starts PowerShell inside and hands callers data only"
+    },
+    "packages/connector/src/move-record-reporter.ts#gatewayStepParticipant": {
+      "reason": "gatewayStepParticipant starts PowerShell inside and hands callers data only"
+    },
     "packages/connector/src/process-table.ts#parsePosixProcessTable": {
       "reason": "parsePosixProcessTable starts PowerShell inside and hands callers data only"
     },
@@ -3482,8 +3488,8 @@
       "reason": "requestLocalReviewHistory in routeCall (2)"
     },
     "packages/cli/src/cli-main.ts": {
-      "count": 43,
-      "reason": "createCorpusWriteOperations in runCorpus; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpus in runCli; runCorpusCommand in runCorpus; runCorpusRestoreCommand in runCorpus; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runReviewRepairCommand in runCli; runRevokeCommand in runCli; runRoleMoveCli in runCli; runRoleMoveCommand in runRoleMoveCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
+      "count": 44,
+      "reason": "createCorpusWriteOperations in runCorpus; finishCli in runCliEntry; gitGlobalConfig in runCli; repointStaleMcpRegistrations in repointAgentCorpus; restartGatewayRoleServices in restartGateways; reviewPanel in runCli; runAdmit in runAdmitCli; runAdmitCli in runCli; runAgentMcp in runCli; runBackup in runCli; runBackupCommand in runBackup; runBotRoundSweepCommand in runCli; runCorpus in runCli; runCorpusCommand in runCorpus; runCorpusRestoreCommand in runCorpus; runHostStateCommand in runCli; runInstallCli in runCli; runInstallCommand in runInstallCli; runLaneDirectCommand in runCli; runLaneStartCommand in runCli; runLaunchdListing in discoverLaunchdLabels; runMachineRenameCommand in runCli; runMcpCommand in runCli; runModelGatewayCli in runCli; runProfileCommand in runCli; runReviewPanelCommand in reviewPanel; runReviewRepairCommand in runCli; runRevokeCommand in runCli; runRoleMoveCli in runCli; runRoleMoveCommand in runRoleMoveCli; runSetupCommand in run; runSetupCommand in runCli; runShipReviewCommand in reviewPanel; runTrackedWorkCommand in runCli; runUninstallCommand in runCli; signedInGithub in runCli; windowsUserEnvironment in runCli; windowsUserEnvironment in runInstallCli; windowsUserPath in runCli; withLoggedServiceCommands in finishCli (2); withLoggedServiceCommands in runCliEntry (2); withSharedPowerShell in run"
     },
     "packages/cli/src/commands.ts": {
       "count": 3,
@@ -3706,8 +3712,8 @@
       "reason": "a PowerShell string in restart (2); applyRegistryReload in reload; createWindowsConfigWriteOperations in revokeMachine; createWindowsTaskServiceManager in readHost; finishRevoke in revokeMachine; inspectOwnedSidecar in inspect; observed in finishRevoke (6); observed in observeRowless; observed in revokeMachine (5); observeRevocation in observed; observeRowless in revokeMachine; qualifyCredential in revokeMachine; readAdmissionSnapshot in snapshotFor; readCleanup in finishRevoke; readCleanup in observeRowless; readConfig in finishRevoke (2); readConfig in observeRevocation; readConfig in readHost; readConfig in revokeMachine; readConfig in snapshotFor; readCredential in finishRevoke; readCredential in qualifyCredential; readHost in revokeMachine; readProtectedText in readText; readText in readConfig; readText in readHost; readText in readText; readText in requiredText; readText in retainedHash; reload in finishRevoke; requiredText in readCredential; requiredText in readHost; restart in finishRevoke; retainedHash in selectHash; runAdmissionCommand in restart (3); selectHash in revokeMachine; snapshotFor in finishRevoke; snapshotFor in observeRevocation; snapshotFor in readCleanup; snapshotFor in restart; snapshotFor in revokeMachine; waitForRevokeCleanup in readCleanup; withPowerShellScript in restart"
     },
     "packages/cli/src/role-move-command.ts": {
-      "count": 10,
-      "reason": "createWindowsTaskServiceManager in serviceManagerFor; endMove in runRoleMoveCommand; runStart in runRoleMoveCommand; runWorker in runRoleMoveCommand; serviceManagerFor in endMove; serviceManagerFor in runStart; serviceManagerFor in runWorker; serviceManagerFor in showOpenMove; showMove in runRoleMoveCommand; showOpenMove in showMove"
+      "count": 12,
+      "reason": "createWindowsTaskServiceManager in serviceManagerFor; endMove in runRoleMoveCommand; gatewayRestartCommand in runRoleMoveCommand; runStart in runRoleMoveCommand; runWorker in runRoleMoveCommand; serviceManagerFor in endMove; serviceManagerFor in gatewayRestartCommand; serviceManagerFor in runStart; serviceManagerFor in runWorker; serviceManagerFor in showOpenMove; showMove in runRoleMoveCommand; showOpenMove in showMove"
     },
     "packages/cli/src/setup-adopt.ts": {
       "count": 3,
@@ -4052,6 +4058,10 @@
     "packages/connector/src/model-gateway/windows-privacy.ts": {
       "count": 5,
       "reason": "createWindowsConfigWriteOperations in writePrivateFile; readFilePrivacy in fileIsPrivate; readFilePrivacy in filePrivacy; readWindowsFileDescriptor in readFilePrivacy; runScript in makePrivateDirectory"
+    },
+    "packages/connector/src/move-record-reporter.ts": {
+      "count": 1,
+      "reason": "createWindowsConfigWriteOperations in confirmGatewayRestart"
     },
     "packages/connector/src/process-table.ts": {
       "count": 21,

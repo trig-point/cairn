@@ -6,7 +6,7 @@ import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-
 import { machineRoleSchema, recordNumberSchema } from "./fleet/role-number.ts";
 import { customCodexImageIdSchema, movePlanSchema, type MovePlan } from "./host-move-view.ts";
 import { hostRecordEntrySchema, type HostRecordEntry, keyFingerprintSchema, readHostFile, readRunningMove, removeHostFile, resolveHostRecordPaths } from "./host-record.ts";
-import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, ROLE_MOVE_RUN } from "./program-run.ts";
+import { PROGRAM_RUN_SEEN_EVERY_MILLISECONDS, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, readProgramRun, resolveProgramRunPath, ROLE_MOVE_RUN } from "./program-run.ts";
 
 /** The move program keeps the plan here from preparation on, and uses `seenAt` to show it is still waiting for the yes. */
 export const HOST_MOVE_FILE_NAME = "host-move.json";
@@ -114,6 +114,28 @@ export const gatewayStepGrantSchema = z.strictObject({ attempt: z.int().positive
 export type GatewayStepRequest = z.infer<typeof gatewayStepRequestSchema>;
 export type GatewayStepResult = z.infer<typeof gatewayStepResultSchema>;
 export type GatewayStepCall = z.infer<typeof gatewayStepCallSchema>;
+
+export const GATEWAY_STEP_LIMIT_MILLISECONDS = 30 * 60_000;
+export const gatewayRestartAttemptSchema = z.strictObject({
+  request: gatewayStepRequestSchema.refine(request => request.step === "restart"),
+  connector: z.uuid(), expiresAt: z.int().positive(),
+});
+export const gatewayRestartStateSchema = z.strictObject({
+  version: z.literal(1), attempt: gatewayRestartAttemptSchema,
+  result: z.discriminatedUnion("status", [
+    z.strictObject({ status: z.enum(["running", "done"]) }),
+    z.strictObject({ status: z.literal("failed"), reason: reasonSchema }),
+  ]),
+});
+export type GatewayRestartState = z.infer<typeof gatewayRestartStateSchema>;
+export const gatewayRestartPath = (environment: ConfigEnvironment) => resolveProgramRunPath("gateway-restart", environment);
+const gatewayRestartFileSchema = z.union([gatewayRestartStateSchema, z.strictObject({ version: z.literal(1), endedThrough: recordNumberSchema })]);
+export type GatewayRestartFile = z.infer<typeof gatewayRestartFileSchema>;
+export const readGatewayRestartFile = (environment: ConfigEnvironment) => readHostFile(gatewayRestartPath(environment), gatewayRestartFileSchema);
+export async function readGatewayRestart(environment: ConfigEnvironment): Promise<GatewayRestartState | undefined> {
+  const saved = await readGatewayRestartFile(environment);
+  return saved !== undefined && "attempt" in saved ? saved : undefined;
+}
 
 const stepAdmission: Record<GatewayStepRequest["step"], readonly [side: "old" | "destination" | "either", ...phases: GatewayStepRequest["phase"][]]> = {
   "prepare-source": ["old", "pre-open"],
