@@ -8,7 +8,7 @@ Setup ends without starting any agents, so it can't tell you the fleet actually 
 cairn setup check
 ```
 
-With a web address, it needs setup's install, connect and agents parts finished on the host. On this computer only, it needs the install and agents parts only, because there is no connect part. Either way, it tells you which part to run if any hasn't finished.
+The check needs the install and agents parts finished on the host. Once you add a web address, it also needs the connect part. It tells you which part to run if any hasn't finished.
 
 ## The machines
 

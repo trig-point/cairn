@@ -133,10 +133,20 @@ function finishedStep<Answers>(part: RunnablePart, stamp: SetupPartStamp): Setup
  * plain step in its order and records each part right after its last step; a part run keeps
  * only that part's steps.
  */
-export function setupInvocationSteps<Answers>(invocation: RunnablePart | undefined, tagged: readonly PartStep<Answers>[], stamp: SetupPartStamp): SetupStep<Answers>[] {
+export function setupInvocationSteps<Answers>(invocation: RunnablePart | undefined, tagged: readonly PartStep<Answers>[], stamp: SetupPartStamp, saveAfterCutover?: SetupStep<Answers>): SetupStep<Answers>[] {
   if (invocation !== undefined) {
-    const steps = tagged.filter(({ part }) => part === invocation || (invocation === "connect" && part === "connect-only")).map(({ step }) => step);
-    return [startedStep([invocation]), ...steps, finishedStep(invocation, stamp)];
+    const cutover = invocation === "connect" && saveAfterCutover !== undefined;
+    const steps = tagged.filter(({ part, step }) => {
+      if (cutover && (step.id === "host-install" || step.id === "host-connect")) return step.id === "host-install";
+      return part === invocation || (invocation === "connect" && part === "connect-only");
+    }).map(({ step }) => step);
+    const started = startedStep<Answers>([invocation]);
+    if (cutover) {
+      const installed = steps.findIndex(step => step.id === "host-install");
+      if (installed < 0 || !steps.slice(installed + 1).some(step => step.id === "host-reachability")) throw new SetupStepFailed("Cannot plan the web address cutover.");
+      steps.splice(installed + 1, 0, started, saveAfterCutover);
+    } else steps.unshift(started);
+    return [...steps, finishedStep(invocation, stamp)];
   }
   const plain = tagged.filter((entry): entry is PartStep<Answers> & { part: RunnablePart } => entry.part !== "connect-only");
   const last = new Map(plain.map(({ part }, index) => [part, index]));

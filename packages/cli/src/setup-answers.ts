@@ -72,7 +72,8 @@ export function followInstalledGateways(answers: SetupAnswers, installed: Instal
 type InstalledAnswersOptions = Readonly<{ allowLocalUpgrade?: boolean }>;
 
 function isLocalUpgrade(config: CairnConfig, answers: SetupAnswers, options?: InstalledAnswersOptions): boolean {
-  return options?.allowLocalUpgrade === true && answers.role === "host" && answers.hostMode !== "local" && hostInstallMode(config) === "local";
+  return options?.allowLocalUpgrade === true && answers.role === "host" && answers.hostMode !== "local" && hostInstallMode(config) === "local"
+    && config.tunnel.browserHostname === undefined && config.tunnel.uplinkHostname === undefined;
 }
 
 export function requireInstalledHostMode(config: CairnConfig, answers: SetupAnswers, options?: InstalledAnswersOptions): void {
@@ -84,7 +85,9 @@ export function requireInstalledHostMode(config: CairnConfig, answers: SetupAnsw
     parseSetupAnswers(answers);
     return;
   }
-  throw new SetupInputError("Host mode cannot change after installation.");
+  throw new SetupInputError(hostInstallMode(config) === "local"
+    ? "Host mode cannot change after installation. Run cairn setup connect to add a web address."
+    : "Host mode cannot change after installation.");
 }
 export async function installedAnswers(answers: SetupAnswers, environment: ConfigEnvironment, previous: SetupAnswers | undefined, options?: InstalledAnswersOptions): Promise<CairnConfig | undefined> {
   let raw: unknown;
@@ -203,7 +206,7 @@ export function setupAnswersStep(answers: SetupAnswers, expected: SetupAnswers |
       if (windows !== undefined) await windows.createPrivateDirectory(dirname(path));
       const operations = context.writeOperations ?? windows ?? nodeConfigWriteOperations;
       const saved = { ...answers, hostMode: answers.hostMode === "local" ? "local" : undefined };
-      await writeConfigFileAtomically(path, `${JSON.stringify(saved, null, 2)}\n`, { replaceExisting: invalid !== undefined || current !== undefined }, operations);
+      await writeConfigFileAtomically(path, `${JSON.stringify(saved, null, 2)}\n`, { replaceExisting: invalid !== undefined || current !== undefined, flushFolder: true }, operations);
     },
   };
 }

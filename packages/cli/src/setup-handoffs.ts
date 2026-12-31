@@ -44,7 +44,7 @@ interface HandoffOptions {
   readonly suspendQuestions?: () => () => void;
   readonly holdDeadline?: () => () => void;
   /** Without it, a secret is read from the hidden terminal prompt. */
-  readonly pasteFiles?: PasteFiles;
+  readonly pasteFiles?: PasteFiles | undefined;
 }
 /** The paste prompt label and the file name for an editor handoff. */
 type PastedValue = Readonly<{ label: string; file: string }>;
