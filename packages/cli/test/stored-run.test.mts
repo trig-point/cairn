@@ -3,11 +3,12 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 import { panelRunInput } from "@cairn/contract/review-history-tools";
-import type { PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
+import { buildPanelEnvelope, type PanelEnvelope } from "../src/review-panel/panel-envelope.ts";
+import { REVIEW_SERVICE_VERSION } from "@cairn/review-store";
 import { readReviewRunManifest } from "../src/review-panel/run-state.ts";
 import { parseReviewPanelOptions } from "../src/review-panel/options.ts";
 import { runReviewPanelCommand } from "../src/review-panel/command.ts";
-import { panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
+import { draftPanelRun, panelStopCode, savePanelRun } from "../src/review-panel/stored-run.ts";
 import { type HistoryAsk } from "../src/review-request.ts";
 import { echoingCodex, gitIn, posix, storedRunFixture } from "./support/review-panel-fixtures.mts";
 
@@ -339,4 +340,27 @@ void test("cairn review-panel stores pullRequest only when --pr is passed and va
   fixture.errors.length = 0;
   assert.equal((await fixture.run("with-pr-run", "--pr", "43")).exitCode, 2);
   assert.match(fixture.errors.join(""), /Request ID was used for a different review/u);
+});
+
+void test("the panel draft and envelope carry the PR review service version", async () => {
+  const git = (...args: string[]) => Promise.resolve(args[0] === "config"
+    ? "owner/repo"
+    : args[0] === "merge-base" ? `${"a".repeat(40)}\n`
+    : args[0] === "diff" ? "a.ts\0"
+    : "b".repeat(40));
+  const draft = await draftPanelRun(git, {
+    runId: "version-run", baseRemote: "origin", targetBranch: "main", head: "c".repeat(40), base: "a".repeat(40),
+    cleanBefore: true, filesNotInPatch: [], brief: "Review it", setUp: [], setUpAt: "2026-01-01T00:00:00.000Z",
+    seats: [{ askedModel: "model-x", askedEffort: "high", votes: true, cannotRunHere: false, result: {
+      seat: { id: "codex", displayName: "Codex", model: "model-x", metered: false, transport: "cli" },
+      startedAt: "2026-01-01T00:00:00.000Z", durationMs: 5, durationSource: "reported", timedOut: false,
+      outcome: { status: "reviewed", text: "VERDICT: SHIP", usage: null } } }],
+  });
+  assert.equal(draft.reviewServiceVersion, REVIEW_SERVICE_VERSION);
+  const envelope = buildPanelEnvelope([], {
+    targetBranch: "main", baseRef: "main", snapshot: null,
+    billing: { detected: "work", requested: "work", overridden: false, useGateway: false, chargedPools: [], warnings: [] },
+    selectedSeatIds: [], expectedSeats: 0,
+  });
+  assert.equal(envelope.reviewServiceVersion, REVIEW_SERVICE_VERSION);
 });

@@ -1,6 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { ReviewHistoryError } from "./history-path.ts";
-import { REVIEW_HISTORY_REVISION, historySchema, revision5Schema, verifySchema } from "./schema.ts";
+import { REVIEW_HISTORY_REVISION, historySchema, revision5Schema, reviewRoundTableWithoutServiceVersion, verifySchema } from "./schema.ts";
 import type { HistoryTable } from "./types.ts";
 
 const roundForeignKeys = {
@@ -44,6 +44,22 @@ const legacyObjects: SchemaObjects = {
   },
 };
 
+function declaredColumns(name: string, revisionFive: boolean,
+  actualColumns: readonly Record<string, unknown>[]): Readonly<Record<string, string>> {
+  const has = (column: string) => actualColumns.some(({ name: actual }) => actual === column);
+  if (name === "review_seat") {
+    return has("asked_effort") ? revision5Schema.review_seat.columns : historySchema.review_seat.columns;
+  }
+  if (name === "review_round") {
+    if (has("review_service_version")) {
+      return revisionFive ? revision5Schema.review_round.columns
+        : { ...historySchema.review_round.columns, review_service_version: "nullable text" };
+    }
+    return revisionFive ? reviewRoundTableWithoutServiceVersion().columns : historySchema.review_round.columns;
+  }
+  return (revisionFive ? revision5Schema : historySchema)[name as HistoryTable].columns;
+}
+
 export function verifyWriterSchema(database: DatabaseSync, operation: "round" | "disposition" | "legacy" = "round"): void {
   const foreignKeys = operation === "round" ? roundForeignKeys :
     operation === "disposition" ? { review_cluster_disposition: [] } : {
@@ -60,11 +76,7 @@ export function verifyWriterSchema(database: DatabaseSync, operation: "round" | 
     FROM pragma_foreign_key_list(?, 'main') ORDER BY id, seq`);
   for (const [name, expected] of Object.entries(foreignKeys)) {
     const actualColumns = columns.all(name);
-    const declared: Readonly<Record<string, string>> = name === "review_seat"
-      ? (actualColumns.some(({ name: column }) => column === "asked_effort")
-        ? revision5Schema.review_seat.columns
-        : historySchema.review_seat.columns)
-      : tables[name as HistoryTable].columns;
+    const declared = declaredColumns(name, tables === revision5Schema, actualColumns);
     if (actualColumns.length !== Object.keys(declared).length ||
         actualColumns.some(({ name: column, required, hidden }) => hidden !== 0 ||
           typeof column !== "string" || !Object.hasOwn(declared, column) ||

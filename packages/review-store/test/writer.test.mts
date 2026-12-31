@@ -1039,7 +1039,7 @@ void test("serializes populated review query rows in pinned key order", (context
   };
   const [finding] = row!.findings;
   assert.deepEqual([row, finding, finding!.routingProvenance].map((value) => Object.keys(value!).join(" ")), [
-    "roundKey roundId repo targetRef version selectedSeatIds expectedSeats supersedesRoundKey recordedAt comparable comparabilityReason judgeState seat outcomeStatus observedModel contributorMode toolFailureCount startedAt durationMs durationSource timedOut verdict attribution inspected costUsd usage findings matchedForm warnedFamilyIds disposition dispositionReason survivingRequirements",
+    "roundKey roundId repo targetRef version reviewServiceVersion selectedSeatIds expectedSeats supersedesRoundKey recordedAt comparable comparabilityReason judgeState seat outcomeStatus observedModel contributorMode toolFailureCount startedAt durationMs durationSource timedOut verdict attribution inspected costUsd usage findings matchedForm warnedFamilyIds disposition dispositionReason survivingRequirements",
     "id assessment severity summary locations foundBy corroboratedBy role route recommendedRoute routingApplied routingProvenance",
     "decisionId roundKey findingId route recommendedRoute reasonCode judgeVersion rulesetVersion routerVersion recordedAt actor operation judgeRunId",
   ]);
@@ -1257,7 +1257,7 @@ void test("uses the pinned seat order when a limited PR query has tied timestamp
   assert.equal(query.status, "matched");
   assert.deepEqual(query.rounds.map((seat) => seat.roundId), ["pr-31-rerun"]);
   assert.equal(Object.keys(query.rounds[0]!).join(" "),
-    "roundKey roundId repo targetRef recordedAt comparable comparabilityReason judgeState seat outcomeStatus verdict attribution inspected costUsd usage findings matchedForm");
+    "roundKey roundId repo targetRef reviewServiceVersion recordedAt comparable comparabilityReason judgeState seat outcomeStatus verdict attribution inspected costUsd usage findings matchedForm");
 });
 
 function verdictRound(correlationId: string, roundVerdict?: unknown) {

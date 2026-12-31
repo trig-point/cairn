@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { classifyCompletedReview, defaultReviewPanelSeats, optInReviewSeatIds, pausedSeatIds, reviewPanelRoster } from "@cairn/critic-harness";
+import { REVIEW_SERVICE_VERSION } from "@cairn/review-store";
 import { buildPanelEnvelope, countCompleteReviews, recordedReviewCount, type PanelEnvelope, writeSeatSidecar, type PanelSeatResult } from "../src/review-panel/panel-envelope.ts";
 import { adaptReviewEnvelope } from "../src/review-panel/review-adapter.ts";
 
@@ -79,7 +80,7 @@ void test("matches the v10 envelope and sidecar for an unavailable seat", (conte
     billing: { detected: "personal", requested: "personal", overridden: true, useGateway: false, chargedPools: ["codex-cap", "dollars"], warnings: [] },
   } as const;
   const envelope = buildPanelEnvelope(seats, input);
-  assert.deepEqual(JSON.parse(JSON.stringify(envelope)), { ...(fixture as object), verdictSeatCount: 1 });
+  assert.deepEqual(JSON.parse(JSON.stringify(envelope)), { ...(fixture as object), verdictSeatCount: 1, reviewServiceVersion: REVIEW_SERVICE_VERSION });
 
   const scratch = mkdtempSync(join(tmpdir(), "cairn-review-sidecar-"));
   context.after(() => rmSync(scratch, { recursive: true, force: true }));

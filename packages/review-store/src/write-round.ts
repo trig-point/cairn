@@ -1,5 +1,6 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { normalizeAskedEffort } from "./round/format.ts";
+import { REVIEW_SERVICE_VERSION } from "./version.ts";
 import type { projectValidatedReviewRound } from "./round/projection.ts";
 
 type Projection = Extract<ReturnType<typeof projectValidatedReviewRound>, { ok: true }>;
@@ -14,8 +15,9 @@ export function insertReviewRound(database: DatabaseSync, projection: Projection
   const insertRound = database.prepare(`INSERT INTO review_round
     (round_key, correlation_id, repo, target_ref, version, selected_seat_ids_json, expected_seats,
       supersedes_round_key, recorded_at, adjudicator, comparable, comparability_reason, changed_files_json,
-      payload_json, disposition, disposition_reason, surviving_requirements, warned_family_ids_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      payload_json, disposition, disposition_reason, surviving_requirements, warned_family_ids_json,
+      review_service_version)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   changeOneReviewRow(insertRound,
     key, round.correlationId, round.repo, round.targetRef, round.version ?? null,
     round.selectedSeatIds === undefined ? null : JSON.stringify(round.selectedSeatIds),
@@ -23,6 +25,7 @@ export function insertReviewRound(database: DatabaseSync, projection: Projection
     Number(comparison.comparable), comparison.reason, JSON.stringify(round.changedFiles), payloadJson,
     round.disposition ?? null, round.dispositionReason ?? null, round.survivingRequirements ?? null,
     round.warnedFamilyIds === undefined ? null : JSON.stringify([...round.warnedFamilyIds].sort((left, right) => left.localeCompare(right))),
+    round.reviewServiceVersion ?? REVIEW_SERVICE_VERSION,
   );
 
   const insertEvent = database.prepare(`INSERT INTO review_event

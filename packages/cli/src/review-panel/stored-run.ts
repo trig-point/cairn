@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } 
 import { dirname, join } from "node:path";
 import { MAX_REVIEW_HISTORY_FRAME_BYTES, type ReviewHistoryOperation } from "@cairn/contract/fleet";
 import type { PanelRunWrite, PanelStopCode, PullRequestAgentRecord } from "@cairn/contract/review-history-tools";
+import { REVIEW_SERVICE_VERSION } from "@cairn/review-store";
 import { isRunStored, sendPanelRun, type PanelSend } from "../review-request.ts";
 import type { PanelSeatResult } from "./panel-envelope.ts";
 import { repositoryOf } from "./repository-of.ts";
@@ -67,7 +68,7 @@ export async function draftPanelRun(git: Git, facts: PanelRunFacts) {
   const { head, base, brief } = facts;
   const repository = await repositoryOf(git, facts.baseRemote);
   return {
-    version: 1 as const, runId: facts.runId, repository, commit: head,
+    version: 1 as const, reviewServiceVersion: REVIEW_SERVICE_VERSION, runId: facts.runId, repository, commit: head,
     tree: await git("rev-parse", "--verify", "--end-of-options", `${head}^{tree}`),
     targetBranch: facts.targetBranch, targetCommit: base, mergeBase: await singleMergeBase(git, base, head),
     changedFiles: (await git("diff", "--name-only", "-z", "--no-renames", "--end-of-options", `${base}...${head}`, "--")).split("\0").filter(Boolean),
@@ -94,7 +95,10 @@ export function panelStopCode(end: Readonly<{ endedWell: boolean; checkout: "cha
 /** Saves the only copy that is ever sent. A failure is said here and never changes the review's result. */
 export function savePanelRun(draft: Awaited<ReturnType<typeof draftPanelRun>>, { cleanAfter, stopCode }: PanelRunEnd): void {
   try {
-    const write: PanelRunWrite = { ...draft, cleanAfter, complete: stopCode === null, stopCode };
+    // The wire schema is strict and has no version field; the store stamps the same version when it records the run.
+    const wire: Omit<typeof draft, "reviewServiceVersion"> = { ...draft };
+    delete (wire as Partial<typeof draft>).reviewServiceVersion;
+    const write: PanelRunWrite = { ...wire, cleanAfter, complete: stopCode === null, stopCode };
     // An answer is stored whole or not at all: a cut one could read as another verdict.
     if (Buffer.byteLength(JSON.stringify(write)) > PANEL_WRITE_LIMIT) throw new Error("the run is too large for one request");
     const operation = { name: "review_run_record", arguments: write,

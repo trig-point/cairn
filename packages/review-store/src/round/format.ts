@@ -46,6 +46,7 @@ export function findingAssessment(finding: ReviewFinding): FindingAssessment {
 }
 export interface ReviewRoundInput {
   readonly version?: number | undefined;
+  readonly reviewServiceVersion?: string | undefined;
   readonly correlationId: string;
   readonly repo: string;
   readonly targetRef: string;

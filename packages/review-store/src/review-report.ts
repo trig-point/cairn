@@ -6,6 +6,7 @@ import { costProposal, tokenReport } from "./report-tokens.ts";
 import { reportWindows, type Window } from "./report-window.ts";
 import { reportTimeZone } from "@cairn/contract/review-report";
 import { readRiskDaily, type RiskDaily } from "./risk/daily.ts";
+import { REVIEW_SERVICE_VERSION } from "./version.ts";
 
 // The panel figures stand without it, so a risk part that can't be read says so.
 function riskPart(database: DatabaseSync, window: Window): RiskDaily | "unreadable" {
@@ -234,6 +235,7 @@ export function reportData(database: DatabaseSync, date: string, now: string, cl
     date,
     timeZone: reportTimeZone,
     generatedAt: now,
+    reviewServiceVersion: REVIEW_SERVICE_VERSION,
     limits: reportLimits,
     day: { ...day, tokens, unknownWorker: unknownWorkerRuns(database, windows.day.from, windows.day.to), over: windows.over, recorded: day.rounds + day.botRounds > 0 },
     week,

@@ -217,6 +217,7 @@ function projectRound(database: DatabaseSync, history: HistoryRead, round: Round
     repo: round.repo,
     targetRef: round.target_ref,
     ...(round.version === null ? {} : { version: Number(round.version) }),
+    ...(round.review_service_version == null ? {} : { reviewServiceVersion: round.review_service_version }),
     ...(round.selected_seat_ids_json === null ? {} : { selectedSeatIds: JSON.parse(round.selected_seat_ids_json) as string[] }),
     ...(round.expected_seats === null ? {} : { expectedSeats: Number(round.expected_seats) }),
     ...(round.supersedes_round_key === null ? {} : { supersedesRoundKey: round.supersedes_round_key }),

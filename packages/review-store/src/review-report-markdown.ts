@@ -122,6 +122,7 @@ function reportMarkdown(report: ReviewReport): string {
     `# Review report, ${report.date}`,
     "",
     `Made ${at(report.generatedAt)}. Time zone: ${report.timeZone}.`,
+    `Review service version: ${report.reviewServiceVersion}.`,
     `Rates and proposals need ${minimumCases} cases. Pull request comparisons need a known number in ${minimumKnownShare * 100}% of rounds.`,
     "A round cut off before any seat answered is not in the store.",
     ...(report.day.over ? [] : ["The day is not over."]),
