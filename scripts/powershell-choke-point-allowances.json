@@ -468,6 +468,14 @@
       "arguments": "launch",
       "reason": "runInstallCommand: a parameter reaches planMemberHerdrTakeOver"
     },
+    "packages/cli/src/kept-gateway-inspection.ts#handoffKeptHolder": {
+      "value": [
+        ""
+      ],
+      "result": [],
+      "arguments": "launch",
+      "reason": "handoffKeptHolder: a parameter reaches replacementHolder"
+    },
     "packages/cli/src/kept-gateway-inspection.ts#inspectKeptGatewayObjects": {
       "value": [
         ""
@@ -3550,8 +3558,8 @@
       "reason": "claudeRegistrationDrift in registerInstalledCorpus; finish in runInstallOperation (2); installPreflight in runInstallOperation; keptGatewaysRefusal in installPreflight; planMemberHerdrTakeOver in runInstallCommand; registerInstalledCorpus in finish; resolveMemberContext in runInstallCommand; runHostInstall in runInstallOperation (3); runInstallOperation in prepareHostInstallConfig; runInstallOperation in runInstall; runInstallOperation in runInstallCommand; runMcpCommand in registerInstalledCorpus; runMemberInstall in runInstallOperation"
     },
     "packages/cli/src/kept-gateway-inspection.ts": {
-      "count": 1,
-      "reason": "createWindowsTaskServiceManager in manager"
+      "count": 7,
+      "reason": "checkWslHolder in inspectKeptGatewayObjects; createWindowsTaskServiceManager in manager; createWslHolderManager in replacementHolder; createWslHolderRuntime in replacementHolder; replacementHolder in checkWslHolder; replacementHolder in handoffKeptHolder; runWindowsServiceTool in replacementHolder"
     },
     "packages/cli/src/kept-gateway-restore.ts": {
       "count": 11,
