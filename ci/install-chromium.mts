@@ -103,7 +103,7 @@ export async function installChromium(
   let forceStop: ReturnType<typeof setTimeout> | undefined;
   let groupDeadline: ReturnType<typeof setTimeout> | undefined;
   let expireGroupWait: ((error: Error) => void) | undefined;
-  const readGroupState = preinstalled ? readProcessTable : () => runSudo(["ps", ...processTableArgs]);
+  const readGroupState = () => preinstalled ? readProcessTable() : runSudo(["ps", ...processTableArgs]);
   const signalGroup = (pid: number, signal: "SIGTERM" | "SIGKILL") => {
     try {
       if (preinstalled) process.kill(-pid, signal);
