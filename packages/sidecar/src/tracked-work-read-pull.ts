@@ -107,11 +107,6 @@ const HEAD_QUERY = `query ReadinessHead($owner: String!, $name: String!, $number
   repository(owner: $owner, name: $name) { nameWithOwner pullRequest(number: $number) { headRefOid baseRefName baseRefOid state } }
 }`;
 
-async function readDecisionText(pull: ReturnType<typeof record>) {
-  const titleBodyDigest = await pullTitleBodyDigest(pull?.title, pull?.body);
-  return titleBodyDigest === undefined ? {} : { titleBodyDigest, pullText: { title: pull!.title as string, body: (pull!.body as string | null) ?? "" } };
-}
-
 async function head(github: Pick<GitHub, "query">, owner: string, name: string, number: number, merge: boolean, decision: boolean): Promise<Fact<HeadReading>> {
   const query = (merge ? HEAD_QUERY.replace("nameWithOwner", mergeRepositoryFields).replace("baseRefOid state", "baseRefOid state mergeable isInMergeQueue") : HEAD_QUERY)
     .replace("baseRefOid", decision ? "baseRefOid title body" : "baseRefOid");
@@ -130,8 +125,9 @@ async function head(github: Pick<GitHub, "query">, owner: string, name: string, 
   }
   const identity = merge ? mergeRepository(repository, `${owner}/${name}`) : undefined;
   if (merge && typeof identity?.accountId !== "number") return notRead("GitHub repository identity could not be read");
-  const decisionText = decision ? await readDecisionText(pull) : {};
-  return read({ owner, name, number, head: commit, base: branch, ...(baseTip && { baseTip }), ...(state && { state }), ...decisionText,
+  const titleBodyDigest = decision ? await pullTitleBodyDigest(pull?.title, pull?.body) : undefined;
+  return read({ owner, name, number, head: commit, base: branch, ...(baseTip && { baseTip }), ...(state && { state }),
+    ...(titleBodyDigest && { titleBodyDigest, pullText: { title: pull!.title as string, body: (pull!.body as string | null) ?? "" } }),
     ...(identity && { repository: identity, mergeable: String(pull?.mergeable), inQueue: pull?.isInMergeQueue === true }) }, reply.readAt.toISOString());
 }
 

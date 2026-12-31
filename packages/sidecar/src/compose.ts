@@ -58,7 +58,6 @@ import { createRulingWorkClosed, operatorRulingDisposition } from "./operator-ru
 import { ResetNews, type ResetAccountSample } from "./reset-news.ts";
 import { directorInboxDisposition } from "./director-inbox.ts";
 import { designDecisionDisposition } from "./design-decisions.ts";
-import { pullDesignDecisionReader } from "./design-decision-pull.ts";
 import { designDecisionCompliance } from "./design-decision-compliance.ts";
 import { designDecisionNotices } from "./design-decision-notices.ts";
 import { designDecisionReadings } from "./design-decision-readings-store.ts";
@@ -2503,10 +2502,8 @@ async function composeStartedSidecar(
     decisions,
     cache: decisionCache, diagnostics, drain: work => drainWithin(work, options.drainTimer),
   });
-  const pullCompliance = pullDesignDecisionReader({ decisions, cache: decisionCache, github, diagnostics,
-    authors: subject => boardAgents.current?.authorFamilies(subject) ?? [], models: decisionCompliance.pullModels });
-  const { read: pullDesignDecision, decisionsHash } = pullCompliance;
-  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance, pullDesignDecision, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
+  const trackedWork = await startTrackedWork({ afterOpen: defer, catchUpOnStart: updateHeld(), decisionCompliance,
+    pullDecisions: { decisions, cache: decisionCache, authors: subject => boardAgents.current?.authorFamilies(subject) ?? [] }, decisionNotices: designDecisionNotices({ statePath, decisions, director: directorPane, reports: reportPrompts, diagnostics }),
     lifts: liftedStops, onPullReading: (repository, number, reading) => waitingPullRequests.record(repository, number, reading), readReviewHistory, buildTokens, onKeelSource: recordKeelSource, onReviewsStored: () => repositoryMaps?.refile(), config, statePath, diagnostics, github, quota: linearQuota, linearVault, linearWebhookVault: linearWebhooksVault(vaultDirectory),
     board: { fleet: readBoardLanes, sessions: sessionTickets, starts: reservations, agents: () => boardAgents.current?.reader(), questions: () => {
       const database = asks.openDatabase();
@@ -2519,6 +2516,8 @@ async function composeStartedSidecar(
         // A host without an uplink keeps no asks store, so nothing can be asked there.
         return database !== undefined ? ticketAskStates(database, after) : configuredUplink === undefined ? [] : undefined;
       } } } });
+  const pullCompliance = trackedWork.pullCompliance!;
+  const { read: pullDesignDecision, decisionsHash } = pullCompliance;
   trackedStore.current = () => trackedWork.access?.store();
   const rulings = operatorRulingDisposition(
     statePath,
