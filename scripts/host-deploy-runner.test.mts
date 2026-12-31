@@ -2,6 +2,7 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import { assertWindowsUpdateChildRelay } from "./test-support/windows-update-child-relay.mts";
+import { rehearsalFixture } from "./test-support/rehearsal-child.mts";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,7 +28,7 @@ import * as runner from "./host-deploy-runner.mts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
   EXIT_CODES, freshReleaseFolder, herdrFromLauncher, installRecordFile, placeRelease, releaseInUse, releasesFolder, rollbackRelease, trackPlan, hostProblems, MANAGED_HERDR_DIRECTORY, parseAgents, parseGo, PRODUCT_TASK_PREFIXES,
-  readLiveJudges, Refused, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
+  probeRehearsal, readLiveJudges, Refused, rehearseRelease, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
 } from "./host-deploy-runner.mts";
 
 import { programRunProgress, type RunJournal } from "./run-journal.mts";
@@ -682,7 +683,7 @@ void test("rehearsal refusals leave host tasks running and remove snapshots", as
     let elapsed = false, entered = false, probed = false, stopped = false;
     steps.rehearse = (run, configPath, release) => {
       entered = true;
-      return runner.rehearseRelease({ ...run, left: ceiling => elapsed ? 0 : run.left(ceiling) }, { configPath }, release, {
+      return rehearseRelease({ ...run, left: ceiling => elapsed ? 0 : run.left(ceiling) }, { configPath }, release, {
         stores: () => Promise.resolve(stores), freeBytes: () => scenario === "disk" ? 0 : Number.MAX_SAFE_INTEGER,
         probe: (_release, scratch) => {
           probed = true;
@@ -729,23 +730,20 @@ void test("the rehearsal probe rejects a crashing child, the wrong build, and a 
     mkdirSync(dist, { recursive: true });
     const bin = join(dist, "bin.js");
     const ceiling = readTestTimeout(undefined, "hangCeilingMs");
-    writeFileSync(bin, "process.exit(4);");
-    await assert.rejects(runner.probeRehearsal(release, home, target, ceiling), /child exited \(4\)/u);
-    writeFileSync(bin, `
-      import { createServer } from "node:http";
-      const server = createServer((request, response) => response.end(${JSON.stringify(rollback)}));
-      server.listen(0, "127.0.0.1", () => console.log("rehearsal listening", server.address().port));
-    `);
-    await assert.rejects(runner.probeRehearsal(release, home, target, ceiling), /wrong SHA/u);
+    const moduleUrl = new URL("./test-support/rehearsal-child.mts", import.meta.url);
+    const fixture = (mode: Parameters<typeof rehearsalFixture>[0], value = "") => {
+      const name = rehearsalFixture.name;
+      writeFileSync(bin, `import { ${name} } from ${JSON.stringify(moduleUrl.href)}; ${name}(${JSON.stringify(mode)}, ${JSON.stringify(value)});`);
+    };
+    fixture("crash");
+    await assert.rejects(probeRehearsal(release, home, target, ceiling), /child exited \(4\)/u);
+    fixture("stamp", rollback);
+    await assert.rejects(probeRehearsal(release, home, target, ceiling), /wrong SHA/u);
     const marker = join(home, "started"), abort = new AbortController();
     const watcher = watch(home, () => { if (existsSync(marker)) abort.abort(); });
     try {
-      writeFileSync(bin, `
-      import { createServer } from "node:net";
-      import { writeFileSync } from "node:fs";
-      createServer().listen(0, "127.0.0.1", () => writeFileSync(${JSON.stringify(marker)}, "started"));
-      `);
-      await assert.rejects(runner.probeRehearsal(release, home, target, ceiling,
+      fixture("hang", marker);
+      await assert.rejects(probeRehearsal(release, home, target, ceiling,
         AbortSignal.any([abort.signal, AbortSignal.timeout(ceiling)])), /deadline exceeded/u);
       assert.equal(readFileSync(marker, "utf8"), "started");
     } finally { watcher.close(); }
