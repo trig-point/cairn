@@ -409,6 +409,7 @@ void test("accepting a sign-in updates last use without extending its idle deadl
   const world = await host(context, { storage: true });
   const [operator, target] = [await world.signIn(), await world.signIn()];
   const began = world.clock.now;
+  const written = world.writes.length;
   world.advance(LOCAL_SIGN_IN_USE_SAVE_MS);
   const page = await openPage(world.handle, target);
   context.after(() => { page.socket.terminate(); });
@@ -417,6 +418,8 @@ void test("accepting a sign-in updates last use without extending its idle deadl
   });
   const list = await response.json() as LocalSignInList;
   assert.equal(list.signIns.find(row => row.ownerId === page.hello.ownerId)?.usedAt, world.clock.now);
+  // Accepting saves in the background. Read the file only once both writes have landed, or the read can race a write in flight and see it truncated.
+  await waitForTestCondition(() => world.writes.length >= written + 2 && world.held.entered === world.writes.length, "the acceptances are written");
   const before = await readFile(world.path, "utf8");
   world.advance(began + LOCAL_SIGN_IN_IDLE_MS - world.clock.now);
   assert.equal(await withTestDeadline(page.closed, "idle sign-in ends on its original deadline"), 1008);
