@@ -280,10 +280,12 @@ function checkQueueJobs(jobs: Record<string, WorkflowJob>): void {
     !Array.isArray(result.needs) || !isDeepStrictEqual(result.needs.toSorted(), required)) {
     throw new Error("queue-result must use its reserved name only on a queue push and need all of its result jobs");
   }
-  if (!isDeepStrictEqual(result.permissions, { contents: "read", checks: "write" }) ||
-    Object.entries(jobs).some(([job, definition]) => job !== "queue-result" &&
-      (definition.permissions === "write-all" || (typeof definition.permissions === "object" && definition.permissions.checks === "write")))) {
-    throw new Error("Only queue-result can write check runs");
+  const publisherPermissions = isDeepStrictEqual(result.permissions, { contents: "read", checks: "write" }) ||
+    isDeepStrictEqual(result.permissions, { contents: "read", checks: "read", statuses: "write" });
+  if (!publisherPermissions || Object.entries(jobs).some(([job, { permissions }]) => job !== "queue-result" &&
+    (permissions === "write-all" || (typeof permissions === "object" &&
+      (permissions?.checks === "write" || permissions?.statuses === "write"))))) {
+    throw new Error("Only queue-result can write check runs or commit statuses");
   }
   checkQueuePublisher(result);
   checkResultCommand(jobs["ci-result"], "node scripts/ci-result.mts --routed");
