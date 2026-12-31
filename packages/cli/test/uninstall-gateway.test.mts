@@ -984,13 +984,13 @@ void test("install checks kept container identity even when Cairn did not create
   let listed = "";
   let inspectExit = 0;
   const calls: (readonly string[])[] = [];
-  const docker: ModelGatewayDockerAdapter = { hostPath: async path => path, run: async args => {
+  const docker: ModelGatewayDockerAdapter = { hostPath: ABSENT_DOCKER.hostPath, run: args => {
     calls.push(args);
-    if (args[0] === "info") return { exitCode: 0, stdout: "28.0.0" };
-    if (args[0] === "container" && args[1] === "inspect") return { exitCode: inspectExit, stdout: JSON.stringify(args.at(-1) === "teamclaude-login" ? helper : container) };
-    if (args[0] === "container" && args[1] === "ls") return { exitCode: 0, stdout: listed };
-    if (args[0] === "volume" && args[1] === "inspect") return { exitCode: 0, stdout: "1" };
-    return { exitCode: 1, stdout: "" };
+    if (args[0] === "info") return Promise.resolve({ exitCode: 0, stdout: "28.0.0" });
+    if (args[0] === "container" && args[1] === "inspect") return Promise.resolve({ exitCode: inspectExit, stdout: JSON.stringify(args.at(-1) === "teamclaude-login" ? helper : container) });
+    if (args[0] === "container" && args[1] === "ls") return Promise.resolve({ exitCode: 0, stdout: listed });
+    if (args[0] === "volume" && args[1] === "inspect") return Promise.resolve({ exitCode: 0, stdout: "1" });
+    return Promise.resolve({ exitCode: 1, stdout: "" });
   } };
   const check = async () => {
     const outcome = await runInstallCommand({ role: "host", nodeId: "host" }, { environment, platform: "darwin", docker } as never);
@@ -1049,7 +1049,7 @@ void test("kept WSL inspection uses the saved distribution and socket", async ()
   const observed = await inspectKeptGatewayObjects({ version: 1, kinds: ["claude"], containers: [keptReading],
     volumes: [{ name: keptReading.volume, created: false }], files: [fixtureCa], receiptImages: [],
     wslHolder: { name: "kept-model-gateways-wsl", distribution: "Kept Linux", socket, definitions: [] },
-  }, "win32", { ...ABSENT_DOCKER, run: () => assert.fail("unexpected default Docker call") }, async (program, args) => {
+  }, "win32", { ...ABSENT_DOCKER, run: () => assert.fail("unexpected default Docker call") }, (program, args) => {
     assert.equal(program, "wsl.exe");
     assert.deepEqual(args.slice(0, expected.length), expected);
     const [resource, action] = args.slice(expected.length);
@@ -1057,7 +1057,7 @@ void test("kept WSL inspection uses the saved distribution and socket", async ()
     const stdout = resource === "info" ? "28.0.0" : resource === "volume" ? "1" : JSON.stringify({
       ...keptReading, mounts: [{ Type: "volume", Name: keptReading.volume }], label: "1",
     });
-    return { exitCode: 0, stdout };
+    return Promise.resolve({ exitCode: 0, stdout });
   });
   assert.equal(observed.kind, "verified");
   assert.deepEqual(calls, ["info --format", "container inspect", "volume inspect"]);
