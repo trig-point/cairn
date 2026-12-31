@@ -630,17 +630,18 @@ export class TrackedWorkRefresher {
 
   #warmDecisionReadings(): void {
     if (!this.#decisionCompliance || this.#shutdown.signal.aborted) return;
-    const ready = this.readyTickets();
+    const ready = this.#readyTickets(), outsideReady = new Set([...ready.outside.values()].flat().map(refKey));
     const available = (id: string) => !this.#held.has(id) && !this.#passing.has(id);
     const members = this.#store.listItems().filter(({ projectRef }) => available(projectRef.connectionId)).flatMap(({ projectRef }) =>
       presentMembers(this.#store.readObservation(projectRef, { role: "membership" }))
-        .filter(({ issueRef, category }) => category === "started" || ready.has(refKey(issueRef)))
+        .filter(({ issueRef, category }) => category === "started" || ready.members.has(refKey(issueRef)))
         .map(({ issueRef, sourceChangedAt }) => ({ issueRef, updatedAt: sourceChangedAt })));
     const outside = this.#registry.connections().flatMap(([connectionId]) => available(connectionId)
       ? [...this.#store.outsideTickets(connectionId).values()].flatMap(({ answer }) => {
         const ticket = answer?.ticket;
-        return ticket?.updatedAt === undefined || ticket.category === "completed" || ticket.category === "canceled" ? []
-          : [{ issueRef: { connectionId, externalId: ticket.issueId }, updatedAt: ticket.updatedAt }];
+        if (!ticket?.updatedAt) return [];
+        const issueRef = { connectionId, externalId: ticket.issueId };
+        return ticket.category === "started" || outsideReady.has(refKey(issueRef)) ? [{ issueRef, updatedAt: ticket.updatedAt }] : [];
       }) : []);
     const candidates = new Map([...outside, ...members].map(({ issueRef, updatedAt }) =>
       [refKey(issueRef), { connectionId: issueRef.connectionId, issueId: issueRef.externalId, updatedAt }]));

@@ -2944,7 +2944,7 @@ async function composeStartedSidecar(
         holdStopping.abort(); await opened.catch(diagnostics);
         // A lookup may outlast shutdown, so its waiters are released before the server closes.
         trackedWork.stopLookups();
-        const decisionReadingsStopped = decisionCompliance.stop();
+        const decisionReadingsStopped = decisionCompliance.stop(work => drainWithin(work, options.drainTimer));
         openPullsLoop?.stop();
         lookupsStopping.abort();
         laneAutoClose?.close();

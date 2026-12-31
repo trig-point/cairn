@@ -208,7 +208,7 @@ function outsideTicket(reply: Fields, issueId: string, blockedBy: readonly Outsi
     key: text(reply.identifier),
     url: text(reply.url),
     statusName: text(state.name),
-    ...(typeof reply.updatedAt === "string" ? { updatedAt: reply.updatedAt } : {}),
+    ...(typeof reply.updatedAt === "string" && Number.isFinite(Date.parse(reply.updatedAt)) ? { updatedAt: reply.updatedAt } : {}),
     category: categoryOf(state.type),
     blockedBy,
     descriptionWait: parseDescriptionWait(descriptionText(reply.description)),
@@ -571,7 +571,7 @@ export class LinearDriver implements TrackerDriver {
         key: text(issue.identifier), title: text(issue.title), status: { name: text(state.name), category: categoryOf(state.type) },
         project: project === null ? null : text(project.name), updatedAt: text(issue.updatedAt),
       }, earlierKeys: issue.previousIdentifiers.map(text), project: project === null ? null : { id: text(project.id), slugId: text(project.slugId), link: keelFieldsOfLinks(project.externalLinks) }, ...withStart === true ? { start: this.#ticketStart(issue) } : {},
-        ...withStart ? ticketTextOf(issue) : {} };
+        ...withStart === "text" ? ticketTextOf(issue) : {} };
     } catch (error) {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       // The session latches every quota, points and rate-limit refusal.

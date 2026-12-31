@@ -11,7 +11,7 @@ function valid(record: CachedReading | null, ids: readonly string[]): record is 
       !Array.isArray(record.findings) || record.findings.length !== ids.length) return false;
   const remaining = new Set(ids);
   return record.findings.every((finding: Finding) => finding && remaining.delete(finding.decisionId) &&
-    (finding.kind === "against" ? typeof finding.line === "string" && typeof finding.normalizedLine === "string"
+    (finding.kind === "against" ? typeof finding.line === "string" && finding.line.trim() !== "" && typeof finding.normalizedLine === "string" && finding.normalizedLine.trim() !== ""
       : ["follows", "irrelevant", "not-clear", "not-sure"].includes(finding.kind)));
 }
 export function designDecisionReadings(statePath: string, diagnostics: (error: unknown) => void) {
@@ -25,10 +25,10 @@ export function designDecisionReadings(statePath: string, diagnostics: (error: u
   return {
     get: (key: string, ids: readonly string[]) => use(db => {
       const row = db.prepare("SELECT record FROM readings WHERE ticket = ?").get(key);
-      const record = row === undefined ? null : JSON.parse(String(row.record)) as CachedReading | null;
-      return valid(record, ids) ? record : undefined;
+      const record = row && JSON.parse(String(row.record)) as CachedReading | null;
+      return record && valid(record, ids) ? record : undefined;
     }),
     put: (key: string, record: CachedReading) => use(db =>
-      db.prepare("INSERT OR REPLACE INTO readings VALUES (?, ?)").run(key, JSON.stringify(record))),
+      db.prepare("INSERT OR REPLACE INTO readings VALUES (?, ?)").run(key, JSON.stringify(record))) !== undefined,
   };
 }

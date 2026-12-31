@@ -24,7 +24,7 @@ function fixture() {
     vote: (() => ({ verdict: "against", quote: line.replace("  ", " ") })) as (model: string, id: string) => unknown };
   const options: Parameters<typeof designDecisionCompliance>[0] = {
     decisions: () => state.unreadable ? { kind: "unreadable" } : { kind: "read", decisions: state.rows },
-    cache: { get: key => records.get(key), put: (key, record) => records.set(key, record) },
+    cache: { get: key => records.get(key), put: (key, record) => records.set(key, record).has(key) },
     inventory: () => ({ seats: state.seats, multipleCompanies: state.multiple, login: { kind: "own" } }),
     diagnostics: () => undefined,
     run: async ({ seat, prompt }) => {
@@ -54,8 +54,9 @@ void test("two models corroborate a single physical line and cache it without th
   assert.equal(calls.length, 2);
   const db = new DatabaseSync(join(folder, "host") + DESIGN_DECISION_READINGS_SUFFIX);
   db.exec("UPDATE readings SET record = json_set(record, '$.findings[0].decisionId', 'other')");
-  db.close();
   assert.deepEqual([(await read(ticket, signal)).findings?.[0]?.decisionId, calls.length], [decision.entry.id, 4]);
+  db.exec("UPDATE readings SET record = json_set(record, '$.findings[0].line', 'wrong line', '$.findings[0].normalizedLine', 'wrong line')");
+  db.close(); assert.deepEqual([(await read(ticket, signal)).findings?.[0]?.kind, calls.length], ["against", 6]);
 });
 void test("absent and degenerate quotes are not clear, and disagreement is cached", async () => {
   for (const quote of ["missing line entirely", "through the direct API", "API", "", "Muse\nthrough"]) {
@@ -72,13 +73,13 @@ void test("unread snapshots, unread text, invalid verdicts and model failures le
   const { state, reader, read, calls, records } = fixture();
   state.unreadable = true; assert.equal((await read()).kind, "not-read"); state.unreadable = false;
   assert.equal((await reader.read({ ...ticket, description: undefined }, signal)).kind, "not-read");
-  assert.equal((await reader.read({ ...ticket, title: ["ghp", "a".repeat(36)].join("_") }, signal)).kind, "not-read");
+  for (const text of [{ title: ["ghp", "a".repeat(36)].join("_") }, { description: "Sidecar passphrase:\t" + "a".repeat(43) }])
+    assert.equal((await reader.read({ ...ticket, ...text }, signal)).kind, "not-read");
   assert.equal(calls.length, 0);
   state.vote = () => ({ decisionId: "unknown", verdict: "against", quote: line }); assert.equal((await read()).kind, "not-read");
   state.vote = () => { throw new Error("seat failed"); };
   assert.deepEqual([(await read()).kind, records.size], ["not-read", 0]);
-  state.rows = [];
-  assert.deepEqual(await read(), { kind: "clear", findings: [] });
+  state.rows = []; assert.deepEqual(await read(), { kind: "clear", findings: [] });
   assert.equal(calls.length, 2);
 });
 void test("the flight survives the first caller's abort and another caller shares its work", async () => {
@@ -153,19 +154,21 @@ void test("an unread batch keeps another batch's corroborated stop and cannot be
     if (id === "second") throw new Error("second batch unread");
     return { verdict: "against", quote: line };
   };
-  const result = await read();
-  assert.equal(result.kind, "not-read");
+  const result = await read(); assert.equal(result.kind, "not-read");
   assert.deepEqual(result.findings?.map(finding => [finding.decisionId, finding.holds]), [["first", true]]);
   assert.equal(records.size, 0);
 });
 void test("background pre-reads skip unchanged timestamps and reread when decisions change", async () => {
   const { state, options, calls } = fixture();
-  const { preRead } = designDecisionCompliance({ ...options, now: () => 0 });
+  let writable = false, fetches = 0;
+  const { preRead } = designDecisionCompliance({ ...options, now: () => 0, cache: { ...options.cache,
+    put: (key, value) => writable && options.cache.put(key, value) } });
   const newer = { ...ticket, updatedAt: "2026-12-30T00:00:01Z" };
-  let fetches = 0;
   const warm = (ref = newer) => preRead([ref], () => Promise.resolve(++fetches === 1 ? undefined : newer), signal);
   await warm(); await warm(); assert.equal(fetches, 1);
-  state.rows = [{ ...decision, entry: { ...decision.entry, words: "Updated decision" } }];
+  const changed = { ...newer, updatedAt: "2026-12-30T00:00:02Z" };
+  await warm(changed); await warm(changed); assert.equal(fetches, 2);
+  writable = true; state.rows = [{ ...decision, entry: { ...decision.entry, words: "Updated decision" } }];
   await warm(); await warm({ ...newer, updatedAt: "2026-12-30T00:00:00Z" });
-  assert.deepEqual([fetches, calls.length], [2, 2]);
+  assert.deepEqual([fetches, calls.length], [3, 4]);
 });

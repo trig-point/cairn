@@ -4105,7 +4105,7 @@
     },
     "packages/sidecar/src/design-decision-compliance.ts": {
       "count": 12,
-      "reason": "ask in batchRead (2); batchRead in check (2); check in evaluate; evaluate in evaluate; evaluate in read; preRead in designDecisionCompliance; read in attempt; read in designDecisionCompliance; runReviewSeat in ask; runReviewSeat in designDecisionCompliance"
+      "reason": "ask in batchRead (2); batchRead in check (2); check in evaluate; evaluate in evaluate; evaluate in read; preRead in designDecisionCompliance; read in designDecisionCompliance; read in preRead; runReviewSeat in ask; runReviewSeat in designDecisionCompliance"
     },
     "packages/sidecar/src/fleet-model-gateway.ts": {
       "count": 1,
