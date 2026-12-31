@@ -74,7 +74,7 @@ void test("mutating commands recheck when a move opens after CLI admission", asy
     const { environment } = await machine(context);
     const { recordPath } = resolveHostRecordPaths(environment);
     await mkdir(dirname(recordPath), { recursive: true });
-    const command = args[1] === "add" ? args.map(value => value === "not-a-url" ? "https://example.test/v1" : value) : args;
+    const command = args[1] === "add" ? args.map(value => value === "not-a-url" ? new URL("/v1", "https://127.0.0.1").href : value) : args;
     const lines: string[] = [];
     const print = context.mock.method(process.stdout, "write", (chunk: string) => { lines.push(chunk.trim()); return true; });
     try {

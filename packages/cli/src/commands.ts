@@ -71,12 +71,7 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
     return 1;
   }
   try {
-    const refusal = await readGatewayMoveRefusal(context.environment);
-    if (refusal !== undefined) {
-      context.print(refusal);
-      return 1;
-    }
-    await requireNoMemberHandoff(context.environment);
+    if (await reportGatewayMoveRefusal(context)) return 1;    await requireNoMemberHandoff(context.environment);
     const problems: string[] = [];
     const record = await installWait({ progress }, "reading gateway install record", admissionClock, () => readInstallRecord(paths.recordPath, problems));
     if (problems.length > 0) {
@@ -117,6 +112,13 @@ async function retryModelGatewayLogin(argumentsList: readonly string[], context:
   } finally {
     attempt.lock.release();
   }
+}
+
+async function reportGatewayMoveRefusal({ environment, print }: Pick<Parameters<typeof runModelGatewayLoginCommand>[1], "environment" | "print">): Promise<boolean> {
+  const refusal = await readGatewayMoveRefusal(environment);
+  if (refusal === undefined) return false;
+  print(refusal);
+  return true;
 }
 
 function parseGatewayCommand(args: readonly string[]) {
