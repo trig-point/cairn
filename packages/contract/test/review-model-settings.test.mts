@@ -167,7 +167,8 @@ void test("reviewer IDs round-trip their parts and keep a pinned model name acro
 void test("the retired paid Gemini reviewer remains readable but cannot be enabled", () => {
   const defaults = defaultReviewModelSettings();
   const paid = { provider: "gemini", model: "gemini-4-neon", effort: "xhigh", on: true };
-  assert.equal(defaults.full.some((row) => row.provider === paid.provider && row.model === paid.model && row.effort === paid.effort), false);
+  assert.deepEqual(defaults.full.find((row) => row.provider === paid.provider && row.model === paid.model && row.effort === paid.effort),
+    { ...paid, on: false });
   const full = defaults.full.filter((row) => row.provider !== paid.provider || row.model !== paid.model);
   assert.equal(reviewModelSettingsSchema.safeParse({ ...defaults, full: [...full, paid] }).success, true);
   assert.equal(contract.reviewModelSettingsSaveSchema.safeParse({ revision: "unset", document: { ...defaults, full: [...full, paid] } }).success, false);

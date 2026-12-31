@@ -330,7 +330,7 @@ const rowFromSeat = ({ provider, model, effort, off }: SeatPin): ReviewModelRow 
 
 export function defaultReviewModelSettings(): ReviewModelSettings {
   return {
-    full: reviewSeats.filter(({ id }) => id !== retiredPaidGemini).map(rowFromSeat),
+    full: reviewSeats.map(rowFromSeat),
     cheap: reviewSeats.filter(({ id }) => ["codex-gpt-6.2-sol", "sonnet", "neon-agy"].includes(id)).map(rowFromSeat),
     fast: reviewSeats.filter(({ id }) => ["codex-gpt-6.2-sol", "sonnet"].includes(id)).map(rowFromSeat),
     approach: approachSeats.map(rowFromSeat),
