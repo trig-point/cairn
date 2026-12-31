@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./app-surface": {
+      "types": "./dist/app-surface.d.ts",
+      "import": "./dist/app-surface.js"
+    },
     "./browser-validation": {
       "types": "./dist/browser-validation.d.ts",
       "import": "./dist/browser-validation.js"

@@ -3,7 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import {
   comparedQuote, DESIGN_DECISION_END, DESIGN_DECISION_KEEP, DESIGN_DECISION_MAX_TICKETS, quoteStandsIn,
   type DesignDecisionDraft, type DesignDecisionLinks, type DesignDecisionPivot, type DesignDecisionReceipt,
-  type ReceiptCheck, type StoredDesignDecision,
+  DESIGN_DECISION_CHANGE, type ReceiptCheck, type StoredDesignDecision,
 } from "@cairn/contract";
 import { askTransaction } from "./ask-transaction.ts";
 
@@ -15,10 +15,11 @@ const DAY_MS = 86_400_000;
 
 export type CheckedDesignDecision = Readonly<{
   entry: StoredDesignDecision; check: ReceiptCheck & Readonly<{ at?: string | undefined }>; links?: DesignDecisionLinks | undefined;
+  replacement?: string | undefined;
 }>;
 type DesignDecisionsInForce = Readonly<{ kind: "read"; decisions: CheckedDesignDecision[] } | { kind: "unreadable" }>;
 
-const SELECT = "SELECT e.record, c.result, c.checked_at, r.id AS replaces, json_extract(r.record, '$.askId') AS question " +
+const SELECT = "SELECT e.id, e.rowid AS written_order, e.record, c.result, c.checked_at, r.id AS replaces, json_extract(r.record, '$.askId') AS question " +
   "FROM design_decisions e LEFT JOIN design_decision_checks c ON c.id = e.id " +
   "LEFT JOIN design_decision_endings r ON json_extract(r.record, '$.replacedBy') = e.id";
 
@@ -45,13 +46,31 @@ export function endingOf(db: DatabaseSync, id: string): Ending | undefined {
   return record === undefined ? undefined : JSON.parse(String(record)) as Ending;
 }
 
-const inForce = (db: DatabaseSync) => allOf(db).filter(({ entry }) => endingOf(db, entry.id) === undefined);
+function inForce(db: DatabaseSync, order: "id" | "written"): CheckedDesignDecision[] {
+  const rows = db.prepare(`SELECT live.*, p.record AS pivot FROM (
+    ${SELECT} LEFT JOIN design_decision_endings ending ON ending.id = e.id
+    WHERE ending.id IS NULL
+  ) live LEFT JOIN design_decision_pivots p ON p.ask_id = live.question
+  ORDER BY ${order === "id" ? "live.id" : "live.written_order"}`).all();
+  return rows.map(row => {
+    const decision = checked(row);
+    const { entry, links } = decision;
+    if (row.pivot === null || comparedQuote(entry.words) !== "" || entry.receipt.kind !== "ask" ||
+        entry.receipt.id !== links?.question || entry.chose !== DESIGN_DECISION_CHANGE) return decision;
+    const { answer, pivot, proposal } = JSON.parse(String(row.pivot)) as PivotRecord;
+    if (answer?.saved !== entry.id || answer.choice !== entry.chose || comparedQuote(answer.words) !== "" ||
+        pivot.decisionId !== links.replaces || pivot.change?.covers !== entry.covers ||
+        pivot.change.proof !== entry.proof || proposal !== entry.proposal) return decision;
+    return { ...decision, replacement: pivot.basis.kind === "evidence" ? pivot.basis.instead : pivot.basis.words };
+  });
+}
 
-/** Every entry in force, oldest first, from this computer alone. A stop may rest only on a "found" receipt. */
-export function readDesignDecisionsInForce(database: () => DatabaseSync | undefined, onError: (error: unknown) => void): DesignDecisionsInForce {
+/** Every entry in force, by ID, from this computer alone. A stop may rest only on a "found" receipt. */
+export function readDesignDecisionsInForce(database: () => DatabaseSync | undefined, onError: (error: unknown) => void,
+  order: "id" | "written" = "id"): DesignDecisionsInForce {
   try {
     const db = database();
-    return db === undefined ? { kind: "unreadable" } : { kind: "read", decisions: inForce(db) };
+    return db === undefined ? { kind: "unreadable" } : { kind: "read", decisions: inForce(db, order) };
   } catch (error) {
     onError(error);
     return { kind: "unreadable" };

@@ -542,11 +542,12 @@ for (const typed of ["Call Muse directly, from now on", ""]) {
     const [entry, ...more] = await listed();
     assert.deepEqual([more.length, entry!.words, entry!.chose, entry!.covers, entry!.tickets.map(({ key }) => key), entry!.receipt],
       [0, typed, "Change it", NEXT.covers, ["CAI-1"], { kind: "ask", id: askId }]);
-    assert.ok(entry!.proposal!.includes(TRIED.instead));
+    assert.ok(entry!.proposal!.includes(TRIED.instead)); assert.notEqual(entry!.proposal, entry!.proof);
     assert.ok(delivered[0]!.includes(`Saved as ${entry!.id}: do not add`), delivered[0]);
     assert.ok((await question(askId)).decisionOutcome!.includes(entry!.id));
     const inForce = readDesignDecisionsInForce(database, () => undefined);
     assert.deepEqual(inForce.kind === "read" && inForce.decisions.map(({ entry }) => entry.id), [entry!.id]);
+    assert.equal(inForce.kind === "read" && inForce.decisions[0]?.replacement, typed === "" ? TRIED.instead : undefined);
     assert.deepEqual((await summaries(browser)).map((row) => [row.id, row.ended?.replacedBy]), [[entry!.id, undefined], [id, entry!.id]]);
     const again = await ask({ ...NO_RECEIPT, words: typed || "Change it", ask: askId }, "same");
     assert.equal(again.decision.id, entry!.id);

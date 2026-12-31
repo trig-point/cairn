@@ -13,6 +13,7 @@ export type OutsideTicket = Readonly<{
   key: string;
   url: string;
   statusName: string;
+  updatedAt?: string;
   category: WorkflowCategory;
   /** Absent on entries stored before blockers were read; empty means read with none. */
   blockedBy?: readonly OutsideBlocker[];
@@ -143,9 +144,10 @@ export function decodeOutsideEntries(json: string): OutsideEntries {
 
 function decodeAnswer({ readAt, ticket }: Record<string, unknown>): OutsideAnswer {
   if (ticket === null) return { readAt: time(readAt), ticket };
-  const { issueId, key, url, statusName, category, blockedBy, descriptionWait, projectName, projectUrl } = record(ticket);
+  const { issueId, key, url, statusName, category, blockedBy, descriptionWait, updatedAt, projectName, projectUrl } = record(ticket);
   return { readAt: time(readAt), ticket: {
     issueId: text(issueId), key: text(key), url: text(url), statusName: text(statusName), category: workflowCategorySchema.parse(category),
+    ...(updatedAt === undefined ? {} : { updatedAt: time(updatedAt) }),
     ...(blockedBy === undefined ? {} : { blockedBy: decodeBlockers(blockedBy) }),
     ...(descriptionWait === undefined ? {} : { descriptionWait: descriptionWait === null ? null : text(descriptionWait) }),
     ...(projectName === undefined ? {} : { projectName: text(projectName) }),
