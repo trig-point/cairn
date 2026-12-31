@@ -28,7 +28,7 @@ import { AmbiguousRepoError } from "./repo-key.ts";
 import type { LiveScorecard, ReconciledScorecard, ReviewScorecard, ScorecardFilters } from "./scorecard-types.ts";
 import type { BackfillInput, DispositionFilters, RecurrenceFilters, ReviewsInput, RoundFilters } from "@cairn/contract/review-history-tools";
 import type { SourceSnapshot } from "@cairn/contract/tracked-work";
-import { REVIEW_HISTORY_REVISION, hasReviewSeatAskedEffortColumn, historySchema, revision5Schema, verifySchema, type Table } from "./schema.ts";
+import { REVIEW_HISTORY_REVISION, hasReviewRoundServiceVersionColumn, hasReviewSeatAskedEffortColumn, historyRoundTableWithServiceVersion, historySchema, revision5Schema, reviewRoundTableWithoutServiceVersion, verifySchema, type Table } from "./schema.ts";
 import type { HistoryKeyPrefix, HistoryRead, HistoryRow, HistoryTable, ReviewHistory, RoundKey } from "./types.ts";
 
 function decodeRow(table: string, columns: Table["columns"], row: Record<string, SQLOutputValue>): void {
@@ -64,13 +64,17 @@ function readWithin<Result>(database: DatabaseSync, read: (history: HistoryRead)
   const iterators = new Set<IterableIterator<unknown>>();
   let active = true;
   let seatHasAskedEffort: boolean | undefined;
+  let roundHasServiceVersion: boolean | undefined;
   const requireActive = () => {
     if (!active) throw new ReviewHistoryError("invalid-use", "Review history transaction has ended");
   };
   const query = <Table extends HistoryTable>(table: Table, columns: readonly string[], values: readonly SQLInputValue[]) => {
     requireActive();
-    const projection = revisionFive && table === "review_round"
-      ? revision5Schema.review_round
+    roundHasServiceVersion ??= hasReviewRoundServiceVersionColumn(database);
+    const projection = table === "review_round"
+      ? roundHasServiceVersion
+        ? (revisionFive ? revision5Schema.review_round : historyRoundTableWithServiceVersion())
+        : (revisionFive ? reviewRoundTableWithoutServiceVersion() : historySchema.review_round)
       : table === "review_seat" && (seatHasAskedEffort ??= hasReviewSeatAskedEffortColumn(database))
         ? revision5Schema.review_seat
         : historySchema[table];

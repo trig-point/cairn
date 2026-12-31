@@ -160,6 +160,7 @@ export function recordRunFindingsWithin(database: DatabaseSync, input: FindingsR
   if (findings.some(({ foundBy, corroboratedBy }) => [foundBy, ...corroboratedBy].includes(own))) census.push(ownEntry(own, run, current));
   const seatIds = census.map((entry) => entry.seatId);
   const validated = validateReviewRoundInput({
+    reviewServiceVersion: run.reviewServiceVersion ?? null,
     ...(current && { version: currentEnvelopeVersion }), correlationId: nextLabel(database, run), repo: run.repository, targetRef: run.commit,
     ...(pr !== undefined && { pr }), ...(active && { supersedesRoundKey: active.key }), changedFiles: run.changedFiles,
     selectedSeatIds: seatIds, expectedSeats: seatIds.length, census, findings, adjudicator: caller,

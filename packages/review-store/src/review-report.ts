@@ -6,6 +6,7 @@ import { costProposal, tokenReport } from "./report-tokens.ts";
 import { reportWindows, type Window } from "./report-window.ts";
 import { reportTimeZone } from "@cairn/contract/review-report";
 import { readRiskDaily, type RiskDaily } from "./risk/daily.ts";
+import { REVIEW_SERVICE_VERSION } from "./version.ts";
 
 // The panel figures stand without it, so a risk part that can't be read says so.
 function riskPart(database: DatabaseSync, window: Window): RiskDaily | "unreadable" {
@@ -161,6 +162,13 @@ function windowMetrics(all: readonly ReportRound[], window: Window, stored: (rou
     if (round.pr !== null) countOnlyHold(seats, round, detail, histories.get(prKey(round)) as ReportRound[]);
   }
   const times = details.flatMap(({ timeMs }) => timeMs === null ? [] : [timeMs]);
+  const versionCounts = new Map<string, number>();
+  for (const round of rounds) {
+    const version = round.serviceVersion ?? "unknown";
+    versionCounts.set(version, (versionCounts.get(version) ?? 0) + 1);
+  }
+  const serviceVersions = [...versionCounts].map(([version, count]) => ({ version, count }))
+    .sort((left, right) => left.version === "unknown" ? 1 : right.version === "unknown" ? -1 : left.version.localeCompare(right.version));
   return {
     from: new Date(window.from).toISOString(),
     to: new Date(window.to).toISOString(),
@@ -173,6 +181,7 @@ function windowMetrics(all: readonly ReportRound[], window: Window, stored: (rou
       notRecorded: rounds.filter((round) => round.result === null).length,
     },
     knownPr: rounds.filter((round) => round.pr !== null).length,
+    serviceVersions,
     pullRequests: pullRequestCounts(rounds, histories),
     seats: seatRows(seats),
     lostRounds: details.filter(lost).length,
@@ -234,6 +243,7 @@ export function reportData(database: DatabaseSync, date: string, now: string, cl
     date,
     timeZone: reportTimeZone,
     generatedAt: now,
+    reviewServiceVersion: REVIEW_SERVICE_VERSION,
     limits: reportLimits,
     day: { ...day, tokens, unknownWorker: unknownWorkerRuns(database, windows.day.from, windows.day.to), over: windows.over, recorded: day.rounds + day.botRounds > 0 },
     week,

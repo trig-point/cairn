@@ -12,7 +12,7 @@ import { test } from "node:test";
 import { JudgeBudgetExhaustedError, JudgeSeatFailure, ReviewCapacityUnavailable } from "@cairn/critic-harness/judge-execution";
 import type { TestContext } from "node:test";
 import { Worker } from "node:worker_threads";
-import { dispatchBackfillPreview, dispatchReviewHistoryTool, dispatchScorecardVerify, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight, writeReviewMutation } from "../src/index.ts";
+import { dispatchBackfillPreview, dispatchReviewHistoryTool, dispatchScorecardVerify, openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, readJudgePreflight, REVIEW_SERVICE_VERSION, writeReviewMutation } from "../src/index.ts";
 import { subscriptionJudgeIdentities } from "@cairn/critic-harness/judge-identity-node";
 import { reviewPanelRoster } from "@cairn/critic-harness";
 import { judgeLeaseMilliseconds } from "../src/judge-owner.ts";
@@ -24,6 +24,7 @@ import type { ReviewRoundInput } from "../src/round/index.ts";
 import type { ReviewRound } from "@cairn/contract/tracked-work";
 import { companiesNowOf, countReview, offeredCompanies, sameReviewer, type CountInput, type CountRound, type CountRun } from "../src/review-count.ts";
 import { countHead, pullRequestRunKeys, unrecordedPullRequestRuns } from "../src/panel-runs.ts";
+import { REVISION_FIVE_SCHEMA } from "../src/revision-five-schema.ts";
 import { readPullRequestRounds } from "../src/report-rounds.ts";
 import { replayReadiness } from "../src/risk/replay-readiness.ts";
 import { RISK_RULES, SCORE_VERSION } from "../src/risk/index.ts";
@@ -1027,7 +1028,7 @@ void test("serializes populated review query rows in pinned key order", (context
   assert.equal(predecessor.ok, true);
   const census = input.census.map((seat) => seat.seatId === "CodeRabbit"
     ? { ...seat, outcome: { ...seat.outcome, contributorMode: false, toolFailureCount: 0 } } : seat);
-  assert.equal(writer.recordRound({ ...input, census, supersedesRoundKey: predecessor.roundKey }, timestamp).ok, true);
+  assert.equal(writer.recordRound({ ...input, census, reviewServiceVersion: REVIEW_SERVICE_VERSION, supersedesRoundKey: predecessor.roundKey }, timestamp).ok, true);
   sql.prepare(`INSERT INTO review_finding_routing VALUES
     (1, ?, 'site-z', 'queue', 'queue', 'reason', 'judge', 'rules', 'router', ?, 'actor', 'op', NULL)`)
     .run(expected.roundKey, timestamp);
@@ -1039,7 +1040,7 @@ void test("serializes populated review query rows in pinned key order", (context
   };
   const [finding] = row!.findings;
   assert.deepEqual([row, finding, finding!.routingProvenance].map((value) => Object.keys(value!).join(" ")), [
-    "roundKey roundId repo targetRef version selectedSeatIds expectedSeats supersedesRoundKey recordedAt comparable comparabilityReason judgeState seat outcomeStatus observedModel contributorMode toolFailureCount startedAt durationMs durationSource timedOut verdict attribution inspected costUsd usage findings matchedForm warnedFamilyIds disposition dispositionReason survivingRequirements",
+    "roundKey roundId repo targetRef version reviewServiceVersion selectedSeatIds expectedSeats supersedesRoundKey recordedAt comparable comparabilityReason judgeState seat outcomeStatus observedModel contributorMode toolFailureCount startedAt durationMs durationSource timedOut verdict attribution inspected costUsd usage findings matchedForm warnedFamilyIds disposition dispositionReason survivingRequirements",
     "id assessment severity summary locations foundBy corroboratedBy role route recommendedRoute routingApplied routingProvenance",
     "decisionId roundKey findingId route recommendedRoute reasonCode judgeVersion rulesetVersion routerVersion recordedAt actor operation judgeRunId",
   ]);
@@ -1248,7 +1249,7 @@ void test("uses the pinned seat order when a limited PR query has tied timestamp
   const { open, read } = fixture(context);
   const writer = open();
   for (const [correlationId, seatId] of [["pr-31", "z-seat"], ["pr-31-rerun", "a-seat"]] as const) {
-    const round = { repo: "test", correlationId, targetRef: "tied-head", changedFiles: [], findings: [],
+    const round = { repo: "test", correlationId, targetRef: "tied-head", reviewServiceVersion: REVIEW_SERVICE_VERSION, changedFiles: [], findings: [],
       census: [{ seatId, inspected: [], outcome: { status: "reviewed" as const, text: "VERDICT: SHIP", usage: null } }] };
     assert.equal(writer.recordRound(round, timestamp).ok, true);
   }
@@ -1257,7 +1258,7 @@ void test("uses the pinned seat order when a limited PR query has tied timestamp
   assert.equal(query.status, "matched");
   assert.deepEqual(query.rounds.map((seat) => seat.roundId), ["pr-31-rerun"]);
   assert.equal(Object.keys(query.rounds[0]!).join(" "),
-    "roundKey roundId repo targetRef recordedAt comparable comparabilityReason judgeState seat outcomeStatus verdict attribution inspected costUsd usage findings matchedForm");
+    "roundKey roundId repo targetRef reviewServiceVersion recordedAt comparable comparabilityReason judgeState seat outcomeStatus verdict attribution inspected costUsd usage findings matchedForm");
 });
 
 function verdictRound(correlationId: string, roundVerdict?: unknown) {
@@ -3673,6 +3674,161 @@ void test("treats repeating review_findings_record on a pre-upgrade payload with
   assert.equal(roundCount, 1);
 });
 
+void test("a recorded round with no supplied service version stays unversioned in queries and the report", (context) => {
+  const world = fixture(context);
+  const writer = world.open();
+  try {
+    const result = writer.recordRound(input, timestamp);
+    assert.equal(result.ok && result.status, "recorded");
+  } finally {
+    writer.close();
+  }
+  const row = world.sql.prepare("SELECT review_service_version FROM review_round").get() as { review_service_version: string | null };
+  assert.equal(row.review_service_version, null);
+  const reader = world.read();
+  try {
+    const rows = reader.queryRounds({}, timestamp) as { reviewServiceVersion?: string }[];
+    assert.equal(rows[0]?.reviewServiceVersion, undefined);
+    const report = reader.queryReport("2026-11-01", timestamp);
+    assert.equal(report.reviewServiceVersion, REVIEW_SERVICE_VERSION);
+    assert.ok(report.markdown.includes(`Generated by review service version: ${REVIEW_SERVICE_VERSION}.`));
+    assert.ok(report.markdown.includes("Rounds by producing service version: unknown (no version recorded) 1"));
+  } finally {
+    reader.close();
+  }
+});
+
+void test("a store from before the version column reads legacy rows without one and upgrades on write", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "review-service-version-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "test.db");
+  const legacyDdl = REVISION_FIVE_SCHEMA.replace(", review_service_version TEXT)", ")");
+  assert.notEqual(legacyDdl, REVISION_FIVE_SCHEMA);
+  const seeded = new DatabaseSync(databasePath);
+  try {
+    loadSql(seeded, legacyDdl);
+    seeded.prepare(`INSERT INTO review_round
+      (round_key, correlation_id, repo, target_ref, recorded_at, adjudicator, comparable, comparability_reason,
+        changed_files_json, payload_json)
+      VALUES ('legacy-round', 'pr:1', 'owner/repo', 'main@${"a".repeat(40)}', '2026-01-01T00:00:00.000Z', 'claude-code', 0, 'legacy', '[]', '{}')`).run();
+    seeded.prepare(`INSERT INTO review_seat
+      (round_key, seat_id, outcome_status, verdict, inspected_json, has_inspected_scope, charges_model_quality,
+        in_model_hit_rate, excluded_from_integrity, charges_harness)
+      VALUES ('legacy-round', 'codex', 'reviewed', 'pass', '[]', 0, 0, 0, 0, 0)`).run();
+  } finally {
+    seeded.close();
+  }
+  const options = { databasePath, environment: {} };
+  const readLegacy = (expectColumn: boolean) => {
+    const history = openReviewHistory(options);
+    try {
+      const stored = history.readTransaction((read) => read.readRows("review_round"));
+      const legacy = stored.find((row) => row.round_key === "legacy-round")!;
+      assert.equal("review_service_version" in legacy, expectColumn);
+      if (expectColumn) assert.equal(legacy.review_service_version, null);
+      return history.queryRounds({}, timestamp) as { roundKey: string; reviewServiceVersion?: string }[];
+    } finally {
+      history.close();
+    }
+  };
+  assert.equal(readLegacy(false).find((row) => row.roundKey === "legacy-round")?.reviewServiceVersion, undefined);
+  const writer = openReviewRoundWriter(options);
+  try {
+    const result = writer.recordRound({ ...input, correlationId: "pr:28" }, timestamp);
+    assert.equal(result.ok && result.status, "recorded");
+  } finally {
+    writer.close();
+  }
+  const rows = readLegacy(true);
+  assert.equal(rows.find((row) => row.roundKey === "legacy-round")?.reviewServiceVersion, undefined);
+  assert.equal(rows.find((row) => row.roundKey !== "legacy-round")?.reviewServiceVersion, undefined);
+  const sql = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const column = sql.prepare("SELECT review_service_version FROM review_round WHERE round_key = 'legacy-round'").get() as
+      { review_service_version: string | null };
+    assert.equal(column.review_service_version, null);
+  } finally {
+    sql.close();
+  }
+});
+
+void test("findings recorded from a run keep the run's service version, or none for an unversioned run", (context) => {
+  const { sql, call } = storeCalls(context);
+  const finding = { assessment: "accepted" as const, summary: "Row", severity: "low" as const, locations: ["a.ts:1"],
+    foundBy: "codex", corroboratedBy: [], critical: false, touches: [] };
+  assert.equal(call("review_run_record", panelRun({ runId: "legacy-run" })).status, "recorded");
+  assert.equal(call("review_run_record", panelRun({ runId: "versioned-run", commit: "d".repeat(40), reviewServiceVersion: "0.0.9" })).status, "recorded");
+  for (const runId of ["legacy-run", "versioned-run"]) {
+    assert.equal(call("review_findings_record", { runId, findings: [] }).status, "recorded", runId);
+    assert.equal(call("review_findings_record", { runId, findings: [finding] }).status, "recorded", runId);
+    assert.equal(call("review_findings_record", { runId, findings: [finding] }).status, "already_recorded", runId);
+  }
+  const counts = new Map<string | null, number>();
+  for (const { version } of sql.prepare("SELECT review_service_version AS version FROM review_round").all() as { version: string | null }[]) {
+    counts.set(version, (counts.get(version) ?? 0) + 1);
+  }
+  assert.equal(counts.size, 2);
+  assert.equal(counts.get(null), 2);
+  assert.equal(counts.get("0.0.9"), 2);
+});
+
+void test("a stored panel run keeps the sender's service version and stays unversioned without one", (context) => {
+  const { call } = storeCalls(context);
+  const readRun = (runId: string) => (call("review_run_read", { machine: "one", runId }).run as { reviewServiceVersion?: string } | undefined);
+  assert.equal(call("review_run_record", panelRun({ runId: "versioned-run-1", reviewServiceVersion: "0.0.9" })).status, "recorded");
+  assert.equal(readRun("versioned-run-1")?.reviewServiceVersion, "0.0.9");
+  assert.equal(call("review_run_record", panelRun({ runId: "legacy-run-1" })).status, "recorded");
+  assert.equal(readRun("legacy-run-1")?.reviewServiceVersion, undefined);
+  // Resending the legacy run stamped with a version still matches the copy already stored.
+  assert.equal(call("review_run_record", panelRun({ runId: "legacy-run-1", reviewServiceVersion: "0.0.9" })).status, "already_recorded");
+  assert.equal(readRun("legacy-run-1")?.reviewServiceVersion, undefined);
+});
+
+void test("a panel run resent with a different service version conflicts only when both copies carry one", (context) => {
+  const { call } = storeCalls(context);
+  const versioned = (runId: string, reviewServiceVersion?: string) => panelRun({ runId, ...(reviewServiceVersion === undefined ? {} : { reviewServiceVersion }) });
+  assert.equal(call("review_run_record", versioned("dup-run", "0.0.9")).status, "recorded");
+  assert.equal(call("review_run_record", versioned("dup-run", "0.0.9")).status, "already_recorded");
+  assert.equal(call("review_run_record", versioned("dup-run", "0.1.0")).code, "RUN_CONFLICT");
+  assert.equal(call("review_run_record", versioned("dup-run")).status, "already_recorded");
+  assert.equal(call("review_run_record", versioned("dup-legacy")).status, "recorded");
+  assert.equal(call("review_run_record", versioned("dup-legacy", "0.0.9")).status, "already_recorded");
+});
+
+void test("reopening an upgraded store with a second writer keeps the migrated round", (context) => {
+  const directory = mkdtempSync(join(tmpdir(), "review-writer-reopen-"));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  const databasePath = join(directory, "test.db");
+  const seeded = new DatabaseSync(databasePath);
+  try {
+    loadSql(seeded, REVISION_FIVE_SCHEMA.replace(", review_service_version TEXT)", ")"));
+  } finally {
+    seeded.close();
+  }
+  const options = { databasePath, environment: {} };
+  const first = openReviewRoundWriter(options);
+  let recorded: ReturnType<typeof first.recordRound>;
+  try {
+    recorded = first.recordRound(input, timestamp);
+    assert.ok(recorded.ok, JSON.stringify(recorded));
+  } finally {
+    first.close();
+  }
+  const second = openReviewRoundWriter(options);
+  try {
+    assert.deepEqual(second.recordRound(input, timestamp), { ...recorded, status: "already_recorded" });
+  } finally {
+    second.close();
+  }
+  const sql = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const row = sql.prepare("SELECT review_service_version FROM review_round WHERE round_key = ?").get(recorded.roundKey) as { review_service_version: string | null };
+    assert.equal(row.review_service_version, null);
+  } finally {
+    sql.close();
+  }
+});
+
 void test("queryLastRounds collapses strictly disjoint split runs on the same headSha into one logical round and fails closed on overlap, missing files, or new headSha", (context) => {
   const { sql, call } = storeCalls(context);
   const repo = "owner/repo";
@@ -3782,4 +3938,26 @@ void test("queryLastRounds collapses strictly disjoint split runs on the same he
     recordSplit(111, `pr111-r${index + 1}b`, commit, ["src/a.ts", "src/b.ts"], ["src/a.ts"], `2026-12-28T11:${String(index * 10 + 5).padStart(2, "0")}:00.000Z`);
     assert.equal(lastRound(111).number, index + 1);
   }
+});
+
+void test("mixed-version split runs on the same head still count as one logical round", (context) => {
+  const { sql, call } = storeCalls(context);
+  const repo = "owner/repo", head = "3".repeat(40);
+  const slice = (runId: string, filesNotInPatch: string[], startedAt: string, reviewServiceVersion?: string) =>
+    call("review_run_record", panelRun({
+      runId, commit: head, changedFiles: ["src/a.ts", "src/b.ts"], filesNotInPatch,
+      ...(reviewServiceVersion === undefined ? {} : { reviewServiceVersion }),
+      pullRequest: { repository: repo, number: 401 },
+      seats: [panelSeat(sol, "VERDICT: SHIP", { startedAt }), panelSeat("sonnet", "VERDICT: SHIP", { askedModel: "sonnet", startedAt })],
+      setUp: [{ seatId: sol, state: "set-up" }, { seatId: "sonnet", state: "set-up" }],
+    })).status;
+  assert.equal(slice("mixed-a", ["src/b.ts"], "2026-12-28T10:00:00.000Z", "0.0.9"), "recorded");
+  assert.equal(slice("mixed-b", ["src/a.ts"], "2026-12-28T10:05:00.000Z"), "recorded");
+  assert.equal(call("review_findings_record", { runId: "mixed-a", pr: 401, findings: [] }).status, "recorded");
+  assert.equal(call("review_findings_record", { runId: "mixed-b", pr: 401, findings: [] }).status, "recorded");
+  const versions = (sql.prepare("SELECT review_service_version AS version FROM review_round").all() as { version: string | null }[])
+    .map(({ version }) => version).sort((left, right) => String(left).localeCompare(String(right)));
+  assert.deepEqual(versions, ["0.0.9", null], "one stamped slice and one unversioned slice");
+  const round = (call("host_reviews", { pullRequests: [{ repository: repo, number: 401, head }], tickets: [] }).pullRequests as unknown as { round: { number: number } | null }[])[0]!.round!;
+  assert.equal(round.number, 1);
 });

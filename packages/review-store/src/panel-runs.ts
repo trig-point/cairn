@@ -71,11 +71,21 @@ export function recordPanelRunWithin(database: DatabaseSync, nodeId: string, { b
     database.exec(definition);
     database.exec(`CREATE INDEX ${table}_commit ON ${table} (repository, commit_id)`);
   }
+  // The sender's version stands; a run sent without one stays unversioned rather than taking this host's.
   const body = JSON.stringify({ ...run, brief: { bytes: brief.bytes, sha256: brief.sha256 } });
   const stored = database.prepare(`SELECT body_json, brief_gzip FROM main.${table} WHERE node_id = ? AND run_id = ?`)
     .get(nodeId, run.runId) as Pick<Row, "body_json" | "brief_gzip"> | undefined;
   if (stored !== undefined) {
-    return stored.body_json === body && gunzipSync(stored.brief_gzip).toString("utf8") === brief.text
+    // A run stored before the version stamp matches the same run sent again; two different stamps conflict.
+    const storedVersion = (JSON.parse(stored.body_json) as Record<string, unknown>).reviewServiceVersion;
+    const incomingVersion = (JSON.parse(body) as Record<string, unknown>).reviewServiceVersion;
+    const versionsAgree = storedVersion === undefined || incomingVersion === undefined || storedVersion === incomingVersion;
+    const withoutVersion = (json: string) => {
+      const parsed = JSON.parse(json) as Record<string, unknown>;
+      delete parsed.reviewServiceVersion;
+      return JSON.stringify(parsed);
+    };
+    return versionsAgree && withoutVersion(stored.body_json) === withoutVersion(body) && gunzipSync(stored.brief_gzip).toString("utf8") === brief.text
       ? { ok: true, status: "already_recorded", runId: run.runId }
       : { ok: false, code: "RUN_CONFLICT", problems: [`run ${run.runId} is already recorded with different content`] };
   }

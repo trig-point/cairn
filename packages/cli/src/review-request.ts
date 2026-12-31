@@ -334,7 +334,8 @@ export async function storeApproachCheck(operation: ReviewHistoryOperation): Pro
 }
 
 export type PanelSend = (operation: ReviewHistoryOperation, signal: AbortSignal) =>
-  Promise<{ readonly kind: "stored" } | { readonly kind: "refused" | "unreached"; readonly why: string }>;
+  Promise<{ readonly kind: "stored" } | { readonly kind: "refused"; readonly why: string; readonly code?: string }
+    | { readonly kind: "unreached"; readonly why: string }>;
 
 /** Only these say the store will never take this write; anything else is tried again. */
 const REFUSED_FOR_GOOD: ReadonlySet<string> = new Set(["BAD_INPUT", "RUN_CONFLICT"]);
@@ -351,8 +352,9 @@ export function panelAnswer(reply: Awaited<ReturnType<HistoryAsk>>, runId: unkno
   const stored = panelRunRecorded.safeParse(value);
   if (isError !== true && stored.success && stored.data.runId === runId) return { kind: "stored" };
   const refusal = reportStoreError.safeParse(value);
-  return { kind: isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached",
-    why: (refusal.success ? refusal.data.message : body).replaceAll(/\s+/gu, " ") };
+  const refused = isError === true && refusal.success && REFUSED_FOR_GOOD.has(refusal.data.code) ? "refused" : "unreached";
+  return { kind: refused, why: (refusal.success ? refusal.data.message : body).replaceAll(/\s+/gu, " "),
+    ...(refused === "refused" && refusal.success ? { code: refusal.data.code } : {}) };
 }
 
 export type HistoryAsk = (operation: ReviewHistoryOperation, signal: AbortSignal) => Promise<RequestReply | { readonly kind: "not-configured" }>;
