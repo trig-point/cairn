@@ -480,7 +480,7 @@ function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", 
   writeFileSync(join(existing, "stale"), "the release this host deployed before");
   writeFileSync(join(neighbour, ".nvmrc"), process.version.slice(1));
   const checkUsage = options.checkOutput?.usage ?? "  cairn install --role host [--check] [--write-host-state <absolute path>]";
-  const help = "usage:\n  cairn install --role host [--restart-herdr] [--expect-host-state <absolute path>]\n  cairn host-state save <new absolute folder>\n  cairn host-state restore <saved folder>\n" + canaryHelp;
+  const help = "usage:\n  cairn install --role host [--restart-herdr] [--expect-host-state <absolute path>] [--update-hold]\n  cairn host-state save <new absolute folder> [--for-update]\n  cairn host-state restore <saved folder> [--from-update-hold]\n" + canaryHelp;
   const checks: string[] = [];
   const calls: string[] = [];
   const refusalLine = "herdr-change-needs-herdr-track (definition-changed): cairn: Herdr would restart (definition changed: live Task/Settings/Priority)";
@@ -511,6 +511,153 @@ function stagedRun(context: Parameters<typeof scratch>[0], mode: "dry" | "run", 
   steps.saveStores = () => { calls.push("stop-tasks"); return Promise.resolve({ folder: paths.owned }); };
   return { paths, steps, releases, existing, checks, calls, refusalLine };
 }
+
+void test("a preparation break repeats with its verified archive and fresh scratch", async (context) => {
+  for (const { phase, copy } of [
+    { phase: "preflight", copy: "absent" }, { phase: "unpack", copy: "valid" },
+    { phase: "rehearsal", copy: "valid" }, { phase: "unpack", copy: "damaged" },
+  ]) {
+    const { paths, steps, releases, existing } = stagedRun(context, "run");
+    const archive = Buffer.from("the pinned target archive");
+    const go = { ...trackGo("cairn"), target: { ...goFields().target, archiveSha256: sha256(archive) } };
+    writeFileSync(paths.go, encode(go));
+    const digest = goDigestOf(paths);
+    mkdirSync(paths.claims);
+    writeFileSync(join(paths.claims, digest), go.issuedAt);
+    writeJournal(paths, digest, phase);
+    const used = { preparation: 2_000, forward: 0, check: 0, judge: 0 };
+    writeFileSync(runner.runFactsPath(paths, digest), encode({ digest, go: parseGo(encode(go), Date.parse(go.issuedAt)), warnings: [], phaseUsedMs: used }));
+    const owned = join(paths.owned, `${digest}.tar.gz`);
+    if (copy !== "absent") writeFileSync(owned, copy === "valid" ? archive : Buffer.from("partial copy"));
+    const partial = join(releases, `.u-${digest.slice(0, 12)}`, `cairn-${target}`);
+    mkdirSync(partial, { recursive: true });
+    writeFileSync(join(partial, "incomplete"), "");
+    const before = steps.preflight;
+    const events: string[] = [];
+    steps.preflight = async (run) => {
+      events.push("preflight");
+      assert.equal(existsSync(join(runner.runDir(paths, digest), "preparation-wake")), false);
+      assert.equal(run.left(runner.RUN_DEADLINE_MS), runner.RUN_DEADLINE_MS - used.preparation);
+      return { ...await before(run), archiveBytes: archive };
+    };
+    steps.rehearse = () => {
+      events.push("rehearse");
+      assert.equal(readFileSync(join(existing, "SOURCE_SHA.txt"), "utf8"), target);
+      return Promise.resolve();
+    };
+    steps.saveStores = () => { events.push("save"); return Promise.reject(new Refused("test stopped before changing tasks")); };
+    const { io } = fakeIo();
+    io.now = () => Date.parse(go.notAfter) + 3_600_000;
+    const shell = io.powershell;
+    io.powershell = async (script, env, timeout) => {
+      if (env.CAIRN_RUNNER_START === TASK_NAME) {
+        assert.equal(await runner.scheduledUpdate(paths, false, io, steps), 2);
+      }
+      return shell(script, env, timeout);
+    };
+    assert.equal(await runner.scheduledUpdate(paths, true, io, steps), 0);
+    assert.deepEqual(events, copy === "damaged" ? ["preflight"] : ["preflight", "rehearse", "save"], `${phase}: ${receiptOf(paths).reason}`);
+    if (copy === "damaged") assert.match(receiptOf(paths).reason ?? "", /archive does not match/u);
+    assert.equal(existsSync(join(partial, "incomplete")), true);
+    assert.equal(existsSync(join(existing, "incomplete")), false);
+  }
+});
+
+void test("a refused or unclaimed wake ends preparation without waking again", async (context) => {
+  for (const refused of [true, false]) {
+    const { paths, steps } = harness(context, trackGo("cairn")), digest = goDigestOf(paths);
+    writeJournal(paths, digest, "preflight");
+    const now = Date.now(), go = parseGo(goBytesOf(paths), now);
+    writeFileSync(runner.runFactsPath(paths, digest), encode({ digest, go, phaseUsedMs: {} }));
+    const fake = fakeIo({ code: 0 }, refused ? { startFails: new Error("start refused") } : {});
+    let clock = now;
+    fake.io.now = () => clock;
+    assert.equal(await runner.scheduledUpdate(paths, true, fake.io, steps), refused ? 2 : 0);
+    if (!refused) {
+      assert.equal(await runner.scheduledUpdate(paths, true, fake.io, steps), 0);
+      assert.equal(fake.scripts.some(({ env }) => env.CAIRN_RECOVERY_ENABLE === "0"), false);
+      clock += runner.RECOVERY_INTERVAL_MS;
+      assert.equal(await runner.scheduledUpdate(paths, true, fake.io, steps), 2);
+    }
+    assert.equal(receiptOf(paths).outcome, "REFUSED");
+    assert.equal(fake.events.filter((event) => event === `start ${TASK_NAME}`).length, 1);
+    assert.equal(fake.scripts.at(-1)?.env.CAIRN_RECOVERY_ENABLE, "0");
+  }
+});
+
+void test("the journal records forward and check time from the first healthy response", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  const { paths, steps, releaseDir } = harness(context, trackGo("cairn"));
+  const digest = goDigestOf(paths), { io } = fakeIo();
+  io.releasePaths = { releases: dirname(releaseDir), recordPath: join(paths.root, "install-record.json") };
+  let elapsed = 0, wall = Date.now();
+  io.now = () => wall;
+  const clock = { ...io, elapsed: () => elapsed,
+    pause: (milliseconds: number) => { wall += milliseconds; elapsed += milliseconds; return Promise.resolve(); } };
+  const judgeMs = 1_000;
+  const facts = () => JSON.parse(readFileSync(runner.runFactsPath(paths, digest), "utf8"));
+  const reading = io.loopbackRead;
+  io.loopbackRead = async (...args) => {
+    elapsed += 5;
+    const current = await reading(...args);
+    return { ...current, held: current.served === target };
+  };
+  const shell = io.powershell;
+  io.powershell = (script, env, timeout) => {
+    if (env.CAIRN_RUNNER_TASKS !== undefined && typeof facts().checkStartedAt === "string") {
+      assert.deepEqual(facts().phaseUsedMs, { preparation: 11, forward: 12, check: 0, judge: judgeMs });
+      elapsed += 7;
+    }
+    return env.CAIRN_RUNNER_TASKS === undefined ? shell(script, env, timeout) : Promise.resolve({
+      tasks: Object.fromEntries(env.CAIRN_RUNNER_TASKS.split(",").map((name) => [name, name === runner.NOTIFY_TASK ? "Disabled" : "Running"])),
+    });
+  };
+  wire(steps, releaseDir, io, true);
+  const preflight = steps.preflight;
+  steps.preflight = async (run) => ({
+    ...await preflight(run), configPath: join(paths.root, "config.json"),
+    readJudges: () => elapsed < judgeMs ? { rounds: ["round-a"], endsAt: wall + judgeMs - elapsed } : undefined,
+  });
+  const save = steps.saveStores;
+  steps.rehearse = () => {
+    elapsed += 11;
+    context.mock.timers.tick(runner.JOURNAL_HEARTBEAT_MS);
+    assert.deepEqual(facts().phaseUsedMs, { preparation: 11, forward: 0, check: 0, judge: judgeMs });
+    return Promise.resolve();
+  };
+  steps.saveStores = (...args) => { elapsed += 7; return save(...args); };
+  steps.canary = () => { wall += 60_000; elapsed += 13; return Promise.reject(new Error("stop after checking the clock")); };
+  steps.rollBack = () => Promise.resolve();
+  assert.equal(await runGo(paths, steps, clock, { locked: true, io }), 1, receiptOf(paths).reason);
+  assert.deepEqual([receiptOf(paths).outcome, receiptOf(paths).reason], ["ROLLED-BACK", "stop after checking the clock"]);
+  assert.deepEqual(facts().phaseUsedMs, { preparation: 11, forward: 12, check: 20, judge: judgeMs });
+});
+
+void test("preparation after a reboot waits for Herdr and the pinned old host", async () => {
+  const go = trackGo("cairn");
+  for (const ready of [true, false]) {
+    const { io } = fakeIo();
+    const before = { bootIdentity: "new", tasks: { "cairn.herdr": "Ready" } };
+    const after = { ...before, tasks: { "cairn.herdr": "Running" } };
+    let reads = 0, healthReads = 0;
+    io.loopbackRead = () => {
+      healthReads += 1;
+      assert.ok(reads > 0);
+      return Promise.resolve({ served: ready && healthReads > 1 ? rollback : target, health: "ok", accessVerification: "on" });
+    };
+    const result = runner.waitForOldHost(go, before, () => {
+      reads += 1;
+      return Promise.resolve(after);
+    }, "fake-config", (ceiling) => Math.min(ceiling, 3_000), io);
+    if (ready) {
+      assert.equal(await result, after);
+      assert.equal(healthReads, 2);
+    } else {
+      await assert.rejects(result, /old release did not become ready/u);
+      assert.equal(io.now(), 3_000);
+    }
+  }
+});
 
 void test("the deploy runner accepts the CLI's host check help and success output", async (context) => {
   const outcome = installCommandResult({ status: "checked" });
