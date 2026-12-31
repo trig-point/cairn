@@ -41,6 +41,7 @@ import { finishTests, test } from "./support/shared-test-powershell.mts";
 
 const standardUser = () => Promise.resolve({ exitCode: 0, stdout: "False", stderr: "" });
 
+const modeQuestion = "Where will you use Cairn? (1. Only on this computer, 2. With a web address)";
 const host: SetupAnswers = { version: 1, role: "host", hostMode: "web-address", nodeId: "host", agents: ["claude"], gatewayKinds: ["codex"],
   destination: { hostNodeId: "host", browserOrigin: `https://${["browser", "example", "test"].join(".")}`, uplinkUrl: "wss://uplink.example.test/connector", reviewResearchHost: "host", modelGatewayMachine: "gateway" },
   cloudflare: { domain: "example.test", browserHostname: "browser.example.test", uplinkHostname: "uplink.example.test", relayHostname: "relay.example.test", allowedEmail: "tester@example.test" } };
@@ -201,7 +202,7 @@ async function installedMember(input: Awaited<ReturnType<typeof fixture>>) {
   await writeFile(paths.publisherConfigPath, JSON.stringify({ remoteUrl: member.destination.corpusRepository }));
 }
 await test("host gateway choices include agents used only by members", testOptions, async () => {
-  const input = scripted(["host", "", "yes", "no", "no", "codex", "gateway", "example.test", "browser.example.test", "uplink.example.test", "relay.example.test", "tester@example.test"]);
+  const input = scripted(["2", "host", "", "yes", "no", "no", "codex", "gateway", "example.test", "browser.example.test", "uplink.example.test", "relay.example.test", "tester@example.test"]);
   assert.deepEqual(await askSetupQuestions(input.prompt, noPrint, "host", new AbortController().signal), host);
   assert.equal(input.questions.some(question => question.includes("repository")), false);
   const summary = setupSummary(host).join("\n");
@@ -214,20 +215,20 @@ await test("a webhook hostname is an optional distinct subdomain that an interac
   for (const webhookHostname of [`webhooks.${domain}.other`, host.cloudflare!.browserHostname, `web hooks.${domain}`]) {
     assert.throws(() => parseSetupAnswers({ ...host, cloudflare: { ...host.cloudflare, webhookHostname } }), /Hostnames must be distinct subdomains|Invalid webhook hostname/u);
   }
-  const input = scripted(["host", "", "yes", "no", "no", "codex", "gateway", "example.test", "browser.example.test", "uplink.example.test", "relay.example.test", "tester@example.test"]);
+  const input = scripted(["2", "host", "", "yes", "no", "no", "codex", "gateway", "example.test", "browser.example.test", "uplink.example.test", "relay.example.test", "tester@example.test"]);
   assert.deepEqual(await askSetupQuestions(input.prompt, noPrint, "host", new AbortController().signal, undefined, webhook), webhook);
   assert.equal(input.questions.some(question => /webhook/iu.test(question)), false);
   assert.ok(setupSummary(webhook).includes(`Webhooks: webhooks.${domain}`));
 });
 await test("own-logins host uses typed names and skips the gateway machine and relay", testOptions, async () => {
-  const input = scripted(["", "", "no", "yes", "no", "none", "example.test", "browser", "uplink", "tester@example.test"]);
+  const input = scripted(["2", "", "", "no", "yes", "no", "none", "example.test", "browser", "uplink", "tester@example.test"]);
   const answers = await askSetupQuestions(input.prompt, noPrint, "host", new AbortController().signal);
   assert.equal(answers.destination.modelGatewayMachine, null);
   assert.deepEqual(answers.gatewayKinds, []);
   assert.equal(answers.cloudflare?.browserHostname, "browser.example.test");
   assert.deepEqual(input.questions.filter(question => /Gateway|gateway/.test(question)), ["Which model gateways (claude, codex, gemini or none)?"]);
 });
-await test("with only Claude installed, Enter alone reaches the domain question, and setup ends with the missing keys",
+await test("with only Claude installed, choosing a web address and pressing Enter reaches the domain question",
   { ...testOptions, skip: process.platform === "win32" && "Each setup run starts PowerShell on Windows; the non-Windows jobs run this case" }, async (context) => {
   const input = await fixture(context), asked: string[] = [];
   assert.equal(await runSetupCommand([], { ...input.options, nodeId: "host",
@@ -235,9 +236,9 @@ await test("with only Claude installed, Enter alone reaches the domain question,
     readSavedKeys: () => Promise.resolve({ github: "missing", linear: "missing" }),
     prompt: question => {
       asked.push(question);
-      return Promise.resolve(question === "Allowed sign-in email?" ? "tester@example.test" : question.startsWith("Continue") ? "yes" : "");
+      return Promise.resolve(question === modeQuestion ? "2" : question === "Allowed sign-in email?" ? "tester@example.test" : question.startsWith("Continue") ? "yes" : "");
     } }), 0, input.lines.join("\n"));
-  assert.deepEqual(asked.slice(0, 6), ["Host or member?", "Node ID (permanent)?", "Use Claude Code here?", "Use Codex here? (not found)",
+  assert.deepEqual(asked.slice(0, 7), [modeQuestion, "Host or member?", "Node ID (permanent)?", "Use Claude Code here?", "Use Codex here? (not found)",
     "Use Gemini here? (not found)", "Which model gateways (claude, codex, gemini or none)?"]);
   const saved = await readSavedSetupAnswers(input.environment, process.platform);
   assert.deepEqual([saved?.agents, saved?.gatewayKinds], [["claude"], []]);
@@ -352,9 +353,9 @@ await test(`${stop} at the early Cloudflare token prompt exits 130 without savin
 await test("install and agents questions require no Cloudflare token or DNS reads", testOptions, async context => {
   const input = await fixture(context);
   globalThis.fetch = assert.fail;
-  const prompt = scripted(["host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test", "yes"]);
+  const prompt = scripted(["2", "host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test", "yes"]);
   assert.equal(await runSetupCommand(["install"], { ...input.options, prompt: prompt.prompt, readSecret: assert.fail }), 0, input.lines.join("\n"));
-  const change = scripted(["no", "yes", "host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test", "yes"]);
+  const change = scripted(["no", "yes", "", "host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test", "yes"]);
   assert.equal(await runSetupCommand(["agents"], { ...input.options, prompt: change.prompt, readSecret: assert.fail }), 0, input.lines.join("\n"));
   assert.equal(input.lines.some(line => line.includes("cairn-setup token")), false);
 });
@@ -376,7 +377,7 @@ await test("joined member asks only its own identity, agents and scheduled revie
 });
 await test("a failed run asks the person to keep and paste the token on rerun", testOptions, async context => {
   const input = await fixture(context);
-  const prompt = scripted(["host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test", "yes"]);
+  const prompt = scripted(["2", "host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test", "yes"]);
   assert.equal(await runSetupCommand([], { ...input.options, prompt: prompt.prompt, steps: [{ id: "corpus-init", applies: () => true,
     check: () => Promise.resolve({ state: "conflicting", reason: "Old corpus found." }), action: () => assert.fail("No action on a conflict") }] }), 1, input.lines.join("\n"));
   assert.ok(input.lines.includes("Keep the cairn-setup token; paste it again when you rerun setup."));
@@ -391,7 +392,7 @@ await test("a failed run asks the person to keep and paste the token on rerun", 
 });
 await test("CAI-3298: a bad domain or hostname prints what is wrong and asks again; a bare label gets the domain", testOptions, async (context) => {
   const input = await fixture(context);
-  const prompt = scripted(["host", "", "yes", "no", "no", "codex", "gateway", "example,test", "1.2.3.4", "example.test",
+  const prompt = scripted(["2", "host", "", "yes", "no", "no", "codex", "gateway", "example,test", "1.2.3.4", "example.test",
     "browser.example.test,uplink.example.test,relay.example.test", "browser example.test", "browser.other.test", "deep.browser.example.test", "Browser.Example.Test",
     "browser.example.test", "uplink", "uplink.example.test", "relay.example.test", "tester@example.c", "tester@example.test", "yes"]);
   assert.equal(await runSetupCommand([], { ...input.options, prompt: prompt.prompt }), 0);
@@ -616,7 +617,7 @@ await test("setup refuses a held setup lock before questions or command logs", t
   assert.equal(attempt.kind, "held");
   try {
     const before = (await readdir(input.root, { recursive: true })).sort();
-    const prompts = scripted(["host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test", "no", "no"]);
+    const prompts = scripted(["2", "host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test", "no", "no"]);
     const exit = await runSetupCommand([], { ...input.options, prompt: prompts.prompt });
     assert.equal(input.lines.some(line => line.startsWith("Log:")), false);
     assert.equal(exit, 1);
@@ -975,7 +976,7 @@ await test("CAI-4053: real setup with typed answers asks each question once, res
     CAIRN_TEST_CLOUDFLARE_STAND_IN: `http://127.0.0.1:${(standIn.address() as AddressInfo).port}` };
   requireIsolatedInstallHome(environment);
   const confirm = "Continue with host test-host?";
-  const replies = { "Host or member?": "host", "Node ID (permanent)?": "test-host", "Use Claude Code here?": "yes", "Use Codex here?": "no", "Use Gemini here?": "no",
+  const replies = { [modeQuestion]: "2", "Host or member?": "host", "Node ID (permanent)?": "test-host", "Use Claude Code here?": "yes", "Use Codex here?": "no", "Use Gemini here?": "no",
     "Which model gateways (claude, codex, gemini or none)?": "none", "Your domain on Cloudflare?": "", "Browser hostname?": "browser", "Uplink hostname?": "uplink",
     "Allowed sign-in email?": "tester@example.test", "Machine name?": "Test Host", [confirm]: "yes" };
   const instructions = (run: TypedRun) => run.stdout.split(TOKEN_INSTRUCTION).length - 1;
@@ -987,7 +988,7 @@ await test("CAI-4053: real setup with typed answers asks each question once, res
   const interrupted = await first.exited;
   assert.equal(interrupted.code, 130, first.transcript());
   assert.ok(interrupted.stdout.includes("Setup cancelled."), first.transcript());
-  assert.deepEqual(interrupted.asked, ["Host or member?", "Node ID (permanent)?", "Use Claude Code here?", "Use Codex here?", "Use Gemini here?", "Which model gateways (claude, codex, gemini or none)?",
+  assert.deepEqual(interrupted.asked, [modeQuestion, "Host or member?", "Node ID (permanent)?", "Use Claude Code here?", "Use Codex here?", "Use Gemini here?", "Which model gateways (claude, codex, gemini or none)?",
     TOKEN_PROMPT, "Your domain on Cloudflare?", "Browser hostname?", "Uplink hostname?", "Allowed sign-in email?", "Machine name?", confirm], first.transcript());
   assert.equal(instructions(interrupted), 1, first.transcript());
   assert.deepEqual(api.writes.map(path => path.split("/").at(-1)), ["cfd_tunnel", "dns_records", "dns_records"]);
@@ -1033,7 +1034,7 @@ await test("declining a fresh or saved summary saves no setup data", testOptions
     }
     const files = await readdir(input.root, { recursive: true });
     const before = saved === undefined ? undefined : await readFile(input.path, "utf8");
-    const prompt = scripted([...(saved === undefined ? ["host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test"] : []), decline, "no"]);
+    const prompt = scripted([...(saved === undefined ? ["2", "host", "", "yes", "no", "no", "none", "example.test", "browser", "uplink", "tester@example.test"] : []), decline, "no"]);
     input.lines.length = 0;
     assert.equal(await runSetupCommand([], { ...input.options, nodeId: "host", prompt: prompt.prompt,
       steps: [{ id: "must-not-run", applies: () => assert.fail("Decline must not run setup steps"), check: () => assert.fail(), action: () => assert.fail() }],

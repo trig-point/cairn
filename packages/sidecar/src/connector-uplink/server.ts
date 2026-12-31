@@ -449,6 +449,7 @@ type AdmittedLeg = {
   guardedStop: boolean;
   clearLine: boolean;
   strictInputLine: boolean;
+  requireIdleComposer: boolean;
   museRead: boolean;
   museSwitch: boolean;
   sessionCommands: boolean;
@@ -1235,6 +1236,10 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     return this.connections.get(nodeId)?.leg.clearLine === true;
   }
 
+  public requireIdleComposerFor(nodeId: string): boolean {
+    return this.connections.get(nodeId)?.leg.requireIdleComposer === true;
+  }
+
   public strictInputLineFor(nodeId: string): boolean {
     return this.connections.get(nodeId)?.leg.strictInputLine === true;
   }
@@ -1712,6 +1717,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       guardedStop: false,
       clearLine: false,
       strictInputLine: false,
+      requireIdleComposer: false,
       museRead: false,
       museSwitch: false,
       sessionCommands: false,
@@ -1808,6 +1814,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
     leg.guardedStop = frame.guardedStop === true;
     leg.clearLine = frame.clearLine === true;
     leg.strictInputLine = frame.strictInputLine === true;
+    leg.requireIdleComposer = frame.requireIdleComposer === true;
     leg.museRead = frame.museRead === true;
     leg.museSwitch = frame.museSwitch === true;
     leg.sessionCommands = frame.sessionCommands === true && frame.boundPrompt === true && leg.capabilities.some((action) => action === "agent.prompt");
@@ -2883,6 +2890,7 @@ export class ConnectorUplinkServer implements PaneSourceProvider {
       && (!sameActionCapabilitySet(replaced.leg.capabilities, leg.capabilities)
         || leg.capabilities.includes("corpus.approval.save")
         || replaced.leg.promptAttachments !== leg.promptAttachments
+        || replaced.leg.requireIdleComposer !== leg.requireIdleComposer
         || replaced.leg.guardedStop !== leg.guardedStop
         || replaced.leg.clearLine !== leg.clearLine
         || replaced.leg.museRead !== leg.museRead

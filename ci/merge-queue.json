@@ -1,5 +1,5 @@
 {
-  "quickPullRequests": true,
+  "quickPullRequests": false,
   "mergeTogether": [
     "packages/(?!(?:cli/src/command-telemetry\\.ts|contract/src/config-values\\.ts)(?![\\s\\S]))",
     "apps/",
