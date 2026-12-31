@@ -626,6 +626,9 @@ export const configSchemaForHome = (home?: string) => zod
           }),
       })
       .strict()
+      .superRefine(({ hostMode, bindHost }, context) => {
+        if (hostMode === "local") validateLocalLoopbackBind(bindHost, ["bindHost"], "sidecar.bindHost", context);
+      })
       .refine(({ access, appAccess, hostMode }) => appAccess === undefined ||
         (hostMode !== "local" && access !== undefined && access.audienceTag !== appAccess.audienceTag),
       { path: ["appAccess"], message: "App Access requires a separate audience on an Access host" }),
@@ -1105,18 +1108,20 @@ export const configSchemaForHome = (home?: string) => zod
 
 export const configSchema = configSchemaForHome();
 
+function validateLocalLoopbackBind(value: string | undefined, path: readonly string[], field: string, context: zod.RefinementCtx): void {
+  if (value === undefined || isLoopbackBind(value)) return;
+  const rule = `sidecar.hostMode "local" requires a loopback ${field} (${value})`;
+  context.addIssue({ code: "custom", path: [...path], message: rule, params: { rule } });
+}
+
 function validateLocalHostMode(config: CairnConfig, context: zod.RefinementCtx): void {
   if (config.sidecar.hostMode !== "local") return;
   const bindHosts = [
-    [["sidecar", "bindHost"], config.sidecar.bindHost],
     [["sidecar", "fleet", "uplink", "bindHost"], config.sidecar.fleet?.uplink?.bindHost],
     [["connector", "uplink", "bindHost"], config.connector?.uplink.bindHost],
   ] as const;
   for (const [path, value] of bindHosts) {
-    if (value === undefined || isLoopbackBind(value)) continue;
-    const field = path.join(".");
-    const rule = `sidecar.hostMode "local" requires a loopback ${field} (${value})`;
-    context.addIssue({ code: "custom", path: [...path], message: rule, params: { rule } });
+    validateLocalLoopbackBind(value, path, path.join("."), context);
   }
   const hostnames = [
     ["tunnel", "browserHostname", config.tunnel.browserHostname],

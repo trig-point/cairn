@@ -2,24 +2,29 @@ import assert from "node:assert/strict";
 import { createPrivateKey, X509Certificate } from "node:crypto";
 import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { once } from "node:events";
-import { request } from "node:https";
-import { connect } from "node:net";
+import { request, Server as HttpsServer } from "node:https";
+import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
+import { connect as connectTls } from "node:tls";
 import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from "jose";
 import WebSocket from "ws";
 import { LOCAL_SIGN_IN_HEADER, PERSON_CHECK_PROOF_HEADER, SIDECAR_AUTH_SUBPROTOCOL } from "@cairn/contract";
 import { APP_KEY_PREFIX, APP_SURFACE_SCHEMAS } from "@cairn/contract/app-surface";
-import { APP_SETTINGS_SCHEMAS } from "@cairn/contract/config";
+import { APP_SETTINGS_SCHEMAS, ConfigResolutionError, configSchema } from "@cairn/contract/config";
 import { securePrivateDirectory, withSharedPowerShell } from "@cairn/host-service";
 import { mintAppKey } from "../src/app-surface/auth.ts";
 import { openAppSurfaceStore } from "../src/app-surface/store.ts";
 import { mountAppSurface } from "../src/app-surface/http.ts";
+import { composeSidecar } from "../src/compose.ts";
 import { CorpusReadRouter } from "../src/corpus-read/index.ts";
+import { CompositionFeedServer } from "./composition-daemon-server.mts";
+import { useTemporaryStateHome } from "./private-file-fixtures.mts";
+import { socketFixtureAddress } from "../../../test-support/socket-address.mts";
 import { ACCESS_AUDIENCE_TAG, ACCESS_TEAM_DOMAIN, ALLOWED_ORIGIN, closeTestSidecar, localPageCredentials, rawUpgrade,
   sidecarConfig, startHandshakeTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN, withTestDeadline } from "./helpers.mts";
-import type { SidecarAddress, SidecarConfig, StartSidecarOptions } from "../src/sidecar.ts";
+import { startSidecar, type SidecarAddress, type SidecarConfig, type StartSidecarOptions } from "../src/sidecar.ts";
 const settings = "/api/settings/app-surface";
 const capabilities = "/api/app/v1/capabilities";
 const corpus = "/api/app/v1/corpus";
@@ -98,7 +103,96 @@ function httpsCall(address: SidecarAddress, ca: string, path: string, headers: R
     client.end();
   });
 }
+function observeAppListener(context: TestContext, observe: (server: HttpsServer) => void): void {
+  const listen = Reflect.get(HttpsServer.prototype, "listen") as (this: HttpsServer, port: number, host: string) => HttpsServer;
+  context.mock.method(HttpsServer.prototype, "listen", function (this: HttpsServer, port: number, host: string) {
+    observe(this);
+    return listen.call(this, port, host);
+  });
+}
 await withSharedPowerShell(async () => {
+  await test("direct local startup refuses a non-loopback operator bind with app TLS enabled", async context => {
+    const world = await fixture(context);
+    const tls = await tlsFiles(world.directory);
+    const config = { ...sidecarConfig({ authToken: VALID_TOKEN }), hostMode: "local" as const,
+      bindHost: "0.0.0.0", appListener: tls.config };
+    await assert.rejects(async () => {
+      const handle = await startSidecar(config, { appSurface: mountAppSurface({ loadStore: () => world.store }) });
+      await closeTestSidecar(handle);
+    }, { name: ConfigResolutionError.name, message: /bindHost/u });
+  });
+  await test("a rejected raw TLS upgrade closes its socket and leaves the app listener running", async context => {
+    const world = await fixture(context);
+    const tls = await tlsFiles(world.directory);
+    const peer = new Promise<Socket>(resolve => {
+      observeAppListener(context, listener => listener.once("connection", resolve));
+    });
+    const handle = await world.start({}, { ...sidecarConfig(), hostMode: "local", appListener: tls.config });
+    const address = handle.appAddress;
+    assert.ok(address);
+    const client = connectTls({ ...address, ca: tls.cert, allowHalfOpen: true });
+    context.after(() => { client.destroy(); });
+    let response = "";
+    client.setEncoding("utf8").on("data", (chunk: string) => { response += chunk; });
+    const closed = peer.then(socket => once(socket, "close"));
+    await withTestDeadline(Promise.all([
+      once(client, "secureConnect").then(() => {
+        client.write(`GET /ws HTTP/1.1\r\nHost: ${address.host}:${address.port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n`);
+      }),
+      once(client, "end"),
+      closed,
+    ]), "rejected upgrade response and server socket close");
+    assert.match(response, /^HTTP\/1\.1 404 /u);
+    assert.equal((await httpsCall(address, tls.cert, capabilities, {})).status, 401);
+  });
+  await test("an occupied app port rolls back both listener lifecycles before startup rejects", async context => {
+    const world = await fixture(context);
+    const tls = await tlsFiles(world.directory);
+    const occupied = createServer().listen(0, tls.config.bindHost);
+    context.after(() => new Promise<void>(resolve => { occupied.close(() => resolve()); }));
+    await withTestDeadline(once(occupied, "listening"), "occupied app port");
+    const address = occupied.address();
+    assert.ok(address && typeof address !== "string");
+    let appClosed = false;
+    observeAppListener(context, listener => listener.once("close", () => { appClosed = true; }));
+    const operator = await world.start();
+    const operatorPort = operator.address.port;
+    await closeTestSidecar(operator);
+    const config = { ...sidecarConfig({ port: operatorPort }), hostMode: "local" as const, appListener: { ...tls.config, port: address.port } };
+    await assert.rejects(world.start({}, config), { code: "EADDRINUSE", port: address.port });
+    assert.equal((await world.start({}, sidecarConfig({ port: operatorPort }))).address.port, operatorPort);
+    assert.equal(appClosed, true);
+  });
+  await test("composition returns the bound address of an ephemeral app TLS listener", async context => {
+    const directory = await mkdtemp(join(tmpdir(), "cairn-app-compose-"));
+    context.after(() => rm(directory, { recursive: true, force: true }));
+    const tls = await tlsFiles(directory);
+    const socketAddress = socketFixtureAddress(process.platform);
+    const daemon = new CompositionFeedServer(socketAddress.socketPath);
+    context.after(() => daemon.close());
+    await useTemporaryStateHome(context);
+    await daemon.ready();
+    const config = configSchema.parse({
+      sidecar: { ...sidecarConfig(), authToken: null, hostMode: "local", appListener: tls.config },
+      daemon: { baseUrl: "http://127.0.0.1:4000", stateFeedUrl: socketAddress.socketUrl, nodeId: "node-compose" },
+      lease: { ttlMilliseconds: 10_000 },
+      attach: { maxQueueBytes: 262_144, stalledSendTimeoutMilliseconds: 2000, maxFrameRingBytes: 524_288, rebaselineTimeoutMilliseconds: 5000 },
+      input: { daemonCallDeadlineMilliseconds: 200, maxReplyFrameBytes: 65_536, deliveryTimeoutMilliseconds: 500, pollIntervalMilliseconds: 10, observationLines: 40 },
+      spawn: { startTimeoutMilliseconds: 60_000, readinessTimeoutMilliseconds: 30_000, daemonCallTimeoutMilliseconds: 10_000 },
+      kill: { deadlineMilliseconds: 10_000, daemonCallTimeoutMilliseconds: 5000 },
+      feed: { heartbeatSilenceMilliseconds: 2000, heartbeatIntervalMilliseconds: 1000 },
+      paths: { sessionRoot: directory, corpusRoot: directory },
+      tunnel: { name: "cairn" },
+    });
+    const sidecar = await composeSidecar(config);
+    try {
+      assert.equal(sidecar.appAddress?.host, tls.config.bindHost);
+      assert.ok(sidecar.appAddress.port > 0);
+      assert.equal((await httpsCall(sidecar.appAddress, tls.cert, capabilities, {})).status, 401);
+    } finally {
+      await closeTestSidecar(sidecar);
+    }
+  });
   await test("app TLS startup refuses missing, malformed and exposed PEM files", async context => {
     const world = await fixture(context);
     const tls = await tlsFiles(world.directory);

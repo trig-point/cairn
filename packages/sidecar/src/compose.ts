@@ -2977,6 +2977,7 @@ async function composeStartedSidecar(
   let appAgent: Promise<ReturnType<typeof createAppAgentRelay>> | undefined;
   return {
     address: sidecar.address,
+    appAddress: sidecar.appAddress,
     async openAppAgentRelay() {
       if (uplink === undefined || shuttingDown) return undefined;
       return appAgent ??= loadStore()

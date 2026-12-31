@@ -381,12 +381,14 @@ export async function startSidecar(
   function close(): Promise<void> {
     closing = true;
     closePromise ??= (async () => {
-      const appClosed = appTls?.server.listening ? appTls.close() : undefined;
       const operatorClosed = async () => {
         await local.host?.pending();
         await Promise.all([closeServers(server, webSocketServer, local.host?.second()), localSignIns?.close()]);
       };
-      await Promise.all([appClosed, operatorClosed()]);
+      const results = await Promise.allSettled([appTls?.close(), operatorClosed()]);
+      const errors = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, "Sidecar listeners failed to close");
     })();
     return closePromise;
   }
@@ -410,7 +412,8 @@ async function bindAppListener(listener: Awaited<ReturnType<typeof createAppList
     if (address === null || typeof address === "string") throw new Error("App listener did not bind to a TCP address");
     return { host: address.address, port: address.port };
   } catch (error) {
-    await rollback();
+    try { await rollback(); }
+    catch (closeError) { throw new AggregateError([error, closeError], "App listener startup and rollback failed", { cause: closeError }); }
     throw error;
   }
 }
@@ -923,8 +926,10 @@ function rejectUpgrade(socket: Duplex, statusCode: number, message: string): voi
     : statusCode === 503 ? "Service Unavailable" : "Not Found";
   const payload = JSON.stringify({ error: message });
   const headers = Object.entries(appHeaders).map(([name, value]) => `${name}: ${value}\r\n`).join("");
+  socket.on("error", () => socket.destroy());
   socket.end(
     `HTTP/1.1 ${statusCode} ${statusText}\r\nConnection: close\r\nContent-Type: application/json\r\n${headers}Content-Length: ${Buffer.byteLength(payload)}\r\n\r\n${payload}`,
+    () => socket.destroy(),
   );
 }
 

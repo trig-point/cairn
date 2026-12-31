@@ -51,12 +51,16 @@ export async function createAppListener(config: AppListenerConfig | undefined, h
     }
   }
   const sockets = new Set<Duplex>();
+  server.on("clientError", (_error, socket) => socket.destroy());
   server.on("connection", socket => {
     sockets.add(socket);
     socket.once("close", () => { sockets.delete(socket); });
   });
   const close = () => new Promise<void>((resolve, reject) => {
-    server.close(error => { if (error) reject(error); else resolve(); });
+    server.close(error => {
+      if (error && (error as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING") reject(error);
+      else resolve();
+    });
     for (const socket of sockets) socket.destroy();
   });
   return { server, close, bindHost: config.bindHost, port: config.port };
