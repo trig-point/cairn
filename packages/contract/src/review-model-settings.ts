@@ -83,25 +83,33 @@ function derivedSeatId(family: ReviewListFamily, provider: ReviewModelProvider, 
   return `${family}.${provider}.${effort}.${model.replaceAll("_", "_u_").replaceAll("/", "_s_").replaceAll(":", "_c_")}`;
 }
 
-export function reviewSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string) {
+function resolveSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string) {
   const roster = family === "review" ? reviewSeats : approachSeats;
   const matchesModel = (seat: SeatPin) => seat.provider === provider && seat.model === model;
   const pin = roster.find(seat => matchesModel(seat) && seat.effort === effort);
   const id = pin?.id ?? derivedSeatId(family, provider, model, effort);
   if (!modelPattern.test(model) || !effortPattern.test(effort) || !seatIdPattern.test(id)) {
-    throw new RangeError("Review model and effort must fit a 64-character seat ID");
+    return undefined;
   }
   const company = provider === "gateway" ? companyOf(model) : providerCompanies[provider];
+  const pool = pin?.pool ?? providerPools[provider];
   return {
-    id, callerName: pin?.callerName ?? id, company, readsFolder: provider !== "muse", isMuse: provider === "muse",
-    pool: pin?.pool ?? providerPools[provider],
+    id, callerName: pin?.callerName ?? id, company, pool, isMuse: provider === "muse",
+    readsFolder: provider === "gateway" || (provider === "gemini" && pool === "dollars"),
     whenAlone: roster.some(seat => matchesModel(seat) && seat.whenAlone),
     temperature: provider === "gateway" && company !== undefined && warmCompanies.has(company) ? 1 : undefined,
   };
 }
 
+export function reviewSeatIdentity(family: ReviewListFamily, provider: ReviewModelProvider, model: string, effort: string) {
+  const identity = resolveSeatIdentity(family, provider, model, effort);
+  if (identity === undefined) throw new RangeError("Review model and effort must fit a 64-character seat ID");
+  return identity;
+}
+
 export const reviewConventionsIdentity = Object.freeze({
   id: "conventions", callerName: "conventions", pool: providerPools.claude, voting: false,
+  company: providerCompanies.claude, readsFolder: false, isMuse: false, temperature: undefined,
 });
 
 const model = z.string().regex(modelPattern);
@@ -129,14 +137,14 @@ function validateChoice(provider: ReviewModelProvider, selected: z.infer<typeof 
   }
   const modelEfforts = provider === "gemini" ? geminiEffortsInModelName(selected.model) : undefined;
   const allowed = provider === "gateway" ? gatewayEfforts.has(selected.effort)
-    : selected.effort !== "minimal" && (modelEfforts?.some(level => level === selected.effort) ?? agentKindAcceptsEffort(provider, selected.effort));
+    : modelEfforts?.some(level => level === selected.effort) ?? (selected.effort !== "minimal" && agentKindAcceptsEffort(provider, selected.effort));
   if (!allowed) invalid("effort", "Unknown effort for this model");
 }
 
 function validateList(list: ReviewList, rows: ReviewModelRow[], context: z.RefinementCtx) {
   const family = list === "approach" || list === "crucible" ? "approach" : "review";
   const pairs = new Set<string>();
-  const voters = new Map<string, { provider: ReviewModelProvider; company: ReviewCompany | undefined }>();
+  const voters = new Map<string, { model: string; provider: ReviewModelProvider; company: ReviewCompany | undefined }>();
   const enabled = new Set<string>();
   for (const [index, entry] of rows.entries()) {
     const { provider, model, effort, on } = entry;
@@ -149,12 +157,12 @@ function validateList(list: ReviewList, rows: ReviewModelRow[], context: z.Refin
     }
     pairs.add(pair);
     if (on) enabled.add(key);
-    if (!modelPattern.test(model) || !effortPattern.test(effort) || !seatIdPattern.test(derivedSeatId(family, provider, model, effort))) {
+    const identity = resolveSeatIdentity(family, provider, model, effort);
+    if (identity === undefined) {
       context.addIssue({ code: "custom", path: [...path, "model"], message: "Review model and effort must fit a 64-character seat ID" });
       continue;
     }
-    const { company, whenAlone } = reviewSeatIdentity(family, provider, model, effort);
-    if (on && !whenAlone) voters.set(key, { provider, company });
+    if (on && !identity.whenAlone) voters.set(key, { model: plainName(model), provider, company: identity.company });
   }
 
   const count = (field: z.infer<typeof floorField>, required: number, actual: number) => {
@@ -166,7 +174,7 @@ function validateList(list: ReviewList, rows: ReviewModelRow[], context: z.Refin
   const companies = (seats: Iterable<{ company: ReviewCompany | undefined }>) =>
     new Set(Array.from(seats, seat => seat.company).filter(company => company !== undefined)).size;
   const [minModels, minCompanies] = floors[list];
-  count("models", minModels, voters.size);
+  count("models", minModels, new Set(Array.from(voters.values(), ({ model }) => model)).size);
   count("companies", minCompanies, companies(voters.values()));
   if (list === "approach" || list === "full") {
     const outsideGateway = [...voters.values()].filter(({ provider }) => provider !== "gateway" && provider !== "muse");
@@ -185,12 +193,13 @@ export const reviewModelSettingsSchema = z.strictObject({
   for (const list of lists.options) validateList(list, settings[list], context);
 });
 
-const revision = z.union([z.literal(REVIEW_MODEL_SETTINGS_UNSET), z.string().regex(/^[a-f0-9]{64}$/u)]);
+const savedRevision = z.string().regex(/^[a-f0-9]{64}$/u);
+const revision = z.union([z.literal(REVIEW_MODEL_SETTINGS_UNSET), savedRevision]);
 const saved = z.strictObject({ document: reviewModelSettingsSchema.nullable(), savedBy: z.string(), savedAt: z.iso.datetime() });
 const previous = saved.nullable();
 export const reviewModelSettingsFileSchema = saved.extend({ saveId: z.uuid(), previous });
 const fresh = saved.extend({
-  document: reviewModelSettingsSchema, previous, status: z.literal("fresh"), revision, readAt: z.iso.datetime(),
+  document: reviewModelSettingsSchema, previous, status: z.literal("fresh"), revision: savedRevision, readAt: z.iso.datetime(),
   notOffered: z.array(row.omit({ on: true })),
 });
 const unset = z.strictObject({ status: z.literal("not-set"), revision, readAt: z.iso.datetime(), previous });

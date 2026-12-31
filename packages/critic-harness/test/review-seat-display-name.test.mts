@@ -78,8 +78,8 @@ void test("review settings preserve the live review and approach rows and caller
   })));
   assert.deepEqual(settings.full.map(row => {
     const seat = reviewSeatIdentity("review", row.provider, row.model, row.effort);
-    return [seat.id, seat.callerName, seat.pool, seat.whenAlone];
-  }), review.map(seat => [seat.id, seat.callerId, seat.pool, seat.whenAlone === true]));
+    return [seat.id, seat.callerName, seat.pool, seat.whenAlone, seat.readsFolder];
+  }), review.map(seat => [seat.id, seat.callerId, seat.pool, seat.whenAlone === true, seat.kind === "gateway" || seat.kind === "direct"]));
   assert.deepEqual(settings.approach, approachSeats.map(seat => ({
     provider: seat.kind, model: seat.model, effort: seat.effort, on: seat.id !== "claude-fable",
   })));
@@ -90,5 +90,8 @@ void test("review settings preserve the live review and approach rows and caller
   const conventions = reviewPanelRoster.find(seat => seat.kind === "conventions");
   assert.ok(conventions && "effort" in conventions);
   assert.deepEqual(settings.conventions, { model: conventions.model, effort: conventions.effort });
-  assert.deepEqual(reviewConventionsIdentity, { id: conventions.id, callerName: conventions.callerId, pool: conventions.pool, voting: false });
+  assert.deepEqual(reviewConventionsIdentity, {
+    id: conventions.id, callerName: conventions.callerId, pool: conventions.pool, voting: false,
+    company: "anthropic", readsFolder: false, isMuse: false, temperature: undefined,
+  });
 });
