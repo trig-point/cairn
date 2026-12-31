@@ -1471,7 +1471,7 @@ async function startAndCheck(io: DeployIo, go: Pick<Go, "expectedTasks">, checke
   let skipped = partialStop ? (first.skipped as string[]).filter((name) => !keepRunning.includes(name)) : [];
   const taskLimit = Math.min(timeoutMs, TASKS_RUNNING_MS);
   let tasks: Record<string, string> | undefined;
-  const holdProblem = () => heldOk && tasks?.[NOTIFY_TASK] === "Running" ? "cairn.notify is Running while the host is held" : undefined;
+  const holdProblem = () => heldOk && tasks?.[NOTIFY_TASK] === "Running" ? `${NOTIFY_TASK} is Running while the host is held` : undefined;
   for (;;) {
     const served = await io.loopbackRead(checked.configPath, remaining(LOOPBACK_READ_MS));
     const healthy = servedMatches(served, sha, heldOk);
