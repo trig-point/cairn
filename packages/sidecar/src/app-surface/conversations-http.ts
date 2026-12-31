@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { APP_SURFACE_CONTRACT_VERSION, APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS as schemas } from "@cairn/contract/app-surface";
+import { APP_SURFACE_HTTP_ERRORS, APP_SURFACE_SCHEMAS as schemas } from "@cairn/contract/app-surface";
 import { APP_SETTINGS_SCHEMAS } from "@cairn/contract/config";
 import { APP_AGENT_ACTIONS } from "@cairn/contract/fleet";
 import { readSettingsJson } from "../settings-http.ts";
 import { appUserIdHeader, carriesSecret } from "./auth.ts";
 import type { createAppAgentRelay } from "./relay.ts";
-import { APP_PATH, appError, appHeaders, appReply, type AppRequestTarget } from "./request.ts";
+import { appError, appHeaders, appReply, conversationPath, type AppRequestTarget } from "./request.ts";
 type Relay = ReturnType<typeof createAppAgentRelay>;
 type Store = Relay["store"];
 type Definition = ReturnType<typeof schemas.appDefinition.parse>;
@@ -30,9 +30,7 @@ export type ConversationOptions = {
 };
 const heartbeatMilliseconds = 15_000, hourMilliseconds = 60 * 60_000;
 const oversized = Symbol("oversized conversation body");
-const base = `${APP_PATH}/v${APP_SURFACE_CONTRACT_VERSION}/conversations`;
 const routes = /^\/([a-z0-9_-]+)(?:\/(events|turns)|\/tool-results\/([a-z0-9_-]+)|\/questions\/([a-z0-9_-]+)\/answer|\/turns\/([a-z0-9_-]+)\/stop)?$/u;
-export const isConversationPath = (path: string) => path === base || path.startsWith(base + "/");
 function view(chat: Chat) {
   const { conversationId, appId, definitionVersion, workerNodeId, sourceHash, metadataJson, activeTurnId, lastTurnJson, createdAt, updatedAt } = chat;
   return schemas.conversation.parse({ conversationId, appId, definitionVersion, workerNodeId, sourceHash: sourceHash ?? undefined,
@@ -169,14 +167,14 @@ export function createConversationHandler(options: ConversationOptions | undefin
       if (options === undefined || options.stopping.aborted) return "worker_node_offline";
       store.recoverTurns(now().toISOString());
       const { path, query } = target, { method } = request;
-      if (path === base) return collection(options, appUserId);
-      const [, conversationId, child, callId, questionId, stopId] = routes.exec(path.slice(base.length)) ?? [];
+      if (path === conversationPath) return collection(options, appUserId);
+      const [, conversationId, child, callId, questionId, stopId] = routes.exec(path.slice(conversationPath.length)) ?? [];
       if (conversationId === undefined) return "not_found";
       const owner: Owner = [definition.appId, appUserId, conversationId];
       const chat = store.getConversation(...owner); if (chat === null) return "not_found";
       if (child === "events") return eventsRoute(options, owner);
       if (query !== "") return "validation_failed";
-      if (path === `${base}/${conversationId}`) return method === "GET" ? success(view(chat)) : "method_not_allowed";
+      if (path === `${conversationPath}/${conversationId}`) return method === "GET" ? success(view(chat)) : "method_not_allowed";
       if (method !== "POST") return "method_not_allowed";
       return mutate(options, owner, chat);
       async function mutate(options: ConversationOptions, owner: Owner, chat: Chat): Promise<Reply> {

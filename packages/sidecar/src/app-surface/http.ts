@@ -8,9 +8,9 @@ import type { CorpusReadResult } from "@cairn/contract/fleet";
 import type { CorpusSectionReadRequest, CorpusSectionReadScope } from "../corpus-read/index.ts";
 import { readSettingsJson, replySettings, savesCredentialsFromPage, verifySettingsOperator } from "../settings-http.ts";
 import { carriesSecret, createAppAuth, mintAppKey } from "./auth.ts";
-import { createConversationHandler, isConversationPath, type ConversationOptions } from "./conversations-http.ts";
+import { createConversationHandler, type ConversationOptions } from "./conversations-http.ts";
 import type { openAppSurfaceStore } from "./store.ts";
-import { APP_PATH, APP_SETTINGS_PATH, appError, appReply, type AppRequestTarget, type MountAppSurface } from "./request.ts";
+import { APP_PATH, APP_SETTINGS_PATH, appError, appReply, isConversationPath, type AppRequestTarget, type MountAppSurface } from "./request.ts";
 const versionPath = `${APP_PATH}/v${VERSION}`, capabilitiesPath = `${versionPath}/capabilities`;
 export type AppSurfaceOptions = {
   mountConversationRoutes?: boolean;

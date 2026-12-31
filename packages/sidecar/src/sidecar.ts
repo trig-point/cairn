@@ -76,8 +76,7 @@ import { openLocalSignIns, type LocalSignIn, type LocalSignInOptions, type Local
 import { personCheckEnabled, requirePersonForCaller, servePersonCheck, webPersonCaller, type PersonWriteCheck } from "./person-check-http.ts";
 import { createSentImageHandler, type SentImageRoute } from "./sent-image-route.ts";
 import { SIDECAR_CLOSE_HANDSHAKE_MS } from "./shutdown.ts";
-import { isConversationPath } from "./app-surface/conversations-http.ts";
-import { APP_PATH, APP_SETTINGS_PATH, appError, appHeaders, parseRequestTarget, type MountAppSurface } from "./app-surface/request.ts";
+import { APP_PATH, APP_SETTINGS_PATH, appError, appHeaders, isConversationPath, parseRequestTarget, type MountAppSurface } from "./app-surface/request.ts";
 import { APP_KEY_PREFIX } from "@cairn/contract/app-surface";
 
 export const SIDECAR_VERSION = "0.1.0";
