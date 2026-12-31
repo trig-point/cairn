@@ -2117,13 +2117,15 @@ void test("a disconnected DONE report stays unconfirmed and leaves the lane open
   await withTestDeadline(closed, "the report sender disconnects");
   const reconnected = await openLane(rig.world);
   assert.equal((await reportStatus(reconnected, "00005925")).status, "possibly-written");
-  const db = new DatabaseSync(rig.world.config.sidecar.fleet!.statePath + DIRECTOR_INBOX_SUFFIX, { readOnly: true });
-  context.after(() => db.close());
-  const notices = () => db.prepare("SELECT json_extract(record, '$.text') AS text FROM inbox_entries WHERE box = 'lanes'").all();
-  await waitFor(() => notices().length === 2, "the parent gets both notices in Lanes");
-  assert.match(JSON.stringify(notices()), /(?:delivery is unconfirmed.*00005925.*stays open|stays open.*delivery is unconfirmed.*00005925)/u);
+  const notices = () => {
+    const db = new DatabaseSync(rig.world.config.sidecar.fleet!.statePath + DIRECTOR_INBOX_SUFFIX, { readOnly: true });
+    try { return db.prepare("SELECT json_extract(record, '$.text') AS text FROM inbox_entries WHERE box = 'lanes'").all(); }
+    finally { db.close(); }
+  };
+  await waitFor(() => /(?:delivery is unconfirmed.*00005925.*stays open|stays open.*delivery is unconfirmed.*00005925)/u.test(JSON.stringify(notices())), "the parent gets both notices in Lanes");
   endCompletingTurn(rig.world);
   rig.advance(30_000);
+  assert.equal(notices().length, 2);
   assert.deepEqual(rig.closes(), []);
 });
 

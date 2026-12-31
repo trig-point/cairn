@@ -373,7 +373,7 @@ void test("host configuration refuses an invalid live release before writing", a
 
 void test("Windows readiness requires enabled running tasks and the real sidecar HTTP and subscribed feed", { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS }, async (context) => {
   const root = await mkdtemp(join(scratchBase, "cairn-windows-ready-"));
-  const server = createServer((_request, response) => response.end("<html>ready</html>"));
+  const server = createServer((request, response) => response.end(request.url === "/" ? "<html>ready</html>" : '{"accessVerification":"local"}'));
   const sockets = new WebSocketServer({ server });
   try {
     server.listen(0, "127.0.0.1");

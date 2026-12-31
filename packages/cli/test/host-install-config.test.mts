@@ -8,7 +8,7 @@ import { configureReviewHistoryHost } from "@cairn/connector";
 import { readWindowsBootIdentity } from "@cairn/host-service";
 import { createReviewHistory } from "@cairn/review-store";
 import { configSchema, type CairnConfigInput } from "@cairn/contract/config";
-import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, hostInstallMode, LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
+import { CODEX_LB_HOST_PORT, DEFAULT_INSTALL_SIDECAR_PORT, DEFAULT_INSTALL_TUNNEL_NAME, DEFAULT_INSTALL_UPLINK_PORT, DEFAULT_INSTALL_WEBHOOK_PORT, hostInstallMode, LOCAL_HOST_TUNNEL_NAME_PLACEHOLDER, LOOPBACK_BIND_HOST, resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { codexLoginPaths } from "../src/codex-lb-logins.ts";
 import { planHostConfig, resolveHostInstallRequest } from "../src/host-install-config.ts";
 import type { HostInstallRequest } from "../src/install-types.ts";
@@ -53,9 +53,9 @@ async function setupPlan(context: TestContext, docker: ModelGatewayDockerAdapter
     cloudflare: { domain: DOMAIN, browserHostname: `browser.${DOMAIN}`, uplinkHostname: `uplink.${DOMAIN}`, ...(gatewayClaudePort === undefined ? {} : { relayHostname: `relay.${DOMAIN}` }),
       ...(webhookHostname === undefined ? {} : { webhookHostname }), allowedEmail: `tester@${DOMAIN}` } });
   const request = (webhookHostname?: string, installOnly = false, gatewayClaudePort?: number) => setupHostRequest(answers(webhookHostname, gatewayClaudePort), installOnly ? undefined : ["--tunnel-id", "00000000-0000-4000-8000-000000000001", "--tunnel-credentials-file", credentials, "--access-team-domain", `team.${DOMAIN}`, "--access-audience-tag", "a".repeat(64)]);
-  const planRequest = async (installRequest: HostInstallRequest) => {
+  const planRequest = async (installRequest: HostInstallRequest, services: boolean | "webhook" = false) => {
     const problems: string[] = [];
-    const planned = await planHostConfig(installRequest, installContext, paths, problems);
+    const planned = await planHostConfig(installRequest, installContext, paths, problems, services === "webhook" ? services : services ? "services" : "check");
     return { planned, problems };
   };
   const plan = (webhookHostname?: string, installOnly = false, gatewayClaudePort?: number) => planRequest(request(webhookHostname, installOnly, gatewayClaudePort));
@@ -438,7 +438,7 @@ void test("a setup case gives the home folder back to the next one", async (cont
   assert.equal(homedir(), before);
 });
 
-void test("fresh host install requires --local or a domain, keeps local on rerun, and refuses mode switches", async (context) => {
+void test("a host mode changes only from local with complete web settings", async (context) => {
   const { planRequest, request, save } = await setupPlan(context);
   const plain: HostInstallRequest = { role: "host", nodeId: "fixture", overwrite: false };
   const omitted = await planRequest(plain);
@@ -460,11 +460,26 @@ void test("fresh host install requires --local or a domain, keeps local on rerun
   assert.equal(hostInstallMode(configSchema.parse(localRerun.planned!.config)), "local");
 
   for (const overwrite of [false, true]) {
-    const toWeb = await planRequest({ ...request(), overwrite });
-    assert.equal(toWeb.planned, undefined);
-    assert.equal(toWeb.problems.length, 1);
-    assert.match(toWeb.problems[0]!, /^Cannot use --browser-origin, --uplink-hostname.* on a local host; uninstall first\.$/u);
+    for (const missing of ["browserOrigin", "uplinkHostname", "accessTeamDomain", "accessAudienceTag", "accessOperatorEmail", "tunnelId", "tunnelCredentialsFile"] as const) {
+      const partial = { ...request(), overwrite };
+      delete partial[missing];
+      assert.deepEqual(await planRequest(partial, true), { planned: undefined, problems: [`A local host upgrade requires complete web address settings; missing ${missing}.`] });
+    }
   }
+  for (const extra of [{ cloudflared: "/test/cloudflared" }, { tunnelName: "custom" }]) assert.match((await planRequest({ ...plain, ...extra })).problems[0]!, /on a local host; uninstall first/u);
+  const complete = { ...request() };
+  delete complete.tunnelName;
+  const upgrade = await planRequest(complete, true);
+  assert.match((await planRequest({ ...complete, updateHold: true }, true)).problems[0]!, /cannot run with --update-hold/u);
+  assert.match((await planRequest({ ...complete, modelGatewayKinds: ["claude"] }, true)).problems[0]!, /Set up model gateways after/u);
+  for (const browserOrigin of [`http://localhost:${DEFAULT_INSTALL_SIDECAR_PORT}`, "https://[::1]", "bad origin"])
+    assert.match((await planRequest({ ...complete, browserOrigin }, true)).problems[0]!, /public HTTPS/u);
+  assert.deepEqual(upgrade.problems, []);
+  assert.equal(upgrade.planned!.config.tunnel.name, DEFAULT_INSTALL_TUNNEL_NAME);
+  assert.equal(upgrade.planned!.config.sidecar.hostMode, undefined);
+  assert.deepEqual(configSchema.parse(upgrade.planned!.config).sidecar.allowedOrigins, [complete.browserOrigin]);
+  await save(localFirst.planned!, { ...localFirst.planned!.config, tunnel: { name: "custom" } });
+  assert.deepEqual((await planRequest({ ...complete, tunnelName: "different" }, true)).problems, ["tunnel.name requires --overwrite"]);
 
   const web = await setupPlan(context);
   const webFirst = await web.plan();
@@ -475,6 +490,16 @@ void test("fresh host install requires --local or a domain, keeps local on rerun
     assert.equal(toLocal.planned, undefined);
     assert.deepEqual(toLocal.problems, ["Cannot use --local on a web-address host; uninstall first."]);
   }
+});
+
+void test("a local upgrade can plan webhook ingress before Access and tunnel credentials exist", async context => {
+  const { planRequest, request, save } = await setupPlan(context);
+  await save((await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false })).planned!);
+  const route = { ...request(WEBHOOK_HOSTNAME, true), webhookHostname: WEBHOOK_HOSTNAME };
+  const { planned, problems } = await planRequest(route, "webhook");
+  assert.deepEqual([planned?.webhookRoute, problems], [{ route: { hostname: WEBHOOK_HOSTNAME, port: DEFAULT_INSTALL_WEBHOOK_PORT } }, []]);
+  assert.match((await planRequest(route)).problems.join("\n"), /missing accessTeamDomain, accessAudienceTag, accessOperatorEmail/u);
+  assert.match((await planRequest(route, true)).problems.join("\n"), /tunnelId, tunnelCredentialsFile/u);
 });
 
 void test("explicit web-address hostMode and absent hostMode are the same host on a rerun", async (context) => {
@@ -523,7 +548,7 @@ void test("resolveHostInstallRequest refuses --local over a recorded tunnel serv
 });
 
 void test("plain rerun of a local host with a recorded tunnel service refuses without mentioning --local", async (context) => {
-  const { paths, planRequest, save } = await setupPlan(context);
+  const { paths, planRequest, request, save } = await setupPlan(context);
   const local = await planRequest({ role: "host", nodeId: "fixture", local: true, overwrite: false });
   assert.deepEqual(local.problems, []);
   await save(local.planned!);
@@ -539,4 +564,5 @@ void test("plain rerun of a local host with a recorded tunnel service refuses wi
   const rerun = await planRequest({ role: "host", nodeId: "fixture", overwrite: false });
   assert.equal(rerun.planned, undefined);
   assert.deepEqual(rerun.problems, ["Cannot keep local host mode with an existing tunnel service; run cairn uninstall first."]);
+  assert.match((await planRequest(request(), true)).problems[0]!, /Cannot upgrade a local host with an existing tunnel service/u);
 });

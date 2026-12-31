@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { createAppAgentRelay } from "./app-surface/relay.ts";
 import { pollUpdateHoldOpen, type HostUpdateHold } from "@cairn/contract/host-state-list";
 import { openAppSurfaceStore } from "./app-surface/store.ts";
@@ -70,7 +71,7 @@ import { composeWorkflowChanges } from "./workflow-press-compose.ts";
 import { workflowChangeDisposition } from "./workflow-changes.ts";
 import { PullRequestAgents } from "./pull-request-agents.ts";
 import { createOpenPullRequestFind, pullRequestFindDisposition } from "./pull-request-head.ts";
-import { DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
+import { APP_SURFACE_SQLITE_SUFFIX, DIRECTOR_INBOX_SUFFIX, PULL_REQUEST_AGENTS_SUFFIX, RESET_NEWS_SUFFIX } from "@cairn/contract/host-state-list";
 import { directorStartupAsksDisposition } from "./director-startup-asks.ts";
 import { GatewayRefusalAlerts, judgeByHostRecord } from "./gateway-refusal-alerts.ts";
 import { startRoleFaultAlerts, type RoleFaultAlerts } from "./role-fault-alerts.ts";
@@ -2843,7 +2844,14 @@ async function composeStartedSidecar(
   const githubAccess = createGitHubAccessRoutes(config, githubVault, uplink, admittedGeneration);
   let sidecar: SidecarHandle;
   let appStore: ReturnType<typeof openAppSurfaceStore> | undefined;
-  const loadStore = () => appStore ??= openAppSurfaceStore(statePath).catch((error: unknown) => {
+  const loadStore = () => appStore ??= openAppSurfaceStore(statePath).then(store => {
+    try {
+      store.syncProtectedPrefixes(config.corpus.protectedPrefixes ?? [], new Date().toISOString());
+      return store;
+    } catch (error) {
+      store.close(); throw error;
+    }
+  }).catch((error: unknown) => {
     appStore = undefined;
     throw error;
   });
@@ -2854,6 +2862,14 @@ async function composeStartedSidecar(
       .then(store => createAppAgentRelay(store, uplink, config.corpus.canonicalNodeId, config.input.deliveryTimeoutMilliseconds, diagnostics))
       .catch(error => { appAgent = undefined; throw error; });
   }
+  const replayAppPurges = (nodeId?: string) => {
+    if (uplink === undefined || (appStore === undefined && !existsSync(statePath + APP_SURFACE_SQLITE_SUFFIX))) return;
+    void openAppAgentRelay().then(relay => relay?.purgePending(nodeId)).catch(diagnostics);
+  };
+  const stopAppPurgeReplay = machineAuthority.onFenceAcknowledged(replayAppPurges);
+  const sweepAppEvents = () => {
+    if (!shuttingDown) void appStore?.then(store => store.sweepExpiredEvents(new Date())).catch(diagnostics);
+  };
   const closeAppStore = () => appStore?.then(store => store.close(), (error: unknown) => diagnostics(error instanceof Error ? error.name : typeof error));
   try {
     sidecar = await startSidecar(config.sidecar, {
@@ -2931,6 +2947,7 @@ async function composeStartedSidecar(
       readReady: () => laneRoute.serve !== undefined && !shuttingDown,
     });
   } catch (error: unknown) {
+    stopAppPurgeReplay();
     await closeAppStore();
     agentMessages?.close();
     inbox.close();
@@ -2982,12 +2999,15 @@ async function composeStartedSidecar(
     if (view.kind === "readable" && view.open === undefined) uplink?.broadcastModelGateway();
   }));
   const loadTimer = startAfterOpen(() => setInterval(() => {
+    sweepAppEvents();
+    replayAppPurges();
     recoverLaneReservations();
     updates.checkMove();
     lastHostLoad = hostLoad();
     sessionTickets.record(readLanes(), Date.now());
     starts.drain();
   }, loadInterval).unref());
+  void afterOpen(() => { sweepAppEvents(); replayAppPurges(); });
   const stopActionsPoll = startAfterOpen(() => actionsActivity.start());
   void afterOpen(() => {
     provenBuilds?.start();
@@ -3109,6 +3129,7 @@ async function composeStartedSidecar(
           gatewayKeys?.stop();
           removeGatewayKeyReadiness()?.();
           const startsStopped = onboardingStarts?.stop();
+          stopAppPurgeReplay();
           await uplink?.close();
           await appAgent?.catch(diagnostics); await closeAppStore();
           // Before the start store closes, or a start cut off here could not record how far it came.

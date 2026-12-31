@@ -51,7 +51,7 @@ async function rosterFixture(acceptedSession: boolean, operatorEmailMissing = fa
       response.writeHead(503, { "content-type": "application/json" }).end(JSON.stringify({
         status: "error", accessVerification: "on", error: "Missing sidecar.access.operatorEmail",
       }));
-    } else response.end(index);
+    } else response.end(request.url === "/" ? index : '{"accessVerification":"local"}');
   });
   httpServer.listen(0, raw.sidecar.bindHost);
   await once(httpServer, "listening");

@@ -3,7 +3,7 @@ import { mkdtemp, rename, rmdir } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { basename, dirname, join } from "node:path";
-import { resolveFleetStatePath, type ConfigEnvironment } from "./config.ts";
+import { resolveFleetStatePath, withSystemHome, type ConfigEnvironment } from "./config.ts";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "./config-writer.ts";
 import type { UpdateHold } from "./machine-update.ts";
 import type { EndedMove } from "./fleet/role-number.ts";
@@ -51,7 +51,7 @@ export function canStillStartASide({ direction, steps }: Pick<ProgramRun, "direc
 
 export function resolveProgramRunPath(run: string, environment: ConfigEnvironment = process.env): string {
   if (!isJournalName(run)) throw new Error("Invalid run name");
-  return join(dirname(resolveFleetStatePath(undefined, environment)), "program-runs", `${run}.json`);
+  return join(dirname(resolveFleetStatePath(undefined, withSystemHome(environment))), "program-runs", `${run}.json`);
 }
 
 /** An unreadable journal is its own answer, never "none": a run may be open behind it. */

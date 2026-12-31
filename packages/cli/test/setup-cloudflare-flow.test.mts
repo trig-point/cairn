@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tryTakeRunLock } from "@cairn/host-service";
-import { DEFAULT_INSTALL_WEBHOOK_PORT, resolveSetupLockPath } from "@cairn/contract/install-config";
+import { buildHostInstallConfig, DEFAULT_INSTALL_WEBHOOK_PORT, resolveHostInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { SETUP_CLOUDFLARE_TUNNEL_SUFFIX, type CairnConfigInput } from "@cairn/contract/config";
 import { cloudflareSetup } from "../src/setup/cloudflare-steps.ts";
 import { cloudflareSetupFlow } from "../src/setup/cloudflare-flow.ts";
@@ -23,8 +23,14 @@ import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
 import { createStatefulCloudflareApiFake } from "./support/setup-cloudflare-api.mts";
 import { refusePublication } from "./support/publication-refusal.mts";
+import { readSetupParts, setupPartsPath } from "../src/setup-parts.ts";
+import { readSavedSetupAnswers } from "../src/setup-answers.ts";
+import type { SetupHostRuntime } from "../src/setup-host-types.ts";
+import type { SetupPlaneReport } from "../src/setup-final-types.ts";
+import { hostCutoverPath } from "../src/host-install-cutover.ts";
 
 const hostArguments: (readonly string[])[] = [];
+let cutoverRuntime: SetupHostRuntime | undefined;
 const toolVersions = new Map([["herdr", "herdr 0.9.5"], ["cloudflared", "cloudflared version 2026.10.0"], ["codex", "codex-cli 0.119.0"]]);
 mock.module("../src/setup-tools.ts", { namedExports: {
   ...setupTools,
@@ -39,7 +45,8 @@ mock.module("../src/setup-host.ts", { namedExports: {
   setupGatewayReadinessSteps: () => setupHost.setupGatewayReadinessSteps().map(step => ({ ...step,
     check: () => Promise.resolve({ state: "done-and-ours" as const }), action: () => assert.fail("Agents are signed in in this Cloudflare fixture."),
   })),
-  setupHostSteps: (options: Parameters<typeof setupHost.setupHostSteps>[0]): ReturnType<typeof setupHost.setupHostSteps> => [{
+  setupHostSteps: (options: Parameters<typeof setupHost.setupHostSteps>[0]): ReturnType<typeof setupHost.setupHostSteps> => cutoverRuntime !== undefined
+    ? setupHost.setupHostSteps({ ...options, docker: undefined, runtime: () => cutoverRuntime! }) : [{
     id: "host-install", applies: ({ answers }) => answers.role === "host",
     check: async (_context, signal) => { hostArguments.push(await options.hostInstallArguments(signal)); return { state: "done-and-ours" }; },
     action: () => assert.fail("Host installation is stubbed."),
@@ -65,6 +72,8 @@ const recorded = JSON.parse(await readFile(new URL("./fixtures/setup-cloudflare/
   organization: { auth_domain: string };
 };
 const timeout = { timeout: BACKUP_TEST_HANG_CEILING_MILLISECONDS };
+const macFiles = { ...timeout, skip: process.platform === "win32" ? "Uses macOS file publication" : false };
+const mockFetch = (context: TestContext, fetcher: typeof fetch) => context.mock.method(globalThis, "fetch", fetcher);
 // A cancelled run returns while the interrupted step may still be writing, and the setup lock frees only once that write settles.
 // Teardown hooks do not inherit the test timeout on Node 22, so the wait carries its own deadline.
 async function untilInterruptedWorkSettles(environment: Record<string, string>): Promise<void> {
@@ -98,12 +107,206 @@ async function fixture(context: TestContext) {
   return { root, tokenFile, fetcher, answers, environment, readiness, setupContext, flow, route, plannedWebhookRoute, calls: api.calls, writes: api.writes, others: api.others, dns: api.dns, tunnelId: api.tunnelId, gone: api.gone, leave: api.leave,
     set failReady(value: boolean) { api.failReady = value; }, set onTunnel(value: () => void) { api.onTunnel = value; } };
 }
+
+async function localUpgradeFixture(context: TestContext, webhook = false) {
+  const input = await fixture(context);
+  const { nodeId, agents, cloudflare } = input.answers;
+  const { environment, platform } = input.setupContext;
+  const paths = resolveHostInstallPaths(environment, nodeId);
+  const partsPath = setupPartsPath(environment);
+  const answersPath = resolveSetupAnswersPath(environment);
+  const config = { nodeId, environment, reviewResearchHostNodeId: nodeId, repositoryRoot: input.root,
+    nodeProgram: process.execPath, connectorLabel: "cairn.connector" };
+  if (webhook) cloudflare!.webhookHostname = `webhooks.${cloudflare!.domain}`;
+  const corpus = { authoringRoot: paths.authoringRoot, databasePath: join(paths.cairnState, "corpus.db") };
+  input.answers.corpus = corpus;
+  const local: SetupAnswers = { version: 1, role: "host", hostMode: "local", nodeId, agents, corpus, gatewayKinds: [],
+    destination: { hostNodeId: nodeId, reviewResearchHost: nodeId, modelGatewayMachine: null } };
+  const entry = { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" };
+  const parts = JSON.stringify({ version: 1, parts: { install: entry, agents: entry, check: entry } });
+  const localText = JSON.stringify(local);
+  async function write(path: string, content: unknown) {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    await writeFile(path, JSON.stringify(content), { mode: 0o600 });
+  }
+  await write(paths.configPath, buildHostInstallConfig({ ...config, hostMode: "local" }));
+  await write(paths.publisherConfigPath, { canonical: { host: nodeId, authoringRoot: paths.authoringRoot },
+    corpusHome: paths.corpusHome, fetchIntervalMinutes: 5, freshnessWindowMinutes: 15 });
+  await write(partsPath, JSON.parse(parts));
+  await write(answersPath, local);
+  await writeFile(join(input.root, "SOURCE_SHA.txt"), `${"a".repeat(40)}\n`);
+  const file = join(input.root, "answers.json");
+  await write(file, { answers: input.answers, confirmed: true });
+  assert.equal((await runSetupSteps(input.flow().steps, input.setupContext, { print: () => undefined })).exitCode, 0);
+  const argumentsList = await input.flow().hostInstallArguments();
+  const web = buildHostInstallConfig({ ...config, browserOrigin: `https://${cloudflare!.browserHostname}`,
+    uplinkHostname: cloudflare!.uplinkHostname, tunnelName: `cairn-${nodeId}` });
+  web.sidecar.access = { teamDomain: argumentsList[5]!, audienceTag: argumentsList[7]!, operatorEmail: cloudflare!.allowedEmail };
+  Object.assign(web.tunnel, { id: argumentsList[1], credentialsFile: argumentsList[3] });
+  const lines: string[] = [];
+  const opts = { docker: ABSENT_DOCKER, ...input.setupContext, print: (line: string) => { lines.push(line); }, readSavedKeys: () => Promise.resolve({ github: "saved" as const, linear: "saved" as const }),
+    environment: { ...environment, CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents, gateway: false }) } };
+  const before = () => Promise.all([readFile(answersPath, "utf8"), readFile(partsPath, "utf8")]);
+  const commit = () => write(paths.configPath, web);
+  context.after(() => { cutoverRuntime = undefined; });
+  return { ...input, lines, opts, file, commit, before, write, answersPath, checkpoint: hostCutoverPath(paths), local, localText, parts, origin: `https://${cloudflare!.browserHostname}`,
+    completion: join(dirname(argumentsList[3]!), "completed.json"),
+    saved: () => readSavedSetupAnswers(environment, platform), state: () => readSetupParts(input.setupContext) };
+}
+
+await test("connect verifies Cloudflare and publishes web answers after local host cutover", macFiles, async context => {
+  const input = await localUpgradeFixture(context);
+  mockFetch(context, input.fetcher);
+  const accessReads = () => input.calls.filter(call => call.method === "GET" && call.path.includes("/access/apps")).length;
+  const reads = accessReads();
+  let committed = false;
+  cutoverRuntime = {
+    check: () => Promise.resolve({ state: committed ? "done-and-ours" : "absent" }),
+    install: async request => {
+      assert.ok(accessReads() > reads, "A previous Cloudflare completion must not skip live Access verification.");
+      assert.equal(request.tunnelId, input.tunnelId);
+      assert.deepEqual(await input.before(), [input.localText, input.parts]);
+      await input.commit();
+      committed = true;
+    },
+    reachable: async () => {
+      assert.ok(committed);
+      assert.equal((await input.state()).parts.connect, undefined);
+      assert.equal((await input.state()).parts.check, undefined);
+      return { state: "done-and-ours" };
+    },
+  };
+  const names = input.answers.cloudflare!;
+  const questions = new Map([["Your domain on Cloudflare?", names.domain], ["Browser hostname?", names.browserHostname],
+    ["Uplink hostname?", names.uplinkHostname], ["Allowed sign-in email?", names.allowedEmail]]);
+  let confirms = 0;
+  assert.equal(await runSetupCommand(["connect", "--cloudflare-token-file", input.tokenFile], { ...input.opts, isTTY: true,
+    prompt: (question, fallback) => {
+      if (confirms === 1 && questions.has(question)) {
+        assert.equal(fallback, questions.get(question), question);
+        return Promise.resolve("");
+      }
+      return Promise.resolve(question.startsWith("Continue with host") ? (++confirms === 1 ? "no" : "yes")
+        : question === "Change the answers?" ? "yes" : questions.get(question) ?? assert.fail(question));
+    } }), 0, input.lines.join("\n"));
+  assert.equal(confirms, 2);
+  const saved = await input.saved();
+  assert.deepEqual([saved?.hostMode, saved?.nodeId, saved?.agents, saved?.corpus, saved?.destination.reviewResearchHost,
+    saved?.gatewayKinds, saved?.destination.modelGatewayMachine],
+  ["web-address", input.answers.nodeId, input.answers.agents, input.answers.corpus, input.answers.nodeId, [], null]);
+  assert.ok((await input.state()).parts.connect);
+  for (const line of ["tool-cloudflared: Checked", "host-install: Checked", input.origin, "next: cairn setup check"]) assert.ok(input.lines.includes(line), input.lines.join("\n"));
+  assert.ok(input.lines.some(line => line.includes(`--join ${names.uplinkHostname}`)));
+});
+
+await test("connect stopped before cutover leaves local answers and parts unchanged", macFiles, async context => {
+  const input = await localUpgradeFixture(context, true);
+  mockFetch(context, input.fetcher);
+  const controller = new AbortController();
+  cutoverRuntime = { check: () => Promise.resolve({ state: "absent" }),
+    install: request => {
+      assert.equal(request.webhookHostname, input.answers.cloudflare!.webhookHostname);
+      controller.abort();
+      return Promise.resolve();
+    }, reachable: () => assert.fail("Reached the web check") };
+  assert.equal(await runSetupCommand(["connect", "--answers", input.file, "--cloudflare-token-file", input.tokenFile],
+    { ...input.opts, signal: controller.signal }), 130, input.lines.join("\n"));
+  assert.deepEqual(await input.before(), [input.localText, input.parts]);
+});
+
+await test("connect refuses a changed node before making Cloudflare calls", macFiles, async context => {
+  const input = await localUpgradeFixture(context);
+  const reads = input.calls.length;
+  mockFetch(context, input.fetcher);
+  const answers = { ...input.answers, nodeId: "different", destination: { ...input.answers.destination, hostNodeId: "different" } };
+  await writeFile(input.file, JSON.stringify({ answers, confirmed: true }));
+  assert.equal(await runSetupCommand(["connect", "--answers", input.file, "--cloudflare-token-file", input.tokenFile], input.opts), 1);
+  assert.match(input.lines.at(-1)!, /Node ID cannot change/u);
+  assert.equal(input.calls.length, reads);
+  assert.deepEqual(await input.before(), [input.localText, input.parts]);
+});
+
+await test("connect recovers stale local answers after cutover and check uses the web address", macFiles, async context => {
+  const input = await localUpgradeFixture(context);
+  await input.commit();
+  mockFetch(context, () => assert.fail("Committed Cloudflare setup should be reused."));
+  cutoverRuntime = { check: () => Promise.resolve({ state: "done-and-ours" }), install: () => assert.fail("Cutover already committed"),
+    reachable: () => Promise.resolve({ state: "done-and-ours" }) };
+  const opened: string[] = [];
+  const nodeId = input.answers.nodeId;
+  const report: SetupPlaneReport = { version: 1, ok: true, machines: [{ nodeId, kinds: ["codex"] }],
+    results: [{ machine: nodeId, kind: "codex", ok: true, stage: "gone", cleanup: "gone", evidence: [{}], tools: "answered" }] };
+  const opts = { ...input.opts, isTTY: true, prompt: () => Promise.resolve("yes"),
+    browser: { open: (address: string) => { opened.push(address); return Promise.resolve(true); }, highlight: (line: string) => line },
+    finalCheck: { runtime: () => ({ plane: () => Promise.resolve(report), save: () => Promise.resolve("/evidence.json") }) } };
+  assert.equal(await runSetupCommand(["check"], opts), 1);
+  assert.match(input.lines.at(-1)!, /Run cairn setup connect first/u);
+  const completion = await readFile(input.completion, "utf8");
+  for (const malformed of ["{", "null", JSON.stringify({ ...JSON.parse(completion), nodeId: "different" })]) {
+    await writeFile(input.completion, malformed);
+    assert.equal(await runSetupCommand(["connect"], opts), 1, input.lines.join("\n"));
+    assert.match(input.lines.at(-1)!, /Cannot recover Cloudflare setup/u);
+    assert.deepEqual(await input.before(), [input.localText, input.parts]);
+  }
+  await writeFile(input.completion, completion);
+  assert.equal(await runSetupCommand(["connect"], { ...opts, prompt: question => {
+    assert.match(question, /^Continue with host/u);
+    return Promise.resolve("no");
+  } }), 0, input.lines.join("\n"));
+  assert.equal(input.lines.at(-1), "No changes made.");
+  assert.deepEqual(await input.before(), [input.localText, input.parts]);
+  assert.equal(await runSetupCommand(["connect"], opts), 0, input.lines.join("\n"));
+  assert.deepEqual((await input.saved())?.cloudflare, input.answers.cloudflare);
+  assert.equal(await runSetupCommand(["check"], opts), 0, input.lines.join("\n"));
+  assert.deepEqual(opened, [input.origin]);
+  assert.ok(input.lines.includes(`Check ${input.origin}/healthz: HTTP 200, status ok, accessVerification on.`));
+});
+
+await test("connect resumes after Cloudflare repair clears completion and stops", macFiles, async context => {
+  const input = await localUpgradeFixture(context);
+  await input.commit();
+  mockFetch(context, input.fetcher);
+  let repairNeeded = true;
+  cutoverRuntime = { check: () => Promise.resolve({ state: "done-and-ours" }), install: () => assert.fail("Cutover already committed"),
+    reachable: () => Promise.resolve(repairNeeded ? { state: "absent", cloudflareMissing: true } : { state: "done-and-ours" }) };
+  const args = ["connect", "--answers", input.file];
+  assert.notEqual(await runSetupCommand(args, input.opts), 0, input.lines.join("\n"));
+  assert.equal(JSON.parse(await readFile(input.completion, "utf8")), null);
+  assert.equal((await input.state()).parts.connect, undefined);
+  repairNeeded = false;
+  assert.equal(await runSetupCommand([...args, "--cloudflare-token-file", input.tokenFile], input.opts), 0, input.lines.join("\n"));
+  assert.ok((await input.state()).parts.connect);
+});
+
+await test("setup directs an interrupted host cutover back to connect", macFiles, async context => {
+  const input = await localUpgradeFixture(context);
+  await input.commit();
+  await input.write(input.checkpoint, {});
+  for (const part of [[], ["install"]]) {
+    assert.equal(await runSetupCommand(part, { ...input.opts, isTTY: true, prompt: () => assert.fail("Unexpected setup question") }), 1);
+    assert.equal(input.lines.at(-1), "Run cairn setup connect to finish adding the web address.");
+    assert.deepEqual(await input.before(), [input.localText, input.parts]);
+  }
+});
+
+await test("connect accepts the same agents in a different order", macFiles, async context => {
+  const input = await localUpgradeFixture(context);
+  await input.commit();
+  await input.write(input.answersPath, { ...input.local, agents: ["codex", "claude"] });
+  await input.write(input.file, { answers: { ...input.answers, agents: ["claude", "codex"] }, confirmed: true });
+  mockFetch(context, () => assert.fail("Committed Cloudflare setup should be reused."));
+  cutoverRuntime = { check: () => Promise.resolve({ state: "done-and-ours" }), install: () => assert.fail("Cutover already committed"),
+    reachable: () => Promise.resolve({ state: "done-and-ours" }) };
+  assert.equal(await runSetupCommand(["connect", "--answers", input.file], { ...input.opts,
+    environment: { ...input.opts.environment, CAIRN_CHECKED_PREREQUISITES: JSON.stringify({ agents: ["claude", "codex"], gateway: false }) } }), 0, input.lines.join("\n"));
+  assert.deepEqual((await input.saved())?.agents, ["claude", "codex"]);
+});
 await test("default command creates tunnel, DNS and Access in order and fresh flow adopts them", { ...timeout, skip: process.platform === "win32" ? "Simulates macOS directory fsync, which a Windows host cannot provide" : false }, async (context) => {
   const input = await fixture(context);
   let requestsAllowed = true;
   const progress: string[] = [];
   context.mock.method(process.stderr, "write", (text: string) => { progress.push(text); return true; });
-  context.mock.method(globalThis, "fetch", (...argumentsList: Parameters<typeof fetch>) => requestsAllowed ? input.fetcher(...argumentsList) : assert.fail("Completed setup must not call Cloudflare."));
+  mockFetch(context, (...argumentsList: Parameters<typeof fetch>) => requestsAllowed ? input.fetcher(...argumentsList) : assert.fail("Completed setup must not call Cloudflare."));
   const file = join(input.root, "answers.json");
   await writeFile(file, JSON.stringify({ answers: input.answers, confirmed: true }), { mode: 0o600 });
   const lines: string[] = [];

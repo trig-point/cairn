@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { win32 } from "node:path";
 import { isIP } from "node:net";
 import { lstat, readFile } from "node:fs/promises";
-import { createWindowsTaskServiceManager, enabledTaskDefinitions, legacyWindowsTaskDefinitions, packagedTaskHost, windowsTaskAssetHealthy, type ServiceManager, type ServiceSpec, type ToolRunner } from "@cairn/host-service";
+import { createWindowsTaskServiceManager, enabledTaskDefinitions, legacyWindowsTaskDefinitions, packagedTaskHost, windowsTaskAssetHealthy, type ServiceDefinition, type ServiceManager, type ServiceSpec, type ToolRunner } from "@cairn/host-service";
 import { discoverCorpusProgram } from "./corpus-program.ts";
 import { hasCode, toolPaths } from "./setup-tool-platform.ts";
 import { captureLoggedToolProcess } from "./setup-tool-process.ts";
@@ -13,6 +13,7 @@ import { createSetupCommandRunner } from "./setup-command-runner.ts";
 import { dockerGroupHint } from "./model-gateway-install.ts";
 import { wslDockerPermissionHint } from "./setup-prerequisites.ts";
 import { configuredGatewayDockerEndpoint } from "./gateway-docker-endpoint.ts";
+import { wslHolderArguments } from "./uninstall-wsl-holder.ts";
 
 export const WSL_HOLDER_TASK = "cairn-wsl-holder";
 type HolderContext = Pick<SetupToolContext, "platform" | "environment" | "architecture">;
@@ -30,9 +31,13 @@ export function wslHolderSpec(context: HolderContext): ServiceSpec {
   if (context.platform !== "win32" || root === undefined || !win32.isAbsolute(root)) throw new SetupStepFailed("Windows directory missing");
   return {
     target: { kind: "windows-task", taskName: WSL_HOLDER_TASK },
-    program: win32.join(root, "System32", "wsl.exe"), arguments: ["--exec", "sleep", "infinity"],
+    program: win32.join(root, "System32", "wsl.exe"), arguments: ["--exec", ...wslHolderArguments(WSL_HOLDER_TASK)],
     workingDirectory: toolPaths(context).home, environment: {}, agentCommands: [], run: { kind: "always" },
   };
+}
+
+export function bareWslHolderSpec(spec: ServiceSpec): ServiceSpec {
+  return { ...spec, arguments: ["--exec", "sleep", "infinity"] };
 }
 
 /** `socketPlatform` is set only when the probe went through a Unix socket, the one failure a docker group fixes. */
@@ -53,34 +58,48 @@ function holderError(error: unknown): Error {
   return error instanceof Error ? error : new Error(typeof error === "string" ? error : "WSL holder operation failed", { cause: error });
 }
 
+async function checkMissingHolder(definitions: readonly ServiceDefinition[], renderBare?: () => ReturnType<ServiceManager["render"]>): Promise<SetupToolCheck> {
+  const launcher = definitions.find(definition => definition.path.endsWith(".ps1"));
+  if (launcher === undefined) return { state: "unknown", reason: "Cannot check WSL holder launcher" };
+  try {
+    const metadata = await lstat(launcher.path);
+    if (!metadata.isFile()) return { state: "conflicting", reason: "WSL holder launcher differs" };
+    if ((await readFile(launcher.path, "utf8")).replace(/^\uFEFF/u, "") !== launcher.text) {
+      const bare = await renderBare?.();
+      return bare?.status === "rendered" ? checkMissingHolder(bare.definitions) : { state: "conflicting", reason: "WSL holder launcher differs" };
+    }
+  } catch (error) { if (!hasCode(error, "ENOENT")) throw error; }
+  return { state: "absent", reason: "Install WSL holder" };
+}
+
 export function createWslHolderRuntime(manager: ServiceManager, spec: ServiceSpec): Pick<ReadinessRuntime, "holder" | "installHolder"> {
   const holder = async (): Promise<SetupToolCheck> => {
     const reading = await manager.inspect(spec.target);
     if (reading.status !== "present" && reading.status !== "absent") return { state: "unknown", reason: "Cannot check WSL holder" };
     const expected = await manager.render(spec);
     if (expected.status !== "rendered") return { state: "unknown", reason: "Cannot check WSL holder ownership" };
-    if (reading.status === "absent") {
-      const launcher = expected.definitions.find((definition) => definition.path.endsWith(".ps1"));
-      if (launcher === undefined) return { state: "unknown", reason: "Cannot check WSL holder launcher" };
-      try {
-        const metadata = await lstat(launcher.path);
-        if (!metadata.isFile() || (await readFile(launcher.path, "utf8")).replace(/^\uFEFF/u, "") !== launcher.text) return { state: "conflicting", reason: "WSL holder launcher differs" };
-      } catch (error) { if (!hasCode(error, "ENOENT")) throw error; }
-      return { state: "absent", reason: "Install WSL holder" };
-    }
+    if (reading.status === "absent") return checkMissingHolder(expected.definitions, () => manager.render(bareWslHolderSpec(spec)));
     const live = enabledTaskDefinitions(reading.definitions);
-    const previous = legacyWindowsTaskDefinitions(expected.definitions);
-    if (previous !== undefined && isDeepStrictEqual(live, enabledTaskDefinitions(previous))) return { state: "absent", reason: "Update WSL holder" };
-    if (!isDeepStrictEqual(live, enabledTaskDefinitions(expected.definitions))) return { state: "conflicting", reason: "WSL holder task differs" };
+    if (!isDeepStrictEqual(live, enabledTaskDefinitions(expected.definitions))) {
+      const bare = await manager.render(bareWslHolderSpec(spec));
+      const alternatives = bare.status === "rendered" ? [expected.definitions, bare.definitions] : [expected.definitions];
+      const owned = alternatives.some((definitions, index) => {
+        const legacy = legacyWindowsTaskDefinitions(definitions);
+        return (legacy !== undefined && isDeepStrictEqual(live, enabledTaskDefinitions(legacy)))
+          || (index > 0 && isDeepStrictEqual(live, enabledTaskDefinitions(definitions)));
+      });
+      return owned ? { state: "absent", reason: "Update WSL holder" } : { state: "conflicting", reason: "WSL holder task differs" };
+    }
     if (!windowsTaskAssetHealthy(reading.definitions, reading.assetHealth)) return { state: "absent", reason: "Update WSL holder" };
     return reading.loaded && reading.running ? { state: "done-and-ours", reason: "WSL holder running" } : { state: "conflicting", reason: "Start the existing WSL holder task" };
   };
   return {
     holder,
-    installHolder: async () => {
+    installHolder: async beforeInstall => {
       const before = await holder();
       if (before.state === "done-and-ours") return;
       if (before.state !== "absent") throw new Error(before.reason);
+      await beforeInstall?.();
       let failure: Error | undefined;
       try {
         const result = await ((await manager.inspect(spec.target)).status === "present" ? manager.replace(spec) : manager.register(spec));
@@ -154,6 +173,6 @@ export function createSetupReadinessRuntime(context: SetupToolContext, createTas
     },
     docker,
     holder: () => windowsHolder().holder(),
-    installHolder: () => windowsHolder().installHolder(),
+    installHolder: beforeInstall => windowsHolder().installHolder(beforeInstall),
   };
 }

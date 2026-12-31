@@ -243,7 +243,7 @@ await test("confirmed local answers finish install and agents without Cloudflare
   assert.ok(observed.includes("host-install") && observed.includes("setup-mcp-codex"));
   assert.doesNotMatch(observed.join("\n"), /cloudflare|connect|host-reachability|permit/u);
   assert.deepEqual(browserCalls, []);
-  for (const line of ["Run cairn open.", "A phone or a second computer needs a web address."]) assert.ok(lines.includes(line), lines.join("\n"));
+  for (const line of ["Run cairn open.", "Add a web address with cairn setup connect."]) assert.ok(lines.includes(line), lines.join("\n"));
   assert.equal(lines.filter(line => line.includes(`http://localhost:${port}/settings#`)).length, 2, lines.join("\n"));
   assert.doesNotMatch(lines.join("\n"), /--join/u);
 
@@ -253,9 +253,11 @@ await test("confirmed local answers finish install and agents without Cloudflare
     cloudflare: { ...web.cloudflare, relayHostname: `relay.${recorded.zone.name}` } } }));
   afterSteps = () => assert.fail("Mode switch reached setup steps");
   lines.length = 0;
-  assert.equal(await runSetupCommand(["--answers", file], { ...OFFLINE, environment: { ...environment, CAIRN_CHECKED_PREREQUISITES: undefined, SHELL: join(root, "missing-shell") },
-    platform: "darwin", repositoryRoot: root, print: line => lines.push(line) }), 1);
-  assert.match(lines.at(-1)!, /Host mode cannot change after installation/u);
+  for (const part of [[], ["install"]]) {
+    assert.equal(await runSetupCommand([...part, "--answers", file], { ...OFFLINE, environment: { ...environment, CAIRN_CHECKED_PREREQUISITES: undefined, SHELL: join(root, "missing-shell") },
+      platform: "darwin", repositoryRoot: root, print: line => lines.push(line) }), 1);
+    assert.match(lines.at(-1)!, /Host mode cannot change after installation.*cairn setup connect/u);
+  }
 });
 
 const handoffCases = ["success", "browser failure", "mint refusal", "prior record", "existing permit", "active latch",
@@ -269,7 +271,7 @@ function expectedHandoff(scenario: typeof handoffCases[number], file: string) {
   const issue = mint && scenario !== "prior record" && scenario !== "active latch" && scenario !== "existing permit";
   const launch = mint && scenario !== "mint refusal";
   const openHint = launch && scenario !== "browser failure" ? "Opened Cairn in your browser." : "Run cairn open.";
-  const hints = scenario === "agents" ? [] : [openHint, "A phone or a second computer needs a web address."];
+  const hints = scenario === "agents" ? [] : [openHint, "Add a web address with cairn setup connect."];
   return { args: unattended ? ["--answers", file] : partial ? [scenario] : [], exitCode, mint, issue, launch, hints };
 }
 
@@ -366,7 +368,7 @@ for (const scenario of handoffCases) {
       assert.match(receiptAtPermit ?? "", /"kind":"end".*"writer":"setup"/u);
     }
     await assertSetupPermit(permit, permitPath, clock, scenario === "existing permit");
-    if (expected.exitCode === 0) assert.deepEqual(lines.filter(line => /cairn open\.|needs a web address|Opened Cairn/u.test(line)), expected.hints);
+    if (expected.exitCode === 0) assert.deepEqual(lines.filter(line => /cairn open\.|Add a web address|Opened Cairn/u.test(line)), expected.hints);
     const logs = (await readdir(root, { recursive: true })).filter(path => path.endsWith("setup-commands.jsonl"));
     assert.equal(logs.length, 1);
     const logged = await readFile(join(root, logs[0]!), "utf8");
@@ -458,7 +460,7 @@ for (const role of ["host", "member"] as const) for (const platform of ["darwin"
     await writeFile(setupPartsPath(environment), JSON.stringify({ version: 1, parts: { install: { finishedAt: "2026-11-12T04:00:00.000Z", build: "unknown" } } }), { mode: 0o600 });
     let asked = 0;
     for (const [part, hostStep, expected] of [["install", "host-install", ["setup-probe-directory", "tool-herdr", "tool-cloudflared", ...HOST_CORPUS, "host-install", "install-finished"]],
-      ["connect", "host-connect", [...CLOUDFLARE, "host-connect", "host-reachability", "connect-finished"]]] as const) {
+      ["connect", "host-connect", ["tool-cloudflared", ...CLOUDFLARE, "host-connect", "host-reachability", "connect-finished"]]] as const) {
       afterSteps = async (steps, setupContext) => { await steps.find(step => step.id === hostStep)!.check({ ...setupContext, environment: {} }, new AbortController().signal); };
       assert.equal(await runSetupCommand([part, "--answers", file], { ...options, hostInstallArguments: () => { asked += 1; return Promise.resolve(["--tunnel-id", "tunnel", "--tunnel-credentials-file", "file", "--access-team-domain", "team", "--access-audience-tag", "tag"]); } }), 0);
       assert.deepEqual([observed, asked], [[...START, ...expected], part === "install" ? 0 : 1], "Only host-connect asks for the Cloudflare values.");

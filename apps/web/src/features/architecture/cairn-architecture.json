@@ -315,7 +315,7 @@
       "name": "Model gateway",
       "technology": "Docker: teamclaude, codex-lb, optional cliproxyapi",
       "description": "Optional shared Claude Code and Codex accounts, and Gemini and Muse via cliproxyapi, on one machine.",
-      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards configured endpoints, holds paid OpenAI keys, and serves its management page. Setup pins images, supports a custom codex-lb image, creates its logins, records removals, and stages the optional Muse usage helper. A new pin leaves running containers alone. Commands refuse changes during a gateway move. The gateway move pack carries the validated Muse cooldown deadline. Unpacking seeds at least 30 minutes before the destination can probe. Members reach the gateway through the relay.",
+      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards configured endpoints, holds paid OpenAI keys, and serves its management page. Setup pins images, supports a custom codex-lb image, creates its logins, records removals, and stages the optional Muse usage helper. New pins leave running containers alone. During a move, commands refuse changes and stop reads saved Docker signals. The move pack carries the validated Muse cooldown deadline. Unpacking seeds at least 30 minutes before the destination can probe. Members reach the gateway through the relay.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [
@@ -615,7 +615,7 @@
       "name": "Web server",
       "technology": "node:http, ws, node:https",
       "description": "Serves web, health, settings, repositories, /ws and app routes. An optional HTTPS port serves only /api/app/v1/*.",
-      "details": "HTTP and WebSocket share a port. Without Access they require loopback. /healthz reports version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. Signed-in browsers manage recovery, leases and confirmations. The operator authorizes starts and manages apps in Settings. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector.",
+      "details": "HTTP and /ws share a port, loopback-only without Access. /healthz shows version, build and readiness (503 if unready or Access lacks an operator email). HTML has a CSP. /ws checks Access and hello. WebAuthn verifies new browser sign-ins on single-computer local installs. The operator authorizes starts. App routes on the main port need dedicated Access and a scoped bearer key. The optional app-only HTTPS port needs only the scoped key. Corpus reads use the host connector. Operators list, stop and purge worker conversations. The sidecar replays pending purges and sweeps events after 24 hours.",
       "parent": "sidecar",
       "pointers": [
         {
