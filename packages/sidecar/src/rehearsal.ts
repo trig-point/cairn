@@ -12,7 +12,7 @@ import { openAsks } from "./operator-asks.ts";
 import { openRulingsDatabase } from "./operator-rulings.ts";
 import { openReadinessOpenPullsDatabase } from "./readiness-open-pulls-store.ts";
 import { openSenderIdentityDatabase } from "./sender-identity.ts";
-import { LaneReservations } from "./spawn/reservations.ts";
+import { upgradeLaneAttempts } from "./spawn/reservations.ts";
 import { createStaticWebHandler } from "./static-web.ts";
 import { TrackedWorkStore } from "./tracked-work-store.ts";
 import { WebhookStore } from "./webhook-store.ts";
@@ -29,7 +29,7 @@ const migrations = new Map<string, (path: string) => void>([
   ["sender-identity", path => openSenderIdentityDatabase(path).close()],
   ["director-inbox", path => openInbox(path).close()],
   ["agent-messages", path => new AgentMessageStore(path).close()],
-  ["lane-attempts", path => LaneReservations.open(path, undefined, () => { throw new Error("No fleet in rehearsal"); }, () => undefined).close()],
+  ["lane-attempts", upgradeLaneAttempts],
   ["webhooks", path => WebhookStore.open(path).close()],
   ["turn-completions", path => {
     let failure: Error | undefined;
