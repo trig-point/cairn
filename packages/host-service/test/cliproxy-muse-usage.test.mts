@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
 import { openCliproxyMuseUsage, openMuseDocker, parseMuseUsage } from "../src/cliproxy-muse-usage.ts";
 
-test("Muse parses each window independently without inventing zero or accepting invalid resets", () => {
+void test("Muse parses each window independently without inventing zero or accepting invalid resets", () => {
   const response = (window: unknown, weekly: unknown) => parseMuseUsage({ subs_usage: { window, weekly } });
   assert.deepEqual(response({ used_percent: -0, resets_at: " 1798491370 ", window_duration_mins: " 300 " },
     { used_percent: "8.49", resets_at: 1798491370000 }), {
@@ -28,7 +28,7 @@ const signal = () => new AbortController().signal;
 function fakeDocker() {
   const calls: { args: string[]; bound: AbortSignal; input: string }[] = [];
   let startedAt = instance;
-  const run: Parameters<typeof openCliproxyMuseUsage>[0] = async (args, input, bound) => {
+  const run: Parameters<typeof openCliproxyMuseUsage>[0] = (args, input, bound) => {
     calls.push({ args, bound, input });
     let stdout = "";
     if (args[0] === "image") stdout = imageId;
@@ -37,12 +37,12 @@ function fakeDocker() {
       : `${containerId}|${imageId}|true|bridge|/cliproxyapi|${startedAt}`;
     if (args[0] === "exec") stdout = "net:[4242]";
     if (args[0] === "run" && args.includes("none") && args[args.indexOf("--network") + 1] === "none") stdout = JSON.stringify("c".repeat(64));
-    return { exitCode: stdout || args[0] === "rm" ? 0 : 1, stdout };
+    return Promise.resolve({ exitCode: stdout || args[0] === "rm" ? 0 : 1, stdout });
   };
   return { run, calls, restart() { startedAt = "2026-12-28T18:00:00.000000002Z"; } };
 }
 
-test("Muse refuses a restarted container before launching the networked helper", async () => {
+void test("Muse refuses a restarted container before launching the networked helper", async () => {
   const docker = fakeDocker();
   const reader = await openCliproxyMuseUsage(docker.run, record, signal());
   assert.equal(typeof reader, "object");
@@ -52,7 +52,7 @@ test("Muse refuses a restarted container before launching the networked helper",
   assert.equal(docker.calls.filter(({ args }) => args[0] === "run").length, 1);
 });
 
-test("Muse cleans up lost Docker delivery with a fresh signal and treats the POST result as unknown", async () => {
+void test("Muse cleans up lost Docker delivery with a fresh signal and treats the POST result as unknown", async () => {
   const world = fakeDocker();
   const caller = new AbortController();
   const run: Parameters<typeof openCliproxyMuseUsage>[0] = async (args, input, bound) => {
@@ -70,11 +70,11 @@ test("Muse cleans up lost Docker delivery with a fresh signal and treats the POS
   assert.equal(cleanup?.bound.aborted, false);
 });
 
-test("Muse rejects remote Docker and pins a local endpoint with a clean configuration", async () => {
+void test("Muse rejects remote Docker and pins a local endpoint with a clean configuration", async () => {
   const events: { args: string[]; env: NodeJS.ProcessEnv }[] = [];
-  const launch: NonNullable<Parameters<typeof openMuseDocker>[4]> = async (_program, args, _stdin, _signal, env) => {
+  const launch: NonNullable<Parameters<typeof openMuseDocker>[4]> = (_program, args, _stdin, _signal, env) => {
     events.push({ args, env });
-    return { exitCode: 0, stdout: "ssh://remote" };
+    return Promise.resolve({ exitCode: 0, stdout: "ssh://remote" });
   };
   assert.equal(await openMuseDocker(signal(), "ssh://remote", "darwin", {}, launch), undefined);
   assert.equal(await openMuseDocker(signal(), undefined, "darwin", { DOCKER_CONTEXT: "remote" }, launch), undefined);
@@ -85,15 +85,15 @@ test("Muse rejects remote Docker and pins a local endpoint with a clean configur
   assert.ok(docker);
   try {
     await docker.run(["info"], "", signal());
-    const event = events.at(-1);
-    assert.deepEqual(event?.args, ["--host", endpoint, "info"]);
-    assert.deepEqual(Object.keys(event!.env), ["DOCKER_CONFIG"]);
-    assert.notEqual(event?.env.DOCKER_CONFIG, "/old");
-    assert.deepEqual(await readdir(event!.env.DOCKER_CONFIG!), []);
+    const event = events.at(-1)!;
+    assert.deepEqual(event.args, ["--host", endpoint, "info"]);
+    assert.deepEqual(Object.keys(event.env), ["DOCKER_CONFIG"]);
+    assert.notEqual(event.env.DOCKER_CONFIG, "/old");
+    assert.deepEqual(await readdir(event.env.DOCKER_CONFIG!), []);
   } finally { await docker.close(); }
 });
 
-test("Muse helper emits only validated windows and discards refusal and redirect bodies", async () => {
+void test("Muse helper emits only validated windows and discards refusal and redirect bodies", async () => {
   const world = fakeDocker();
   const auth = Buffer.from(JSON.stringify({ type: "meta", auth_kind: "oauth", dca_token: "dca:fixture-secret" }));
   const vendor = Buffer.from(JSON.stringify({ api_key: "fixture-minted-key", subs_usage: { window: { used_percent: 5 } } }));
@@ -123,7 +123,7 @@ test("Muse helper emits only validated windows and discards refusal and redirect
           assert.equal(options.headers.Authorization, "Bearer dca:fixture-secret");
           assert.equal(body, "{}");
           void reply({ statusCode: status, destroy() {},
-            async *[Symbol.asyncIterator]() { bodyReads += 1; yield vendor; } });
+            *[Symbol.iterator]() { bodyReads += 1; yield vendor; } });
         },
       }),
     });

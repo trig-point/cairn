@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { GOOGLE_LIMITS_ASK_AGAIN_MS } from "@cairn/contract/fleet";
+import { GOOGLE_LIMITS_ASK_AGAIN_MS, museLimitsFileSchema } from "@cairn/contract/fleet";
 import { createMuseLimits } from "../src/uplink/muse-limits.ts";
 
 function fixture(context: TestContext) {
@@ -17,21 +17,21 @@ function fixture(context: TestContext) {
   let now = Date.parse(target.startedAt);
   const reading = { fiveHour: { percentUsed: 5, resetAt: null }, weekly: { percentUsed: 8, resetAt: null } };
   let calls = 0;
-  const reader = (result: "lost" | "refused" | typeof reading = reading) => createMuseLimits(path, async () => ({
+  const reader = (result: "lost" | "refused" | typeof reading = reading) => createMuseLimits(path, () => Promise.resolve({
     account, target, probeMs,
-    probe: async deadline => {
+    probe: deadline => {
       calls += 1;
       assert.equal(deadline, now + probeMs);
-      return result;
+      return Promise.resolve(result);
     },
   }), () => undefined, () => now);
   return { path, target, probeMs, reader, advance(ms: number) { now += ms; }, calls: () => calls, signal: new AbortController().signal };
 }
 
-test("Muse persists a lost request and a refusal across connector restarts", async (context) => {
+void test("Muse persists a lost request and a refusal across connector restarts", async (context) => {
   const world = fixture(context);
   assert.equal(await world.reader("lost")(world.signal), "stopped");
-  assert.equal(JSON.parse(readFileSync(world.path, "utf8")).status, "pending");
+  assert.equal(museLimitsFileSchema.parse(JSON.parse(readFileSync(world.path, "utf8"))).status, "pending");
   world.advance(GOOGLE_LIMITS_ASK_AGAIN_MS + world.probeMs);
   assert.equal(await world.reader()(world.signal), "stopped");
   assert.equal(world.calls(), 1);
@@ -44,7 +44,7 @@ test("Muse persists a lost request and a refusal across connector restarts", asy
   assert.equal(typeof await world.reader()(world.signal), "object");
 });
 
-test("Muse cooldown starts at the last possible POST time", async (context) => {
+void test("Muse cooldown starts at the last possible POST time", async (context) => {
   const world = fixture(context);
   const read = world.reader();
   await read(world.signal);
