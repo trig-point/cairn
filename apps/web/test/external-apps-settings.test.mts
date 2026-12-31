@@ -17,7 +17,7 @@ type AppRow = {
   appId: string; name: string; kind: string; definitionVersion: number; sourceHash?: string; model: string; effort: string; systemPrompt: string;
   corpusGrants: { sectionId: string; access: string }[]; tools: unknown[]; limits: Record<string, number>;
 };
-type Faults = { getStatus?: Record<string, number>; writeStatus?: number | undefined; mintBody?: object | undefined; personMessage?: string };
+type Faults = { getStatus?: Record<string, number>; writeStatus?: number | undefined; mintBody?: object | undefined; personMessage?: string | undefined; malformedGet?: string | undefined; mintNull?: boolean; nestedError?: boolean };
 type KeyRow = { keyId: string; appId: string; label: string; createdAt: string; revokedAt: string | null; expiresAt: string | null };
 type ConversationRow = { appId: string; appUserId: string; conversationId: string; workerNodeId: string; activeTurnId: string | null; updatedAt: string };
 type StubState = { writes: { method: string; path: string; body: unknown }[]; faults: Faults; personChecks: number; sections: SectionRow[]; apps: AppRow[]; keys: KeyRow[]; conversations: ConversationRow[] };
@@ -75,20 +75,20 @@ function handleConversations(path: string, method: string, body: unknown, state:
   }
   return /^\/conversations\/([^/]+)\/stop$/u.test(path) && method === "POST";
 }
-function faultFor(state: StubState, method: string, path: string): readonly [number, string] | undefined { const status = method === "GET" ? state.faults.getStatus?.[path] : state.faults.writeStatus; if (status === undefined) return undefined; return [status, method === "GET" ? "Operator sign-in required" : ({ 400: "Invalid request", 409: "Another app settings change is in progress", 503: "App settings unavailable" } as Record<number, string>)[status] ?? "Request refused"]; }
+function faultFor(state: StubState, method: string, path: string): readonly [number, object] | undefined { if (method === "GET" && state.faults.malformedGet === path) return [200, { bad: "payload" }]; const status = method === "GET" ? state.faults.getStatus?.[path] : state.faults.writeStatus; if (status === undefined) return undefined;
+  const message = method === "GET" ? "Operator sign-in required" : ({ 400: "Invalid request", 409: "Another app settings change is in progress", 503: "App settings unavailable" } as Record<number, string>)[status] ?? "Request refused"; return [status, state.faults.nestedError === true && method !== "GET" ? { error: { message } } : { error: message }]; }
 async function serveAppSurface(route: Route, state: StubState): Promise<void> {
   const request = route.request();
   const path = new URL(request.url()).pathname.slice(BASE.length);
   const method = request.method();
   const body: unknown = method === "GET" || request.postData() === null ? null : request.postDataJSON() as unknown;
   if (method !== "GET") state.writes.push({ method, path, body });
-  const fault = faultFor(state, method, path); if (fault !== undefined) return reply(route, fault[0], { error: fault[1] });
-  if (method === "GET" && path === "/sections") return reply(route, 200, { sections: state.sections });
-  if (method === "GET" && path === "/apps") return reply(route, 200, { apps: state.apps });
-  if (method === "GET" && path === "/conversations") return reply(route, 200, { conversations: state.conversations });
-  if (method === "GET" && path === "/apps/nowapp/keys") return reply(route, 200, { keys: state.keys });
+  const fault = faultFor(state, method, path); if (fault !== undefined) return reply(route, fault[0], fault[1]);
+  const listBody = method === "GET" ? ({ "/sections": { sections: state.sections }, "/apps": { apps: state.apps }, "/conversations": { conversations: state.conversations }, "/apps/nowapp/keys": { keys: state.keys } } as Record<string, object>)[path] : undefined; if (listBody !== undefined) return reply(route, 200, listBody);
   if (method === "POST" && path === "/apps/nowapp/keys") {
     const label = (body as { label: string }).label;
+    state.keys.push({ keyId: `key-${state.keys.length + 1}`, appId: "nowapp", label, createdAt: "2026-01-03T00:00:00.000Z", revokedAt: null, expiresAt: null });
+    if (state.faults.mintNull === true) return route.fulfill({ status: 201, contentType: "text/plain", body: "not json" });
     return reply(route, 201, state.faults.mintBody ?? { keyId: "key-2", key: TOKEN, appId: "nowapp", label, createdAt: "2026-01-03T00:00:00.000Z", expiresAt: null });
   }
   if (handleSections(path, method, body, state)) return reply(route, 200, { saved: true });
@@ -120,26 +120,19 @@ async function open(context: TestContext, faults: Faults = {}) {
 }
 void test("External Apps renders sections, definitions, keys, and conversations with disclosures", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, writes } = await open(context);
-  await section.getByText("Docs", { exact: true }).waitFor();
-  await section.getByText("docs-sec", { exact: true }).waitFor();
-  await section.getByText(/corpus\.protectedPrefixes.*always override/u).waitFor();
-  await section.getByText("Now App", { exact: true }).waitFor();
-  await section.getByText("Definition version 3", { exact: true }).waitFor();
-  await section.getByText(/Source hash abc123/u).waitFor();
-  await section.getByText(/Claude session transcripts stay in owner-only folders/u).waitFor();
-  await section.getByText("production", { exact: true }).waitFor();
-  await section.getByText("conv-1", { exact: true }).waitFor();
-  await section.getByText(/user-1/u).waitFor();
+  await section.getByText("Docs", { exact: true }).waitFor(); await section.getByText("docs-sec", { exact: true }).waitFor();
+  await section.getByText(/corpus\.protectedPrefixes.*always override/u).waitFor(); await section.getByText("Now App", { exact: true }).waitFor();
+  await section.getByText("Definition version 3", { exact: true }).waitFor(); await section.getByText(/Source hash abc123/u).waitFor();
+  await section.getByText(/Claude session transcripts stay in owner-only folders/u).waitFor(); await section.getByText("production", { exact: true }).waitFor();
+  await section.getByText("conv-1", { exact: true }).waitFor(); await section.getByText(/user-1/u).waitFor();
+  await section.getByRole("group", { name: "Keys for nowapp" }).waitFor(); await section.getByRole("button", { name: /Revoke key production key-1/u }).waitFor();
   assert.deepEqual(writes, []);
 });
 void test("section save and delete and definition import call the exact app-surface endpoints", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, writes } = await open(context);
-  const form = section.getByRole("form", { name: "Save corpus section" });
-  await form.getByLabel("Section ID").fill("newsec");
-  await form.getByLabel("Name").fill("New Section");
-  await form.getByLabel("Allowed prefixes").fill("guides");
-  await form.getByRole("button", { name: "Save section" }).click();
-  await section.getByText("Section saved", { exact: true }).waitFor();
+  const form = section.getByRole("form", { name: "Save corpus section" }); await form.getByLabel("Section ID").fill("newsec");
+  await form.getByLabel("Name").fill("New Section"); await form.getByLabel("Allowed prefixes").fill("guides");
+  await form.getByRole("button", { name: "Save section" }).click(); await section.getByText("Section saved", { exact: true }).waitFor();
   await section.getByText("New Section", { exact: true }).waitFor();
   const imported = {
     appId: "importedapp", name: "Imported App", kind: "claude", definitionVersion: 1, model: "claude-sonnet", effort: "low",
@@ -152,33 +145,31 @@ void test("section save and delete and definition import call the exact app-surf
   await section.getByText("App definition imported", { exact: true }).waitFor();
   await section.getByText("Imported App", { exact: true }).waitFor();
   await section.getByRole("button", { name: "Delete section docs-sec" }).click();
+  await section.getByText(/also purges conversations in this section/u).waitFor();
   await section.getByRole("button", { name: "Confirm delete section docs-sec" }).click();
   await section.getByText("Section deleted", { exact: true }).waitFor();
   assert.equal(await section.getByText("Docs", { exact: true }).count(), 0);
+  await section.getByRole("button", { name: "Mint key for nowapp" }).click(); await section.getByRole("button", { name: "Delete app nowapp" }).click();
+  await section.getByText(/revokes its keys and purges its conversations/u).waitFor();
+  await section.getByRole("button", { name: "Confirm delete app nowapp" }).click();
+  await section.getByText("App definition deleted", { exact: true }).waitFor();
+  assert.equal(await section.getByRole("form", { name: "Mint app key" }).count(), 0);
   assert.deepEqual(writes, [
     { method: "PUT", path: "/sections/newsec", body: { name: "New Section", allowedPrefixes: ["guides"], includedPaths: [], excludedPrefixes: [] } },
     { method: "POST", path: "/apps/import", body: imported },
-    { method: "DELETE", path: "/sections/docs-sec", body: null },
+    { method: "DELETE", path: "/sections/docs-sec", body: null }, { method: "DELETE", path: "/apps/nowapp", body: null },
   ]);
 });
 void test("key mint modal shows the token once with both warnings and clears it on close", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, tab, writes } = await open(context);
-  await section.getByText("production", { exact: true }).waitFor();
-  await section.getByRole("button", { name: "Mint key for nowapp" }).click();
-  const mintForm = section.getByRole("form", { name: "Mint app key" });
-  await mintForm.getByLabel("Key label").fill("laptop");
-  await mintForm.getByRole("button", { name: "Mint key", exact: true }).click();
-  const dialog = tab.getByRole("dialog", { name: "New app key" });
-  await dialog.waitFor();
-  const tokenBox = dialog.getByLabel("New app key token");
-  assert.equal(await tokenBox.count(), 1);
-  assert.equal(await tokenBox.inputValue(), TOKEN);
-  await dialog.getByText(/only into trusted server-side app settings/u).waitFor();
-  await dialog.getByText(/Never put it in browser or client code/u).waitFor();
-  await dialog.getByText(/cannot be shown again/u).waitFor();
-  await dialog.getByText(/X-Harborwall-App-User-Id is not proof/u).waitFor();
-  await dialog.getByText(/never from browser input/u).waitFor();
-  await dialog.getByText(/leaked app key exposes every user/u).waitFor();
+  await section.getByText("production", { exact: true }).waitFor(); await section.getByRole("button", { name: "Mint key for nowapp" }).click();
+  const mintForm = section.getByRole("form", { name: "Mint app key" }); await mintForm.getByLabel("Key label").fill("laptop");
+  await mintForm.getByRole("button", { name: "Mint key", exact: true }).click(); const dialog = tab.getByRole("dialog", { name: "New app key" });
+  await dialog.waitFor(); const tokenBox = dialog.getByLabel("New app key token");
+  assert.equal(await tokenBox.count(), 1); assert.equal(await tokenBox.inputValue(), TOKEN);
+  await dialog.getByText(/only into trusted server-side app settings/u).waitFor(); await dialog.getByText(/Never put it in browser or client code/u).waitFor();
+  await dialog.getByText(/cannot be shown again/u).waitFor(); await dialog.getByText(/X-Harborwall-App-User-Id is not proof/u).waitFor();
+  await dialog.getByText(/never from browser input/u).waitFor(); await dialog.getByText(/leaked app key exposes every user/u).waitFor();
   await dialog.getByRole("button", { name: "Copy key" }).click();
   await dialog.getByText(/Copied|Copy failed/u).waitFor();
   await dialog.getByRole("button", { name: "Close" }).click();
@@ -188,19 +179,22 @@ void test("key mint modal shows the token once with both warnings and clears it 
   assert.deepEqual(writes, [{ method: "POST", path: "/apps/nowapp/keys", body: { label: "laptop" } }]);
 });
 void test("key revoke, conversation stop, and purge call the exact endpoints and refresh", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, writes } = await open(context);
+  const { section, tab, writes, state } = await open(context);
   await section.getByText("production", { exact: true }).waitFor();
+  const conversationGets: string[] = []; tab.on("request", (request) => { if (request.method() === "GET" && request.url().includes("/conversations")) conversationGets.push(request.url()); });
   await section.getByRole("button", { name: "Revoke key production" }).click();
-  assert.equal(await section.getByText(/Revoked/u).count(), 0);
+  await section.getByText(/stops active conversations for nowapp/u).waitFor(); assert.equal(await section.getByText(/Revoked/u).count(), 0);
   await section.getByRole("button", { name: "Confirm revoke key production" }).click();
-  await section.getByText(/Revoked/u).waitFor();
+  await section.getByText("Key revoked", { exact: true }).waitFor(); assert.ok(conversationGets.length > 0);
   assert.equal(await section.getByRole("button", { name: "Revoke key production" }).count(), 0);
-  await section.getByRole("button", { name: "Stop conversation conv-1" }).click();
-  await section.getByText("Conversation stopped", { exact: true }).waitFor();
-  const purgeForm = section.getByRole("form", { name: "Purge conversations" });
-  await purgeForm.getByLabel("App ID").fill("nowapp");
-  await purgeForm.getByRole("button", { name: "Purge conversations" }).click();
-  await purgeForm.getByText(/ALL users of nowapp/u).waitFor();
+  await section.getByRole("button", { name: "Stop conversation conv-1" }).click(); await section.getByText("Conversation stopped", { exact: true }).waitFor();
+  const purgeForm = section.getByRole("form", { name: "Purge conversations" }); state.faults.personMessage = "Confirm on this device";
+  await purgeForm.getByLabel("App ID").fill("nowapp"); await purgeForm.getByLabel("App user ID (optional)").fill("user-1");
+  await purgeForm.getByRole("button", { name: "Purge conversations" }).click(); await purgeForm.getByText(/only conversations for user user-1 of nowapp/u).waitFor();
+  await purgeForm.getByRole("button", { name: "Confirm purge" }).click(); await tab.getByRole("dialog").getByText(/for user user-1 only/u).waitFor();
+  await tab.getByRole("button", { name: "Cancel" }).click(); state.faults.personMessage = undefined;
+  await purgeForm.getByLabel("App user ID (optional)").fill(""); await purgeForm.getByRole("button", { name: /purge/iu }).click();
+  await purgeForm.getByText(/ALL users of nowapp/u).waitFor(); assert.equal(writes.filter((write) => write.path === "/conversations/purge").length, 0);
   assert.equal(await section.getByText("No active conversations", { exact: true }).count(), 0);
   await purgeForm.getByRole("button", { name: "Confirm purge" }).click();
   await section.getByText(/Purged 1 conversations\. Worker transcript cleanup is queued/u).waitFor();
@@ -220,33 +214,39 @@ void test("failed loads show an error with Reload instead of empty states", { ti
   await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Docs", { exact: true }).waitFor();
   await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("Now App", { exact: true }).waitFor();
   await section.getByRole("button", { name: "Reload" }).first().click(); await section.getByText("conv-1", { exact: true }).waitFor();
+  const form = section.getByRole("form", { name: "Save corpus section" }); state.faults.malformedGet = "/sections";
+  await form.getByLabel("Section ID").fill("badsec"); await form.getByLabel("Name").fill("Bad Sec"); await form.getByLabel("Allowed prefixes").fill("guides");
+  await form.getByRole("button", { name: "Save section" }).click(); await section.getByText(/Could not load corpus sections/u).waitFor();
+  assert.equal(await section.getByText("Docs", { exact: true }).count(), 0); assert.equal(await section.getByText("No corpus sections", { exact: true }).count(), 0);
+  state.faults.malformedGet = undefined; state.faults.getStatus = { "/sections": 503 };
+  await form.getByLabel("Section ID").fill("errsec"); await form.getByLabel("Name").fill("Err Sec"); await form.getByLabel("Allowed prefixes").fill("guides");
+  await form.getByRole("button", { name: "Save section" }).click(); await section.getByText(/Could not load corpus sections: Operator sign-in required/u).waitFor();
+  assert.equal(await section.getByText("Docs", { exact: true }).count(), 0);
 });
 void test("write refusals show the server message and a cancelled confirmation keeps its message", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, state, personChecks } = await open(context, { writeStatus: 400 });
   const form = section.getByRole("form", { name: "Save corpus section" });
   await form.getByLabel("Section ID").fill("newsec"); await form.getByLabel("Name").fill("New Section"); await form.getByLabel("Allowed prefixes").fill("guides");
-  for (const [status, message] of [[400, "Invalid request"], [409, "Another app settings change is in progress"], [503, "App settings unavailable"]] as const) {
-    state.faults.writeStatus = status; await form.getByRole("button", { name: "Save section" }).click();
-    await section.getByText(message, { exact: true }).waitFor();
-  }
+  for (const [status, message] of [[400, "Invalid request"], [409, "Another app settings change is in progress"], [503, "App settings unavailable"]] as const) { state.faults.writeStatus = status; await form.getByRole("button", { name: "Save section" }).click(); await section.getByText(message, { exact: true }).waitFor(); }
+  state.faults.nestedError = true; state.faults.writeStatus = 409; await form.getByRole("button", { name: "Save section" }).click();
+  await section.getByText("Another app settings change is in progress", { exact: true }).waitFor(); state.faults.nestedError = false;
   state.faults.writeStatus = undefined; state.faults.personMessage = "Sign in again"; await form.getByRole("button", { name: "Save section" }).click(); await section.getByText("Sign in again", { exact: true }).waitFor();
-  assert.equal(personChecks(), 4); assert.deepEqual(state.writes.map((write) => write.path), ["/sections/newsec", "/sections/newsec", "/sections/newsec"]);
+  assert.equal(personChecks(), 5); assert.deepEqual(state.writes.map((write) => write.path), ["/sections/newsec", "/sections/newsec", "/sections/newsec", "/sections/newsec"]);
 });
 void test("invalid section IDs and app definitions are refused before person confirmation", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
-  const { section, writes, personChecks } = await open(context);
+  const { section, tab, writes, personChecks } = await open(context); const consoleText: string[] = []; tab.on("console", (message) => consoleText.push(message.text()));
   const form = section.getByRole("form", { name: "Save corpus section" });
   await form.getByLabel("Section ID").fill("Bad Section!"); await form.getByLabel("Name").fill("Bad"); await form.getByLabel("Allowed prefixes").fill("guides");
   await form.getByRole("button", { name: "Save section" }).click();
   await section.getByText(/Section ID can only use lowercase/u).waitFor();
   const importForm = section.getByRole("form", { name: "Import app definition" });
-  await importForm.getByLabel("App definition JSON").fill("{not json"); await importForm.getByRole("button", { name: "Import app definition" }).click(); await section.getByText("App definition JSON is not valid JSON", { exact: true }).waitFor();
+  await importForm.getByLabel("App definition JSON").fill("{not json " + "hwapp_v1_" + "pastedsecret"); await importForm.getByRole("button", { name: "Import app definition" }).click(); await section.getByText("App definition JSON is not valid JSON", { exact: true }).waitFor();
   await importForm.getByLabel("App definition JSON").fill("{}"); await importForm.getByRole("button", { name: "Import app definition" }).click(); await section.getByText(/App definition is not valid\. Check its fields/u).waitFor();
-  assert.deepEqual(writes, []); assert.equal(personChecks(), 0);
+  assert.deepEqual(writes, []); assert.equal(personChecks(), 0); assert.equal(consoleText.some((text) => text.includes("hwapp_v1_" + "pastedsecret")), false);
 });
 void test("clipboard failure selects the minted key for manual copy", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, tab } = await open(context);
-  await section.getByText("production", { exact: true }).waitFor();
-  await section.getByRole("button", { name: "Mint key for nowapp" }).click();
+  await section.getByText("production", { exact: true }).waitFor(); await section.getByRole("button", { name: "Mint key for nowapp" }).click();
   const mintForm = section.getByRole("form", { name: "Mint app key" });
   await mintForm.getByLabel("Key label").fill("laptop"); await mintForm.getByRole("button", { name: "Mint key", exact: true }).click();
   const dialog = tab.getByRole("dialog", { name: "New app key" }); await dialog.waitFor();
@@ -256,17 +256,18 @@ void test("clipboard failure selects the minted key for manual copy", { timeout:
 });
 void test("a malformed mint response shows no key, and leaving the page clears a shown key", { timeout: WEB_TEST_HANG_CEILING_MS }, async (context) => {
   const { section, tab, state } = await open(context, { mintBody: { keyId: "key-9", appId: "nowapp", label: "laptop", createdAt: "2026-01-03T00:00:00.000Z", expiresAt: null }, getStatus: { "/apps/nowapp/keys": 403 } });
-  await section.getByText(/Could not load app keys: Operator sign-in required/u).waitFor();
-  assert.equal(await section.getByText("No keys", { exact: true }).count(), 0); state.faults.getStatus = {};
+  await section.getByText(/Could not load app keys: Operator sign-in required/u).waitFor(); assert.equal(await section.getByText("No keys", { exact: true }).count(), 0); state.faults.getStatus = {};
   await section.getByRole("button", { name: "Reload" }).click(); await section.getByText("production", { exact: true }).waitFor();
-  await section.getByRole("button", { name: "Mint key for nowapp" }).click();
-  const mintForm = section.getByRole("form", { name: "Mint app key" });
-  await mintForm.getByLabel("Key label").fill("laptop");
-  await mintForm.getByRole("button", { name: "Mint key", exact: true }).click();
+  await section.getByRole("button", { name: "Mint key for nowapp" }).click(); const mintForm = section.getByRole("form", { name: "Mint app key" });
+  await mintForm.getByLabel("Key label").fill("laptop"); await mintForm.getByRole("button", { name: "Mint key", exact: true }).click();
   await section.getByText(/unexpected format/u).waitFor(); assert.equal(await tab.getByRole("dialog").count(), 0); state.faults.mintBody = undefined;
   await mintForm.getByRole("button", { name: "Mint key", exact: true }).click();
   await tab.getByRole("dialog", { name: "New app key" }).waitFor();
   await tab.reload();
   await tab.locator("#external-apps").getByRole("heading", { name: "External Apps" }).waitFor();
   assert.equal(await tab.getByRole("dialog").count(), 0);
+  state.faults.mintNull = true; await section.getByRole("button", { name: "Mint key for nowapp" }).click();
+  const nullForm = section.getByRole("form", { name: "Mint app key" }); await nullForm.getByLabel("Key label").fill("nullkey"); await nullForm.getByRole("button", { name: "Mint key", exact: true }).click();
+  await section.getByText(/unexpected format/u).waitFor(); assert.equal(await tab.getByRole("dialog").count(), 0);
+  await section.getByText("nullkey", { exact: true }).waitFor();
 });

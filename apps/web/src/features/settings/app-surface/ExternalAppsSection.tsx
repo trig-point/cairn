@@ -41,8 +41,9 @@ async function readJson(response: Response): Promise<unknown> {
   let body: unknown = null;
   try { body = await response.json() as unknown; } catch (error) { console.warn(error); }
   if (!response.ok) {
-    const message = (body as { error?: unknown } | null)?.error;
-    throw new Error(typeof message === "string" ? message : "Request refused");
+    const raw = (body as { error?: unknown } | null)?.error;
+    const nested = (raw as { message?: unknown } | null)?.message;
+    throw new Error(typeof raw === "string" ? raw : typeof nested === "string" ? nested : "Request refused");
   }
   return body;
 }
@@ -62,10 +63,10 @@ function ExternalAppsEditor(): React.JSX.Element {
   const [purgeAppId, setPurgeAppId] = useState(""); const [purgeUserId, setPurgeUserId] = useState("");
   const [confirming, setConfirming] = useState<string>(); const [copyNote, setCopyNote] = useState<string>(); const keyRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => () => setMinted(undefined), []);
-  const load = async <Outcome,>(path: string, signal: AbortSignal) => (await readJson(await fetch(path, { ...requestBase, signal }))) as Outcome;
-  const sections = useQuery({ queryKey: sectionsKey, queryFn: ({ signal }) => load<{ sections: CorpusSection[] }>(`${BASE}/sections`, signal), retry: false, gcTime: 0 });
-  const apps = useQuery({ queryKey: appsKey, queryFn: ({ signal }) => load<{ apps: AppDefinition[] }>(`${BASE}/apps`, signal), retry: false, gcTime: 0 });
-  const conversations = useQuery({ queryKey: conversationsKey, queryFn: ({ signal }) => load<{ conversations: ActiveConversation[] }>(`${BASE}/conversations`, signal), retry: false, gcTime: 0 });
+  const load = async <Row,>(path: string, signal: AbortSignal, field: string): Promise<Row[]> => { const body = await readJson(await fetch(path, { ...requestBase, signal })) as Record<string, unknown> | null; const rows = body?.[field]; if (!Array.isArray(rows)) throw new Error("The server returned an unexpected list format"); return rows as Row[]; };
+  const sections = useQuery({ queryKey: sectionsKey, queryFn: ({ signal }) => load<CorpusSection>(`${BASE}/sections`, signal, "sections"), retry: false, gcTime: 0 });
+  const apps = useQuery({ queryKey: appsKey, queryFn: ({ signal }) => load<AppDefinition>(`${BASE}/apps`, signal, "apps"), retry: false, gcTime: 0 });
+  const conversations = useQuery({ queryKey: conversationsKey, queryFn: ({ signal }) => load<ActiveConversation>(`${BASE}/conversations`, signal, "conversations"), retry: false, gcTime: 0 });
   async function write(method: string, path: string, action: string, text: string, body: unknown): Promise<unknown> {
     const proof = await confirmPersonHeaders(text, action, { method, path, body });
     const init: RequestInit = { ...requestBase, method, headers: { "content-type": "application/json", ...proof } };
@@ -107,7 +108,7 @@ function ExternalAppsEditor(): React.JSX.Element {
     try {
       definition = JSON.parse(importText) as unknown;
     } catch (error) {
-      console.warn(error);
+      console.warn((error as Error).name);
       setNotice("App definition JSON is not valid JSON");
       return;
     }
@@ -124,12 +125,10 @@ function ExternalAppsEditor(): React.JSX.Element {
     const label = mintLabel.trim();
     if (appId === undefined || label === "") return;
     void run(async () => {
-      const created = await write("POST", `${BASE}/apps/${appId}/keys`, MINT_APP_KEY, `Confirm minting a key for ${appId}.`, { label }) as { key?: unknown };
-      if (typeof created.key !== "string" || !created.key.startsWith(APP_KEY_PREFIX) || created.key.length <= APP_KEY_PREFIX.length) throw new Error("The server returned a key in an unexpected format, so nothing was shown. Mint again after checking the server.");
-      setMinted({ key: created.key, appId, label }); setCopyNote(undefined);
-      setMintLabel("");
-      setMintFor(undefined);
-      await refresh(keysKey(appId));
+      const created = await write("POST", `${BASE}/apps/${appId}/keys`, MINT_APP_KEY, `Confirm minting a key for ${appId}.`, { label }) as { key?: unknown } | null;
+      const mintedKey = created?.key; await refresh(keysKey(appId));
+      if (typeof mintedKey !== "string" || !mintedKey.startsWith(APP_KEY_PREFIX) || mintedKey.length <= APP_KEY_PREFIX.length) throw new Error("The server returned a key in an unexpected format, so nothing was shown. Mint again after checking the server.");
+      setMinted({ key: mintedKey, appId, label }); setCopyNote(undefined); setMintLabel(""); setMintFor(undefined);
     }, "Key minted");
   }
   async function copyMintedKey(): Promise<void> { if (minted === undefined) return;
@@ -138,26 +137,25 @@ function ExternalAppsEditor(): React.JSX.Element {
     event.preventDefault();
     const appId = purgeAppId.trim();
     if (appId === "") return;
-    if (confirming !== "purge") { setConfirming("purge"); setNotice(undefined); return; }
     const userId = purgeUserId.trim();
+    if (confirming !== `purge:${appId}:${userId}`) { setConfirming(`purge:${appId}:${userId}`); setNotice(undefined); return; }
     const body = userId === "" ? { appId } : { appId, appUserId: userId };
     void run(async () => {
-      const result = await write("POST", `${BASE}/conversations/purge`, PURGE_APP_CONVERSATIONS, `Confirm purging conversations for ${appId}.`, body) as { deleted?: unknown };
+      const result = await write("POST", `${BASE}/conversations/purge`, PURGE_APP_CONVERSATIONS, `Confirm purging conversations for ${appId} ${userId === "" ? "for ALL users" : `for user ${userId} only`}.`, body) as { deleted?: unknown } | null;
       setConfirming(undefined);
       await refresh(conversationsKey);
       return result;
-    }, (result) => `Purged ${typeof (result as { deleted?: unknown }).deleted === "number" ? (result as { deleted: number }).deleted : 0} conversations. Worker transcript cleanup is queued and finishes in the background.`);
+    }, (result) => `Purged ${typeof (result as { deleted?: unknown } | null)?.deleted === "number" ? (result as { deleted: number }).deleted : 0} conversations. Worker transcript cleanup is queued and finishes in the background.`);
   }
-  const sectionRows = sections.data?.sections ?? []; const appRows = apps.data?.apps ?? [];
-  const conversationRows = conversations.data?.conversations ?? [];
+  const sectionRows = sections.isError ? [] : sections.data ?? []; const appRows = apps.isError ? [] : apps.data ?? []; const conversationRows = conversations.isError ? [] : conversations.data ?? [];
   const deleteSection = (section: CorpusSection) => void run(async () => {
-    await write("DELETE", `${BASE}/sections/${section.sectionId}`, CHANGE_APP_SECTION, `Confirm deleting corpus section ${section.sectionId}.`, null);
+    await write("DELETE", `${BASE}/sections/${section.sectionId}`, CHANGE_APP_SECTION, `Confirm deleting corpus section ${section.sectionId}. This also purges conversations in this section.`, null);
     setConfirming(undefined);
     await refresh(sectionsKey, conversationsKey);
   }, "Section deleted");
   const deleteApp = (definition: AppDefinition) => void run(async () => {
-    await write("DELETE", `${BASE}/apps/${definition.appId}`, CHANGE_APP_DEFINITION, `Confirm deleting app ${definition.appId}.`, null);
-    setConfirming(undefined);
+    await write("DELETE", `${BASE}/apps/${definition.appId}`, CHANGE_APP_DEFINITION, `Confirm deleting app ${definition.appId}. This revokes its keys and purges its conversations.`, null);
+    setConfirming(undefined); if (mintFor === definition.appId) setMintFor(undefined);
     await refresh(appsKey, keysKey(definition.appId), conversationsKey);
   }, "App definition deleted");
   const stopConversation = (conversation: ActiveConversation) => void run(async () => {
@@ -181,7 +179,7 @@ function ExternalAppsEditor(): React.JSX.Element {
               <p className="m-0 text-step--1 text-ink-2">Included paths: {section.includedPaths.join(", ") || "none"}</p>
               <p className="m-0 text-step--1 text-ink-2">Excluded: {section.excludedPrefixes.join(", ") || "none"}</p>
               <div className="flex flex-wrap gap-2">
-                {confirming === `section:${section.sectionId}` ? (<><Button type="button" variant="outline" disabled={pending} aria-label={`Confirm delete section ${section.sectionId}`} onClick={() => deleteSection(section)}>Confirm deletion</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></>) : (<>
+                {confirming === `section:${section.sectionId}` ? (<><p className="m-0 text-step--1 text-caution">Deleting this section also purges conversations in this section. This cannot be undone.</p><Button type="button" variant="outline" disabled={pending} aria-label={`Confirm delete section ${section.sectionId}`} onClick={() => deleteSection(section)}>Confirm deletion</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></>) : (<>
                   <Button type="button" variant="outline" disabled={pending} aria-label={`Edit section ${section.sectionId}`} onClick={() => setDraft({ sectionId: section.sectionId, name: section.name, allowedPrefixes: section.allowedPrefixes.join(", "), includedPaths: section.includedPaths.join(", "), excludedPrefixes: section.excludedPrefixes.join(", ") })}>Edit</Button><Button type="button" variant="outline" disabled={pending} aria-label={`Delete section ${section.sectionId}`} onClick={() => setConfirming(`section:${section.sectionId}`)}>Delete</Button>
                 </>)}
               </div>
@@ -214,13 +212,13 @@ function ExternalAppsEditor(): React.JSX.Element {
               <p className="m-0 text-step--1 text-ink-2">Corpus grants: {definition.corpusGrants.map((grant) => grant.sectionId).join(", ") || "none"}</p>
               <p className="m-0 text-step--1 text-ink-2">Tools: {definition.tools.length}</p>
               <div className="flex flex-wrap gap-2">
-                {confirming === `app:${definition.appId}` ? (<><Button type="button" variant="outline" disabled={pending} aria-label={`Confirm delete app ${definition.appId}`} onClick={() => deleteApp(definition)}>Confirm deletion</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></>) : (<>
+                {confirming === `app:${definition.appId}` ? (<><p className="m-0 text-step--1 text-caution">Deleting this app revokes its keys and purges its conversations. This cannot be undone.</p><Button type="button" variant="outline" disabled={pending} aria-label={`Confirm delete app ${definition.appId}`} onClick={() => deleteApp(definition)}>Confirm deletion</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></>) : (<>
                   <Button type="button" variant="outline" disabled={pending || minted !== undefined} aria-label={`Mint key for ${definition.appId}`} onClick={() => { setMintFor(definition.appId); setMintLabel(""); }}>Mint key</Button><Button type="button" variant="outline" disabled={pending} aria-label={`Delete app ${definition.appId}`} onClick={() => setConfirming(`app:${definition.appId}`)}>Delete</Button>
                 </>)}
               </div>
               <AppKeys appId={definition.appId} disabled={pending} onRevoke={(key) => void run(async () => {
-                await write("DELETE", `${BASE}/apps/${definition.appId}/keys/${key.keyId}`, REVOKE_APP_KEY, `Confirm revoking key ${key.label}.`, null);
-                await refresh(keysKey(definition.appId));
+                await write("DELETE", `${BASE}/apps/${definition.appId}/keys/${key.keyId}`, REVOKE_APP_KEY, `Confirm revoking key ${key.label}. This stops active conversations for ${definition.appId}.`, null);
+                await refresh(keysKey(definition.appId), conversationsKey);
               }, "Key revoked")} />
             </li>
           ))}
@@ -263,12 +261,12 @@ function ExternalAppsEditor(): React.JSX.Element {
         </ul>
         <form onSubmit={purgeConversations} className="grid gap-3 border-t border-border pt-4" aria-label="Purge conversations">
           <label className="grid gap-1 text-step--1">App ID
-            <input className={inputClass} value={purgeAppId} required spellCheck={false} onChange={(event) => setPurgeAppId(event.target.value)} />
+            <input className={inputClass} value={purgeAppId} required spellCheck={false} onChange={(event) => { setPurgeAppId(event.target.value); setConfirming(undefined); }} />
           </label>
           <label className="grid gap-1 text-step--1">App user ID (optional)
-            <input className={inputClass} value={purgeUserId} spellCheck={false} onChange={(event) => setPurgeUserId(event.target.value)} />
+            <input className={inputClass} value={purgeUserId} spellCheck={false} onChange={(event) => { setPurgeUserId(event.target.value); setConfirming(undefined); }} />
           </label>
-          {confirming === "purge" ? (<div className="grid gap-2"><p className="m-0 text-step--1 text-caution">{purgeUserId.trim() === "" ? `This purges conversations for ALL users of ${purgeAppId.trim()}. This cannot be undone.` : `This purges only conversations for user ${purgeUserId.trim()} of ${purgeAppId.trim()}. This cannot be undone.`}</p><div className="flex flex-wrap gap-2"><Button type="submit" variant="outline" disabled={pending}>Confirm purge</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></div></div>) : <Button type="submit" variant="outline" className="justify-self-start" disabled={pending}>Purge conversations</Button>}
+          {confirming?.startsWith("purge:") ? (<div className="grid gap-2"><p className="m-0 text-step--1 text-caution">{purgeUserId.trim() === "" ? `This purges conversations for ALL users of ${purgeAppId.trim()}. This cannot be undone.` : `This purges only conversations for user ${purgeUserId.trim()} of ${purgeAppId.trim()}. This cannot be undone.`}</p><div className="flex flex-wrap gap-2"><Button type="submit" variant="outline" disabled={pending}>Confirm purge</Button><Button type="button" variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>Cancel</Button></div></div>) : <Button type="submit" variant="outline" className="justify-self-start" disabled={pending}>Purge conversations</Button>}
         </form>
       </section>
       {notice === undefined ? null : <p className="m-0 text-step--1 text-ink-2" role="status">{notice}</p>}
@@ -294,10 +292,10 @@ function LoadError({ text, query }: Readonly<{ text: string; query: LoadState }>
 function AppKeys({ appId, disabled, onRevoke }: Readonly<{ appId: string; disabled: boolean; onRevoke: (key: AppKeyRow) => void }>): React.JSX.Element {
   const [confirmingKey, setConfirmingKey] = useState<string>();
   const keys = useQuery({ queryKey: keysKey(appId), retry: false, gcTime: 0,
-    queryFn: async ({ signal }) => (await readJson(await fetch(`${BASE}/apps/${appId}/keys`, { ...requestBase, signal }))) as { keys: AppKeyRow[] } });
-  const rows = keys.data?.keys ?? [];
+    queryFn: async ({ signal }) => { const body = await readJson(await fetch(`${BASE}/apps/${appId}/keys`, { ...requestBase, signal })) as Record<string, unknown> | null; const found = body?.keys; if (!Array.isArray(found)) throw new Error("The server returned an unexpected list format"); return found as AppKeyRow[]; } });
+  const rows = keys.isError ? [] : keys.data ?? [];
   return (
-    <div className="grid gap-2" aria-label={`Keys for ${appId}`}>
+    <div className="grid gap-2" role="group" aria-label={`Keys for ${appId}`}>
       <p className="m-0 text-step--1 font-medium">Scoped API keys</p>
       <LoadError text="Could not load app keys" query={keys} />
       {rows.length === 0 && keys.isSuccess ? <p className="m-0 text-step--1 text-ink-2">No keys</p> : null}
@@ -309,7 +307,7 @@ function AppKeys({ appId, disabled, onRevoke }: Readonly<{ appId: string; disabl
             <p className="m-0 text-step--1 text-ink-2">Created {formatEastern(key.createdAt)}</p>
             {key.revokedAt === null ? null : <p className="m-0 text-step--1 text-ink-2">Revoked {formatEastern(key.revokedAt)}</p>}
             {key.expiresAt === null ? null : <p className="m-0 text-step--1 text-ink-2">Expires {formatEastern(key.expiresAt)}</p>}
-            {key.revokedAt === null ? (confirmingKey === key.keyId ? <div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={disabled} aria-label={`Confirm revoke key ${key.label}`} onClick={() => { setConfirmingKey(undefined); onRevoke(key); }}>Confirm revocation</Button><Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmingKey(undefined)}>Cancel</Button></div> : <Button type="button" variant="outline" className="justify-self-start" disabled={disabled} aria-label={`Revoke key ${key.label}`} onClick={() => setConfirmingKey(key.keyId)}>Revoke</Button>) : null}
+            {key.revokedAt === null ? (confirmingKey === key.keyId ? <div className="grid gap-2"><p className="m-0 text-step--1 text-caution">Revoking this key stops active conversations for {appId}.</p><div className="flex flex-wrap gap-2"><Button type="button" variant="outline" disabled={disabled} aria-label={`Confirm revoke key ${key.label} ${key.keyId}`} onClick={() => { setConfirmingKey(undefined); onRevoke(key); }}>Confirm revocation</Button><Button type="button" variant="outline" disabled={disabled} onClick={() => setConfirmingKey(undefined)}>Cancel</Button></div></div> : <Button type="button" variant="outline" className="justify-self-start" disabled={disabled} aria-label={`Revoke key ${key.label} ${key.keyId}`} onClick={() => setConfirmingKey(key.keyId)}>Revoke</Button>) : null}
           </li>
         ))}
       </ul>
