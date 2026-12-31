@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -47,7 +47,12 @@ void test("app state keeps ownership, event counters, and pending purges across 
   assert.throws(() => store.recordIdempotency(owner, "turn", "escaped", requestHash, repeat, [workerSecret]), /contains a secret/u);
   const keyShape = ["hwapp", "v1", "abc"].join("_");
   assert.throws(() => store.appendEvent(owner, JSON.stringify(keyShape), at), /event contains a secret/u);
-  assert.equal(store.appendEvent(owner, "{}", at), 1);
+  const shadowed = `{"value":${JSON.stringify(workerSecret)},"value":"ok"}`, clean = '{"value":"ok"}';
+  assert.equal(store.appendEvent(owner, shadowed, at, [workerSecret]), 1);
+  assert.equal((store.readEvents(owner, 0) as { events: { eventJson: string }[] }).events[0]?.eventJson, clean);
+  assert.equal(store.recordIdempotency(owner, "turn", "shadowed", requestHash, () => shadowed, [workerSecret])?.responseJson, clean);
+  assert.equal(store.recordIdempotency(owner, "turn", "shadowed", requestHash, repeat, [workerSecret])?.responseJson, clean);
+  assert.throws(() => store.appendEvent(owner, `{"value":"${keyShape}","value":"ok"}`, at), /event contains a secret/u);
   assert.equal(store.sweepEvents(later), 1);
   assert.deepEqual(store.countTurn(appId, 1, new Date(at)), { kind: "counted" });
   store.close();
@@ -66,6 +71,15 @@ void test("app state keeps ownership, event counters, and pending purges across 
   assert.equal(store.completePurge("other", "worker", "chat", later), false);
   assert.equal(store.completePurge(appId, "worker", "chat", later), true);
   assert.deepEqual(store.pendingPurges("worker"), []);
+  const recreated = { ...definition, appId: "recreated" };
+  assert.equal(store.countTurn(recreated.appId, 1, new Date(at)).kind, "limit");
+  assert.equal(store.addDefinition(recreated), true);
+  assert.equal(store.deleteApp(recreated.appId, later), true);
+  assert.equal(store.getDefinition(recreated.appId), null);
+  assert.equal(store.countTurn(recreated.appId, 1, new Date(at)).kind, "limit");
+  assert.equal(store.addDefinition(recreated), false);
+  assert.equal(store.addDefinition({ ...recreated, definitionVersion: 2 }), true);
+  assert.equal(store.addDefinition({ ...recreated, definitionVersion: 3 }, false, 1), false);
   const probe = new DatabaseSync(path);
   try {
     assert.equal(probe.prepare("SELECT count(*) AS count FROM idempotency_keys").get()?.count, 0);
@@ -84,5 +98,6 @@ void test("app state keeps ownership, event counters, and pending purges across 
   if (process.platform !== "win32") {
     await chmod(directory, 0o755);
     await assert.rejects(openAppSurfaceStore(join(directory, "shared")), /directory must be private/u);
+    assert.deepEqual(await readdir(directory), ["private"]);
   }
 }));
