@@ -128,7 +128,7 @@ A red quick check is named in `ci-result`, with the note that no test job starte
 | `route` | A PR is ready, main runs CI, or a bundle is pushed | The PR is a draft |
 | `quick-tests` | A ready PR uses quick CI | Full PR CI or a bundle |
 | `build-test-cli` | `@cairn/cli` is selected. It runs as two legs on separate runners: the `test` leg, in two shards on two runners, runs the CLI tests and checks their coverage reports, and the `typecheck` leg typechecks `@cairn/cli` | It is not selected |
-| `build-test-sidecar` | `@cairn/sidecar` is selected | It is not selected |
+| `build-test-sidecar` | `@cairn/sidecar` is selected. Its tests run in two shards on separate runners, and a separate leg typechecks `@cairn/sidecar` | It is not selected |
 | `build-test-rest` | Any package is selected. It runs as two legs on separate runners, each of which builds the whole workspace. The `test` leg, in two shards on two runners, runs package tests for selected packages other than `cli`, `sidecar`, `web` and `journeys`, and checks their coverage reports. The `typecheck` leg typechecks every package in this job's selection (`cli` and `sidecar` are typechecked by their own jobs), checks that generated contract files have not drifted, checks the static web build, and runs the web boundary red proofs | Nothing is selected (docs-only, or only `scripts/lane-allowlist.json` changed) |
 | `web-tests` | `@cairn/web` is selected (so any change to `apps/web`, or to a package it depends on, such as `contract`), or any path starts with `packages/journeys/`. It runs in four shards on four runners | Neither is true |
 | `storybook` | Every ready PR; it builds Storybook's module graph and runs only the story tests that the changed files reach. Stylesheets, assets, config and package files run every story test | `STORYBOOK_CI` is `off` |
@@ -213,7 +213,7 @@ The private repository `trig-point/cairn-install-ops` runs the replica installs:
 
 ## What each package tests
 
-Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. In `build-test-sidecar` a package's `typecheck` runs in the same step as its tests; `build-test-cli` and `build-test-rest` run it in its own leg; the macOS jobs run it as their own step first. The Windows PR job and the Windows nightly have no typecheck.
+Package tests run through `scripts/run-package-tests.mts` (node:test with a per-test timeout and a process guard) unless noted. `build-test-cli`, `build-test-sidecar` and `build-test-rest` run typechecks in their own legs; the macOS jobs run it as their own step first. The Windows PR job and the Windows nightly have no typecheck.
 
 On Windows the process guard counts the `powershell.exe` processes each test file starts. A file may start one. In `scripts/`, `apps/web` and `packages/journeys`, which no Windows CI job runs as a suite, only files with an entry are judged. Share one PowerShell session between cases; a file that needs more has an entry with its exact count and a reason in `scripts/powershell-start-allowances.json`. More starts than allowed fails the file and lists each start with its time, test case and callers, and fewer prints a line asking you to lower or remove the entry. It does not see starts made by a child Node process or any other child, by a shell command string that names PowerShell, or by an eval-string worker, it does not count a synchronous start that ran out of its own time limit, and it does not run in Vitest or Playwright.
 
