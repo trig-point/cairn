@@ -13,10 +13,10 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, copyFileSync, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statfsSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { get } from "node:http";
-import { dirname, join, win32 } from "node:path";
+import { dirname, isAbsolute, join, sep, win32 } from "node:path";
 import { backup as sqliteBackup, DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { RUN_JOB_TYPE } from "./windows-run-job-type.mts";
 import {
   isRunJournal, JOURNAL_REPLACE_DELAYS_MS, programRunProgress, readRunJournal, RUN_JOURNAL_FILENAME, saveRunJournal, showJournalAlive, writeRunJournalAtomically,
@@ -1398,7 +1398,7 @@ function requireInstallResult(install: ChildResult, receipt: Record<string, unkn
   }
 }
 
-const cairnEnv = (paths: Paths): NodeJS.ProcessEnv => ({ ...process.env, XDG_CONFIG_HOME: win32.join(paths.profile, ".config") });
+const cairnEnv = (paths: Pick<Paths, "profile">, pathApi: Pick<typeof win32, "join"> = win32): NodeJS.ProcessEnv => ({ ...process.env, XDG_CONFIG_HOME: pathApi.join(paths.profile, ".config") });
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /** Every Cairn task but cairn.herdr, on both tracks: the backup needs the sidecar stopped, and Herdr's panes must live. */
@@ -2111,16 +2111,23 @@ function canaryCleanupProblem(after: HerdrRead, replies: CanaryReply[]): CanaryF
 }
 
 type RehearsalSource = { entry: { name: string }; live: string; saved: string };
-type RehearsalStoreReader = (configPath: string) => Promise<RehearsalSource[]>;
 const BUNDLE_SIDECAR = ["packages", "sidecar", "dist"] as const;
-const BACKUP_PAGES_PER_STEP = 64;
+const REHEARSAL_PREFIX = "rehearsal-";
+const removeRehearsal = (path: string): void => rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 
-async function readRehearsalStores(release: string, configPath: string): Promise<RehearsalSource[]> {
-  if (!existsSync(join(release, ...BUNDLE_SIDECAR, "rehearsal.js"))) throw new Refused("target does not support rehearsal");
-  const moduleUrl = pathToFileURL(join(release, "packages", "cli", "dist", "host-state-command.js"));
-  const { rehearsalStores } = await import(moduleUrl.href) as { rehearsalStores?: RehearsalStoreReader };
-  if (rehearsalStores === undefined) throw new Refused("target cannot list rehearsal stores");
-  return rehearsalStores(configPath);
+function sweepRehearsals({ owned }: Paths): void {
+  for (const entry of readdirSync(owned, { withFileTypes: true }))
+    if (entry.isDirectory() && entry.name.startsWith(REHEARSAL_PREFIX)) removeRehearsal(join(owned, entry.name));
+}
+
+export async function readRehearsalStores(release: string, configPath: string, paths: Pick<Paths, "profile">, timeout: number): Promise<RehearsalSource[]> {
+  const args = [join(release, "packages", "cli", "dist", "bin.js"), "host-state", "rehearsal-stores", configPath];
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, args, { cwd: release, env: cairnEnv(paths, { join }), timeout, killSignal: "SIGKILL", windowsHide: true }, (error, stdout) => {
+      if (error) reject(new Refused("target could not list rehearsal stores", { cause: error }));
+      else try { resolve(JSON.parse(stdout) as RehearsalSource[]); } catch (cause) { reject(new Refused("invalid rehearsal store list", { cause })); }
+    });
+  });
 }
 
 function sourceBytes(path: string): number {
@@ -2131,7 +2138,7 @@ function sourceBytes(path: string): number {
 }
 
 function rehearsalBudget(left: Run["left"]): number {
-  const milliseconds = Math.floor(left(RUN_DEADLINE_MS));
+  const milliseconds = Math.floor(left(RUN_DEADLINE_MS) - (SWITCH_MS + CANARY_ROLLBACK_RESERVE_MS));
   if (milliseconds <= 0) throw new Refused("rehearsal deadline exceeded");
   return milliseconds;
 }
@@ -2139,20 +2146,16 @@ function rehearsalBudget(left: Run["left"]): number {
 function rehearsalHttp(port: number, path: string, signal: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     get({ host: "127.0.0.1", port, path, signal, agent: false }, response => {
-      response.on("error", reject);
-      if (response.statusCode !== 200) {
-        response.resume();
-        reject(new Refused(`rehearsal ${path} returned HTTP ${String(response.statusCode)}`));
-        return;
-      }
-      let body = "";
-      response.setEncoding("utf8");
+      response.on("error", reject).setEncoding("utf8");
+      let stamp = "";
       response.on("data", (chunk: string) => {
         if (path === "/") return;
-        body += chunk;
-        if (body.length > 128) response.destroy(new Refused("rehearsal SHA response is too large"));
+        stamp += chunk;
+        if (stamp.length > 128) response.destroy(new Refused("rehearsal SHA response is too large"));
+      }).on("end", () => {
+        if (response.statusCode === 200) resolve(stamp.trim());
+        else reject(new Refused(`rehearsal ${path} returned HTTP ${String(response.statusCode)}`));
       });
-      response.on("end", () => resolve(body.trim()));
     }).on("error", reject);
   });
 }
@@ -2162,7 +2165,9 @@ export async function probeRehearsal(release: string, scratch: string, sha: stri
   timeout = AbortSignal.timeout(milliseconds)): Promise<void> {
   timeout.throwIfAborted();
   const child = spawn(process.execPath, [join(release, ...BUNDLE_SIDECAR, "bin.js"), "--rehearsal", String(milliseconds)], {
-    cwd: release, env: { PATH: dirname(process.execPath), HOME: scratch, USERPROFILE: scratch, CAIRN_REHEARSAL_ROOT: scratch },
+    cwd: release,
+    env: { PATH: dirname(process.execPath), HOME: scratch, USERPROFILE: scratch, TEMP: scratch, TMP: scratch, CAIRN_REHEARSAL_ROOT: scratch,
+      ...(process.platform === "win32" ? { SystemRoot: process.env.SystemRoot || process.env.SYSTEMROOT } : {}) },
     stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   });
   const ready = Promise.withResolvers<number>();
@@ -2181,9 +2186,8 @@ export async function probeRehearsal(release: string, scratch: string, sha: stri
     if (port <= 65_535) ready.resolve(port);
     else ready.reject(new Refused("invalid rehearsal port"));
   });
-  const expired = new Promise<never>((_, reject) => {
-    timeout.addEventListener("abort", () => reject(new Refused("rehearsal deadline exceeded")), { once: true });
-  });
+  const expired = new Promise<never>((_, reject) => timeout.addEventListener("abort",
+    () => reject(new Refused("rehearsal deadline exceeded")), { once: true }));
   const probe = async () => {
     const port = await ready.promise;
     timeout.throwIfAborted();
@@ -2201,48 +2205,53 @@ export async function probeRehearsal(release: string, scratch: string, sha: stri
 }
 
 /** Uses the separately installed runner's SQLite with the release's catalog and path resolution. */
-export async function rehearseRelease(run: { go: { target: { sha: string } }; paths: Pick<Paths, "owned">; left: Run["left"] },
+export async function rehearseRelease(run: { go: { target: { sha: string } }; paths: Pick<Paths, "owned" | "profile">; left: Run["left"] },
   checked: Pick<Checked, "configPath">, release: string,
-  io = { stores: readRehearsalStores, freeBytes: (path: string) => {
-    const disk = statfsSync(path);
-    return disk.bavail * disk.bsize;
-  }, probe: probeRehearsal }): Promise<void> {
-  let scratch: string | undefined;
+  { stores: readStores = readRehearsalStores, freeBytes = (path) => { const disk = statfsSync(path); return disk.bavail * disk.bsize; },
+    probe = probeRehearsal, remove = removeRehearsal }: { stores?: typeof readRehearsalStores; freeBytes?: (path: string) => number;
+      probe?: typeof probeRehearsal; remove?: typeof removeRehearsal } = {}): Promise<void> {
+  let scratch: string | undefined, refusal: Refused | undefined;
   try {
-    rehearsalBudget(run.left);
-    const stores = await io.stores(release, checked.configPath);
-    for (const required of ["tracked-work", "operator-asks"]) {
-      if (!stores.some(store => store.entry.name === required)) throw new Refused(`missing rehearsal store ${required}`);
+    const stores = await readStores(release, checked.configPath, run.paths, rehearsalBudget(run.left));
+    if (!Array.isArray(stores)) throw new Refused("invalid rehearsal store list");
+    const savedPaths = new Set<string>();
+    for (const { entry, live, saved } of stores) {
+      const [name, file, ...extra] = saved.split(sep), key = saved.toLowerCase();
+      if (name !== entry?.name || name === undefined || !/^[a-z][a-z0-9-]+$/u.test(name) || extra.length > 0 || savedPaths.has(key)
+        || (file !== undefined && (!(name === "start-attempts" || name === "lane-copies") || !file.startsWith(name + "-") || !/^[\w.%~-]+\.sqlite$/u.test(file)))
+        || !isAbsolute(live) || (process.platform === "win32" && !/^[a-z]:[\\/][^:]+$/iu.test(live))) throw new Refused("invalid rehearsal store path");
+      savedPaths.add(key);
     }
+    for (const required of ["tracked-work", "operator-asks"])
+      if (!savedPaths.has(required)) throw new Refused(`missing rehearsal store ${required}`);
     const room = (mustFit: number) => {
-      if (io.freeBytes(run.paths.owned) < DISK_MARGIN_BYTES + mustFit) throw new Refused("not enough free disk for rehearsal");
+      if (!(freeBytes(run.paths.owned) >= DISK_MARGIN_BYTES + mustFit)) throw new Refused("not enough free disk for rehearsal");
     };
-    const sizes = stores.map(({ live }) => ["", "-wal", "-shm", "-journal"]
-      .reduce((bytes, suffix) => bytes + sourceBytes(live + suffix), 0));
-    const reserved = sizes.reduce((total, size) => total + size, 0);
+    const reserved = stores.reduce((total, { live }) => total + sourceBytes(live) + ["-wal", "-shm", "-journal"]
+      .reduce((bytes, suffix) => bytes + sourceBytes(live + suffix), 0), 0);
     room(reserved * 3);
-    scratch = mkdtempSync(join(run.paths.owned, "rehearsal-"));
-    for (const [index, { entry, live, saved }] of stores.entries()) {
+    scratch = mkdtempSync(join(run.paths.owned, REHEARSAL_PREFIX));
+    for (const { entry, live, saved } of stores) {
       const check = () => { rehearsalBudget(run.left); room(reserved * 2); };
       check();
       const dest = join(scratch, "stores", saved);
       mkdirSync(dirname(dest), { recursive: true, mode: 0o700 });
       const database = new DatabaseSync(live, { readOnly: true, timeout: Math.min(1_000, rehearsalBudget(run.left)) });
       try {
-        await sqliteBackup(database, dest, { rate: BACKUP_PAGES_PER_STEP, progress: check });
+        await sqliteBackup(database, dest, { rate: 64, progress: check });
         check();
-        if (statSync(dest).size > (sizes[index] ?? 0)) throw new Refused("store grew beyond its rehearsal budget");
       } catch (error) {
         throw new Refused(`${entry.name} snapshot failed: ${message(error)}`, { cause: error });
       } finally { database.close(); }
     }
-    await io.probe(release, scratch, run.go.target.sha, rehearsalBudget(run.left));
+    await probe(release, scratch, run.go.target.sha, rehearsalBudget(run.left));
     rehearsalBudget(run.left);
-  } catch (error) {
-    throw new Refused(`pre-stop rehearsal: ${message(error)}`, { cause: error });
-  } finally {
-    if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
+  } catch (error) { refusal = new Refused(`pre-stop rehearsal: ${message(error)}`, { cause: error }); }
+  finally {
+    try { if (scratch !== undefined) remove(scratch); }
+    catch (error) { refusal = new Refused(`${refusal === undefined ? "" : refusal.message + "; "}rehearsal cleanup failed: ${message(error)}`, { cause: new AggregateError([refusal, error]) }); }
   }
+  if (refusal !== undefined) throw refusal;
 }
 
 /** The Windows-bound steps of a run, replaceable so the receipt and cleanup logic can run off Windows. */
@@ -2864,6 +2873,7 @@ async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: nu
     try {
       const go = parseGo(bytes, started);
       await reconcileOpenJournals(paths, digest, receipt, io);
+      sweepRehearsals(paths);
       if (locked) await setRecoveryTask(true, io);
       return { go, journal: await openUpdateJournal(paths, digest, started, go, receipt, heartbeatMs) };
     } catch (error) { return { error }; }
@@ -3321,6 +3331,7 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     const action = interruptedUpdateAction({ ended: false, word: word?.word, childAlive, usable: validIntent, switched, stopped });
     if (action === "wait") return undefined;
     if (action === "fail") throw new Error("The update journal or switch intent cannot be verified");
+    try { sweepRehearsals(paths); } catch (error) { receipt.rehearsalCleanupProblem = message(error); }
     if (action === "refuse") return { outcome: "REFUSED", reason: "The update broke off before it stopped Cairn" };
     const configPath = win32.join(paths.profile, ".config", "cairn", "config.json");
     const stopList = readJson(stoppedFile(paths, digest));

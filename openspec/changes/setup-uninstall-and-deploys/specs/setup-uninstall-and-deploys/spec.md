@@ -16,42 +16,32 @@ An install or upgrade that restarts Herdr SHALL wait until Herdr has rebuilt its
 
 ### Requirement: A host update rehearses before stopping and stays closed until checked
 
-The update runner SHALL rehearse the target release against online backups of approved non-secret SQLite stores before it stops a host task. After switching, it SHALL hold the new host closed until it records a decision to open or go back.
+The runner SHALL rehearse real updates against private online backups of approved SQLite stores before stopping a host task. Dry runs skip rehearsal. After switching, the host SHALL stay on hold until the runner records a decision.
 
 #### Scenario: The rehearsal passes
 
-- **WHEN** the target release is unpacked for a run on either update track
-- **THEN** the runner uses its remaining time and free disk budget to copy the approved stores into a private scratch folder using SQLite's online backup
-- **AND** the target opens the copies on loopback, runs its rehearsal migrations, and serves the page and the target's build stamp without starting host services or using live credentials
-- **AND** the runner checks both replies and removes the rehearsal process and copies before stopping any host task
+- **WHEN** the runner unpacks the target for a real update on either track
+- **THEN** it uses its disk and time budgets to copy the stores online, runs the isolated sidecar against them, verifies the loopback page and build stamp, and clears the rehearsal before stopping any host task
 
-#### Scenario: The rehearsal cannot finish
+#### Scenario: The rehearsal fails
 
-- **WHEN** disk space is insufficient, an online backup or the target fails, time runs out, or the page or build stamp does not match the check
-- **THEN** the runner clears the rehearsal and records REFUSED before it stops a task or switches the release
-
-#### Scenario: The update is a dry run
-
-- **WHEN** the runner checks a target in dry mode
-- **THEN** it skips the online backups and rehearsal
+- **WHEN** disk space runs low, an online backup or the sidecar fails, time runs out, or the probe fails
+- **THEN** the runner cleans up and records REFUSED while the current host still serves
 
 #### Scenario: The switched host is on hold
 
 - **WHEN** the new host starts during an update
-- **THEN** only the update checks reach it and its background jobs wait
-- **AND** after the checks pass, the runner records the decision to open before full service and notifications resume
+- **THEN** only update checks reach it until the runner records the decision to open, which permits full service and notifications to resume
 
 #### Scenario: The update has to go back
 
 - **WHEN** the runner records a decision to go back
-- **THEN** it stops the candidate, applies the guarded host-state restore, and starts the old release
-- **AND** if it cannot safely restore the host, it keeps the candidate on hold for manual recovery
+- **THEN** it stops the candidate, applies the guarded restore, and starts the old release. If restoring is unsafe, it keeps the hold for manual recovery
 
 #### Scenario: The runner crashes after recording its decision
 
 - **WHEN** recovery finds a recorded decision
-- **THEN** it continues that decision without deciding again
-- **AND** if the decision was to open, recovery checks full health and finishes bringing up deferred services without rolling back
+- **THEN** it continues that decision. For an open decision, it checks full health and brings up deferred services
 
 ### Requirement: A failed host update is seen at once
 

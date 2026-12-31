@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { SOURCE_REVISION_FILE_NAME } from "@cairn/contract/config-values";
-import { probeRehearsal, rehearseRelease } from "../../../scripts/host-deploy-runner.mts";
+import { RUN_DEADLINE_MS, probeRehearsal, rehearseRelease } from "../../../scripts/host-deploy-runner.mts";
+import { TurnCheckpointStore } from "../src/feed/turn-checkpoint.ts";
 import { TEST_HANG_CEILING_MILLISECONDS } from "./helpers.mts";
 
 void test("built rehearsal migrates online copies with live home and host services isolated", { timeout: TEST_HANG_CEILING_MILLISECONDS }, async context => {
@@ -27,8 +28,10 @@ void test("built rehearsal migrates online copies with live home and host servic
     import net from "node:net";
     import sqlite from "node:sqlite";
     import { registerHooks, syncBuiltinESMExports } from "node:module";
-    const inherited = Object.keys(process.env).filter(name => name !== "__CF_USER_TEXT_ENCODING").sort();
-    assert.deepEqual(inherited, ["CAIRN_REHEARSAL_ROOT", "HOME", "PATH", "USERPROFILE"]);
+    const scratch = process.env.CAIRN_REHEARSAL_ROOT;
+    for (const name of ["HOME", "USERPROFILE", "TEMP", "TMP"]) assert.equal(process.env[name], scratch);
+    assert.deepEqual(Object.keys(process.env).filter(name => name.startsWith("CAIRN_")), ["CAIRN_REHEARSAL_ROOT"]);
+    for (const name of ["GH_TOKEN", "CAIRN_CONFIG", "CAIRN_REHEARSAL_SENTINEL"]) assert.equal(process.env[name], undefined);
     const deny = () => { throw Error("Unexpected host or outbound access"); };
     net.Socket.prototype.connect = deny;
     registerHooks({ resolve(specifier, context, next) {
@@ -58,13 +61,26 @@ void test("built rehearsal migrates online copies with live home and host servic
     writers.push(writer);
     writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE fixture (name TEXT); INSERT INTO fixture VALUES ('wal row')");
   }
-  const original = process.env.CAIRN_CONFIG;
-  process.env.CAIRN_CONFIG = sentinel;
-  context.after(() => { if (original === undefined) delete process.env.CAIRN_CONFIG; else process.env.CAIRN_CONFIG = original; });
+  for (const name of ["CAIRN_CONFIG", "CAIRN_REHEARSAL_SENTINEL", "GH_TOKEN"]) {
+    const original = process.env[name];
+    process.env[name] = sentinel;
+    context.after(() => { if (original === undefined) delete process.env[name]; else process.env[name] = original; });
+  }
+  const checkpoint = join(liveHome, "turn-completions"), turns = new TurnCheckpointStore({ path: checkpoint });
+  turns.load();
+  turns.close();
+  const invalid = new DatabaseSync(checkpoint);
+  invalid.exec("INSERT INTO machine (node_id, mode, last_seen_ms, generation) VALUES ('fixture', 'invalid', 0, 0)");
+  invalid.close();
+  stores.push({ entry: { name: "turn-completions" }, live: checkpoint, saved: "turn-completions" });
   const before = stores.map(({ live }) => readFileSync(live));
-  await rehearseRelease({ go: { target: { sha } }, paths: { owned }, left: () => TEST_HANG_CEILING_MILLISECONDS }, { configPath: sentinel }, release, {
+  await rehearseRelease({ go: { target: { sha } }, paths: { owned, profile: liveHome }, left: () => RUN_DEADLINE_MS }, { configPath: sentinel }, release, {
     stores: () => Promise.resolve(stores), freeBytes: () => Number.MAX_SAFE_INTEGER,
     probe: async (_release, scratch, expected, milliseconds) => {
+      const unknown = join(scratch, "stores", "unknown");
+      new DatabaseSync(unknown).close();
+      await assert.rejects(probeRehearsal(release, scratch, expected, milliseconds), /Unknown rehearsal store/u);
+      rmSync(unknown);
       await probeRehearsal(release, scratch, expected, milliseconds);
       const tracked = new DatabaseSync(join(scratch, "stores", "tracked-work"), { readOnly: true });
       const asks = new DatabaseSync(join(scratch, "stores", "operator-asks"), { readOnly: true });

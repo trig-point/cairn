@@ -2,6 +2,7 @@
 import { isolatedHome } from "../test-support/isolated-home.mts";
 import "../test-support/require-isolated-home.mts";
 import { assertWindowsUpdateChildRelay } from "./test-support/windows-update-child-relay.mts";
+import { rehearsesStore } from "../packages/sidecar/src/rehearsal.ts";
 import { rehearsalFixture } from "./test-support/rehearsal-child.mts";
 import assert from "node:assert/strict";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, watch, writeFileSync, lstatSync } from "node:fs";
@@ -9,10 +10,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { upgradeOwnsDefinitions, writeInstallRecord } from "../packages/cli/src/host-install-record.ts";
-import { rehearsalStores } from "../packages/cli/src/host-state-command.ts";
 import { installCommandResult } from "../packages/cli/src/install-command-result.ts";
 import { HERDR_WENT_BACK } from "../packages/cli/src/host-state.ts";
 import { buildHostInstallConfig, HOST_INSTALL_SERVICE_PREFIX } from "../packages/contract/src/install-config.ts";
@@ -28,12 +28,12 @@ import * as runner from "./host-deploy-runner.mts";
 import {
   agentLister, agentProblems, archiveProblems, consentProblem, deploy, rollBack, saveStores, herdrDrift, herdrIdentity, herdrReader, installRefusal, keepTail, unpack, windowsArguments, type ChildResult, type DeployIo, type PowerShell, type RunChild,
   EXIT_CODES, freshReleaseFolder, herdrFromLauncher, installRecordFile, placeRelease, releaseInUse, releasesFolder, rollbackRelease, trackPlan, hostProblems, MANAGED_HERDR_DIRECTORY, parseAgents, parseGo, PRODUCT_TASK_PREFIXES,
-  probeRehearsal, readLiveJudges, Refused, rehearseRelease, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
+  probeRehearsal, readLiveJudges, readRehearsalStores, Refused, rehearseRelease, reviewDatabase, runGo, sha256, TASK_NAME, verifiedArchive, writeOnce, type HerdrSnapshot, type HostFacts, type Paths, type Steps,
 } from "./host-deploy-runner.mts";
 
 import { programRunProgress, type RunJournal } from "./run-journal.mts";
 import { readTestTimeout } from "./run-package-tests.mts";
-import { UPDATE_NOTICE_FILE_NAME } from "../packages/contract/src/host-state-list.ts";
+import { HOST_STATE, UPDATE_NOTICE_FILE_NAME } from "../packages/contract/src/host-state-list.ts";
 const target = "1642a099d9e88e71de51f4706b321219d13b27b2";
 const rollback = "a226ca4ad0000000000000000000000000000000";
 const issued = Date.parse("2026-12-09T04:00:00.000Z");
@@ -669,26 +669,40 @@ function harness(context: Parameters<typeof scratch>[0], go: unknown, overrides:
 }
 
 void test("rehearsal refusals leave host tasks running and remove snapshots", async context => {
-  const cases = ["success", "herdr", "dry", "backup", "disk", "crash", "deadline", "stamp"] as const;
+  const cases = ["success", "herdr", "dry", "backup", "disk", "crash", "deadline", "stamp", "traversal", "duplicate", "reserve", "cleanup"] as const;
   for (const scenario of cases) {
     const { paths, steps } = harness(context, { ...goAt(scenario === "dry" ? "dry" : "run"), track: scenario === "herdr" ? "herdr" : "cairn" });
-    const live = join(paths.root, "live.sqlite");
+    const live = join(paths.root, "live.sqlite"), stale = join(paths.owned, "rehearsal-old");
+    if (scenario !== "dry") mkdirSync(stale);
     if (scenario === "backup") writeFileSync(live, "invalid SQLite");
     else {
       const database = new DatabaseSync(live);
-      database.exec("CREATE TABLE fixture (value TEXT)");
+      database.exec("PRAGMA journal_mode=WAL; CREATE TABLE fixture (value TEXT); INSERT INTO fixture VALUES (zeroblob(300000))");
       database.close();
     }
     const stores = ["tracked-work", "operator-asks"].map(name => ({ entry: { name }, live, saved: name }));
-    let elapsed = false, entered = false, probed = false, stopped = false;
+    if (scenario === "traversal") stores[0]!.saved = join("..", "..", "escape");
+    if (scenario === "duplicate") stores.push(stores[0]!);
+    let elapsed = scenario === "reserve", entered = false, probed = false, stopped = false, diskReads = 0;
     steps.rehearse = (run, configPath, release) => {
       entered = true;
-      return rehearseRelease({ ...run, left: ceiling => elapsed ? 0 : run.left(ceiling) }, { configPath }, release, {
-        stores: () => Promise.resolve(stores), freeBytes: () => scenario === "disk" ? 0 : Number.MAX_SAFE_INTEGER,
-        probe: (_release, scratch) => {
+      return rehearseRelease({ ...run, left: ceiling => elapsed ? runner.SWITCH_MS + runner.CANARY_ROLLBACK_RESERVE_MS : run.left(ceiling) }, { configPath }, release, {
+        stores: (_release, _configPath, home, timeout) => {
+          assert.equal(home.profile, paths.profile);
+          assert.ok(timeout <= runner.RUN_DEADLINE_MS - runner.SWITCH_MS - runner.CANARY_ROLLBACK_RESERVE_MS);
+          return Promise.resolve(stores);
+        },
+        freeBytes: () => {
+          if (scenario === "success" && ++diskReads === 3) {
+            const writer = new DatabaseSync(live);
+            try { writer.exec("INSERT INTO fixture VALUES (zeroblob(1000000))"); } finally { writer.close(); }
+          }
+          return scenario === "disk" ? 0 : Number.MAX_SAFE_INTEGER;
+        },
+        remove: path => { rmSync(path, { recursive: true }); if (scenario === "cleanup") throw new Error("cleanup blocked"); },
+        probe: () => {
           probed = true;
-          assert.deepEqual(readdirSync(join(scratch, "stores")).sort(), ["operator-asks", "tracked-work"]);
-          if (scenario === "crash") return Promise.reject(new Error("rehearsal child exited"));
+          if (scenario === "crash" || scenario === "cleanup") return Promise.reject(new Error("rehearsal child exited"));
           if (scenario === "stamp") return Promise.reject(new Refused("rehearsal served the wrong SHA"));
           elapsed = scenario === "deadline";
           return Promise.resolve();
@@ -696,15 +710,13 @@ void test("rehearsal refusals leave host tasks running and remove snapshots", as
       });
     };
     const save = steps.saveStores;
-    steps.saveStores = (...args) => {
-      stopped = true;
-      assert.equal(readdirSync(paths.owned).some(name => name.startsWith("rehearsal-")), false);
-      return save(...args);
-    };
+    steps.saveStores = (...args) => { stopped = true; assert.equal(existsSync(stale), false); return save(...args); };
     const ok = scenario === "success" || scenario === "herdr" || scenario === "dry";
     assert.equal(await runGo(paths, steps), ok ? 0 : EXIT_CODES.REFUSED, scenario);
+    assert.equal(existsSync(join(paths.owned, "escape")), false);
     assert.equal(entered, scenario !== "dry", scenario);
-    assert.equal(probed, !["dry", "backup", "disk"].includes(scenario), scenario);
+    assert.equal(probed, !["dry", "backup", "disk", "traversal", "duplicate", "reserve"].includes(scenario), scenario);
+    if (scenario === "cleanup") assert.match(receiptsIn(paths.receipts.run)[0]?.reason ?? "", /child exited.*cleanup failed/u);
     assert.equal(stopped, ok && scenario !== "dry", scenario);
     assert.equal(readdirSync(paths.owned).some(name => name.startsWith("rehearsal-")), false, scenario);
   }
@@ -720,7 +732,11 @@ void test("rehearsal store discovery leaves ask output and live config out of th
   for (const suffix of [".tracked-work", ".operator-asks", ".operator-ask-output", ".gateway-keys.json"]) {
     writeFileSync(statePath + suffix, "fixture");
   }
-  assert.deepEqual((await rehearsalStores(configPath)).map(store => store.saved), ["tracked-work", "operator-asks"]);
+  assert.deepEqual(HOST_STATE.filter(entry => rehearsesStore(entry.name)).map(entry => entry.name),
+    HOST_STATE.filter(entry => entry.kind === "sqlite" && !entry.keys && entry.name !== "ask-output").map(entry => entry.name));
+  const release = fileURLToPath(new URL("../", import.meta.url));
+  const child = await readRehearsalStores(release, configPath, { profile: root }, readTestTimeout(undefined, "hangCeilingMs"));
+  assert.deepEqual(child.map(store => store.saved), ["tracked-work", "operator-asks"]);
 });
 
 void test("the rehearsal probe rejects a crashing child, the wrong build, and a child that never reports ready",
