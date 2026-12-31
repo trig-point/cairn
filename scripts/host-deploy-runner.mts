@@ -2713,8 +2713,10 @@ async function claimRun(paths: Paths, bytes: Buffer, digest: string, started: nu
       const parsed = JSON.parse(saved) as { outcome?: unknown; reason?: unknown };
       const outcome: ReceiptOutcome = typeof parsed.outcome === "string" && Object.hasOwn(EXIT_CODES, parsed.outcome) ? parsed.outcome as ReceiptOutcome : "FAILED";
       writeOnce(receiptFile, JSON.stringify({ ...parsed, outcome }));
-      if (outcome !== "ROLLBACK-UNSAFE" && !existsSync(manualRecoveryPath(paths, digest))) await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], typeof parsed.reason === "string" ? parsed.reason : outcome, { ignoreMissing: true, replaceEnded: true, receipt: parsed }, { releasePaths: io.releasePaths });
-      if (outcome !== "ROLLBACK-UNSAFE") retireGoFile(paths, digest);
+      const fileIo = { releasePaths: io.releasePaths };
+      if (outcome === "ROLLBACK-UNSAFE" && isHeldRun(paths, digest, fileIo)) return { exit: EXIT_CODES[outcome] };
+      if (!existsSync(manualRecoveryPath(paths, digest))) await closeRunJournalUnlocked(paths, digest, OUTCOME_JOURNAL_ENDS[outcome], typeof parsed.reason === "string" ? parsed.reason : outcome, { ignoreMissing: true, replaceEnded: true, receipt: parsed }, fileIo);
+      retireGoFile(paths, digest);
       return { exit: EXIT_CODES[outcome] };
     }
     if (!writeOnce(join(paths.claims, digest), `${new Date(started).toISOString()}\n`)) return { exit: 3 };
@@ -2908,7 +2910,7 @@ export async function runGo(paths: Paths, steps: Steps = WINDOWS_STEPS, clock: C
       recoverRefusal = backup.recoverRefusal;
       const resumeWarning = await steps.deploy(run, checked, bin, releaseDir);
       const snapshot = before;
-      verifyHerdr = () => checkUpdatedHost(run, checked, bin, releaseDir, steps, snapshot, readHerdr, true);
+      verifyHerdr = async () => [await checkUpdatedHost(run, checked, bin, releaseDir, steps, snapshot, readHerdr, true), resumeWarning].filter(Boolean).join("; ") || undefined;
       const warning = await checkUpdatedHost(run, checked, bin, releaseDir, steps, before, readHerdr) ?? resumeWarning;
       settled = warning === undefined ? { outcome: "DONE" } : { outcome: "RESUME-UNCONFIRMED", reason: warning };
     } catch (error) {
@@ -3131,16 +3133,17 @@ function interruptedResult(word: UpdateDecision | undefined, saved: Record<strin
 }
 
 export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo = WINDOWS_IO, failure?: { cause: unknown }): Promise<number> {
-  const file = join(paths.receipts.run, `${digest}.json`);
+  const file = join(paths.receipts.run, `${digest}.json`), fileIo = { releasePaths: io.releasePaths };
   const prior = statSync(file, { throwIfNoEntry: false })?.isFile() ? readJson(file) : undefined;
-  if (prior?.outcome === "ROLLBACK-UNSAFE") return 0;
+  const held = isHeldRun(paths, digest, fileIo);
+  if (held && prior?.outcome === "ROLLBACK-UNSAFE") return 0;
   const reading = await readRunJournal(runJournalPath(paths, digest));
   const journal = reading.kind === "run" ? reading.run : undefined;
   const receipt: Record<string, unknown> = { digest, startedAt: journal?.startedAt, mode: "run",
     ...(failure === undefined ? {} : { interruptedBy: message(failure.cause) }) };
   mkdirSync(paths.receipts.run, { recursive: true });
   let resumed: Awaited<ReturnType<typeof openResumeJournal>>;
-  const fileIo = { releasePaths: io.releasePaths }, writer = receiptWriter(paths, digest, "run", receipt, undefined, fileIo);
+  const writer = receiptWriter(paths, digest, "run", receipt, undefined, fileIo);
   const step = (name: string) => { writer.step(name); resumed?.step(name); };
   const finish = async (outcome: ReceiptOutcome, reason: string) => {
     await resumed?.stop();
@@ -3156,8 +3159,8 @@ export async function recoverUpdate(paths: Paths, digest: string, io: DeployIo =
     }
     return writer.finish(outcome, reason, true);
   };
-  const held = isHeldRun(paths, digest, fileIo), word = readDecision(paths, digest), resultPath = runResultPath(paths, digest);
-  const saved = readOptionalJson(resultPath), earlierOutcome = settledReceiptOutcome(paths, digest);
+  const word = readDecision(paths, digest), resultPath = runResultPath(paths, digest);
+  const saved = prior?.outcome === "ROLLBACK-UNSAFE" ? prior : readOptionalJson(resultPath), earlierOutcome = settledReceiptOutcome(paths, digest);
   if (saved !== undefined || word?.word === "open" || earlierOutcome !== undefined || journal?.end != null) {
     const settled = interruptedResult(word, saved ?? (earlierOutcome === undefined ? undefined : prior));
     Object.assign(receipt, settled.receipt);
