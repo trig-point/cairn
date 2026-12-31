@@ -236,15 +236,18 @@ async function answerFromPlans({ store, github, hasTeam, staleAfterMs }: MayStar
   if (doubt !== null) return mayStartNotRead(doubt === "ticket-not-read" ? views.find(({ doubled, unknown }) => doubled || unknown)?.reason ?? doubt : doubt);
   if (found !== undefined) return found;
   if (own === "unknown") {
-    const item = ownItem!;
-    const evidence = { project: saved.listObservations("project", item.projectRef), keel: saved.listObservations("keel", item.projectRef) };
-    const previous = planNames(item, evidence).snapshot;
-    const last = newestConfirmed(evidence.keel);
-    const source = keelSourceOf(item, newestConfirmed(evidence.project)) ?? (previous === null ? undefined : evidence.keel.find(({ confirmed }) => confirmed === last)?.scope);
-    if (previous !== null && source === undefined) return mayStartNotRead("The project's last plan address could not be read");
-    return noPlanAnswer(key, source ?? "none", read.project, judgedAlone);
+    const source = previousPlanAddress(saved, ownItem!);
+    return source === "unknown" ? mayStartNotRead("The project's last plan address could not be read") : noPlanAnswer(key, source, read.project, judgedAlone);
   }
   return noPlanAnswer(key, own, read.project, judgedAlone);
+}
+
+function previousPlanAddress(store: TrackedWorkStore, item: TrackedItem): KeelSource | "none" | "unknown" {
+  const evidence = { project: store.listObservations("project", item.projectRef), keel: store.listObservations("keel", item.projectRef) };
+  const previous = planNames(item, evidence).snapshot;
+  const last = newestConfirmed(evidence.keel);
+  const source = keelSourceOf(item, newestConfirmed(evidence.project)) ?? (previous === null ? undefined : evidence.keel.find(({ confirmed }) => confirmed === last)?.scope);
+  return previous !== null && source === undefined ? "unknown" : source ?? "none";
 }
 
 /** Every plan is read and none names it: a ticket without a row, judged on its own facts where the board judges it. */

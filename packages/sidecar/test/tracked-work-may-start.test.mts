@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import type { MayStartAnswer } from "@cairn/contract";
 import { GITHUB_HOST } from "@cairn/contract/config";
-import type { KeelSource } from "@cairn/contract/tracked-work";
+import type { KeelSource, TrackedItem } from "@cairn/contract/tracked-work";
 import { chooseTicketConnection } from "../src/linear-ticket-lookup.ts";
 import { LinearTeamKeys } from "../src/linear-team-keys.ts";
 import { KeptReads } from "../src/operator-lookup.ts";
@@ -83,6 +83,34 @@ function projectLinks(world: World, variables: Call["variables"]) {
   return { data: Object.fromEntries(asked.map(([alias, id]) => [alias, { externalLinks: { nodes: urlsOf(id).map((url) => ({ label: "Keel", url })) } }])) };
 }
 
+function storedProjectSource(project: string, world: World): KeelSource | null {
+  return project === "board" && !world.storedNoBoardPlan && !world.storedBoardLinkUnreadable || project === "other" && !world.storedNoOtherPlan ? source(`${project}-plan`) : null;
+}
+
+function seedPlanFixtures(store: TrackedWorkStore, world: World, board: TrackedItem, readAt: string): void {
+  if (!world.storedBoardNever) {
+    const keel = store.beginRefresh(board.projectRef, { role: "keel", ...source("board-plan") }, readAt, board.itemId);
+    if (keel.kind !== "begun") return assert.fail(keel.kind);
+    store.commitRefresh(keel.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { sections: [{ section: 1, title: "Build" }],
+      tasks: (world.storedBoardEmpty ? [] : STORED).map(({ task, ticket, dependsOn }) => ({ task, section: 1, title: task, text: task, checked: false, ticket, noPr: null, dependsOn: [...dependsOn ?? []], complexity: null })) } });
+  }
+  if (world.otherMembership) {
+    const item = store.listItems().find(({ words }) => words === "other")!;
+    const other = store.beginRefresh(item.projectRef, { role: "membership" }, readAt, item.itemId);
+    if (other.kind !== "begun") return assert.fail(other.kind);
+    store.commitRefresh(other.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { members: [] } });
+  }
+  if (world.abandonedMember) {
+    const item = store.listItems().find(({ words }) => words === "extra-0")!;
+    const other = store.beginRefresh(item.projectRef, { role: "membership" }, readAt, item.itemId);
+    if (other.kind !== "begun") return assert.fail(other.kind);
+    store.commitRefresh(other.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { members: [{ issueRef: { connectionId: "work", externalId: "uuid-CAI-7" },
+      presence: "present", identifier: "CAI-7", previousIdentifiers: ["OLD-7"], title: "CAI-7", url: "https://localhost/CAI-7", teamId: "team", workflowStateId: "state",
+      workflowStateName: "state", category: "unstarted", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: readAt, completedAt: null }] } });
+    assert.equal(store.updateInputs(item.itemId, item.version, { abandoned: true }).kind, "updated");
+  }
+}
+
 function setup(context: TestContext, world: World, storedType: "completed" | "started" = "completed") {
   const directory = mkdtempSync(join(tmpdir(), "may-start-"));
   const opened = TrackedWorkStore.open(join(directory, "state.tracked-work"), {
@@ -98,7 +126,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
     if (registered.kind !== "registered") return assert.fail(registered.kind);
     const begun = store.beginRefresh(projectRef, { role: "project" }, readAt, registered.itemId);
     if (begun.kind !== "begun") return assert.fail(begun.kind);
-    const keelSource = project === "board" && !world.storedNoBoardPlan && !world.storedBoardLinkUnreadable || project === "other" && !world.storedNoOtherPlan ? source(`${project}-plan`) : null;
+    const keelSource = storedProjectSource(project, world);
     store.commitRefresh(begun.ticket, { outcome: "read", snapshot: { name: project, url: `https://localhost/${project}`, keelSource,
       ...project === "board" && world.storedBoardLinkUnreadable ? { keelLinkUnreadable: true } : {} }, readAt, sourceChangedAt: null }, { canonicalProjectId: UUIDS[project as Project] ?? randomUUID() });
   }
@@ -107,29 +135,7 @@ function setup(context: TestContext, world: World, storedType: "completed" | "st
   if (membership.kind !== "begun") return assert.fail(membership.kind);
   store.commitRefresh(membership.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { members: ["CAI-1", "CAI-2", "CAI-3"].map((key) => ({ issueRef: { connectionId: "work", externalId: `uuid-${key}` }, presence: "present", identifier: key, previousIdentifiers: key === "CAI-2" ? [...world.storedEarlierKeys ?? []] : [],
     title: key, url: `https://localhost/${key}`, teamId: "team", workflowStateId: "state", workflowStateName: "state", category: key === "CAI-1" ? storedType : "unstarted", priorityRank: null, transitions: [], blockedBy: [], descriptionWait: null, sourceChangedAt: readAt, completedAt: key === "CAI-1" && storedType === "completed" ? readAt : null })) } });
-  if (!world.storedBoardNever) {
-    const keel = store.beginRefresh(board.projectRef, { role: "keel", ...source("board-plan") }, readAt, board.itemId);
-    if (keel.kind !== "begun") return assert.fail(keel.kind);
-    store.commitRefresh(keel.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { sections: [{ section: 1, title: "Build" }],
-      tasks: (world.storedBoardEmpty ? [] : STORED).map(({ task, ticket, dependsOn }) => ({ task, section: 1, title: task, text: task, checked: false, ticket, noPr: null, dependsOn: [...dependsOn ?? []], complexity: null })) } });
-  }
-
-  if (world.otherMembership) {
-    const item = store.listItems().find(({ words }) => words === "other")!;
-    const other = store.beginRefresh(item.projectRef, { role: "membership" }, readAt, item.itemId);
-    if (other.kind !== "begun") return assert.fail(other.kind);
-    store.commitRefresh(other.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { members: [] } });
-  }
-
-  if (world.abandonedMember) {
-    const item = store.listItems().find(({ words }) => words === "extra-0")!;
-    const other = store.beginRefresh(item.projectRef, { role: "membership" }, readAt, item.itemId);
-    if (other.kind !== "begun") return assert.fail(other.kind);
-    store.commitRefresh(other.ticket, { outcome: "read", readAt, sourceChangedAt: null, snapshot: { members: [{ issueRef: { connectionId: "work", externalId: "uuid-CAI-7" },
-      presence: "present", identifier: "CAI-7", previousIdentifiers: ["OLD-7"], title: "CAI-7", url: "https://localhost/CAI-7", teamId: "team", workflowStateId: "state",
-      workflowStateName: "state", category: "unstarted", priorityRank: null, transitions: [], blockedBy: [], sourceChangedAt: readAt, completedAt: null }] } });
-    assert.equal(store.updateInputs(item.itemId, item.version, { abandoned: true }).kind, "updated");
-  }
+  seedPlanFixtures(store, world, board, readAt);
 
   if (world.storedOther !== undefined) {
     const item = store.listItems().find(({ words }) => words === "other")!;
@@ -384,7 +390,42 @@ void test("the ticket's own hold answers when the plans are slow or a read throw
   assert.deepEqual(await off.ask("CAI-2"), waitsForForm);
 });
 
-void test("the board and may-start judge the same ticket alike", async (context) => {
+function parityFixture(context: TestContext, ownPlan: string, otherPlan: string, otherKey: string | undefined, otherReadable: boolean) {
+  const row: Rows = [{ task: "1.1", ticket: "CAI-2" }];
+  const linkFailed = otherPlan.startsWith("link-");
+  const projectDeleted = otherPlan.startsWith("deleted-");
+  const plans = { "board-plan": ownPlan === "ready" ? row : ownPlan === "empty" ? [] : "# Tasks\n", "other-plan": otherReadable ? [{ task: "1.1", ticket: otherKey }] : "# Tasks\n", "new-plan": "# Tasks\n" };
+  const storedOther = otherKey === undefined ? undefined : [otherKey];
+  const run = setup(context, { tickets: { "CAI-1": "completed", ...unplannedTicket }, plans, storedOther, otherMembership: true,
+    storedBoardNever: ownPlan === "never", storedBoardEmpty: ownPlan === "without" || ownPlan === "empty", storedEarlierKeys: otherPlan === "identity" || otherPlan === "id-ready" ? ["OLD-9"] : [],
+    earlierKeys: otherPlan === "live-key" ? ["OLD-9"] : [], extraProjects: otherPlan === "abandoned" ? 1 : 0, abandonedMember: otherPlan === "abandoned",
+    storedNoOtherPlan: otherPlan === "link-no-plan", otherLinks: linkFailed ? "refused" : projectDeleted ? "deleted" : otherPlan === "live-move" ? [`${LINK}/new-plan`] : undefined });
+  return { run, linkFailed, projectDeleted };
+}
+
+function parityBoard(run: ReturnType<typeof setup>, ownPlan: string, otherPlan: string, otherReadable: boolean, linkFailed: boolean, projectDeleted: boolean) {
+  const ownItem = run.store.listItems().find(({ words }) => words === "board")!;
+  const otherItem = run.store.listItems().find(({ words }) => words === "other")!;
+  if (linkFailed || projectDeleted) {
+    const refresh = run.store.beginRefresh(otherItem.projectRef, { role: "project" }, NOW.toISOString(), otherItem.itemId);
+    if (refresh.kind !== "begun") return assert.fail(refresh.kind);
+    run.store.commitRefresh(refresh.ticket, projectDeleted ? { outcome: "absent", readAt: NOW.toISOString(), sourceChangedAt: null }
+      : { outcome: "failed", readAt: NOW.toISOString(), failure: "failed" });
+  }
+  for (const [item, change, failed] of [[ownItem, "board-plan", ownPlan !== "ready" && ownPlan !== "empty"], [otherItem, "other-plan", !otherReadable && !linkFailed && !projectDeleted && otherPlan !== "live-move"]] as const) {
+    if (!failed) continue;
+    const refresh = run.store.beginRefresh(item.projectRef, { role: "keel", ...source(change) }, NOW.toISOString(), item.itemId);
+    if (refresh.kind !== "begun") return assert.fail(refresh.kind);
+    run.store.commitRefresh(refresh.ticket, { outcome: "failed", readAt: NOW.toISOString(), failure: "keel-unavailable" });
+  }
+  const evidenceOf = (item: typeof ownItem) => ({ project: run.store.listObservations("project", item.projectRef), membership: run.store.listObservations("membership", item.projectRef),
+    keel: run.store.listObservations("keel", item.projectRef), links: [], merges: [] });
+  const { inputs } = loadBoardFacts(ownItem, { store: run.store, evidenceOf, hasTeam: () => true, fleet: undefined, questions: [], starts: undefined,
+    sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) }, staleAfterMs: () => null, now: NOW.getTime(), startedAt: NOW.getTime() });
+  return inputs;
+}
+
+async function checkUnplannedVerdicts(context: TestContext) {
   const rows: readonly (readonly [Holds, ReadinessVerdict, unknown])[] = [
     [{}, { kind: "ready" }, { kind: "ready" }],
     [blocked, { kind: "held", by: "blocker", blockers: ["CAI-8"] }, waitsForBlocker],
@@ -404,6 +445,23 @@ void test("the board and may-start judge the same ticket alike", async (context)
       blockerState: ({ identifier, category }) => ({ open: isOpen(category), identifier, category }), holderIsCurrent: () => true });
     assert.deepEqual(verdictOf(ownName(member as never)), board);
   }
+}
+
+async function parityResult(run: ReturnType<typeof setup>, inputs: ReturnType<typeof parityBoard>, ownPlan: string, otherPlan: string, boardAnswer: string) {
+  const boardPlan = inputs.find(({ key }) => key === "CAI-2")?.plan;
+  assert.ok(boardPlan !== undefined, `${ownPlan}, ${otherPlan}`);
+  const answer = await run.ask("CAI-2") as MayStartAnswer;
+  if (ownPlan === "never" && otherPlan === "ready") assert.deepEqual(answer, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-unavailable"));
+  if (ownPlan === "empty" && otherPlan === "read-unknown") assert.deepEqual(answer, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: ticket not read"));
+  const result = [ownPlan, otherPlan, "doubt" in boardPlan ? "not-read" : "ready", answer.kind];
+
+  const hasFreshDifference = ownPlan === "without" || ownPlan === "empty";
+  const mayStartAnswer = otherPlan === "live-key" && hasFreshDifference ? "ready" : otherPlan === "live-move" && hasFreshDifference ? "not-read" : boardAnswer;
+  return { result, expected: [ownPlan, otherPlan, boardAnswer, mayStartAnswer] };
+}
+
+void test("the board and may-start judge the same ticket alike", async (context) => {
+  await checkUnplannedVerdicts(context);
   const ownPlans = ["ready", "never", "named", "without", "empty"] as const;
   const otherPlans = [
     ["ready", "CAI-2", true], ["never", undefined, false], ["named", "CAI-2", false], ["without", "CAI-3", false],
@@ -424,43 +482,11 @@ void test("the board and may-start judge the same ticket alike", async (context)
   const results: unknown[] = [];
   const expectedResults: unknown[] = [];
   for (const [ownIndex, ownPlan] of ownPlans.entries()) for (const [otherIndex, [otherPlan, otherKey, otherReadable]] of otherPlans.entries()) {
-    const row: Rows = [{ task: "1.1", ticket: "CAI-2" }];
-    const linkFailed = otherPlan.startsWith("link-");
-    const projectDeleted = otherPlan.startsWith("deleted-");
-    const plans = { "board-plan": ownPlan === "ready" ? row : ownPlan === "empty" ? [] : "# Tasks\n", "other-plan": otherReadable ? [{ task: "1.1", ticket: otherKey }] : "# Tasks\n", "new-plan": "# Tasks\n" };
-    const storedOther = otherKey === undefined ? undefined : [otherKey];
-    const run = setup(context, { tickets: { "CAI-1": "completed", ...unplannedTicket }, plans, storedOther, otherMembership: true,
-      storedBoardNever: ownPlan === "never", storedBoardEmpty: ownPlan === "without" || ownPlan === "empty", storedEarlierKeys: otherPlan === "identity" || otherPlan === "id-ready" ? ["OLD-9"] : [],
-      earlierKeys: otherPlan === "live-key" ? ["OLD-9"] : [], extraProjects: otherPlan === "abandoned" ? 1 : 0, abandonedMember: otherPlan === "abandoned",
-      storedNoOtherPlan: otherPlan === "link-no-plan", otherLinks: linkFailed ? "refused" : projectDeleted ? "deleted" : otherPlan === "live-move" ? [`${LINK}/new-plan`] : undefined });
-    const ownItem = run.store.listItems().find(({ words }) => words === "board")!;
-    const otherItem = run.store.listItems().find(({ words }) => words === "other")!;
-    if (linkFailed || projectDeleted) {
-      const refresh = run.store.beginRefresh(otherItem.projectRef, { role: "project" }, NOW.toISOString(), otherItem.itemId);
-      if (refresh.kind !== "begun") return assert.fail(refresh.kind);
-      run.store.commitRefresh(refresh.ticket, projectDeleted ? { outcome: "absent", readAt: NOW.toISOString(), sourceChangedAt: null }
-        : { outcome: "failed", readAt: NOW.toISOString(), failure: "failed" });
-    }
-    for (const [item, change, failed] of [[ownItem, "board-plan", ownPlan !== "ready" && ownPlan !== "empty"], [otherItem, "other-plan", !otherReadable && !linkFailed && !projectDeleted && otherPlan !== "live-move"]] as const) {
-      if (!failed) continue;
-      const refresh = run.store.beginRefresh(item.projectRef, { role: "keel", ...source(change) }, NOW.toISOString(), item.itemId);
-      if (refresh.kind !== "begun") return assert.fail(refresh.kind);
-      run.store.commitRefresh(refresh.ticket, { outcome: "failed", readAt: NOW.toISOString(), failure: "keel-unavailable" });
-    }
-    const evidenceOf = (item: typeof ownItem) => ({ project: run.store.listObservations("project", item.projectRef), membership: run.store.listObservations("membership", item.projectRef),
-      keel: run.store.listObservations("keel", item.projectRef), links: [], merges: [] });
-    const { inputs } = loadBoardFacts(ownItem, { store: run.store, evidenceOf, hasTeam: () => true, fleet: undefined, questions: [], starts: undefined,
-      sessions: { sessionsOf: () => ({ kind: "read", sessions: [] }) }, staleAfterMs: () => null, now: NOW.getTime(), startedAt: NOW.getTime() });
-    const boardPlan = inputs.find(({ key }) => key === "CAI-2")?.plan;
-    assert.ok(boardPlan !== undefined, `${ownPlan}, ${otherPlan}`);
-    const answer = await run.ask("CAI-2") as MayStartAnswer;
-    if (ownPlan === "never" && otherPlan === "ready") assert.deepEqual(answer, notRead("Plan of board, acme/app openspec/changes/board-plan/tasks.md: keel-unavailable"));
-    if (ownPlan === "empty" && otherPlan === "read-unknown") assert.deepEqual(answer, notRead("Plan of other, acme/app openspec/changes/other-plan/tasks.md: ticket not read"));
-    results.push([ownPlan, otherPlan, "doubt" in boardPlan ? "not-read" : "ready", answer.kind]);
-    const boardAnswer = expected[ownIndex]![otherIndex];
-    const hasFreshDifference = ownPlan === "without" || ownPlan === "empty";
-    const mayStartAnswer = otherPlan === "live-key" && hasFreshDifference ? "ready" : otherPlan === "live-move" && hasFreshDifference ? "not-read" : boardAnswer;
-    expectedResults.push([ownPlan, otherPlan, boardAnswer, mayStartAnswer]);
+    const { run, linkFailed, projectDeleted } = parityFixture(context, ownPlan, otherPlan, otherKey, otherReadable);
+    const inputs = parityBoard(run, ownPlan, otherPlan, otherReadable, linkFailed, projectDeleted);
+    const comparison = await parityResult(run, inputs, ownPlan, otherPlan, expected[ownIndex]![otherIndex]!);
+    results.push(comparison.result);
+    expectedResults.push(comparison.expected);
   }
   assert.deepEqual(results, expectedResults);
 });
