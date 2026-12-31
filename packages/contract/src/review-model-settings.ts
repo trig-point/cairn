@@ -205,7 +205,7 @@ const fresh = saved.extend({
 const unset = z.strictObject({ status: z.literal("not-set"), revision, readAt: z.iso.datetime(), previous, savedBy: saved.shape.savedBy.optional(), savedAt: saved.shape.savedAt.optional() });
 export const reviewModelSettingsRefusalSchema = z.strictObject({
   status: z.literal("refused"), code: z.enum(["validation", "floor", "revision-conflict", "denied", "unconfirmed"]), error: z.string(),
-  list: lists.optional(), field: z.union([floorField, z.enum(["model", "effort", "on", "provider"])]).optional(), required: z.number().int().nonnegative().optional(),
+  list: lists.or(z.literal("conventions")).optional(), field: z.union([floorField, z.enum(["model", "effort", "on", "provider"])]).optional(), required: z.number().int().nonnegative().optional(),
   actual: z.number().int().nonnegative().optional(),
   issues: z.array(z.strictObject({ path: z.array(z.union([z.string(), z.number()])), message: z.string() })).optional(),
 });

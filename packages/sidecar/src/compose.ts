@@ -3169,7 +3169,7 @@ function composeModelSettings(templatesPath: string | undefined, config: CairnCo
   uplink: ConnectorUplinkServer | undefined, diagnostics: (error: unknown) => void) {
   if (templatesPath === undefined) return {};
   const settingsDirectory = dirname(templatesPath);
-  const offers = () => (uplink?.controlNodeIds() ?? []).flatMap(nodeId => {
+  const offers = () => [...(uplink?.controlNodeIds() ?? [])].flatMap(nodeId => {
     const report = uplink?.launchModelsFor(nodeId);
     return report === undefined ? [] : [report];
   });
