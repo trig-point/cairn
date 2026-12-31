@@ -1,11 +1,11 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Writable } from "node:stream";
-import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT } from "@cairn/contract";
+import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, GITHUB_MERGE_TIMEOUT_EXIT, GITHUB_MERGE_WINDOW_MS } from "@cairn/contract";
 import { GITHUB_HOST } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
 import { inheritedModuleCachePath } from "@cairn/host-service/windows-child-environment";
@@ -99,6 +99,25 @@ function githubCliFailure(error: unknown, output: Writable): number {
   const known = error instanceof LaneCommandError || error instanceof GitHubWorktreeRefusal;
   output.write((known ? error.message : "GitHub token unavailable.") + "\n");
   return error instanceof MergeDecisionExpired ? GITHUB_MERGE_EXPIRED_EXIT : 1;
+}
+
+async function waitForGitHub(child: ChildProcess, deadline: string | undefined, clock: TokenReadClock): Promise<number | null> {
+  const closed = once(child, "close") as Promise<[number | null]>;
+  if (deadline === undefined) return (await closed)[0];
+  const remaining = Number(BigInt(deadline) - (clock.monotonicNow ?? process.hrtime.bigint)()) / 1_000_000;
+  let stopped = false;
+  const stop = () => { stopped = true; child.kill("SIGKILL"); };
+  const timer = setTimeout(stop, Math.max(1, Math.min(GITHUB_MERGE_WINDOW_MS, Math.ceil(remaining)))).unref();
+  process.on("SIGTERM", stop);
+  process.on("SIGINT", stop);
+  try {
+    const [status] = await closed;
+    return stopped ? GITHUB_MERGE_TIMEOUT_EXIT : status;
+  } finally {
+    clearTimeout(timer);
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+  }
 }
 
 /**
@@ -212,7 +231,7 @@ export async function runGitHubCli(args: readonly string[], options: CommandOpti
       const openedPullRequest = watchForPullRequest(command, parameters, child.stdout);
       forwardFiltered(child.stdout, output.stdout, secrets);
       forwardFiltered(child.stderr, output.stderr, secrets);
-      const [status] = await once(child, "close") as [number | null];
+      const status = await waitForGitHub(child, deadline, clock);
       const opened = status === 0 ? openedPullRequest?.() : undefined;
       if (opened !== undefined) await report(opened, environment, output.stderr);
       return status ?? 1;

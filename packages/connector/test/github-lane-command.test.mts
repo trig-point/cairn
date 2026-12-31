@@ -8,7 +8,7 @@ import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from
 import { delimiter, join, sep } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT } from "@cairn/contract";
+import { GITHUB_MERGE_DEADLINE_ENV, GITHUB_MERGE_EXPIRED_EXIT, GITHUB_MERGE_TIMEOUT_EXIT } from "@cairn/contract";
 import { GITHUB_FINE_GRAINED_TOKEN_PREFIX, GITHUB_HOST, resolveSpawnRelaySocketPath } from "@cairn/contract/config";
 import type { GitHubTokenResult } from "@cairn/contract/fleet";
 import { withNativeFileHelper } from "@cairn/host-service/native-file";
@@ -326,20 +326,23 @@ void test("lane gh accepts merge API arguments and refuses an expired decision a
   let expire = false;
   await writeFile(credentialPath, JSON.stringify({ nodeId: "member", secret }), { mode: 0o600 });
   await setFixturePrivacy(credentialPath, "file", true);
-  await writeFile(join(root, "api"), 'console.log(JSON.stringify([process.argv.slice(2), process.env.GH_PROMPT_DISABLED]));\n');
+  await writeFile(join(root, "api"), 'if (process.argv.includes("--hold")) { console.log("ready"); process.stdin.resume(); setInterval(() => {}, 1000); } else console.log(JSON.stringify([process.argv.slice(2), process.env.GH_PROMPT_DISABLED]));\n');
   const relay = await startSpawnRelayListener({ socketPath, key: deriveLaneStartKey(secret), privateWindowsPipe: {},
     relay: () => Promise.reject(new Error("Unexpected spawn")),
     readGitHubToken: () => {
-      if (expire) now = 2n;
+      if (expire) now = 30_000_000_000n;
       return Promise.resolve({ kind: "available", token });
     },
   });
   const directory = process.cwd();
   process.chdir(root);
   context.after(async () => { process.chdir(directory); await relay.close(); await rm(root, { recursive: true, force: true }); });
-  const run = async (args: string[], deadline?: string) => {
+  const run = async (args: string[], deadline?: string, signalOnReady = false) => {
     let stdout = "";
-    const output = { stdout: new PassThrough().on("data", (chunk: Buffer) => { stdout += chunk.toString(); }), stderr: new PassThrough() };
+    const output = { stdout: new PassThrough().on("data", (chunk: Buffer) => {
+      stdout += chunk.toString();
+      if (signalOnReady && stdout === "ready\n") process.emit("SIGTERM", "SIGTERM");
+    }), stderr: new PassThrough() };
     const code = await runGitHubCli(args, { executable: process.execPath, stateRoot: root, credentialPath, socketPath },
       { CAIRN_GITHUB_REPO: "first/repo", GH_PROMPT_DISABLED: "1", [GITHUB_MERGE_DEADLINE_ENV]: deadline }, output,
       { signal: () => context.signal, now: () => 0, monotonicNow: () => now, every: () => () => undefined });
@@ -348,9 +351,11 @@ void test("lane gh accepts merge API arguments and refuses an expired decision a
   const get = ["--include", "--method", "GET", "/repos/first/repo/pulls/7"];
   const put = ["--include", "--method", "PUT", "/repos/first/repo/pulls/7/merge", "-f", "sha=" + "a".repeat(40), "-f", "merge_method=squash"];
   assert.deepEqual(await run(["api", ...get]), { code: 0, stdout: JSON.stringify([get, "1"]) + "\n" });
-  assert.deepEqual(await run(["api", ...put], "2"), { code: 0, stdout: JSON.stringify([put, "1"]) + "\n" });
+  assert.deepEqual(await run(["api", ...put], "30000000000"), { code: 0, stdout: JSON.stringify([put, "1"]) + "\n" });
+  assert.equal((await run(["api", ...put, "--hold"], "10000001")).code, GITHUB_MERGE_TIMEOUT_EXIT);
+  assert.deepEqual(await run(["api", ...put, "--hold"], "30000000000", true), { code: GITHUB_MERGE_TIMEOUT_EXIT, stdout: "ready\n" });
   expire = true;
-  assert.deepEqual(await run(["api", ...put], "2"), { code: GITHUB_MERGE_EXPIRED_EXIT, stdout: "" });
+  assert.deepEqual(await run(["api", ...put], "30000000000"), { code: GITHUB_MERGE_EXPIRED_EXIT, stdout: "" });
 });
 
 async function proveOldLauncherAfterUpgrade(root: string, oldLauncher: string, credential: string, env: NodeJS.ProcessEnv, signal: AbortSignal) {

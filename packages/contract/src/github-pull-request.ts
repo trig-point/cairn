@@ -4,6 +4,8 @@ import { normalizeRepositoryKey } from "./repository-key.ts";
 export const GITHUB_PULL_REQUEST_PATH = "/api/github/pull-request";
 export const GITHUB_MERGE_DEADLINE_ENV = "CAIRN_GITHUB_MERGE_DEADLINE_NS";
 export const GITHUB_MERGE_EXPIRED_EXIT = 75;
+export const GITHUB_MERGE_TIMEOUT_EXIT = 124;
+export const GITHUB_MERGE_WINDOW_MS = 30_000;
 export const githubMergeShaSchema = z.string().length(40).regex(/^[a-f0-9]{40}$/u);
 
 /** The largest value of GraphQL's 32-bit signed `Int`. */
