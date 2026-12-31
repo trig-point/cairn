@@ -14,11 +14,12 @@ const REVIEW_DOCUMENT_SOURCE = "host:reviews.db";
 const sha256 = (content: string) => createHash("sha256").update(content, "utf8").digest("hex");
 const text = (value: string | number) => String(value).replace(/\s+/gu, " ").replace(/[\\|`*_~<>&[\]]/gu, "\\$&");
 const list = (values: readonly (string | number)[]) => values.map(text).join(", ") || "None";
-const repository = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/u;
+const repository = /^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/u;
 const tableHeading = [
   "| Seat or reviewer | Company | Models | Own verdict | Effective verdict | Decline reason |",
   "| --- | --- | --- | --- | --- | --- |",
 ];
+const seatVerdict = (value: string) => value === "pass" ? "SHIP" : value === "block" ? "HOLD" : value;
 const proofField = (key: string, value: string | number) => `${key}: ${JSON.stringify(value)}`;
 
 function reviewPath(database: DatabaseSync, repo: string, roundKey: string): string {
@@ -29,24 +30,33 @@ function reviewPath(database: DatabaseSync, repo: string, roundKey: string): str
       JOIN lineage ON parent.round_key = lineage.supersedes_round_key
     ) SELECT round_key, repo FROM lineage WHERE supersedes_round_key IS NULL`).get(roundKey);
   if (typeof root?.round_key !== "string" || typeof root.repo !== "string" ||
-      !repository.test(root.repo) || !repository.test(repo)) {
+      !repository.test(repo)) {
     throw new Error("Review publication requires a GitHub owner/repository");
   }
-  return `_global/${root.repo.toLowerCase()}/pr-reviews/${sha256(root.round_key)}-pr-review.md`;
+  const destinationRepo = (repository.test(root.repo) ? root.repo : repo).toLowerCase().replace("/.", "/_.");
+  return `_global/${destinationRepo}/pr-reviews/${sha256(root.round_key)}-pr-review.md`;
 }
 
 function renderSeats(seats: readonly HistoryRow<"review_seat">[], { census = [], declinedHolds = [] }: StoredPayload,
-  storedRun: ReturnType<typeof readStoredRun>, count: ReturnType<typeof countOrNotRead>): string[] {
+  runs: readonly NonNullable<ReturnType<typeof readStoredRun>>[], count: ReturnType<typeof countOrNotRead>): string[] {
   const lines = ["", "## Seat verdicts", "", ...tableHeading];
   for (const seat of seats) {
     const company = reviewSeatCompany(seat.seat_id);
-    const fromRun = storedRun?.seats.find((entry) => sameReviewer(entry.seatId, seat.seat_id));
     const outcome = census.find((entry) => entry.seatId === seat.seat_id)?.outcome;
-    const models = [fromRun?.askedModel, fromRun?.observedModel, outcome && "observedModel" in outcome ? outcome.observedModel : undefined];
-    const model = [...new Set(models)].filter((name) => name !== undefined).join(", ");
-    const reason = declinedHolds.find((hold) => sameReviewer(hold.reviewer, seat.seat_id))?.reason;
-    const own = fromRun?.verdict ?? (seat.verdict === "pass" ? "SHIP" : seat.verdict === "block" ? "HOLD" : seat.verdict);
-    lines.push(`| ${[seat.seat_id, company ?? "Unknown", model || "Unknown", own, reason === undefined ? own : "declined", reason ?? ""].map(text).join(" | ")} |`);
+    const fromRuns = runs.flatMap((run) => {
+      const own = run.seats.find((entry) => entry.seatId === seat.seat_id)
+        ?? run.seats.find((entry) => sameReviewer(entry.seatId, seat.seat_id));
+      return own === undefined ? [] : [{ run, own }];
+    });
+    const models = fromRuns.flatMap(({ own }) => [own.askedModel, own.observedModel]);
+    if (outcome && "observedModel" in outcome) models.push(outcome.observedModel);
+    const model = [...new Set(models.filter((value) => value !== undefined))].join(", ") || "Unknown";
+    const holds = fromRuns.filter(({ own }) => own.verdict === "HOLD");
+    const reasons = holds.map(({ run }) => declinedHolds.find((hold) =>
+      hold.machine === run.machine && hold.runId === run.runId && sameReviewer(hold.reviewer, seat.seat_id))?.reason);
+    const own = holds.length > 0 ? "HOLD" : fromRuns.some(({ own }) => own.verdict === "SHIP") ? "SHIP" : seatVerdict(seat.verdict);
+    const declined = own === "HOLD" && reasons.length > 0 && reasons.every((reason) => reason !== undefined);
+    lines.push(`| ${[seat.seat_id, company ?? "Unknown", model, own, declined ? "declined" : own, reasons.filter(Boolean).join(", ")].map(text).join(" | ")} |`);
   }
   if (count.reviewers.length > 0) {
     lines.push("", "## Counted reviewers", "", ...tableHeading);
@@ -87,8 +97,12 @@ export function renderAidbPrReview(database: DatabaseSync, round: HistoryRow<"re
   const { pr, runs = [], findings = [], roundVerdict } = payload;
   const [run] = runs;
   const runId = run?.runId ?? correlationId;
-  const storedRun = run === undefined ? undefined : readStoredRun(database, run.machine, run.runId);
-  if (run && !storedRun) throw new Error("Review publication could not read the recorded panel run");
+  const storedRuns = runs.map(({ machine, runId }) => {
+    const stored = readStoredRun(database, machine, runId);
+    if (stored === undefined) throw new Error("Review publication could not read the recorded panel run");
+    return stored;
+  });
+  const [storedRun] = storedRuns;
   const count = storedRun === undefined ? uncounted("not-recorded", "No stored panel run")
     : countOrNotRead(database, storedRun, required);
   if (count.result === "not-read") throw new Error(`Review count could not be read: ${count.missing.join(", ")}`);
@@ -108,7 +122,7 @@ export function renderAidbPrReview(database: DatabaseSync, round: HistoryRow<"re
     `- Open holds ${list(count.openHolds.map((hold) => `${hold.reviewer} (${hold.machine}/${hold.runId})`))}`,
     `- Missing ${list(count.missing)}`,
   ];
-  lines.push(...renderSeats(seats, payload, storedRun, count), ...renderFindings(findings));
+  lines.push(...renderSeats(seats, payload, storedRuns, count), ...renderFindings(findings));
   const markdown = lines.join("\n") + "\n";
   return { path, markdown, sha256: sha256(markdown) };
 }

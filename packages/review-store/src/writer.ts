@@ -1,4 +1,4 @@
-import { recordAidbPublication } from "./aidb-review-publication.ts";
+import { queueAidbPublication, recordAidbPublication } from "./aidb-review-publication.ts";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { recordApproachWithin } from "./approach-checks.ts";
@@ -39,6 +39,7 @@ export interface ReviewRoundWriter {
   /** Safe to repeat, so it takes no receipt. */
   changeRepositoryLink(change: RepositoryLinkChange): RepositoryLinkResult;
   readonly databasePath: string;
+  queueAidbPublication(roundKey: string): boolean;
   recordAidbPublication(roundKey: string, publication: AidbReviewPublication): void;
   recordRiskAnswer(answer: StoredRiskAnswer): void;
   recordRound(round: ReviewRoundInput, timestamp: string): ReviewRecordResult;
@@ -388,6 +389,7 @@ export function openReviewRoundWriter(options: WriterOptions): ReviewRoundWriter
   const { database, checkIdentity, path } = openWritableHistory(options);
   return {
     databasePath: path,
+    queueAidbPublication: (roundKey) => withWriteLock(database, checkIdentity, () => queueAidbPublication(database, roundKey)),
     recordAidbPublication: (roundKey, publication) => withWriteLock(database, checkIdentity, () =>
       recordAidbPublication(database, roundKey, publication)),
     recordRiskAnswer: (answer) => withWriteLock(database, checkIdentity, () => {

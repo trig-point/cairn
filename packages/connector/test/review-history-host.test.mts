@@ -15,7 +15,7 @@ import { encodeReviewHistoryFrame, MAX_REVIEW_HISTORY_IN_FLIGHT, parseLocalRevie
 import { ReviewHistoryClient } from "../src/uplink/review-history.ts";
 import type { OwnedSocket } from "../src/uplink/socket.ts";
 import { createReviewHistoryHost } from "../src/review-history-host.ts";
-import { openReviewHistory, provisionReviewReceipts, warmColdReviewHistory } from "@cairn/review-store";
+import { openReviewHistory, openReviewRoundWriter, provisionReviewReceipts, warmColdReviewHistory } from "@cairn/review-store";
 
 const provenance = { review: { state: "unknown", basis: "test" }, agentWritten: { value: "unknown", basis: "test" },
   author: { value: null, reason: "no author field" }, source: { value: null, reason: "no provenance stamp" } } as const;
@@ -79,9 +79,10 @@ function coldStore(context: TestContext, requiredCompanies?: readonly "google"[]
   const nodeId = "writer";
   const config = { daemon: { nodeId }, reviewHistory: { dataHostNodeId: nodeId, databasePath,
     serveOnDataHost: true, judgeWrites: true, ...(requiredCompanies && { requiredCompanies }) } } as CairnConfig;
-  const route = createReviewHistoryHost(config, databasePath, join(directory, "config.json"), undefined,
+  const start = () => createReviewHistoryHost(config, databasePath, join(directory, "config.json"), undefined,
     (path) => Promise.resolve({ outcome: "answered", isError: false, text: "Document read", structuredContent: {
       path, content: coldScorecard, redactions: 0, provenance } }), undefined, publishReview);
+  const route = start();
   const serveCold = (operation: ReviewHistoryOperation, afterColdCheck?: () => void) => {
     for (const sidecar of ["-wal", "-shm"]) assert.equal(existsSync(databasePath + sidecar), false);
     afterColdCheck?.();
@@ -94,7 +95,7 @@ function coldStore(context: TestContext, requiredCompanies?: readonly "google"[]
     assert.ok(outcome.outcome === "tool-result" && outcome.result.isError !== true, JSON.stringify(outcome));
     return JSON.stringify(outcome.result.content);
   };
-  return { databasePath, serveCold, succeeds };
+  return { databasePath, serveCold, succeeds, start };
 }
 
 void test("a cold store serves review_query twice", async context => {
@@ -358,7 +359,7 @@ void test("recorded findings publish in order and a failed publisher keeps the r
   });
   const first = Promise.withResolvers<void>();
   const publications: { path: string; markdown: string; sha256: string }[] = [];
-  const { databasePath, succeeds } = coldStore(context, undefined, async (document) => {
+  const { databasePath, succeeds, start } = coldStore(context, undefined, async (document) => {
     publications.push(document);
     if (publications.length === 1) await first.promise;
     if (publications.length === 3) throw new Error("Corpus refused the review");
@@ -388,7 +389,7 @@ void test("recorded findings publish in order and a failed publisher keeps the r
   assert.equal(publications.length, 1);
   first.resolve();
   const options = { databasePath, environment: {} };
-  const receipt = async (roundKey: string) => {
+  const receipt = async (roundKey: string, runId?: string) => {
     for (;;) {
       context.signal.throwIfAborted();
       const keeper = warmColdReviewHistory(options);
@@ -396,7 +397,7 @@ void test("recorded findings publish in order and a failed publisher keeps the r
       try {
         const stored = reader.readRound(roundKey);
         assert.ok(stored);
-        assert.equal(stored.runId, "run");
+        assert.equal(stored.runId, runId);
         if (stored.aidbReview !== undefined) return stored.aidbReview;
       } finally {
         reader.close();
@@ -405,7 +406,7 @@ void test("recorded findings publish in order and a failed publisher keeps the r
       await nextTurn();
     }
   };
-  const published = await receipt(correctedKey);
+  const published = await receipt(correctedKey, "run");
   assert.ok(published.status === "published");
   assert.equal(published.path, publications[0]!.path);
   assert.equal(published.sha256, publications[1]!.sha256);
@@ -413,10 +414,31 @@ void test("recorded findings publish in order and a failed publisher keeps the r
   assert.match(publications[1]!.markdown, /declined \| The source already checks it/u);
   assert.equal(await record(operation), initialKey);
   await nextTurn();
+  await succeeds({ ...panelRun, operationId: "other-panel", arguments: { ...panelRun.arguments, runId: "other-run",
+    seats: panelRun.arguments.seats.map((seat) => ({ ...seat, text: "VERDICT: HOLD" })) } });
+  assert.equal(await record(correction), correctedKey);
+  await nextTurn();
   assert.equal(publications.length, 2);
   const failedKey = await record({ ...correction, operationId: "fail", arguments: { ...correction.arguments,
     declinedHolds: [{ reviewer: "sonnet", reason: "The source checks the digest too" }] } });
-  const failed = await receipt(failedKey);
+  const failed = await receipt(failedKey, "run");
   assert.ok(failed.status === "failed");
   assert.equal(failed.error, "Corpus refused the review");
+
+  const keeper = warmColdReviewHistory(options);
+  const writer = openReviewRoundWriter(options);
+  const pending = writer.recordRound({ repo: "example/repo", correlationId: "interrupted", targetRef: panelCommit,
+    runs: [{ machine: "caller", runId: "run" }, { machine: "caller", runId: "other-run" }],
+    declinedHolds: [{ machine: "caller", runId: "run", reviewer: "sonnet", reason: "Only this run is declined" }],
+    changedFiles: ["a.ts"], findings: [], census: [{ seatId: "sonnet", inspected: ["a.ts"], outcome: { status: "reviewed", text: "VERDICT: HOLD", usage: null } }] },
+    "2026-12-28T00:00:00.000Z");
+  assert.ok(pending.ok);
+  assert.equal(writer.queueAidbPublication(pending.roundKey), true);
+  writer.close();
+  keeper?.close();
+  start();
+  await nextTurn();
+  assert.equal(publications.length, 4);
+  assert.equal((await receipt(pending.roundKey, "other-run")).status, "published");
+  assert.match(publications[3]!.markdown, /sonnet .* HOLD \| HOLD \| Only this run is declined/u);
 });

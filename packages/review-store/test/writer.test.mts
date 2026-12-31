@@ -3989,11 +3989,14 @@ void test("AIDB receipts survive a revision-two database reopen and can be repla
   const published = { status: "published", path: "_global/example/repo/pr-reviews/proof-pr-review.md",
     sha256: "a".repeat(64), publishedAt: timestamp } as const;
   assert.equal(read().readRound(roundKey)?.aidbReview, undefined);
+  assert.equal(writer.queueAidbPublication(roundKey), true);
+  assert.deepEqual(read().pendingAidbPublications(), [roundKey]);
   writer.recordAidbPublication(roundKey, failed);
   writer.close();
   assert.deepEqual(read().readRound(roundKey)?.aidbReview, failed);
   const reopened = open();
   reopened.recordAidbPublication(roundKey, published);
+  assert.equal(reopened.queueAidbPublication(roundKey), false);
   reopened.close();
   assert.deepEqual(read().readRound(roundKey)?.aidbReview, published);
   const rows = read().queryRounds({ roundKey }, timestamp);

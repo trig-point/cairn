@@ -158,21 +158,33 @@ export function createReviewHistoryHost(
     databasePath: requireReviewHistoryDatabase(config, legacyDatabasePath, configPath), environment: {}, judgeWrites,
     requiredCompanies: config.reviewHistory?.requiredCompanies,
   });
+  const held = <Result>(store: Store, run: (opened: ReturnType<typeof databaseOptions>) => Result, options = databaseOptions): Result => {
+    const opened = options();
+    const keeper = store.warmColdReviewHistory(opened);
+    try {
+      return run(opened);
+    } finally {
+      keeper?.close();
+    }
+  };
+  const using = <Resource extends { close(): void }, Result>(resource: Resource, run: (resource: Resource) => Result): Result => {
+    try {
+      return run(resource);
+    } finally {
+      resource.close();
+    }
+  };
+  const hostRead = <Result>(store: Store, run: (reader: ReturnType<typeof openReviewHistory>) => Result, options = databaseOptions) =>
+    held(store, (opened) => using(store.openReviewHistory(opened), run), options);
+  const hostWrite = <Result>(store: Store, run: (writer: ReturnType<Store["openReviewRoundWriter"]>) => Result, options = databaseOptions) =>
+    held(store, (opened) => using(store.openReviewRoundWriter(opened), run), options);
   const picksPanel = config.reviewHistory?.riskPicksPanel === true;
   let risk: ReturnType<typeof createReviewRisk> | undefined;
   const riskService = (store: typeof import("@cairn/review-store"), access: NonNullable<typeof riskAccess>) => {
-    const held = <Result>(run: (opened: ReturnType<typeof databaseOptions>) => Result): Result => {
-      const opened = databaseOptions();
-      const keeper = store.warmColdReviewHistory(opened);
-      try {
-        return run(opened);
-      } finally {
-        keeper?.close();
-      }
-    };
+    const withHistory = <Result>(run: (opened: ReturnType<typeof databaseOptions>) => Result) => held(store, run);
     return risk ??= createReviewRisk({
       ...access, picksPanel,
-      read: (run) => held((opened) => {
+      read: (run) => withHistory((opened) => {
         const reader = store.openReviewHistory(opened);
         try {
           return run(reader);
@@ -180,7 +192,7 @@ export function createReviewHistoryHost(
           reader.close();
         }
       }),
-      write: (answer) => held((opened) => {
+      write: (answer) => withHistory((opened) => {
         const writer = store.openReviewRoundWriter(opened);
         try {
           writer.recordRiskAnswer(answer);
@@ -215,14 +227,16 @@ export function createReviewHistoryHost(
     if (riskAccess === undefined) process.emitWarning(`${message}: ${detail}`, { code: "CAIRN_REVIEW_PUBLICATION" });
     else riskAccess.report(message, detail);
   };
-  const publishRecorded = (roundKey: string, read: StoreRead,
-    save: (publication: AidbReviewPublication) => void) => {
+  const scheduled = new Set<string>();
+  const publishRecorded = (store: Store, roundKey: string) => {
+    if (scheduled.has(roundKey)) return;
+    scheduled.add(roundKey);
     publicationTail = publicationTail.then(async () => {
       const attemptedAt = new Date().toISOString();
       let receipt: AidbReviewPublication;
       try {
-        const document = read((reader) => reader.readAidbReviewDocument(roundKey));
-        if (document === undefined) return;
+        const document = hostRead(store, (reader) => reader.readAidbReviewDocument(roundKey));
+        if (document === undefined) throw new Error("Review was superseded before publication");
         if (publishReview === undefined) throw new Error("Review data host has no local corpus publisher");
         const digest = await publishReview(document);
         if (digest !== document.sha256) throw new Error("Published PR review digest differs from rendered bytes");
@@ -232,9 +246,16 @@ export function createReviewHistoryHost(
         reportPublication("PR review publication failed", cause);
         receipt = { status: "failed", error, attemptedAt };
       }
-      save(receipt);
-    }).catch((cause: unknown) => reportPublication("PR review publication receipt could not be saved", cause));
+      hostWrite(store, (writer) => writer.recordAidbPublication(roundKey, receipt));
+    }).catch((cause: unknown) => reportPublication("PR review publication receipt could not be saved", cause))
+      .finally(() => { scheduled.delete(roundKey); });
   };
+  if (enabled) {
+    void import("@cairn/review-store").then((store) => {
+      const pending = hostRead(store, (reader) => reader.pendingAidbPublications());
+      for (const key of pending) publishRecorded(store, key);
+    }).catch((cause: unknown) => reportPublication("Pending PR reviews could not be read", cause));
+  }
   const noteRecorded = (store: typeof import("@cairn/review-store"), operation: ReviewHistoryServeOperation,
     result: ReviewHistoryResult, built: BuiltRound | undefined, publish: () => void) => {
     if (result.outcome === "tool-result" && result.result.isError !== true) publish();
@@ -272,31 +293,9 @@ export function createReviewHistoryHost(
         }
       };
       // Held for one call only: a lasting handle would block replacing or uninstalling the file.
-      const withStore = <Result>(run: (opened: ReturnType<typeof options>) => Result): Result => {
-        const opened = options();
-        const keeper = store.warmColdReviewHistory(opened);
-        try {
-          return run(opened);
-        } finally {
-          keeper?.close();
-        }
-      };
-      const read = <Result>(run: (reader: ReturnType<typeof openReviewHistory>) => Result): Result => withStore((opened) => {
-        const reader = store.openReviewHistory(opened);
-        try {
-          return run(reader);
-        } finally {
-          reader.close();
-        }
-      });
-      const write = <Result>(run: (writer: ReturnType<typeof store.openReviewRoundWriter>) => Result): Result => withStore((opened) => {
-        const writer = store.openReviewRoundWriter(opened);
-        try {
-          return run(writer);
-        } finally {
-          writer.close();
-        }
-      });
+      const withStore = <Result>(run: (opened: ReturnType<typeof options>) => Result) => held(store, run, options);
+      const read: StoreRead = (run) => hostRead(store, run, options);
+      const write = <Result>(run: (writer: ReturnType<Store["openReviewRoundWriter"]>) => Result) => hostWrite(store, run, options);
       const serveJudge = (): ReviewHistoryResult => {
         // The lazy store import can finish after the authenticated leg has been replaced.
         if (!judgeWrites || judgeWriter !== true || isCurrent?.() !== true || callerNodeId === dataHostNodeId) {
@@ -365,7 +364,13 @@ export function createReviewHistoryHost(
         afterRead.forEach((enqueue) => enqueue());
         noteRecorded(store, operation, result, built, () => {
           const key = recordedRoundKey;
-          if (key !== undefined) publishRecorded(key, read, (receipt) => write((writer) => writer.recordAidbPublication(key, receipt)));
+          if (key === undefined || scheduled.has(key)) return;
+          try {
+            if (hostWrite(store, (writer) => writer.queueAidbPublication(key))) publishRecorded(store, key);
+          } catch (cause) {
+            reportPublication("PR review publication could not be queued", cause);
+            publishRecorded(store, key);
+          }
         });
         return preflightFailed ? reviewHistoryDeliveryFailure(false) : result;
       } catch (cause) {

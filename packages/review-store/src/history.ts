@@ -1,5 +1,5 @@
 import { renderAidbPrReview } from "./aidb-pr-review.ts";
-import { aidbReviewFields } from "./aidb-review-publication.ts";
+import { aidbReviewFields, pendingAidbPublications } from "./aidb-review-publication.ts";
 import { judgeClaimEvidence, judgeGrantMatchesRound, readJudgeClaimReceipt, readSubscriptionTerminal } from "./write-judge.ts";
 import { statSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
@@ -262,6 +262,7 @@ export function readJudgePreflight(options: JudgeHistoryOptions, callerNodeId: s
 }
 
 export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHistory & ReviewToolReads & ReviewScorecardRead & {
+  pendingAidbPublications(): string[];
   readAidbReviewDocument(roundKey: RoundKey): ReturnType<typeof renderAidbPrReview>;
   readLegacyPreviewBaseline(): ReturnType<typeof readLegacyPreviewBaseline>;
   readRiskAnswer(key: RiskAnswerKey): StoredRiskAnswer | undefined;
@@ -279,6 +280,7 @@ export function openReviewHistory(options: JudgeHistoryOptions = {}): ReviewHist
       databasePath: path,
       readRows,
       readRound: (roundKey) => readTransaction((history) => history.readRound(roundKey)),
+      pendingAidbPublications: () => readTransaction(() => pendingAidbPublications(opened)),
       readAidbReviewDocument: (roundKey) => readTransaction((history) => {
         const [round] = history.readRows("review_round", [roundKey]);
         if (round === undefined) throw new ReviewHistoryError("invalid-row", "Recorded review round could not be read");
