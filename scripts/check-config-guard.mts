@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 import { isPair, isScalar, parseDocument, visit } from "yaml";
 import { completeGuardScan, recordGuardCatch } from "./guard-catches.mts";
+import { checkCiKeels } from "./ci-package-selection.mts";
 import { isMainModule } from "./main-module.mts";
 import { FINDINGS_EXIT, READ_PREFIX } from "./push-checks.mts";
 export type ConfigGuardClass = "home path" | "hostname" | "key material" | "owner identity" | "personal home join";
@@ -1180,9 +1181,10 @@ function parseArguments(argumentsList: readonly string[]): string | undefined {
   }
   throw new Error("usage: node scripts/check-config-guard.mts [--write-baseline | --files (NUL-separated paths on stdin) | --prove-red <fixture-dir>]");
 }
-function main(): void {
+async function main(): Promise<void> {
   const proveRedFixtureDirectory = parseArguments(process.argv.slice(2));
   if (proveRedFixtureDirectory === undefined || proveRedFixtureDirectory === "--write-baseline") {
+    if (proveRedFixtureDirectory === undefined) await checkCiKeels(repositoryRoot);
     runRepositoryScan(proveRedFixtureDirectory === "--write-baseline");
   }
   else if (proveRedFixtureDirectory === "--files") {
@@ -1194,7 +1196,7 @@ function main(): void {
 }
 if (isMainModule(process.argv[1], import.meta.url)) {
   try {
-    main();
+    await main();
   }
   catch (error: unknown) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
