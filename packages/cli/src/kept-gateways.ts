@@ -7,6 +7,7 @@ import { findGatewayPin, MODEL_GATEWAY_CONTAINER_NAMES } from "@cairn/contract/f
 import { ConfigPublicationError, nodeConfigWriteOperations, readConfigFileSnapshot, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { gatewayDockerEndpointSchema, MODEL_BALANCER_IDS, type CairnConfigInput, type ModelBalancerId } from "@cairn/contract/config";
 import type { ReceiptEntry } from "@cairn/contract/install-receipt";
+import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, nativeHandleIdentity, securePrivateDirectory } from "@cairn/host-service";
 import { gatewayMoveSourceFiles } from "./gateway-move-items.ts";
 import { CODEX_LB_VOLUME } from "./codex-lb-logins.ts";
@@ -16,6 +17,7 @@ import { dockerAvailable, volumeLabelState } from "./model-gateway-install.ts";
 import { validGatewayResources, type ModelGatewayContainerRecord, type ModelGatewayInstallRecord, type ModelGatewayResourceRecord } from "./model-gateway-record.ts";
 import type { ModelGatewayDockerAdapter } from "./model-gateway-runtime.ts";
 import type { InstallRecord } from "./install-shared-types.ts";
+import { readInstallRecord } from "./host-install-record.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { entryAt } from "./uninstall-files.ts";
 import { quoted, removalCommand } from "./uninstall-state.ts";
@@ -462,17 +464,34 @@ function validKeptObjects(manifest: KeptManifest): boolean {
     && (image.id === undefined || validKeptImageId(image.id)) && (image.removable === undefined || typeof image.removable === "boolean"));
 }
 
-export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter) {
-  if (environment.HOME === undefined) return undefined;
-  const folder = keptGatewaysFolder(environment.HOME);
+export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter, takeover = false) {
+  const home = platform === "win32" ? environment.USERPROFILE ?? environment.HOME : environment.HOME;
+  if (home === undefined) return undefined;
+  const folder = keptGatewaysFolder(home);
   const found = await readKeptFolder(folder, platform);
   if (found.kind === "absent") return undefined;
+  const state = takeover ? await keptInstallState(environment, found) : true;
+  if (state === undefined || typeof state === "string") return state;
   if (found.kind === "incomplete") return `Nothing changed. ${folder} holds kept model gateways. The copy is incomplete. Run: ${COMMAND} ${KEEP_OPTION}`;
   if (found.kind === "newer") return `Nothing changed. A newer Cairn wrote ${folder}. Update Cairn, then retry.`;
   if (found.kind === "exposed") return `Nothing changed. Make ${folder} private to your account, then retry.`;
   if (found.kind !== "complete" || !validKeptObjects(found.manifest)) return `Nothing changed. ${folder} is damaged. Restore the kept folder, then retry.`;
-  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder);
+  const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder, undefined, undefined, takeover ? state : undefined);
   return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker };
+}
+
+async function keptInstallState(environment: NodeJS.ProcessEnv, found: KeptFolder): Promise<boolean | string | undefined> {
+  const problems: string[] = [];
+  const record = await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems);
+  if (problems.length > 0) return `Nothing changed. ${problems.join("; ")}.`;
+  const marker = record.keptGatewayRestore;
+  if (marker?.phase === "swept" && found.kind === "complete" && marker.digest === found.digest) return true;
+  const settled = record.modelGateway !== undefined && marker?.phase !== "pending"
+    && record.pendingRestarts.length === 0 && Object.keys(record.services).some(name => name.endsWith(".connector"));
+  if (settled) return undefined;
+  if (record.modelGateway !== undefined && marker === undefined) return "Nothing changed. The saved gateway record does not match the kept folder.";
+  if (found.kind === "complete" && marker !== undefined && marker.digest !== found.digest) return "Nothing changed. The kept folder differs from the recorded takeover.";
+  return false;
 }
 
 /** Until an install can take them over, it must not build over kept gateways. */

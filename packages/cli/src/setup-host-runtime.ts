@@ -191,6 +191,7 @@ export async function checkSetupHostConfig(request: HostInstallRequest, context:
 }
 
 type HostSetupContext = SetupDockerContext & Readonly<{
+  keptGatewayDigest?: string | null | undefined;
   deferLauncher?: boolean;
   herdrResume?: HerdrResumeIssue[];
 }>;
@@ -293,6 +294,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
     if (!line.includes(ADD_ACCOUNTS_WITH) && !line.startsWith(ADD_GEMINI_KEY_WITH) && !line.startsWith("Sidecar passphrase:") && !line.startsWith("stdout is not a terminal; the sidecar passphrase")) print(line);
   };
   const installContext = setupInstallContext(context, printInstall, legacySetup);
+  let keptGatewayDigest = context.keptGatewayDigest;
   const commandOptions = (signal: AbortSignal): Pick<HostInstallContext, "host" | "hostAdmission"> => {
     const toolContext = { ...context, signal, architecture: process.arch };
     const runTool = createSetupCommandRunner(toolContext);
@@ -306,13 +308,15 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   const command = setupCommandName(context.platform, context.deferLauncher);
   const install: SetupHostRuntime["install"] = async (request, ready, signal, phases) => {
       signal.throwIfAborted();
-      const outcome = await (operations.install ?? runInstall)(request, { ...installContext, ...commandOptions(signal), onHostReady: ready, userEnvironment: windowsUserEnvironment, ...(phases === undefined ? {} : { phases }),
+      const outcome = await (operations.install ?? runInstall)(request, { ...installContext, keptGatewayDigest, ...commandOptions(signal), onHostReady: ready, userEnvironment: windowsUserEnvironment, ...(phases === undefined ? {} : { phases }),
         ...(isLocal(request) ? localGatewayInstall(setupGatewayTools(context, signal)) : {}) });
       herdrResumeLines(outcome.herdrResume).forEach(printInstall);
       signal.throwIfAborted();
       if (outcome.status !== "written") throw setupInstallFailure(outcome, command);
+      keptGatewayDigest = undefined;
   };
-  const readGateway = (request: HostInstallRequest, signal: AbortSignal) => installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
+  const readGateway = (request: HostInstallRequest, signal: AbortSignal): Promise<SetupCheck> => context.keptGatewayDigest !== undefined && keptGatewayDigest === undefined
+    ? Promise.resolve({ state: "done-and-ours" }) : installWait({ ...installContext, signal }, "checking gateway readiness", admissionClock, () => (operations.gatewayCheck ?? checkSetupGateway)(context, request, signal));
   const local = (request: HostInstallRequest) => localSetupGateway({ command, wait: installContext, clock: operations.clock ?? admissionClock,
     read: (signal) => readGateway(request, signal), readKey: (signal) => (operations.keyCheck ?? checkLocalGatewayKey)(context, signal) });
   const gateway: NonNullable<SetupHostRuntime["gateway"]> = {
@@ -321,7 +325,7 @@ export function createSetupHostRuntime(context: HostSetupContext, print: (line: 
   };
   return {
     gateway,
-    check: (request, signal, phases) => checkInstalledLauncher(installWait({ ...installContext, signal }, "checking host installation", admissionClock,
+    check: (request, signal, phases) => keptGatewayDigest !== undefined ? Promise.resolve({ state: "absent" }) : checkInstalledLauncher(installWait({ ...installContext, signal }, "checking host installation", admissionClock,
       () => (operations.hostCheck ?? checkSetupHost)(request, { ...installContext, ...commandOptions(signal), ...(phases === undefined ? {} : { phases }) }, signal)), context, request.nodeId),
     checkConfig: (request, signal) => installWait({ ...installContext, signal }, "checking host configuration", admissionClock, () => checkSetupHostConfig(request, { ...installContext, ...commandOptions(signal) }, signal)),
     prepare: async (request, signal, phases) => {

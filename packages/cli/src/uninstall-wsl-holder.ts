@@ -17,7 +17,7 @@ type WslDocker = Readonly<{ distribution: string; socket: string }>;
 export type KeptWslTask = WslDocker & Readonly<{ name: typeof KEPT_WSL_TASK; definitions: readonly ServiceDefinition[] }>;
 export type KeptWslRuntime = Readonly<{
   program: () => string;
-  run: (program: string, args: readonly string[], signal?: AbortSignal) => Promise<ToolRun>;
+  run: (program: string, args: readonly string[], signal?: AbortSignal) => Promise<ToolRun & { spawnErrorCode?: string }>;
   manager: (folder: string) => Pick<ServiceManager, "inspect" | "render" | "register" | "start" | "remove">;
   clock?: Pick<AdmissionClock, "now" | "wait">;
 }>;
@@ -27,6 +27,32 @@ const distributionName = (name: unknown): name is string => typeof name === "str
 const unixSocket = (address: unknown): address is string => typeof address === "string" && /^unix:\/\/\/[^"\p{Cc}]+$/u.test(address);
 const distroArgs = (distribution: string): string[] => ["--distribution", distribution, "--exec"];
 const unsetDockerEnvironment = ["env", "-u", "DOCKER_HOST", "-u", "DOCKER_CONTEXT"];
+
+export async function verifyWslDockerRoute(runtime: KeptWslRuntime, saved: WslDocker, environment: NodeJS.ProcessEnv, signal: AbortSignal): Promise<string | undefined> {
+  const expected = `${saved.distribution} at ${saved.socket}`;
+  if (environment.DOCKER_HOST || environment.DOCKER_CONTEXT || process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT) {
+    return `Clear DOCKER_HOST and DOCKER_CONTEXT to use kept Docker in ${expected}.`;
+  }
+  const contextArgs = ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"];
+  const native = await runtime.run("docker", contextArgs, signal);
+  if (native.spawnErrorCode !== "ENOENT") {
+    if (native.exitCode !== 0 || !/^npipe:\/{2,4}\.\/pipe\/[^\r\n]+$/u.test(native.stdout.trim())) return `Cannot verify native Docker before using ${expected}.`;
+    const info = await runtime.run("docker", ["info", "--format", "{{.ServerVersion}}"], signal);
+    if (signal.aborted || info.exitCode === 124) return `Cannot verify native Docker before using ${expected}.`;
+    if (info.exitCode === 0 && info.stdout.trim() !== "") return `Native Docker shadows kept Docker in ${expected}. Stop native Docker, then retry.`;
+  }
+  const program = runtime.program();
+  const distro = await runtime.run(program, ["--exec", "printenv", "WSL_DISTRO_NAME"], signal);
+  if (distro.exitCode !== 0 || distro.stdout.trim() !== saved.distribution) return `The default WSL distribution must be ${saved.distribution} to use the kept gateways.`;
+  const ambient = await runtime.run(program, ["--exec", "printenv", "DOCKER_HOST", "DOCKER_CONTEXT"], signal);
+  const socket = await runtime.run(program, ["--exec", "docker", ...contextArgs], signal);
+  if (signal.aborted || ambient.exitCode !== 1 || ambient.stdout.trim() !== "" || socket.exitCode !== 0 || socket.stdout.trim() !== saved.socket) {
+    return `The default Docker socket in ${saved.distribution} must be ${saved.socket} without Docker overrides.`;
+  }
+  const live = await runtime.run(program, ["--exec", "docker", "info", "--format", "{{.ServerVersion}}"], signal);
+  if (signal.aborted || live.exitCode !== 0 || live.stdout.trim() === "") return `Default Docker in ${expected} did not answer. Start Docker, then retry.`;
+  return undefined;
+}
 export const keptWslDockerArguments = ({ distribution, socket }: WslDocker): string[] =>
   [...distroArgs(distribution), ...unsetDockerEnvironment, "docker", "--host", socket];
 export const keptWslDockerCommand = ({ distribution, socket }: WslDocker): string =>
@@ -71,7 +97,7 @@ function dockerSocket(reading: ToolRun, distribution: string): string {
   return socket;
 }
 
-async function linuxHolderRunning(runtime: KeptWslRuntime, program: string, distribution: string, signal: AbortSignal): Promise<boolean> {
+async function linuxHolderRunning(runtime: KeptWslRuntime, program: string, distribution: string, signal: AbortSignal, replacement: boolean): Promise<boolean> {
   const reading = await runtime.run(program, [...distroArgs(distribution), "ps", "-ww", "-eo", "pid=,ppid=,args="], signal);
   if (reading.exitCode !== 0) throw new Error(`could not check the Linux holder in ${distribution}`);
   const rows = reading.stdout.split(/\r?\n/u).flatMap((line) => {
@@ -79,16 +105,17 @@ async function linuxHolderRunning(runtime: KeptWslRuntime, program: string, dist
     return fields === null ? [] : [{ pid: fields[1], parent: fields[2], args: fields[3] }];
   });
   const launchers = rows.filter(({ args }) => args === `sh -c ${HOLDER_SCRIPT} ${KEPT_WSL_TASK}`);
+  if (replacement) return rows.filter(({ args, parent }) => args === "sleep infinity" && !launchers.some(({ pid }) => pid === parent)).length === 1;
   return launchers.length === 1 && rows.some(({ args, parent }) => parent === launchers[0]?.pid && args === "sleep infinity");
 }
 
 async function confirmTask(runtime: KeptWslRuntime, manager: ReturnType<KeptWslRuntime["manager"]>, program: string,
-  docker: WslDocker, expected: readonly ServiceDefinition[], wait = true): Promise<KeptWslTask> {
+  docker: WslDocker, expected: readonly ServiceDefinition[], wait = true, target: ServiceSpec["target"] = TARGET): Promise<KeptWslTask> {
   const clock = runtime.clock ?? admissionClock;
   const deadline = clock.now() + WSL_HOLDER_START_MILLISECONDS;
   const signal = AbortSignal.timeout(WSL_HOLDER_START_MILLISECONDS);
   do {
-    const task = await manager.inspect(TARGET, { processIds: true });
+    const task = await manager.inspect(target, { processIds: true });
     if (signal.aborted) break;
     if (task.status !== "present" || !task.loaded || !isDeepStrictEqual(task.definitions, expected)
       || !windowsTaskAssetHealthy(task.definitions, task.assetHealth)) throw new Error(`could not verify task ${KEPT_WSL_TASK}`);
@@ -100,7 +127,7 @@ async function confirmTask(runtime: KeptWslRuntime, manager: ReturnType<KeptWslR
         const pid = /^"wsl(?:host)?\.exe","(\d+)",/iu.exec(line.trim())?.[1];
         return pid === undefined ? [] : [Number(pid)];
       });
-      if (!signal.aborted && task.processIds.some((pid) => pids.includes(pid)) && await linuxHolderRunning(runtime, program, docker.distribution, signal)) {
+      if (!signal.aborted && task.processIds.some((pid) => pids.includes(pid)) && await linuxHolderRunning(runtime, program, docker.distribution, signal, target !== TARGET)) {
         return { name: KEPT_WSL_TASK, ...docker, definitions: task.definitions };
       }
     }
@@ -110,8 +137,32 @@ async function confirmTask(runtime: KeptWslRuntime, manager: ReturnType<KeptWslR
   throw new Error(`task ${KEPT_WSL_TASK} did not start its WSL process in ${docker.distribution}`);
 }
 
-export async function verifyKeptWslHolder(runtime: KeptWslRuntime, folder: string, saved: KeptWslTask): Promise<void> {
-  await confirmTask(runtime, runtime.manager(folder), runtime.program(), saved, saved.definitions, false);
+export async function verifyKeptWslHolder(runtime: KeptWslRuntime, folder: string, saved: KeptWslTask, afterRemoval?: () => Promise<void>): Promise<void> {
+  const manager = runtime.manager(folder);
+  if (afterRemoval !== undefined) {
+    const task = await manager.inspect(TARGET);
+    if (task.status === "absent" || task.status === "present" && !task.loaded
+      && isDeepStrictEqual(enabledTaskDefinitions(task.definitions), saved.definitions)) return afterRemoval();
+  }
+  await confirmTask(runtime, manager, runtime.program(), saved, saved.definitions, false);
+}
+
+export async function confirmReplacementHolder(runtime: KeptWslRuntime, saved: KeptWslTask, manager: ReturnType<KeptWslRuntime["manager"]>, spec: ServiceSpec): Promise<void> {
+  const rendered = await manager.render(spec);
+  if (rendered.status !== "rendered") throw new Error(`Could not render the WSL holder in ${saved.distribution}.`);
+  await confirmTask(runtime, manager, runtime.program(), saved, rendered.definitions, true, spec.target);
+}
+
+export async function removeKeptWslHolder(runtime: KeptWslRuntime, folder: string, saved: KeptWslTask): Promise<void> {
+  const manager = runtime.manager(folder);
+  const current = await manager.inspect(TARGET);
+  if (current.status === "absent") return;
+  if (current.status !== "present" || !isDeepStrictEqual(enabledTaskDefinitions(current.definitions), saved.definitions)) {
+    throw new Error(`Could not verify task ${KEPT_WSL_TASK} before removal.`);
+  }
+  if ((await manager.remove(TARGET, saved.definitions)).outcome !== "removed" || (await manager.inspect(TARGET)).status !== "absent") {
+    throw new Error(`Could not confirm removal of ${KEPT_WSL_TASK}.`);
+  }
 }
 
 async function startTask(manager: ReturnType<KeptWslRuntime["manager"]>, spec: ServiceSpec, expected: readonly ServiceDefinition[]): Promise<boolean> {

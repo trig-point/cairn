@@ -26,7 +26,8 @@ import { ConfigResolutionError, configuredPageOrigin, loadConfig, readMachineNam
 import { BOOTSTRAP_DEFER_LAUNCHER, BOOTSTRAP_LAUNCHER_CAPABILITY, CONFIRM_SAVED_ANSWERS_FLAG, CONFIRM_SAVED_ANSWERS_OPTION, HERDR_MANUAL_RESUME_EXIT_CODE } from "@cairn/contract/config-values";
 import { ConfigFileExistsError, writeConfigFileAtomically } from "@cairn/contract/config-writer";
 import { missingPrerequisite, readSetupParts, setupInvocationSteps, SETUP_PARTS, type PartStamp, type PartStep, type RunnablePart, type SetupPart } from "./setup-parts.ts";
-import { keptGatewaysRefusal } from "./kept-gateways.ts";
+import { readVerifiedKeptGateways } from "./kept-gateways.ts";
+import { keptGatewayChoice } from "./kept-gateway-restore.ts";
 import { hostInstallMode, resolveHostInstallPaths, resolveMemberInstallPaths, resolveSetupAnswersPath, resolveSetupLockPath } from "@cairn/contract/install-config";
 import { inspectMemberMaterials } from "./member-install-materials.ts";
 import { takePrivateRunLock, protectInstallLock, describeLockRefusal, withWindowsScriptSignal } from "@cairn/host-service";
@@ -76,6 +77,7 @@ import { admissionClock } from "./admission-probe.ts";
 export const SETUP_USAGE = `  cairn setup [install|connect|agents|check] [--join <host address|join line>] [--answers <file>] [${CONFIRM_SAVED_ANSWERS_FLAG}] [--machine-name <name>] [--claude-gateway-port <port>] [--codex-gateway-port <port>] [--gemini-gateway-port <port>] [--print-join] [--print-admit-line [--save-admit-line]] [--cloudflare-token-file <file>] [--machine <node ID> [--expect-kinds <claude,codex,gemini>] [--build <commit>]] [--machine-only] [--add-gateway] [--adopt-connector <label> --adopt-herdr <label>] [--restart-herdr] [--take-over-herdr]`;
 const CONNECT_ON_MEMBER = "connect: Run this on the host.";
 interface SetupCommandOptions {
+  kept?: Exclude<Awaited<ReturnType<typeof readVerifiedKeptGateways>>, string | undefined>;
   bootstrap?: boolean;
   printAdmitLine?: boolean;
   /** Consent to restart Herdr, which ends its panes; setup sets the install request's field from it. */
@@ -227,17 +229,22 @@ async function selectAnswers(values: SetupValues, previous: SetupAnswers | undef
     const answers = await askGatewayOnly(previous, options, prompt, signal, cloudflare, installed);
     return answers === undefined ? undefined : { answers, confirmed: false };
   }
-  const defaultNodeId = options.nodeId ?? hostname().split(".")[0]!;
+  const defaultNodeId = options.nodeId ?? options.kept?.manifest.nodeId ?? hostname().split(".")[0]!;
+  installed ??= keptSetupDefaults(options.kept, defaultNodeId);
   const readAbsent = absentAgentsReader(options, signal);
   const kept = await readInstalledValues(options.environment);
+  const hostMode = kept.hostMode ?? (options.kept && "web-address");
   if (unfinished) {
     if (previous !== undefined) options.print(NEWER_SELECTION);
     const pending = await readSavedSetupSelection(options.environment, options.print, "pending");
     if (pending !== undefined) initial = await askSetupSelection(prompt, defaultNodeId, signal, undefined, keepInstalledGateways(pending, installed),
-      undefined, options.print, options.readJoin ?? readJoinDestination, installed, readAbsent, kept.hostMode);
+      undefined, options.print, options.readJoin ?? readJoinDestination, installed, readAbsent, hostMode);
   }
   return { answers: initial === undefined && previous !== undefined && !unfinished ? followInstalledGateways(previous, installed, false, options.print)
-    : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, installed, previous === undefined ? kept : { hostMode: kept.hostMode }, readAbsent), confirmed: false };
+    : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, previous, initial, cloudflare, options.skipScheduledReviews === true, installed, { ...(previous === undefined ? kept : {}), hostMode }, readAbsent), confirmed: false };
+}
+function keptSetupDefaults(kept: SetupCommandOptions["kept"], nodeId: string): InstalledGateways | undefined {
+  return kept === undefined ? undefined : { machine: nodeId, kinds: [...kept.manifest.kinds], relayHostname: undefined, kept: true };
 }
 function absentAgentsReader(options: SetupCommandOptions, signal: AbortSignal): AbsentAgentsReader {
   const { environment, platform } = options;
@@ -258,6 +265,10 @@ function gatewayLossLines(kinds: readonly ModelBalancerId[], installed: readonly
 function printSetupConfirmationSummary(answers: SetupAnswers, previous: SetupAnswers | undefined, machineName: string | undefined, options: SetupCommandOptions, installed: InstalledGateways | undefined): void {
   for (const line of setupSummary(answers, machineName, options.skipScheduledReviews !== true)) options.print(line);
   for (const line of gatewayLossLines(answers.gatewayKinds, installed?.kinds ?? [])) options.print(line);
+  if (options.kept !== undefined) {
+    const problem = keptGatewayChoice(options.kept, takesKeptGateways(answers), answers.gatewayKinds, options.print);
+    requireSetup(problem === undefined, problem ?? "");
+  }
   if (installed === undefined && previous?.role === "host" && answers.role === "host" && previous.destination.modelGatewayMachine === null && answers.destination.modelGatewayMachine !== null) options.print("Adding a gateway can't be undone.");
 }
 async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers | undefined, joined: SetupDestination | undefined, options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, cloudflare: SetupCloudflareQuestions | undefined): Promise<{ answers: SetupAnswers; confirmed: boolean; machineName: string | undefined } | undefined> {
@@ -359,6 +370,7 @@ function defaultSetupSteps(invocation: RunnablePart | undefined, answers: SetupA
   const tools = createSetupToolSteps<SetupAnswers>(selected => selected, undefined, undefined,
     { restartHerdr: options.restartHerdr === true, print: options.print }).map(tag("install"));
   const host = { print: options.print, printJoin, legacySetup, docker: options.docker, hostInstallArguments: options.hostInstallArguments ?? flow?.hostInstallArguments ?? (() => { throw new Error("Cloudflare setup is unavailable."); }), ...(flow?.repair === undefined ? {} : { repairCloudflare: flow.repair }),
+    ...(takesKeptGateways(answers) && options.kept !== undefined ? { keptGatewayDigest: options.kept.digest } : {}),
     deferLauncher: options.bootstrap === true, ...(invocation === "install" ? { withoutCloudflare: true as const } : {}), ...(setupTiming === undefined ? {} : { timing: setupTiming }),
     ...(options.restartHerdr === true ? { restartHerdr: true } : {}) };
   if (answers.role === "host") return [probe, ...tools, ...setupGatewayReadinessSteps().map(readinessPart), ...(flow?.steps ?? []).map(tag("connect")),
@@ -549,7 +561,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     // The handoff takes the setup lock itself and recovers its own journal, so it runs before both.
     if (jobs !== undefined) {
       requireLegacySelection(legacySetup.expected, { role: "member", nodeId: "" });
-      await refuseKeptGateways(options);
+      await previewKeptGateways(options, true);
     }
     const adopted = jobs === undefined ? undefined : await adoptConnector(jobs, selected, values, options, prompt, signal);
     if (typeof adopted === "number") return adopted;
@@ -563,7 +575,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
     const answered = options.bootstrap ? undefined : await runWithoutSteps(selected, values, previous, options);
     if (answered !== undefined) return answered;
     // Before the first question.
-    if (selected !== "check") await refuseKeptGateways(options);
+    const kept = selected === "check" ? undefined : await previewKeptGateways(options);
     await refuseStoppedHost(selected, values, options, webOption);
     return withSetupCommandLock(options, async (heldLock, folders) => {
       const moving = selected === "check" ? undefined : await installMoveRefusal(options.environment, heldLock.lock, resolveSetupLockPath(options.environment));
@@ -576,6 +588,7 @@ async function executeSetupCommand({ values, positionals }: ReturnType<typeof pa
         if (lockedAnswers !== undefined) requireLegacySelection(legacySetup.expected, lockedAnswers);
         return checkWithLock(values, lockedAnswers, options, prompt, signal, heldLock);
       }
+      options = await checkLockedKeptGateways(options, kept);
       if (adopted !== undefined) {
         // The handoff normalizes agent order and leaves the review data host and scheduled review repository as saved; the run resumes from the saved answers.
         requireSetup(lockedAnswers !== undefined && isDeepStrictEqual(...[lockedAnswers, retainGatewayClientPorts(adopted, lockedAnswers)]
@@ -605,10 +618,22 @@ function setupSelection(values: SetupValues, positionals: readonly string[], sig
   return { selected, confirmSaved };
 }
 
-async function refuseKeptGateways({ environment, platform, docker }: SetupCommandOptions): Promise<void> {
+async function previewKeptGateways({ environment, platform, docker, print }: SetupCommandOptions, leave = false) {
   const kept = await installWait({ progress: bindInstallProgress(), heartbeat: true }, "checking kept gateways", admissionClock,
-    () => keptGatewaysRefusal(environment, platform, docker), result => result === undefined);
-  requireSetup(kept === undefined, kept ?? "");
+    () => readVerifiedKeptGateways(environment, platform, docker, true), result => typeof result !== "string");
+  if (typeof kept === "string") throw new SetupInputError(kept);
+  if (leave && kept !== undefined) keptGatewayChoice(kept, false, [], print);
+  return kept;
+}
+
+async function checkLockedKeptGateways(options: SetupCommandOptions, preview: SetupCommandOptions["kept"]): Promise<SetupCommandOptions> {
+  const kept = await previewKeptGateways(options);
+  requireSetup(preview?.digest === kept?.digest, "Nothing changed. The kept gateway folder changed. Retry setup.");
+  return kept === undefined ? options : { ...options, kept };
+}
+
+function takesKeptGateways(answers: SetupAnswers): boolean {
+  return answers.role === "host" && answers.destination.modelGatewayMachine === answers.nodeId;
 }
 
 /** Refuses a host setup on a stopped host before the setup lock, the receipt or the answers are written. */

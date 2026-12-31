@@ -1,6 +1,6 @@
 import { gatewayClientPorts } from "./fleet-model-gateway.ts";
 import { readVerifiedKeptGateways } from "./kept-gateways.ts";
-import { planKeptGatewayRestore, restoreKeptGateway } from "./kept-gateway-restore.ts";
+import { finishKeptGateway, planKeptGatewayRestore, restoreKeptGateway } from "./kept-gateway-restore.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
 import type { RunLock } from "@cairn/host-service";
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
@@ -93,7 +93,7 @@ export function hostServiceManager(context: HostInstallContext, paths: HostPaths
 type WriteStage = "configuration" | "services";
 type PlanStage = WriteStage | "check";
 type InstallRefusal = Extract<InstallOutcome, { status: "refused" }>;
-type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean };
+type HostInstallAttempt = { install?: LinkedInstall; resumeIssues: HerdrResumeIssue[]; additionKeptBack?: boolean; finishKept?: () => Promise<void> };
 type FinishInstall = (outcome: InstallOutcome, lock: RunLock) => Promise<InstallOutcome>;
 
 export function runHostInstall(parsed: "finalize-launcher", supplied: InstallContext): Promise<void>;
@@ -157,7 +157,7 @@ async function planOrInstallHost(request: HostInstallRequest, context: HostInsta
   request = selected.request;
   const savedRefusal = await savedHostValuesRefusal(request, paths, context.writeOperations);
   if (savedRefusal !== undefined) return savedRefusal;
-  const resourceProblem = await checkAddedGatewayResources(request, context, paths);
+  const resourceProblem = typeof context.keptGatewayDigest === "string" ? undefined : await checkAddedGatewayResources(request, context, paths);
   if (resourceProblem !== undefined) return { status: "refused", reason: `${resourceProblem} Nothing was written.` };
   if (stage === "check") {
     if (front.kind === "completion") return { status: "refused", reason: "Finish the pending host admission first." };
@@ -260,6 +260,8 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
   try {
     const moving = await unlessUnsafe(context, request.nodeId, () => installMoveRefusal(context.environment, lock.lock, paths.lockPath));
     if (moving !== undefined) return { status: "refused", reason: moving };
+    const kept = context.keptGatewayDigest === undefined ? undefined : await readKeptForInstall(context);
+    if (typeof kept === "string") return { status: "refused", reason: kept };
     const verified = await verifyExpectedHostStateSnapshot(request.expectHostStateFile, {
       paths,
       context: { environment: context.environment, platform: context.platform, repositoryRoot: context.repositoryRoot, servicePrefix: context.servicePrefix, checkStagedRelease: context.checkStagedRelease },
@@ -281,13 +283,8 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
       if (preview.refusal?.reasonCode !== undefined) return preview.refusal;
     }
     const completion = lockedFront.kind === "completion" ? await completeHostAdmission(lockedFront, context, paths, manager) : undefined;
-    const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, attempt, inspectionsForInstall(lockedFront.kind, suppliedInspections));
-    if (stage === "services" && context.platform === "win32" && outcome.status === "written" && !context.deferLauncher) {
-      await installWait({ progress: context.progress, phases: context.phases }, "Updating the Cairn launcher", admissionClock,
-        () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
-      await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
-    }
-    const finished = stage === "services" && finish ? await finish(outcome, lock.lock) : outcome;
+    const outcome = completion ?? await installUnderLock(request, context, paths, programs, manager, ownerships, stage, attempt, inspectionsForInstall(lockedFront.kind, suppliedInspections), kept);
+    const finished = stage === "services" ? await finishLockedHost(context, paths, attempt, outcome, finish?.bind(undefined, outcome, lock.lock)) : outcome;
     printKeptHerdrAddition(finished, attempt, context);
     return withHerdrResume(finished, attempt.resumeIssues);
   } catch (error) {
@@ -298,6 +295,21 @@ async function installWithLock(request: HostInstallRequest, context: HostInstall
     context.herdrResume?.push(...attempt.resumeIssues);
     lock.lock.release();
   }
+}
+
+async function finishLockedHost(context: HostInstallContext, paths: HostPaths, attempt: HostInstallAttempt, outcome: InstallOutcome,
+  finish?: () => Promise<InstallOutcome>): Promise<InstallOutcome> {
+  if (context.platform === "win32" && outcome.status === "written" && !context.deferLauncher) {
+    await installWait({ progress: context.progress, phases: context.phases }, "Updating the Cairn launcher", admissionClock,
+      () => refreshWindowsHostLauncher(context.environment, context.repositoryRoot));
+    await recordLauncherPin(context, { path: paths.recordPath, install: attempt.install });
+  }
+  const finished = finish === undefined ? outcome : await finish();
+  if (finished.status === "written" && !finished.claudeRegistrationFailed && attempt.finishKept !== undefined) {
+    try { await installWait(context, "finishing gateway takeover", context.clock ?? admissionClock, attempt.finishKept); }
+    catch (error) { return { status: "refused", reason: `Gateway takeover paused while retiring the kept backup. ${error instanceof Error ? error.message : "Removal unconfirmed."} Retry install.` }; }
+  }
+  return finished;
 }
 
 function inspectionsForInstall(frontKind: string, inspections: ReadonlyMap<string, ServiceInspection> | undefined): ReadonlyMap<string, ServiceInspection> | undefined {
@@ -654,7 +666,7 @@ async function repairPlannedHostLink(linked: LinkedInstall, stage: PlanStage, he
 }
 
 async function planHostApplication(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, found: HostPrograms,
-  manager: ServiceManager, stage: PlanStage, suppliedInspections?: ReadonlyMap<string, ServiceInspection>) {
+  manager: ServiceManager, stage: PlanStage, suppliedInspections?: ReadonlyMap<string, ServiceInspection>, kept?: VerifiedKept) {
   const programs = await keptHostPrograms(request, supplied, found, true);
   if ("reason" in programs) return { refusal: { status: "refused" as const, reason: programs.reason } };
   const problems: string[] = [];
@@ -667,7 +679,7 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const record = await readInstallRecord(paths.recordPath, problems, recordSnapshot);
   if (configPlan === undefined) return { refusal: refusedProblems(problems, stage) };
   const keptRestore = await installWait(context, "checking kept gateway restore", context.clock ?? admissionClock,
-    () => readHostKeptRestore(context, configPlan.config, paths, record));
+    () => readHostKeptRestore(context, configPlan.config, paths, record, kept));
   if (typeof keptRestore === "string") return { refusal: { status: "refused" as const, reason: keptRestore } };
   const linked = new LinkedInstall(problems.length === 0 ? definitionRoot(context).link : undefined, record,
     () => writeInstallRecord(paths.recordPath, record, context.writeOperations), { clock: context.clock, print: context.print, progress: context.progress, phases: context.phases, updateHold: request.updateHold === true });
@@ -701,17 +713,25 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
     consent, restoreHerdr, checkHerdrRestart, keptRestore };
 }
 
-async function readHostKeptRestore(context: HostInstallContext, config: ConfigPlan["config"], paths: HostPaths, record: InstallRecord) {
+type VerifiedKept = Exclude<Awaited<ReturnType<typeof readVerifiedKeptGateways>>, string | undefined>;
+
+async function readKeptForInstall(context: HostInstallContext) {
+  const kept = await readVerifiedKeptGateways(context.environment, context.platform, context.docker, context.keptGatewayDigest !== undefined);
+  return typeof kept !== "string" && context.keptGatewayDigest !== undefined && (kept?.digest ?? null) !== context.keptGatewayDigest
+    ? "Nothing changed. The kept gateway folder changed. Retry install." : kept;
+}
+
+async function readHostKeptRestore(context: HostInstallContext, config: ConfigPlan["config"], paths: HostPaths, record: InstallRecord, locked?: VerifiedKept) {
   if (context.restoreKeptGateway !== true) return record.keptGatewayRestore?.phase === "pending" ? "Gateway takeover is pending." : undefined;
-  const kept = await readVerifiedKeptGateways(context.environment, context.platform, context.docker);
+  const kept = locked ?? await readKeptForInstall(context);
   if (kept === undefined) return record.keptGatewayRestore?.phase === "pending" ? "Kept gateway folder is missing." : undefined;
   if (typeof kept === "string") return kept;
   return planKeptGatewayRestore(kept, config, paths.cairnState, record);
 }
 
 async function installUnderLock(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: HostPrograms, manager: ServiceManager,
-  folders: readonly (readonly [string, Ownership])[], stage: WriteStage, attempt: HostInstallAttempt, suppliedInspections?: ReadonlyMap<string, ServiceInspection>): Promise<InstallOutcome> {
-  const planned = await planHostApplication(request, supplied, paths, programs, manager, stage, suppliedInspections);
+  folders: readonly (readonly [string, Ownership])[], stage: WriteStage, attempt: HostInstallAttempt, suppliedInspections?: ReadonlyMap<string, ServiceInspection>, kept?: VerifiedKept): Promise<InstallOutcome> {
+  const planned = await planHostApplication(request, supplied, paths, programs, manager, stage, suppliedInspections, kept);
   if (planned.refusal !== undefined) return planned.refusal;
   const { context, configPlan, materials, record, linked, currentTunnel, plannedConfig, passphrase, minting, text, config, plans, notificationPlanningFailed,
     consent, restoreHerdr, checkHerdrRestart, keptRestore, inspections } = planned;
@@ -798,6 +818,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       await completeVerifiedUpgrade(backupPath, backup, context);
       step = "retired corpus sync cleanup";
       await retireHostCorpusSync(record, paths, context, manager, config);
+      if (keptRestore !== undefined && context.keptGatewayDigest !== undefined) attempt.finishKept = () => finishKeptGateway(keptRestore, context.environment, record, site);
     }
     if (request.modelGateway === true) step = "model gateway";
     return keptRestore === undefined ? await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config) : readiness;

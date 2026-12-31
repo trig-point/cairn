@@ -2,6 +2,7 @@ import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { CairnConfigInput, ModelBalancerId } from "@cairn/contract/config";
 import { MODEL_GATEWAY_CONTAINER_NAMES, MODEL_GATEWAY_VOLUME_NAMES } from "@cairn/contract/fleet";
+import { CLIPROXYAPI_HOST_PORT, CODEX_LB_HOST_PORT, TEAMCLAUDE_HOST_PORT } from "@cairn/contract/install-config";
 import { readConfigFileSnapshot, writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { securePrivateDirectory } from "@cairn/host-service";
 import { powershellPrivacy } from "@cairn/connector";
@@ -15,9 +16,38 @@ import { teamClaudeCaPath } from "./model-gateway-install.ts";
 import { validModelGatewayRecord } from "./model-gateway-record.ts";
 import { LOCAL_TOOL_HANG_CEILING_MS } from "./outside-command-limits.ts";
 import { qualifyProtectedDirectory, readProtectedText } from "./admission-files.ts";
+import { handoffKeptHolder } from "./kept-gateway-inspection.ts";
+import { WSL_HOLDER_TASK } from "./setup-readiness-runtime.ts";
 
 type Verified = Exclude<Awaited<ReturnType<typeof readVerifiedKeptGateways>>, string | undefined>;
 type Restore = Readonly<{ verified: Verified; gateway: NonNullable<InstallRecord["modelGateway"]>; dockerHost: string | undefined; connectorState: string }>;
+const HOST_PORTS: Record<ModelBalancerId, number> = { claude: TEAMCLAUDE_HOST_PORT, codex: CODEX_LB_HOST_PORT, gemini: CLIPROXYAPI_HOST_PORT };
+
+export function keptGatewayChoice(kept: Verified, localGateway: boolean, kinds: readonly ModelBalancerId[], print?: (line: string) => void): string | undefined {
+  const names = kept.manifest.kinds.join(", ");
+  if (!localGateway) { print?.(`Leaving ${kept.manifest.containers.map(container => container.name).join(", ")} and ${kept.folder} in place.`); return undefined; }
+  if (kinds.length !== kept.manifest.kinds.length || !kept.manifest.kinds.every(kind => kinds.includes(kind))) {
+    return `Nothing changed. Kept gateway kinds are ${names}. Select those kinds to take them over.`;
+  }
+  for (const kind of kinds) {
+    const name = MODEL_GATEWAY_CONTAINER_NAMES[kind];
+    if (kept.manifest.containers.find(container => container.name === name)?.ports[0] !== HOST_PORTS[kind]) {
+      return `Nothing changed. Kept container ${name} does not use the required port ${HOST_PORTS[kind]}.`;
+    }
+  }
+  print?.(`Taking over kept gateways from ${kept.folder}: ${names}. Existing sign-ins stay.`);
+  return undefined;
+}
+
+export async function finishKeptGateway(restore: Restore, environment: NodeJS.ProcessEnv, record: InstallRecord, site: ReceiptSite): Promise<void> {
+  if (record.keptGatewayRestore?.phase !== "swept") throw new Error("Gateway takeover is pending.");
+  const { manifest, folder } = restore.verified;
+  if (manifest.wslHolder !== undefined) {
+    await handoffKeptHolder(environment, folder, manifest.wslHolder);
+    await recordInstallWrite(site, { kind: "windows-task", taskName: WSL_HOLDER_TASK }, "created");
+  }
+  await rm(folder, { recursive: true });
+}
 
 export function planKeptGatewayRestore(verified: Verified, config: CairnConfigInput, state: string, record: InstallRecord): Restore | string {
   const { manifest, digest } = verified;
@@ -50,6 +80,7 @@ export function planKeptGatewayRestore(verified: Verified, config: CairnConfigIn
   if (block.codex !== undefined && verified.files.has(KEPT_FILES.codexGuest) && verified.files.has(KEPT_FILES.codexOperator)) {
     const files = codexLoginPaths(state);
     connector.providerUsage = { ...connector.providerUsage, codex: { port: block.codex.port, guestPasswordPath: files.guest, adminLoginPath: files.operator } };
+    config.sidecar.providerUsage = { ...config.sidecar.providerUsage, codex: { mode: "managed" } };
   }
   return { verified, gateway, dockerHost: block.dockerHost, connectorState: connector.paths?.stateRoot ?? join(state, "connector") };
 }
@@ -67,7 +98,7 @@ export async function restoreKeptGateway(restore: Restore, inputs: RestoreInputs
   const { state, record, site, operations, persist } = inputs;
   const destinations = gatewayMoveFiles({ stateDirectory: state, connectorStateRoot: connectorState });
   const keyPath = destinations.find(file => file.name === "keys")!.path;
-  const proofPath = join(dirname(keyPath), `kept-${digest}.json`);
+  const proofPath = join(dirname(keyPath), `kept-${Buffer.from(digest, "hex").toString("base64url")}.json`);
   await prepareRestoreDirectory(keyPath, inputs.platform);
   await inputs.sweepStages?.([keyPath, proofPath]);
   if (record.keptGatewayRestore?.phase === "swept") {
