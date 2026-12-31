@@ -465,22 +465,29 @@ function validKeptObjects(manifest: KeptManifest): boolean {
 }
 
 export async function readVerifiedKeptGateways(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter, takeover = false) {
-  const home = platform === "win32" ? environment.USERPROFILE ?? environment.HOME : environment.HOME;
+  const home = environment.HOME;
   if (home === undefined) return undefined;
   const folder = keptGatewaysFolder(home);
   const found = await readKeptFolder(folder, platform);
-  if (found.kind === "absent") return undefined;
+  const problems: string[] = [];
+  const record = takeover ? await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems) : undefined;
+  if (problems.length) return `Nothing changed. ${problems.join("; ")}.`;
+  const state = classifyKeptTakeover(found.kind === "complete" ? found.digest : null, record);
+  if (found.kind === "absent") return state.kind === "conflict" ? state.reason : undefined;
   if (found.kind === "incomplete") return `Nothing changed. ${folder} holds kept model gateways. The copy is incomplete. Run: ${COMMAND} ${KEEP_OPTION}`;
   if (found.kind === "newer") return `Nothing changed. A newer Cairn wrote ${folder}. Update Cairn, then retry.`;
   if (found.kind === "exposed") return `Nothing changed. Make ${folder} private to your account, then retry.`;
   if (found.kind !== "complete" || !validKeptObjects(found.manifest)) return `Nothing changed. ${folder} is damaged. Restore the kept folder, then retry.`;
-  const problems: string[] = [];
-  const record = takeover ? await readInstallRecord(resolveHostInstallPaths(environment, "").recordPath, problems) : undefined;
-  if (problems.length) return `Nothing changed. ${problems.join("; ")}.`;
-  const state = classifyKeptTakeover(found.digest, record);
   if (state.kind === "conflict") return state.reason;
   const reading = await inspectKeptGatewayObjects(found.manifest, platform, docker, environment, folder, undefined, undefined, takeover ? state.kind === "in-progress" && state.marker.phase === "swept" : undefined);
   return reading.kind === "refused" ? `Nothing changed. ${reading.reason}` : { ...found, folder, docker: reading.docker, resuming: state.kind === "in-progress" };
+}
+
+export async function keptGatewaysRefusal(environment: NodeJS.ProcessEnv, platform: NodeJS.Platform, docker: ModelGatewayDockerAdapter): Promise<string | undefined> {
+  const verified = await readVerifiedKeptGateways(environment, platform, docker);
+  return typeof verified === "object"
+    ? `Nothing changed. ${verified.folder} holds kept model gateways. To take them over, run cairn install on this host. To delete them, see ${join(verified.folder, REMOVE_NOTES)}.`
+    : verified;
 }
 
 type GatewayEvidence = Readonly<{

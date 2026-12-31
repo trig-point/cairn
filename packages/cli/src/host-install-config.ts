@@ -15,7 +15,7 @@ import { applyHostFleetGateway, gatewayAlreadyApplied, planHostFleetGateway } fr
 import type { HostInstallRequest, ParsedHostInstallRequest, HostInstallContext } from "./install-types.ts";
 import { serviceName } from "@cairn/host-service";
 import { readInstallRecord } from "./host-install-record.ts";
-import { isMatchingKeptTakeoverResume } from "./install-shared-types.ts";
+import { classifyKeptTakeover, type InstallRecord } from "./install-shared-types.ts";
 import { readOptionalText } from "./optional-text.ts";
 import { installHome } from "./install-receipt-writes.ts";
 import { hostReviewHistory } from "./review-history-setting.ts";
@@ -73,10 +73,13 @@ export async function verifyLegacyHostPlan(context: Parameters<typeof preflightL
   } catch (error) { throw new Error(LEGACY_CORPUS_CHANGED, { cause: error }); }
 }
 
-export async function resolveHostInstallRequest(request: ParsedHostInstallRequest, environment: NodeJS.ProcessEnv, resumeDigest?: string): Promise<{ request: HostInstallRequest } | { refused: string }> {
+export async function resolveHostInstallRequest(request: ParsedHostInstallRequest, environment: NodeJS.ProcessEnv, resumeDigest?: string | null): Promise<{ request: HostInstallRequest; retiring: boolean } | { refused: string }> {
   const { nodeIdDefaulted, ...resolved } = request;
   const paths = resolveHostInstallPaths(environment, "");
-  const retry = await readKeptRetry(paths, resumeDigest);
+  const takeover = await readTakeoverResume(paths.recordPath, resumeDigest);
+  if (takeover?.kind === "conflict") return { refused: takeover.reason };
+  const retiring = takeover?.kind === "retiring";
+  const retry = retiring || takeover?.kind === "in-progress" ? takeover.marker.retry : undefined;
   const config = await readIdentityFile(paths.configPath);
   if ("refused" in config) return config;
   if (config.text !== undefined) {
@@ -84,8 +87,7 @@ export async function resolveHostInstallRequest(request: ParsedHostInstallReques
     const saved = readExisting(config.text, paths.configPath, nodeIdDefaulted === true ? undefined : request.nodeId, problems, "installer");
     if (problems.length > 0) return { refused: problems.join("; ") };
     if (saved === undefined) return { refused: `invalid config ${paths.configPath}` };
-    const relay = resumeDigest !== undefined && saved.modelRelay?.gatewayNodeId === saved.daemon.nodeId ? saved.tunnel.relayHostname : undefined;
-    return { request: { ...retry, ...savedGatewayChoice(relay, saved.daemon.nodeId), ...resolved, nodeId: saved.daemon.nodeId } };
+    return { retiring, request: { ...savedTakeoverFlags(saved, retry, retiring || takeover?.kind === "in-progress"), ...resolved, nodeId: saved.daemon.nodeId } };
   }
   const record = await readIdentityFile(paths.recordPath);
   if ("refused" in record) return record;
@@ -98,18 +100,22 @@ export async function resolveHostInstallRequest(request: ParsedHostInstallReques
   const nodeId = nodeIdDefaulted ? retry?.nodeId ?? resolved.nodeId : resolved.nodeId;
   if (retry?.nodeId !== undefined && nodeId !== retry.nodeId) return { refused: "The node ID differs from the recorded gateway takeover." };
   validateHostNodeId(nodeId);
-  return { request: { ...retry, ...resolved, nodeId } };
+  return { retiring, request: { ...retry, ...resolved, nodeId } };
 }
 
-const savedGatewayChoice = (relayHostname: string | undefined, nodeId: string) =>
-  relayHostname === undefined ? {} : { relayHostname, modelGatewayMachine: nodeId };
+function savedTakeoverFlags(saved: CairnConfigInput, retry: NonNullable<InstallRecord["keptGatewayRestore"]>["retry"], resuming: boolean) {
+  if (!resuming) return {};
+  const relayHostname = saved.tunnel.relayHostname ?? retry?.relayHostname;
+  const modelGatewayMachine = saved.modelRelay?.gatewayNodeId ?? retry?.modelGatewayMachine;
+  return { ...(retry?.launchDaemon === undefined ? {} : { launchDaemon: retry.launchDaemon }),
+    ...(relayHostname === undefined || modelGatewayMachine === undefined ? {} : { relayHostname, modelGatewayMachine }) };
+}
 
-async function readKeptRetry(paths: HostPaths, resumeDigest: string | undefined) {
+async function readTakeoverResume(path: string, resumeDigest: string | null | undefined) {
   if (resumeDigest === undefined) return undefined;
   const problems: string[] = [];
-  const record = await readInstallRecord(paths.recordPath, problems);
-  if (!problems.length && isMatchingKeptTakeoverResume(resumeDigest, record)) return record.keptGatewayRestore?.retry;
-  return undefined;
+  const record = await readInstallRecord(path, problems);
+  return problems.length ? { kind: "conflict" as const, reason: problems.join("; ") } : classifyKeptTakeover(resumeDigest, record);
 }
 
 async function readIdentityFile(path: string): Promise<{ text: string | undefined } | { refused: string }> {

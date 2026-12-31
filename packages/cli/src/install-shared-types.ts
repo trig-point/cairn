@@ -54,15 +54,13 @@ export const keptRetryFields = ["nodeId", "browserOrigin", "uplinkHostname", "re
 
 export function classifyKeptTakeover(digest: string | null | undefined, record: InstallRecord | undefined) {
   const marker = record?.keptGatewayRestore;
-  if (digest == null) return marker === undefined ? { kind: "none" as const }
-    : marker.phase === "swept" ? { kind: "retiring" as const, marker } : { kind: "conflict" as const, reason: "Gateway takeover is pending." };
-  if (marker !== undefined) return marker.digest === digest ? { kind: "in-progress" as const, marker }
-    : { kind: "conflict" as const, reason: "Nothing changed. The kept folder differs from the recorded takeover." };
-  if (record?.modelGateway !== undefined) return { kind: "conflict" as const, reason: "Nothing changed. The saved gateway record does not match the kept folder." };
-  return { kind: "awaiting-takeover" as const };
+  if (marker === undefined) return digest == null || record?.modelGateway === undefined ? { kind: "inactive" as const }
+    : { kind: "conflict" as const, reason: "Nothing changed. The saved gateway record does not match the kept folder." };
+  if (marker.digest === digest) return { kind: "in-progress" as const, marker };
+  if (digest == null && marker.phase === "swept") return { kind: "retiring" as const, marker };
+  return { kind: "conflict" as const, reason: digest === null ? "Kept gateway folder is missing. Restore it, or run cairn uninstall before retrying."
+    : digest === undefined ? "Gateway takeover is pending." : "Nothing changed. The kept folder differs from the recorded takeover." };
 }
-
-export const isMatchingKeptTakeoverResume = (digest: string | null | undefined, record: InstallRecord) => classifyKeptTakeover(digest, record).kind === "in-progress";
 
 export type HostInstallRequest = Readonly<{
   role: "host";

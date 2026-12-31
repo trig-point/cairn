@@ -26,41 +26,36 @@ type Restore = Readonly<{ verified: Verified; gateway: NonNullable<InstallRecord
 const HOST_PORTS: Record<ModelBalancerId, number> = { claude: TEAMCLAUDE_HOST_PORT, codex: CODEX_LB_HOST_PORT, gemini: CLIPROXYAPI_HOST_PORT };
 
 export function keptGatewayChoice(kept: Verified, localGateway: boolean, kinds: readonly ModelBalancerId[], print?: (line: string) => void): string | undefined {
-  const names = kept.manifest.kinds.join(", ");
   if (!localGateway) { print?.(`Leaving ${kept.manifest.containers.map(container => container.name).join(", ")} and ${kept.folder} in place.`); return undefined; }
-  if (kinds.length !== kept.manifest.kinds.length || !kept.manifest.kinds.every(kind => kinds.includes(kind))) {
-    return `Nothing changed. Kept gateway kinds are ${names}. Select those kinds to take them over.`;
-  }
+  const names = kept.manifest.kinds.join(", ");
+  if (kinds.length !== kept.manifest.kinds.length || !kept.manifest.kinds.every(kind => kinds.includes(kind))) return `Nothing changed. Kept gateway kinds are ${names}. Select those kinds to take them over.`;
   for (const kind of kinds) {
     const name = MODEL_GATEWAY_CONTAINER_NAMES[kind];
-    if (kept.manifest.containers.find(container => container.name === name)?.ports[0] !== HOST_PORTS[kind]) {
-      return `Nothing changed. Kept container ${name} does not use the required port ${HOST_PORTS[kind]}.`;
-    }
+    if (kept.manifest.containers.find(container => container.name === name)?.ports[0] !== HOST_PORTS[kind]) return `Nothing changed. Kept container ${name} does not use the required port ${HOST_PORTS[kind]}.`;
   }
   print?.(`Taking over kept gateways from ${kept.folder}: ${names}. Existing sign-ins stay.`);
   return undefined;
 }
 
-export async function finishKeptGateway(restore: Restore | undefined, home: string, environment: NodeJS.ProcessEnv, record: InstallRecord, site: ReceiptSite,
-  publication: { path: string; operations: ConfigWriteOperations | undefined }, handoff = handoffKeptHolder): Promise<void> {
+export async function finishKeptGateway(restore: Restore | undefined, home: string, site: ReceiptSite,
+  path: string, operations: ConfigWriteOperations | undefined, handoff = handoffKeptHolder): Promise<void> {
+  const problems: string[] = [];
+  const record = await readInstallRecord(path, problems);
   const marker = record.keptGatewayRestore;
-  if (marker?.phase !== "swept") throw new Error("Gateway takeover is pending.");
+  if (problems.length || marker?.phase !== "swept") throw new Error("Cannot confirm the completed key sweep.");
   const folder = keptGatewaysFolder(home);
   const retired = `${folder}.retiring-${marker.digest}`;
   const prior = await entryAt(retired);
   if (restore !== undefined) {
     if (prior !== undefined || restore.verified.folder !== folder || restore.verified.digest !== marker.digest) throw new Error("Kept gateway retirement conflicts with the saved takeover.");
     const holder = restore.verified.manifest.wslHolder;
-    if (holder !== undefined) await handoff(environment, folder, holder,
+    if (holder !== undefined) await handoff(site.environment, folder, holder,
       () => recordInstallWrite(site, { kind: "windows-task", taskName: WSL_HOLDER_TASK }, "created"));
     await rename(folder, retired);
-  } else if (prior !== undefined && !prior.isDirectory()) throw new Error("The kept gateway retirement path is not a directory.");
+  } else if (prior && !prior.isDirectory()) throw new Error("The kept gateway retirement path is not a directory.");
   await rm(retired, { recursive: true, force: true });
-  const problems: string[] = [];
-  const current = await readInstallRecord(publication.path, problems);
-  if (problems.length || current.keptGatewayRestore?.digest !== marker.digest || classifyKeptTakeover(null, current).kind !== "retiring") throw new Error("The saved takeover changed during retirement.");
-  delete current.keptGatewayRestore;
-  await writeInstallRecord(publication.path, current, publication.operations, true);
+  delete record.keptGatewayRestore;
+  await writeInstallRecord(path, record, operations, true);
 }
 
 export function planKeptGatewayRestore(verified: Verified, config: CairnConfigInput, state: string, record: InstallRecord): Restore | string {
@@ -114,7 +109,10 @@ export async function restoreKeptGateway(restore: Restore, inputs: RestoreInputs
   const proofPath = join(dirname(keyPath), `kept-${Buffer.from(digest, "hex").toString("base64url")}.json`);
   await prepareRestoreDirectory(keyPath, inputs.platform);
   await inputs.sweepStages?.([keyPath, proofPath]);
+  const retry = { ...record.keptGatewayRestore?.retry, ...inputs.retry };
   if (record.keptGatewayRestore?.phase === "swept") {
+    record.keptGatewayRestore = { digest, phase: "swept", retry };
+    await persist();
     await rm(proofPath, { force: true });
     return undefined;
   }
@@ -127,7 +125,7 @@ export async function restoreKeptGateway(restore: Restore, inputs: RestoreInputs
   if (record.keptGatewayRestore === undefined && evidence.text !== undefined) return "Gateway takeover paused. The key sweep file already exists.";
   if (!includesSavedKeys(evidence.text, keyBackup)) return "Gateway takeover paused. The key sweep file is missing saved keys.";
   record.modelGateway = gateway;
-  record.keptGatewayRestore = { digest, phase: "pending", retry: record.keptGatewayRestore?.retry ?? inputs.retry };
+  record.keptGatewayRestore = { digest, phase: "pending", retry };
   await persist();
   const problem = await publishKeptFiles(restore, inputs, destinations);
   if (problem !== undefined) return problem;

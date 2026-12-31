@@ -12,7 +12,7 @@ import { readOptionalText } from "./optional-text.ts";
 type HostPaths = ReturnType<typeof resolveHostInstallPaths>;
 /** A host that gains a gateway or a gateway kind checks Docker and ports first, so a conflict leaves it working. */
 export async function checkAddedGatewayResources(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths): Promise<string | undefined> {
-  if (typeof context.keptGatewayDigest === "string" || request.modelGatewayMachine !== request.nodeId) return undefined;
+  if (request.modelGatewayMachine !== request.nodeId) return undefined;
   const problems: string[] = [];
   const record = await readInstallRecord(paths.recordPath, problems);
   if (problems.length > 0) return undefined;

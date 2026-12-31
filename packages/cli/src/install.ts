@@ -71,14 +71,13 @@ async function prepareKeptInstall(parsed: ParsedInstallRequest, context: Install
   const kept = await installWait(context, "checking kept gateways", context.host?.clock ?? context.member?.clock ?? admissionClock,
     () => readVerifiedKeptGateways(context.environment, context.platform, context.docker, true), result => typeof result !== "string");
   if (typeof kept === "string") return refused(kept);
-  if (context.keptGatewayDigest !== undefined && (kept?.digest ?? null) !== context.keptGatewayDigest) return refused("Nothing changed. The kept gateway folder changed. Retry setup.");
   if (kept === undefined) return { request: parsed, context: { ...context, keptGatewayDigest: null } };
   const selected = parsed.role === "host" ? await resolveHostInstallRequest(parsed, context.environment, kept.resuming ? kept.digest : undefined) : { request: parsed };
   if ("refused" in selected) return refused(selected.refused);
   const request = selected.request;
   const local = request.role === "host" && request.local !== true
     && (request.modelGatewayMachine ?? (kept.resuming || request.relayHostname !== undefined ? request.nodeId : undefined)) === request.nodeId;
-  const mismatch = keptGatewayChoice(kept, local, request.modelGatewayKinds ?? kept.manifest.kinds, context.keptGatewayDigest === undefined ? context.print : undefined);
+  const mismatch = keptGatewayChoice(kept, local, request.modelGatewayKinds ?? kept.manifest.kinds, context.print);
   if (mismatch !== undefined) return { status: "refused", reason: mismatch };
   if (!local && kept.resuming && request.role === "host") return refused("Nothing changed. Select this host and the kept gateway kinds to resume takeover.");
   return { request: local && request.relayHostname !== undefined ? { ...request, modelGatewayMachine: request.nodeId, modelGateway: true, modelGatewayKinds: kept.manifest.kinds } : request,
@@ -96,13 +95,14 @@ async function installOperation(parsed: ParsedInstallRequest, context: InstallCo
     return "refused" in gateway ? refused(gateway.refused) : runHostInstall(gateway.request, gateway.context, stage);
   }
   let request: InstallRequest;
+  let retiring = false;
   if (parsed.role === "host") {
-    const selected = await resolveHostInstallRequest(parsed, context.environment);
+    const selected = await resolveHostInstallRequest(parsed, context.environment, context.keptGatewayDigest === null ? null : undefined);
     if ("refused" in selected) return refused(selected.refused);
-    request = selected.request;
+    ({ request, retiring } = selected);
   } else request = parsed;
   if (request.role === "host") validateHostFlags(request);
-  const gateway = await prepareInstallGateway(request, context);
+  const gateway = await prepareInstallGateway(request, context, retiring);
   if ("refused" in gateway) return refused(gateway.refused);
   if (stage === "check" && gateway.request.role === "host") return runHostInstall(gateway.request, gateway.context, "check");
   const records = narrowedFoldersRecords(context.environment);
@@ -118,7 +118,8 @@ async function installOperation(parsed: ParsedInstallRequest, context: InstallCo
   return outcome;
 }
 
-async function prepareInstallGateway<Request extends ParsedInstallRequest>(request: Request, context: InstallContext): Promise<{ request: Request; context: InstallContext } | { refused: string }> {
+async function prepareInstallGateway<Request extends ParsedInstallRequest>(request: Request, context: InstallContext, retiring = false): Promise<{ request: Request; context: InstallContext } | { refused: string }> {
+  if (retiring) return { request, context };
   // The gateway machine runs the balancers, so naming this host as it needs Docker here too.
   if (request.role === "host" && request.modelGatewayMachine !== undefined && request.modelGatewayMachine === request.nodeId) request = { ...request, modelGateway: true };
   if (request.modelGateway === true && typeof context.keptGatewayDigest === "string" && context.restoreKeptGateway !== true) {

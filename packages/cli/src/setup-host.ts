@@ -57,7 +57,6 @@ export function setupGatewayReadinessSteps(): SetupStep<SetupAnswers>[] {
 }
 
 type SetupHostStepOptions = {
-  keptGatewayDigest?: string;
   legacySetup?: LegacySetup;
   /** Consent to restart Herdr; setup sets the install request's field from it. */
   restartHerdr?: boolean;
@@ -79,7 +78,6 @@ function hostStepParts(options: SetupHostStepOptions) {
       current = options.runtime === undefined
         ? createSetupHostRuntime({
           ...context, docker: options.docker, deferLauncher: options.deferLauncher === true,
-          ...(options.keptGatewayDigest === undefined ? {} : { keptGatewayDigest: options.keptGatewayDigest }),
         }, options.print, {}, options.legacySetup)
         : options.runtime(context);
       runtimes.set(context, current);

@@ -5,7 +5,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
-import { readVerifiedKeptGateways } from "../src/kept-gateways.ts";
+import { keptGatewaysRefusal } from "../src/kept-gateways.ts";
 import { quoted } from "../src/uninstall-state.ts";
 import { receiptPath, recordReceipt } from "@cairn/contract/install-receipt";
 import { MODEL_GATEWAY_IMAGES } from "@cairn/contract/fleet";
@@ -142,7 +142,7 @@ void test("a Docker that is gone for good stops the uninstall until its record e
 }));
 
 void test("an install and a second machine setup refuse while gateways are kept", async () => scratchHome(async ({ home, environment }) => {
-  const refusal = () => keptRefusal(environment);
+  const refusal = () => keptGatewaysRefusal(environment, "darwin", ABSENT_DOCKER);
   assert.equal(await refusal(), undefined);
   await mkdir(join(home, ".kept-model-gateways"), { mode: 0o700 });
   assert.match((await refusal())!, /^Nothing changed\. .* holds kept model gateways\. The copy is incomplete\. Run: cairn uninstall --keep-gateways$/u);
@@ -150,16 +150,10 @@ void test("an install and a second machine setup refuse while gateways are kept"
   assert.match((await refusal())!, /is damaged\. Restore the kept folder, then retry\.$/u);
 }));
 
-async function keptRefusal(environment: NodeJS.ProcessEnv): Promise<string | undefined> {
-  const result = await readVerifiedKeptGateways(environment, "darwin", ABSENT_DOCKER);
-  assert.ok(result === undefined || typeof result === "string");
-  return result;
-}
-
 void test("kept folder checks refuse exposed directories and a swapped manifest", async context => scratchHome(async ({ home, environment }) => {
   const folder = join(home, ".kept-model-gateways");
   await mkdir(folder, { mode: 0o755 });
-  const check = () => keptRefusal(environment);
+  const check = () => keptGatewaysRefusal(environment, "darwin", ABSENT_DOCKER);
   if (process.platform !== "win32") assert.match((await check())!, /Make .* private to your account/u);
   await chmod(folder, 0o700);
   const path = join(folder, "kept.json");
