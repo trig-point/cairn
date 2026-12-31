@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
-import { darwinPrivateTempDirectory } from "../../../test-support/darwin-file-fixtures.mts";
-import { assertPrivateFixture } from "../../../test-support/private-directory.mts";
+import { registerDarwinFixtureDirectory } from "../../../test-support/darwin-file-fixtures.mts";
 import { ABSENT_DOCKER } from "./support/fake-docker.mts";
 import { decideKeeping, keptGatewaysRefusal } from "../src/kept-gateways.ts";
 import type { KeptWslRuntime } from "../src/uninstall-wsl-holder.ts";
@@ -13,7 +12,7 @@ import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { quoted } from "../src/uninstall-state.ts";
 import { receiptPath, recordReceipt } from "@cairn/contract/install-receipt";
 import { ConfigPublicationError, nodeConfigWriteOperations } from "@cairn/contract/config-writer";
-import { createWindowsConfigWriteOperations, inspectNativeFile, isPrivateNativeReading, runScript, runWindowsServiceTool, securePrivateDirectory } from "@cairn/host-service";
+import { createWindowsConfigWriteOperations, runScript, securePrivateDirectory } from "@cairn/host-service";
 import { absentCorpusSyncServiceManager } from "./support/corpus-sync-service-manager.mts";
 import { NO_LAUNCHD_JOBS } from "./support/fake-launchd.mts";
 import { runInstallCommand, runUninstallCommand } from "./support/isolated-install-commands.mts";
@@ -25,30 +24,28 @@ import { CODEX_LB_IMAGE, TEAMCLAUDE_IMAGE } from "../src/model-gateway-install.t
 import { BALANCER_SIGN_OUT, discoverGateway, previewGateway, removeGateway } from "../src/uninstall-gateway.ts";
 import type { ModelGatewayDockerAdapter } from "../src/model-gateway-runtime.ts";
 import { finishTests, test } from "./support/shared-test-powershell.mts";
-import { type Fixture, sandbox as hostSandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker, domain } from "./support/uninstall-fixture.mts";
+import { type Fixture, sandbox, scratchHome, uninstallContext, uninstall, put, entryAt, fakeContainerId, fakeDocker, domain } from "./support/uninstall-fixture.mts";
 
-let sandboxParent: Promise<string> | undefined;
-function sharedSandboxParent(): Promise<string> {
-  sandboxParent ??= realpath(tmpdir()).then((parent) => darwinPrivateTempDirectory(join(parent, "cairn-gateway-")));
-  return sandboxParent;
-}
-async function createSandboxRoot(prefix: string): Promise<string> {
-  const path = await mkdtemp(prefix);
-  if (process.platform === "win32") await chmod(path, 0o700);
-  return path;
-}
-const sandbox = async (body: (fixture: Fixture) => Promise<void>, parent?: string) => parent === undefined && process.platform === "win32"
-  ? hostSandbox(body, await sharedSandboxParent(), createSandboxRoot) : hostSandbox(body, parent);
-
-void test("gateway sandbox roots are private", async () => {
-  const root = await createSandboxRoot(join(await sharedSandboxParent(), "privacy-"));
+void test("Darwin fixture lookup stays bounded as registered roots grow", async (context) => {
+  const parent = await mkdtemp(join(tmpdir(), "cairn-fixture-lookup-"));
+  const depth = win32.resolve(join(parent, "fixture", "file")).split(/[\\/]+/u).filter(Boolean).length;
   try {
-    if (process.platform === "win32") {
-      const reading = await inspectNativeFile(root, "directory", { runTool: runWindowsServiceTool });
-      assert.ok(isPrivateNativeReading(reading, root));
-    } else await assertPrivateFixture(root, "directory");
-  }
-  finally { await rm(root, { recursive: true, force: true }); }
+    for (let index = 0; index <= depth; index += 1) {
+      const directory = join(parent, `fixture-${String(index)}`);
+      await mkdir(directory, { mode: 0o700 });
+      await registerDarwinFixtureDirectory(directory);
+    }
+    const path = join(parent, `fixture-${String(depth)}`, "file");
+    await writeFile(path, "fixture\n", { mode: 0o600 });
+    const relative = win32.relative.bind(win32);
+    let comparisons = 0;
+    const spy = context.mock.method(win32, "relative", (from: string, to: string) => { comparisons += 1; return relative(from, to); });
+    let mode: number;
+    try { mode = (await lstat(path)).mode & 0o777; }
+    finally { spy.mock.restore(); }
+    assert.equal(mode, 0o600);
+    assert.ok(comparisons <= depth, `fixture lookup made ${String(comparisons)} root comparisons for a path of depth ${String(depth)}`);
+  } finally { await rm(parent, { recursive: true, force: true }); }
 });
 
 async function gatewayHost(fixture: Fixture) {
@@ -1237,5 +1234,4 @@ void test("on Windows, the kept folder is written and read back with the real ca
   assert.deepEqual([host.containers.size, host.volumes.size], [1, 1]);
 }));
 
-try { await finishTests(); }
-finally { if (sandboxParent !== undefined) await rm(await sandboxParent, { recursive: true, force: true }); }
+await finishTests();

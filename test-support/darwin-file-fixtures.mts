@@ -39,10 +39,10 @@ async function rememberMode(path: string, mode: number): Promise<void> {
 }
 
 function isBackingPath(path: string, directories = windowsBackingDirectories): boolean {
-  return [...directories].some((root) => {
-    const relative = win32.relative(root, path);
-    return relative === "" || (relative !== ".." && !relative.startsWith(`..${win32.sep}`) && !win32.isAbsolute(relative));
-  });
+  for (let current = win32.resolve(path).toLowerCase(); ; current = win32.dirname(current)) {
+    if (directories.has(current)) return true;
+    if (current === win32.dirname(current)) return false;
+  }
 }
 
 if (process.platform === "win32") {
@@ -128,8 +128,9 @@ export async function registerDarwinFixtureDirectory(path: string, options: Fixt
   if (process.platform === "win32") {
     // A short (8.3) or \\?\ temp spelling differs from the real path that tests later use.
     for (const spelling of new Set([path, await filesystem.realpath(path)])) {
-      windowsBackingDirectories.add(spelling);
-      if (options.requireDeclaredMode === true) strictBackingDirectories.add(spelling);
+      const normalized = win32.resolve(spelling).toLowerCase();
+      windowsBackingDirectories.add(normalized);
+      if (options.requireDeclaredMode === true) strictBackingDirectories.add(normalized);
     }
     await rememberMode(path, 0o700);
   }

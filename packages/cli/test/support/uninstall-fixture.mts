@@ -39,8 +39,8 @@ function ownProcessEnvironment(root: string): () => void {
   return () => { for (const [name, value] of before) if (value === undefined) delete process.env[name]; else process.env[name] = value; };
 }
 
-export async function sandbox(body: (fixture: Fixture) => Promise<void>, parent = tmpdir(), createRoot = darwinPrivateTempDirectory) {
-  const root = await createRoot(join(await realpath(parent), "cairn-uninstall-"));
+export async function sandbox(body: (fixture: Fixture) => Promise<void>, parent = tmpdir()) {
+  const root = await darwinPrivateTempDirectory(join(await realpath(parent), "cairn-uninstall-"));
   const restore = ownProcessEnvironment(root);
   try {
     const repositoryRoot = join(root, "release");
