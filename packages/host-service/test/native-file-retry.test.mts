@@ -9,7 +9,7 @@ import test, { type TestContext } from "node:test";
 import { withServiceCommandPolicy, type ToolRun } from "../src/command-policy.ts";
 import { durableReplaceFile as replaceFile, NativeMoveError } from "../src/native-file.ts";
 import { withIsolatedPowerShell, withWindowsScriptSignal } from "../src/windows-powershell.ts";
-import { nativeFilePeer, readAnswer, toolRun } from "@cairn/host-service/native-file/testing";
+import { nativeFilePeer, readAnswer, toolRun } from "../src/native-file.testing.ts";
 
 // These cases stand in for execFile, so no call may reach the process-wide PowerShell session.
 const durableReplaceFile: typeof replaceFile = (...args) => withIsolatedPowerShell(() => replaceFile(...args));
