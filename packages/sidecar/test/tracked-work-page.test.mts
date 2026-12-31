@@ -813,6 +813,7 @@ const driftCases: readonly (readonly [string, readonly Member[], readonly string
   ["a planned backlog ticket", [member("IDEA-1", "backlog")], []],
   ["a direct blocker", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo")], []],
   ["a blocker through another ticket", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing")], []],
+  ["a blocker through a backlog ticket", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "backlog", [blockedByLink("IDEA-3")]), member("IDEA-3", "todo")], []],
   ["a cycle of blockers", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing", [blockedByLink("IDEA-2")])], []],
   ["a cycle unrelated to the plan", [member("IDEA-1", "todo"), member("IDEA-2", "todo", [blockedByLink("IDEA-3")]), member("IDEA-3", "doing", [blockedByLink("IDEA-2")])], ["IDEA-2", "IDEA-3"]],
   ["a closed ticket in the blocker chain", [member("IDEA-1", "todo", [blockedByLink("IDEA-2")]), member("IDEA-2", "done", [blockedByLink("IDEA-3")]), member("IDEA-3", "todo")], ["IDEA-3"]],

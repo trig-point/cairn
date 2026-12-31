@@ -127,7 +127,6 @@ function unavailableRead(read: Unavailable["read"], observation: Observation<"ke
   return null;
 }
 
-/** Task notes in file order, then open members the keel never names, in membership order. */
 function compare(tasks: readonly ResolvedTask[], present: readonly Present[], input: KeelCheckInput): KeelNote[] {
   const { resolved, namedElsewhere } = input;
   const byRef = new Map(present.map((member) => [refKey(member.issueRef), member]));

@@ -153,6 +153,9 @@ void test("CAI-5410: both samples parse for every selection, and the worst case 
   const encoded = encodeTrackedWorkPage(webV1WorstCasePage);
   assert.ok(encoded.ok, encoded.ok ? "" : encoded.detail);
   assert.equal(detailOf(webV1WorstCasePage).keel?.tasks.length, 304);
+  const detail = detailOf(webV1WorstCasePage);
+  const key = (ref: ExternalRef) => JSON.stringify([ref.connectionId, ref.externalId]);
+  assert.deepEqual(detail.members!.filter(({ keelDrift }) => keelDrift === true).map(({ issueRef }) => key(issueRef)).sort(), detail.keelNotes.notInKeel.map(key).sort());
   assert.deepEqual(webV1WorstCasePage.sources, {
     linear: { state: "connected", oldestConfirmedAt: "2026-12-05T23:50:00Z", failedOrUnread: 0 },
     github: { state: "not-read-yet", oldestConfirmedAt: null, failedOrUnread: 0 }, // no member is completed, so no merge read is current

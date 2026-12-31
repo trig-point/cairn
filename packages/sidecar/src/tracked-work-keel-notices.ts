@@ -566,10 +566,6 @@ export class KeelNotices {
     return resolve(owner).namedElsewhere;
   }
 
-  /**
-   * Drops a ready ticket's row once the stored wait it is about has ended, and an old notice's row once its ticket is
-   * neither outside the plan nor waiting, since its count moves to the ready row. Undefined when nothing could be stored.
-   */
   #reconcile(itemId: string, members: readonly OutsideKeelMember[]): readonly KeelNoticeRow[] | undefined {
     const { store } = this.#options;
     const stored = this.#rows.keelNotices(itemId);

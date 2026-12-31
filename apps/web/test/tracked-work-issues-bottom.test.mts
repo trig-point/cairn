@@ -32,9 +32,7 @@ before(async function loadSections() {
 
 function selected(page: TrackedWorkPage): ProjectDetail {
   assert.equal(page.selection.kind, "project");
-  const detail = page.selection.detail;
-  const outside = new Set(detail.keelNotes.notInKeel.map((ref) => JSON.stringify(ref)));
-  return { ...detail, members: detail.members?.map((member) => outside.has(JSON.stringify(member.issueRef)) ? { ...member, keelDrift: true as const } : member) ?? null };
+  return page.selection.detail;
 }
 
 const text = (component: ComponentType<SectionProps>, props: SectionProps) =>

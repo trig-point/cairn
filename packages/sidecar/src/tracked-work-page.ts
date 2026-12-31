@@ -1114,13 +1114,8 @@ function keelView(snapshot: ResolvedPlan | null, present: readonly PresentMember
       openCriticalPath: plan.openCriticalPath.map(({ task }) => task),
     },
     taskMapping,
-    notInKeel: membersOutsideKeel(snapshot.tasks, present ?? [], () => namedElsewhere).map((member) => member.issueRef),
+    notInKeel: membersOutsidePlan(snapshot.tasks, present ?? [], () => namedElsewhere).map((member) => member.issueRef),
   };
-}
-
-/** Open members whose identifier no keel task names as a ticket, in membership order: the board's "outside the keel" set. */
-function membersOutsideKeel(tasks: readonly ResolvedTask[], present: readonly PresentMember[], namedElsewhere?: () => ReadonlySet<IssueKey> | undefined, onBlocker?: (member: PresentMember) => void): PresentMember[] {
-  return membersOutsidePlan(tasks, present, namedElsewhere, onBlocker);
 }
 
 export type OutsideKeelMember = Readonly<{ issueRef: ExternalRef; key: string; title: string; category: PresentMember["category"] }>;
@@ -1141,7 +1136,7 @@ export function outsideKeel(item: TrackedItem, evidence: ItemEvidence, resolve: 
   const reads = currentKeelReads({ keel, membership: evidence.membership[0] ?? { outcome: "unread" }, now, staleAfterMs });
   if (reads.kind !== "current" || project?.outcome !== "read") return { kind: "unconfirmed" };
   const blockers: OutsideKeelMember[] = [];
-  const members = membersOutsideKeel(resolve(reads.keel, reads.present).tasks, reads.present, namedElsewhere, ({ issueRef, identifier, title, category }) => {
+  const members = membersOutsidePlan(resolve(reads.keel, reads.present).tasks, reads.present, namedElsewhere, ({ issueRef, identifier, title, category }) => {
     blockers.push({ issueRef, key: identifier, title, category });
   })
     .map(({ issueRef, identifier, title, category }) => ({ issueRef, key: identifier, title, category }));

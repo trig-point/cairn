@@ -27,9 +27,7 @@ before(async () => {
 
 const selected = (page: TrackedWorkPage): ProjectDetail => {
   assert.equal(page.selection.kind, "project");
-  const detail = page.selection.detail;
-  const outside = new Set(detail.keelNotes.notInKeel.map((ref) => JSON.stringify(ref)));
-  return { ...detail, members: detail.members?.map((member) => outside.has(JSON.stringify(member.issueRef)) ? { ...member, keelDrift: true } : member) ?? null };
+  return page.selection.detail;
 };
 const fleet: readonly FleetAgent[] = [
   { machine: "m5", id: "sample-lane-a", sessionId: "session-lane-a", occurrenceId: "occurrence-lane-a" },

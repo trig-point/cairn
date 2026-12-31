@@ -28,9 +28,7 @@ before(async () => {
 });
 
 const selection = webV1WorstCasePage.selection;
-const sample = selection.kind === "project" ? selection.detail : assert.fail("the Web V1 sample selects a project");
-const outside = new Set(sample.keelNotes.notInKeel.map((ref) => JSON.stringify(ref)));
-const detail = { ...sample, members: sample.members?.map((member) => outside.has(JSON.stringify(member.issueRef)) ? { ...member, keelDrift: true as const } : member) ?? null };
+const detail = selection.kind === "project" ? selection.detail : assert.fail("the Web V1 sample selects a project");
 
 /** The panel body for a real Web V1 task, rendered outside the dialog portal. */
 function body(task: string): string {
