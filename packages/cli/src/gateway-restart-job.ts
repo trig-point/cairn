@@ -3,11 +3,13 @@ import type { ConfigEnvironment } from "@cairn/contract/config";
 import { writeConfigFileAtomically, type ConfigWriteOperations } from "@cairn/contract/config-writer";
 import { gatewayRestartAttemptSchema, gatewayRestartPath, permitsGatewayStep, readGatewayRestart, type GatewayRestartState } from "@cairn/contract/host-move";
 import { configuredNodeId, readRecordEntries } from "@cairn/contract/host-record";
-import { recordedLaunchCommand, recordedProgramArguments, GATEWAY_RESTART_WORKER, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
+import { resolveInstallLockPath } from "@cairn/contract/install-config";
+import { describeLockRefusal, protectInstallLock, tryTakeRunLock, recordedLaunchCommand, recordedProgramArguments, GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_QUEUED_EXIT, GATEWAY_RESTART_WORKER, type ServiceInspection, type ServiceManager, type ServiceSpec, type ServiceTarget } from "@cairn/host-service";
+import { removeOwnedMoveJob } from "./role-move-start.ts";
 import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
 
 type Options = Readonly<{
-  environment: ConfigEnvironment; writes: ConfigWriteOperations | undefined; manager: ServiceManager; target: ServiceTarget;
+  environment: ConfigEnvironment; writes: ConfigWriteOperations | undefined; manager: ServiceManager; target: ServiceTarget; launchers: string;
 }>;
 
 function stepReason(error: unknown): string {
@@ -28,19 +30,60 @@ function readAttempt(payload: string): GatewayRestartState["attempt"] {
   return gatewayRestartAttemptSchema.parse(JSON.parse(Buffer.from(payload, "base64url").toString("utf8")));
 }
 
+export async function withGatewayRestartLock(environment: ConfigEnvironment, work: () => Promise<number>): Promise<number> {
+  const path = resolveInstallLockPath(environment);
+  const held = await tryTakeRunLock(path, "ending a gateway restart");
+  if (held.kind === "busy") return GATEWAY_RESTART_BUSY_EXIT;
+  if (held.kind !== "held") throw new Error(describeLockRefusal(held));
+  try { await protectInstallLock(path); return await work(); }
+  finally { held.lock.release(); }
+}
+
+async function failAttempt(state: GatewayRestartState, reason: string, options: Options): Promise<void> {
+  const removed = await removeOwnedMoveJob(options.manager, options.target, options.launchers);
+  if (!removed.ok) throw new Error(removed.message);
+  await save({ ...state, result: { status: "failed", reason } }, options);
+}
+
+function matchesJob(job: ServiceInspection, target: ServiceTarget, payload: string): boolean {
+  if (job.status !== "present") return false;
+  const command = target.kind === "launchd"
+    ? recordedProgramArguments(job.definitions, target.kind) : recordedLaunchCommand(job.definitions, target.kind);
+  return isDeepStrictEqual(command?.slice(2), ["role-move", GATEWAY_RESTART_WORKER, payload]);
+}
+
+export function reconcileGatewayRestart(payload: string, cancel: boolean, options: Options): Promise<number> {
+  const attempt = readAttempt(payload);
+  return withGatewayRestartLock(options.environment, async () => {
+    const saved = await readGatewayRestart(options.environment);
+    if (saved?.result.status !== "running" || !isDeepStrictEqual(saved.attempt, attempt)) return 0;
+    const job = await options.manager.inspect(options.target);
+    if (job.status === "unreadable") throw new Error(job.message);
+    if (job.status === "present" && !matchesJob(job, options.target, payload)) throw new Error("The gateway restart job no longer matches.");
+    if (!cancel && job.status === "present" && job.loaded && await current(attempt, options.environment)) return GATEWAY_RESTART_QUEUED_EXIT;
+    await failAttempt(saved, cancel ? "The gateway restart was cancelled." : "The gateway restart job cannot finish.", options);
+    return 0;
+  });
+}
+
 export async function registerGatewayRestart(payload: string, options: Options, spec: ServiceSpec): Promise<void> {
   const attempt = readAttempt(payload);
   const { environment, manager, target } = options;
   if (!await current(attempt, environment)) throw new Error("The gateway restart is no longer current.");
   const saved = await readGatewayRestart(environment);
-  if (saved !== undefined && isDeepStrictEqual(saved.attempt.request, attempt.request)) throw new Error("The gateway restart was already dispatched.");
+  const previous = saved?.attempt.request;
+  if (previous?.runStartedAt === attempt.request.runStartedAt && previous.number === attempt.request.number
+    && previous.attempt >= attempt.request.attempt) throw new Error("The gateway restart was already dispatched.");
   if ((await manager.inspect(target)).status !== "absent") throw new Error("A gateway restart job is still registered.");
-  await save({ version: 1, attempt, result: { status: "running" } }, options);
-  const registered = await manager.register(spec);
-  if (registered.outcome !== "registered") {
-    const reason = registered.outcome === "failed" || registered.outcome === "refused" ? stepReason(registered.message) : "The gateway restart job was not registered.";
-    await save({ version: 1, attempt, result: { status: "failed", reason } }, options);
-    throw new Error(reason);
+  const pending: GatewayRestartState = { version: 1, attempt, result: { status: "running" } };
+  await save(pending, options);
+  try {
+    const registered = await manager.register(spec);
+    if (registered.outcome === "registered") return;
+    throw new Error(registered.outcome === "failed" || registered.outcome === "refused" ? registered.message : "The gateway restart job was not registered.");
+  } catch (error) {
+    await failAttempt(pending, stepReason(error), options);
+    throw error;
   }
 }
 
@@ -48,11 +91,7 @@ export async function runGatewayRestart(payload: string, options: Options, resta
   const attempt = readAttempt(payload);
   const { environment, manager, target } = options;
   const owned = await manager.inspect(target);
-  const command = owned.status !== "present" ? undefined : target.kind === "launchd"
-    ? recordedProgramArguments(owned.definitions, target.kind) : recordedLaunchCommand(owned.definitions, target.kind);
-  if (!isDeepStrictEqual(command?.slice(2), ["role-move", GATEWAY_RESTART_WORKER, payload])) {
-    throw new Error("The gateway restart job no longer matches.");
-  }
+  if (!matchesJob(owned, target, payload)) throw new Error("The gateway restart job no longer matches.");
   const state = await readGatewayRestart(environment);
   if (state !== undefined && isDeepStrictEqual(state.attempt, attempt) && state.result.status === "running") {
     const result = await Promise.resolve().then(async (): Promise<GatewayRestartState["result"]> => {

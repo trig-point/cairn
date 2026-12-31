@@ -156,6 +156,32 @@ void test("gateway restart needs the exact durable result and an admitted replac
   admitted = true;
   assert.equal((await participant(original).answer(ask)).stepResult?.status, "running");
   assert.equal((await next.answer(ask)).stepResult?.status, "done");
+  const registration = Promise.withResolvers<"detached">();
+  const entered = Promise.withResolvers<void>();
+  const pending = { ...attempt, request: { ...request, attempt: 3 } };
+  const nextCall = { action: "dispatch", request: { ...request, step: "check", attempt: 4 } } as const;
+  let actionSeen: "inspect" | "cancel" | undefined;
+  const dispatcher = gatewayStepParticipant(environment, "new", new AbortController().signal,
+    async () => { entered.resolve(); return await registration.promise; }, replacement, () => admitted,
+    async (observed, action) => {
+      assert.deepEqual(observed, pending);
+      actionSeen = action;
+      if (action === "inspect") return "queued";
+      await persist({ version: 1, attempt: pending, result: { status: "failed", reason: "Cancelled." } });
+      return "settled";
+    });
+  await dispatcher.start({ action: "dispatch", request: pending.request });
+  await entered.promise;
+  await persist({ version: 1, attempt: pending, result: { status: "running" } });
+  registration.resolve("detached");
+  const cancel = { action: "cancel", request: pending.request } as const;
+  assert.deepEqual((await dispatcher.answer({ ...ask, stepCall: nextCall })).stepResult,
+    { status: "failed", reason: "A gateway restart is still running." });
+  assert.equal((await dispatcher.answer({ ...ask, stepCall: cancel })).stepResult?.status, "ready");
+  await dispatcher.start(cancel);
+  assert.equal(actionSeen, "cancel");
+  assert.equal((await dispatcher.answer({ ...ask, stepCall: cancel })).stepResult?.status, "failed");
+  assert.equal((await dispatcher.answer({ ...ask, stepCall: nextCall })).stepResult?.status, "ready");
   await writeFile(path, "{");
   assert.match((await next.answer(ask)).failed ?? "", /gateway-restart\.json/u);
 });

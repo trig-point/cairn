@@ -11,7 +11,7 @@ import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { archiveDamagedProgramRun, canStillStartASide, endMoveByHand, journalMatchesMove, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, readRoleMoveDecision, removeProgramRun, removeRoleMoveDecision, ROLE_MOVE_RUN, roleMoveStarted, saveRoleMoveDecision, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
 import {
   createLaunchdServiceManager, createWindowsTaskServiceManager, DEFAULT_ROLE_MOVE_STEPS, describeLockRefusal,
-  GATEWAY_RESTART_REGISTER, GATEWAY_RESTART_SERVICE_NAME, GATEWAY_RESTART_WORKER, withMoveInstallLocks, roleMoveServiceSpec,
+  GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWAY_RESTART_INSPECT, GATEWAY_RESTART_REGISTER, GATEWAY_RESTART_SERVICE_NAME, GATEWAY_RESTART_WORKER, withMoveInstallLocks, roleMoveServiceSpec,
   protectInstallLock, readRunLockHolder, resolveRoleMoveLockPath, ROLE_MOVE_SERVICE_NAME, roleMoveId, roleMoveServiceTarget,
   runRoleMove, tryTakeRunLock, type LockRefusal, type RoleMoveStepRegistry, type ServiceManager, type ServiceTarget,
 } from "@cairn/host-service";
@@ -21,7 +21,7 @@ import { definitionRoot, withReleaseLink, type ReleaseLinkPaths } from "./defini
 import { installProgressClock, installWait, type InstallProgress } from "./install-progress.ts";
 import { ReleaseLinkError, type ReleaseLinkFileSystem } from "./release-link.ts";
 import { refuseLocalRoleMove, removeOwnedMoveJob, startRoleMove } from "./role-move-start.ts";
-import { registerGatewayRestart, runGatewayRestart } from "./gateway-restart-job.ts";
+import { reconcileGatewayRestart, registerGatewayRestart, runGatewayRestart, withGatewayRestartLock } from "./gateway-restart-job.ts";
 import { hostWriteOperations } from "./install-host.ts";
 import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
 import type { Output } from "./tracked-work-rollback.ts";
@@ -73,6 +73,8 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
   };
   try {
     switch (parseRoleMoveAction(args, context.warn)) {
+      case GATEWAY_RESTART_CANCEL:
+      case GATEWAY_RESTART_INSPECT:
       case GATEWAY_RESTART_REGISTER:
       case GATEWAY_RESTART_WORKER: return exitCode = await gatewayRestartCommand(args[0]!, args[1]!, context);
       case "start": return exitCode = await runStart(args.slice(1), context);
@@ -94,6 +96,8 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
 function parseRoleMoveAction(args: readonly string[], warn: Context["warn"]) {
   const [action, flag] = args;
   switch (action) {
+    case GATEWAY_RESTART_CANCEL:
+    case GATEWAY_RESTART_INSPECT:
     case GATEWAY_RESTART_REGISTER:
     case GATEWAY_RESTART_WORKER:
       if (args.length === 2) return action;
@@ -127,28 +131,30 @@ async function gatewayRestartCommand(action: string, payload: string, context: C
   const target = roleMoveServiceTarget(platform, GATEWAY_RESTART_SERVICE_NAME);
   const manager = serviceManagerFor(context);
   const writes = hostWriteOperations({ platform, ...(context.writeOperations === undefined ? {} : { writeOperations: context.writeOperations }) });
-  const options = { environment, manager, target, writes };
+  const paths = resolveHostInstallPaths(environment, "");
+  const options = { environment, manager, target, writes, launchers: context.launchersDirectory ?? join(paths.cairnState, "launchers") };
   const waiting = { print: context.print, elapsed: true, heartbeat: true,
     ...(context.progress === undefined ? {} : { progress: context.progress }) };
-  await installWait(waiting, "handling the gateway restart job", context.progressClock ?? installProgressClock,
-    () => withMoveInstallLocks(environment, "cairn role-move restart", async () => {
-      if (action === GATEWAY_RESTART_WORKER) {
-        if (context.restartGateways === undefined) throw new Error("Gateway restart is unavailable.");
-        await runGatewayRestart(payload, options, context.restartGateways);
-        return;
-      }
-      const entry = resolveMoveEntry(context);
-      if ("error" in entry) throw new Error(entry.error);
-      const paths = resolveHostInstallPaths(environment, "");
-      const spec = withReleaseLink(roleMoveServiceSpec({
-        cliPath: entry.cliPath, target, nodeProgram: context.nodeProgram ?? process.execPath, homeDirectory: paths.home,
-        restartPayload: payload, logPath: join(paths.logDirectory, "gateway-restart.log"),
-        ...(environment.XDG_CONFIG_HOME === undefined ? {} : { configHome: environment.XDG_CONFIG_HOME }),
-        ...(environment.XDG_STATE_HOME === undefined ? {} : { stateHome: environment.XDG_STATE_HOME }),
-      }), entry.releaseLink);
-      await registerGatewayRestart(payload, options, spec);
-    }, platform), () => true);
-  return 0;
+  return installWait(waiting, "handling the gateway restart job", context.progressClock ?? installProgressClock,
+    () => action === GATEWAY_RESTART_INSPECT || action === GATEWAY_RESTART_CANCEL
+      ? reconcileGatewayRestart(payload, action === GATEWAY_RESTART_CANCEL, options)
+      : withMoveInstallLocks(environment, "cairn role-move restart", async () => {
+        if (action === GATEWAY_RESTART_WORKER) {
+          if (context.restartGateways === undefined) throw new Error("Gateway restart is unavailable.");
+          await runGatewayRestart(payload, options, context.restartGateways);
+          return 0;
+        }
+        const entry = resolveMoveEntry(context);
+        if ("error" in entry) throw new Error(entry.error);
+        const spec = withReleaseLink(roleMoveServiceSpec({
+          cliPath: entry.cliPath, target, nodeProgram: context.nodeProgram ?? process.execPath, homeDirectory: paths.home,
+          restartPayload: payload, logPath: join(paths.logDirectory, "gateway-restart.log"),
+          ...(environment.XDG_CONFIG_HOME === undefined ? {} : { configHome: environment.XDG_CONFIG_HOME }),
+          ...(environment.XDG_STATE_HOME === undefined ? {} : { stateHome: environment.XDG_STATE_HOME }),
+        }), entry.releaseLink);
+        await registerGatewayRestart(payload, options, spec);
+        return 0;
+      }, platform));
 }
 
 function parseRole(value: string | undefined): MoveReference["role"] | undefined {
@@ -769,19 +775,29 @@ async function endMove(context: Context, flag?: string, expected?: string): Prom
       warn(ifRegistered);
       return 1;
     }
-    const serviceRemoval = manager !== undefined
-      ? await removeMoveServiceForEnd(context, manager, ifRegistered)
-      : endWithoutService(warn, ifRegistered);
-    if (!serviceRemoval.ok) return 1;
-    const restartRemoved = await removeRestartJobForEnd(context, manager);
-    const own = run === undefined ? undefined : ownEntry(run, entries);
-    if (recovery !== undefined) await writeRecovery(context, recovery, lost);
-    if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
-    await clearEndedMove(context, entries, lost ? undefined : run, damaged, serviceRemoval.removed || restartRemoved || recovery !== undefined);
-    return 0;
+    const finish = async () => {
+      const serviceRemoval = manager !== undefined
+        ? await removeMoveServiceForEnd(context, manager, ifRegistered)
+        : endWithoutService(warn, ifRegistered);
+      if (!serviceRemoval.ok) return 1;
+      const restartRemoved = await removeRestartJobForEnd(context, manager);
+      const own = run === undefined ? undefined : ownEntry(run, entries);
+      if (recovery !== undefined) await writeRecovery(context, recovery, lost);
+      if (!lost && own?.outcome === "open") await recordMoveOutcome(own, "went-back", environment);
+      await clearEndedMove(context, entries, lost ? undefined : run, damaged, serviceRemoval.removed || restartRemoved || recovery !== undefined);
+      return 0;
+    };
+    return await finishMoveEnd(context, manager, finish);
   } finally {
     try { releaseDecision?.(); } finally { held.lock.release(); }
   }
+}
+
+async function finishMoveEnd({ environment, warn }: Context, manager: ServiceManager | undefined, finish: () => Promise<number>): Promise<number> {
+  const ended = manager === undefined ? await finish() : await withGatewayRestartLock(environment, finish);
+  if (ended !== GATEWAY_RESTART_BUSY_EXIT) return ended;
+  warn("Can't end it: a gateway restart or install is running.");
+  return 1;
 }
 
 async function clearEndedMove({ environment, print }: Context, entries: Entries, run: ProgramRun | undefined, damaged: boolean, ended: boolean): Promise<void> {
