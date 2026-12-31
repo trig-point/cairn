@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BACKUP_GITHUB_SSH_HOST, type CairnConfigInput } from "@cairn/contract/config";
@@ -503,14 +503,19 @@ await withSharedPowerShell(async () => {
       const servicePrefix = installation.host?.servicePrefix;
       assert.ok(servicePrefix);
       const configContext = { ...installation, servicePrefix, keptGatewayDigest: digest } satisfies HostInstallContext;
-      const publisher = await readFile(paths.publisherConfigPath, "utf8");
-      await rm(paths.publisherConfigPath);
+      const publisher = await stat(paths.publisherConfigPath, { bigint: true });
+      const savedPublisher = `${paths.publisherConfigPath}.saved`;
+      await rename(paths.publisherConfigPath, savedPublisher);
       try {
         assert.deepEqual(await checkSetupHostConfig(request, configContext, signal), { state: "absent" });
         await writeFixture(paths.publisherConfigPath, "{}");
         assert.deepEqual(await checkSetupHostConfig(request, configContext, signal), { state: "absent" });
       }
-      finally { await writeFixture(paths.publisherConfigPath, publisher); }
+      finally {
+        await rm(paths.publisherConfigPath, { force: true });
+        await rename(savedPublisher, paths.publisherConfigPath);
+      }
+      assert.equal((await stat(paths.publisherConfigPath, { bigint: true })).ino, publisher.ino);
       assert.deepEqual(await checkSetupHostConfig(request, configContext, signal), { state: "done-and-ours" });
     });
     await cases.test("install compares the kept digest supplied by setup", async () => {
