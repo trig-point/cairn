@@ -2719,7 +2719,7 @@
         },
         {
           "path": "packages/cli/src/agent-inbox.ts",
-          "symbol": "reply.type !== \"agent.inbox.result\""
+          "symbol": "message.type === \"agent.inbox.result\""
         },
         {
           "path": "packages/sidecar/src/director-inbox.ts",

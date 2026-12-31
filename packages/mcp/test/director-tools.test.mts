@@ -1669,10 +1669,11 @@ void test("agent inbox tools reject recipient, invalid box, cursor and ID arrays
 void test("shared MCP refuses both agent inbox tools with the CLI fallback before connecting", async context => {
 	const sidecar = await host(context, () => undefined);
 	const {call} = await machine(context, sidecar.port, {HERDR_PANE_ID: PANE, MCPMUX_ENGINE: "1"});
-	for (const [action, args] of [["read", {}], ["ack", {ids: ["entry-1"]}]] as const) {
-		const answer = await call({name: `agent_inbox_${action}`, arguments: args});
-		assert.equal(answer.isError, true);
-		assert.match(answer.text, new RegExp(`\\[pane-proof-needed\\].*cairn agent inbox ${action}`, "u"));
-	}
+	const read = await call({name: "agent_inbox_read", arguments: {box: "orchestrators", cursor: "page $HOME"}});
+	assert.deepEqual(read, {isError: true,
+		text: "[pane-proof-needed] Run cairn agent inbox read --box=orchestrators '--cursor=page $HOME' from your pane."});
+	const ack = await call({name: "agent_inbox_ack", arguments: {ids: ["--json", "entry with 'quotes'"]}});
+	const quotedId = process.platform === "win32" ? "'entry with ''quotes'''" : "'entry with '\\''quotes'\\'''";
+	assert.deepEqual(ack, {isError: true, text: `[pane-proof-needed] Run cairn agent inbox ack -- --json ${quotedId} from your pane.`});
 	assert.deepEqual(sidecar.connections, []);
 });

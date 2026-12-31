@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
 
 import { agentInboxRequestSchema, type AgentInboxRequestMessage, type AgentInboxResultMessage } from "@cairn/contract";
+import { describeConnectCause } from "@cairn/contract/connect-retry";
+import { shellCommandLine } from "@cairn/host-service";
 import {
   CALLER_PANE_REFUSALS, callerPane, createPaneCheck, loadLanePlaneEndpoint, openPlaneConnection,
-  PANE_CHECK_MILLISECONDS, planeConnectFailure, sendAndWait,
+  PANE_CHECK_MILLISECONDS, planeConnectFailure, PlaneConnectionError,
 } from "@cairn/host-service/plane-client";
 
 import { admissionClock } from "./admission-probe.ts";
@@ -51,20 +53,34 @@ function fail(io: Io, code: string, words: string, exit = 5): number {
   return exit;
 }
 
-function format(result: Exclude<Result, { kind: "error" }>): string {
+function format(result: Exclude<Result, { kind: "error" }>, operation: Operation): string {
   if (result.kind === "acked") return result.results.map(({ id, status }) => `${id}: ${status}`).join("\n");
   const entries = result.entries.map(entry => {
     const sender = entry.kind === "message" ? `${entry.senderName} on ${entry.senderMachine}` : "host";
     return `[${entry.box}, ${entry.priority}] ${sender} | ${entry.postedAt} | ${entry.id}\n${entry.text}`;
   });
   if (entries.length === 0) entries.push("No inbox entries");
-  if (result.nextCursor !== undefined) entries.push(`Next cursor: ${result.nextCursor}`);
+  if (result.nextCursor !== undefined && operation.action === "read") {
+    const filter = operation.box === undefined ? [] : [`--box=${operation.box}`];
+    entries.push(`Next page: ${shellCommandLine(process.platform,
+      ["cairn", "agent", "inbox", "read", ...filter, `--cursor=${result.nextCursor}`])}`);
+  }
   if (result.hasMore) entries.push("More entries available");
   return entries.join("\n");
 }
 
-async function exchange(io: Io, paneId: string, operation: Operation, json: boolean): Promise<number> {
-  const signal = AbortSignal.timeout(3_000 + PANE_CHECK_MILLISECONDS);
+function transportDetail(error: unknown, signal: AbortSignal): string {
+  if (error instanceof PlaneConnectionError && error.connectCause !== undefined) {
+    return ` (${describeConnectCause(error.connectCause)})`;
+  }
+  if (signal.aborted) {
+    const validation = error instanceof Error ? /; (\d+ plane frames failed validation)$/u.exec(error.message)?.[1] : undefined;
+    return validation === undefined ? " (timed out)" : ` (timed out, ${validation})`;
+  }
+  return "";
+}
+
+async function exchange(io: Io, paneId: string, operation: Operation, json: boolean, signal: AbortSignal): Promise<number> {
   const endpoint = await loadLanePlaneEndpoint(io.environment, signal, 256 * 1024).catch((error: unknown) => {
     io.warn(`cairn agent inbox: [not-configured] Could not load the Cairn connection (${error instanceof Error ? error.name : typeof error})`);
     return undefined;
@@ -78,26 +94,33 @@ async function exchange(io: Io, paneId: string, operation: Operation, json: bool
       if ("cause" in refused) io.warn(`cairn agent inbox: pane not checked: ${refused.cause}`);
       return fail(io, refused.refusal, CALLER_PANE_REFUSALS[refused.refusal], 2);
     }
-    const reply = await sendAndWait(plane, { type: "agent.inbox.request", requestId: randomUUID(), paneId, operation }, signal,
-      message => message.type === "error" || message.type === "agent.inbox.result");
+    const requestId = randomUUID();
+    const from = plane.history().length;
+    plane.send({ type: "agent.inbox.request", requestId, paneId, operation });
+    const reply = await plane.waitFor(message => (message.type === "error" || message.type === "agent.inbox.result")
+      && message.requestId === requestId ? message : undefined, signal, from).catch((error: unknown) => {
+      if (operation.action === "read") throw error;
+      fail(io, "unconfirmed", `The host did not confirm the acknowledgement. Safe to retry${transportDetail(error, signal)}.`, 4);
+      return undefined;
+    });
+    if (reply === undefined) return 4;
     if (reply.type === "error") {
       return reply.code === "unknown-message-type"
         ? fail(io, "host-too-old", "Agent inbox requires an updated peer")
         : fail(io, reply.code, reply.message);
     }
-    if (reply.type !== "agent.inbox.result") return fail(io, "invalid-reply", "Unexpected reply from the host");
     const { result } = reply;
     if (result.kind === "error") return fail(io, result.code, result.detail ?? HOST_ERROR[result.code], result.code === "not-found" ? 6 : 5);
     if (result.kind !== (operation.action === "read" ? "entries" : "acked")) {
       return fail(io, "invalid-reply", "Unexpected inbox result from the host");
     }
-    await io.print(`${json ? JSON.stringify(result) : format(result)}\n`);
+    await io.print(`${json ? JSON.stringify(result) : format(result, operation)}\n`);
     return 0;
   } finally { plane.close("terminate"); }
 }
 
 async function runInbox(args: readonly string[], io: Io): Promise<number> {
-  if (args.length === 1 && args[0] === "--help") {
+  if (args.length === 0 || (args.length === 1 && args[0] === "--help")) {
     await io.print(`${AGENT_INBOX_USAGE}\n`);
     return 0;
   }
@@ -110,11 +133,13 @@ async function runInbox(args: readonly string[], io: Io): Promise<number> {
   const cancel = admissionClock.schedule(() => {
     io.warn(`cairn agent inbox: Contacting the host (${Math.floor((admissionClock.now() - started) / 1_000)}s)`);
   }, 2_000);
-  try { return await exchange(io, caller.paneId, parsed.operation, parsed.json); }
+  const signal = AbortSignal.timeout(3_000 + PANE_CHECK_MILLISECONDS);
+  try { return await exchange(io, caller.paneId, parsed.operation, parsed.json, signal); }
   catch (error) {
     const code = planeConnectFailure(error);
-    return code === "refused" ? fail(io, code, "The host refused the connection")
-      : fail(io, code, "Could not complete the request with the host", 4);
+    const detail = transportDetail(error, signal);
+    return code === "refused" ? fail(io, code, `The host refused the connection${detail}`)
+      : fail(io, code, `Could not complete the request with the host${detail}`, 4);
   } finally { cancel(); }
 }
 

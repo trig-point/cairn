@@ -104,6 +104,7 @@ import {
 	readyWaitsLines,
 	reviewTokensListRequestSchema,
 } from "@cairn/contract/tracked-work-page";
+import {shellCommandLine} from "@cairn/host-service";
 import {readWorkflowCheckout, workflowChangeResultLines, WorkflowCheckoutError, workflowCheckoutLines, type WorkflowCheckout} from "@cairn/host-service/workflow-change-checkout";
 import {awaitFeedSnapshot, CALLER_PANE_REFUSALS, callerPane, createPaneCheck, closeLaneAndReport, findLane, laneKill, LaneLookupError, LANE_STOP_MILLISECONDS, readLaneSnapshot, loadLanePlaneEndpoint, openPlaneConnectionWithRetry, PANE_CHECK_MILLISECONDS, planeConnectFailure, readPlaneUsageOnConnection, sendAndWait, USAGE_TOTAL_DEADLINE_MS, type PaneCheck, type PlaneConnection, type PlaneEndpoint} from "@cairn/host-service/plane-client";
 
@@ -1140,8 +1141,12 @@ const [inboxRead, inboxAck] = agentInboxRequestSchema.shape.operation.options;
 
 function agentInbox(options: SessionToolOptions, operation: AgentInboxRequestMessage["operation"]) {
 	if (isSharedToolServer(options.environment)) {
-		const command = operation.action === "read" ? "read" : "ack <id>...";
-		return {...line(`[pane-proof-needed] Run \`cairn agent inbox ${command}\` from your pane.`), isError: true as const};
+		const args = operation.action === "read" ? [
+			...(operation.box === undefined ? [] : [`--box=${operation.box}`]),
+			...(operation.cursor === undefined ? [] : [`--cursor=${operation.cursor}`]),
+		] : ["--", ...operation.ids];
+		const command = shellCommandLine(process.platform, ["cairn", "agent", "inbox", operation.action, ...args]);
+		return {...line(`[pane-proof-needed] Run ${command} from your pane.`), isError: true as const};
 	}
 	return askAsSession(paneId => ({type: "agent.inbox.request", requestId: randomUUID(), paneId, operation}), reply => {
 		if (reply.type === "error") {
@@ -1164,7 +1169,7 @@ export function registerDirectorTools(registrar: ToolRegistrar, {checkPane, ...g
 	registrar.registerTool("agent_inbox_read", {
 		roles: EVERY_AGENT,
 		title: "Read your inbox",
-		description: "Reads a page of your inbox. Pass the next cursor to continue.",
+		description: "Reads a page of your inbox. To continue, pass the next cursor with the same box filter.",
 		inputSchema: inboxRead.omit({action: true}),
 	}, input => agentInbox(options, {action: "read", ...input}));
 	registrar.registerTool("agent_inbox_ack", {
