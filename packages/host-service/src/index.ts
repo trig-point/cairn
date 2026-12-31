@@ -26,7 +26,7 @@ export { continueRoleMove, localRecordCopy, MachineNotReached, recordReceiverKey
 export {
   isRoleMoveServiceDefinition, resolveRoleMoveLockPath, ROLE_MOVE_INTERVAL_SECONDS, ROLE_MOVE_SERVICE_NAME,
   roleMoveServiceSpec, roleMoveServiceTarget, type RoleMoveServiceOptions,
-  GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWAY_RESTART_INSPECT, GATEWAY_RESTART_QUEUED_EXIT,
+  GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWAY_RESTART_INSPECT, GATEWAY_RESTART_QUEUED_EXIT, GATEWAY_RESTART_STALE_EXIT,
   GATEWAY_RESTART_REGISTER, GATEWAY_RESTART_SERVICE_NAME, GATEWAY_RESTART_WORKER, roleMoveServiceAction,
 } from "./role-move-service.ts";
 export {

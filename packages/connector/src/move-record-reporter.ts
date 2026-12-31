@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { MAX_CLIENT_FRAME_BYTES } from "@cairn/contract";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import { confirmConfigFileSurvives } from "@cairn/contract/config-writer";
-import { systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
+import { CONNECT_RETRY_BUDGET_MILLISECONDS, systemRetryClock, type RetryClock } from "@cairn/contract/connect-retry";
 import { machineSubprotocols, type EndedMove, type MachineCredential } from "@cairn/contract/fleet";
 import { GATEWAY_STEP_LIMIT_MILLISECONDS, gatewayRestartPath, readGatewayRestart, gatewayStepGrantSchema, permitsGatewayStep, type GatewayStepCall, type GatewayRestartState, type GatewayStepRequest, type GatewayStepResult, MOVE_ANSWER_WITHIN_MILLISECONDS, MOVE_RECORD_PATH, moveQuestionMessageSchema, type MoveAnswer, type MoveQuestionMessage } from "@cairn/contract/host-move";
 import { followRecord, readRecordEntries, readRunningMove, saveRecordCopy } from "@cairn/contract/host-record";
@@ -92,21 +92,31 @@ async function confirmGatewayRestart(environment: ConfigEnvironment, replaced: b
   return { status: controlConnected() ? "done" : "running" };
 }
 
-export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean, reconcile?: ReconcileRestart) {
+export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: string, lifetime: AbortSignal, run: GatewayStepHandler | undefined, connector: string | undefined, controlConnected: () => boolean, reconcile?: ReconcileRestart, clock = systemRetryClock) {
   let job: { request: GatewayStepRequest; result: GatewayStepResult; stop: AbortController } | undefined;
   async function permitted(request: GatewayStepRequest): Promise<boolean> {
     return !lifetime.aborted && permitsGatewayStep(request, nodeId, await readRecordEntries(environment));
   }
-  async function restartAnswer({ request, action }: GatewayStepCall, admitted: boolean): Promise<GatewayStepResult | undefined> {
+  let inspection: Promise<"busy" | "queued" | "settled"> | undefined;
+  async function inspectRestart(attempt: GatewayRestartState["attempt"], remainingMilliseconds: number) {
+    if (reconcile === undefined) return undefined;
+    inspection ??= reconcile(attempt, "inspect").finally(() => { inspection = undefined; });
+    const budget = Math.min(CONNECT_RETRY_BUDGET_MILLISECONDS / 2, remainingMilliseconds - 1_000);
+    if (budget <= 0) return undefined;
+    const timer = new AbortController();
+    try {
+      return await Promise.race([inspection, clock.wait(budget, timer.signal).then(() => undefined)]);
+    } finally { timer.abort(); }
+  }
+  async function restartAnswer({ request, action }: GatewayStepCall, admitted: boolean, remainingMilliseconds: number): Promise<GatewayStepResult | undefined> {
     if (connector === undefined || (!admitted && action !== "cancel")) return undefined;
     let saved = await readGatewayRestart(environment);
     if (saved === undefined) return undefined;
     const matches = isDeepStrictEqual(saved.attempt.request, request);
     if (!admitted && !matches) return undefined;
     if (saved.result.status === "running" && reconcile !== undefined) {
-      const jobStatus = await reconcile(saved.attempt, "inspect");
-      if (jobStatus === "queued" && matches && action === "cancel") return { status: "ready" };
-      if (jobStatus === "settled") saved = await readGatewayRestart(environment);
+      if (matches && action === "cancel") return { status: "ready" };
+      if (await inspectRestart(saved.attempt, remainingMilliseconds) === "settled") saved = await readGatewayRestart(environment);
     }
     return restartResult(request, saved);
   }
@@ -136,14 +146,14 @@ export function gatewayStepParticipant(environment: ConfigEnvironment, nodeId: s
     return { status: "ready" };
   }
   return {
-    async answer({ question, stepCall }: Question): Promise<Answer> {
+    async answer({ question, stepCall }: Question, remainingMilliseconds = CONNECT_RETRY_BUDGET_MILLISECONDS): Promise<Answer> {
       try {
         const entries = await readRecordEntries(environment);
         if (stepCall === undefined || run === undefined) {
           return { question, entries: [...entries], stepResult: { status: "failed", reason: "Gateway move steps are unavailable here." } };
         }
         const admitted = permitsGatewayStep(stepCall.request, nodeId, entries);
-        const stepResult = await restartAnswer(stepCall, admitted) ?? localAnswer(stepCall, admitted);
+        const stepResult = await restartAnswer(stepCall, admitted, remainingMilliseconds) ?? localAnswer(stepCall, admitted);
         return { question, entries: [...entries], stepResult };
       } catch (error) {
         return { question, failed: reason(error) };
@@ -186,7 +196,7 @@ export function followMoveRecords(options: {
   const url = new URL(MOVE_RECORD_PATH, uplinkUrl).href;
   const protocols = machineSubprotocols(credential.secret);
   const reporter = createMoveRecordReporter(environment);
-  const steps = gatewayStepParticipant(environment, credential.nodeId, signal, options.runGatewayStep, options.restartConnector, controlConnected, options.reconcileRestart);
+  const steps = gatewayStepParticipant(environment, credential.nodeId, signal, options.runGatewayStep, options.restartConnector, controlConnected, options.reconcileRestart, clock);
   const isParticipant = async () => {
     const move = await readRunningMove(environment);
     return move?.machine === credential.nodeId || move?.previousMachine === credential.nodeId;
@@ -200,12 +210,12 @@ export function followMoveRecords(options: {
         if (!await isParticipant() && controlConnected() && clock.now() >= until) return;
         let ready: GatewayStepCall | undefined;
         let granted: number | undefined;
-        const confirmed = await exchangeMoveRecord(url, protocols, MAX_CLIENT_FRAME_BYTES, signal, async (message) => {
+        const confirmed = await exchangeMoveRecord(url, protocols, MAX_CLIENT_FRAME_BYTES, signal, async (message, remainingMilliseconds) => {
           const question = moveQuestionMessageSchema.parse(message);
           if (question.question === null) return undefined;
           until = clock.now() + MOVE_ANSWER_WITHIN_MILLISECONDS;
           if (question.stepCall !== undefined) {
-            const answer = await steps.answer(question);
+            const answer = await steps.answer(question, remainingMilliseconds);
             if (answer.stepResult?.status === "ready") ready = question.stepCall;
             return answer;
           }

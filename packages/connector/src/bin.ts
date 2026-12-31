@@ -3,7 +3,7 @@ import { createAppAgentRelay } from "./app-agent/relay.ts";
 import { corpusToolsReader } from "./mcp-registration.ts";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { GATEWAY_STEP_LIMIT_MILLISECONDS, MOVE_ANSWER_WITHIN_MILLISECONDS, type GatewayRestartState } from "@cairn/contract/host-move";
+import { GATEWAY_STEP_LIMIT_MILLISECONDS, type GatewayRestartState } from "@cairn/contract/host-move";
 import type { AccessVerifierOptions } from "@cairn/host-service/access-assertion";
 import { isLoopbackBind, SETUP_AGENT_KINDS, type SetupAgentKind } from "@cairn/contract";
 import { prepareConnectorLocalListeners, startConnectorGitHubRelay } from "./local-listeners.ts";
@@ -130,7 +130,7 @@ import { FleetGatewayFollower } from "./fleet-gateway-follower.ts";
 import { GatewayLeftoverLook } from "./model-gateway/leftover-look.ts";
 import { finishFleetGatewayChange } from "./fleet-gateway-change.ts";
 import { fleetModeRecordPath } from "./fleet-mode-record.ts";
-import { AGY_PATH_KEY, GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWAY_RESTART_INSPECT, GATEWAY_RESTART_QUEUED_EXIT, GATEWAY_RESTART_REGISTER } from "@cairn/host-service";
+import { AGY_PATH_KEY, GATEWAY_RESTART_BUSY_EXIT, GATEWAY_RESTART_CANCEL, GATEWAY_RESTART_INSPECT, GATEWAY_RESTART_QUEUED_EXIT, GATEWAY_RESTART_STALE_EXIT, GATEWAY_RESTART_REGISTER } from "@cairn/host-service";
 import type { WindowsAgyResolver } from "./gemini-windows-agy.ts";
 import { agyProblem } from "./gemini-launch-env.ts";
 import { EnvironmentProbe, type EnvironmentProbeOptions } from "./environment-probe.ts";
@@ -1356,7 +1356,7 @@ async function runConnector(
     return new Promise<number>((resolve, reject) => {
       execFile(process.execPath, [cli, "role-move", action, payload], { signal, windowsHide: true }, (error, _stdout, stderr) => {
         if (error === null) resolve(0);
-        else if (action !== GATEWAY_RESTART_REGISTER && (error.code === GATEWAY_RESTART_BUSY_EXIT || error.code === GATEWAY_RESTART_QUEUED_EXIT)) resolve(error.code);
+        else if (action !== GATEWAY_RESTART_REGISTER && (error.code === GATEWAY_RESTART_BUSY_EXIT || error.code === GATEWAY_RESTART_QUEUED_EXIT || error.code === GATEWAY_RESTART_STALE_EXIT)) resolve(error.code);
         else reject(new Error(stderr.trim() || error.message, { cause: error }));
       });
     });
@@ -1364,8 +1364,12 @@ async function runConnector(
   const moveRecords = followMoveRecords({ environment: process.env, uplinkUrl: listenerConfig.uplink.url, credential,
     signal: localStarting.signal, log: writeDiagnostic, controlConnected: () => connector.controlConnected(), restartConnector,
     async reconcileRestart(attempt, action) {
-      const signal = AbortSignal.any([localStarting.signal, AbortSignal.timeout(MOVE_ANSWER_WITHIN_MILLISECONDS / 2)]);
+      const signal = AbortSignal.any([localStarting.signal, AbortSignal.timeout(GATEWAY_STEP_LIMIT_MILLISECONDS)]);
       const exit = await restartCommand(action === "cancel" ? GATEWAY_RESTART_CANCEL : GATEWAY_RESTART_INSPECT, attempt, signal);
+      if (exit === GATEWAY_RESTART_STALE_EXIT) {
+        void restartCommand(GATEWAY_RESTART_CANCEL, attempt, signal).catch((error: unknown) => writeDiagnostic(String(error)));
+        return "busy";
+      }
       return exit === GATEWAY_RESTART_BUSY_EXIT ? "busy" : exit === GATEWAY_RESTART_QUEUED_EXIT ? "queued" : "settled";
     },
     async runGatewayStep(request, signal) {

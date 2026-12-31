@@ -12,7 +12,7 @@ export const GATEWAY_RESTART_SERVICE_NAME = `${HOST_INSTALL_SERVICE_PREFIX}gatew
 export const GATEWAY_RESTART_REGISTER = "restart-register";
 export const GATEWAY_RESTART_CANCEL = "restart-cancel";
 export const GATEWAY_RESTART_INSPECT = "restart-inspect";
-export const GATEWAY_RESTART_BUSY_EXIT = 75, GATEWAY_RESTART_QUEUED_EXIT = 76;
+export const GATEWAY_RESTART_BUSY_EXIT = 75, GATEWAY_RESTART_QUEUED_EXIT = 76, GATEWAY_RESTART_STALE_EXIT = 77;
 export const GATEWAY_RESTART_WORKER = "restart-worker";
 export const roleMoveServiceAction = (name: string): string => name === GATEWAY_RESTART_SERVICE_NAME ? GATEWAY_RESTART_WORKER : "run";
 export const ROLE_MOVE_INTERVAL_SECONDS = 60;

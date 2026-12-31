@@ -129,7 +129,13 @@ export const gatewayRestartStateSchema = z.strictObject({
 });
 export type GatewayRestartState = z.infer<typeof gatewayRestartStateSchema>;
 export const gatewayRestartPath = (environment: ConfigEnvironment) => resolveProgramRunPath("gateway-restart", environment);
-export const readGatewayRestart = (environment: ConfigEnvironment) => readHostFile(gatewayRestartPath(environment), gatewayRestartStateSchema);
+const gatewayRestartFileSchema = z.union([gatewayRestartStateSchema, z.strictObject({ version: z.literal(1), endedThrough: recordNumberSchema })]);
+export type GatewayRestartFile = z.infer<typeof gatewayRestartFileSchema>;
+export const readGatewayRestartFile = (environment: ConfigEnvironment) => readHostFile(gatewayRestartPath(environment), gatewayRestartFileSchema);
+export async function readGatewayRestart(environment: ConfigEnvironment): Promise<GatewayRestartState | undefined> {
+  const saved = await readGatewayRestartFile(environment);
+  return saved !== undefined && "attempt" in saved ? saved : undefined;
+}
 
 const stepAdmission: Record<GatewayStepRequest["step"], readonly [side: "old" | "destination" | "either", ...phases: GatewayStepRequest["phase"][]]> = {
   "prepare-source": ["old", "pre-open"],

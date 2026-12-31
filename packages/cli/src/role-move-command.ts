@@ -5,8 +5,8 @@ import { parseArgs } from "node:util";
 import type { ConfigEnvironment } from "@cairn/contract/config";
 import type { ConfigWriteOperations } from "@cairn/contract/config-writer";
 import type { RetryClock } from "@cairn/contract/connect-retry";
-import { gatewayRestartPath, isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveView, removeMoveYes } from "@cairn/contract/host-move";
-import { configuredNodeId, isSameMove, moveRecordHolder, readMoveRefusal, readRecordEntries, readRunningMove, removeHostFile, recordGuide, recordLostMove, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
+import { isMoveReplaced, removeHostMove, removeMoveAnswer, removeMoveQuestion, removeMoveView, removeMoveYes } from "@cairn/contract/host-move";
+import { configuredNodeId, isSameMove, moveRecordHolder, readMoveRefusal, readRecordEntries, readRunningMove, recordGuide, recordLostMove, recordMoveOutcome, UnreadableHostFile, type HostRecordEntry, type MoveReference } from "@cairn/contract/host-record";
 import { resolveHostInstallPaths } from "@cairn/contract/install-config";
 import { archiveDamagedProgramRun, canStillStartASide, endMoveByHand, journalMatchesMove, PROGRAM_RUN_SILENT_AFTER_MILLISECONDS, programRunProgress, programRunSeenAt, readProgramRun, readRoleMoveDecision, removeProgramRun, removeRoleMoveDecision, ROLE_MOVE_RUN, roleMoveStarted, saveRoleMoveDecision, type ProgramRun, type RoleMoveDecision } from "@cairn/contract/program-run";
 import {
@@ -21,7 +21,7 @@ import { definitionRoot, withReleaseLink, type ReleaseLinkPaths } from "./defini
 import { installProgressClock, installWait, type InstallProgress } from "./install-progress.ts";
 import { ReleaseLinkError, type ReleaseLinkFileSystem } from "./release-link.ts";
 import { refuseLocalRoleMove, removeOwnedMoveJob, startRoleMove } from "./role-move-start.ts";
-import { reconcileGatewayRestart, registerGatewayRestart, runGatewayRestart, withGatewayRestartLock } from "./gateway-restart-job.ts";
+import { markGatewayRestartEnded, reconcileGatewayRestart, registerGatewayRestart, runGatewayRestart, withGatewayRestartLock } from "./gateway-restart-job.ts";
 import { hostWriteOperations } from "./install-host.ts";
 import type { GatewayRoleRestart } from "./gateway-role-restart.ts";
 import type { Output } from "./tracked-work-rollback.ts";
@@ -76,7 +76,7 @@ export async function runRoleMoveCommand(args: readonly string[], context: Conte
       case GATEWAY_RESTART_CANCEL:
       case GATEWAY_RESTART_INSPECT:
       case GATEWAY_RESTART_REGISTER:
-      case GATEWAY_RESTART_WORKER: return exitCode = await gatewayRestartCommand(args[0]!, args[1]!, context);
+      case GATEWAY_RESTART_WORKER: return exitCode = await gatewayRestartCommand(args[0]!, args[1]!, context, emitTelemetryOnce);
       case "start": return exitCode = await runStart(args.slice(1), context);
       case "run": return exitCode = await runWorker(args.slice(1), context, emitTelemetryOnce);
       case "go-back": return exitCode = await decideMove(context, "go-back");
@@ -125,7 +125,7 @@ function parseRoleMoveAction(args: readonly string[], warn: Context["warn"]) {
   return undefined;
 }
 
-async function gatewayRestartCommand(action: string, payload: string, context: Context): Promise<number> {
+async function gatewayRestartCommand(action: string, payload: string, context: Context, emitTelemetryOnce: (code: number) => Promise<void>): Promise<number> {
   const { environment, platform = process.platform } = context;
   if (!hasServiceManager(context)) throw new Error("Gateway restart jobs require launchd or Task Scheduler.");
   const target = roleMoveServiceTarget(platform, GATEWAY_RESTART_SERVICE_NAME);
@@ -133,28 +133,27 @@ async function gatewayRestartCommand(action: string, payload: string, context: C
   const writes = hostWriteOperations({ platform, ...(context.writeOperations === undefined ? {} : { writeOperations: context.writeOperations }) });
   const paths = resolveHostInstallPaths(environment, "");
   const options = { environment, manager, target, writes, launchers: context.launchersDirectory ?? join(paths.cairnState, "launchers") };
-  const waiting = { print: context.print, elapsed: true, heartbeat: true,
-    ...(context.progress === undefined ? {} : { progress: context.progress }) };
-  return installWait(waiting, "handling the gateway restart job", context.progressClock ?? installProgressClock,
-    () => action === GATEWAY_RESTART_INSPECT || action === GATEWAY_RESTART_CANCEL
-      ? reconcileGatewayRestart(payload, action === GATEWAY_RESTART_CANCEL, options)
-      : withMoveInstallLocks(environment, "cairn role-move restart", async () => {
-        if (action === GATEWAY_RESTART_WORKER) {
-          if (context.restartGateways === undefined) throw new Error("Gateway restart is unavailable.");
-          await runGatewayRestart(payload, options, context.restartGateways);
-          return 0;
-        }
-        const entry = resolveMoveEntry(context);
-        if ("error" in entry) throw new Error(entry.error);
-        const spec = withReleaseLink(roleMoveServiceSpec({
-          cliPath: entry.cliPath, target, nodeProgram: context.nodeProgram ?? process.execPath, homeDirectory: paths.home,
-          restartPayload: payload, logPath: join(paths.logDirectory, "gateway-restart.log"),
-          ...(environment.XDG_CONFIG_HOME === undefined ? {} : { configHome: environment.XDG_CONFIG_HOME }),
-          ...(environment.XDG_STATE_HOME === undefined ? {} : { stateHome: environment.XDG_STATE_HOME }),
-        }), entry.releaseLink);
-        await registerGatewayRestart(payload, options, spec);
-        return 0;
-      }, platform));
+  if (action === GATEWAY_RESTART_INSPECT || action === GATEWAY_RESTART_CANCEL) {
+    return reconcileGatewayRestart(payload, action === GATEWAY_RESTART_CANCEL, options);
+  }
+  return withMoveInstallLocks(environment, "cairn role-move restart", async () => {
+    if (action === GATEWAY_RESTART_WORKER) {
+      const restart = context.restartGateways;
+      if (restart === undefined) throw new Error("Gateway restart is unavailable.");
+      await duringSelfRemoval(context, emitTelemetryOnce, onSelfRemoveStart => runGatewayRestart(payload, options, restart, onSelfRemoveStart));
+      return 0;
+    }
+    const entry = resolveMoveEntry(context);
+    if ("error" in entry) throw new Error(entry.error);
+    const spec = withReleaseLink(roleMoveServiceSpec({
+      cliPath: entry.cliPath, target, nodeProgram: context.nodeProgram ?? process.execPath, homeDirectory: paths.home,
+      restartPayload: payload, logPath: join(paths.logDirectory, "gateway-restart.log"),
+      ...(environment.XDG_CONFIG_HOME === undefined ? {} : { configHome: environment.XDG_CONFIG_HOME }),
+      ...(environment.XDG_STATE_HOME === undefined ? {} : { stateHome: environment.XDG_STATE_HOME }),
+    }), entry.releaseLink);
+    await registerGatewayRestart(payload, options, spec);
+    return 0;
+  }, platform);
 }
 
 function parseRole(value: string | undefined): MoveReference["role"] | undefined {
@@ -273,6 +272,23 @@ async function runWorker(args: readonly string[], context: Context, emitTelemetr
     return 64;
   }
   const target = moveTarget(context);
+  return duringSelfRemoval(context, emitTelemetryOnce, async onSelfRemoveStart => {
+    const result = await runRoleMove({
+      request: { role, targetMachine, number }, target, manager: serviceManagerFor(context),
+      steps: context.steps ?? DEFAULT_ROLE_MOVE_STEPS, environment: context.environment,
+      ...(context.writeOperations === undefined ? {} : { operations: context.writeOperations }),
+      ...(context.clock === undefined ? {} : { clock: context.clock }),
+      report: context.print,
+      onSelfRemoveStart,
+    });
+    if (result.outcome === "failed") return 1;
+    if ("removed" in result && !result.removed) return 1;
+    return 0;
+  });
+}
+
+async function duringSelfRemoval<Result>(context: Context, emitTelemetryOnce: (code: number) => Promise<void>,
+  work: (onSelfRemoveStart: () => void) => Promise<Result>): Promise<Result> {
   // Install the exit-0 SIGTERM handler only during self-removal so SIGTERM ends a step normally.
   // Normal returns emit their real exit code in runRoleMoveCommand's finally; only SIGTERM emits 0 early.
   let sigtermInstalled = false;
@@ -290,22 +306,12 @@ async function runWorker(args: readonly string[], context: Context, emitTelemetr
     );
   };
   try {
-    const result = await runRoleMove({
-      request: { role, targetMachine, number }, target, manager: serviceManagerFor(context),
-      steps: context.steps ?? DEFAULT_ROLE_MOVE_STEPS, environment: context.environment,
-      ...(context.writeOperations === undefined ? {} : { operations: context.writeOperations }),
-      ...(context.clock === undefined ? {} : { clock: context.clock }),
-      report: context.print,
-      onSelfRemoveStart: () => {
-        if (!sigtermInstalled) {
-          sigtermInstalled = true;
-          process.on("SIGTERM", onSigterm);
-        }
-      },
+    return await work(() => {
+      if (!sigtermInstalled) {
+        sigtermInstalled = true;
+        process.on("SIGTERM", onSigterm);
+      }
     });
-    if (result.outcome === "failed") return 1;
-    if ("removed" in result && !result.removed) return 1;
-    return 0;
   } finally {
     if (sigtermInstalled) process.removeListener("SIGTERM", onSigterm);
   }
@@ -742,7 +748,8 @@ async function removeRestartJobForEnd(context: Context, manager: ServiceManager 
   const restart = await installWait(waiting, "removing the gateway restart job", context.progressClock ?? installProgressClock,
     () => removeOwnedMoveJob(manager, target, launchers), result => result.ok);
   if (!restart.ok) throw new Error(restart.message);
-  return await removeHostFile(gatewayRestartPath(environment)) || restart.removed;
+  const writes = hostWriteOperations({ platform, ...(context.writeOperations === undefined ? {} : { writeOperations: context.writeOperations }) });
+  return await markGatewayRestartEnded(environment, writes) || restart.removed;
 }
 
 /** Cleans up an ended or abandoned move under the move lock after confirming the OS job is absent. */
