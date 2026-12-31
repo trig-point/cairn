@@ -69,6 +69,35 @@ const item = (itemId: string, tier = "now", registeredMinute = 0, abandoned = fa
 const page = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], request: TrackedWorkPageRequest = ALL): TrackedWorkPage =>
   buildTrackedWorkPage({ request, evaluatedAt: T0, items, policyFor: () => policy, neglectWindowMs: new Map(), claims: [] });
 const detail = (built: TrackedWorkPage) => (built.selection.kind === "project" ? built.selection.detail : assert.fail(`selection ${built.selection.kind}`));
+
+void test("project workflow preserves status order and checks every project team", () => {
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy", "Awaiting proof"], onMerge: "Awaiting deploy", onDeploy: "Awaiting proof", onVerify: "Done" } };
+  const reads = { ...evidence([]), workflow: [row({ role: "workflow", repository: "example/project" }, workflow)],
+    workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy"] },
+      { id: "team-two", name: "Two", states: ["Awaiting proof"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: workflow.postMerge.statuses, problem: null });
+  const missing = { ...reads, workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team-one", name: "One", states: ["Awaiting deploy"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: missing }])).workflow,
+    { statuses: workflow.postMerge.statuses, problem: "Unknown team statuses: Awaiting proof" });
+});
+
+void test("a failed workflow read reports its problem while retaining the confirmed file", () => {
+  const workflow = { version: 1 as const, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" } };
+  const prior = row({ role: "workflow", repository: "example/project" }, workflow);
+  const failed = { ...prior, latest: { ...prior.latest, outcome: "failed" as const, failure: "workflow-invalid" } };
+  const reads = { ...evidence([]), workflow: [failed], workflowTeams: [row({ role: "workflow-teams" }, { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy"] }] })] };
+  assert.deepEqual(detail(page([{ item: item("one"), evidence: reads }])).workflow, { statuses: ["Awaiting deploy"], problem: "workflow-invalid" });
+  assert.equal(detail(page([{ item: item("one"), evidence: { ...reads, workflow: [row({ role: "workflow", repository: "example/project" }, "absent")] } }])).workflow, undefined);
+});
+
+void test("a workflow failure stays on its project", () => {
+  const failed = row({ role: "workflow", repository: "example/first" }, "absent");
+  const first = { item: item("first"), evidence: { ...evidence([]), workflow: [{ ...failed, latest: { ...failed.latest, outcome: "failed" as const, failure: "workflow-invalid" } }] } };
+  const second = { item: item("second"), evidence: evidence([]) };
+  const request = { ...ALL, project: "second" };
+  assert.equal(detail(page([first, second])).workflow?.problem, "workflow-invalid");
+  assert.equal(detail(page([first, second], request)).workflow, undefined);
+});
 /** The page as the host builds it for the first project: with the judge's own causes of doubt. */
 const judgedPage = (items: readonly Readonly<{ item: TrackedItem; evidence: ItemEvidence }>[], outside: OutsideEntries = new Map()): TrackedWorkPage => {
   const [own] = items;

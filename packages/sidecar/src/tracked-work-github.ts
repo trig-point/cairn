@@ -1,7 +1,7 @@
 import { normalizeRepositoryKey } from "@cairn/contract";
 import { GITHUB_GRAPHQL_ENDPOINT } from "@cairn/contract/config";
 import { readKeel as parseKeel } from "@cairn/contract/keel";
-import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
+import { isFinalMergeSnapshot, KEEL_CHANGES_PATH, KEEL_NOT_FOUND, KEEL_REF_NOT_FOUND, REPOSITORY_WORKFLOW_PATH, repositoryWorkflowSchema, sourceSnapshotSchemas, type ExternalRef, type KeelSource, type RefreshResult } from "@cairn/contract/tracked-work";
 import type { OwnerAccess } from "./github-access.ts";
 import { CHECK_ROLLUP_FIELDS, headChecksOf } from "./github-check-runs.ts";
 import { GitHubRest, type GitHubRestReply, type GitHubRestResource } from "./github-rest.ts";
@@ -62,6 +62,7 @@ export type GitHubMergeReaderOptions = Readonly<{
 
 /** `record` is false when the failure says nothing about the file: a deferred credential, the budget, a cooldown or an abort. */
 export type KeelFileRead = Readonly<{ result: RefreshResult<"keel">; record: boolean }>;
+type KeelAndWorkflowRead = KeelFileRead & Readonly<{ workflow?: RefreshResult<"workflow"> }>;
 
 /** `owner` reads it now; `origin` is the URL owner every read queries by, so GitHub follows a transfer; `tried` are the owners already asked. */
 type Target = Readonly<{ ref: ExternalRef; owner: string; origin: string; tried: readonly string[]; repository: string; number: number; priority: number; linked?: Linked | undefined }>;
@@ -208,18 +209,34 @@ export class GitHubMergeReader {
   }
 
   /** Reads one project's tasks.md at its repository's default branch, queued behind every other read. */
-  readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
+  async readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
+    const { result, record } = await this.readKeelAndWorkflow(source, signal);
+    return { result, record };
+  }
+
+  readKeelAndWorkflow(source: KeelSource, signal: AbortSignal): Promise<KeelAndWorkflowRead> {
     const run = this.#tail.then(() => this.#readKeelFile(source, signal));
     this.#tail = run.catch(() => undefined);
     return settledOnAbort(run, signal, () => ({ result: failed("aborted", this.#now()), record: false }));
   }
 
-  async #readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelFileRead> {
+  async #readKeelFile(source: KeelSource, signal: AbortSignal): Promise<KeelAndWorkflowRead> {
     const asked = this.#presentSource(source);
     const [owner, name] = asked.source.repository.toLowerCase().split("/") as [string, string];
     const reply = await this.sendCall(owner, { query: KEEL_QUERY, variables: { owner, name, expression: keelExpression(source), revision: keelRevision(source) } }, signal);
-    if ("failure" in reply) return { result: failed(reply.failure, this.#now()), record: reply.record };
-    return { result: interpretKeel(asked.source, reply.data.repository, reply.errors, reply.readAt, asked.githubId), record: true };
+    if ("failure" in reply) return { result: failed(reply.failure, this.#now()), workflow: failed(reply.failure, this.#now()), record: reply.record };
+    const errorsOf = (field: string, revision: string) => reply.errors.filter((error) => !Array.isArray(error.path) || error.path.length < 2 || error.path[1] === field || error.path[1] === revision);
+    return { result: interpretKeel(asked.source, reply.data.repository, errorsOf("object", "revision"), reply.readAt, asked.githubId),
+      workflow: interpretWorkflow(asked.source.repository, reply.data.repository, errorsOf("workflow", "defaultRevision"), reply.readAt, asked.githubId), record: true };
+  }
+
+  async readRepositoryWorkflow(repository: string, signal: AbortSignal): Promise<Readonly<{ result: RefreshResult<"workflow">; record: boolean }>> {
+    const link = this.#names().linkOf(repository);
+    const present = link?.present ?? repository;
+    const [owner, name] = present.toLowerCase().split("/") as [string, string];
+    const reply = await this.sendCall(owner, { query: WORKFLOW_QUERY, variables: { owner, name } }, signal);
+    return "failure" in reply ? { result: failed(reply.failure, this.#now()), record: reply.record }
+      : { result: interpretWorkflow(present, reply.data.repository, reply.errors, reply.readAt, link?.githubId), record: true };
   }
 
   /**
@@ -728,6 +745,17 @@ const KEEL_QUERY = `query KeelRead($owner: String!, $name: String!, $expression:
       nameWithOwner databaseId
       revision: object(expression: $revision) { oid }
       object(expression: $expression) { ... on Blob { text isTruncated } }
+      defaultRevision: object(expression: "HEAD") { oid }
+      workflow: object(expression: "HEAD:${REPOSITORY_WORKFLOW_PATH}") { ... on Blob { text isTruncated } }
+    }
+  }`;
+
+const WORKFLOW_QUERY = `query RepositoryWorkflow($owner: String!, $name: String!) {
+    rateLimit { cost limit remaining resetAt }
+    repository(owner: $owner, name: $name) {
+      nameWithOwner databaseId
+      defaultRevision: object(expression: "HEAD") { oid }
+      workflow: object(expression: "HEAD:${REPOSITORY_WORKFLOW_PATH}") { ... on Blob { text isTruncated } }
     }
   }`;
 
@@ -844,6 +872,21 @@ function interpretKeel(source: KeelSource, entry: unknown, errors: readonly Fiel
     ...(read.next.length === 0 ? {} : { next: read.next }),
   });
   return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : fail("keel-out-of-limits");
+}
+
+function interpretWorkflow(repositoryName: string, entry: unknown, errors: readonly Fields[], readAt: Date, githubId: number | undefined): RefreshResult<"workflow"> {
+  const fail = (reason: string): RefreshResult<"workflow"> => failed(reason, readAt);
+  const repository = record(entry);
+  if (repository === undefined) return fail(errors.some(isForbidden) ? "forbidden" : UNREADABLE);
+  if (String(repository.nameWithOwner).toLowerCase() !== repositoryName.toLowerCase() || (githubId !== undefined && repository.databaseId !== githubId)) return fail(MISMATCH);
+  if (errors.length > 0 || record(repository.defaultRevision) === undefined) return fail(errors.some(isForbidden) ? "forbidden" : "workflow-read-error");
+  if (repository.workflow === null) return { outcome: "absent", readAt: readAt.toISOString(), sourceChangedAt: null };
+  const file = record(repository.workflow);
+  if (file?.isTruncated !== false || typeof file.text !== "string") return fail("workflow-unreadable");
+  let value: unknown;
+  try { value = JSON.parse(file.text); } catch (error) { if (error instanceof SyntaxError) return fail("workflow-not-json"); throw error; }
+  const parsed = repositoryWorkflowSchema.safeParse(value);
+  return parsed.success ? { outcome: "read", snapshot: parsed.data, readAt: readAt.toISOString(), sourceChangedAt: null } : fail("workflow-invalid");
 }
 
 const isPullRequestPath = (error: Fields): boolean => Array.isArray(error.path) && error.path.length === 2 && error.path[1] === "pullRequest";

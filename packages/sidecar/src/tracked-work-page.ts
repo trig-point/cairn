@@ -765,6 +765,18 @@ type Selection = Readonly<{
 }>;
 type Selected = Selection & Readonly<{ derived: Derived; blockerState: BlockerState; readAt: number; keelCheck: readonly KeelNote[]; failedReads: Pick<ProjectDetail, "failedReads">; ready: Pick<ProjectDetail, "readyTickets">; next: Pick<ProjectDetail, "nextStep" | "noNextStep">; namedElsewhere: ReadonlySet<IssueKey> }>;
 
+function postMergeForProject(item: TrackedItem, evidence: ItemEvidence): ProjectDetail["workflow"] {
+  const repository = keelSourceOf(item, newestConfirmed(evidence.project))?.repository;
+  const workflow = repository === undefined ? evidence.workflow?.[0] : evidence.workflow?.find((row) => row.scope.repository?.toLowerCase() === repository.toLowerCase());
+  if (workflow === undefined || (workflow.latest.outcome !== "failed" && workflow.confirmed?.outcome !== "read")) return undefined;
+  const statuses = workflow.confirmed?.snapshot?.postMerge?.statuses ?? [];
+  const teams = evidence.workflowTeams?.[0];
+  const missing = teams?.confirmed?.snapshot === undefined ? [] : statuses.filter((name) => !teams.confirmed!.snapshot!.teams.some((team) => team.states.includes(name)));
+  const problems = [workflow.latest.failure, statuses.length > 0 && teams?.confirmed?.outcome !== "read" ? "Team statuses not read" : null,
+    statuses.length > 0 ? teams?.latest.failure : null, missing.length > 0 ? `Unknown team statuses: ${missing.join(", ")}` : null].filter((problem): problem is string => problem !== null && problem !== undefined);
+  return { statuses, problem: problems.length > 0 ? problems.join("; ").slice(0, 1000) : null };
+}
+
 /** Indexes the link and merge rows once, so each member's delivery is a lookup rather than a scan. */
 function selectProject(item: TrackedItem, evidence: ItemEvidence, resolve: ResolvePlan, freeLanes: FreeLanes | undefined, lanes: Derived["attention"]["assignments"] | null, roundOf: RoundField, names: RepositoryNames, tickets?: KeelTickets,
   statuses?: Pick<PageInput, "startedPrReads" | "evaluatedAt">, answers = NO_ANSWERS, rows?: RowReads, newest: ReadonlyMap<string, NewestRead> = new Map(), blockerLookup?: BlockerLookup): Selection {
@@ -1172,6 +1184,7 @@ function sharedDetail(selected: Selected) {
       ({ issueRef, task: null, lane: claim.lane, ...(claim.orchestrator === null ? {} : { orchestrator: claim.orchestrator }), rowState: claim.rowState, since: null })),
     ...selected.next,
     keel: selected.keel,
+    ...(postMergeForProject(item, derived.evidence) === undefined ? {} : { workflow: postMergeForProject(item, derived.evidence) }),
     ...selected.ready,
     ...selected.keelNotMerged === undefined ? {} : { keelNotMerged: selected.keelNotMerged },
     notInKeel: selected.notInKeel,

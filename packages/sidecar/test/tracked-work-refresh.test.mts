@@ -569,9 +569,15 @@ function githubReply(variables: Record<string, unknown>, aliases: readonly strin
 }
 
 /** The GitHub transport: records each call's owner and PR numbers, then fails the owner or answers from `states`. */
-function githubFetch(fake: { calls: { owner: string; numbers: number[] }[]; states: ReadonlyMap<string, PrState>; failing: ReadonlySet<string>; limited: ReadonlySet<string>; unauthorized: ReadonlySet<string>; onSend: () => void; keel: { asked: string[]; reply: () => Response } }): typeof fetch {
+function githubFetch(fake: { calls: { owner: string; numbers: number[] }[]; states: ReadonlyMap<string, PrState>; failing: ReadonlySet<string>; limited: ReadonlySet<string>; unauthorized: ReadonlySet<string>; onSend: () => void; keel: { asked: string[]; reply: () => Response }; workflow: { asked: string[]; text: string | null } }): typeof fetch {
   return (_url, init) => {
-    const { variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { variables: Record<string, unknown> };
+    const { query, variables } = JSON.parse(typeof init?.body === "string" ? init.body : "{}") as { query: string; variables: Record<string, unknown> };
+    if (query.includes("query RepositoryWorkflow")) {
+      const repository = `${String(variables.owner)}/${String(variables.name)}`;
+      fake.workflow.asked.push(repository);
+      return Promise.resolve(Response.json({ data: { rateLimit: { cost: 1, limit: 5000, remaining: 4000, resetAt: "2026-12-05T13:00:00Z" },
+        repository: { nameWithOwner: repository, defaultRevision: { oid: "a".repeat(40) }, workflow: fake.workflow.text === null ? null : blob(fake.workflow.text) } } }));
+    }
     if (typeof variables.expression === "string") {
       fake.keel.asked.push(variables.expression);
       return Promise.resolve(fake.keel.reply());
@@ -600,7 +606,12 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
   const itemId = register(store);
   if (options.keelSource !== undefined) assert.equal(store.updateInputs(itemId, 1, { keelSource: options.keelSource }).kind, "updated");
   const itemIds = [itemId];
-  const keel = { asked: [] as string[], reply: () => Response.json(keelReply(blob())) };
+  const keel = { asked: [] as string[], reply: () => {
+    const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+    Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: null });
+    return Response.json(response);
+  } };
+  const workflow = { asked: [] as string[], text: null as string | null };
   const owners = new Map<string, OwnerAccess>();
   const states = new Map<string, PrState>();
   const failing = new Set<string>();
@@ -663,7 +674,7 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
     options.onAccess?.(store);
     return Promise.resolve(owners.get(owner) ?? READY);
   };
-  const fetchMerge = githubFetch({ calls, states, failing, limited, unauthorized, keel, onSend: () => options.onSend?.(store) });
+  const fetchMerge = githubFetch({ calls, states, failing, limited, unauthorized, keel, workflow, onSend: () => options.onSend?.(store) });
   const reader = new GitHubMergeReader({
     access, now: () => clock, refreshIntervalMs: intervalMs, ...options.caps === undefined ? {} : { caps: options.caps }, readyOwners: () => Promise.resolve(options.readyOwners ?? []),
     fetchRequest: (url, init) => ((url as string).includes("/branches/") || (typeof init?.body === "string" && init.body.includes("query RequiredChecks"))) && options.required !== undefined ? options.required(url, init)
@@ -710,7 +721,7 @@ function mergeSetup(options: { catchUpOnStart?: boolean; fleet?: () => FleetRead
   const page = (shown = itemId) => buildTrackedWorkPage({ request: { directors: { scope: "all" }, project: null }, evaluatedAt: clock.getTime(), mergeReader: true,
     items: [{ item: store.item(shown)!, evidence: loadItemEvidence(store, store.item(shown)!) }], startedPrReads: loadStartedPrReads(store, [store.item(shown)!.projectRef]), neglectWindowMs: new Map(), claims: [],
     policyFor: () => ({ derive, staleAfterMs: null }), outsideTickets: (connectionId) => store.outsideTickets(connectionId), reviews: store.readObservation(REVIEWS_SUBJECT, { role: "reviews" }) });
-  return { pass, outside, descriptions, driver, store, owners, states, failing, limited, unauthorized, calls, keel, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linkWait, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
+  return { pass, outside, descriptions, driver, store, owners, states, failing, limited, unauthorized, calls, keel, workflow, link, addProject, poll, rows, state, page, refresher, itemId, wake, linkFailure, linkWait, linked, pending: stepped.pending, holder: busy?.holder, members, linksAsked, tick, quota, diagnostics,
     membership, fireDue, delayReply: (ms: number) => { clock = new Date(clock.getTime() + ms); } };
 }
 const planStates = (run: ReturnType<typeof mergeSetup>) => {
@@ -2425,6 +2436,42 @@ void test("CAI-5426: a keel source is read on each membership interval, a failed
   assert.ok("latest" in failedKeel);
   assert.deepEqual([failedKeel.latest.failure, failedKeel.confirmed?.snapshot, shown()], ["keel-truncated", KEEL_SNAPSHOT, KEEL_SNAPSHOT.tasks.length]);
   assert.equal(page(itemId).sources.github.state, "partial");
+});
+
+void test("workflow refresh keeps its confirmed file when the next file is invalid", async () => {
+  const run = mergeSetup({ keelSource: KEEL_SOURCE });
+  const workflow = { version: 1, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" } };
+  const reply = (text: string) => {
+    const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+    Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob(text) });
+    return Response.json(response);
+  };
+  Object.assign(run.driver, { readWorkflowTeams: () => Promise.resolve({ outcome: "read", snapshot: { teams: [{ id: "team", name: "Team", states: ["Awaiting deploy"] }] },
+    readAt: NOW.toISOString(), sourceChangedAt: null }) });
+  run.keel.reply = () => reply(JSON.stringify(workflow));
+  await run.poll(0);
+  run.keel.reply = () => reply("{");
+  await run.poll(15);
+  const storedWorkflow = stored(run.store.readObservation(projectRef(), { role: "workflow", repository: KEEL_SOURCE.repository }));
+  assert.equal(storedWorkflow.latest.failure, "workflow-not-json");
+  assert.deepEqual(storedWorkflow.confirmed?.snapshot, workflow);
+  const { selection } = run.page();
+  assert.deepEqual(selection.kind === "project" && selection.detail.workflow, { statuses: ["Awaiting deploy"], problem: "workflow-not-json" });
+});
+
+void test("a project without a plan uses its known repository and reports multiple repositories", async () => {
+  const run = mergeSetup();
+  run.workflow.text = '{"version":1}';
+  run.link("one", ["sample/first#1"]);
+  await run.poll(0);
+  assert.deepEqual(run.workflow.asked, ["sample/first"]);
+  assert.equal(stored(run.store.readObservation(projectRef(), { role: "workflow", repository: "sample/first" })).latest.outcome, "read");
+  run.link("two", ["sample/second#2"]);
+  await run.poll(15);
+  const problem = stored(run.store.readObservation(projectRef(), { role: "workflow", repository: null }));
+  assert.equal(problem.latest.failure, "workflow-multiple-repositories");
+  const { selection } = run.page();
+  assert.equal(selection.kind === "project" ? selection.detail.workflow?.problem : null, "workflow-multiple-repositories");
 });
 
 /** A plan whose first task names a ticket no tracked project holds, and whose second waits for it. */

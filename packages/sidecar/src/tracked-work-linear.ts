@@ -76,6 +76,10 @@ const INITIATIVE_QUERY = `query InitiativeProjects($id: String!, $first: Int!, $
     nodes { id slugId archivedAt trashed status { type } } ${PAGE_INFO} } } }`;
 const WORKSPACE_STATES_QUERY = `query WorkspaceStates($after: String) {
   workflowStates(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { id team { id } } ${PAGE_INFO} } }`;
+const PROJECT_TEAMS_QUERY = `query ProjectWorkflowTeams($id: String!, $after: String) {
+  project(id: $id) { teams(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { id name } ${PAGE_INFO} } } }`;
+const WORKFLOW_NAMES_QUERY = `query WorkflowNames($after: String) {
+  workflowStates(first: ${MAX_PAGE_SIZE}, after: $after) { nodes { name team { id } } ${PAGE_INFO} } }`;
 const HISTORY_QUERY = `query IssueHistory($id: String!, $after: String) {
   issue(id: $id) { history(first: 50, after: $after) { ${HISTORY_PAGE} } } }`;
 const RELATIONS_QUERY = `query IssueBlockers($id: String!, $after: String) {
@@ -508,6 +512,22 @@ export class LinearDriver implements TrackerDriver {
       const reason = signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error";
       const failed = { outcome: "failed", failure: reason, readAt: this.#readAt() } as const;
       return { project: project ?? failed, membership: failed, cost: costOf(opened), ...(project === undefined ? {} : canonical(projectUuid)) };
+    }
+  }
+
+  async readWorkflowTeams(projectId: string, signal: AbortSignal): Promise<RefreshResult<"workflow-teams">> {
+    try {
+      const session: Session = { token: await this.#token(), signal, requests: 0, sent: 0, replied: 0, budget: this.#requestBudget, points: 0, uncounted: false, refusal: null };
+      const teams = await collectPages(async (after) => {
+        const project = single(await this.#post(session, PROJECT_TEAMS_QUERY, { id: projectId, after }), "project", "Project");
+        if (project === MISSING) throw new RootMissing();
+        return project.teams;
+      });
+      const states = await collectPages(async (after) => single(await this.#post(session, WORKFLOW_NAMES_QUERY, { after }), "workflowStates", "WorkflowState"));
+      return { outcome: "read", snapshot: { teams: teams.map((team) => ({ id: text(team.id), name: text(team.name),
+        states: states.filter((state) => text(fields(state.team).id) === team.id).map((state) => text(state.name)) })) }, readAt: this.#readAt(), sourceChangedAt: null };
+    } catch (error) {
+      return { outcome: "failed", failure: signal.aborted ? "aborted" : error instanceof ReadFailure ? error.reason : "read-error", readAt: this.#readAt() };
     }
   }
 

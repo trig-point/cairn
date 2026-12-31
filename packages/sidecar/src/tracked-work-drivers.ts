@@ -65,6 +65,7 @@ export type TrackerDriver = Readonly<{
   refreshIntervalMs: number;
   readMembership(projectId: string, signal: AbortSignal, baseline?: MembershipBaseline): Promise<MembershipRead>;
   readLinks(issueIds: readonly string[], signal: AbortSignal, keepReserve?: boolean): Promise<LinkReads>;
+  readWorkflowTeams?(projectId: string, signal: AbortSignal): Promise<RefreshResult<"workflow-teams">>;
   readInitiative(initiativeId: string, signal: AbortSignal): Promise<InitiativeRead>;
   mirror?: TrackerMirror;
 }>;

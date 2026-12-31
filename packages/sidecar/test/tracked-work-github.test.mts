@@ -686,6 +686,39 @@ void test("a known-window read queued behind another sends nothing once its owne
 const readKeelFile = (reader: GitHubMergeReader) => reader.readKeelFile(KEEL_SOURCE, new AbortController().signal);
 const failedKeel = (failure: string) => ({ outcome: "failed", failure, readAt: "2026-12-08T00:00:00.000Z" });
 
+void test("a workflow and plan read independently in the same GitHub request", async () => {
+  const workflow = { version: 1, postMerge: { statuses: ["Awaiting deploy"], onMerge: "Awaiting deploy", onDeploy: "Done", onVerify: "Done" } };
+  const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+  Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob(JSON.stringify(workflow)) });
+  const { reader, calls } = setup({ respond: () => Response.json(response) });
+  const read = await reader.readKeelAndWorkflow(KEEL_SOURCE, new AbortController().signal);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0]!.query, /HEAD:\.cairn\/workflow\.json/u);
+  assert.equal(read.result.outcome, "read");
+  assert.deepEqual(read.workflow, { outcome: "read", snapshot: workflow, readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null });
+});
+
+void test("a missing or invalid workflow does not change the plan result", async () => {
+  for (const [file, outcome, failure] of [[null, "absent", null], [blob("{"), "failed", "workflow-not-json"], [blob('{"version":2}'), "failed", "workflow-invalid"]] as const) {
+    const response = keelReply(blob()) as { data: { repository: Record<string, unknown> } };
+    Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: file });
+    const { reader } = setup({ respond: () => Response.json(response) });
+    const read = await reader.readKeelAndWorkflow(KEEL_SOURCE, new AbortController().signal);
+    assert.equal(read.result.outcome, "read");
+    assert.equal(read.workflow?.outcome, outcome);
+    assert.equal(read.workflow?.outcome === "failed" ? read.workflow.failure : null, failure);
+  }
+});
+
+void test("a failed plan read does not discard a valid workflow", async () => {
+  const response = keelReply(null) as { data: { repository: Record<string, unknown> } };
+  Object.assign(response.data.repository, { defaultRevision: { oid: "a".repeat(40) }, workflow: blob('{"version":1}') });
+  const { reader } = setup({ respond: () => Response.json(response) });
+  const read = await reader.readKeelAndWorkflow(KEEL_SOURCE, new AbortController().signal);
+  assert.equal(read.result.outcome === "failed" ? read.result.failure : null, "keel-not-found");
+  assert.deepEqual(read.workflow, { outcome: "read", snapshot: { version: 1 }, readAt: "2026-12-08T00:00:00.000Z", sourceChangedAt: null });
+});
+
 void test("CAI-5426: a keel read is one GraphQL blob read of tasks.md at the default branch and keeps the file's facts only", async () => {
   const { reader, calls } = setup({ respond: () => Response.json(keelReply(blob())) });
   const { result, record } = await readKeelFile(reader);

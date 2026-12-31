@@ -456,6 +456,7 @@ export const projectDetailSchema = zod.object({
   ]).optional(),
   /** Null when the project has no keel the host could read. */
   keel: keelSchema.nullable(),
+  workflow: zod.object({ statuses: zod.array(label(200)), problem: label(1000).nullable() }).strict().optional(),
   /** The tickets the rail's `readyWaits` counts: the longest wait first, then those that cannot be judged. Absent with it. */
   readyTickets: zod.array(readyTicketSchema).optional(),
   /** The change whose keel is not on the default branch yet. Absent otherwise; an older open page skips it. */

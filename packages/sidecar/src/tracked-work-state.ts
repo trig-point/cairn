@@ -44,6 +44,8 @@ export type ItemEvidence = Readonly<{
   merges: readonly SubjectRows<"merge">[];
   /** The item's keel reads, every scope; none when it has no keel source or none was read. */
   keel?: readonly StoredObservation<"keel">[];
+  workflow?: readonly StoredObservation<"workflow">[];
+  workflowTeams?: readonly StoredObservation<"workflow-teams">[];
 }>;
 
 /** `evaluatedAt` is epoch milliseconds from the caller; the reducer reads no clock. */

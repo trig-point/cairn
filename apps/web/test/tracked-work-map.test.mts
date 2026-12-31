@@ -83,6 +83,12 @@ void test("CAI-6641: the header shows one line for each owner without access, ap
   assert.match(shown, /No access to acme on GitHub No access to example-org on GitHub Not read for this project PR other\/app#1 not read: rate-limited/u);
 });
 
+void test("the project view lists its workflow read problem", () => {
+  const notes = projectNoteLines({ ...detail, workflow: { statuses: [], problem: "workflow-invalid" } }, null);
+  assert.ok(notes.failedReads.includes("Workflow: workflow-invalid"));
+  assert.equal(projectNoteLines({ ...detail, workflow: { statuses: [], problem: null } }, null).failedReads.includes("Workflow: workflow-invalid"), false);
+});
+
 void test("the header names only the recorded parts of who added the project and who set its orchestrator", () => {
   const entry = trackedWorkSamplePage().rail[0] ?? assert.fail("the sample has a project");
   const director = { kind: "director", name: "example-director" } as const;

@@ -43,6 +43,7 @@ function linear(source: Source, options: Options = {}) {
     links: (ids: readonly string[]) => driver.readLinks(ids, new AbortController().signal),
     initiative: () => driver.readInitiative("a1b2c3d4e5f6", new AbortController().signal),
     teamKeys: () => driver.readTeamKeys(new AbortController().signal),
+    workflowTeams: () => driver.readWorkflowTeams("project-1", new AbortController().signal),
     ticket: (key: string) => driver.readTicket(key, new AbortController().signal),
     tickets: (keys: readonly string[], signal = new AbortController().signal) => driver.readTickets(keys, signal),
     descriptions: (ids: readonly string[]) => driver.readDescriptions(ids, new AbortController().signal),
@@ -63,6 +64,20 @@ function present(read: MembershipRead, id: string): Present {
 }
 
 const failure = (read: MembershipRead) => read.membership.outcome === "failed" ? read.membership.failure : read.membership.outcome;
+
+void test("workflow status names are read for every project team", async () => {
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  const { workflowTeams } = linear({ issues: [], respond: (call) => {
+    if (call.name === "ProjectWorkflowTeams") return { data: { project: { teams: { nodes: [{ id: "one", name: "One" }, { id: "two", name: "Two" }], pageInfo } } } };
+    if (call.name === "WorkflowNames") return { data: { workflowStates: { nodes: [{ name: "Awaiting deploy", team: { id: "one" } }, { name: "Awaiting proof", team: { id: "two" } },
+      { name: "Other", team: { id: "outside" } }], pageInfo } } };
+    return undefined;
+  } });
+  const result = await workflowTeams();
+  assert.deepEqual(result.outcome === "read" ? result.snapshot.teams : result, [
+    { id: "one", name: "One", states: ["Awaiting deploy"] }, { id: "two", name: "Two", states: ["Awaiting proof"] },
+  ]);
+});
 
 void test("the captured Tracked work board read stores all 21 members once with their names, keeping only blocking relations", async () => {
   // The capture predates the project query requesting the project's id and links, which Linear returns when asked.
