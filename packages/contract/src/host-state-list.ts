@@ -21,6 +21,7 @@ type PlaceRoot = HostStateRoot | "home";
 export type HostStateRoots = Readonly<Partial<Record<PlaceRoot, string>>>;
 
 /** Appended to the host's state path. */
+export const DESIGN_DECISION_READINGS_SUFFIX = ".design-decision-readings.sqlite";
 export const RESET_NEWS_SUFFIX = ".reset-news.sqlite";
 export const DIRECTOR_INBOX_SUFFIX = ".director-inbox.sqlite";
 export const DIRECTOR_INBOX_STAGING_PREFIX = ".director-inbox-";
@@ -237,6 +238,7 @@ const leftAlone = (why: string, places: Readonly<Partial<Record<PlaceRoot, reado
 
 /** What a way back leaves alone, with everything under it, and why. A save names every path that is on neither list. */
 export const HOST_STATE_LEFT_ALONE: readonly Readonly<{ root: PlaceRoot; path: string; why: string; matchFile?: (name: string) => boolean }>[] = [
+  ...leftAlone("Disposable ticket readings.", { fleet: ["", "-wal", "-shm", "-journal"].map(side => DESIGN_DECISION_READINGS_SUFFIX + side) }),
   ...leftAlone("Records that a person-check key has been active on this host.", { state: [PERSON_CHECK_LATCH_FILE_NAME] }),
   { root: "state", path: `${PERSON_CHECK_WEB_LATCH_PREFIX}*`, why: "Records when a web key takes effect.", matchFile: isPersonCheckWebLatchFile },
   ...leftAlone("A key recovery permit tied to a live sign-in code.", { state: [PERSON_CHECK_RECOVERY_FILE_NAME, `${PERSON_CHECK_RECOVERY_LOCK_FILE_NAME}*`] }),

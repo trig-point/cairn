@@ -231,6 +231,37 @@ void test("a Gemini strip with a hard-clipped task count is unclear", () => {
   assert.equal(answer.classifyGeminiTaskStrip(clipped.replace("8m timer", "watch build")), "unclear");
 });
 
+void test("Gemini keeps clipped passive prefixes unclear while recognizing a clipped shell command", () => {
+  const strip = readPromptFixture("agy-task-strip-plain.txt");
+  for (const label of ["...", "8m...", "8m tim...", "1h 30...", "cron...", "cron (..."]) {
+    assert.equal(answer.classifyGeminiTaskStrip(strip.replace("8m timer", label)), "unclear", label);
+  }
+  assert.equal(answer.classifyGeminiTaskStrip(strip.replace("8m timer", "$cwd = ...")), "running");
+});
+
+void test("a Gemini footer can declare a task with no visible task rows", () => {
+  const empty = readPromptFixture("agy-1.5.27-empty-plain.txt");
+  const declared = empty.trimEnd() + " · 1 task · /tasks";
+  assert.equal(answer.classifyGeminiTaskStrip(declared), "unclear");
+  assert.equal(answer.geminiTaskStripShowing(declared), true);
+  assert.equal(recognizeEmptyPrompt(declared, "gemini"), true);
+});
+
+void test("a clipped Gemini task declaration still counts as a task strip", () => {
+  const empty = readPromptFixture("agy-1.5.27-empty-plain.txt").trimEnd();
+  assert.equal(answer.geminiTaskStripShowing(empty), false);
+  for (const suffix of [" · 1 ta", " · 1 ta..."]) {
+    assert.equal(answer.geminiTaskStripShowing(empty + suffix), true, suffix);
+  }
+});
+
+void test("a queued Gemini row under an idle footer rules out an empty prompt", () => {
+  const empty = readPromptFixture("agy-1.5.27-empty-plain.txt");
+  const queued = empty.replace(/^(─+)$/mu, "▸ queued message\n$1");
+  assert.equal(recognizeEmptyPrompt(queued, "gemini"), false);
+  assert.equal(recognizeTurnInProgress(queued, "gemini"), true);
+});
+
 void test("Gemini recognizes a running Go command with a package wildcard", () => {
   const strip = readPromptFixture("agy-task-strip-plain.txt");
   assert.equal(answer.classifyGeminiTaskStrip(strip.replace("8m timer", "go test ./...")), "running");

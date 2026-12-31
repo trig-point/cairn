@@ -15,13 +15,13 @@ export type ProjectLinkReads = ReadonlyMap<string, Readonly<{ kind: "answered"; 
 export type TicketStart = Readonly<{ descriptionWait: string | null | undefined; blockers: readonly string[] | undefined }>;
 export type TicketRead =
   /** `earlierKeys` are the keys it had in other teams, which a plan may still name. */
-  | Readonly<{ kind: "read"; ticket: LinearTicket; earlierKeys: readonly string[]; project: TicketProject | null; start?: TicketStart }>
+  | Readonly<{ kind: "read"; ticket: LinearTicket; earlierKeys: readonly string[]; project: TicketProject | null; start?: TicketStart; issueId?: string; description?: string | null }>
   | Readonly<{ kind: "not-found" }>
   | Readonly<{ kind: "quota" | "failed"; reason: string }>;
 
-type TicketReader = Readonly<{ readTicket(key: string, signal: AbortSignal, withStart?: boolean): Promise<TicketRead> }>;
+type TicketReader = Readonly<{ readTicket(key: string, signal: AbortSignal, withStart?: boolean | "text"): Promise<TicketRead> }>;
 
-const readsTickets = <Driver extends object>(driver: Driver): driver is Driver & TicketReader => "readTicket" in driver;
+export const readsTickets = <Driver extends object>(driver: Driver): driver is Driver & TicketReader => "readTicket" in driver;
 
 type TicketChoice = Readonly<{ refusal: LinearTicketRefusal }> | Readonly<{ scope: KeptScope; reader: TicketReader }>;
 
