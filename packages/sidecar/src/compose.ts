@@ -235,7 +235,7 @@ import {
 import { PaneRecentReader } from "./pane-recent/index.ts";
 import { SessionListReader } from "./session-list/index.ts";
 import { agentCommandDisposition } from "./agent-command.ts";
-import { agentMessageDisposition, hiddenPanes, mayStillType, routeHeldMessage } from "./agent-message.ts";
+import { agentMessageDisposition, hiddenPanes, mayStillType, reportInbox, routeHeldMessage } from "./agent-message.ts";
 import { agentCompactDisposition, CompactPresses } from "./compact-press.ts";
 import { agentRestartsDisposition } from "./agent-restarts.ts";
 import { laneCopiesDisposition } from "./lane-copies-read.ts";
@@ -2245,17 +2245,6 @@ async function composeStartedSidecar(
       maxCapturedProcesses: config.kill.maxCapturedProcesses,
     },
   });
-  const reportPrompts: ReportPrompts = new ReportPrompts({ authority: machineAuthority, feed: consumer, leases, input: inputHandler,
-    holdsOperatorView: (ownerId: string): boolean => controller.ownsBrowserView(ownerId),
-    resolveSender: resolvePromptSender,
-    closedLaneCommand: message => reservations?.closedLaneCommand(message),
-    diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
-  roleGuideNotifier.current = createRoleGuideNotifier({
-    identities: senderIdentity,
-    roster: () => consumer.getRoster({ completedOnly: true }),
-    reports: reportPrompts,
-    diagnostics,
-  });
   const inboxAttempts = new ReportAttemptSource(diagnostics);
   const inbox: ReturnType<typeof directorInboxDisposition> = directorInboxDisposition({
     path: statePath + DIRECTOR_INBOX_SUFFIX,
@@ -2271,6 +2260,19 @@ async function composeStartedSidecar(
     // Built at each call: the terminal protection is composed further down.
     hidden: (nodeId: string, paneId: string, agentId: string) => hiddenPanes(terminalRecord, paneProtection)(nodeId, paneId, agentId) };
   const messageRouting = { ...messageFleet, inbox, diagnostics, inboxAttempts };
+  const noticesInbox = reportInbox(messageRouting);
+  const reportPrompts: ReportPrompts = new ReportPrompts({ authority: machineAuthority, feed: consumer, leases, input: inputHandler,
+    ...(configuredUplink === undefined ? {} : { inbox: noticesInbox }),
+    holdsOperatorView: (ownerId: string): boolean => controller.ownsBrowserView(ownerId),
+    resolveSender: resolvePromptSender,
+    closedLaneCommand: message => reservations?.closedLaneCommand(message),
+    diagnostics, now: options.fenceReadinessClock, timer: options.fenceReadinessTimer });
+  roleGuideNotifier.current = createRoleGuideNotifier({
+    identities: senderIdentity,
+    roster: () => consumer.getRoster({ completedOnly: true }),
+    reports: reportPrompts,
+    diagnostics,
+  });
   const agentMessageMachines = messageFleet.machines;
   const agentMessages = openAgentMessages(`${statePath}.agent-messages.sqlite`, {
     routeHeld: message => routeHeldMessage(messageRouting, message),
@@ -3012,6 +3014,13 @@ async function composeStartedSidecar(
     log: line => diagnostics(line),
     notices: {
       reports: reportPrompts, asks, machineName: machineNameFor,
+      inbox: configuredUplink === undefined ? undefined : {
+        accepts: target => {
+          const owner = noticesInbox.destination(target);
+          return owner !== undefined && owner !== "direct";
+        },
+        withdraw: id => inbox.hostInbox.withdrawHostNotice(id).kind === "withdrawn",
+      },
       parentOf: row => apiErrorNoticeParent(consumer, row, readDesignatedDirector),
     },
   });

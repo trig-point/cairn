@@ -197,6 +197,7 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
     timing?: Pick<NonNullable<Parameters<typeof composeSidecar>[1]>, "fenceReadinessClock" | "fenceReadinessTimer" | "drainTimer">;
     diagnostics?: string[];
     parentSet?: true;
+    reportParentRole?: "lane" | "orchestrator";
     closesLanes?: true;
     screenOf?: (paneId: string) => string | undefined;
     interactiveReady?: boolean;
@@ -1402,6 +1403,10 @@ async function autoCloseHost(context: TestContext, options: NonNullable<Paramete
       const handle = timer.setTimeout(callback, delay);
       return () => timer.clearTimeout(handle);
     } } });
+  const identities = new SenderIdentityStore({ path: `${world.config.sidecar.fleet!.statePath}.sender-identity.sqlite` });
+  try {
+    identities.setRole({ kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) }, options.reportParentRole ?? "lane");
+  } finally { identities.close(); }
   const lane = await openLane(world);
   lane.socket.send(JSON.stringify({ type: "agent.feed.subscribe", requestId: "auto-close-feed" }));
   const advance = (milliseconds: number) => { now += milliseconds; timer.advance(milliseconds); };
@@ -1514,10 +1519,6 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
       targetKey: `${LANE_NODE_ID}:${SESSION_ID}`, target: agent,
       sender: { node: LANE_NODE_ID, agentKind: "codex", sessionId: completingSession, name: defaultIdentity.name, role: "lane" } }],
   });
-  const statePath = host.world.config.sidecar.fleet!.statePath;
-  const identities = new SenderIdentityStore({ path: `${statePath}.sender-identity.sqlite` });
-  try { identities.setRole({ kind: "session", node: LANE_NODE_ID, value: JSON.stringify(["claude", SESSION_ID]) }, "lane"); }
-  finally { identities.close(); }
   const rig = await host.attach(defaultIdentity, completingLane);
   const typed = () => rig.world.actionRequests.filter((request) => request.action === "agent.prompt").map((request) => request.payload.text);
   await rig.finish();
@@ -1540,8 +1541,30 @@ void test("a DONE sent as a message holds off the no-report notice and closes it
   assert.equal(typed().length, 2, typed().join("\n---\n"));
 });
 
+void test("a stored cairn-report closes a one-shot lane without a missing-report notice", async (context) => {
+  const rig = await autoCloseWorld(context, { reportParentRole: "orchestrator" });
+  laneReport(rig.lane, rig.identity.sendId, doneReportOf(rig.identity), rig.identity.reportRequest);
+  await waitFor(() => replyTo(rig.lane.messages, rig.identity.reportRequest, "prompt.delivered") !== undefined
+    || replyTo(rig.lane.messages, rig.identity.reportRequest, "error") !== undefined, "the host answers the report");
+  assert.equal(replyTo(rig.lane.messages, rig.identity.reportRequest, "error"), undefined, rig.diagnostics.join("\n"));
+  assert.equal((await reportStatus(rig.lane, rig.identity.sendId))?.status, "written");
+  assert.equal(rig.world.actionRequests.some(request => request.action === "agent.prompt"), false);
+  await rig.finish();
+  assert.ok(rig.timer.timeoutDelays().includes(30_000), rig.diagnostics.join("\n"));
+  rig.advance(30_000);
+  await waitFor(() => rig.closes().length === 1, "the stored DONE closes the lane");
+  await rig.depart();
+  const db = new DatabaseSync(rig.world.config.sidecar.fleet!.statePath + DIRECTOR_INBOX_SUFFIX, { readOnly: true });
+  try {
+    const entries = () => db.prepare("SELECT box, json_extract(record, '$.text') AS text FROM inbox_entries ORDER BY seq").all();
+    await waitFor(() => entries().length >= 2, "the reopen notice reaches the inbox");
+    assert.deepEqual(entries().map(row => [row.box, String(row.text).includes("lane reopen")]), [["lanes", false], ["lanes", true]]);
+    assert.match(String(entries()[0]?.text), /Implemented close timing/u);
+  } finally { db.close(); }
+});
+
 void test("the composed host stores a lane message in its orchestrator inbox without typing", async (context) => {
-  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true });
+  const rig = await autoCloseWorld(context, { boundPrompt: true, terminals: true, reportParentRole: "orchestrator" });
   rig.lane.socket.send(JSON.stringify({ type: "agent.message.request", requestId: "lane-message", parent: true, question: false,
     text: "hello", senderRef: { kind: "pane", value: completingLane.pane_id } }));
   await waitFor(() => replyTo(rig.lane.messages, "lane-message", "agent.message.result") !== undefined, "the host answers");
@@ -2080,11 +2103,10 @@ void test("a disconnected DONE report stays unconfirmed and leaves the lane open
   assert.equal((await reportStatus(reconnected, "00005925")).status, "possibly-written");
   const notices = () => rig.world.actionRequests.filter(request => request.action === "agent.prompt" && request.payload.text.includes("Automated notice:"));
   const told = (text: string) => notices().some(request => request.action === "agent.prompt" && request.payload.text.includes(text));
-  await waitFor(() => told("delivery is unconfirmed (send 00005925)") && told("stays open: its report was not confirmed."),
-    "the parent gets the finished notice and why the lane stays open");
+  await waitFor(() => told("stays open: its report was not confirmed."), "the parent hears why the lane stays open");
   endCompletingTurn(rig.world);
   rig.advance(30_000);
-  assert.equal(notices().length, 2);
+  assert.equal(notices().length, 1);
   assert.deepEqual(rig.closes(), []);
 });
 

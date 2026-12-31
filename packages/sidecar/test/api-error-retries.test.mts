@@ -7,6 +7,9 @@ import { LOOPBACK_BIND_HOST } from "@cairn/contract/install-config";
 import { CLAUDE_FINAL, CODEX_FINAL } from "@cairn/connector";
 import { agentStateSchema, type AgentStateMessage } from "@cairn/contract";
 
+import { reportInbox } from "../src/agent-message.ts";
+import { directorInboxDisposition } from "../src/director-inbox.ts";
+import { SenderIdentityStore } from "../src/sender-identity.ts";
 import { QuestionAnswerHandler } from "../src/answer/index.ts";
 import { API_ERROR_LABELS, apiErrorRetries, observeQuestionAnswers } from "../src/api-error-retries.ts";
 import { FeedConsumer, type RawAgentSnapshot } from "../src/feed/index.ts";
@@ -26,8 +29,8 @@ const minutes = (count: number) => count * 60_000;
 type Port = Parameters<DaemonInputPort["submitPrompt"]>;
 const settle = async () => { for (let turn = 0; turn < 10; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
-async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false }:
-  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean } = {}) {
+async function fixture(context: TestContext, { enabled = true, saved, parent = true, finished = false, storeNotices = false }:
+  { enabled?: boolean; saved?: string; parent?: boolean; finished?: boolean; storeNotices?: boolean } = {}) {
   const directory = await mkdtemp(join(tmpdir(), "api-error-retries-"));
   if (saved !== undefined) await writeFile(join(directory, "retries.json"), saved);
   const source = new ScriptedFeedSource(node);
@@ -68,6 +71,13 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     observer: { readRecent: () => Promise.resolve("") },
     deliveryTimeoutMs: timeout, pollIntervalMs: 1, observationLines: 40,
   });
+  const owner = { ref: { kind: "session", node: parentNode, value: JSON.stringify(["claude", "session-orch"]) } } as const;
+  const roles = new SenderIdentityStore({ path: join(directory, "roles.sqlite") });
+  roles.setRole(owner.ref, "orchestrator");
+  const inbox = directorInboxDisposition({ hosted: true, path: join(directory, "inbox.sqlite"), feed, identities: roles,
+    asks, crewFor: () => undefined, onError: assert.fail });
+  const inboxRoutes = reportInbox({ feed, director: asks.readDirectorDesignation, savedRole: ref => roles.roleForRef(ref),
+    hidden: () => false, machines: () => [node, parentNode], inbox, diagnostics: assert.fail });
   const open = () => apiErrorRetries({
     enabled, path: join(directory, "retries.json"), feed, input,
     leases: { release: (...args) => leases.release(...args), claim: (...args) => {
@@ -79,7 +89,9 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     notices: {
       asks: { ...asks, postPressAsk: details => refuseAsk ? "Operator asks unavailable" : asks.postPressAsk(details) },
       parentOf: row => LaneFinishedNotices.parentOf(feed, row),
-      reports: { submitNotice: (target, text, callbacks) => {
+      ...(storeNotices ? { inbox: { accepts: () => true, withdraw: id => inbox.hostInbox.withdrawHostNotice(id).kind === "withdrawn" } } : {}),
+      reports: { submitNotice: (target, text, callbacks, delivery) => {
+        if (storeNotices) { assert.equal(inboxRoutes.notice(target, text, callbacks, delivery), true); return; }
         assert.equal(target.sessionId, "session-orch");
         assert.equal(callbacks?.respectDraft, true);
         notices.push(text);
@@ -105,6 +117,8 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
     unsubscribeStates();
     feed.close();
     asks.close();
+    inbox.close();
+    roles.close();
     await rm(directory, { recursive: true, force: true });
   });
 
@@ -117,6 +131,11 @@ async function fixture(context: TestContext, { enabled = true, saved, parent = t
   return {
     typed, port, lines, directory, notices, completions, openAsks: () => asks.openAskIds(),
     states,
+    stored: () => {
+      const result = inbox.hostInbox.openEntries(owner, "lanes");
+      assert.equal(result.kind, "open");
+      return result.entries.map(item => item.entry.text);
+    },
     view: () => feed.getRoster().find(frame => frame.nodeId === node)?.message.apiErrorRetry,
     replay() {
       const frames: AgentStateMessage[] = [];
@@ -915,4 +934,15 @@ void test("an accepted question answer ends a Stop and a later failed turn is el
   await agent.ends("after-answer");
   await agent.pass(1);
   assert.deepEqual(agent.typed.map(each => each.turnId), ["after-answer"]);
+});
+
+
+void test("recovery withdraws the pending API-error inbox notice after restart", { timeout }, async context => {
+  const rig = await fixture(context, { storeNotices: true });
+  await rig.ends("failed", { curable: false });
+  assert.equal(rig.stored().length, 1);
+  assert.match(rig.stored()[0]!, /stopped on an API error/u);
+  rig.restart();
+  await rig.ends("clean", { clean: true });
+  assert.deepEqual(rig.stored(), []);
 });

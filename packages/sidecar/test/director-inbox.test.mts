@@ -16,6 +16,7 @@ import {
   AGENT_MESSAGE_MAX_BYTES, HOST_INBOX_LIMITS, MESSAGE_KEPT_MS,
 } from "@cairn/contract";
 import { decodeSocketText, machineSubprotocols } from "@cairn/contract/fleet";
+import { reportInbox } from "../src/agent-message.ts";
 import { machineSecretHash, RevocableMachineRegistry } from "../src/connector-uplink/registry.ts";
 import { ConnectorUplinkServer } from "../src/connector-uplink/server.ts";
 import { directorGatewayDisposition } from "../src/director-gateway.ts";
@@ -180,7 +181,7 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
   };
   const endpoints = (operation: DirectorGatewayRequestMessage["operation"] | { op: "remove" }, node = member) =>
     laneRequest(node, { type: "director.gateway.request", operation });
-  return { endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
+  return { feed, inbox, endpoints, gateway, dispatched, recorded, request, roles, crews, reopen, listAsks, asks, designation, failures, inboxPath, laneRequest, operatorAsk, memberFeed, rotateDirectorCredential, tracked, trackedRoutes, write,
     hostInbox: () => inbox.hostInbox,
     onInboxChange: inbox.onChange,
     advance: (ms: number) => { at = new Date(at.getTime() + ms); },
@@ -190,6 +191,40 @@ async function fixture(context: TestContext, beforeOpen?: (path: string) => void
     findMessage: (id: string, sender: DirectorInboxMessage["sender"], text: string, question = false, identity?: DirectorInboxMessage["identity"]) => inbox.findMessage(id, sender, text, question, identity),
     openEntries: () => inbox.openEntries(director) };
 }
+
+void test("host notice delivery honors receipts and director-first routing", { timeout }, async context => {
+  const rig = await fixture(context);
+  const routes = reportInbox({ feed: rig.feed, director: rig.asks.readDirectorDesignation,
+    savedRole: ref => rig.roles.roleForRef(ref), hidden: () => false, machines: () => [host, member],
+    inbox: rig.inbox, diagnostics: assert.fail });
+  const target = (nodeId: string, sessionId: string) => {
+    const row = rig.feed.getRoster({ completedOnly: true }).find(entry => entry.nodeId === nodeId && entry.message.sessionId === sessionId);
+    assert.ok(row);
+    return { nodeId, sessionId, occurrenceId: row.message.occurrenceId };
+  };
+  const orchestrator = target(host, "session-orch");
+  const calls: string[] = [];
+  const receipts = {
+    wanted: () => { calls.push("wanted"); return true; },
+    beforeDispatch: () => { calls.push("beforeDispatch"); },
+    written: () => { calls.push("written"); },
+    settled: (outcome: string) => { calls.push(outcome); },
+  };
+  for (const text of ["lane-finished", "lane-auto-close", "startup-asks", "api-error"]) {
+    assert.equal(routes.notice(orchestrator, text, receipts), true);
+  }
+  assert.equal(routes.notice(orchestrator, "crew keel", receipts, "orchestrators"), true);
+  assert.equal(routes.notice(target(member, "session-director"), "director keel copy", receipts, "orchestrators"), true);
+  assert.equal(routes.notice(target(member, "session-other"), "ordinary lane", receipts), false);
+  assert.equal(routes.notice(orchestrator, "withdrawn", { ...receipts, wanted: () => false }), true);
+  assert.deepEqual(calls, [...Array.from({ length: 6 }, () => ["wanted", "beforeDispatch", "written", "written"]).flat(), "not-written"]);
+  for (const [box, texts] of [["lanes", ["lane-finished", "lane-auto-close", "startup-asks", "api-error"]], ["orchestrators", ["crew keel"]]] as const) {
+    const opened = rig.hostInbox().openEntries({ ref: sender }, box);
+    assert.equal(opened.kind, "open");
+    assert.deepEqual(opened.entries.map(item => "text" in item.entry ? item.entry.text : ""), texts);
+  }
+  assert.deepEqual(rig.openEntries().map(entry => entry.body.kind === "message" && entry.body.text), ["director keel copy"]);
+});
 
 void test("an inbox post survives reopening and a retry returns the saved entry", { timeout }, async context => {
   const { request, crews, reopen, roles } = await fixture(context);

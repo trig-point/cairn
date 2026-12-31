@@ -4,6 +4,8 @@ import { REPORT_QUEUED_CAPABILITY, resolveFleetParentRef } from "@cairn/contract
 import { laneSenderSuffix, readCompletionReport } from "@cairn/contract/fleet";
 import type { FenceReadinessTimer } from "../connector-uplink/fence-readiness.ts";
 import type { MachineAuthorityRegistry } from "../connector-uplink/machine-authority.ts";
+import type { HostInboxNoticeKey } from "../director-inbox.ts";
+import type { AgentRoleRef } from "../sender-identity.ts";
 import type { FeedConsumer } from "../feed/index.ts";
 import { OCCUPIED_LINE_RETRY_MS, sessionDeliveryRefusal, type SessionInputHandler } from "../input/index.ts";
 import type { LeaseRegistry } from "../lease/index.ts";
@@ -16,7 +18,7 @@ const MAX_PENDING_REPORTS = 32;
 const MAX_PENDING_REPORT_BYTES = 256 * 1024;
 const MAX_REPORT_STATUSES = 1024;
 /** A sidecar-written notice carries this sender, and its writes never count as a lane's report. */
-const NOTICE_SENDER = "cairn-automated-notice";
+export const NOTICE_SENDER = "cairn-automated-notice";
 
 export type NoticeTarget = Readonly<{ nodeId: string; sessionId: string; occurrenceId: string }>;
 /** The lane a report's text names on its sending machine. */
@@ -68,9 +70,18 @@ export type NoticeReceipts = Readonly<{
   written: () => void;
   settled: (outcome: ReportOutcome) => void;
   respectDraft?: boolean;
-  beforeDispatch?: () => void;
+  beforeDispatch?: (inboxId?: string) => void;
   /** Checked right before the text is typed; false ends the notice as not-written. */
   wanted?: () => boolean;
+}>;
+
+export type NoticeDelivery = "direct" | "orchestrators" | HostInboxNoticeKey | Readonly<{ id: string }>;
+type InboxRecipient = Readonly<{ kind: "director" | "orchestrator"; ref: AgentRoleRef }>;
+export type ReportInbox = Readonly<{
+  destination: (target: QueuedReport["target"]) => InboxRecipient | "direct" | undefined;
+  notice: (target: NoticeTarget, text: string, receipts?: NoticeReceipts, delivery?: NoticeDelivery) => boolean;
+  report: (owner: InboxRecipient, report: Pick<QueuedReport, "sender" | "senderNodeId" | "target" | "sendId"> &
+    { id: string; text: string }, attempts: ReportAttemptSource) => string | undefined;
 }>;
 
 type ReportRecord = {
@@ -112,6 +123,7 @@ type Options = Readonly<{
   leases: Pick<LeaseRegistry, "claim" | "release" | "onLeaseEvent">;
   input: Pick<SessionInputHandler, "handleClientMessage" | "occupiedLine">;
   diagnostics: RouterDiagnostics;
+  inbox?: ReportInbox;
   /** True when the lease owner is an operator's web view; a report takes that lease over. */
   holdsOperatorView?: ((ownerId: string) => boolean) | undefined;
   resolveSender?: ((message: SessionPromptMessage, context: RouterHandlerContext) => PromptSender | undefined) | undefined;
@@ -216,12 +228,37 @@ export class ReportPrompts {
     }
     const deadline = receivedAt + REPORT_HOLD_MS;
     if (deadline <= now) { turnedAway(refusal(message.requestId, "no-lease", "Report wait expired"), sendId); return false; }
+    const target = { nodeId: message.nodeId, sessionId: message.sessionId, occurrenceId: this.occurrenceFor(message) };
+    const inbox = this.options.inbox;
+    if (!notice && inbox !== undefined && target.occurrenceId !== undefined) {
+      const owner = inbox.destination(target);
+      if (owner === undefined) {
+        turnedAway(refusal(message.requestId, "delivery-unconfirmed", "Report target role unavailable"), sendId);
+        return false;
+      }
+      if (owner !== "direct") {
+        if (this.records.size >= MAX_REPORT_STATUSES) {
+          turnedAway(refusal(message.requestId, "input-overloaded", "Report queue full"), sendId);
+          return false;
+        }
+        const failure = inbox.report(owner, { id: `report:${lookupKey}`, text, sendId, sender: this.senderOf(context.laneNodeId, text),
+          senderNodeId: context.laneNodeId, target }, this.attempts);
+        if (failure !== undefined) { turnedAway(refusal(message.requestId, "delivery-unconfirmed", failure), sendId); return false; }
+        const record: ReportRecord = { id, scope, lookupKey, status: "written", expiresAt: now + REPORT_STATUS_RETENTION_MS, sendId };
+        this.records.set(id, record);
+        this.latestBySendId.set(lookupKey, record);
+        context.send({ type: "prompt.delivered", requestId: message.requestId, sessionId: message.sessionId, epoch: message.epoch });
+        context.send({ type: "prompt.pending", requestId: message.requestId, sessionId: message.sessionId, epoch: message.epoch,
+          waitedMs: 0, deliveryNote: "Stored in host inbox" });
+        return true;
+      }
+    }
     // Not every sender repeats a refused notice, so a notice waits for the link; a lane can retry its own report.
     if (!notice && this.options.authority.controlReadiness(message.nodeId).leg === undefined) {
       turnedAway(refusal(message.requestId, "machine-not-connected", "Report target is offline"), sendId);
       return false;
     }
-    const targetOccurrence = this.occurrenceFor(message);
+    const targetOccurrence = target.occurrenceId;
     if (this.options.feed.rosterGenerationFor(message.nodeId) !== undefined && targetOccurrence === undefined) {
       turnedAway(this.targetChanged(message, notice), sendId);
       return false;
@@ -258,7 +295,10 @@ export class ReportPrompts {
   }
 
   /** Sends a sidecar-written notice through the receipt-only report path. */
-  public submitNotice({ nodeId, sessionId, occurrenceId }: NoticeTarget, text: string, receipts?: NoticeReceipts): void {
+  public submitNotice(target: NoticeTarget, text: string, receipts?: NoticeReceipts, delivery?: NoticeDelivery): void {
+    if (this.closed) { receipts?.settled("not-written"); return; }
+    if (delivery !== "direct" && this.options.inbox?.notice(target, text, receipts, delivery) === true) return;
+    const { nodeId, sessionId, occurrenceId } = target;
     const context: RouterHandlerContext = {
       ownerId: NOTICE_SENDER, laneNodeId: NOTICE_SENDER, laneAskOwner: NOTICE_SENDER, revoked: new AbortController().signal,
       socketOpen: () => !this.closed, laneCredentialCurrent: () => true, nodeIdDefault: nodeId, version: 1, peerCapabilities: [],

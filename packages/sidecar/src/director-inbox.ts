@@ -859,6 +859,26 @@ export function hostInboxStorage(store: () => DatabaseSync, onError: (error: unk
           .run(receipt.id, refKey(request.senderRef), requestIdentity(request, checked.text), receipt.entryId, receipt.box, receipt.createdAt);
         return { kind: "committed", receipt };
       }),
+    appendNotice: (owner: HostInboxOwner, { id, box, subject, text }: { id: string; box: HostInboxBox; subject: AgentRoleRef; text: string }): NoticeResult =>
+      transaction(db => {
+        const keys = keysOfOwner(db, owner);
+        if (db.prepare("SELECT 1 FROM inbox_entries WHERE id = ?").get(id) !== undefined) return { kind: "replayed" };
+        const parsed = hostInboxEntrySchema.safeParse({ id, seq: 1, recipientRef: owner.ref, box, priority: "normal",
+          kind: "notice", source: "host", subjectLaneRef: subject, noticeKind: id, completionIdentity: { generation: 0, sequence: 0 },
+          text, postedAt: now().toISOString(), readAt: null, ackedAt: null, wakeProblem: null });
+        if (!parsed.success || Buffer.byteLength(text) > AGENT_MESSAGE_MAX_BYTES) return inboxRefusal("invalid", "Invalid host notice");
+        const record = storedRecord(parsed.data);
+        if (!hasSpace(db, JSON.stringify(keys), box, record, null)) return inboxFull;
+        writeInboxEntry(db, keys[0], parsed.data, record, null);
+        return { kind: "stored", id };
+      }),
+    hasHostNotice: (id: string) => run(db => ({ kind: "checked" as const,
+      found: db.prepare("SELECT 1 FROM inbox_entries WHERE id = ? AND json_extract(record, '$.source') = 'host'").get(id) !== undefined,
+    })),
+    withdrawHostNotice: (id: string) => transaction(db => {
+      db.prepare("DELETE FROM inbox_entries WHERE id = ? AND acked_at IS NULL AND json_extract(record, '$.source') = 'host'").run(id);
+      return { kind: "withdrawn" } as const;
+    }),
     upsertNotice: (owner: HostInboxOwner, notice: HostInboxNoticeKey & { text: string }): NoticeResult =>
       transaction(db => Buffer.byteLength(notice.text) > AGENT_MESSAGE_MAX_BYTES
         ? inboxRefusal("invalid", `Turn notice exceeds ${String(AGENT_MESSAGE_MAX_BYTES)} bytes`)
@@ -950,11 +970,25 @@ function updateEntry(db: DatabaseSync, operation: Extract<Operation, { action: "
   return entryResult(entry);
 }
 
-export function announceStored(attempts: ReportAttemptSource, { id, text, report }: Pick<DirectorInboxMessage, "id" | "text" | "report">): void {
-  if (report === undefined) return;
+/** Whether the listed target owns the inbox that stored the report. */
+export function inboxHoldsTarget(feed: Pick<FeedConsumer, "getRoster">, recipient: AgentRoleRef,
+  { nodeId, sessionId, occurrenceId }: QueuedReport["target"]): boolean {
+  const rows = feed.getRoster({ completedOnly: true })
+    .filter(row => row.nodeId === nodeId && row.message.occurrenceId === occurrenceId && row.message.sessionId === sessionId)
+    .map(row => ({ ...row.message, nodeId: row.nodeId }));
+  return resolveFleetParentRef(rows, fleetParentRefFromWire(recipient)) !== undefined;
+}
+
+export function announceStored(attempts: ReportAttemptSource, { id, text, report, sendId = id.slice(0, 8) }:
+  Omit<Pick<DirectorInboxMessage, "id" | "text" | "report">, "report"> & {
+    report?: (Pick<QueuedReport, "sender" | "target"> & { senderNodeId?: string }) | undefined; sendId?: string;
+  }): void {
+  const senderNodeId = report?.sender?.nodeId ?? report?.senderNodeId;
+  if (report === undefined || senderNodeId === undefined) return;
   const attemptId = randomUUID();
-  const headline = readCompletionReport(text) === undefined ? undefined : completionHeadline(text.split("\n").slice(1).find(line => line.trim()));
-  attempts.announce(listener => listener.queued({ attemptId, sendId: id.slice(0, 8), senderNodeId: report.sender.nodeId,
+  const headline = report.sender === undefined || readCompletionReport(text) === undefined
+    ? undefined : completionHeadline(text.split("\n").slice(1).find(line => line.trim()));
+  attempts.announce(listener => listener.queued({ attemptId, sendId, senderNodeId,
     sender: report.sender, target: report.target, completionHeadline: headline }));
   const { occurrenceId } = report.target;
   if (occurrenceId !== undefined) attempts.announce(listener => listener.written?.(attemptId, occurrenceId));
@@ -995,14 +1029,6 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
   const listeners = new Set<(change: "changed" | "read") => void>();
   // Memory only: after a restart a repeat announces again.
   const announced = new Set<string>();
-
-  /** Whether the target is the director whose inbox holds the entry. */
-  const holds = ({ director }: Entry, { nodeId, sessionId, occurrenceId }: QueuedReport["target"]) => {
-    const rows = options.feed.getRoster({ completedOnly: true })
-      .filter(row => row.nodeId === nodeId && row.message.occurrenceId === occurrenceId && row.message.sessionId === sessionId)
-      .map(row => ({ ...row.message, nodeId: row.nodeId }));
-    return resolveFleetParentRef(rows, fleetParentRefFromWire(director)) !== undefined;
-  };
 
   /** Posting goes by the sender's role, never by who the named director is. */
   function checkPoster(node: string, paneId: string): Refusal | { kind: "poster"; ref: AgentRoleRef; director: AgentRoleRef; crew: string | undefined } {
@@ -1119,6 +1145,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
         }
       });
     },
+    // Reset notices keep their existing director entry and confirmation flow.
     postResetNotice(key, node, text, confirmation = false) {
       if (closed) return false;
       let stored;
@@ -1191,7 +1218,7 @@ export function directorInboxDisposition(options: Options): Handler & DirectorIn
       for (const listener of listeners) listener("changed");
       // A repeat announces again: the host may have stopped between storing and answering.
       if (options.attempts !== undefined && message.report !== undefined && !announced.has(message.id)
-        && (message.report.target.occurrenceId === undefined || holds(result.entry, message.report.target))) {
+        && (message.report.target.occurrenceId === undefined || inboxHoldsTarget(options.feed, result.entry.director, message.report.target))) {
         announced.add(message.id);
         announceStored(options.attempts, message);
       }

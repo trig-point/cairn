@@ -693,7 +693,7 @@ void test("held inbox migration survives an unreadable store and a restart after
 });
 
 void test("a pinned inbox failure expires and later offline mail settles its report", async context => {
-  const { world, agent, start, tick, inboxPath } = host(context, undefined, true);
+  const { world, agent, start, tick, inboxPath, hostInbox } = host(context, undefined, true);
   agent(lane);
   world.connected.delete("jetragon");
   world.role = "orchestrator";
@@ -706,10 +706,32 @@ void test("a pinned inbox failure expires and later offline mail settles its rep
   rmSync(inboxPath);
   await tick();
   assert.partialDeepStrictEqual(store.answered(mail), { state: "given-up" });
-  assert.match(world.typed.at(-1)?.prompt ?? "", /not delivered/u);
+  const notices = hostInbox.openEntries({ ref: { kind: "cairn", node: lane.node, value: lane.cairnAgentId } }, "lanes");
+  assert.equal(notices.kind, "open");
+  assert.partialDeepStrictEqual(notices.entries, [{ entry: { kind: "notice" } }]);
   const next = message("next", { text: DONE_TEXT }, { byParent: true });
   assert.equal((await delivery.submit(next)).state, "delivered");
   assert.deepEqual(world.events.slice(-2), ["queued next lane-o rest", "settled next written"]);
+});
+
+void test("a pending message failure goes to its orchestrator sender's Lanes box", async context => {
+  const { world, agent, start, stop, tick, path, hostInbox } = host(context, undefined, true);
+  agent(lane);
+  world.role = "orchestrator";
+  world.may = { refused: "the recipient cannot be reached" };
+  const mail = message("failed");
+  stop();
+  const seed = new AgentMessageStore(path, () => world.now);
+  seed.accept(mail);
+  seed.toldPending(mail.id);
+  seed.close();
+  start();
+  await tick();
+  await tick();
+  const result = hostInbox.openEntries({ ref: { kind: "cairn", node: lane.node, value: lane.cairnAgentId } }, "lanes");
+  assert.equal(result.kind, "open");
+  assert.partialDeepStrictEqual(result.entries, [{ entry: { kind: "notice", text: "Message failed to orch was not delivered: the recipient cannot be reached." } }]);
+  assert.deepEqual(world.typed, []);
 });
 
 void test("a held message takes the normal typing path once the target is proven a lane", async context => {
