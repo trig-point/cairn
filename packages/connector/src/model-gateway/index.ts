@@ -1,5 +1,5 @@
 import type { GatewayRecordGate } from "./record-gate.ts";
-import { GEMINI_GATEWAY_ROUTE_LABEL, isNativeGeminiRoute, MODEL_BALANCER_IDS, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason, type ManagedRoutes } from "@cairn/contract/fleet";
+import { GEMINI_GATEWAY_ROUTE_LABEL, isNativeGeminiRoute, MODEL_BALANCER_IDS, MUSE_LIMITS_FILE, type AgentPaidModelReadResult, type GeminiGatewayRefusalReason, type ManagedRoutes } from "@cairn/contract/fleet";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -151,8 +151,8 @@ export class ModelGateway {
       const keyStore = { open: installedGeminiManagement(docker, recordPath), onDiagnostic: options.onDiagnostic };
       let museUsage: Promise<NonNullable<GoogleAccountsPort["museUsage"]>> | undefined;
       this.googleAccounts = createGoogleAccounts({ ...keyStore, limits: { path: join(options.stateRoot, "google-limits.json") },
-        museUsage: async signal => (await (museUsage ??= import("../uplink/muse-limits.ts").then(({ createMuseLimits }) =>
-          createMuseLimits(join(options.stateRoot, "muse-limits.json"), installedMuseReader(recordPath, config.dockerHost), options.onDiagnostic))))(signal),
+        museUsage: async (signal, remainingMs) => (await (museUsage ??= import("../uplink/muse-limits.ts").then(({ createMuseLimits }) =>
+          createMuseLimits(join(options.stateRoot, MUSE_LIMITS_FILE), installedMuseReader(recordPath, config.dockerHost), options.onDiagnostic))))(signal, remainingMs),
       });
       this.providerKeys = { gemini: createGatewayProviderKeys(keyStore), codex: createGatewayPaidKeys(keyStore) };
     }

@@ -59,7 +59,8 @@ import { checkSetupMember } from "../src/setup-member-runtime.ts";
 import { runUninstallCommand } from "./support/isolated-install-commands.mts";
 import type { SetupAnswers } from "../src/setup-answer-schema.ts";
 import { companyName, companyUrl, TEAMCLAUDE_COMPANY_ACCOUNT_SCRIPT } from "../src/teamclaude-company-account.ts";
-import { addGeminiLoginKey, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
+import { addGeminiLoginKey, finishMuseImageStages, openInstalledGeminiPool } from "../src/cliproxy-install.ts";
+import { CLIPROXY_MUSE_IMAGE } from "@cairn/host-service/cliproxy-muse-usage";
 import { GEMINI_PAGE_SHA256 } from "@cairn/host-service/cliproxy-page-asset";
 import { verifyKeyOnly } from "@cairn/host-service/cliproxy-install";
 import { runToolProcess, withPowerShellScript } from "@cairn/host-service/windows-powershell";
@@ -1182,6 +1183,13 @@ void test("CAI-4034 the login runner writes one answer line to stdin, closes it,
     + " process.stdin.on('end', () => { process.exitCode = input === 'code#state\\n' ? 3 : input === '' ? 4 : 5; });";
   assert.equal((await runDockerProgramWithInput(process.execPath, ["-e", exitOnInput], () => Promise.resolve("code#state"))).exitCode, 3);
   assert.equal((await runDockerProgramWithInput(process.execPath, ["-e", exitOnInput], () => Promise.reject(new Error("no code")))).exitCode, 4);
+  const docker = createLoggedDockerAdapter({ platform: "darwin", architecture: "arm64", environment: {}, signal: new AbortController().signal },
+    { run: () => assert.fail("unexpected Docker call"), withInput: (_program, args, input, signal, output, mode) => {
+      assert.equal(mode, "capture");
+      return runDockerProgramWithInput(process.execPath, args, input, signal, output, mode);
+    } });
+  const result = await docker.runWithInput!(["-e", "process.stdout.write('clé'); process.stdin.resume();"], () => Promise.resolve("code#state"), undefined, undefined, "capture");
+  assert.deepEqual(result, { exitCode: 0, stdout: "clé" });
 });
 
 for (const wait of ["paste wait", "terminal login", "retry prompt"] as const)
@@ -2775,6 +2783,50 @@ void test("Gemini installs through native and WSL Docker and resumes without rep
     assert.deepEqual(await (await openInstalledGeminiPool(adapter, record.modelGateway, undefined, name)).list(), [fingerprint]);
     assert.ok(state.deadlines > 0);
     assert.equal(output.join("\n").includes(secret) || output.join("\n").includes(key), false);
+  }
+});
+
+void test("Gemini setup and repair finish while the optional Muse image pull is pending", async context => {
+  const { adapter } = fakeGemini("darwin");
+  const record = emptyRecord();
+  const home = await mkdtemp(join(tmpdir(), "cairn-muse-image-"));
+  context.after(() => rm(home, { recursive: true, force: true }));
+  const environment = { HOME: home, XDG_STATE_HOME: home };
+  const imageId = fixtureImageId(CLIPROXY_MUSE_IMAGE);
+  for (const result of ["exit", "throw", "stalled", "pulled"] as const) {
+    const pulled = Promise.withResolvers<DockerCommandResult>();
+    const warning = Promise.withResolvers<string>();
+    let budget: AbortSignal | undefined;
+    let installed = false;
+    const docker: ModelGatewayDockerAdapter = { ...adapter, run: (args, mode, signal) => {
+      if (args.at(-1) !== CLIPROXY_MUSE_IMAGE) return adapter.run(args, mode, signal);
+      if (args[0] === "image") return Promise.resolve(installed ? { exitCode: 0, stdout: imageId } : { exitCode: 1, stdout: "" });
+      budget = signal;
+      return pulled.promise;
+    } };
+    const problem = await installModelGatewayProduction({ adapter: docker, record, platform: "darwin", stateDirectory: geminiStateDirectory,
+      balancers: ["gemini"], rerunCommand: "unused", persist: () => Promise.resolve(),
+      receipt: receiptSite(environment, "darwin", "model-gateway"),
+      print: line => { if (line.startsWith("Muse usage helper")) warning.resolve(line); } });
+    assert.equal(problem, undefined);
+    assert.ok(budget, "install should start a bounded helper pull");
+    const drained = finishMuseImageStages(result === "stalled" ? 0 : undefined);
+    if (result === "pulled") {
+      installed = true;
+      pulled.resolve({ exitCode: 0, stdout: "" });
+      await drained;
+      const receipt = await readReceipt(receiptPath(environment, "darwin")!);
+      assert.ok(receipt?.entries.some(entry => entry.kind === "docker" && entry.object === "image" && entry.name === CLIPROXY_MUSE_IMAGE && entry.id === imageId));
+      continue;
+    }
+    if (result === "throw") pulled.reject(new Error("private Docker error"));
+    if (result === "exit") pulled.resolve({ exitCode: 1, stdout: "", stderr: "private Docker error" });
+    assert.equal(await warning.promise, "Muse usage helper image is unavailable. Retry: cairn model-gateway login");
+    await drained;
+    if (result === "stalled") {
+      assert.equal(budget.aborted, true);
+      pulled.resolve({ exitCode: 1, stdout: "" });
+    }
   }
 });
 

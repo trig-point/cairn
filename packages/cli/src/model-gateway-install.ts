@@ -326,11 +326,11 @@ export function createModelGatewayDockerAdapter(platform: NodeJS.Platform, runne
       return runner(backend === "wsl" ? "wsl.exe" : "docker",
         backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, outputMode, signal);
     },
-    runWithInput: async (argumentsList, input, signal, output) => {
-      if (platform !== "win32") return inputRunner("docker", argumentsList, input, signal, output);
+    runWithInput: async (argumentsList, input, signal, output, mode) => {
+      if (platform !== "win32" || argumentsList[0] === "--host") return inputRunner("docker", argumentsList, input, signal, output, mode);
       await select();
       if (backend === undefined) throw new Error(unavailableReason);
-      return inputRunner(backend === "wsl" ? "wsl.exe" : "docker", backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, signal, output);
+      return inputRunner(backend === "wsl" ? "wsl.exe" : "docker", backend === "wsl" ? ["--exec", "docker", ...argumentsList] : argumentsList, input, signal, output, mode);
     },
     stream: async (argumentsList, input, signal) => {
       if (platform === "win32") {
@@ -380,7 +380,7 @@ function endpointDockerAdapter(endpoint: string, runner: DockerProgramRunner, in
       }
       return result;
     },
-    runWithInput: (argumentsList, input, signal, output) => inputRunner("docker", [...host, ...argumentsList], input, signal, output),
+    runWithInput: (argumentsList, input, signal, output, mode) => inputRunner("docker", [...host, ...argumentsList], input, signal, output, mode),
     stream: (argumentsList, input, signal) => Promise.resolve(runDockerStream("docker", [...host, ...argumentsList], dockerEnvironment(), input, signal)),
     runCleanup: (argumentsList, outputMode = "capture", signal) => cleanupRunner("docker", [...host, ...argumentsList], outputMode, signal),
     hostPath: () => Promise.reject(new Error(`The gateway Docker endpoint ${endpoint} cannot mount local paths.`)),
@@ -797,7 +797,7 @@ export function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, recei
     const item = createdDockerObject(argumentsList);
     if (item !== undefined) await recordInstallWrite(receipt, item, "created");
     const result = await adapter.run(argumentsList, outputMode, signal);
-    return item?.kind === "docker" && item.object === "image" ? recordImageId(adapter, receipt, item.name, result) : result;
+    return item?.kind === "docker" && item.object === "image" ? recordImageId(adapter, receipt, item.name, result, signal) : result;
   };
   return Object.create(adapter, { run: { value: run, enumerable: true } }) as ModelGatewayDockerAdapter;
 }
@@ -806,9 +806,9 @@ export function recordingDockerAdapter(adapter: ModelGatewayDockerAdapter, recei
  * Uninstall removes an image only by its ID, so a pull whose ID Docker does not report, through a failed or thrown inspect or
  * malformed output, fails the install; the entry then has no ID and uninstall only names the image.
  */
-async function recordImageId(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite, image: string, pulled: DockerCommandResult): Promise<DockerCommandResult> {
+async function recordImageId(adapter: ModelGatewayDockerAdapter, receipt: ReceiptSite, image: string, pulled: DockerCommandResult, signal?: AbortSignal): Promise<DockerCommandResult> {
   if (pulled.exitCode !== 0) return pulled;
-  const inspected = await adapter.run(["image", "inspect", "--format", "{{.Id}}", image], "capture").catch(() => undefined);
+  const inspected = await adapter.run(["image", "inspect", "--format", "{{.Id}}", image], "capture", signal).catch(() => undefined);
   const id = inspected?.exitCode === 0 ? inspected.stdout.trim() : "";
   if (!IMAGE_ID.test(id)) throw new Error(`Docker pulled ${image} but its image ID could not be read; rerun the install, and after an uninstall remove the image by hand.`);
   await recordInstallWrite(receipt, { kind: "docker", object: "image", name: image, id }, "created");
@@ -934,7 +934,7 @@ async function provisionModelGatewayInstall(inputs: ModelGatewayResourceInputs,
 async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: ModelGatewayPlan, existing: ExistingContainer | undefined, endLine: () => void): Promise<string | undefined> {
   const { adapter, record, signal } = inputs;
   const target = plan.cliproxy;
-  const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness } =
+  const { cliproxyDiagnostic, ensureCliproxyHelperImage, openInstalledGeminiPool, prepareCliproxyVolume, refreshGeminiModels, retryCliproxyReadiness, stageMuseHelperImage } =
     await import("./cliproxy-install.ts");
   const { assertCliproxyDebugSafe, cliproxyDeadline } = await import("@cairn/host-service/cliproxy-management");
   let lastRetry: unknown;
@@ -947,6 +947,7 @@ async function provisionCliproxy(inputs: ModelGatewayResourceInputs, plan: Model
     }
     await prepareCliproxyVolume(adapter, target, existing?.exists === true, signal);
     await ensureCliproxyHelperImage(adapter, signal);
+    stageMuseHelperImage(adapter, line => { endLine(); inputs.print(line); }, signal);
     const container = await ensureGatewayContainer(inputs, target, existing, plan.publicCaPath, endLine);
     if ("reason" in container) return container.reason;
     const clock = inputs.clock ?? admissionClock;
@@ -3131,19 +3132,23 @@ function dockerEnvironment(): NodeJS.ProcessEnv {
  * then stdin closes. A failed or abandoned answer closes stdin empty. Settles once the program and `input` are done.
  */
 export function runDockerProgramWithInput(program: string, argumentsList: readonly string[], input: (signal: AbortSignal) => Promise<string>,
-  signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void): Promise<DockerCommandResult> {
+  signal?: AbortSignal, output?: (chunk: string, stream: "stdout" | "stderr") => void, mode?: "capture"): Promise<DockerCommandResult> {
   if (signal?.aborted === true) return Promise.resolve({ exitCode: 1, stdout: "" });
   return new Promise((resolve) => {
     let childProcess;
-    try { childProcess = spawn(program, [...argumentsList], { env: dockerEnvironment(), stdio: ["pipe", output === undefined ? "inherit" : "pipe", output === undefined ? "inherit" : "pipe"], windowsHide: true }); }
+    try { childProcess = spawn(program, [...argumentsList], { env: dockerEnvironment(), stdio: ["pipe", output === undefined && mode === undefined ? "inherit" : "pipe", output === undefined && mode === undefined ? "inherit" : "pipe"], windowsHide: true }); }
     catch (error) { resolve({ exitCode: 127, stdout: "", stderr: error instanceof Error ? error.message : String(error) }); return; }
     const child = childProcess;
     const stdin = child.stdin!;
     const ended = new AbortController();
+    const stdout: Buffer[] = [];
     // The program can exit before it reads its answer.
     stdin.on("error", () => undefined);
     const stop = (): void => { child.kill("SIGKILL"); stdin.destroy(); child.stdout?.destroy(); child.stderr?.destroy(); };
-    child.stdout?.on("data", (chunk: Buffer) => output?.(chunk.toString("utf8"), "stdout"));
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (mode === "capture") stdout.push(chunk);
+      output?.(chunk.toString("utf8"), "stdout");
+    });
     child.stderr?.on("data", (chunk: Buffer) => output?.(chunk.toString("utf8"), "stderr"));
     signal?.addEventListener("abort", stop, { once: true });
     const answered = input(signal === undefined ? ended.signal : AbortSignal.any([signal, ended.signal]))
@@ -3155,7 +3160,8 @@ export function runDockerProgramWithInput(program: string, argumentsList: readon
       signal?.removeEventListener("abort", stop);
       ended.abort();
       void answered.then(() => {
-        resolve(failure !== undefined ? { exitCode: 127, stdout: "", stderr: failure } : { exitCode: signal?.aborted === true ? 1 : code ?? 1, stdout: "" });
+        resolve(failure !== undefined ? { exitCode: 127, stdout: "", stderr: failure }
+          : { exitCode: signal?.aborted === true ? 1 : code ?? 1, stdout: Buffer.concat(stdout).toString("utf8") });
       });
     });
   });

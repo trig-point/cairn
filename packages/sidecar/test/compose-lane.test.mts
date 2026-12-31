@@ -27,7 +27,7 @@ import { AgentMessageStore, type NewAgentMessage } from "../src/agent-message-st
 import { SenderIdentityStore } from "../src/sender-identity.ts";
 import WebSocket, { type RawData } from "ws";
 import { composeSidecar } from "../src/compose.ts";
-import { recordOpenMove } from "@cairn/contract/host-record";
+import { recordMoveOutcome, recordOpenMove } from "@cairn/contract/host-record";
 import { LaneAutoClose } from "../src/router/lane-auto-close.ts";
 import { gatewayHealthBinding } from "@cairn/connector";
 import { fleetGatewayCaPath } from "../src/fleet-model-gateway.ts";
@@ -272,11 +272,16 @@ async function startWorld(context: TestContext, profile?: { separation?: () => P
   }
   // Every case reads its state home from here, so a modelRelay case does not secure a folder under the real one.
   const stateHome = join(root, "state-home");
+  if (profile?.movedFromGateway !== undefined) {
+    const environment = { XDG_STATE_HOME: stateHome };
+    const entry = await recordOpenMove({ role: "gateways", number: 2, machine: LANE_NODE_ID, previousMachine: profile.movedFromGateway, by: "operator", how: "button" }, environment);
+    await recordMoveOutcome(entry, "started", environment);
+    await recordMoveOutcome(entry, "done", environment);
+  }
   const sidecar = await composeSidecar(config, { onDiagnostic: (message) => { report?.diagnostics?.push(String(message)); }, ...report?.timing, ...report?.release,
     stateEnvironment: { XDG_STATE_HOME: stateHome },
     resetNewsIO: report?.resetNewsIO,
     ...(report?.laneModelSettings ? { laneTemplatesPath: join(root, "lane-templates.json") } : {}),
-    ...(profile?.movedFromGateway === undefined ? {} : { announcedGateways: { role: "gateways" as const, number: 2, machine: LANE_NODE_ID } }),
     ...(keys === undefined ? {} : {
     accessKeySet: createLocalJWKSet({ keys: [await exportJWK(keys.publicKey)] }),
     profileEnvironment: { ...process.env, AIDB_CORPUS_CONFIG: profileConfig, CAIRN_CORPUS_WRITE_LOCK_DB: join(root, "profile-lock.db") },

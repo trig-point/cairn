@@ -1,4 +1,6 @@
 import { gatewayClientPorts } from "./fleet-model-gateway.ts";
+import { readVerifiedKeptGateways } from "./kept-gateways.ts";
+import { planKeptGatewayRestore, restoreKeptGateway } from "./kept-gateway-restore.ts";
 import { assertGatewayClientPorts, GatewayPortFailure, managedGatewayOwners } from "./gateway-client-preflight.ts";
 import type { RunLock } from "@cairn/host-service";
 import { MemberHandoffPending, requireNoMemberHandoff } from "./member-handoff-guard.ts";
@@ -664,6 +666,9 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   const materials = await installWait(context, "checking keys", context.clock ?? admissionClock, () => checkedHostMaterials(paths, request.nodeId, context, problems), () => problems.length === 0);
   const record = await readInstallRecord(paths.recordPath, problems, recordSnapshot);
   if (configPlan === undefined) return { refusal: refusedProblems(problems, stage) };
+  const keptRestore = await installWait(context, "checking kept gateway restore", context.clock ?? admissionClock,
+    () => readHostKeptRestore(context, configPlan.config, paths, record));
+  if (typeof keptRestore === "string") return { refusal: { status: "refused" as const, reason: keptRestore } };
   const linked = new LinkedInstall(problems.length === 0 ? definitionRoot(context).link : undefined, record,
     () => writeInstallRecord(paths.recordPath, record, context.writeOperations), { clock: context.clock, print: context.print, progress: context.progress, phases: context.phases, updateHold: request.updateHold === true });
   const linkRefusal = await linked.reconcile(true);
@@ -693,7 +698,15 @@ async function planHostApplication(request: HostInstallRequest, supplied: HostIn
   try { await verifyLegacyHostPlan(context, configPlan); }
   catch (error) { return { refusal: { status: "refused" as const, reason: error instanceof Error ? error.message : LEGACY_CORPUS_CHANGED } }; }
   return { context, configPlan, materials, record, linked, currentTunnel, plannedConfig, passphrase, minting, text, config, plans, notificationPlanningFailed, inspections,
-    consent, restoreHerdr, checkHerdrRestart };
+    consent, restoreHerdr, checkHerdrRestart, keptRestore };
+}
+
+async function readHostKeptRestore(context: HostInstallContext, config: ConfigPlan["config"], paths: HostPaths, record: InstallRecord) {
+  if (context.restoreKeptGateway !== true) return record.keptGatewayRestore?.phase === "pending" ? "Gateway takeover is pending." : undefined;
+  const kept = await readVerifiedKeptGateways(context.environment, context.platform, context.docker);
+  if (kept === undefined) return record.keptGatewayRestore?.phase === "pending" ? "Kept gateway folder is missing." : undefined;
+  if (typeof kept === "string") return kept;
+  return planKeptGatewayRestore(kept, config, paths.cairnState, record);
 }
 
 async function installUnderLock(request: HostInstallRequest, supplied: HostInstallContext, paths: HostPaths, programs: HostPrograms, manager: ServiceManager,
@@ -701,7 +714,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
   const planned = await planHostApplication(request, supplied, paths, programs, manager, stage, suppliedInspections);
   if (planned.refusal !== undefined) return planned.refusal;
   const { context, configPlan, materials, record, linked, currentTunnel, plannedConfig, passphrase, minting, text, config, plans, notificationPlanningFailed,
-    consent, restoreHerdr, checkHerdrRestart } = planned;
+    consent, restoreHerdr, checkHerdrRestart, keptRestore, inspections } = planned;
   attempt.install = linked;
   const publisherFolders = await folderBefore(dirname(paths.publisherConfigPath), configPlan.priorPublisherText !== configPlan.publisherText);
   const problems: string[] = [];
@@ -717,6 +730,10 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
   const backupPath = `${paths.configPath}.pre-upgrade`;
   const outage = hostOutage(context.environment, context.recordOutage);
   try {
+    step = "kept gateway restoration";
+    const problem = await restoreBeforeHostServices(keptRestore, context, paths, record, site, inspections);
+    if (problem !== undefined) return { status: "refused", reason: problem };
+    step = "secret material publication";
     await sweepPosixHostStages(paths, backupPath, context.platform);
     await installWait(context, "preparing keys", context.clock ?? admissionClock, () => publishHostCredential(paths, request.nodeId, materials, context.platform === "win32" ? context.writeOperations : undefined));
     step = "config commit";
@@ -783,7 +800,7 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
       await retireHostCorpusSync(record, paths, context, manager, config);
     }
     if (request.modelGateway === true) step = "model gateway";
-    return await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config);
+    return keptRestore === undefined ? await installGatewayAfterHostReadiness(request, context, readiness, paths, record, config) : readiness;
   } catch (error) {
     await linked.failed();
     attempt.resumeIssues.push(...await restoreHerdr?.interrupted() ?? []);
@@ -795,6 +812,23 @@ async function installUnderLock(request: HostInstallRequest, supplied: HostInsta
     if (configWritten) await putRestartPairBack(paths, context);
     await connectorRun?.settle();
   }
+}
+
+async function restoreBeforeHostServices(restore: Exclude<Awaited<ReturnType<typeof readHostKeptRestore>>, string>, context: HostInstallContext,
+  paths: HostPaths, record: InstallRecord, site: ReturnType<typeof receiptSite>, inspections: ReadonlyMap<string, ServiceInspection>): Promise<string | undefined> {
+  if (restore === undefined) return undefined;
+  const connector = inspections.get(serviceName(hostServiceTarget(context, "connector")));
+  if (record.keptGatewayRestore?.phase !== "swept" && connector?.status !== "absent") {
+    return connector?.status === "present" ? "Uninstall the existing connector service before taking over kept gateways."
+      : "Cannot verify that the connector service is absent.";
+  }
+  return installWait(context, "restoring kept gateways", context.clock ?? admissionClock, () => restoreKeptGateway(restore, {
+    state: paths.cairnState, recordPath: paths.recordPath, record, site, platform: context.platform,
+    operations: context.writeOperations, print: context.print, signal: context.signal,
+    ...(context.sweepKeptKeys === undefined ? {} : { sweep: context.sweepKeptKeys }),
+    sweepStages: targets => context.platform === "win32" ? sweepWindowsHostStages(paths, context, targets) : sweepWriterTemps(targets),
+    persist: () => writeInstallRecord(paths.recordPath, record, context.writeOperations, true),
+  }), result => result === undefined);
 }
 
 function hostInstallFailure(error: unknown, step: string, paths: HostPaths, record: InstallRecord, plans: readonly ServicePlan[]): InstallOutcome {
@@ -1263,13 +1297,15 @@ async function sweepPosixHostStages(paths: HostPaths, backupPath: string, platfo
   if (platform !== "win32") await sweepWriterTemps([paths.configPath, backupPath, paths.publisherConfigPath, paths.credentialPath, paths.tunnelConfigPath, paths.recordPath, join(paths.cairnState, HOST_RECORD_FILE_NAME)]);
 }
 
-async function sweepWindowsHostStages(paths: HostPaths, context: HostInstallContext): Promise<void> {
+async function sweepWindowsHostStages(paths: HostPaths, context: HostInstallContext, restoreTargets?: readonly string[]): Promise<void> {
   if (context.platform !== "win32" || context.writeOperations?.readSnapshot === undefined) return;
   const clock = context.clock ?? admissionClock;
-  await installWait(context, "checking staged configuration", clock, () => sweepWindowsPublicationTemps([
+  const sweep = () => sweepWindowsPublicationTemps(restoreTargets ?? [
     paths.configPath, `${paths.configPath}.pre-upgrade`, paths.publisherConfigPath, paths.recordPath,
     paths.credentialPath, paths.keyPath, `${paths.keyPath}.pub`, paths.tunnelConfigPath, join(paths.cairnState, HOST_RECORD_FILE_NAME),
-  ], context.warn ?? context.print ?? console.warn, { now: () => clock.now(), after: delay => clock.wait(delay, new AbortController().signal) }));
+  ], context.warn ?? context.print ?? console.warn, { now: () => clock.now(), after: delay => clock.wait(delay, new AbortController().signal) });
+  if (restoreTargets === undefined) await installWait(context, "checking staged configuration", clock, sweep);
+  else await sweep();
 }
 
 type VerifiedBaseline = NonNullable<ConfigFileBaseline>;

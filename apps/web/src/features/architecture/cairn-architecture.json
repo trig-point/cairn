@@ -315,7 +315,7 @@
       "name": "Model gateway",
       "technology": "Docker: teamclaude, codex-lb, optional cliproxyapi",
       "description": "Optional shared Claude Code and Codex accounts, and Gemini and Muse via cliproxyapi, on one machine.",
-      "details": "Docker containers on one machine: teamclaude and codex-lb for shared accounts, and optionally cliproxyapi for Gemini, on in a new setup; a new Antigravity lane uses it when the gateway serves Gemini; so does each Muse lane. cairn install uses pinned or your codex-lb images, makes a new codex-lb's logins, and records what uninstall removes or keeps. It also forwards to endpoints you add, holds paid OpenAI keys, and serves a pinned page locally. A new kind or pin leaves running ones alone. Commands refuse changes during a gateway move. Members reach it through the relay. Others keep their login.",
+      "details": "TeamClaude and codex-lb serve shared accounts. CLIProxyAPI serves Gemini and Muse, forwards configured endpoints, holds paid OpenAI keys, and serves its management page. Setup pins images, supports a custom codex-lb image, creates its logins, records removals, and stages the optional Muse usage helper. A new pin leaves running containers alone. Commands refuse changes during a gateway move. The gateway move pack carries the validated Muse cooldown deadline. Unpacking seeds at least 30 minutes before the destination can probe. Members reach the gateway through the relay.",
       "parent": "cairn",
       "libraries": [],
       "pointers": [
@@ -806,9 +806,13 @@
       "name": "Connector uplink",
       "technology": "WebSocket server, own port",
       "description": "The port connectors dial: machine registry, fences, revocation, action replies and fenced app-agent events.",
-      "details": "Carries actions, feed and move questions. Scoped corpus search, get and list go only to the canonical host when its connector advertises section reads. Heartbeats ask participants to confirm records saved under the move lock. Connectors check while control is down. The old sidecar can restart with its move record route, and the new host confirms retries from its finished record. Changes and starts pause during a move. The pipe stores no bytes. HPKE Base mode protects against passive eavesdropping. The host can inject items or swap receiver keys. Sender authentication is deferred.",
+      "details": "Carries actions, feed and move questions. Scoped corpus search, get and list go only to the canonical host when its connector advertises section reads. Heartbeats request confirmation of locked move writes. Connectors check when control is down. The old sidecar can restart its move route. The new host confirms retries from its record. Live host-record reads drive gateway announcements. Changes and starts pause during a move. The pipe stores no bytes. HPKE Base mode protects against passive eavesdropping. The host can inject items or swap receiver keys. Sender authentication is deferred.",
       "parent": "sidecar",
       "pointers": [
+        {
+          "path": "packages/sidecar/src/fleet-model-gateway.ts",
+          "symbol": "export function createGatewayRecord("
+        },
         {
           "path": "packages/sidecar/src/move-record-route.ts",
           "symbol": "export function createMoveRecordRoute("
@@ -1998,7 +2002,7 @@
       "from": "connector-uplink",
       "to": "sidecar-uplink",
       "kind": "websocket",
-      "label": "Uplink: actions, feed, disks, lane copy merges by branch",
+      "label": "Actions, feed, disks, branch copies and gateway placement",
       "pointers": [
         {
           "path": "packages/connector/src/uplink/socket.ts",

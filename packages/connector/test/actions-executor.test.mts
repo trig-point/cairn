@@ -6445,9 +6445,17 @@ void test("Muse usage requires limits and sends nothing while gateways move", as
   let probes = 0, moving = true;
   let reading = true;
   const unused = () => Promise.reject(new Error("unused"));
-  const world = actionWorld(new FakeDaemonClient(), { accounts: { providerAccounts: { gemini: {
+  const clock = new FakeClock();
+  const world = actionWorld(new FakeDaemonClient(), { clock, accounts: { providerAccounts: { gemini: {
     list: unused, usage: unused, write: unused, signIn: unused,
-    museUsage: () => { probes += 1; return Promise.resolve(reading ? "reading" : "no-account"); },
+    museUsage: (_signal, remainingMs) => {
+      const before = remainingMs?.();
+      assert.ok(before !== undefined && before < MAX_BUDGET_MILLISECONDS);
+      clock.advance(10);
+      assert.equal(remainingMs?.(), before - 10);
+      probes += 1;
+      return Promise.resolve(reading ? "reading" : "no-account");
+    },
   } }, gatewaysMoving: () => Promise.resolve(moving) } });
   const payload = { balancer: "gemini", op: "muse-usage", limits: true } as const;
   assert.equal(providerAccountsRequestSchema.safeParse({ balancer: "gemini", op: "muse-usage" }).success, false);

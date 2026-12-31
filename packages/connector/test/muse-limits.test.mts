@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -17,6 +17,7 @@ function fixture(context: TestContext) {
   let now = Date.parse(target.startedAt);
   const reading = { fiveHour: { percentUsed: 5, resetAt: null }, weekly: { percentUsed: 8, resetAt: null } };
   let calls = 0;
+  const diagnostics: string[] = [];
   const reader = (result: "lost" | "refused" | typeof reading = reading) => createMuseLimits(path, () => Promise.resolve({
     account, target, probeMs,
     probe: deadline => {
@@ -24,8 +25,8 @@ function fixture(context: TestContext) {
       assert.equal(deadline, now + probeMs);
       return Promise.resolve(result);
     },
-  }), () => undefined, () => now);
-  return { path, target, probeMs, reader, advance(ms: number) { now += ms; }, calls: () => calls, signal: new AbortController().signal };
+  }), message => diagnostics.push(message), () => now);
+  return { path, target, probeMs, reader, diagnostics, now: () => now, advance(ms: number) { now += ms; }, calls: () => calls, signal: new AbortController().signal };
 }
 
 void test("Muse persists a lost request and a refusal across connector restarts", async (context) => {
@@ -54,4 +55,28 @@ void test("Muse cooldown starts at the last possible POST time", async (context)
   world.advance(1);
   await read(world.signal);
   assert.equal(world.calls(), 2);
+});
+
+void test("Muse waits for the moved cooldown before probing the destination", async context => {
+  const world = fixture(context);
+  const until = world.now() + GOOGLE_LIMITS_ASK_AGAIN_MS;
+  writeFileSync(world.path, JSON.stringify({ version: 1, status: "moved", until }), { mode: 0o600 });
+  const read = world.reader();
+  assert.equal(await read(world.signal), "not-asked");
+  assert.equal(world.calls(), 0);
+  world.advance(GOOGLE_LIMITS_ASK_AGAIN_MS);
+  assert.equal(typeof await read(world.signal), "object");
+  assert.equal(world.calls(), 1);
+});
+
+void test("Muse writes no pending claim when the action lacks probe time", async context => {
+  const world = fixture(context);
+  const read = world.reader();
+  assert.equal(await read(AbortSignal.abort()), "failed");
+  for (const remaining of [0, world.probeMs - 1]) {
+    assert.equal(await read(world.signal, () => remaining), "failed");
+    assert.equal(world.calls(), 0);
+    assert.equal(existsSync(world.path), false);
+  }
+  assert.deepEqual(world.diagnostics, Array<string>(3).fill("Muse usage skipped because the probe budget was too short."));
 });

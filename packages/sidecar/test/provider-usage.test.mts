@@ -490,6 +490,12 @@ void test("the installed balancers and their machines come from the gateway and 
   }
 });
 
+void test("an unreadable gateway placement keeps installed balancers without a machine name", () => {
+  const view = balancerMachines({ config: { modelRelay: { gatewayNodeId: "gateway", balancers: ["claude"] }, sidecar: {} },
+    recordedMachine: null, nameFor: () => "gateway-box" });
+  assert.deepEqual(view, { claude: {} });
+});
+
 void test("Reset news joins two reports and survives a restart with independent source failures", async context => {
   const { ResetNews } = await import("../src/reset-news.ts");
   const directory = mkdtempSync(join(tmpdir(), "cairn-reset-"));
