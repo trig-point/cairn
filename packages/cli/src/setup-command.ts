@@ -281,9 +281,16 @@ async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers |
   let answers: SetupAnswers = options.skipScheduledReviews === true ? withoutScheduledReviews(selectedAnswers, options.print) : selectedAnswers;
   const defaultNodeId = options.nodeId ?? hostname().split(".")[0]!;
   const readAbsent = absentAgentsReader(options, signal);
+  const askGeneral = (current: SetupAnswers) => askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, current,
+    undefined, cloudflare, options.skipScheduledReviews === true, installed, undefined, readAbsent);
+  const askChanged = (current: SetupAnswers) => {
+    if (options.hostOnly && previous?.hostMode === "local") return askConnectWebAddressAnswers(prompt, options.print, signal, previous, cloudflare);
+    if (addingGateway(options, previous)) return askGatewayOnly(previous, options, prompt, signal, cloudflare, installed, current);
+    return askGeneral(current);
+  };
   if (joined !== undefined && (answers.role !== "member" || !isDeepStrictEqual(answers.destination, joined))) {
     requireSetup(values.answers === undefined, `Answers do not match the join destination. Answers: ${values.answers ?? resolveSetupAnswersPath(options.environment)}`);
-    answers = await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true, installed, undefined, readAbsent);
+    answers = await askGeneral(answers);
   }
   const askName = values["machine-name"] === undefined && values.answers === undefined && previous === undefined;
   let machineName = values["machine-name"] ?? suppliedName;
@@ -297,9 +304,7 @@ async function confirmSetupAnswers(values: SetupValues, previous: SetupAnswers |
     if (values.answers !== undefined || confirmed) break;
     confirmed = await askYesNo(prompt, `Continue with host ${answers.destination.hostNodeId}?`, false, signal);
     if (confirmed) break;
-    const changed = !await askYesNo(prompt, "Change the answers?", true, signal) ? undefined
-      : options.hostOnly && previous?.hostMode === "local" ? await askConnectWebAddressAnswers(prompt, options.print, signal, previous, cloudflare) : addingGateway(options, previous)
-      ? await askGatewayOnly(previous, options, prompt, signal, cloudflare, installed, answers) : await askSetupQuestions(prompt, options.print, defaultNodeId, signal, joined, answers, undefined, cloudflare, options.skipScheduledReviews === true, installed, undefined, readAbsent);
+    const changed = await askYesNo(prompt, "Change the answers?", true, signal) ? await askChanged(answers) : undefined;
     if (changed === undefined) { options.print("No changes made."); return undefined; }
     answers = changed;
   }
@@ -408,14 +413,15 @@ function partStamp(options: SetupCommandOptions): PartStamp {
   const now = options.now ?? Date.now;
   return () => ({ finishedAt: new Date(now()).toISOString(), build: readReleaseBuild(options.repositoryRoot, () => undefined) });
 }
-function invocationSteps(part: RunnablePart | undefined, defaults: () => PartStep<SetupAnswers>[], options: SetupCommandOptions, legacySetup: LegacySetup, saveAfterCutover?: SetupStep<SetupAnswers>): SetupStep<SetupAnswers>[] {
+function invocationSteps(part: RunnablePart | undefined, defaults: () => PartStep<SetupAnswers>[], options: SetupCommandOptions, legacySetup: LegacySetup, saveAnswers: SetupStep<SetupAnswers>, cutover: boolean): SetupStep<SetupAnswers>[] {
   const tagged = options.partSteps ?? options.steps?.map(tag("install")) ?? defaults();
   const stamp = partStamp(options);
-  return setupInvocationSteps(part, tagged, legacySetup.expected === undefined ? stamp : async () => {
+  const steps = setupInvocationSteps(part, tagged, legacySetup.expected === undefined ? stamp : async () => {
     try { await verifySetupLegacyCorpus(options, legacySetup); }
     catch (error) { throw new SetupStepFailed(LEGACY_CORPUS_CHANGED, { cause: error }); }
     return stamp();
-  }, saveAfterCutover);
+  }, cutover ? saveAnswers : undefined);
+  return [pinnedNodeStep(), ...(cutover ? [] : [saveAnswers]), ...steps];
 }
 function selectPart(positionals: readonly string[], admitLine: boolean, machineOnly: boolean, machine: string | undefined): SetupPart | undefined {
   const named = positionals[0];
@@ -525,7 +531,8 @@ async function reportUnusableAnswers(options: SetupCommandOptions, readError: un
   }
 }
 
-function webSetupOption(part: SetupPart | undefined, values: SetupValues): string | undefined {
+function webSetupOption(part: SetupPart | undefined, values: SetupValues, selectedAnswers = false): string | undefined {
+  if (selectedAnswers && part === "connect") return "setup connect";
   if (values["print-join"]) return "--print-join";
   if (values["add-gateway"]) return "--add-gateway";
   if (part !== "connect" && values["cloudflare-token-file"] !== undefined) return "--cloudflare-token-file";
@@ -612,6 +619,7 @@ function setupSelection(values: SetupValues, positionals: readonly string[], sig
   requireSetup(values["machine-name"] === undefined || machineNameSchema.safeParse(values["machine-name"]).success, "Invalid machine name.");
   signal.throwIfAborted();
   const selected = selectPart(positionals, values["print-admit-line"] === true, values["machine-only"] === true, values.machine);
+  requireSetup(selected !== "connect" || values.join === undefined, CONNECT_ON_MEMBER);
   refuseUnnamedExpectation(values);
   const confirmSaved = values[CONFIRM_SAVED_ANSWERS_OPTION] === true;
   if (confirmSaved) refuseConfirmConflict(values, selected);
@@ -815,7 +823,6 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
   options: SetupCommandOptions, prompt: SetupPrompt, signal: AbortSignal, suspendQuestions: () => () => void,
   heldLock: NonNullable<SetupOptions["heldLock"]>, folders: SetupReceiptFolders, legacySetup: LegacySetup, repairAnswers: boolean): Promise<number> {
     await requirePrerequisite(part, options);
-    requireSetup(part !== "connect" || values.join === undefined, CONNECT_ON_MEMBER);
     const upgrade = await readConnectUpgrade(part, values.answers, previous, options);
     const declinedExitCode = options.bootstrap ? 3 : 0;
     const beforeWrite = async () => {
@@ -843,7 +850,7 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     if (selection === undefined) return declinedExitCode;
     const { machineName, confirmed } = selection;
     const answers = withHostDestination(selection.answers);
-    requireWebSetup(part === "connect" ? "setup connect" : webSetupOption(part, values), answers);
+    requireWebSetup(webSetupOption(part, values, true), answers);
     requireLegacySelection(legacySetup.expected, answers);
     requireSetup(values["print-admit-line"] !== true || answers.role === "member", "--print-admit-line requires a member.");
     if (!confirmed) { options.print("setup-confirmation: Confirm these answers before continuing."); return 3; }
@@ -860,9 +867,8 @@ async function runSetupInvocation(part: RunnablePart | undefined, values: SetupV
     const localOpen = await planLocalOpen(interactive, part, answers, options.environment);
     const saveAnswers = saveCompleteAnswers(answers, previous, machineName, options.print,
       part !== "agents" && options.adopted === undefined && options.steps === undefined && options.partSteps === undefined, repairAnswers);
-    const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true, takeOverHerdr: values["take-over-herdr"] === true }, flow, printJoin, legacySetup), options, legacySetup,
-      upgrade === undefined ? undefined : saveAnswers);
-    const result = await asReceiptRun(receiptSite(options.environment, options.platform, "setup"), folders, () => runSetupSteps([pinnedNodeStep(), ...(upgrade === undefined ? [saveAnswers] : []), ...steps], {
+    const steps = invocationSteps(part, () => defaultSetupSteps(part, answers, { ...options, printAdmitLine: values["print-admit-line"] === true, restartHerdr: values["restart-herdr"] === true, takeOverHerdr: values["take-over-herdr"] === true }, flow, printJoin, legacySetup), options, legacySetup, saveAnswers, upgrade !== undefined);
+    const result = await asReceiptRun(receiptSite(options.environment, options.platform, "setup"), folders, () => runSetupSteps(steps, {
       answers, herdrResume, environment: options.environment, platform: options.platform, repositoryRoot: options.repositoryRoot,
     }, { heldLock, mode: values.answers === undefined ? "interactive" : "answers", signal, print: options.print, suspendQuestions,
       ...setupRunPresentation(options, interactive, setupTiming) }));

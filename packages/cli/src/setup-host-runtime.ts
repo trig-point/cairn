@@ -132,14 +132,13 @@ function checkedTunnelService(text: string | undefined, program: string | undefi
 async function checkInstalledHost(request: HostInstallRequest, context: HostInstallContext, paths: HostPaths, configText: string, manager: ServiceManager, signal: AbortSignal, retireSignIns: boolean): Promise<SetupCheck> {
     const parsed = configSchema.safeParse(JSON.parse(configText));
     if (!parsed.success) return conflict();
-    if (parsed.data.daemon.nodeId === request.nodeId && await hostCutoverPending(paths)) return { state: "absent" };
     const problems: string[] = [];
     const plan = await planHostConfig(request, { ...context, ...context.host }, paths, problems);
     if (plan === undefined || problems.length > 0) return conflict(problems.join("; ") || "Host configuration differs from the saved answers.");
   await verifyLegacyHostPlan({ ...context, ...context.host }, plan);
     const record = await readInstallRecord(paths.recordPath, problems);
     if (problems.length > 0 || record.member !== undefined) return conflict("Host install record is invalid.");
-    if (hostInstallMode(parsed.data) !== hostInstallMode(plan.config)) return { state: "absent" };
+    if (hostInstallMode(parsed.data) !== hostInstallMode(plan.config) || await hostCutoverPending(paths)) return { state: "absent" };
     const resolver = context.host?.resolveCli ?? (context.platform === "win32" ? createWindowsAgentCliResolver() : resolveAgentCliInLoginShell);
     const recorded = await checkedHerdr(request, context, manager);
     if (recorded?.state === "broken") return conflict(recorded.reason);
