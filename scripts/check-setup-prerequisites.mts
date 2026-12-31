@@ -32,7 +32,7 @@ const tool = async (name: string, args: string[]) => {
 const started = process.hrtime.bigint();
 try {
 if (process.argv.includes("--check")) {
-  const replies = ["host", "prereq-proof", "yes", "no", "no", "none"];
+  const replies = ["", "prereq-proof", "yes", "no", "no"];
   const selection = await askSetupSelection(question => { console.log(`QUESTION ${question}`); return Promise.resolve(replies.shift()!); }, "proof", new AbortController().signal);
   try {
     const run = (command: string, args: readonly string[], environment = process.env, timeout?: number) => {
@@ -70,6 +70,8 @@ if (process.argv.includes("--check")) {
     assert.ok(output.includes("  - Claude Code: missing."), "Claude is absent from the isolated PATH");
     assert.equal(output.includes("  - GitHub CLI:"), false, "GitHub CLI");
     if (process.platform === "darwin") for (const name of ["Git", "Xcode Command Line Tools"]) assert.equal(output.includes(`  - ${name}:`), false, name);
+    assert.match(output, /QUESTION Where will you use Cairn\? \(1\. Only on this computer, 2\. With a web address\)/u);
+    assert.doesNotMatch(output, /QUESTION (?:Host or member|Which model gateways)/u);
     assert.ok(output.indexOf("QUESTION Use Gemini here?") < output.indexOf("CHECK "));
     assert.equal(output.split("\n").filter(line => line.startsWith("CHECK ")).some(line => /winget|--install|install\.(?:ps1|sh)/u.test(line)), false);
     console.log("PASS: one list, nonzero exit, questions first, no installer launches");

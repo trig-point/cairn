@@ -582,6 +582,10 @@ void test("tracked-work prints a Blocked project's reason, its need-you count an
     [{ word: "blocked", reason: "Waiting on you, and on CAI-50", needYou: 1, notConnected: ["laptop", HOSTILE] }, `blocked: Waiting on you, and on CAI-50 (1 need you, laptop, ${HOSTILE_ESCAPED} not connected)`],
     [{ word: "not-started", needYou: 2 }, "not started (2 need you)"],
     [{ word: "not-started" }, "not started"],
+    [{ word: "idle", reason: "No active lane or open PR", blocked: 2, needYou: 1, notConnected: ["laptop", HOSTILE] }, `idle: No active lane or open PR (2 blocked, 1 need you, laptop, ${HOSTILE_ESCAPED} not connected)`],
+    [{ word: "idle", reason: "In review with no lane or open PR" }, "idle: In review with no lane or open PR"],
+    [{ word: "ready-to-deploy", needYou: 1 }, "ready to deploy (1 need you)"],
+    [{ word: "ready-to-deploy" }, "ready to deploy"],
   ];
   for (const [next, expected] of cases) {
     status = next;

@@ -154,6 +154,16 @@ void test("CAI-5693: a page carries one line per silent machine with one of six 
   assert.equal(trackedWorkPageSchema.safeParse({ ...sample, notReporting: [{ ...silent, text: "extra" }] }).success, false, "no free text rides along");
 });
 
+void test("CAI-8032: idle needs its reason and ready-to-deploy takes no reason, while both carry their counts", () => {
+  assert.ok(projectStatusSchema.safeParse({ word: "idle", reason: "No active lane or open PR" }).success);
+  assert.ok(projectStatusSchema.safeParse({ word: "idle", reason: "Ready tickets waiting for a lane", blocked: 2, needYou: 1, notConnected: ["studio"] }).success);
+  assert.equal(projectStatusSchema.safeParse({ word: "idle" }).success, false, "idle without its reason");
+  assert.equal(projectStatusSchema.safeParse({ word: "idle", reason: "x", notConnected: [] }).success, false, "notConnected is never an empty list");
+  assert.ok(projectStatusSchema.safeParse({ word: "ready-to-deploy" }).success);
+  assert.ok(projectStatusSchema.safeParse({ word: "ready-to-deploy", needYou: 2 }).success);
+  assert.equal(projectStatusSchema.safeParse({ word: "ready-to-deploy", reason: "merged" }).success, false, "ready-to-deploy has no reason field");
+});
+
 void test("CAI-5410: a project status is never in review or waiting on a read, while a ticket row state can be in review", () => {
   for (const word of ["in-review", "unreachable", "waiting-for-deploy"]) assert.equal(projectStatusSchema.safeParse({ word }).success, false, word);
   assert.equal(rowStateSchema.parse("in-review"), "in-review");

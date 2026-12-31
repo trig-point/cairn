@@ -52,6 +52,12 @@ export function statusText(status: ProjectStatus, staleness?: RailEntry["stalene
       ].filter((part) => part !== null);
       return { word: "In progress", tone: "tone-ok", detail: counts.length === 0 ? null : counts.join(", "), ...note };
     }
+    case "idle": {
+      const machines = status.notConnected === undefined ? null : `${status.notConnected.join(", ")} not connected`;
+      const parts = [status.reason, ...(status.blocked === undefined || status.blocked === 0 ? [] : [`${status.blocked} blocked`]), needYouText(status.needYou ?? 0), machines].filter((part) => part !== null);
+      return { word: "Idle", tone: "tone-caution", detail: parts.join(" · "), ...note };
+    }
+    case "ready-to-deploy": return { word: "Ready to deploy", tone: "tone-ok", detail: needYouText(status.needYou ?? 0), ...note };
     case "not-started": return { word: "Not started", tone: "tone-ink-2", detail: needYouText(status.needYou ?? 0), ...note };
   }
 }
