@@ -175,6 +175,53 @@ for (const failure of ["foreign-definition", "supervisor-refusal"] as const) {
   }));
 }
 
+void test("an update-hold install records notify without starting it or owing a restart", async () => sandbox(async (fixture, root) => {
+  const paths = resolveHostInstallPaths(fixture.context.environment, request.nodeId);
+  assert.equal((await runHostInstall(request, fixture.context)).status, "written");
+  const raw = JSON.parse(await readFile(paths.configPath, "utf8")) as CairnConfigInput;
+  raw.notifications = notificationInput(join(root, "notifications"));
+  await writeFile(paths.configPath, JSON.stringify(raw));
+  let heldReadiness = false;
+  const context = { ...fixture.context, host: { ...fixture.context.host, readiness: (inputs: import("../src/host-install-readiness.ts").ReadinessInputs) => {
+    heldReadiness = inputs.updateHold === true;
+    return Promise.resolve({ ready: true as const });
+  } } };
+  const start = fixture.launchctl.calls.length;
+  const outcome = await runHostInstall({ ...rerun, updateHold: true }, context);
+  assert.equal(outcome.status, "written");
+  assert.equal(installCommandResult(outcome).exitCode, 0);
+  assert.ok(heldReadiness);
+  const calls = fixture.launchctl.calls.slice(start);
+  assert.ok(!calls.some((call) => ["bootstrap", "bootout", "kickstart"].includes(call[1] ?? "") && (call.at(-1) ?? "").includes("cairn.notify")), JSON.stringify(calls));
+  assert.ok(!fixture.launchctl.loaded.has("cairn.notify"));
+  const record = await readInstallRecord(paths.recordPath, []);
+  assert.ok((record.services["cairn.notify"]?.pending?.length ?? 0) > 0);
+  assert.deepEqual(record.pendingRestarts, []);
+  assert.equal(record.notificationRetry, undefined);
+}));
+
+void test("an update-hold install stops an already-running notify and owes no restart", async () => sandbox(async (fixture, root) => {
+  const paths = resolveHostInstallPaths(fixture.context.environment, request.nodeId);
+  assert.equal((await runHostInstall(request, fixture.context)).status, "written");
+  const raw = JSON.parse(await readFile(paths.configPath, "utf8")) as CairnConfigInput;
+  raw.notifications = notificationInput(join(root, "notifications"));
+  await writeFile(paths.configPath, JSON.stringify(raw));
+  assert.equal((await runHostInstall(rerun, fixture.context)).status, "written");
+  assert.ok(fixture.launchctl.loaded.has("cairn.notify"));
+  const context = { ...fixture.context, host: { ...fixture.context.host, readiness: () => Promise.resolve({ ready: true as const }) } };
+  const start = fixture.launchctl.calls.length;
+  const outcome = await runHostInstall({ ...rerun, updateHold: true }, context);
+  assert.equal(outcome.status, "written", JSON.stringify(outcome));
+  assert.equal(installCommandResult(outcome).exitCode, 0);
+  assert.ok(!fixture.launchctl.loaded.has("cairn.notify"));
+  assert.ok(fixture.launchctl.calls.slice(start).some((call) => call[1] === "bootout" && (call[2] ?? "").endsWith("/cairn.notify")), JSON.stringify(fixture.launchctl.calls.slice(start)));
+  const record = await readInstallRecord(paths.recordPath, []);
+  assert.deepEqual(record.pendingRestarts, []);
+  assert.equal(record.notificationRetry, undefined);
+  assert.equal(record.services["cairn.notify"]?.recorded, null);
+  assert.ok((record.services["cairn.notify"]?.pending?.length ?? 0) > 0);
+}));
+
 void test("notification Windows service keeps PT0S, restart throttling and its own program", async () => {
   const windowsRoot = "C:\\release";
   const options = { targets: { sidecar: { kind: "windows-task" as const, taskName: "cairn.sidecar" }, tunnel: { kind: "windows-task" as const, taskName: "cairn.tunnel" }, notify: { kind: "windows-task" as const, taskName: "cairn.notify" } },

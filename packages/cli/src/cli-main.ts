@@ -66,9 +66,9 @@ import { ROLE_MOVE_USAGE, runRoleMoveCommand } from "./role-move-command.ts";
 import { TRACKED_WORK_USAGE, runTrackedWorkCommand } from "./tracked-work-command.ts";
 import { PATHS_USAGE, runPathsCommand } from "./paths-command.ts";
 
-const USAGE = [
+export const USAGE = [
   "usage:",
-  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--expect-host-state <absolute path>]",
+  "  cairn install --role host --browser-origin <https origin> --uplink-hostname <host> --review-research-host <node> [--tunnel-name <name>] [--node-id <id>] [--model-gateway-machine <node> --relay-hostname <host>] [--model-gateway] [--model-gateway-kinds <claude,codex,gemini>] [--sidecar-port <port>] [--uplink-port <port>] [--relay-port <port>] [--allow-bypass | --no-allow-bypass] [--overwrite] [--restart-herdr] [--update-hold] [--expect-host-state <absolute path>]",
   "  Host rerun: saved flags may be omitted. Optional paired flags: --tunnel-id <uuid> --tunnel-credentials-file <absolute path>; --access-team-domain <host> --access-audience-tag <64 hex> [--access-operator-email <email>]. Also --session <name>, --herdr <absolute path>, --cloudflared <absolute path>.",
   "  Corpus: a folder on the host, shared with members through Cairn.",
   HOST_INSTALL_CHECK_USAGE,
@@ -77,6 +77,7 @@ const USAGE = [
   "  --restart-herdr: consent to restart Herdr, which ends its panes. Without it, an install that would restart Herdr refuses.",
   "  --take-over-herdr: on a macOS member, replace the Herdr Cairn does not manage with its own, which ends its panes. --check prints the plan only.",
   "  --launch-daemon: start the macOS connector and Herdr at boot. Run sudo -v first, then install as the Cairn user.",
+  "  --update-hold: host only; the sidecar starts held for an update, so readiness checks the hold instead of the web build and feed.",
   "  Corpus registration: --register-claude-corpus [--claude-executable <absolute path>]",
   "  Install exit 3: plane ready; notifications unconfirmed; retry record retained.",
   "  Install exit 4: config written; corpus registration failed.",
@@ -195,6 +196,7 @@ function requireNoTakeOver(values: Readonly<Record<string, string | boolean | un
 }
 
 function validateHostStateOptions(values: Readonly<Record<string, string | boolean | undefined>>): void {
+  if (values["update-hold"] === true && values.check === true) throw new UsageError("--update-hold cannot be used with --check");
   const writePath = values["write-host-state"];
   if (typeof writePath === "string") {
     if (values.check !== true) throw new UsageError("--write-host-state requires --check");
@@ -299,6 +301,7 @@ function hostArguments(values: Readonly<Record<string, string | boolean | undefi
     ...(values["node-id"] === undefined ? { nodeIdDefaulted: true } : {}),
     ...registrationArguments(values), ...bypassArguments(values), ...restartHerdrArgument(values),
     ...(values["launch-daemon"] === true ? { launchDaemon: true } : {}),
+    ...(values["update-hold"] === true ? { updateHold: true } : {}),
     ...(values["model-gateway"] === true ? { modelGateway: true } : {}),
     ...gatewayKindsArgument(values),
   };

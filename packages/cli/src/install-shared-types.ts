@@ -78,6 +78,8 @@ export type HostInstallRequest = Readonly<{
   /** Consent to stop or replace Herdr, which ends its panes. It never changes what the install plans. */
   restartHerdr?: boolean;
   launchDaemon?: boolean;
+  /** The sidecar starts held for an update: readiness checks the hold, and notify and prune wait. */
+  updateHold?: boolean;
   browserOrigin?: string;
   tunnelName?: string;
   uplinkHostname?: string;

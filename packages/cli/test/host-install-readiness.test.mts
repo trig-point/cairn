@@ -14,7 +14,7 @@ import { buildHostInstallConfig, HOST_INSTALL_SERVICE_PREFIX } from "@cairn/cont
 import { serviceName, type ServiceSpec } from "@cairn/host-service";
 import { fixtureLaunchctl } from "./host-install-fixture.mts";
 import { BACKUP_TEST_HANG_CEILING_MILLISECONDS } from "./support/backup-sandbox.mts";
-import { checkHostReadiness, type ReadinessInputs, evaluateHostFeed } from "../src/host-install-readiness.ts";
+import { checkHostReadiness, heldHealthProblem, type ReadinessInputs, evaluateHostFeed } from "../src/host-install-readiness.ts";
 
 for (const [fixture, expected] of [["available", "ready"], ["connector-absent", "connector not ready"], ["herdr-unavailable", "host feed unavailable"]] as const) void test(`captured ${fixture} host status is classified as ${expected}`, async () => {
   const frames = JSON.parse(await readFile(new URL(`fixtures/host-feed/${fixture}.json`, import.meta.url), "utf8")) as unknown[];
@@ -113,6 +113,99 @@ void test("host readiness announces the sidecar answering over HTTP before its l
     const result = await checkHostReadiness({ ...inputs, config, clock, onHttpReady: () => { upgradedAtAnnouncement.push(upgraded); stop(); } });
     assert.deepEqual(upgradedAtAnnouncement, [false]);
     assert.equal(result.ready, false);
+  });
+});
+
+void test("a held health body must name the hold and real access verification", () => {
+  const held = (overrides: object) => ({ status: "ok", updateHold: true, accessVerification: "on", ...overrides });
+  assert.equal(heldHealthProblem(held({})), undefined);
+  assert.equal(heldHealthProblem(held({ accessVerification: "local" })), undefined);
+  assert.match(heldHealthProblem(held({ updateHold: false })) ?? "", /not held/u);
+  assert.match(heldHealthProblem({ status: "ok", accessVerification: "on" }) ?? "", /not held/u);
+  assert.match(heldHealthProblem(held({ accessVerification: "off" })) ?? "", /access verification/u);
+  assert.match(heldHealthProblem(held({ status: "unavailable" })) ?? "", /not ready/u);
+  assert.match(heldHealthProblem(null) ?? "", /not held/u);
+});
+
+void test("held host readiness verifies health and source revision without the web build or feed", readinessOptions, async (context) => {
+  await readinessFixture(async (inputs) => {
+    const paths: string[] = [];
+    let upgraded = false;
+    const server = createServer((request, response) => {
+      paths.push(request.url ?? "");
+      if (request.url === "/healthz") return void response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "local" }));
+      if (request.url === "/source-sha.txt") return void response.end("held-release\n");
+      return void response.writeHead(503).end("still starting");
+    });
+    server.on("upgrade", (_request, socket) => { upgraded = true; socket.destroy(); });
+    context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
+    await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "source-sha.txt"), "held-release\n");
+    const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port: (server.address() as { port: number }).port } };
+    assert.deepEqual(await checkHostReadiness({ ...inputs, config, services: [], updateHold: true }), { ready: true });
+    assert.deepEqual([...new Set(paths)].sort(), ["/healthz", "/source-sha.txt"]);
+    assert.equal(upgraded, false);
+  });
+});
+
+void test("held host readiness fails closed when access verification is not on or local", readinessOptions, async (context) => {
+  await readinessFixture(async (inputs) => {
+    const server = createServer((request, response) => request.url === "/source-sha.txt"
+      ? response.end("held-release\n")
+      : response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "off" })));
+    context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
+    await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "source-sha.txt"), "held-release\n");
+    const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port: (server.address() as { port: number }).port } };
+    let stop = () => {};
+    let retries = 0;
+    const clock = { now: () => 0, schedule: (callback: () => void) => { stop = callback; return () => {}; },
+      wait: (_milliseconds: number, signal: AbortSignal) => signal.aborted ? Promise.resolve()
+        : new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })) };
+    const waitForRetry = () => {
+      retries += 1;
+      if (retries >= 3) stop();
+      return Promise.resolve();
+    };
+    const result = await checkHostReadiness({ ...inputs, config, services: [], updateHold: true, clock, waitForRetry });
+    assert.equal(result.ready, false);
+  });
+});
+
+void test("held readiness refuses an empty source revision file", readinessOptions, async () => {
+  await readinessFixture(async (inputs) => {
+    await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
+    await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "source-sha.txt"), "\n");
+    const result = await checkHostReadiness({ ...inputs, services: [], updateHold: true });
+    assert.equal(result.ready, false);
+    if (!result.ready) assert.match(result.reason, /source revision is empty/u);
+  });
+});
+
+void test("held readiness names a source revision mismatch", readinessOptions, async (context) => {
+  await readinessFixture(async (inputs) => {
+    const server = createServer((request, response) => request.url === "/source-sha.txt"
+      ? response.end("other-release\n")
+      : response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ status: "ok", updateHold: true, accessVerification: "local" })));
+    context.after(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }));
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    await mkdir(inputs.config.sidecar.webBuildDirectory!, { recursive: true });
+    await writeFile(join(inputs.config.sidecar.webBuildDirectory!, "source-sha.txt"), "held-release\n");
+    const config = { ...inputs.config, sidecar: { ...inputs.config.sidecar, bindHost: "127.0.0.1", port: (server.address() as { port: number }).port } };
+    let stop = () => {};
+    let retries = 0;
+    const clock = { now: () => 0, schedule: (callback: () => void) => { stop = callback; return () => {}; },
+      wait: (_milliseconds: number, signal: AbortSignal) => signal.aborted ? Promise.resolve()
+        : new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true })) };
+    const waitForRetry = () => { retries += 1; if (retries >= 3) stop(); return Promise.resolve(); };
+    const result = await checkHostReadiness({ ...inputs, config, services: [], updateHold: true, clock, waitForRetry });
+    assert.equal(result.ready, false);
+    if (!result.ready) assert.match(result.reason, /source revision mismatch/u);
   });
 });
 
