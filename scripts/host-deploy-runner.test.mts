@@ -595,7 +595,10 @@ void test("the journal records forward and check time from the first healthy res
   const clock = { ...io, elapsed: () => elapsed,
     pause: (milliseconds: number) => { wall += milliseconds; elapsed += milliseconds; return Promise.resolve(); } };
   const judgeMs = 1_000;
-  const facts = () => JSON.parse(readFileSync(runner.runFactsPath(paths, digest), "utf8"));
+  const facts = () => JSON.parse(readFileSync(runner.runFactsPath(paths, digest), "utf8")) as {
+    checkStartedAt?: string;
+    phaseUsedMs: { preparation: number; forward: number; check: number; judge: number };
+  };
   const reading = io.loopbackRead;
   io.loopbackRead = async (...args) => {
     elapsed += 5;
