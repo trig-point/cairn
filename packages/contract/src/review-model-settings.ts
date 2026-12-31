@@ -214,10 +214,9 @@ export const reviewModelSettingsAnswerSchema = z.discriminatedUnion("status", [
   z.strictObject({ status: z.literal("saved-copy"), copy: z.union([fresh.omit({ notOffered: true }), unset]) }),
   z.strictObject({ status: z.literal("unreadable"), error: z.string(), revision: revision.optional() }),
 ]);
-export const reviewModelSettingsWriteSchema = z.union([
-  z.strictObject({ revision, document: reviewModelSettingsSchema.nullable() }),
-  z.strictObject({ revision, undo: z.literal(true) }),
-]);
+export const reviewModelSettingsSaveSchema = z.strictObject({ revision, document: reviewModelSettingsSchema.nullable() });
+export const reviewModelSettingsUndoSchema = z.strictObject({ revision, undo: z.literal(true) });
+export const reviewModelSettingsWriteSchema = z.union([reviewModelSettingsSaveSchema, reviewModelSettingsUndoSchema]);
 export type ReviewModelSettings = z.infer<typeof reviewModelSettingsSchema>;
 export type ReviewModelSettingsAnswer = z.infer<typeof reviewModelSettingsAnswerSchema>;
 export type ReviewModelSettingsWrite = z.infer<typeof reviewModelSettingsWriteSchema>;

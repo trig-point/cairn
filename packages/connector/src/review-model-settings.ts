@@ -8,12 +8,10 @@ export async function requestReviewModelSettings(
   options: PlaneRetryOptions = {},
 ): Promise<ReviewModelSettingsAnswer> {
   const signal = AbortSignal.timeout(ASK_COMMAND_DEADLINE_MILLISECONDS);
-  let sent = false;
   try {
     const endpoint = await loadLanePlaneEndpoint(environment, signal, 256 * 1024);
     const connection = await openPlaneConnectionWithRetry(endpoint, signal, options);
     try {
-      sent = true;
       const reply = await sendAndWait(connection, { type: "review-model-settings.request", requestId: randomUUID(), operation }, signal);
       if (reply.type === "review-model-settings.result") {
         return reviewModelSettingsAnswerSchema.parse(JSON.parse(reply.answer));
@@ -24,7 +22,7 @@ export async function requestReviewModelSettings(
   } catch (error) {
     options.report?.(`Review model settings request ended (${error instanceof Error ? error.name : typeof error})`);
   }
-  return sent && operation.op === "write"
+  return operation.op === "write"
     ? { status: "refused", code: "unconfirmed", error: "Could not confirm the review model settings change" }
     : { status: "unreadable", error: "Could not read review model settings from the host" };
 }

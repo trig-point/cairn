@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { REVIEW_GATEWAY_MODEL_IDS } from "@cairn/connector/yo-adapter";
 import {
   defaultReviewModelSettings, GEMINI_HELIUM_MODELS, REVIEW_MODEL_SETTINGS_UNSET, reviewModelSettingsFileSchema,
-  reviewModelSettingsRefusalSchema, reviewModelSettingsWriteSchema,
+  reviewModelSettingsRefusalSchema, reviewModelSettingsSaveSchema, reviewModelSettingsUndoSchema,
   type LaunchModels, type ReviewModelSettings, type ReviewModelSettingsAnswer,
 } from "@cairn/contract";
 import { writeConfigFileAtomically } from "@cairn/contract/config-writer";
@@ -97,9 +97,11 @@ export function createReviewModelSettings(
   let pending = Promise.resolve();
   async function write(input: unknown, author: () => string | undefined) {
     if (author() === undefined) return reject(denied());
-    const parsed = reviewModelSettingsWriteSchema.safeParse(input);
+    const schema = typeof input === "object" && input !== null && "undo" in input
+      ? reviewModelSettingsUndoSchema : reviewModelSettingsSaveSchema;
+    const parsed = schema.safeParse(input);
     if (!parsed.success) {
-      const issues = parsed.error.issues.map(issue => ({ path: issue.path.map(key => typeof key === "symbol" ? String(key) : key), message: issue.message }));
+      const issues = parsed.error.issues.map(issue => ({ path: (issue.path[0] === "document" ? issue.path.slice(1) : issue.path).map(key => typeof key === "symbol" ? String(key) : key), message: issue.message }));
       const floor = parsed.error.issues.find(issue => issue.code === "custom" && issue.params !== undefined);
       const refusal = reviewModelSettingsRefusalSchema.parse({
         ...reviewRefusal(floor ? "floor" : "validation", floor?.message ?? issues[0]?.message ?? "Invalid settings"),
@@ -109,15 +111,18 @@ export function createReviewModelSettings(
     }
     const change = parsed.data;
     const result = pending.then(async () => {
-      const { revision, saved } = await snapshot();
+      const { revision, saved, broken } = await snapshot();
       if (author() === undefined) return reject(denied());
       if (revision !== change.revision) return reject(reviewRefusal("revision-conflict", "Review model settings changed"));
+      if (broken) return reject(reviewRefusal("validation", "Saved review model settings are unreadable"));
       const restoring = "undo" in change;
       const previousDocument = saved?.previous?.document;
       if (restoring && previousDocument === undefined) return reject(reviewRefusal("validation", "There are no previous review model settings"));
       const document = restoring ? previousDocument ?? null : change.document;
-      const offers = document === null ? undefined : await availability();
-      if (!restoring && document !== null && offers !== undefined) {
+      const offers = restoring || document === null ? undefined : await availability();
+      const savedBy = author();
+      if (savedBy === undefined) return reject(denied());
+      if (document !== null && offers !== undefined) {
         for (const { list, choice } of selections(document)) {
           const available = offers(choice);
           const includes = (candidate: ReviewModelSettings | null | undefined) =>
@@ -128,8 +133,6 @@ export function createReviewModelSettings(
           return reject({ ...reviewRefusal("validation", `${choice.provider} ${choice.model} (${choice.effort}) is not offered`), ...field });
         }
       }
-      const savedBy = author();
-      if (savedBy === undefined) return reject(denied());
       const previous = saved === undefined ? { document: null, savedBy, savedAt: new Date().toISOString() }
         : { document: saved.document, savedBy: saved.savedBy, savedAt: saved.savedAt };
       const next = { document, previous, savedBy, savedAt: new Date().toISOString(), saveId: randomUUID() };

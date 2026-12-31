@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import {
-  defaultReviewModelSettings, GEMINI_HELIUM_MODEL, LOCAL_SIGN_IN_HEADER, REVIEW_MODEL_SETTINGS_PATH,
+  defaultReviewModelSettings, LOCAL_SIGN_IN_HEADER, REVIEW_MODEL_SETTINGS_PATH,
   reviewModelSettingsAnswerSchema, type LaunchModels, type ServerMessage,
 } from "@cairn/contract";
 import { createReviewModelSettings } from "../src/review-model-settings.ts";
 import { reviewModelSettingsDisposition } from "../src/review-model-settings-socket.ts";
 import type { RouterHandlerContext } from "../src/router/router.ts";
 import { localPageCredentials, startLocalSignInTestSidecar, TEST_HANG_CEILING_MILLISECONDS, VALID_TOKEN } from "./helpers.mts";
-
 async function settingsPath(context: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "cairn-review-settings-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
@@ -23,7 +22,7 @@ void test("page and director saves share one revision and queued directors must 
   let releaseGateway = () => {};
   const firstGate = Promise.withResolvers<void>();
   let gatewayEntered: typeof firstGate | undefined = firstGate;
-  const store = createReviewModelSettings(path, () => [], async () => {
+  const store = createReviewModelSettings(path, () => named ? [] : [{ codex: [] }], async () => {
     const gate = gatewayEntered;
     if (gate !== undefined) {
       gatewayEntered = undefined;
@@ -69,7 +68,6 @@ void test("page and director saves share one revision and queued directors must 
   const saved = reviewModelSettingsAnswerSchema.parse(await response.json());
   assert.equal(saved.status, "fresh");
   assert.partialDeepStrictEqual(await racing, { status: "refused", code: "revision-conflict" });
-
   const secondGate = Promise.withResolvers<void>();
   gatewayEntered = secondGate;
   const fromDirector = socket({ ...change, revision: saved.revision });
@@ -86,7 +84,8 @@ void test("page and director saves share one revision and queued directors must 
 void test("undo restores a prior document or unset across restarts, even after offers change", async context => {
   const path = await settingsPath(context);
   let reports: LaunchModels[] = [];
-  const open = () => createReviewModelSettings(path, () => reports, async () => undefined, () => {});
+  let discovery = 0;
+  const open = () => createReviewModelSettings(path, () => reports, () => { discovery += 1; return Promise.resolve(undefined); }, () => {});
   const author = () => "Operator";
   const document = defaultReviewModelSettings();
   const saved = (await open().write({ revision: "unset", document }, author)).body;
@@ -105,18 +104,22 @@ void test("undo restores a prior document or unset across restarts, even after o
   assert.partialDeepStrictEqual(reset, { status: "not-set", previous: { document }, savedBy: author() });
   assert.equal(reset.status, "not-set");
   assert.partialDeepStrictEqual(await open().read(), { status: "not-set", revision: reset.revision, previous: { document } });
+  assert.equal(discovery, 1);
   await writeFile(path, "{broken");
-  assert.equal((await open().read()).status, "unreadable");
+  const broken = await open().read();
+  assert.equal(broken.status, "unreadable");
+  assert.partialDeepStrictEqual((await open().write({ revision: broken.revision, document: null }, author)).body, { status: "refused", code: "validation" });
+  assert.equal(await readFile(path, "utf8"), "{broken");
 });
 
 void test("offers distinguish Gemini efforts, Helium, gateway models and unchanged disabled rows", async context => {
   let reports: LaunchModels[] = [{ gemini: ["gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-3.8-flash-medium"] }];
-  let gateway: string[] | undefined;
-  const store = createReviewModelSettings(await settingsPath(context), () => reports, async () => gateway, assert.fail);
   const document = defaultReviewModelSettings();
+  const catalogue = document.full.filter(row => row.provider === "gateway").map(row => row.model);
+  let gateway: string[] | undefined = catalogue;
+  const store = createReviewModelSettings(await settingsPath(context), () => reports, () => Promise.resolve(gateway), assert.fail);
   const retired = { provider: "gemini", model: "gemini-3.8-flash", effort: "medium", on: false } as const;
   document.full.push(retired);
-  assert.ok(document.full.some(row => row.model === GEMINI_HELIUM_MODEL && row.on));
   const save = async (revision: string) => (await store.write({ revision, document }, () => "Operator")).body;
   const first = await save("unset");
   assert.equal(first.status, "fresh");
@@ -128,23 +131,28 @@ void test("offers distinguish Gemini efforts, Helium, gateway models and unchang
   reports = [{ gemini: ["gemini-4-neon-medium"] }];
   assert.partialDeepStrictEqual(await save(kept.revision), { code: "validation", list: "approach" });
   reports = [];
-  assert.equal((await save(kept.revision)).status, "fresh");
-  document.fast.push(retired);
-  const current = await store.read();
+  gateway = undefined;
+  document.full.pop();
+  const without = await save(kept.revision);
+  assert.equal(without.status, "fresh");
+  document.full.push(retired);
+  const current = await save(without.revision);
   assert.equal(current.status, "fresh");
+  document.fast.push(retired);
   assert.partialDeepStrictEqual(await save(current.revision), { code: "validation", list: "fast", field: "model" });
   document.fast.pop();
-
   document.full.push({ provider: "gateway", model: "glm-unlisted", effort: "high", on: false });
-  gateway = ["glm-unlisted"];
-  assert.partialDeepStrictEqual(await save(current.revision), { code: "validation", list: "full" });
+  gateway = [...catalogue, "glm-unlisted"];
+  const refused = await save(current.revision);
+  assert.equal(refused.status, "refused");
+  assert.match(refused.error, /glm-unlisted/u);
   document.full.pop();
   gateway = ["ember-1", "qwen3.8-2.4t-a95b"];
   assert.partialDeepStrictEqual(await save(current.revision), { code: "validation", list: "full" });
 });
 
 void test("invalid review settings return pinned-model and numeric floor refusals", async context => {
-  const store = createReviewModelSettings(await settingsPath(context), () => [], async () => undefined, assert.fail);
+  const store = createReviewModelSettings(await settingsPath(context), () => [], () => Promise.resolve(undefined), assert.fail);
   const write = async (document: unknown) => (await store.write({ revision: "unset", document }, () => "Operator")).body;
   const defaults = defaultReviewModelSettings();
   assert.partialDeepStrictEqual(await write({ ...defaults, fast: [] }), {
@@ -153,6 +161,6 @@ void test("invalid review settings return pinned-model and numeric floor refusal
   assert.partialDeepStrictEqual(await write({ ...defaults, conventions: { ...defaults.conventions, model: "claude-sonnet" } }), {
     code: "validation", issues: [{ path: ["conventions", "model"], message: "Choose a pinned Claude model" }],
   });
-  assert.partialDeepStrictEqual(await write(undefined), { code: "validation" });
+  assert.partialDeepStrictEqual(await write({ ...defaults, fast: "invalid" }), { code: "validation", issues: [{ path: ["fast"] }] });
   assert.equal((await store.read()).status, "not-set");
 });

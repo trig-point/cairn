@@ -11,7 +11,8 @@ export function reviewModelSettingsDisposition(
     const reply = (answer: object) => context.send({ type: "review-model-settings.result", requestId, answer: JSON.stringify(answer) });
     const denied = () => reply(reviewRefusal("denied", "A current lane sign-in is required"));
     if (!isCurrentLane(context)) return denied();
-    if (store === undefined) return reply({ status: "unreadable", error: "Review model settings unavailable" });
+    if (store === undefined) return reply(operation.op === "write" ? reviewRefusal("denied", "Review model settings unavailable")
+      : { status: "unreadable", error: "Review model settings unavailable" });
     if (operation.op === "read") {
       const answer = await store.read();
       return isCurrentLane(context) ? reply(answer) : denied();

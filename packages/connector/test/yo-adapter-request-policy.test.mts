@@ -2,6 +2,11 @@
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readFleetCredential } from "@cairn/critic-harness";
+import { FLEET_REVIEW_TOKEN_FILE_NAME } from "@cairn/contract/host-state-list";
 import { once } from "node:events";
 import type { Server, ServerResponse } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
@@ -143,12 +148,17 @@ void test("a valid models request and a valid completion each reach yo once, the
   assert.deepEqual(upstream.payloads, [GOOD_BODY]);
 });
 
-void test("review settings read the authenticated filtered model catalogue", { timeout: HANG_CEILING_MS }, async () => {
+void test("review settings read the authenticated filtered model catalogue", { timeout: HANG_CEILING_MS }, async context => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), "review-catalogue-")));
+  context.after(() => rmSync(directory, { recursive: true, force: true }));
+  writeFileSync(join(directory, FLEET_REVIEW_TOKEN_FILE_NAME), TOKEN, { mode: 0o600 });
+  const credential = () => process.platform === "darwin" ? readFleetCredential(directory) : TOKEN;
   const { port, upstream } = await start();
   upstream.listing = { data: [...REVIEW_MODEL_IDS, "glm-5.3", "upstream-only"].map(id => ({ id })) };
-  assert.deepEqual(await readReviewGatewayModels(port, TOKEN), [...REVIEW_MODEL_IDS, "glm-5.3"]);
+  assert.deepEqual(await readReviewGatewayModels(port, credential), [...REVIEW_MODEL_IDS, "glm-5.3"]);
   upstream.listing = { data: [{ id: "glm-5.3" }] };
-  assert.equal(await readReviewGatewayModels(port, TOKEN), undefined);
+  assert.equal(await readReviewGatewayModels(port, credential), undefined);
+  assert.equal(await readReviewGatewayModels(port, () => "wrong-fixture-token"), undefined);
   assert.equal(upstream.calls.models, 2);
 });
 

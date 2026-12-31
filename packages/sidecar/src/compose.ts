@@ -121,7 +121,7 @@ import {
   resolveDispatchRosterPath,
   HERDR_DEFAULT_SESSION_LABEL,
   getProviderUsageSource,
-  type CairnConfig,
+  type CairnConfig, type CairnConfigInput,
   type ConfigEnvironment,
 } from "@cairn/contract/config";
 import { DEFAULT_LOW_DISK_LIMIT, supportedAgentKindFor, LOCAL_SIGN_IN_FILE_NAME, PERSON_CHECK_FILE_NAME, fleetParentRefFromWire, fleetParentRefKey, isGroupLeader, REVIEW_ROUND_DEADLINE_MS, stableAgentRef, UPDATE_RUNNING_CLOSE, type AgentRole, type PromptSender, type SessionPromptMessage, PINNED_PANE_SIZE } from "@cairn/contract";
@@ -3165,7 +3165,8 @@ function hostedImageReader(asks: ReturnType<typeof operatorAskDisposition>, sent
   return async (id: string) => ASK_IMAGE_ID.test(id) ? asks.readImage(id) : await sent?.read(id);
 }
 
-function composeModelSettings(templatesPath: string | undefined, config: CairnConfig,
+function composeModelSettings(templatesPath: string | undefined,
+  config: { connector?: Pick<NonNullable<CairnConfigInput["connector"]>, "reviewGateway" | "yoAdapter"> | undefined },
   uplink: ConnectorUplinkServer | undefined, diagnostics: (error: unknown) => void) {
   if (templatesPath === undefined) return {};
   const settingsDirectory = dirname(templatesPath);
@@ -3173,7 +3174,7 @@ function composeModelSettings(templatesPath: string | undefined, config: CairnCo
     const report = uplink?.launchModelsFor(nodeId);
     return report === undefined ? [] : [report];
   });
-  const adapter = config.connector?.yoAdapter;
+  const adapter = config.connector?.reviewGateway ?? config.connector?.yoAdapter;
   return {
     laneModelSettings: createLaneModelSettings(join(settingsDirectory, LANE_MODEL_SETTINGS_FILE_NAME), offers, diagnostics),
     reviewModelSettings: createReviewModelSettings(join(settingsDirectory, REVIEW_MODEL_SETTINGS_FILE_NAME), offers, async () =>
