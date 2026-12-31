@@ -65,7 +65,7 @@ void test("the paid Codex port forwards only allowed request headers", bounded, 
     "x-openai-subagent": "review", "x-openai-memgen-request": "true" };
   const body = '{ "model": "paid-work/gpt-5.5" }';
   assert.equal((await send("POST", POSTS[0]!, body, { ...allowed, authorization: "Bearer spoofed", "x-api-key": "secret",
-    cookie: "secret", "x-injected": "value", "x-forwarded-for": "127.0.0.2", connection: "keep-alive" })).status, 200);
+    cookie: "secret", "x-injected": "value", "x-forwarded-for": "injected", connection: "keep-alive" })).status, 200);
   const headers = seen[0]!.headers;
   for (const [name, value] of Object.entries(allowed)) assert.equal(headers[name], value, name);
   for (const name of ["x-api-key", "cookie", "x-injected", "x-forwarded-for"]) assert.equal(headers[name], undefined, name);
